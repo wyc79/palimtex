@@ -10,6 +10,7 @@ import {
   knowsEventType,
   projectState,
   readEvents,
+  resolveHistoryMode,
   transact,
   withEventLock,
 } from '../events/index.js';
@@ -348,9 +349,13 @@ function earlierMerges(outer: readonly PalimtexEvent[], inner: Inner): Earlier {
 function placeAside(outerRoot: string, folder: string): string {
   const name = `${MERGED_FOLDERS_DIR}/${slugOf(folder)}-${localDateKey(new Date())}`;
   let place = name;
-  for (let n = 2; fs.existsSync(fromProjectRel(outerRoot, place)); n += 1) place = `${name}-${n}`;
+  for (let n = 2; isTaken(outerRoot, place); n += 1) place = `${name}-${n}`;
   return place;
 }
+
+/** Whether an old folder is there already (not only what an interrupted merge said of one). */
+const isTaken = (outerRoot: string, setAside: string) =>
+  fs.existsSync(path.join(fromProjectRel(outerRoot, setAside), 'palimtex'));
 
 /** The entries to add and the numbers they were given, worked out on the outer project's state. */
 interface Draft {
@@ -547,11 +552,14 @@ function planOne(outerRoot: string, innerRoot: string): InnerFolderPlan {
     });
     const days = readDays(ctx);
     const config = readOuterConfig(outerRoot);
+    const historyMode = resolveHistoryMode(outerRoot);
     return {
       ...plan,
       counts: countInner(inner, days.length),
       numbers: changedNumbers(ctx.numbers.numbers),
-      settings: config ? mergeSettings(config, inner.config, folder, outerRoot).changes : [],
+      settings: config
+        ? mergeSettings({ ...config, historyMode }, inner.config, folder, outerRoot).changes
+        : [],
       notes: inner.notes,
     };
   } catch (error) {
@@ -606,7 +614,7 @@ function mergeOne(
   const outerEvents = readHistory(outerRoot, 'this project');
   const earlier = earlierMerges(outerEvents, inner);
   const setAside =
-    earlier.setAside && !fs.existsSync(fromProjectRel(outerRoot, earlier.setAside))
+    earlier.setAside && !isTaken(outerRoot, earlier.setAside)
       ? earlier.setAside
       : placeAside(outerRoot, inner.folder);
   const slug = slugOf(inner.folder);
@@ -623,7 +631,12 @@ function mergeOne(
     fs.rmSync(waiting, { recursive: true, force: true });
     // First what is kept: a cleanup after an interruption goes by the wider rules already.
     const outerConfig = ensureProjectIdentity(outerRoot);
-    const merged = mergeSettings(outerConfig, inner.config, inner.folder, outerRoot);
+    const merged = mergeSettings(
+      { ...outerConfig, historyMode: resolveHistoryMode(outerRoot) },
+      inner.config,
+      inner.folder,
+      outerRoot,
+    );
     settings = merged.changes;
     if (canonicalJson(merged.config) !== canonicalJson(outerConfig)) {
       writeFileAtomicSync(
@@ -902,6 +915,7 @@ export function consolidateNestedPalimtex(
     );
     if (result.refused.length > 0) return result;
   }
+  const hadFolder = fs.existsSync(path.join(outerRoot, 'palimtex'));
   initProjectFor(outerRoot, innerRoots, settingUp || innerRoots.length === 0);
 
   for (const innerRoot of innerRoots) {
@@ -925,9 +939,23 @@ export function consolidateNestedPalimtex(
   }
   // Set up for nothing, this project would only hide what the inner folders hold.
   if (settingUp && innerRoots.length > 0 && result.merged.length === 0) {
-    fs.rmSync(path.join(outerRoot, 'palimtex'), { recursive: true, force: true });
+    undoSetUp(outerRoot, hadFolder);
   }
   return result;
+}
+
+/** Take back what setting the outer project up made; a `palimtex/` that was there is no store. */
+function undoSetUp(outerRoot: string, hadFolder: boolean): void {
+  const store = path.join(outerRoot, 'palimtex');
+  if (!hadFolder) {
+    fs.rmSync(store, { recursive: true, force: true });
+    return;
+  }
+  fs.rmSync(path.join(store, 'config.json'), { force: true });
+  for (const dir of ['history/users', 'history']) {
+    const made = path.join(store, ...dir.split('/'));
+    if (fs.existsSync(made) && readDir(made).length === 0) fs.rmdirSync(made);
+  }
 }
 
 /** The outer project set up, when it is not; its history mode is part of each merge's settings. */

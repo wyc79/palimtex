@@ -17,7 +17,6 @@ import {
   readSnapshotFile,
 } from '../snapshots/index.js';
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
-import { sha256 } from '../util/hash.js';
 import { fromProjectRel, rootStorageKey } from '../util/paths.js';
 import { type RemapContext, archivedPdf, pathFromOuter, remapRecord } from './remap.js';
 
@@ -36,7 +35,9 @@ export interface FileCarrier {
   added: string[];
 }
 
-const hashOf = (file: string): string => sha256(fs.readFileSync(file));
+/** Whether two files hold the same bytes. */
+const sameBytes = (a: string, b: string): boolean =>
+  fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b));
 const beside = (target: string) => `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
 
 export function filesIn(dir: string): string[] {
@@ -51,7 +52,7 @@ export function filesIn(dir: string): string[] {
 export function holdsSameFiles(from: string, to: string): boolean {
   return filesIn(from).every((rel) => {
     const copy = path.join(to, rel);
-    return fs.existsSync(copy) && hashOf(copy) === hashOf(path.join(from, rel));
+    return fs.existsSync(copy) && sameBytes(copy, path.join(from, rel));
   });
 }
 
@@ -65,7 +66,7 @@ function copyTo(carrier: FileCarrier, from: string, to: string): void {
       if (!holdsSameFiles(from, temp)) throw new Error(`${from} changed while it was copied`);
     } else {
       fs.copyFileSync(from, temp, fs.constants.COPYFILE_FICLONE);
-      if (hashOf(from) !== hashOf(temp)) throw new Error(`${from} changed while it was copied`);
+      if (!sameBytes(from, temp)) throw new Error(`${from} changed while it was copied`);
     }
     renameWithWindowsRetrySync(temp, to);
   } finally {
@@ -113,6 +114,8 @@ export function carryVersions(carrier: FileCarrier): void {
       const manifest = path.join(to, 'manifest.json');
       if (fs.existsSync(manifest)) fs.renameSync(manifest, beside(`${manifest}.damaged`));
       copyTo(carrier, path.join(from, 'manifest.json'), manifest);
+      // Mended either way: nothing to take away again.
+      carrier.added.pop();
     }
     // The same version, stored whole in one folder only.
     for (const file of filesOf(innerRoot, snapshotId)) {
@@ -166,8 +169,7 @@ export function carryPictures(carrier: FileCarrier, slug: string): Map<string, s
   const from = assetsDir(carrier.innerRoot);
   for (const name of filesIn(from)) {
     let target = path.join(assetsDir(carrier.outerRoot), name);
-    const same = () => hashOf(target) === hashOf(path.join(from, name));
-    if (fs.existsSync(target) && !same()) {
+    if (fs.existsSync(target) && !sameBytes(target, path.join(from, name))) {
       target = path.join(path.dirname(target), `${slug}-${path.basename(name)}`);
       renamed.set(
         `palimtex/staging/assets/${name}`,
@@ -187,7 +189,7 @@ export function carryNotesBackups(carrier: FileCarrier): string[] {
     const from = path.join(dir(carrier.innerRoot), name);
     const to = path.join(dir(carrier.outerRoot), name);
     if (!fs.existsSync(to)) copyTo(carrier, from, to);
-    else if (hashOf(from) !== hashOf(to)) left.push(name);
+    else if (!sameBytes(from, to)) left.push(name);
   }
   return left;
 }
@@ -229,12 +231,13 @@ export function prepareBuild(carrier: FileCarrier, build: PdfBuildRecord, waitin
   const temp = beside(target);
   try {
     fs.cpSync(files.dir, temp, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-    if (files.pdf) {
-      fs.copyFileSync(files.pdf, path.join(temp, 'manuscript.pdf'), fs.constants.COPYFILE_FICLONE);
+    let copied = holdsSameFiles(files.dir, temp);
+    if (files.pdf && path.dirname(files.pdf) !== files.dir) {
+      // An older version kept it in the render folder: it moves in with its record.
+      const pdf = path.join(temp, 'manuscript.pdf');
+      fs.copyFileSync(files.pdf, pdf, fs.constants.COPYFILE_FICLONE);
+      copied = copied && sameBytes(files.pdf, pdf);
     }
-    const copied =
-      holdsSameFiles(files.dir, temp) &&
-      (!files.pdf || hashOf(files.pdf) === hashOf(path.join(temp, 'manuscript.pdf')));
     if (!copied) throw new Error(`the PDF of ${build.buildId} changed while it was copied`);
     fs.renameSync(temp, target);
   } finally {
@@ -264,7 +267,7 @@ export function buildCarried(ctx: RemapContext, build: PdfBuildRecord, actor: Ev
   if (!files) return true;
   const manifest = pathFromOuter(ctx, build.artifacts.manifestRelPath, actor);
   const dir = path.dirname(fromProjectRel(ctx.outerRoot, manifest));
-  const same = (from: string, to: string) => fs.existsSync(to) && hashOf(from) === hashOf(to);
+  const same = (from: string, to: string) => fs.existsSync(to) && sameBytes(from, to);
   return (
     fs.existsSync(dir) &&
     filesIn(files.dir).every(

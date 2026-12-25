@@ -60,6 +60,13 @@ import {
   untrackedPdfRecordDir,
   untrackedPdfRecordOf,
   consolidateNestedPalimtex,
+  describeInnerFolder,
+  describeMergedFolder,
+  describeNotMerged,
+  idKindOf,
+  numberNow,
+  othersOnceNumbered,
+  planInnerFolders,
   applyProjectLayout,
   formatProjectLayout,
   planProjectLayout,
@@ -372,6 +379,8 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
   const quote = source?.quote ?? pdf?.quote;
   return {
     id: c.commentId,
+    // Its number in a folder merged into this project, when it had another one there.
+    ...(c.mergedFrom && c.mergedFrom.id !== c.commentId ? { mergedFrom: c.mergedFrom } : {}),
     status: c.status,
     author: c.author.name,
     ...(source ? { file: source.relPath } : {}),
@@ -500,6 +509,56 @@ function threadForCli(
   });
 }
 
+/**
+ * Numbers from before a PalimTeX folder was merged into this project: `papers/a:C001`, given to
+ * any command, names what is now under another number; and a number of this project's own that a
+ * merged thing once had too is said on stderr, so nobody acts on the wrong one unawares.
+ */
+function nameMergedThings(root: string, command: Command): void {
+  // Read only when a number is given at all.
+  let read: ProjectedState | undefined;
+  const state = () => (read ??= readCurrentState(root));
+  const said = new Set<string>();
+  const nameNow = (text: string): string => {
+    const at = text.lastIndexOf(':');
+    if (!idKindOf(text.slice(at + 1))) return text;
+    if (at > 0) return numberNow(state(), text) ?? text;
+    for (const { folder, now } of othersOnceNumbered(state(), text)) {
+      said.add(
+        `${text} is this project's own. The ${text} of ${folder}/ is ${now} since that folder was merged (${folder}:${text} names it too).`,
+      );
+    }
+    return text;
+  };
+  const given = <T>(value: T): T => {
+    if (typeof value === 'string') return value.split(',').map(nameNow).join(',') as T;
+    return Array.isArray(value) ? (value.map(given) as T) : value;
+  };
+  try {
+    command.processedArgs = command.processedArgs.map(given);
+    for (const [name, value] of Object.entries(command.opts())) {
+      if (command.getOptionValueSource(name) === 'cli' && NUMBER_OPTIONS.has(name)) {
+        command.setOptionValue(name, given(value));
+      }
+    }
+  } catch {
+    // A history that cannot be read is the command's to report.
+  }
+  for (const line of said) process.stderr.write(`${line}\n`);
+}
+
+/** Options that take numbers of comments, suggestions and the like. */
+const NUMBER_OPTIONS = new Set([
+  ...['round', 'comment', 'batch', 'revisions', 'replaces', 'supersedes', 'id'],
+  ...['fromBuild', 'fromVersion', 'against', 'redlineAgainst'],
+]);
+
+/** The numbers people use that a merge changed (a place in the text has one nobody sees). */
+const changedNumbers = (numbers: Record<string, string>) =>
+  Object.entries(numbers)
+    .filter(([was, now]) => was !== now && idKindOf(was) !== 'anchor')
+    .map(([was, now]) => ({ was, now }));
+
 /** The project shape for `status`: whether it matches, and what tidying would change. */
 function layoutStatus(root: string): Record<string, unknown> {
   try {
@@ -514,6 +573,7 @@ function layoutStatus(root: string): Record<string, unknown> {
       ...(plan.outsidePdfBackups.length > 0
         ? { outsidePdfBackups: plan.outsidePdfBackups.length }
         : {}),
+      ...(plan.innerFoldersLeft.length > 0 ? { innerFoldersLeft: plan.innerFoldersLeft } : {}),
       ...(plan.matches
         ? {}
         : {
@@ -697,10 +757,11 @@ export function createProgram(): Command {
   // Back after days away: before the command changes anything, the text as the author left it
   // is saved as an automatic checkpoint (only in a set-up project). Said on stderr, so stdout
   // stays one JSON envelope; its PDF is built by the next render, never here.
-  program.hook('preAction', () => {
+  program.hook('preAction', (_program, command) => {
     const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
     const root = findProjectRoot(start);
     if (!root || !hasProjectConfig(root)) return;
+    nameMergedThings(root, command);
     try {
       const taken = takeAutomaticCheckpoint(root);
       if (!taken) return;
@@ -897,6 +958,17 @@ export function createProgram(): Command {
           })(),
           activeRoundId: state.activeRoundId ?? null,
           activeRounds: listActiveRounds(state),
+          // PalimTeX folders merged into this one, and how many of their numbers changed.
+          ...(state.mergedFolders.length > 0
+            ? {
+                mergedFolders: state.mergedFolders.map(({ numbers, ...folder }) => ({
+                  ...folder,
+                  numbersChanged: changedNumbers(numbers).length,
+                })),
+                oldNumbers:
+                  'palimtex consolidate --numbers lists them; <folder>:<old number> names a thing in any command.',
+              }
+            : {}),
           chainValid: chain.ok,
           truncatedTail,
           txJournalPending,
@@ -2930,14 +3002,40 @@ export function createProgram(): Command {
   program
     .command('consolidate')
     .description(
-      'Consolidate nested palimtex/ directories into one overarching root store (per-user streams); `layout apply` does this and the rest of tidying',
+      'Merge PalimTeX folders further down into the one of this folder; nothing is lost or deleted, and one that cannot be merged so is left alone, with the reason (`layout apply` does this and the rest of tidying). Agents: only when the person asks',
     )
-    .action(() =>
+    .option('--check', 'Say what would be merged and which numbers would change; changes nothing')
+    .option('--numbers', 'List the numbers earlier merges changed, old and new')
+    .action((opts: { check?: boolean; numbers?: boolean }) =>
       runAction(() => {
         const targetDir = path.resolve(
           (program.opts().project as string | undefined) ?? process.cwd(),
         );
-        return consolidateNestedPalimtex(targetDir);
+        if (opts.numbers) {
+          const { mergedFolders } = readCurrentState(targetDir);
+          return {
+            folders: mergedFolders.map(({ numbers, ...folder }) => ({
+              ...folder,
+              numbers: changedNumbers(numbers),
+            })),
+          };
+        }
+        if (opts.check) {
+          const folders = planInnerFolders(targetDir);
+          return { folders, summary: folders.flatMap(describeInnerFolder) };
+        }
+        const result = consolidateNestedPalimtex(targetDir);
+        const summary = [
+          ...result.merged.flatMap(describeMergedFolder),
+          ...result.refused.map(({ folder, reason }) => describeNotMerged(folder, reason)),
+        ];
+        if (result.merged.some((folder) => folder.unfinished)) {
+          throw new CliError('MERGE_NOT_FINISHED', summary.join(' '));
+        }
+        if (result.refused.length > 0 && result.merged.length === 0) {
+          throw new CliError('INNER_FOLDER_NOT_MERGED', summary.join(' '));
+        }
+        return { ...result, summary };
       }),
     );
 

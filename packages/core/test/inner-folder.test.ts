@@ -16,6 +16,7 @@ import {
   describeInnerFolder,
   describeMergedFolder,
   findNestedPalimtexDirs,
+  findProjectRoot,
   listProjectRoots,
   listTextVersions,
   planInnerFolders,
@@ -550,6 +551,26 @@ describe('an inner PalimTeX folder that cannot be merged', () => {
     expect(tree(path.join(pair.inner.root, 'palimtex'))).toEqual(store);
     merged(consolidateNestedPalimtex(pair.outer.root));
     expectAll(before, pair.outer.root);
+  });
+
+  it('a folder of the person’s that is only called palimtex is never taken for one of PalimTeX’s', () => {
+    const { inner } = twoFolders();
+    fill(inner, ['comment']);
+    const root = path.join(inner.root, '..', '..');
+    fs.rmSync(path.join(root, 'palimtex'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'palimtex', 'sources'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'palimtex', 'sources', 'notes.txt'), 'mine');
+    const result = consolidateNestedPalimtex(root, {
+      onStep: () => {
+        throw new Error('ENOSPC: no space left on device, write');
+      },
+    });
+    expect(result.refused).toHaveLength(1);
+    expect(fs.readFileSync(path.join(root, 'palimtex', 'sources', 'notes.txt'), 'utf8')).toBe(
+      'mine',
+    );
+    expect(findNestedPalimtexDirs(root)).toEqual([inner.root]);
+    expect(findProjectRoot(inner.root, root)).toBe(inner.root);
   });
 
   it('a project is not set up around it for nothing', () => {

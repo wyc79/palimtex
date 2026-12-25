@@ -317,7 +317,7 @@ function remapValue(
   if (PATHS.has(key)) return pathFromOuter(ctx, value, actor);
   if (key === 'streamKey' || key === 'projectId') return value;
   if (idKindOf(value)) return ctx.numbers.of(value, actor);
-  if (fs.existsSync(path.join(ctx.innerRoot, value))) {
+  if (value && fs.existsSync(path.join(ctx.innerRoot, value))) {
     throw new UnknownRecordError(
       `it has an entry naming a file (${value}) in a way this version of PalimTeX does not know`,
     );

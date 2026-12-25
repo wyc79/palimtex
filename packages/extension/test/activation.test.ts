@@ -672,6 +672,72 @@ describe('extension initialization boundary', () => {
     expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
   });
 
+  describe('a PalimTeX folder further down in the project', () => {
+    const withInner = () => {
+      const root = makeWorkspace();
+      initProject(root, { historyMode: 'per-user' });
+      const inner = path.join(root, 'papers', 'harbour');
+      fs.mkdirSync(inner, { recursive: true });
+      fs.copyFileSync(path.join(root, 'main.tex'), path.join(inner, 'main.tex'));
+      initProject(inner, { rootTex: 'main.tex' });
+      for (const project of [root, inner]) {
+        createComment(
+          project,
+          { kind: 'human', name: 'mira' },
+          {
+            body: `On ${path.basename(project)}`,
+            anchor: { relPath: 'main.tex', from: 0, to: 5 },
+            historyMode: 'single',
+          },
+        );
+      }
+      vscodeState.workspaceRoot = root;
+      return { root, inner };
+    };
+    const bodies = (root: string) =>
+      [...readCurrentState(root).comments.values()].map(({ body }) => body).sort();
+
+    it('is asked about when the window opens, and nothing is merged before the person has seen what changes', async () => {
+      const { root, inner } = withInner();
+      vscodeState.prompts.push('Consolidate Now', undefined);
+      activate(makeContext(root));
+      await vi.waitFor(() => expect(vscodeState.infos.length).toBeGreaterThanOrEqual(2));
+      expect(vscodeState.infos[0]).toBe(
+        'PalimTeX: papers/harbour/ has a PalimTeX folder of its own, whose comments do not show in this project. They can be merged into it; you see what changes first.',
+      );
+      expect(vscodeState.infos[1]).toBe(
+        'Merge the PalimTeX folder of papers/harbour/ into this project’s?',
+      );
+      expect(bodies(root)).toEqual([`On ${path.basename(root)}`]);
+      expect(fs.existsSync(path.join(inner, 'palimtex'))).toBe(true);
+    });
+
+    it('is merged on the person’s word, and the new numbers and the place of the old folder are said', async () => {
+      const { root, inner } = withInner();
+      activate(makeContext(root));
+      vscodeState.infos.length = 0;
+      vscodeState.prompts.push('Merge');
+      await vscodeState.commands.get('palimtex.consolidateStores')?.();
+      expect(bodies(root)).toEqual([`On ${path.basename(root)}`, 'On harbour'].sort());
+      expect(fs.existsSync(path.join(inner, 'palimtex'))).toBe(false);
+      expect(vscodeState.infos.at(-1)).toMatch(
+        /^PalimTeX: Merged papers\/harbour\/palimtex\/ into this project: 1 comment\. The old folder was not deleted\. It is in palimtex\/merged-folders\/papers-harbour-[\d-]+\/\.$/,
+      );
+    });
+
+    it('is left alone when it cannot be merged, and the person is told why', async () => {
+      const { root, inner } = withInner();
+      fs.writeFileSync(path.join(inner, 'palimtex', 'config.json'), '{');
+      activate(makeContext(root));
+      await vscodeState.commands.get('palimtex.consolidateStores')?.();
+      expect(vscodeState.errors.at(-1)).toMatch(
+        /^PalimTeX: papers\/harbour\/palimtex\/ cannot be merged into this project: the settings in .* cannot be read .*Nothing was changed\.$/,
+      );
+      expect(fs.existsSync(path.join(inner, 'palimtex'))).toBe(true);
+      expect(bodies(root)).toEqual([`On ${path.basename(root)}`]);
+    });
+  });
+
   it('turns on find (Cmd/Ctrl+F) in Document View and PDF View, with a right-click Find…', async () => {
     const root = makeWorkspace();
     vscodeState.workspaceRoot = root;

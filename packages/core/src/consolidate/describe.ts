@@ -1,3 +1,4 @@
+import { type MergedFrom, type ProjectedState, idKindOf } from '../events/index.js';
 import { listed, plural } from '../util/format.js';
 import type {
   InnerFolderCounts,
@@ -78,6 +79,34 @@ export function describeMergedFolder(merged: MergedInnerFolder): string[] {
       ? `The merge is not finished: ${unfinished}. Nothing is lost, and ${merged.folder}/palimtex/ is still there. Merge again to finish it.`
       : `The old folder was not deleted. It is in ${merged.setAside}/.`,
   ];
+}
+
+/** What a thing's number was in the folder it was made in, when that is another one now. */
+export function describeFormerNumber(now: string, mergedFrom?: MergedFrom): string | undefined {
+  if (!mergedFrom || mergedFrom.id === now) return undefined;
+  return `${mergedFrom.id} in ${mergedFrom.folder}/, before that folder was merged into this project`;
+}
+
+/** The number now of a thing named by its old one and the folder it is from (`papers/a:C001`). */
+export function numberNow(state: ProjectedState, named: string): string | undefined {
+  const at = named.lastIndexOf(':');
+  if (at <= 0 || !idKindOf(named.slice(at + 1))) return undefined;
+  const folder = named.slice(0, at).replace(/\/+$/, '');
+  return state.mergedFolders
+    .filter((merge) => merge.folder === folder)
+    .flatMap((merge) => merge.numbers[named.slice(at + 1)] ?? [])
+    .at(-1);
+}
+
+/** Things of merged folders that had the number a thing of this project has, with theirs now. */
+export function othersOnceNumbered(
+  state: ProjectedState,
+  id: string,
+): Array<{ folder: string; now: string }> {
+  return state.mergedFolders.flatMap(({ folder, numbers }) => {
+    const now = numbers[id];
+    return now && now !== id ? [{ folder, now }] : [];
+  });
 }
 
 /** Why an inner folder was left as it is. */

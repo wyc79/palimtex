@@ -78,6 +78,7 @@ export {
   LockError,
   computeEventHash,
   createInitialState,
+  idKindOf,
   isProcessAlive,
   nextId,
   projectState,
@@ -176,10 +177,13 @@ export {
   type NumberChange,
 } from './consolidate/index.js';
 export {
+  describeFormerNumber,
   describeInnerFolder,
   describeMergedFolder,
   describeNotMerged,
   describeNumber,
+  numberNow,
+  othersOnceNumbered,
   summarizeInnerFolder,
 } from './consolidate/describe.js';
 export {

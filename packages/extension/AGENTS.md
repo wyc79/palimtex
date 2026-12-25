@@ -35,7 +35,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.runVerification: run deterministic verification
 - palimtex.startRound, completeRound: start a review round, complete the active one
 - palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu); the current folder, or one still inside palimtex/, runs Tidy first
-- palimtex.tidyProjectFolders: Tidy Project Folders (palette): every change in a modal, then the older shape tidied into the one shape (KF D44). palimtex.consolidateStores: consolidate nested palimtex folders
+- palimtex.tidyProjectFolders: Tidy Project Folders (palette): every change in a modal, then the older shape tidied into the one shape (KF D44). palimtex.consolidateStores: merge PalimTeX folders further down into the project's, after showing what changes
 - palimtex.doc.toggleBold, toggleItalic, toggleUnderline, undo, redo: in Document View (Cmd/Ctrl+B, I, U, Z; redo Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
 - palimtex.authorName (setting): name on comments, revisions and history files; empty means the OS username
 - palimtex.historyMode (setting): per-user streams (default) or one shared events file

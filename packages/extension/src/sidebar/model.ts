@@ -22,6 +22,7 @@ import {
   correctedWords,
   checkUnsavedBuffers,
   describeAnchorLocation,
+  describeFormerNumber,
   documentContents,
   findRootTexForFile,
   followsRejected,
@@ -255,8 +256,10 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
   const surface = classifyCommentSurface(c);
   const suggestedTodoType = suggestedTodoTypeOf(c);
   const anchorCandidates = placement.candidatesOf?.(c) ?? [];
+  const formerly = describeFormerNumber(c.commentId, c.mergedFrom);
   return {
     commentId: c.commentId,
+    ...(formerly ? { formerly } : {}),
     roundId: c.roundId,
     surface,
     status: c.status,
@@ -353,8 +356,10 @@ function toSidebarRevision(
         ]
       : [],
   );
+  const formerly = describeFormerNumber(rev.revisionId, rev.mergedFrom);
   return {
     revisionId: rev.revisionId,
+    ...(formerly ? { formerly } : {}),
     batchId: rev.batchId,
     roundId: rev.roundId,
     ...(rev.groupId ? { groupId: rev.groupId } : {}),

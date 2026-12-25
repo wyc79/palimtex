@@ -4,6 +4,8 @@ import {
   type EventActor,
   type ProjectLayoutPlan,
   applyProjectLayout,
+  describeMergedFolder,
+  describeNotMerged,
   errorMessage,
   hasProjectConfig,
   planProjectLayout,
@@ -25,6 +27,9 @@ export function describeLayoutChanges(plan: ProjectLayoutPlan): string[] {
       `Left for PDFs outside this project (each joins its PDF's record on this computer when that PDF is next opened here): ${plan.outsidePdfBackups.join(', ')}`,
     );
   }
+  for (const { folder, reason } of plan.innerFoldersLeft) {
+    lines.push(describeNotMerged(folder, reason));
+  }
   return lines;
 }
 
@@ -34,11 +39,25 @@ function logPlan(root: string, plan: ProjectLayoutPlan, heading: string): void {
   for (const line of describeLayoutChanges(plan)) out.appendLine(`  ${line}`);
 }
 
-function runTidy(root: string, actor: EventActor, onTidied?: (root: string) => void): boolean {
+/** `asked`: the person was told what merging the PalimTeX folders further down does. */
+function runTidy(
+  root: string,
+  actor: EventActor,
+  asked: boolean,
+  onTidied?: (root: string) => void,
+): boolean {
   try {
-    const result = applyProjectLayout(root, actor);
+    const result = applyProjectLayout(root, actor, { mergeInnerFolders: asked });
     const after = planProjectLayout(root);
     onTidied?.(root);
+    for (const folder of result.mergedFolders) {
+      const lines = describeMergedFolder(folder);
+      lines.forEach((line) => palimtexOutputChannel().appendLine(line));
+      const show = folder.unfinished
+        ? vscode.window.showWarningMessage
+        : vscode.window.showInformationMessage;
+      void show(`PalimTeX: ${lines[0]} ${lines.at(-1)}`);
+    }
     const kept =
       result.keptChangedSources.length > 0
         ? ` Kept ${result.keptChangedSources.length} file(s) that changed meanwhile.`
@@ -83,9 +102,12 @@ export class LayoutTidier {
       return; // a project PalimTeX cannot read is reported elsewhere
     }
     if (plan.matches || plan.blockedBy || plan.tidy === 'off') return;
+    // Merging a PalimTeX folder further down gives things new numbers: it has a question of its
+    // own (Consolidate Now), and is never done without a word.
+    if (plan.changes.every((change) => change.kind === 'store-merged')) return;
     if (plan.tidy === 'auto') {
       logPlan(root, plan, 'Tidying the project folders (layout.tidy is auto)');
-      runTidy(root, this.options.actor(), this.options.onTidied);
+      runTidy(root, this.options.actor(), false, this.options.onTidied);
       return;
     }
     logPlan(root, plan, 'The project folders are in an older shape');
@@ -101,7 +123,7 @@ export class LayoutTidier {
       } catch {
         // Tidying still runs; the question comes back next session.
       }
-      runTidy(root, this.options.actor(), this.options.onTidied);
+      runTidy(root, this.options.actor(), true, this.options.onTidied);
     } else if (choice === 'Never') {
       try {
         updateLayoutSettings(root, { tidy: 'off' });
@@ -155,5 +177,5 @@ export async function tidyProjectFolders(
     'Tidy',
   );
   if (answer !== 'Tidy') return false;
-  return runTidy(root, actor, onTidied);
+  return runTidy(root, actor, true, onTidied);
 }

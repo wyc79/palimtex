@@ -68,7 +68,8 @@ export async function offerPendingRenderMove(
       const result = await runWithProgress('PalimTeX: Continuing…', () =>
         pending.kind === 'move'
           ? moveRenderFolder(projectRoot, actor, pending.toRenderDir)
-          : applyProjectLayout(projectRoot, actor),
+          : // Only the tidying that was interrupted: nothing was said of folders to merge.
+            applyProjectLayout(projectRoot, actor, { mergeInnerFolders: false }),
       );
       void vscode.window.showInformationMessage(
         `PalimTeX finished: ${pending.toRenderDir}.${'relocatedBuildIds' in result ? ` ${describeResult(result)}` : ''}`,
