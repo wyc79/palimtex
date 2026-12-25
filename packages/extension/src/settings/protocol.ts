@@ -33,23 +33,26 @@ export interface SettingsCheckpointRow {
 }
 
 /**
- * What the PDF archive holds and what Clean Up Now would remove. Counted only once the page shows,
- * from the file listing (KF D124): without `keptBuilds` they are still being counted, or could not
- * be (`countError` says why).
+ * What the PDF archive holds and what Clean Up Now would remove, counted only when the person asks
+ * on this page (KF D124): empty until then.
  */
-export type SettingsArchiveCounts =
-  | {
-      keptBuilds: number;
-      keptBytes: number;
-      removableBuilds: number;
-      removableBytes: number;
-      /**
-       * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
-       * uses), in words; empty when nothing.
-       */
-      removableOther: string;
-    }
-  | { keptBuilds?: undefined; countError?: string };
+export interface SettingsArchiveCounts {
+  /** Being counted; the numbers so far are given. */
+  counting?: true;
+  /** Why counting stopped. */
+  countError?: string;
+  /** PDFs kept and what the archive takes on disk: known first. */
+  keptBuilds?: number;
+  keptBytes?: number;
+  /** PDFs Clean Up Now removes: known last. */
+  removableBuilds?: number;
+  removableBytes?: number;
+  /**
+   * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
+   * uses), in words; empty when nothing.
+   */
+  removableOther?: string;
+}
 
 export interface SettingsState {
   projectName: string;
@@ -99,7 +102,7 @@ export interface SettingsState {
 
 export type SettingsHostToWebviewMessage =
   | { type: 'settings.state'; state: SettingsState }
-  /** The counts, after the state they belong to; everything else on the page stays as it is. */
+  /** What was counted so far; everything else on the page stays as it is. */
   | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts };
 
 export type ArchiveSettingKey =
@@ -118,6 +121,8 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.renameCheckpoint'; checkpointId: string; name: string }
   | { type: 'settings.keepCheckpoint'; checkpointId: string }
   | { type: 'settings.deleteCheckpoint'; checkpointId: string }
+  /** Count what the archive holds: nothing stored is looked at before (KF D124). */
+  | { type: 'settings.countArchive' }
   | { type: 'settings.cleanUpNow' }
   /** The whole list as edited (each change sends it). */
   | { type: 'settings.submissionProfiles'; profiles: SubmissionProfile[] }

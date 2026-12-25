@@ -6156,3 +6156,58 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     });
   });
 });
+
+describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page in the activated extension)', () => {
+  it('KF-D124 v11: once the person asked, a PDF built elsewhere is counted on the open page too; before, nothing is', async () => {
+    const dir = project();
+    publish(dir, 'proposed');
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    // Document View is open, so the extension follows what others record in the project.
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, MAIN);
+    create('palimtex.documentView', 'article.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+
+    await vscodeState.commands.get('palimtex.openSettings')!();
+    const page = vscodeState.panels.at(-1)!;
+    const counts = () =>
+      (page.posted as unknown as Array<{ type: string; counts?: Record<string, unknown> }>)
+        .filter((msg) => msg.type === 'settings.archiveCounts')
+        .map((msg) => msg.counts!);
+    await page.send({ type: 'settings.ready' } as never);
+    publish(dir, 'proposed');
+    // Time enough for the event log's watcher (as the second PDF below shows).
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(counts()).toEqual([]);
+
+    await page.send({ type: 'settings.countArchive' } as never);
+    expect(counts().at(-1)).toMatchObject({ keptBuilds: 2, removableBuilds: 1 });
+    publish(dir, 'proposed');
+    await vi.waitFor(
+      () => expect(counts().at(-1)).toMatchObject({ keptBuilds: 3, removableBuilds: 2 }),
+      { timeout: 5000 },
+    );
+  });
+});

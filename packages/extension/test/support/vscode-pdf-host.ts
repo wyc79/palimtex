@@ -246,6 +246,7 @@ export const vscodeModule = (() => {
       // No open text editors (the sidebar saves unsaved ones before accepting).
       textDocuments: [],
       isTrusted: true,
+      onDidChangeConfiguration: () => disposable(),
       getConfiguration: () => ({
         get: <T>(key: string, fallback?: T) =>
           key in vscodeState.settings ? (vscodeState.settings[key] as T) : fallback,

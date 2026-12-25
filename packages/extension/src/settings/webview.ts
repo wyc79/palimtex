@@ -195,17 +195,21 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   };
 
   const countsText = (counts: SettingsArchiveCounts): string => {
-    if (counts.keptBuilds === undefined) {
-      return counts.countError
-        ? `The stored PDFs could not be counted: ${counts.countError}`
-        : 'Counting stored PDFs…';
+    const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
+    if (keptBuilds === undefined) {
+      if (countError) return `The stored PDFs could not be counted: ${countError}`;
+      return counting ? 'Counting stored PDFs…' : 'PalimTeX keeps the PDFs it builds.';
     }
+    const stored = `${plural(keptBuilds, 'PDF')} · ${formatBytes(keptBytes)}`;
+    if (countError) return `${stored} · what can be removed could not be checked: ${countError}`;
+    if (counting) return `${stored} · checking what can be removed…`;
+    const { removableBuilds = 0, removableBytes = 0, removableOther } = counts;
     return (
-      `${plural(counts.keptBuilds, 'PDF')} · ${formatBytes(counts.keptBytes)}` +
-      (counts.removableBuilds > 0
-        ? ` · ${counts.removableBuilds} removable (${formatBytes(counts.removableBytes)})`
+      stored +
+      (removableBuilds > 0
+        ? ` · ${removableBuilds} removable (${formatBytes(removableBytes)})`
         : ' · none removable') +
-      (counts.removableOther ? ` · also ${counts.removableOther}` : '')
+      (removableOther ? ` · also ${removableOther}` : '')
     );
   };
 
@@ -215,12 +219,21 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
     const stats = el('span', { className: 'ptx-stats' });
+    stats.setAttribute('role', 'status');
+    const ask = el('button', { type: 'button' });
+    ask.addEventListener('click', () => {
+      showCounts({ counting: true });
+      send({ type: 'settings.countArchive' });
+    });
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
+    // One button at a time: asking for the numbers, then cleaning up what they found.
     showCounts = (counts) => {
       stats.textContent = countsText(counts);
-      cleanUp.disabled =
-        counts.keptBuilds === undefined || (counts.removableBuilds === 0 && !counts.removableOther);
+      ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
+      ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
+      cleanUp.hidden = !ask.hidden;
+      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther;
     };
     showCounts(archive);
     return el(
@@ -245,7 +258,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         ),
         'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, PDFs of checkpoints, and PDFs linked to comments or suggestions.',
       ),
-      el('div', { className: 'ptx-row' }, stats, cleanUp),
+      el('div', { className: 'ptx-row' }, stats, ask, cleanUp),
     );
   };
 

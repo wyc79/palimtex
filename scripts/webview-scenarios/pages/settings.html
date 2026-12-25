@@ -466,8 +466,8 @@
         },
       );
 
-      // The page shows before its stored PDFs are counted (KF D124): no numbers in the state.
-      const uncounted = () => {
+      // Nobody asked for the numbers on this page (KF D124): the host's state has none.
+      const unasked = () => {
         const state = baseState();
         for (const key of Object.keys(state.archive)) {
           if (/^(kept|removable)/.test(key)) delete state.archive[key];
@@ -478,45 +478,71 @@
         window.dispatchEvent(
           new MessageEvent('message', { data: { type: 'settings.archiveCounts', counts } }),
         );
-      const counts = {
-        keptBuilds: 6,
-        keptBytes: 8_600_000,
-        removableBuilds: 2,
-        removableBytes: 2_800_000,
-        removableOther: '',
-      };
+      const stored = { keptBuilds: 6, keptBytes: 8_600_000 };
+      const removable = { removableBuilds: 2, removableBytes: 2_800_000, removableOther: '' };
+      const statsRow = () => app.querySelector('.ptx-stats').parentElement;
       const stats = () => app.querySelector('.ptx-stats').textContent;
+      const ASK = 'Show How Much Space They Take';
+      const shownButtons = () =>
+        [...statsRow().querySelectorAll('button')]
+          .filter((b) => b.offsetParent !== null)
+          .map((b) => b.textContent + (b.disabled ? ' (off)' : ''))
+          .join('|');
 
       scenario(
-        'KF-D124 v8: the page shows with its PDFs not counted yet and says so; the numbers fill in, and Clean Up Now with them',
+        'KF-D124 v12: the stored PDFs say what they are, with one button to ask for the numbers and no number',
         async () => {
           clearPosted();
-          show(uncounted());
+          show(unasked());
           check(rows().length === 3, `rows: ${rows().length}`);
-          check(stats() === 'Counting stored PDFs…', stats());
-          check(button(app, 'Clean Up Now').disabled, 'offered before anything is counted');
-          count(counts);
-          check(stats() === '6 PDFs · 8.2 MB · 2 removable (2.7 MB)', stats());
-          button(app, 'Clean Up Now').click();
-          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
-          count({ ...counts, removableBuilds: 0, removableBytes: 0 });
-          check(stats() === '6 PDFs · 8.2 MB · none removable', stats());
-          check(button(app, 'Clean Up Now').disabled, 'nothing to remove: should be disabled');
+          check(stats() === 'PalimTeX keeps the PDFs it builds.', stats());
+          check(shownButtons() === ASK, shownButtons());
+          check(!/\d|counting/i.test(statsRow().textContent), statsRow().textContent);
+          change(app.querySelector('select[aria-label="Cleanup"]'), 'manual');
+          show(unasked());
+          check(shownButtons() === ASK, shownButtons());
+          check(posted('settings.countArchive').length === 0, 'asked without the person');
         },
       );
 
       scenario(
-        'KF-D124 v9: a setting changed and a name half typed while the PDFs are counted stay when the numbers arrive',
+        'KF-D124 v13: pressed, it says it is counting; the number and size come first, then what can be removed and Clean Up Now',
         async () => {
           clearPosted();
-          show(uncounted());
+          show(unasked());
+          button(statsRow(), ASK).click();
+          check(posted('settings.countArchive').length === 1, 'the press was not sent');
+          check(stats() === 'Counting stored PDFs…', stats());
+          check(shownButtons() === 'Clean Up Now (off)', shownButtons());
+          count({ counting: true });
+          count({ ...stored, counting: true });
+          check(stats() === '6 PDFs · 8.2 MB · checking what can be removed…', stats());
+          check(shownButtons() === 'Clean Up Now (off)', shownButtons());
+          count({ ...stored, ...removable });
+          check(stats() === '6 PDFs · 8.2 MB · 2 removable (2.7 MB)', stats());
+          check(shownButtons() === 'Clean Up Now', shownButtons());
+          button(statsRow(), 'Clean Up Now').click();
+          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
+          count({ ...stored, ...removable, removableBuilds: 0, removableBytes: 0 });
+          check(stats() === '6 PDFs · 8.2 MB · none removable', stats());
+          check(shownButtons() === 'Clean Up Now (off)', shownButtons());
+        },
+      );
+
+      scenario(
+        'KF-D124 v14: a setting changed and a name half typed while the PDFs are counted stay when the numbers arrive',
+        async () => {
+          clearPosted();
+          show(unasked());
+          button(statsRow(), ASK).click();
           const mode = app.querySelector('select[aria-label="Cleanup"]');
           change(mode, 'manual');
           check(posted('settings.archive')[0]?.value === 'manual', 'the change was not sent');
           const name = app.querySelector('input[placeholder="reviewer"]');
           name.focus();
           document.execCommand('insertText', false, 'Review');
-          count(counts);
+          count({ ...stored, counting: true });
+          count({ ...stored, ...removable });
           check(stats().startsWith('6 PDFs'), stats());
           check(mode.isConnected && mode.value === 'manual', `cleanup: ${mode.value}`);
           check(
@@ -527,16 +553,25 @@
       );
 
       scenario(
-        'KF-D124 v10: PDFs that cannot be counted: the page works and says why, and Clean Up Now is off',
+        'KF-D124 v15: PDFs that cannot be counted: the row says why and offers to try again, and the page works',
         async () => {
           clearPosted();
-          show(uncounted());
+          show(unasked());
           count({ countError: 'EACCES: permission denied' });
           check(
             stats() === 'The stored PDFs could not be counted: EACCES: permission denied',
             stats(),
           );
-          check(button(app, 'Clean Up Now').disabled, 'offered without a count');
+          check(shownButtons() === 'Try Again', shownButtons());
+          count({ ...stored, countError: 'EACCES: permission denied' });
+          check(
+            stats() ===
+              '6 PDFs · 8.2 MB · what can be removed could not be checked: EACCES: permission denied',
+            stats(),
+          );
+          button(statsRow(), 'Try Again').click();
+          check(posted('settings.countArchive').length === 1, 'the press was not sent');
+          check(stats() === 'Counting stored PDFs…', stats());
           change(role(rows()[1]), 'main');
           check(posted('settings.documentRole').length === 1, 'the page does not save');
         },
