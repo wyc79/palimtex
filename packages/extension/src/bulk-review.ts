@@ -2,7 +2,7 @@ import {
   type EventActor,
   type Revision,
   acceptRevisions,
-  assertUtf8Files,
+  assertLettersKept,
   checkRevisionsAgainstDisk,
   commentsAnsweredBy,
   deleteComment,
@@ -14,7 +14,6 @@ import {
   readCurrentState,
   rejectRevision,
   resolveComment,
-  textFilesChangedBy,
 } from '@palimtex/core';
 
 /** One-click review actions over the comments or suggestions a view is showing. */
@@ -99,7 +98,10 @@ export async function runBulkReview(
     const targets = ids.filter((id) => fresh.revisions.get(id)?.status === 'pending');
     if (targets.length === 0) return 0;
     // Before the question: all of them or none, and these cannot be.
-    assertUtf8Files(projectRoot, textFilesChangedBy(targets.map((id) => fresh.revisions.get(id)!)));
+    assertLettersKept(
+      projectRoot,
+      targets.map((id) => fresh.revisions.get(id)!),
+    );
     const skipped = ids.filter((id) => fresh.revisions.get(id)?.status === 'conflicting').length;
     // Already in the file (KF D25): nothing to write; closed on their cards instead.
     const applied = ids.filter((id) => isAlreadyApplied(fresh.revisions.get(id))).length;

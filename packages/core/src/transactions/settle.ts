@@ -17,8 +17,8 @@ import {
   replyComment,
   resolveComment,
   restoreOf,
-  textFilesChangedBy,
 } from '../revisions/index.js';
+import { paperTextTest } from '../revisions/letters.js';
 import { readCommentThreads } from '../revisions/thread.js';
 import type { Comment, Restores, Revision } from '../revisions/types.js';
 import {
@@ -282,7 +282,10 @@ export function restoreChange(
     );
   }
   // Neither PalimTeX nor an agent asked to could change it.
-  assertUtf8Files(root, textFilesChangedBy([rev]));
+  assertUtf8Files(root, [
+    ...rev.sourceOps.map((op) => op.relPath),
+    ...rev.assetOps.map((op) => op.targetRelPath).filter(paperTextTest(root)),
+  ]);
   const restores: Restores = { revisionId, kind };
   const ops = rev.assetOps.length === 0 ? opsPuttingBack(root, rev, kind) : undefined;
   if (ops) {

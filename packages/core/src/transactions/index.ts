@@ -22,8 +22,8 @@ import {
   isProposedRevision,
   readCurrentState,
   revisionsToAccept,
-  textFilesChangedBy,
 } from '../revisions/index.js';
+import { assertLettersKept } from '../revisions/letters.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
 import { type SourceOp, transformOp } from '../source/ops.js';
@@ -33,7 +33,6 @@ import { writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   NotUtf8Error,
   type PaperText,
-  assertUtf8Files,
   decodePaperText,
   encodePaperText,
   readPaperText,
@@ -441,7 +440,7 @@ export function acceptRevisions(
 
   const expand = () => revisionsToAccept(readCurrentState(root), revisionIds);
   // Before anything is recorded or written, and for all of them: never half a decision.
-  assertUtf8Files(root, textFilesChangedBy(expand().filter(isChangingRevision)));
+  assertLettersKept(root, expand().filter(isChangingRevision));
   // Check the suggestions against the files as they are now: one whose text moved follows it;
   // one whose text, or the text around an insertion, changed is marked conflicting instead of
   // being applied to the wrong place.

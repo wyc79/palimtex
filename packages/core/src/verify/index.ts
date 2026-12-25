@@ -45,9 +45,9 @@ import {
   type ProjectRootConfig,
   findRootTexForFile,
   getProjectRootConfig,
-  listNotUtf8Files,
   listProjectRoots,
 } from '../project/roots.js';
+import { listNotUtf8Files } from '../project/encodings.js';
 import {
   createBuildJobDir,
   removeBuildJobDir,
@@ -1200,7 +1200,7 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       details: { revisionIds: conflict.revisionIds },
     });
   }
-  const notUtf8 = listNotUtf8Files(absRoot);
+  const notUtf8 = listNotUtf8Files(absRoot, { styles: true });
   if (notUtf8.length > 0) {
     findings.push({
       severity: 'warning',

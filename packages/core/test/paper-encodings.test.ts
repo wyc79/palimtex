@@ -117,7 +117,7 @@ function refused(dir: string, files: string[], step: () => unknown): string {
   expect(error?.code).toBe('FILE_NOT_UTF8');
   expect(error?.exitCode).toBe(2);
   for (const file of files) expect(error?.message).toContain(file);
-  expect(error?.message).toMatch(/not saved as UTF-8.*save .* as UTF-8/s);
+  expect(error?.message).toMatch(/not saved as UTF-8.*save[ds]? .*as UTF-8/is);
   expect(everyFile(dir)).toEqual(before);
   return error!.message;
 }
@@ -330,6 +330,106 @@ describe('a staged session on a paper that is not UTF-8', () => {
       revisions.map((rev) => rev.revisionId),
     );
     expect(bytes(dir, 'table.csv')).toEqual(data);
+  });
+});
+
+describe('a file of the paper that is no .tex or .bib', () => {
+  const TIKZ = '\\node at (0,0) {Le café fermé};\n';
+  const CSV = 'lieu;état\ncafé;fermé\nmarché;ouvert\n';
+  const STYLE = '% Style de Zoë\n\\newcommand{\\lieu}{café}\n';
+  /** The paper with a drawing it reads, a table a program reads, a picture and its own package. */
+  const start = (encoding: Encoding = 'latin1') => {
+    const dir = tempDir();
+    writePaper(dir, 'utf8');
+    const main = mainTex('utf8')
+      .replace('\\begin{document}', '\\usepackage{local}\n\\begin{document}')
+      .replace('\\input{plain}', '\\input{plain}\n\\input{figs/plot.tikz}');
+    fs.mkdirSync(path.join(dir, 'figs'));
+    const files = {
+      'main.tex': Buffer.from(main),
+      'figs/plot.tikz': encodeAs(encoding, TIKZ),
+      'data.csv': encodeAs(encoding, CSV),
+      'local.sty': encodeAs(encoding, STYLE),
+      'photo.eps': encodeAs('latin1', '%!PS-Adobe\n%%Title: café\n'),
+    };
+    for (const [file, now] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), now);
+    initProject(dir);
+    return { dir, files };
+  };
+  /** What an editor that takes every file for UTF-8 saves: the letters it could not read are gone. */
+  const readAsUtf8 = (now: Buffer) => Buffer.from(now.toString('utf8'), 'utf8');
+  const staged = (dir: string, file: string, now: Buffer) => {
+    const other = path.join(tempDir(), path.basename(file));
+    fs.writeFileSync(other, now);
+    return stageAsset(dir, other, file, 'replace_asset');
+  };
+
+  for (const file of ['figs/plot.tikz', 'data.csv', 'local.sty'] as const) {
+    it(`${file}: a session that saved it as UTF-8, its letters lost or not, is refused`, () => {
+      const { dir, files } = start();
+      const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+      const before = files[file];
+      for (const now of [readAsUtf8(before), Buffer.from(before.toString('latin1'), 'utf8')]) {
+        fs.writeFileSync(path.join(stagingDir, file), now);
+        refused(dir, [file], () => captureSession(dir, agent, session.sessionId));
+      }
+      expect(bytes(dir, file)).toEqual(before);
+    });
+
+    it(`${file}: nothing is put in its place, when it is suggested or when it is accepted`, () => {
+      const { dir, files } = start();
+      const lost = readAsUtf8(files[file]);
+      const input = {
+        revisions: [{ assetOps: [staged(dir, file, lost)], explanation: 'drawn anew' }],
+      };
+      refused(dir, [file], () => proposeRevisions(dir, agent, input));
+
+      // Suggested while the file was UTF-8, and saved in another form since.
+      const now = files[file];
+      fs.writeFileSync(path.join(dir, file), now.toString('latin1'));
+      const [rev] = proposeRevisions(dir, agent, input).revisions;
+      fs.writeFileSync(path.join(dir, file), now);
+      refused(dir, [file], () => acceptRevisions(dir, person, [rev!.revisionId]));
+    });
+  }
+
+  it('a table changed in its own form, a new file and a picture are taken whole', () => {
+    const { dir, files } = start();
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    const made = {
+      'data.csv': spliced(files['data.csv'], 'ouvert', 'fini'),
+      'new.csv': encodeAs('latin1', CSV),
+      'photo.eps': Buffer.from('%!PS-Adobe\n%%Title: coffee\n'),
+    };
+    for (const [file, now] of Object.entries(made)) {
+      fs.writeFileSync(path.join(stagingDir, file), now);
+    }
+    const { revisions } = captureSession(dir, agent, session.sessionId);
+    acceptRevisions(
+      dir,
+      person,
+      revisions.map((rev) => rev.revisionId),
+    );
+    for (const [file, now] of Object.entries(made)) expect(bytes(dir, file)).toEqual(now);
+  });
+
+  it('one that is UTF-8 is not replaced by one that is not, when the paper reads it', () => {
+    const { dir, files } = start('utf8');
+    const now = encodeAs('latin1', TIKZ);
+    const assetOps = [staged(dir, 'figs/plot.tikz', now)];
+    refused(dir, ['figs/plot.tikz'], () =>
+      proposeRevisions(dir, agent, { revisions: [{ assetOps, explanation: 'drawn anew' }] }),
+    );
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    fs.writeFileSync(path.join(stagingDir, 'figs/plot.tikz'), now);
+    refused(dir, ['figs/plot.tikz'], () => captureSession(dir, agent, session.sessionId));
+    expect(bytes(dir, 'figs/plot.tikz')).toEqual(files['figs/plot.tikz']);
+  });
+
+  it('verify names a drawing and a package the paper reads', () => {
+    const { dir } = start();
+    const [found] = verifyProject(dir).findings.filter((f) => f.code === 'FILE_NOT_UTF8');
+    expect(found!.details?.relPaths).toEqual(['figs/plot.tikz', 'local.sty']);
   });
 });
 

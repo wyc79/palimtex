@@ -11,7 +11,7 @@ import {
   readProjectConfig,
 } from './index.js';
 import { stripCommentsFromText } from './strip-comments.js';
-import { decodePaperText, readPaperText } from '../util/paper-text.js';
+import { readPaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 
 /** A top-level LaTeX document the project compiles on its own (e.g. main text, supplement). */
@@ -190,35 +190,6 @@ export function listProjectRoots(projectRoot: string): ProjectRootConfig[] {
     }));
   }
   return [{ path: discoverRootTex(projectRoot).rootTex, role: 'main' }];
-}
-
-/**
- * The `.tex` and `.bib` files the project's documents read that are not UTF-8: PalimTeX reads them
- * and refuses to change them (`NotUtf8Error`). Project-relative, sorted; a file that cannot be read
- * is left out. `readers` serve the files without blocking (default: from disk).
- */
-export function listNotUtf8Files(
-  projectRoot: string,
-  readers: {
-    isUtf8: (absFile: string) => boolean;
-    readText?: (absFile: string) => string;
-  } = { isUtf8: (absFile) => decodePaperText(fs.readFileSync(absFile)).exact },
-): string[] {
-  const absRoot = path.resolve(projectRoot);
-  const files = new Set(
-    listProjectRoots(absRoot).flatMap((root) => {
-      const graph = buildTexGraph(absRoot, root.path, readers.readText);
-      return [...graph.files.map((file) => file.relPath), ...graph.bibFiles];
-    }),
-  );
-  return [...files].sort().filter((relPath) => {
-    try {
-      return !readers.isUtf8(path.join(absRoot, relPath));
-    } catch (error) {
-      if (error instanceof FileNotReadYet) throw error;
-      return false;
-    }
-  });
 }
 
 /** The root document a file belongs to. */

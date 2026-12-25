@@ -316,11 +316,12 @@ export {
   type UntrackedPdfRecord,
   type UntrackedPdfSeen,
 } from './pdf/untracked-pdfs.js';
+export { listNotUtf8Files } from './project/encodings.js';
+export { assertLettersKept, type PaperChange } from './revisions/letters.js';
 export {
   findRootTexForFile,
   getProjectRootConfig,
   isBackupLikeDir,
-  listNotUtf8Files,
   listProjectRoots,
   rootRoleFromName,
   scanRootCandidates,
@@ -374,7 +375,6 @@ export {
   formatRevisionDiff,
   getDependencyGroup,
   revisionsToAccept,
-  textFilesChangedBy,
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,

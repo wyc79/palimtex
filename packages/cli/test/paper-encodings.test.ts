@@ -12,6 +12,7 @@ import {
   type Encoding,
   PASSAGE,
   RESULTS_TEX,
+  encodeAs,
   everyFile,
   spliced,
   writePaper,
@@ -118,6 +119,15 @@ describe('the CLI on a paper that is not UTF-8', () => {
     const named = findings.filter((finding) => finding.code === 'FILE_NOT_UTF8');
     expect(named).toHaveLength(1);
     expect(named[0]).toMatchObject({ severity: 'warning', details: { relPaths: files } });
+  });
+
+  it('status names the paper’s own package too, but not TeX Live’s', () => {
+    const { dir } = paper('utf8');
+    const main = path.join(dir, 'main.tex');
+    const text = fs.readFileSync(main, 'utf8');
+    fs.writeFileSync(main, text.replace('\\begin{', '\\usepackage{amsmath,local}\n\\begin{'));
+    fs.writeFileSync(path.join(dir, 'local.sty'), encodeAs('latin1', '% Style de Zoë\n'));
+    expect(runCli(dir, 'status').data).toMatchObject({ notUtf8: { files: ['local.sty'] } });
   });
 
   it('a healthy paper hears nothing of it, and a byte-order mark is no part of what is quoted', () => {

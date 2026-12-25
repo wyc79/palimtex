@@ -533,7 +533,7 @@ function layoutStatus(root: string): Record<string, unknown> {
 /** The paper's files that can be read and not changed, and why, for `status`; nothing when none. */
 function notUtf8Status(root: string): { notUtf8?: { files: string[]; message: string } } {
   try {
-    const files = listNotUtf8Files(root);
+    const files = listNotUtf8Files(root, { styles: true });
     return files.length > 0 ? { notUtf8: { files, message: notUtf8Notice(files) } } : {};
   } catch {
     return {}; // no document to look at; status says so elsewhere

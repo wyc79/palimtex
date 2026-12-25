@@ -58,13 +58,8 @@ import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './
 import { withoutMark } from '../util/encoding.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
-import {
-  type PaperText,
-  assertUtf8Files,
-  decodePaperText,
-  readPaperText,
-} from '../util/paper-text.js';
-import { isTextInputFile } from '../snapshots/index.js';
+import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
+import { assertLettersKept } from './letters.js';
 import type {
   AssetOp,
   BatchConflict,
@@ -1028,21 +1023,6 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
   }
 }
 
-/**
- * The paper's text files that suggestions change: what must be UTF-8 (`assertUtf8Files`) before
- * they are recorded or accepted. Figures are taken whole, as bytes.
- */
-export function textFilesChangedBy(
-  revisions: Iterable<Pick<ProposeRevisionItemInput, 'sourceOps' | 'assetOps'>>,
-): string[] {
-  return [...revisions].flatMap(({ sourceOps = [], assetOps = [] }) => [
-    ...sourceOps.map((op) => toPosix(op.relPath)),
-    ...assetOps
-      .filter((op) => op.kind !== 'reference_existing' && isTextInputFile(op.targetRelPath))
-      .map((op) => toPosix(op.targetRelPath)),
-  ]);
-}
-
 /** An op that creates its file (made against empty text). */
 function createsFile(op: SourceOp): boolean {
   return (
@@ -1426,7 +1406,7 @@ function buildProposedDrafts(
     refuseAddedNoteMarkers(input.revisions.flatMap((item) => item.sourceOps ?? []));
   }
 
-  assertUtf8Files(root, textFilesChangedBy(input.revisions));
+  assertLettersKept(root, input.revisions);
 
   const batchId = nextId(state, 'batch');
   const origin: BatchOrigin =

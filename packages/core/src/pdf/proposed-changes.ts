@@ -122,7 +122,7 @@ export function applyRevisionsToFileText(
 /**
  * {@link applyRevisionsToFileText} on a file's bytes, for the copies builds compile: its
  * byte-order mark stays, and a file that is not UTF-8 comes back as it is, its suggestions left out
- * (`notUtf8FilesChangedBy` names them).
+ * (a render says so).
  */
 export function applyRevisionsToFileBytes(
   projectRoot: string,

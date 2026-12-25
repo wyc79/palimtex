@@ -17,6 +17,7 @@ import {
   readCurrentState,
   refuseAddedNoteMarkers,
 } from '../revisions/index.js';
+import { isPictureFile, paperTextTest } from '../revisions/letters.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
@@ -120,21 +121,6 @@ const TEX_BUILD_EXTS = new Set([
   '.xdv',
   '.dvi',
 ]);
-const BINARY_EXTS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.pdf',
-  '.eps',
-  '.tiff',
-  '.bmp',
-  '.ico',
-  '.zip',
-  '.gz',
-]);
-
 /** Every root document's PDF (project-relative): main and supplements alike. */
 function rootPdfPaths(absRoot: string): string[] {
   try {
@@ -158,7 +144,7 @@ function isIgnoredArtifact(relPosix: string): boolean {
  * text would not give back its bytes, such as a table saved as Latin-1.
  */
 function isBinaryContent(filePath: string, buf: Buffer): boolean {
-  if (BINARY_EXTS.has(path.extname(filePath).toLowerCase())) return true;
+  if (isPictureFile(filePath)) return true;
   return !isTextInputFile(filePath) && !decodePaperText(buf).exact;
 }
 
@@ -179,17 +165,35 @@ function onlyMarkDiffers(baseline: SessionBaseline, rel: string, buf: Buffer): b
 
 /**
  * Refuse to capture a change to a text file of the paper that is not UTF-8, in the paper or as the
- * session's copy is saved now: read as text, its letters would be lost. Nothing is captured.
+ * session's copy is saved now, and to another file the session made UTF-8 of: its letters would be
+ * lost, if they are not already. Nothing is captured.
  */
 function assertCapturable(
   absRoot: string,
   stagingDir: string,
   baseline: SessionBaseline,
-  changed: readonly string[],
+  diff: SessionStatusDiff,
 ): void {
-  const inPaper = changed.filter(
-    (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
+  const isPaperText = paperTextTest(absRoot);
+  const whole = diff.modifiedBinary.filter((rel) => !isPictureFile(rel) && !isPaperText(rel));
+  const changed = [
+    ...diff.modifiedText,
+    ...diff.addedText,
+    ...diff.deletedText,
+    ...diff.modifiedBinary.filter(isPaperText),
+    ...diff.addedBinary.filter(isTextInputFile),
+  ];
+  const madeUtf8 = whole.filter(
+    (rel) =>
+      !baselineIsUtf8(baseline, rel) &&
+      decodePaperText(fs.readFileSync(path.join(stagingDir, rel))).exact,
   );
+  const inPaper = [
+    ...changed.filter(
+      (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
+    ),
+    ...madeUtf8,
+  ];
   if (inPaper.length > 0) {
     throw new NotUtf8Error(
       inPaper,
@@ -616,13 +620,7 @@ export function captureSession(
   const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, sessionRecord);
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
 
-  assertCapturable(absRoot, stagingDir, baseline, [
-    ...diff.modifiedText,
-    ...diff.addedText,
-    ...diff.deletedText,
-    // A session started by an earlier version took the paper's UTF-16 files as binary ones.
-    ...[...diff.modifiedBinary, ...diff.addedBinary].filter(isTextInputFile),
-  ]);
+  assertCapturable(absRoot, stagingDir, baseline, diff);
 
   const opsByFile = new Map<string, SourceOp[]>();
   // Places are those of the text without a byte-order mark; accepting keeps the file's.

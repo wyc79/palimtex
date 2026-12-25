@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { DOCUMENT_CLASS_RE, PACKAGE_RE } from '../project/encodings.js';
 import { findTexIncludes, resolveTexGraphPath } from '../project/index.js';
 import { getProjectRootConfig } from '../project/roots.js';
 import { blankCommentsInText } from '../project/strip-comments.js';
@@ -263,8 +264,6 @@ function blankEngineConditionals(text: string): string {
   return out;
 }
 
-const PACKAGE_RE = /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g;
-const DOCUMENT_CLASS_RE = /\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g;
 const BEGIN_DOCUMENT_RE = /\\begin\s*\{document\}/;
 
 interface PackageHit {
