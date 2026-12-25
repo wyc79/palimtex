@@ -997,6 +997,56 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     expect(told().at(-1)).toBe(true);
   });
 
+  it('KF-D127 v19: both views light the places of the open cards, also one drawn again, until none is open', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const lit = (posted: Array<{ type: string }>) =>
+      posted
+        .filter((msg) => msg.type === 'review.lit' || msg.type === 'pdf.lit')
+        .map((msg) => (msg as { places?: Array<{ id: string }> }).places!.map(({ id }) => id));
+    const both = () => [lit(views.doc.posted).at(-1), lit(views.pdf.posted).at(-1)];
+    await views.sidebar.send({ type: 'sidebar.ready' });
+    expect(both()).toEqual([undefined, undefined]);
+
+    const comment = createComment(root, human, { body: 'Which?', anchor: span(root, 'invented') });
+    const place = { kind: 'comment', id: comment.commentId, ...span(root, 'invented') };
+    const change = { kind: 'revision', id: 'REV-001', ...span(root, 'review') };
+    const open = (...places: unknown[]) =>
+      views.sidebar.send({ type: 'review.lit', projectRoot: root, places });
+    await open(place);
+    await vi.waitFor(() => expect(both()).toEqual([[comment.commentId], [comment.commentId]]));
+    await open(place, change);
+    await vi.waitFor(() =>
+      expect(both()).toEqual([
+        [comment.commentId, 'REV-001'],
+        [comment.commentId, 'REV-001'],
+      ]),
+    );
+    // A view that starts again (a reload, its tab closed and opened) is told what is open.
+    views.doc.posted.length = 0;
+    views.pdf.posted.length = 0;
+    await views.doc.send({ type: 'ready' });
+    await views.pdf.send({ type: 'pdf.ready' });
+    await vi.waitFor(() =>
+      expect(both()).toEqual([
+        [comment.commentId, 'REV-001'],
+        [comment.commentId, 'REV-001'],
+      ]),
+    );
+    // Another project's cards are not this one's, nor is a note stored in a PDF.
+    await views.sidebar.send({ type: 'review.lit', projectRoot: '/elsewhere', places: [place] });
+    await vi.waitFor(() => expect(both()).toEqual([[], []]));
+    await open({ kind: 'comment', id: 'n1', pdfNote: true }, change);
+    await vi.waitFor(() => expect(both()).toEqual([['REV-001'], ['REV-001']]));
+    await open();
+    await vi.waitFor(() => expect(both()).toEqual([[], []]));
+    // The list itself started again: no card is open in it.
+    await open(change);
+    await vi.waitFor(() => expect(both()).toEqual([['REV-001'], ['REV-001']]));
+    await views.sidebar.send({ type: 'sidebar.ready' });
+    await vi.waitFor(() => expect(both()).toEqual([[], []]));
+  });
+
   it('opens the sidebar when it was never shown, and reveals the card once it is ready', async () => {
     const { root } = sidebarProject();
     activate(makeContext(root));

@@ -33,6 +33,8 @@ import {
   readProjectConfig,
   hasPendingRedlineChanges,
   importExternalPdfAnnotations,
+  isChangingRevision,
+  isClosedComment,
   listNativePdfNotes,
   listPdfBuildSummaries,
   listPdfBuilds,
@@ -88,6 +90,7 @@ import {
   proposedPdfSuggestions,
   rejectRevision,
 } from '@palimtex/core';
+import type { LitPlace } from '@palimtex/webview-doc';
 import {
   type PdfBuildFailure,
   type PdfCheckpoint,
@@ -436,6 +439,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private agentSettleMs = AGENT_SETTLE_MS;
   /** Whether the review sidebar is in sight. */
   private reviewInSight = false;
+  /** What the cards open in the review sidebar are about (KF D127). */
+  private lit: { projectRoot: string; places: readonly LitPlace[] } = {
+    projectRoot: '',
+    places: [],
+  };
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
     return renderPdfAsync(projectRoot, opts);
@@ -485,6 +493,34 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   private postReviewShown(entry: ManagedPdfPanel): void {
     const msg: PdfHostToWebviewMessage = { type: 'pdf.reviewShown', shown: this.reviewInSight };
+    void entry.panel.webview.postMessage(msg);
+  }
+
+  /** Lights every place of the cards open in the review sidebar, and no other (KF D127). */
+  light(projectRoot: string, places: readonly LitPlace[]): void {
+    if (places.length === 0 && this.lit.places.length === 0) return;
+    this.lit = { projectRoot, places };
+    const state = places.length > 0 ? this.readStateSafe(projectRoot) : createInitialState();
+    const hasMark = ({ kind, id }: LitPlace) =>
+      kind === 'comment'
+        ? !isClosedComment(state.comments.get(id))
+        : isChangingRevision(state.revisions.get(id));
+    for (const entry of [...this.projectPanels.values(), ...this.customPanels]) {
+      this.postLit(entry);
+      // A resolved or settled one has no mark on the pages: its place is looked up and sent.
+      if (!entry.readerMode && !this.litIn(entry).every(hasMark)) void this.postStateUpdate(entry);
+    }
+  }
+
+  /** The lit places a view can show: its project's, or the notes of the PDF the sidebar lists. */
+  private litIn(entry: ManagedPdfPanel): LitPlace[] {
+    if (path.resolve(entry.projectRoot) !== path.resolve(this.lit.projectRoot)) return [];
+    if (entry.readerMode && entry !== this.lastReader) return [];
+    return this.lit.places.filter((place) => Boolean(place.pdfNote) === Boolean(entry.readerMode));
+  }
+
+  private postLit(entry: ManagedPdfPanel): void {
+    const msg: PdfHostToWebviewMessage = { type: 'pdf.lit', places: this.litIn(entry) };
     void entry.panel.webview.postMessage(msg);
   }
 
@@ -625,6 +661,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       state,
       me: this.callbacks.resolveAuthor().name,
       comments: picked.comments.shown,
+      lit: this.litIn(entry),
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
       pdfBytes: (file) => this.bytesOf(entry.projectRoot, file),
@@ -825,6 +862,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       switch (msg.type) {
         case 'pdf.ready':
           this.postReviewShown(entry);
+          if (this.lit.places.length > 0) this.postLit(entry);
           await this.refreshReaderNotes(entry);
           await this.postLoad(entry);
           await this.postVersionState(entry);
@@ -1837,6 +1875,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               this.callbacks.watchProject?.(entry.projectRoot);
             }
             this.postReviewShown(entry);
+            if (this.lit.places.length > 0) this.postLit(entry);
             await this.postLoad(entry);
             await this.postVersionState(entry);
             await this.postPendingReveal(entry);
@@ -2576,11 +2615,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const entry = this.panelInFront(projectRoot);
     if (!entry) return false;
     const { overlays } = await this.pinsAndModes(entry, undefined, { recordOlderComments: false });
-    const pin = overlays.find(
-      'revisionId' in card
-        ? (candidate) => candidate.id === card.revisionId && candidate.kind === 'revision'
-        : (candidate) => candidate.id === card.commentId && candidate.kind !== 'revision',
-    );
+    const pin = overlays
+      .filter((candidate) => !candidate.unmarked)
+      .find(
+        'revisionId' in card
+          ? (candidate) => candidate.id === card.revisionId && candidate.kind === 'revision'
+          : (candidate) => candidate.id === card.commentId && candidate.kind !== 'revision',
+      );
     if (!pin) return false;
     this.postReveal(entry, { page: pin.page, rects: pin.rects, ...card });
     return true;

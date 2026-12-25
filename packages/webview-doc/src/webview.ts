@@ -85,11 +85,17 @@ import type {
   EditorCommandName,
   EditorMode,
   HostToWebviewMessage,
+  LitPlace,
   ViewMode,
   WebviewToHostMessage,
 } from './protocol.js';
 import { palimtexSchema } from './schema.js';
-import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
+import {
+  type PreviewCommentRange,
+  buildSuggestionDecorations,
+  isDrawnRevision,
+  litDecorations,
+} from './structural-decorations.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
@@ -1244,6 +1250,44 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let isPointerDraggingInEditor = false;
   let viewReady = false;
 
+  /** What the cards open in Review are about: lit until the host says otherwise (KF D127). */
+  let litPlaces: readonly LitPlace[] = [];
+  // A suggestion is drawn as marks, cards and badges that all carry its id: a rule on the id lights
+  // them, and holds however often the editor draws them again.
+  const litSuggestions = document.createElement('style');
+  document.head.append(litSuggestions);
+  /** Where the lit comments are now, and the suggestions the text shows no mark for. */
+  const litSpans = (): Array<{ relPath?: string; from: number; to: number }> =>
+    litPlaces.flatMap((place) => {
+      if (place.kind === 'revision') {
+        const rev = currentRevisions.find((r) => r.revisionId === place.id);
+        if (rev && isDrawnRevision(rev, currentViewMode)) return [];
+      }
+      const open =
+        place.kind === 'comment' &&
+        currentComments.find((c) => c.commentId === place.id && isActionableComment(c));
+      const dragged = previewCommentRange?.commentId === place.id ? previewCommentRange : undefined;
+      const { relPath, from, to } = open ? { ...anchorSpan(open.anchor), ...dragged } : place;
+      return from === undefined || to === undefined || to <= from ? [] : [{ relPath, from, to }];
+    });
+  const light = (places: readonly LitPlace[]): void => {
+    const isChosen = (place: LitPlace) => place.id === activeCommentId;
+    // A comment whose card was folded is not the chosen one either: its handles go too.
+    if (litPlaces.some(isChosen) && !places.some(isChosen)) activeCommentId = null;
+    litPlaces = places;
+    // The outermost of a suggestion's marks only: a badge inside a lit block is lit with it.
+    const marks = places
+      .filter((place) => place.kind === 'revision')
+      .map((place) => `[data-revision-id="${CSS.escape(place.id)}"]`)
+      .map((mark) => `.palimtex-editor-pane ${mark}:not(${mark} *)`);
+    litSuggestions.textContent =
+      marks.length === 0
+        ? ''
+        : `${marks.join(', ')} { box-shadow: var(--palimtex-lit); box-decoration-break: clone; -webkit-box-decoration-break: clone; }`;
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    refreshTableCommentHighlights();
+  };
+
   // Comment drafts (KF D21): text typed in the comment box is never thrown away without asking.
   // It is kept per selection in the view's saved state and by the host (`drafts.changed`),
   // marked in the text while its box is closed, and back in the box from the mark, the same
@@ -2101,6 +2145,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
         decorations: (state) => DecorationSet.create(state.doc, layoutDecorations(state.doc)),
       },
     }),
+    new Plugin({
+      props: {
+        decorations: ({ doc }) => {
+          const here = litSpans().filter((span) => span.relPath === currentRelPath);
+          return DecorationSet.create(doc, litDecorations(doc, currentProj, here));
+        },
+      },
+    }),
     createCommandCompositionPlugin({
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
@@ -2337,6 +2389,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const refreshTableCommentHighlights = () => {
     const openComments = currentComments.filter((c) => isActionableComment(c));
+    const lit = litSpans();
     editorHost
       .querySelectorAll<HTMLElement>('.palimtex-table-cell, .palimtex-math-block')
       .forEach((cell) => {
@@ -2350,6 +2403,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const cellTo = st > sf ? st : rt;
         let hasAny = false;
         let hasActive = false;
+        const isLit = lit.some(
+          (span) => span.relPath === cellRel && span.to > cellFrom && span.from < cellTo,
+        );
 
         if (Number.isFinite(cellFrom) && Number.isFinite(cellTo) && cellTo > cellFrom) {
           for (const cmt of openComments) {
@@ -2378,6 +2434,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           isMath ? 'palimtex-math-block-commented-active' : 'palimtex-table-cell-commented-active',
           hasActive,
         );
+        cell.classList.toggle('palimtex-lit', isLit);
       });
   };
 
@@ -3369,6 +3426,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       } else if (msg.type === 'todo.compose') {
         composeTodo(msg.todoType);
+      } else if (msg.type === 'review.lit') {
+        light(msg.places);
       } else if (msg.type === 'reveal.range') {
         if (msg.relPath !== currentRelPath) return;
         if (msg.commentId) {

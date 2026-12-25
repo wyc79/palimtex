@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { type Comment, type Revision, makeOp } from '@palimtex/core';
-import { buildSuggestionDecorations, projectLatexToDoc } from '@palimtex/webview-doc';
+import {
+  buildSuggestionDecorations,
+  litDecorations,
+  projectLatexToDoc,
+} from '@palimtex/webview-doc';
 
 const SOURCE = [
   '\\section{Findings}\\label{sec:findings}',
@@ -137,5 +141,36 @@ describe('comments on a figure (#1)', () => {
     expect(node?.type.attrs).toMatchObject({ 'data-comment-id': 'C001' });
     expect(node?.type.attrs?.class).toContain('palimtex-comment-highlight');
     expect(node?.type.attrs?.class).toContain('palimtex-block-commented');
+  });
+});
+
+describe('KF-D127 what an open card is about, lit in the text', () => {
+  const source = SOURCE.replace(
+    '\\begin{figure}',
+    '\\begin{tabular}{ll}\nPress & Forty \\\\\n\\end{tabular}\n\nNight shifts were calm.\n\n\\begin{figure}',
+  );
+  const proj = projectLatexToDoc(source);
+  /** What is lit for the source from the start of `first` to the end of `last`. */
+  const litFrom = (first: string, last = first) => {
+    const span = { from: source.indexOf(first), to: source.indexOf(last) + last.length };
+    return (litDecorations(proj.doc, proj, [span]) as unknown as Found[]).map(({ from, to }) => {
+      const block = proj.doc.resolve(from).nodeAfter;
+      return block?.isBlock && from + block.nodeSize === to
+        ? block.type.name
+        : proj.doc.textBetween(from, to, ' ', ' ');
+    });
+  };
+
+  it('v21: its words, over two paragraphs too, and a figure as a whole', () => {
+    expect(litFrom('second layout')).toEqual(['second layout']);
+    expect(litFrom('\\begin{figure}', '\\end{figure}')).toContain('figure_block');
+    expect(litFrom('Night shifts', 'Timing setup')).toEqual(
+      expect.arrayContaining([expect.stringContaining('Night shifts'), 'figure_block']),
+    );
+  });
+
+  it('v22: one cell does not light its whole table; the whole table does', () => {
+    expect(litFrom('Press')).not.toContain('raw_latex_block');
+    expect(litFrom('\\begin{tabular}', '\\end{tabular}')).toContain('raw_latex_block');
   });
 });

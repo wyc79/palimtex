@@ -414,6 +414,62 @@
         },
       );
 
+      // Owner: "once I click on a certain change or comment, it should light up the place a little
+      // bit to make it easier to navigate and see": the host says which cards are open.
+      const isLit = (id) => pins(id).every((p) => p.classList.contains('pulse'));
+      const light = (...ids) =>
+        post({
+          type: 'pdf.lit',
+          places: ids.map((id) => ({ kind: id.startsWith('C') ? 'comment' : 'revision', id })),
+        });
+      const clickPage = async () => {
+        document
+          .querySelector('.ptx-pdf-page-wrap')
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await wait(60);
+      };
+      scenario(
+        'KF-D127 v17: a click on the page lets go of the handles, not of the light; that goes with the card',
+        async () => {
+          await post({ type: 'pdf.stateUpdate', overlays: overlays() });
+          await post({ type: 'pdf.reviewShown', shown: true });
+          await light('C001');
+          await post({ type: 'pdf.scrollTo', page: 1, rects: comment.rects, commentId: 'C001' });
+          check(document.querySelector('.ptx-pdf-handle'), 'chosen, it has no handles');
+          await clickPage();
+          check(isLit('C001'), 'its card is open and it is not lit');
+          check(!document.querySelector('.ptx-pdf-handle'), 'its handles stay');
+          await markAt('center');
+          check(!(await point()), 'open in Review, it is said over the paper too');
+          await light();
+          check(!isLit('C001'), 'lit after its card was folded');
+          check(await point(), 'folded, pointing at it says nothing');
+          await leave(pins('C001')[0]);
+        },
+      );
+
+      scenario(
+        'KF-D127 v18: a change opened on its comment’s card lights the words they share once, and the comment’s own when they are elsewhere',
+        async () => {
+          const answer = (rects) => ({
+            ...change,
+            id: 'REV-005',
+            rects,
+            quote: undefined,
+            change: { ...change.change, answers: [{ commentId: 'C001', body: comment.label }] },
+          });
+          await post({ type: 'pdf.stateUpdate', overlays: [comment, answer(comment.rects)] });
+          await light('C001');
+          check(isLit('C001') && !isLit('REV-005'), 'the comment’s card open: not its words');
+          await light('C001', 'REV-005');
+          check(isLit('REV-005') && !isLit('C001'), 'on the same words: two lights mixed');
+          await post({ type: 'pdf.stateUpdate', overlays: [comment, answer(change.rects)] });
+          check(isLit('REV-005') && isLit('C001'), 'elsewhere: only one of them is lit');
+          await light();
+          check(!isLit('REV-005') && !isLit('C001'), 'folded: still lit');
+        },
+      );
+
       finish();
     </script>
   </body>

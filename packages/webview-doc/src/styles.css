@@ -1286,3 +1286,42 @@ html,
   background: rgba(59, 130, 246, 0.9);
   color: #fff;
 }
+
+/*
+ * What a card open in the review sidebar is about (KF D127): a thin ring, the marks' own colours
+ * left as they are. A suggestion's marks get it by their id (`light` in webview.ts).
+ */
+.palimtex-editor-pane {
+  --palimtex-lit-ink: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 55%, transparent);
+  --palimtex-lit: 0 0 0 2px var(--palimtex-lit-ink);
+}
+
+.palimtex-editor-pane .palimtex-lit {
+  border-radius: 2px;
+  box-shadow: var(--palimtex-lit);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.palimtex-editor-pane .palimtex-lit .palimtex-lit {
+  box-shadow: none;
+}
+
+/* Inside a cell, whose neighbours would cover it; a comment's line under it stays. */
+.palimtex-editor-pane .palimtex-table-cell.palimtex-lit {
+  border-radius: 0;
+  box-shadow: inset 0 0 0 2px var(--palimtex-lit-ink);
+}
+
+.palimtex-editor-pane .palimtex-table-cell-commented.palimtex-lit {
+  box-shadow:
+    inset 0 -2px 0 rgba(250, 204, 21, 0.72),
+    inset 0 0 0 2px var(--palimtex-lit-ink);
+}
+
+.palimtex-editor-pane .palimtex-math-block-commented.palimtex-lit {
+  border-radius: 6px;
+  box-shadow:
+    inset 0 -2px 0 rgba(234, 179, 8, 0.72),
+    var(--palimtex-lit);
+}

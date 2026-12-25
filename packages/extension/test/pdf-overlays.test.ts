@@ -13,10 +13,12 @@ import {
   makeOp,
   proposeRevisions,
   readCurrentState,
+  rejectRevision,
   renderPdf,
   replyComment,
   type PdfRect,
 } from '@palimtex/core';
+import type { LitPlace } from '@palimtex/webview-doc';
 import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { notesToComments, notesToOverlays } from '../src/pdf-reader-mode.js';
 
@@ -286,6 +288,82 @@ describe('resolved and settled items stay off the PDF (KF D10)', () => {
     const drawn = (await resolvePdfOverlaysForState({ projectRoot: dir, state })).map((p) => p.id);
     expect(drawn.sort()).toEqual([open, openTodo, newer, reopened].sort());
   });
+});
+
+describe('KF-D127 "once I click on a certain change or comment, it should light up the place"', () => {
+  it('v20: a resolved comment and a settled change have a place on the PDF, and no mark, while their card is open', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-lit-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const alice = { kind: 'human' as const, name: 'alice' };
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const at = (words: string) => ({
+      relPath,
+      from: text.indexOf(words),
+      to: text.indexOf(words) + words.length,
+    });
+    const about = at('reconciling direct prose authoring');
+    const changed = at('explicit human approval');
+    const { commentId } = createComment(dir, alice, { body: 'Too long.', anchor: about });
+    resolveComment(dir, alice, commentId);
+    const onPage = createComment(dir, alice, {
+      body: 'Label the axes.',
+      anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [{ x: 80, y: 400, w: 180, h: 90 }] } },
+    }).commentId;
+    resolveComment(dir, alice, onPage);
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'agent' },
+      {
+        batchName: 'Clarify approval',
+        origin: 'agent_structured',
+        revisions: [
+          {
+            sourceOps: [
+              makeOp(text, relPath, changed.from, changed.to, 'direct human approval', 'replace'),
+            ],
+            explanation: 'Plainer',
+          },
+        ],
+      },
+    );
+    const { revisionId } = revisions[0]!;
+    rejectRevision(dir, alice, revisionId);
+
+    const rendered = renderPdf(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      persistShadowDir: true,
+    });
+    const pinsWith = async (lit: LitPlace[]) =>
+      resolvePdfOverlaysForState({
+        projectRoot: dir,
+        compileRoot: rendered.compileRoot,
+        shadowDir: rendered.shadowDir,
+        pdfPath: rendered.pdfPath,
+        synctexPath: rendered.synctexPath,
+        pdfBuildHash: rendered.pdfBuildHash,
+        state: readCurrentState(dir),
+        lit,
+      });
+    expect(await pinsWith([])).toEqual([]);
+    const pins = await pinsWith([
+      { kind: 'comment', id: commentId, ...about },
+      { kind: 'comment', id: onPage },
+      { kind: 'revision', id: revisionId, ...changed },
+    ]);
+    expect(pins.map((pin) => [pin.id, pin.page, pin.unmarked, pin.quote])).toEqual([
+      [commentId, 1, true, 'reconciling direct prose authoring'],
+      [onPage, 1, true, undefined],
+      [revisionId, 1, true, 'explicit human approval'],
+    ]);
+    expect(pins.every((pin) => pin.rects.length > 0)).toBe(true);
+    // Its words moved since it was resolved: where the card says they are now.
+    const [moved] = await pinsWith([{ kind: 'comment', id: commentId, ...changed }]);
+    expect(moved).toMatchObject({ from: changed.from, to: changed.to, unmarked: true });
+  }, 45_000);
 });
 
 describe('KF-D98 "The comment preview is only showing the first message. It\'s not showing the second"', () => {

@@ -371,8 +371,18 @@ body,
   background: rgba(250, 204, 21, 0.28) !important;
 }
 
-.ptx-pdf-pin-box.pulse {
+.ptx-pdf-pin-box.pulse,
+.ptx-pdf-point-pin.pulse {
   box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.75);
+}
+
+/* A lit place with no mark of its own to light (KF D127): resolved, settled, or marks hidden. */
+.ptx-pdf-lit-box {
+  position: absolute;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.75);
+  pointer-events: none;
+  z-index: 4;
 }
 
 .ptx-pdf-pin-tag {

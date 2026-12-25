@@ -9,7 +9,7 @@ import type {
   RoundRecord,
   VerifyReport,
 } from '@palimtex/core';
-import type { CommentDraft } from '@palimtex/webview-doc';
+import type { CommentDraft, LitPlace } from '@palimtex/webview-doc';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
@@ -459,6 +459,11 @@ export type SidebarWebviewToHostMessage =
       revisionId?: string;
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
+  /**
+   * The cards open in the review sidebar changed, or their words moved: every place they are about,
+   * which Document View and PDF View keep lit until the next one (KF D127). None: nothing is open.
+   */
+  | { type: 'review.lit'; projectRoot: string; places: LitPlace[] }
   | { type: 'history.search'; query: string }
   /** History's Revert or Bring back (KF D118): a change of the person's own, or their request. */
   | ({ type: 'history.restore'; revisionId: string } & RequestScope)

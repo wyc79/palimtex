@@ -4,6 +4,7 @@ export {
   type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
+  type LitPlace,
   type OutlineFile,
   type OutlineHeading,
   type SuggestSyncAction,
@@ -46,6 +47,7 @@ export {
 export {
   buildSuggestionDecorations,
   isDisplayEquationLatex,
+  litDecorations,
   type StructuralBadgeSpec,
   type SuggestionContentRenderer,
 } from './structural-decorations.js';
