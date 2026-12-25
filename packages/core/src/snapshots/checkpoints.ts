@@ -31,6 +31,7 @@ import {
   captureSourceSnapshot,
   computeSourceSnapshotIdentity,
   getSourceSnapshot,
+  isInVersionsOf,
 } from './index.js';
 
 /**
@@ -360,6 +361,8 @@ export interface NewCheckpointInput {
   /** The file whose text it only keeps: no PDF is built for it, but one kept already is used. */
   keptFile?: string;
   now?: Date;
+  /** How long to wait while another process writes the paper's history (default 3 s). */
+  lockTimeoutMs?: number | undefined;
 }
 
 /**
@@ -375,27 +378,32 @@ export function createCheckpoint(
   const at = (input.now ?? new Date()).toISOString();
   const note = input.note?.trim();
   let checkpointId = '';
-  transact(absRoot, actor, (state) => {
-    const name = checkName(state, input.name);
-    const documents = newDocuments(absRoot, state, input.documents).map((document) =>
-      // As earlier versions of PalimTeX know it, so that they build none either.
-      input.keptFile && !document.buildId
-        ? { ...document, pdfError: 'No PDF is made of a text that was only kept.' }
-        : document,
-    );
-    checkpointId = nextId(state, 'checkpoint');
-    const checkpoint: CheckpointRecord = {
-      checkpointId,
-      name,
-      ...(note ? { note } : {}),
-      kind: 'manual',
-      author: actor.name,
-      createdAt: at,
-      documents,
-      ...(input.keptFile ? { keptFile: input.keptFile } : {}),
-    };
-    return [{ type: 'checkpoint.created', at, payload: { checkpoint } }];
-  });
+  transact(
+    absRoot,
+    actor,
+    (state) => {
+      const name = checkName(state, input.name);
+      const documents = newDocuments(absRoot, state, input.documents).map((document) =>
+        // As earlier versions of PalimTeX know it, so that they build none either.
+        input.keptFile && !document.buildId
+          ? { ...document, pdfError: 'No PDF is made of a text that was only kept.' }
+          : document,
+      );
+      checkpointId = nextId(state, 'checkpoint');
+      const checkpoint: CheckpointRecord = {
+        checkpointId,
+        name,
+        ...(note ? { note } : {}),
+        kind: 'manual',
+        author: actor.name,
+        createdAt: at,
+        documents,
+        ...(input.keptFile ? { keptFile: input.keptFile } : {}),
+      };
+      return [{ type: 'checkpoint.created', at, payload: { checkpoint } }];
+    },
+    { timeoutMs: input.lockTimeoutMs },
+  );
   return readSummary(absRoot, checkpointId);
 }
 
@@ -415,20 +423,16 @@ export function addCheckpoint(
   return createCheckpoint(absRoot, actor, { ...input, documents });
 }
 
-/** How a document's version is captured, read through `readFile`. */
-function captureInputs(root: string, rootTex: string, readFile: ProjectFileReader) {
+/** Where a document is compiled, and its file there. */
+function compiledAt(root: string, rootTex: string): { compileRoot: string; rootTex: string } {
   const absTex = path.resolve(root, rootTex);
-  return {
-    compileRoot: path.dirname(absTex),
-    rootTex: path.basename(absTex),
-    reuseHashes: true,
-    readFile,
-  };
+  return { compileRoot: path.dirname(absTex), rootTex: path.basename(absTex) };
 }
 
 /**
- * The documents a file is in (project-relative root files), each of whose stored versions has its
- * text. Those with a file that cannot be read now are left out. Reads without blocking.
+ * The documents a file is in (project-relative root files): the stored versions of each hold its
+ * text. Told by their .tex files, read without blocking; no figure is looked at, so this is quick
+ * also where keeping a version is not.
  */
 export async function documentsOfFile(
   root: string,
@@ -439,15 +443,13 @@ export async function documentsOfFile(
   const found: string[] = [];
   for (const rootTex of checkpointDocuments(absRoot)) {
     try {
-      const isIn = await reader.run((readFile) => {
-        const inputs = captureInputs(absRoot, rootTex, readFile);
-        const relPath = toPosix(path.relative(inputs.compileRoot, path.resolve(file)));
-        const { inventory } = computeSourceSnapshotIdentity(absRoot, inputs);
-        return inventory.inputs.some(({ logicalPath }) => logicalPath === relPath);
-      });
+      const document = compiledAt(absRoot, rootTex);
+      const isIn = await reader.run((readFile) =>
+        isInVersionsOf(path.resolve(file), { ...document, readFile }),
+      );
       if (isIn) found.push(rootTex);
     } catch {
-      // A figure that is not on this computer, say.
+      // One of its .tex files is not on this computer, say.
     }
   }
   return found;
@@ -457,29 +459,38 @@ export async function documentsOfFile(
  * Keep a text of one file that is about to be written over or dropped, as a checkpoint: the desktop
  * app asks which of two texts a file gets, and the other one stays here. It is a version of every
  * document the file is in (`documentsOfFile`), with this text in its place, and no PDF is built for
- * it. Undefined: the file is in none, so there is no version the text could be found in. `stallMs`:
- * how long a file, or another process that holds the stored versions, is waited for.
+ * it. Undefined: the file is in none, so there is no version the text could be found in. It fails
+ * once it takes longer than `limitMs`, and stores nothing after that.
  */
 export async function keepFileText(
   root: string,
   actor: EventActor,
-  input: { file: string; data: Buffer; name: string; now?: Date; stallMs?: number },
+  input: { file: string; data: Buffer; name: string; now?: Date; limitMs?: number },
 ): Promise<CheckpointSummary | undefined> {
   const absRoot = path.resolve(root);
   const file = path.resolve(input.file);
   if (!isContained(absRoot, file)) {
     throw new CheckpointError('CHECKPOINT_DOCUMENT_MISSING', `${file} is not in the project.`);
   }
-  const reader = new AsyncProjectFileReader(absRoot, input.stallMs);
+  const { limitMs } = input;
+  const until = limitMs && Date.now() + limitMs;
+  const timeLeft = () => {
+    if (!until) return undefined;
+    if (Date.now() < until) return until - Date.now();
+    throw new CheckpointError('CHECKPOINT_TOO_SLOW', 'It took too long to keep the text.');
+  };
+  const reader = new AsyncProjectFileReader(absRoot, limitMs);
   const documents: Array<{ rootTex: string; snapshotId: string }> = [];
   for (const rootTex of await documentsOfFile(absRoot, file, reader)) {
     const real = fs.realpathSync(file);
     const snapshotId = await reader.run(
       (readFile) =>
         captureSourceSnapshot(absRoot, {
-          ...captureInputs(absRoot, rootTex, readFile),
+          ...compiledAt(absRoot, rootTex),
+          reuseHashes: true,
+          readFile,
           overlay: (realPath) => (realPath === real ? input.data : undefined),
-          ...(input.stallMs ? { lockTimeoutMs: input.stallMs } : {}),
+          lockTimeoutMs: timeLeft(),
         }).manifest.snapshotId,
     );
     documents.push({ rootTex, snapshotId });
@@ -490,6 +501,7 @@ export async function keepFileText(
       name,
       documents,
       keptFile: toPosix(path.relative(absRoot, file)),
+      lockTimeoutMs: timeLeft(),
       ...(input.now ? { now: input.now } : {}),
     });
   for (let nth = 2; ; nth++) {

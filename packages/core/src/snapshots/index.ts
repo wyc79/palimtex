@@ -137,7 +137,7 @@ export interface CaptureSourceSnapshotOptions {
    */
   overlay?: (realPath: string) => Buffer | undefined;
   /** How long to wait while another process stores or cleans up versions (default 30 s). */
-  lockTimeoutMs?: number;
+  lockTimeoutMs?: number | undefined;
 }
 
 /**
@@ -320,22 +320,74 @@ function discoverGraphicInputs(
   return [...found];
 }
 
+/** What a document's .tex files are and name, read through `readFile`. */
+function texInputs(compileRoot: string, rootTex: string, readFile: ProjectFileReader) {
+  const { files, bibFiles, graphicsPaths } = buildTexGraph(compileRoot, rootTex, (absFile) =>
+    readFile(absFile).data.toString('utf8'),
+  );
+  return { texPaths: files.map((file) => file.relPath), bibFiles, graphicsPaths };
+}
+
 function fallbackInputs(
   compileRoot: string,
   rootTex: string,
   readFile: ProjectFileReader,
 ): string[] {
-  const graph = buildTexGraph(compileRoot, rootTex, (absFile) =>
-    readFile(absFile).data.toString('utf8'),
-  );
-  const texPaths = graph.files.map((file) => file.relPath);
+  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
   const paths = new Set<string>([
     ...texPaths,
-    ...graph.bibFiles,
+    ...bibFiles,
     ...walkLocalSupportFiles(compileRoot),
-    ...discoverGraphicInputs(compileRoot, texPaths, graph.graphicsPaths, readFile),
+    ...discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile),
   ]);
   return [...paths];
+}
+
+/** Where an input is, by the name a version has it under; no `realPath`: no version holds it. */
+function locateInput(
+  compileRoot: string,
+  realCompileRoot: string,
+  rawPath: string,
+): { logicalPath: string; realPath?: string } {
+  const absolutePath = path.isAbsolute(rawPath)
+    ? path.normalize(rawPath)
+    : path.resolve(compileRoot, rawPath);
+  const logicalPath = logicalPathForInput(compileRoot, absolutePath, rawPath);
+  if (!fs.existsSync(absolutePath)) return { logicalPath };
+
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(absolutePath);
+  } catch {
+    return { logicalPath };
+  }
+  const isIn = isContained(realCompileRoot, realPath) && fs.statSync(realPath).isFile();
+  return isIn ? { logicalPath, realPath } : { logicalPath };
+}
+
+/**
+ * Whether the versions of a document (`captureSourceSnapshot` from its files) hold this file, found
+ * without looking at any other than its .tex files.
+ */
+export function isInVersionsOf(
+  file: string,
+  document: { compileRoot: string; rootTex: string; readFile: ProjectFileReader },
+): boolean {
+  const { compileRoot, rootTex, readFile } = document;
+  const extension = path.extname(file).toLowerCase();
+  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
+  const paths = [...texPaths, ...bibFiles];
+  if (LOCAL_SUPPORT_EXTENSIONS.has(extension)) paths.push(...walkLocalSupportFiles(compileRoot));
+  if (GRAPHIC_EXTENSIONS.includes(extension))
+    paths.push(...discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile));
+  const wanted = toPosix(path.relative(compileRoot, file));
+  const realCompileRoot = fs.realpathSync(compileRoot);
+  return paths.some((rawPath) => {
+    if (isTransientInput(rawPath)) return false;
+    if (path.basename(rawPath) !== path.basename(file)) return false;
+    const { logicalPath, realPath } = locateInput(compileRoot, realCompileRoot, rawPath);
+    return logicalPath === wanted && realPath !== undefined;
+  });
 }
 
 function bufferFilesystemInput(
@@ -346,24 +398,8 @@ function bufferFilesystemInput(
   readFile: ProjectFileReader,
   overlay?: (realPath: string) => Buffer | undefined,
 ): { input?: BufferedInput; external?: ExternalSnapshotInput } {
-  const absolutePath = path.isAbsolute(rawPath)
-    ? path.normalize(rawPath)
-    : path.resolve(compileRoot, rawPath);
-  const logicalPath = logicalPathForInput(compileRoot, absolutePath, rawPath);
-  if (!fs.existsSync(absolutePath)) {
-    return { external: { logicalPath, available: false } };
-  }
-
-  let realPath: string;
-  try {
-    realPath = fs.realpathSync(absolutePath);
-  } catch {
-    return { external: { logicalPath, available: false } };
-  }
-  if (!isContained(realCompileRoot, realPath) || !fs.statSync(realPath).isFile()) {
-    return { external: { logicalPath, available: false } };
-  }
-
+  const { logicalPath, realPath } = locateInput(compileRoot, realCompileRoot, rawPath);
+  if (!realPath) return { external: { logicalPath, available: false } };
   const replaced = overlay?.(realPath);
   if (replaced) return { input: bufferContent(logicalPath, replaced) };
   const hashed = hashInput(realPath, reuseHashes, readFile);
