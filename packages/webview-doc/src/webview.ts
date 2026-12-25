@@ -1627,12 +1627,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
-  /** VS Code sends its own command for a key pressed here as well: it is not run again. */
-  const lastLocalShortcutAt: Partial<Record<EditorCommandName, number>> = {};
   const changeBackKey =
     (step: 'undo' | 'redo'): Command =>
     () => {
-      lastLocalShortcutAt[step] = Date.now();
       changeBack(step);
       return true;
     };
@@ -3326,30 +3323,47 @@ export function mountDocumentWebview(container: HTMLElement): void {
     return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
   };
 
+  /**
+   * Keys the text took here, by when. VS Code sends its own command for each of them as well,
+   * later when it is busy: one command for each press is not run again (KF D133).
+   */
+  const pressedHere: Partial<Record<EditorCommandName, number[]>> = {};
+  const commandOf = (e: KeyboardEvent): EditorCommandName | null => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return null;
+    const key = e.key.toLowerCase();
+    if (key === 'z') return e.shiftKey ? 'redo' : 'undo';
+    if (e.shiftKey) return null;
+    if (key === 'b') return 'toggleBold';
+    if (key === 'i') return 'toggleItalic';
+    if (key === 'u') return 'toggleUnderline';
+    return key === 'y' ? 'redo' : null;
+  };
+  const notePress = (e: KeyboardEvent) => {
+    const cmd = commandOf(e);
+    if (cmd) (pressedHere[cmd] ??= []).push(Date.now());
+  };
+  const isForPress = (cmd: EditorCommandName): boolean => {
+    const recent = (pressedHere[cmd] ?? []).filter((at) => Date.now() - at < 1000);
+    pressedHere[cmd] = recent.slice(1);
+    return recent.length > 0;
+  };
+
   editorHost.addEventListener(
     'keydown',
     (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || isTextInputFocused()) return;
-      const key = e.key.toLowerCase();
-      let cmd: EditorCommandName | null = null;
-      if (key === 'b' && !e.shiftKey) cmd = 'toggleBold';
-      else if (key === 'i' && !e.shiftKey) cmd = 'toggleItalic';
-      else if (key === 'u' && !e.shiftKey) cmd = 'toggleUnderline';
-      else if (key === 'z') cmd = e.shiftKey ? 'redo' : 'undo';
-      else if (key === 'y' && !e.shiftKey) cmd = 'redo';
-      if (cmd) {
-        lastLocalShortcutAt[cmd] = Date.now();
-      }
+      if (!isTextInputFocused()) notePress(e);
     },
     true,
   );
 
-  // The view is in front and nothing in it has the cursor (a section was just chosen in the
-  // Contents, or a button pressed): these keys are for the text (KF D133).
+  // The view is in front and the cursor is in no text (a section was just chosen in the
+  // Contents, or a button pressed): these keys are for the paper's (KF D133).
   const textKeys = keydownHandler({ ...historyKeys, 'Mod-a': selectAll });
   document.addEventListener('keydown', (ev) => {
-    if (ev.defaultPrevented || document.activeElement !== document.body) return;
+    const at = ev.target instanceof HTMLElement ? ev.target : null;
+    if (ev.defaultPrevented || at?.isContentEditable || at?.closest('input, textarea')) return;
     if (!textKeys(view, ev)) return;
+    if (!at || !editorHost.contains(at)) notePress(ev);
     ev.preventDefault();
     view.focus();
   });
@@ -3366,9 +3380,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         return;
       }
-      if (Date.now() - (lastLocalShortcutAt[cmd] ?? 0) < 100) {
-        return;
-      }
+      if (isForPress(cmd)) return;
     }
 
     switch (cmd) {

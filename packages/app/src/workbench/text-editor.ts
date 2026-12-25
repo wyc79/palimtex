@@ -11,7 +11,7 @@ import {
   sendableUpdates,
   type Update,
 } from '@codemirror/collab';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { history, redo, undo } from '@codemirror/commands';
 import {
   bracketMatching,
   HighlightStyle,
@@ -33,12 +33,7 @@ import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { yaml } from '@codemirror/legacy-modes/mode/yaml';
 import { tags } from '@lezer/highlight';
-import {
-  highlightSelectionMatches,
-  openSearchPanel,
-  search,
-  searchKeymap,
-} from '@codemirror/search';
+import { highlightSelectionMatches, openSearchPanel, search } from '@codemirror/search';
 import {
   ChangeSet,
   Compartment,
@@ -70,6 +65,8 @@ import {
   type UriDto,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import type { EditStep } from '../shared/edit-keys.js';
+import { editorKeys } from './editor-keys.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
 
 export interface TextEditorEvents {
@@ -182,19 +179,7 @@ export class TextEditorView {
           search({ top: true }),
           EditorView.lineWrapping,
           language ? StreamLanguage.define(language) : [],
-          keymap.of([
-            {
-              key: 'Mod-s',
-              run: () => {
-                this.events.save(this);
-                return true;
-              },
-            },
-            ...defaultKeymap,
-            ...searchKeymap,
-            ...historyKeymap,
-            indentWithTab,
-          ]),
+          keymap.of(editorKeys(() => this.events.save(this))),
         ],
       }),
     });
@@ -332,6 +317,13 @@ export class TextEditorView {
 
   hasFocus(): boolean {
     return this.view?.hasFocus ?? false;
+  }
+
+  /** Undo or redo, pressed beside the text. */
+  changeBack(step: EditStep): void {
+    if (!this.view) return;
+    (step === 'undo' ? undo : redo)(this.view);
+    this.view.focus();
   }
 
   find(): void {

@@ -73,7 +73,7 @@ export class EditorArea {
       });
       this.deps.changed();
     },
-    save: (editor: TextEditorView) => void this.save(editor.uri),
+    save: () => void this.save(),
   };
 
   constructor(
@@ -372,7 +372,9 @@ export class EditorArea {
     this.activate(this.views[(index + step + this.views.length) % this.views.length]!, true);
   }
 
+  /** The file given; else (⌘S) all unsaved text, whichever view is shown, or the file shown. */
   async save(uri?: UriDto): Promise<void> {
+    if (!uri && this.dirtyUris().length > 0) return this.saveAll();
     const target = uri ?? this.shown?.uri;
     if (!target) return;
     const key = uriKey(target);

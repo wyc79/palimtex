@@ -370,6 +370,42 @@
       );
 
       scenario(
+        'KF-D133 v31: VS Code’s own command for a key pressed here, however late, takes back nothing more',
+        async () => {
+          const command = async (name) => {
+            window.postMessage({ type: 'editor.command', command: name }, '*');
+            await wait(30);
+          };
+          await open();
+          await select('kettle', { after: true });
+          await type(' in the corner');
+          await select('noon');
+          await press('b');
+          await settled();
+          await press('z');
+          await wait(300);
+          await command('undo');
+          await isText(typed, '⌘Z once');
+          await press('y');
+          await wait(300);
+          await command('redo');
+          await press('z');
+          await press('z');
+          await wait(300);
+          await command('undo');
+          await command('undo');
+          await isText(START, '⌘Z twice');
+          await wait(1100);
+          await press('y');
+          await press('y');
+          await wait(1100);
+          // One nobody pressed here (Undo in the toolbar’s place, a command run by name).
+          await command('undo');
+          await isText(typed, 'the command alone');
+        },
+      );
+
+      scenario(
         'KF-D133 v16: words from an input method are saved at once and taken back',
         async () => {
           await open();

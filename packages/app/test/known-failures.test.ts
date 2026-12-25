@@ -8,17 +8,25 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { history } from '@codemirror/commands';
+import { EditorState, type Transaction } from '@codemirror/state';
+import type { MenuItemConstructorOptions } from 'electron';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { projectDocuments } from '../src/host/setup.js';
+import { buildApplicationMenu } from '../src/main/menu.js';
 import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
+import { takeEditKey, type EditKeyEvent } from '../src/shared/edit-keys.js';
 import {
   appKeybindings,
+  chordOf,
+  normalizeChord,
   platformKeybindings,
   resolveKeybinding,
   type KeyPress,
 } from '../src/shared/keybindings.js';
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
+import { HostMethods, type UriDto, type WebviewCreateParams } from '../src/shared/protocol.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
 import {
   allowedLabel,
@@ -39,6 +47,8 @@ import {
   type AgentAsk,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
+import { CommandService, ContextKeys, KeybindingService } from '../src/workbench/commands.js';
+import { editorKeys } from '../src/workbench/editor-keys.js';
 import { fittedWidths, startState } from '../src/workbench/layout.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { HISTORY_TAB, THREADS_TAB, pagePlace } from '../src/workbench/page-tab.js';
@@ -55,9 +65,20 @@ import {
   paperViewOf,
   savedView,
   staysBehind,
+  unsavedElsewhere,
   viewsToClose,
   waitingView,
 } from '../src/workbench/views.js';
+
+// The menu as Electron would be given it, without Electron.
+const menu = vi.hoisted(() => ({ items: [] as unknown[] }));
+vi.mock('electron', () => ({
+  Menu: {
+    buildFromTemplate: (template: unknown[]) => template,
+    setApplicationMenu: (template: unknown[]) => (menu.items = template),
+  },
+  shell: {},
+}));
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const manifest = JSON.parse(
@@ -814,6 +835,325 @@ describe('KF-D119 "PDFs need TeX, which is not installed": said at every start a
     expect(platformFor('linux').texDownload).toEqual({
       name: 'TeX Live',
       url: 'https://tug.org/texlive/',
+    });
+  });
+});
+
+describe('KF-D133 "I don\'t think Command Z now works" (the basic keys, each where it was clicked)', () => {
+  type Place = 'view' | 'window';
+
+  /** A page's text boxes with the browser's undo: one for all boxes of the page. */
+  class Page {
+    private readonly done: { words: string; box: Box }[] = [];
+    private readonly undone: { words: string; box: Box }[] = [];
+    private readonly listeners = new Set<(event: Event) => void>();
+    readonly document = {
+      execCommand: (step: string) => {
+        const [from, to] = step === 'undo' ? [this.done, this.undone] : [this.undone, this.done];
+        const last = from.pop();
+        if (!last) return false;
+        to.push(last);
+        const { typed } = last.box;
+        if (step === 'undo') typed.splice(typed.lastIndexOf(last.words), 1);
+        else typed.push(last.words);
+        for (const listener of this.listeners)
+          listener({ target: last.box.field } as unknown as Event);
+        return true;
+      },
+      addEventListener: (_: string, listener: (event: Event) => void) =>
+        this.listeners.add(listener),
+      removeEventListener: (_: string, listener: (event: Event) => void) =>
+        this.listeners.delete(listener),
+    };
+    box(...typed: string[]): Box {
+      const field = {
+        tagName: 'TEXTAREA',
+        ownerDocument: this.document,
+        focus: () => undefined,
+        closest: () => null,
+      } as unknown as EditKeyEvent['target'];
+      const box = { typed, field };
+      this.done.push(...typed.map((words) => ({ words, box })));
+      return box;
+    }
+  }
+  interface Box {
+    typed: string[];
+    field: EditKeyEvent['target'];
+  }
+  const list = { tagName: 'BUTTON' } as unknown as EditKeyEvent['target'];
+
+  /**
+   * The app on one system. A press arrives as a person's does: the page with the focus has it
+   * first (a view's page passes on what it leaves), then the menu gets what is left. Checked
+   * against real presses in the running app on macOS.
+   */
+  function app(platform: NodeJS.Platform, context: Record<string, string | boolean> = {}) {
+    const ran: string[] = [];
+    const commands = new CommandService();
+    commands.run = async (id: string) => void ran.push(id);
+    const keys = new ContextKeys();
+    for (const [key, value] of Object.entries(context)) keys.set(key, value);
+    const shortcuts = new KeybindingService(platform, keys, commands);
+    const contributions = appContributions(manifest);
+    shortcuts.addContributions(contributions);
+    buildApplicationMenu(contributions, {
+      runCommand: (_window, command) => ran.push(command),
+      openFolder: () => ran.push('openFolder'),
+      openRecent: () => undefined,
+      openHome: () => ran.push('openHome'),
+      newPaper: () => ran.push('newPaper'),
+      recent: () => [],
+      repositoryUrl: '',
+    });
+    const roles: Record<string, string> = {
+      undo: 'cmdorctrl+z',
+      redo: platform === 'darwin' ? 'cmd+shift+z' : 'ctrl+y',
+      cut: 'cmdorctrl+x',
+      copy: 'cmdorctrl+c',
+      paste: 'cmdorctrl+v',
+      selectAll: 'cmdorctrl+a',
+    };
+    const all = (items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] =>
+      items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? all(item.submenu) : [])]);
+    const menuTakes = (pressed: KeyPress, page?: Pick<Document, 'execCommand'> | null) => {
+      const item = all(menu.items as MenuItemConstructorOptions[]).find(
+        ({ accelerator, role, registerAccelerator }) => {
+          const chord = accelerator ?? (role && roles[role]);
+          // Electron: only Windows and Linux leave a shortcut that is only shown alone.
+          if (!chord || (registerAccelerator === false && platform !== 'darwin')) return false;
+          return normalizeChord(String(chord), platform) === chordOf(pressed);
+        },
+      );
+      if (item?.role) {
+        ran.push(`menu ${item.role}`);
+        // The system's own undo: whatever was typed last on the page.
+        if (/undo|redo/.test(item.role)) page?.execCommand(item.role);
+      } else item?.click?.({} as never, undefined, {} as never);
+    };
+    const pressed = (
+      place: Place,
+      target: EditKeyEvent['target'],
+      key: string,
+      mods: Partial<KeyPress> = {},
+      code?: string,
+    ) => {
+      const mod = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true };
+      const made = press(key, { ...mod, ...mods }, code);
+      let left = true;
+      const event = { ...made, target, preventDefault: () => (left = false) };
+      ran.length = 0;
+      if (!takeEditKey(event, platform)) {
+        if (place === 'view') shortcuts.dispatchFromView(made);
+        else if (shortcuts.dispatch(made)) left = false;
+      }
+      if (left) menuTakes(made, (target as Element | null)?.ownerDocument);
+      return [...ran];
+    };
+    return { pressed };
+  }
+  const inDocumentView = { activeCustomEditorId: 'palimtex.documentView' };
+
+  it('v21: ⌘Z, ⌘Y and ⇧⌘Z in a comment box or the Agent’s box are for that box only', () => {
+    for (const platform of ['darwin', 'win32'] as const) {
+      const { pressed } = app(platform, inDocumentView);
+      for (const place of ['view', 'window'] as const) {
+        const box = new Page().box('first', 'second');
+        expect(pressed(place, box.field, 'z')).toEqual([]);
+        expect(box.typed).toEqual(['first']);
+        expect(pressed(place, box.field, 'y')).toEqual([]);
+        expect(box.typed).toEqual(['first', 'second']);
+        pressed(place, box.field, 'z');
+        expect(pressed(place, box.field, 'Z', { shiftKey: true })).toEqual([]);
+        expect(box.typed).toEqual(['first', 'second']);
+      }
+    }
+  });
+
+  it('v22: ⌘Z after a click in a list takes back nothing typed elsewhere', () => {
+    const { pressed } = app('darwin', { ...inDocumentView, sideBarFocus: true });
+    const page = new Page();
+    const box = page.box('left here');
+    const row = { tagName: 'BUTTON', ownerDocument: page.document } as unknown as EventTarget;
+    for (const place of ['view', 'window'] as const) {
+      pressed(place, row, 'z');
+      expect(box.typed).toEqual(['left here']);
+      expect(pressed(place, row, 'z')).toEqual([]);
+      expect(pressed(place, row, 'Z', { shiftKey: true })).toEqual([]);
+      expect(pressed(place, row, 'y')).toEqual([]);
+    }
+  });
+
+  it('v23: ⌘Z in an empty box leaves what was typed in another box of the page', () => {
+    const { pressed } = app('darwin');
+    const page = new Page();
+    const other = page.box('typed before');
+    pressed('window', page.box().field, 'z');
+    expect(other.typed).toEqual(['typed before']);
+  });
+
+  it('v24: a shortcut pressed in a view runs once, not again from the menu', () => {
+    const shown: [string, Partial<KeyPress>, string][] = [
+      ['j', {}, 'workbench.action.terminal.toggleTerminal'],
+      ['l', {}, 'palimtex.app.toggleAgent'],
+      ['e', { shiftKey: true }, 'workbench.action.toggleSidebarVisibility'],
+      ['b', { altKey: true }, 'workbench.action.toggleAuxiliaryBar'],
+      ['f', {}, 'actions.find'],
+      ['s', {}, 'workbench.action.files.save'],
+      ['w', {}, 'workbench.action.closeActiveEditor'],
+      ...PAPER_VIEWS.map((view, i): [string, Partial<KeyPress>, string] => [
+        String(i + 1),
+        {},
+        view.command,
+      ]),
+    ];
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const { pressed } = app(platform, inDocumentView);
+      for (const [key, mods, command] of shown) {
+        const code = /\d/.test(key) ? `Digit${key}` : undefined;
+        for (const place of ['view', 'window'] as const) {
+          const ran = pressed(place, list, key, mods, code);
+          expect({ platform, place, key, ran }).toEqual({ platform, place, key, ran: [command] });
+        }
+      }
+    }
+  });
+
+  it('v25 (guard): copy, cut, paste and Select All are left to the system where the cursor is', () => {
+    const { pressed } = app('darwin', inDocumentView);
+    const { field } = new Page().box();
+    for (const [key, role] of [
+      ['c', 'copy'],
+      ['x', 'cut'],
+      ['v', 'paste'],
+      ['a', 'selectAll'],
+    ] as const)
+      expect(pressed('window', field, key)).toEqual([`menu ${role}`]);
+  });
+
+  it('v26: undo is the key that types z, wherever the keyboard has it', () => {
+    const { pressed } = app('darwin');
+    const german = new Page().box('eins');
+    pressed('window', german.field, 'z', {}, 'KeyY');
+    expect(german.typed).toEqual([]);
+    pressed('window', german.field, 'y', {}, 'KeyZ');
+    expect(german.typed).toEqual(['eins']);
+    const cyrillic = new Page().box('one');
+    pressed('window', cyrillic.field, '\u044f', {}, 'KeyZ');
+    expect(cyrillic.typed).toEqual([]);
+  });
+
+  it('v27: ⌘Y brings back in Source and in a note, as ⇧⌘Z does', () => {
+    let state = EditorState.create({ doc: 'Words.', extensions: [history()] });
+    const view = {
+      get state() {
+        return state;
+      },
+      dispatch: (tr: Transaction) => (state = tr.state),
+    };
+    const run = (chord: string) =>
+      editorKeys(() => undefined)
+        .find(({ key, mac }) => (mac ?? key) === chord)
+        ?.run?.(view as never) ?? false;
+    view.dispatch(state.update({ changes: { from: 5, insert: ' more' } }));
+    for (const back of ['Mod-y', 'Mod-Shift-z']) {
+      expect(run('Mod-z')).toBe(true);
+      expect(state.doc.toString()).toBe('Words.');
+      expect([back, run(back)]).toEqual([back, true]);
+      expect(state.doc.toString()).toBe('Words more.');
+    }
+  });
+
+  describe('⌘S whichever view is shown', () => {
+    afterEach(() => void vi.unstubAllGlobals());
+
+    /** The middle of the window on a page that only keeps what it is given. */
+    async function middle() {
+      const element = () => ({
+        classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+        dataset: {},
+        style: {},
+        append: () => {},
+        remove: () => {},
+        setAttribute: () => {},
+      });
+      vi.stubGlobal('document', { createElement: element });
+      vi.stubGlobal('window', { matchMedia: () => ({ addEventListener: () => {} }) });
+      vi.stubGlobal('localStorage', { getItem: () => null });
+      const { EditorArea } = await import('../src/workbench/editors.js');
+      const saved: string[] = [];
+      const editors = new EditorArea(
+        element() as never,
+        {
+          frames: { create: () => {}, get: () => undefined, place: () => {}, focus: () => {} },
+          context: new ContextKeys(),
+          host: () => ({
+            notify: () => {},
+            request: async (method: string, { uri }: { uri: UriDto }) => {
+              if (method !== HostMethods.docSave) return undefined;
+              saved.push(uri.path);
+              editors.markDirty(uri, false);
+              return true;
+            },
+          }),
+          focusState: () => 'editor',
+          changed: () => {},
+          notSaved: () => {},
+        } as never,
+      );
+      const show = (id: string, viewType: string, uri?: UriDto) =>
+        editors.openWebview({
+          id,
+          viewType,
+          title: id,
+          options: {},
+          placement: { kind: 'editor', preserveFocus: false, customEditorUri: uri },
+        } as unknown as WebviewCreateParams);
+      return { editors, saved, show };
+    }
+    const file = (path: string): UriDto => ({
+      scheme: 'file',
+      authority: '',
+      path,
+      query: '',
+      fragment: '',
+    });
+
+    it('v28: text left unsaved is saved with the PDF or Settings shown', async () => {
+      for (const over of ['palimtex.pdfPanel', 'palimtex.settings']) {
+        const { editors, saved, show } = await middle();
+        show('text', 'palimtex.documentView', file('/paper/main.tex'));
+        editors.markDirty(file('/paper/main.tex'), true);
+        show('over', over);
+        expect(editors.active?.uri).toBeUndefined();
+        await editors.save();
+        expect(saved).toEqual(['/paper/main.tex']);
+        expect(editors.dirtyUris()).toEqual([]);
+      }
+    });
+
+    it('v29: another file left unsaved is saved too; with nothing unsaved, the file shown', async () => {
+      const { editors, saved, show } = await middle();
+      show('one', 'palimtex.documentView', file('/paper/one.tex'));
+      show('two', 'palimtex.documentView', file('/paper/two.tex'));
+      editors.markDirty(file('/paper/one.tex'), true);
+      editors.markDirty(file('/paper/two.tex'), true);
+      await editors.save();
+      expect(saved.sort()).toEqual(['/paper/one.tex', '/paper/two.tex']);
+      saved.length = 0;
+      await editors.save();
+      expect(saved).toEqual(['/paper/two.tex']);
+    });
+
+    it('v30: the header names what is unsaved behind the view shown', () => {
+      const main = file('/paper/main.tex');
+      const intro = file('/paper/sections/intro.tex');
+      expect(unsavedElsewhere(undefined, [main])).toBe('main.tex not saved');
+      expect(unsavedElsewhere(undefined, [main, intro])).toBe('2 files not saved');
+      expect(unsavedElsewhere(main, [main, intro])).toBe('intro.tex not saved');
+      // The file shown has its own mark beside its name.
+      expect(unsavedElsewhere(main, [main])).toBe('');
+      expect(unsavedElsewhere(main, [])).toBe('');
     });
   });
 });

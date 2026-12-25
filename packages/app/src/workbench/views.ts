@@ -5,6 +5,7 @@
  */
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import type { GroupTarget, TabKind, UriDto } from '../shared/protocol.js';
+import { baseName, count } from './labels.js';
 
 export const DOCUMENT_VIEW_TYPE = 'palimtex.documentView';
 /** The project's PDF View (a `.pdf` opened from disk is `palimtex.pdfView`, its own file). */
@@ -104,4 +105,11 @@ function isTexTab(tab: unknown): tab is { uri: UriDto; viewType?: string; active
  */
 export function viewName(label: string): string {
   return label.replace(/^PDF:\s*(.*?)(?: · BLD-\d+)?$/, '$1').replace(/^PalimTeX:?\s+(?=\S)/, '');
+}
+
+/** What the header says of unsaved text behind the view shown (KF D133); '' when there is none. */
+export function unsavedElsewhere(shown: UriDto | undefined, unsaved: readonly UriDto[]): string {
+  const others = unsaved.filter((uri) => uri.path !== shown?.path);
+  if (others.length > 1) return `${count(others.length, 'file')} not saved`;
+  return others[0] ? `${baseName(others[0].path)} not saved` : '';
 }

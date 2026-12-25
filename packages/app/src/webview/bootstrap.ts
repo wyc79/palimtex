@@ -7,6 +7,8 @@
  * searches this page only, with the browser's `window.find`.
  */
 
+import { takeEditKey } from '../shared/edit-keys.js';
+
 interface ControlMessage {
   __palimtex: true;
   type: 'message' | 'focus' | 'find' | 'findStop';
@@ -82,8 +84,10 @@ interface VsCodeApi {
 
   // Shortcuts the page did not handle go to the workbench (palette, save, Document View's
   // contributed keybindings, …), as VS Code's webview frame does.
+  const platform = /Mac/.test(navigator.platform) ? 'darwin' : 'win32';
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
+    if (takeEditKey(event, platform)) return;
     const special = /^F\d+$/.test(event.key) || event.key === 'Escape';
     if (!event.metaKey && !event.ctrlKey && !event.altKey && !special) return;
     toWorkbench({

@@ -45,6 +45,7 @@ export class ViewHeader {
   private readonly switchElement: HTMLDivElement;
   private readonly name: HTMLSpanElement;
   private readonly unsaved: HTMLSpanElement;
+  private readonly unsavedBehind: HTMLSpanElement;
   private readonly closeButton: HTMLButtonElement;
   private readonly addButton: HTMLButtonElement;
   private unused: UnusedFile | undefined;
@@ -73,6 +74,10 @@ export class ViewHeader {
     }
     this.name = h('span', { class: 'view-name' });
     this.unsaved = h('span', { class: 'unsaved-dot hidden', title: 'Unsaved changes' });
+    this.unsavedBehind = h('span', {
+      class: 'unsaved-behind hidden',
+      title: `Save with ${deps.shortcut('cmdorctrl+s')}`,
+    });
     this.closeButton = iconButton(
       'close',
       `Close and go back (${deps.shortcut('cmdorctrl+w')})`,
@@ -86,6 +91,7 @@ export class ViewHeader {
     title.append(
       this.switchElement,
       h('div', { class: 'view-label' }, this.name, this.unsaved, this.closeButton),
+      this.unsavedBehind,
       this.addButton,
     );
     this.actions = h('div', { class: 'header-actions' });
@@ -95,12 +101,16 @@ export class ViewHeader {
     });
   }
 
-  /** `unused`: what is shown, when it is a .tex file no document reads. */
+  /**
+   * `unused`: what is shown, when it is a .tex file no document reads. `unsavedBehind`: the
+   * unsaved text not shown, in words.
+   */
   update(
     active: OpenView | undefined,
     unseen: readonly PaperView[],
     hasPaper: boolean,
     unused?: UnusedFile,
+    unsavedBehind = '',
   ): void {
     const shown = paperViewOf(active);
     this.switchElement.classList.toggle('hidden', !hasPaper);
@@ -111,6 +121,8 @@ export class ViewHeader {
     this.name.textContent = active ? viewName(active.label) : '';
     this.name.title = active?.uri?.path ?? '';
     this.unsaved.classList.toggle('hidden', !active?.dirty);
+    this.unsavedBehind.textContent = unsavedBehind;
+    this.unsavedBehind.classList.toggle('hidden', !unsavedBehind);
     this.closeButton.classList.toggle('hidden', !active || shown !== undefined);
     this.unused = unused;
     this.addButton.classList.toggle('hidden', !unused);
