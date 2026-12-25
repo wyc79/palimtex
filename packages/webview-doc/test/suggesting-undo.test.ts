@@ -1,6 +1,7 @@
 /** ⌘Z and ⌘Y in Suggesting (KF D133), without a browser. */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import { applyOps } from '@palimtex/core/browser';
 import { readRedline, redlineOf } from '@palimtex/webview-doc';
 import { SRC, Suggesting } from './support/suggesting.js';
 
@@ -335,6 +336,83 @@ describe('KF-D133 undo and redo in Suggesting', () => {
     expect(view.open()).toEqual(['slow  > ', 'kettle > pot', ' >  sharp']);
     view.undo().stored();
     expect(view.open()).toEqual(['slow  > ', 'kettle > pot']);
+  });
+});
+
+describe('KF-D133 paragraphs joined, struck across and put in', () => {
+  const FIRST = 'The slow kettle boiled over at noon.';
+  const SECOND = 'Every station was timed twice by one person.';
+  const PAPER = `${FIRST}\n\n${SECOND}\n\nA third line.\n`;
+  const accepted = (view: Suggesting) => applyOps(view.source, view.stored().pending());
+
+  it('a join or a strike across two is all that is deleted, whatever comes in in one of them', () => {
+    const edits: [(view: Suggesting) => Suggesting, string, string][] = [
+      [(view) => view.before('Every').backspace(), '\n\n', `${FIRST}${SECOND}`],
+      [
+        (view) => view.across('over at', 'station').cut(),
+        'over at noon.\n\nEvery station',
+        'The slow kettle boiled  was timed twice by one person.',
+      ],
+    ];
+    for (const [act, removed, joined] of edits) {
+      for (const [words, by] of [
+        ['boiled', 'sang'],
+        ['twice', 'once'],
+      ] as const) {
+        for (const isStoredFirst of [true, false]) {
+          const view = act(new Suggesting(PAPER));
+          if (isStoredFirst) view.stored();
+          view.arrives([words, by]).after('third').type(' and last').stored();
+          expect(view.open().sort()).toEqual(
+            [`${removed} > `, `${words} > ${by}`, ' >  and last'].sort(),
+          );
+          // Each paragraph is on the page once, joined or with the join drawn over it.
+          expect(view.paragraphs.join(' ').split('by one person').length).toBe(2);
+          expect(accepted(view)).toBe(`${joined.replace(words, by)}\n\nA third and last line.\n`);
+          view.undo().undo();
+          expect(view.stored().open()).toEqual([`${words} > ${by}`]);
+          expect(view.paragraphs).toEqual([
+            FIRST.replace(words, by),
+            SECOND.replace(words, by),
+            'A third line.',
+          ]);
+        }
+      }
+    }
+  });
+
+  it('a paragraph put in and typed on in two goes is stored once after ⌘Z', () => {
+    const put = () => new Suggesting(PAPER).after('noon.').enter().type('Then').stored();
+    const pasted = () => new Suggesting(PAPER).after('noon.').paste('', 'One.', 'Two.').stored();
+    for (const [name, view, expected] of [
+      ['typed on twice', put().type(' more').type(' yet'), ' > \n\nThen more'],
+      ['two Backspaces', put().backspace().backspace(), ' > \n\nThe'],
+      [
+        'a word elsewhere in between',
+        put().type(' more').after('third').type(' and last'),
+        ' > \n\nThen more',
+      ],
+      ['pasted paragraphs', pasted().after('Two.').type(' a').type(' b'), ' > \n\nOne.\n\nTwo. a'],
+    ] as const)
+      expect([name, ...view.undo().stored().open()]).toEqual([name, expected]);
+    const agents = new Suggesting(PAPER).arrives(['noon.', 'noon.\n\nIt sang.']);
+    agents.after('sang.').type(' more').type(' yet').undo().stored();
+    expect(agents.open()).toEqual(['noon. > noon.\n\nIt sang. more']);
+  });
+
+  it('⌘Z after Backspace at the start of a list leaves the list as it was (I-1)', () => {
+    const list = '\\begin{itemize}\n  \\item One \\textbf{bold} item\n  \\item Two\n\\end{itemize}';
+    for (const isStoredFirst of [false, true]) {
+      const view = new Suggesting(`Before it.\n\n${list}\n\nAfter.\n`);
+      const { paragraphs } = view;
+      view.before('One').backspace();
+      if (isStoredFirst) view.stored();
+      expect(view.undo().paragraphs).toEqual(paragraphs);
+      expect(view.stored().open()).toEqual([]);
+      const before = 'Before it.\n\nOne \\textbf{bold} item\n\n\\begin{itemize}\n  \\item Two\n';
+      expect(accepted(view.redo())).toBe(`${before}\\end{itemize}\n\nAfter.\n`);
+      expect(view.undo().stored().open()).toEqual([]);
+    }
   });
 });
 

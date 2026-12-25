@@ -7,6 +7,7 @@ import {
   EditorState,
   Plugin,
   PluginKey,
+  Selection,
   TextSelection,
   type Command,
   type Transaction,
@@ -1639,7 +1640,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const doc = readable(() => suggested.changeBack(step, before));
       if (!doc) return;
       currentProj = suggested.proj;
-      showDoc(doc, before.content.findDiffEnd(doc.content)?.b);
+      const end = before.content.findDiffEnd(doc.content)?.b;
+      // Where the words that changed end, not where the paragraph after them starts.
+      showDoc(doc, end === undefined ? end : Selection.near(doc.resolve(end), -1).head);
       view.dispatch(view.state.tr.scrollIntoView());
       suggestSoon();
     } else if (currentMode === 'editing') {

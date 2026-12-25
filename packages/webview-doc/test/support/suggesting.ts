@@ -99,6 +99,13 @@ export class Suggesting {
     const at = this.find(words);
     return this.put(at, at + length);
   }
+  before(words: string): this {
+    return this.put(this.find(words));
+  }
+  /** Chosen from the start of some words to the end of others, in another paragraph too. */
+  across(from: string, to: string): this {
+    return this.put(this.find(from), this.find(to) + to.length);
+  }
   after(words: string): this {
     return this.put(this.find(words) + words.length);
   }
@@ -141,7 +148,9 @@ export class Suggesting {
   /** Paragraphs pasted, as the browser gives them. */
   paste(...paragraphs: string[]): this {
     const { paragraph } = palimtexSchema.nodes;
-    const nodes = paragraphs.map((words) => paragraph.create(null, palimtexSchema.text(words)));
+    const nodes = paragraphs.map((words) =>
+      paragraph.create(null, words ? palimtexSchema.text(words) : null),
+    );
     return this.act(false, (dispatch) =>
       dispatch(this.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 1, 1))),
     );
@@ -311,6 +320,21 @@ export class Suggesting {
       );
     });
     return out.join('').replaceAll('+}{+', '').replaceAll('-][-', '');
+  }
+  /** The words of each paragraph shown, but for those struck. */
+  get paragraphs(): string[] {
+    const all: string[] = [];
+    this.state.doc.descendants((node) => {
+      if (!node.isTextblock) return true;
+      let words = '';
+      node.forEach((child) => {
+        if (!child.marks.some((mark) => mark.type.name === 'pending_delete'))
+          words += child.text ?? '';
+      });
+      all.push(words);
+      return false;
+    });
+    return all;
   }
   /** What is drawn over the text, one core could not follow, with the letters around it. */
   get over(): string {

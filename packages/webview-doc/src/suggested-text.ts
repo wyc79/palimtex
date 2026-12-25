@@ -181,18 +181,65 @@ export class SuggestedText {
   }
 
   /**
+   * The file's blocks that `edits` make others than `before` did, and with each what the page has
+   * together with it: the block before it (what is put in between them is drawn with that one),
+   * and all blocks one edit goes over (two paragraphs joined are one on the page).
+   */
+  private changedBlocks(
+    before: readonly SuggestedEdit[],
+    edits: readonly SuggestedEdit[],
+  ): ReadonlySet<ProjectedBlockEntry> {
+    const { entries } = this.proj;
+    /** The first and the last block an edit is in, or right after. */
+    const blocksOf = ({ from, to }: SuggestedEdit): [number, number] => {
+      const at = (place: number) => {
+        let [low, high] = [0, entries.length];
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if (entries[middle]!.contentFrom <= place) low = middle + 1;
+          else high = middle;
+        }
+        return Math.max(0, low - 1);
+      };
+      const first = at(from);
+      // A caption is a block of its own, inside its figure.
+      return [entries[first]?.command ? first - 1 : first, at(to)];
+    };
+    const changed = new Set<number>();
+    const mark = (first: number, last: number) => {
+      for (let i = Math.max(0, first); i <= last; i++) changed.add(i);
+    };
+    const keyOf = ({ from, to, replacement }: SuggestedEdit) => `${from} ${to} ${replacement}`;
+    for (const [some, others] of [
+      [before, edits],
+      [edits, before],
+    ] as const) {
+      const there = new Set(others.map(keyOf));
+      for (const edit of some) {
+        if (there.has(keyOf(edit))) continue;
+        const [first, last] = blocksOf(edit);
+        mark(first - 1, last);
+      }
+    }
+    const over = [...before, ...edits].map(blocksOf).filter(([first, last]) => first < last);
+    for (let size = -1; size !== changed.size;) {
+      size = changed.size;
+      for (const [first, last] of over) {
+        let i = first;
+        while (i <= last && !changed.has(i)) i += 1;
+        if (i <= last) mark(first, last);
+      }
+    }
+    return new Set([...changed].flatMap((i) => entries[i] ?? []));
+  }
+
+  /**
    * The text with `edits`: the stored suggestions among them as they are, the rest as drafts.
    * Blocks of `shown` (of the same file text) with the same edits as before stay as they are.
    */
   private draw(edits: readonly SuggestedEdit[], shown?: PMNode): PMNode {
     if (!shown) this.proj = projectLatexToDoc(this.source);
-    const isWanted = (edit: SuggestedEdit) => edits.some((other) => isSameEdit(edit, other));
-    const before = shown ? this.editsIn(shown) : [];
-    const isAsShown = ({ contentFrom, contentTo }: ProjectedBlockEntry) => {
-      const isHere = ({ from, to }: SuggestedEdit) => from <= contentTo && contentFrom <= to;
-      const there = before.filter(isHere);
-      return there.every(isWanted) && there.length === edits.filter(isHere).length;
-    };
+    const anewOnly = shown ? this.changedBlocks(this.editsIn(shown), edits) : new Set();
     const kept = this.open().filter((rev) => this.isIn(rev, edits));
     const keptOps = kept.flatMap((rev) => this.opsOf(rev));
     const drafts = edits
@@ -208,7 +255,9 @@ export class SuggestedText {
         this.proj,
         [...drafts, ...kept].filter((rev) => !this.over.has(rev.revisionId)),
       );
-      let doc = shown ? withBlocksOf(shown, anew, this.proj, isAsShown) : anew;
+      let doc = shown
+        ? withBlocksOf(shown, anew, this.proj, (entry) => !anewOnly.has(entry))
+        : anew;
       let given = this.editsIn(doc);
       // What is only typed yet stays in the text rather than what is stored.
       const isChanged = (rev: Revision) =>
@@ -469,8 +518,10 @@ export class SuggestedText {
       const others: SourceOp[] = [];
       for (const rev of this.stored()) {
         if (this.isIn(rev, to.edits)) this.dropped.delete(rev.revisionId);
-        else if (!this.isIn(rev, from)) continue;
-        else if (step === 'redo') this.dropped.set(rev.revisionId, 'edited');
+        else if (!this.isIn(rev, from)) {
+          // Typed on since it was stored: what is left of that takes its place.
+          if (this.inText.has(rev.revisionId)) this.dropped.set(rev.revisionId, 'edited');
+        } else if (step === 'redo') this.dropped.set(rev.revisionId, 'edited');
         else if (this.own.has(rev.revisionId)) this.dropped.set(rev.revisionId, 'undone');
         // Another's suggestion of the same words stays.
         else if (!this.dropped.has(rev.revisionId)) others.push(...this.opsOf(rev));
