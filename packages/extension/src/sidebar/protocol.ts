@@ -175,6 +175,8 @@ export interface SidebarRevisionItem {
   relPath?: string;
   from?: number;
   to?: number;
+  /** Every place it changes, the one above first, when there are several (KF D127). */
+  places?: Array<{ relPath: string; from: number; to: number }>;
   diffPreview: string;
   /** Its change in each place: the text it takes out and the text it puts in. */
   changes: Array<{ relPath: string; removed: string; inserted: string }>;

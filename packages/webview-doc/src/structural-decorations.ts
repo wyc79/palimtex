@@ -268,8 +268,8 @@ export const isDrawnRevision = (revision: { status: string }, viewMode: ViewMode
 
 /**
  * Lights spans of the source (KF D127): their words, and the blocks with no words of their own in
- * them (a figure). A table's or an equation's cells are the block's own to light, unless all of it
- * is meant.
+ * them (a figure, but not for words in its caption, which are lit alone). A table's or an
+ * equation's cells are the block's own to light, unless all of it is meant.
  */
 export function litDecorations(
   doc: PMNode,
@@ -282,6 +282,7 @@ export function litDecorations(
     const mapped = resolveSourceRangeToPmRange(proj, from, to, doc);
     if (mapped && mapped.to > mapped.from) {
       decorations.push(Decoration.inline(mapped.from, mapped.to, lit));
+      if (mapped.inline) return decorations;
     }
     doc.forEach((node, pos) => {
       const start = Number(node.attrs.sourceFrom ?? -1);

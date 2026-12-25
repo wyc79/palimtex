@@ -13,6 +13,7 @@ import type { AnchorStatus, PdfRect } from '@palimtex/core';
 import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
   type LitPlace,
+  chosenAfter,
   computeMinimalSnippetDiff,
   createDiscardPrompt,
   createDocSnippetEditor,
@@ -200,7 +201,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let litPlaces: readonly LitPlace[] = [];
   /** Where the lit ones with no mark on the page are (resolved, settled). */
   let unmarkedPlaces: PdfOverlayPin[] = [];
-  const isLit = (id: string | null): boolean => litPlaces.some((place) => place.id === id);
+  const isLit = (id: string): boolean => litPlaces.some((place) => place.id === id);
   const isChosen = (pin: PdfOverlayPin): boolean => activeFocusId === pin.id || isLit(pin.id);
   const takeOverlays = (overlays: PdfOverlayPin[]): void => {
     currentOverlays = overlays.filter((pin) => !pin.unmarked);
@@ -2800,10 +2801,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.reviewShown') {
       reviewShown = msg.shown;
     } else if (msg.type === 'pdf.lit') {
-      // One whose card was folded is not the chosen one either: its handles go too.
-      if (isLit(activeFocusId) && !msg.places.some((place) => place.id === activeFocusId)) {
-        activeFocusId = null;
-      }
+      activeFocusId = chosenAfter(activeFocusId, litPlaces, msg.places);
       litPlaces = msg.places;
       renderPageOverlays();
     } else if (msg.type === 'pdf.versionState') {

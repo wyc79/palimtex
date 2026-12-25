@@ -53,6 +53,7 @@ import {
   undo,
 } from './editing.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
+import { chosenAfter } from './lit.js';
 import { createParameterPicker } from './parameter-picker.js';
 import {
   IMAGES_CHANGED_EVENT,
@@ -1271,9 +1272,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return from === undefined || to === undefined || to <= from ? [] : [{ relPath, from, to }];
     });
   const light = (places: readonly LitPlace[]): void => {
-    const isChosen = (place: LitPlace) => place.id === activeCommentId;
-    // A comment whose card was folded is not the chosen one either: its handles go too.
-    if (litPlaces.some(isChosen) && !places.some(isChosen)) activeCommentId = null;
+    activeCommentId = chosenAfter(activeCommentId, litPlaces, places);
     litPlaces = places;
     // The outermost of a suggestion's marks only: a badge inside a lit block is lit with it.
     const marks = places

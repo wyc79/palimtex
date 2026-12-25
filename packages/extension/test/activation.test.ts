@@ -22,10 +22,13 @@ import {
   SubmissionError,
   exportSubmission,
   setSubmissionProfiles,
+  sha256,
   type SubmissionReport,
   setProjectRoots,
   updateCheckpointSettings,
+  resolveComment,
 } from '@palimtex/core';
+import type { PdfOverlayPin } from '@palimtex/webview-pdf';
 
 const vscodeState = vi.hoisted(() => ({
   workspaceRoot: '',
@@ -377,6 +380,7 @@ async function openViews(root: string, document: ReturnType<typeof textDocument>
   /** Each `show(preserveFocus)` call on the sidebar view. */
   const sidebarShows: unknown[] = [];
   const onVisibility: Array<() => void> = [];
+  const onClosed: Array<() => void> = [];
   const sidebarView = {
     webview: sidebar.panel.webview,
     visible: true,
@@ -385,7 +389,10 @@ async function openViews(root: string, document: ReturnType<typeof textDocument>
       onVisibility.push(listener);
       return { dispose() {} };
     },
-    onDidDispose: () => ({ dispose() {} }),
+    onDidDispose: (listener: () => void) => {
+      onClosed.push(listener);
+      return { dispose() {} };
+    },
   };
   (
     vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
@@ -395,7 +402,11 @@ async function openViews(root: string, document: ReturnType<typeof textDocument>
     sidebarView.visible = visible;
     for (const listener of onVisibility) listener();
   };
-  return { doc, pdf, sidebar, sidebarShows, setSidebarVisible };
+  /** The sidebar's view thrown away, as when its container is moved or closed for good. */
+  const closeSidebar = () => {
+    for (const listener of onClosed) listener();
+  };
+  return { doc, pdf, sidebar, sidebarShows, setSidebarVisible, closeSidebar };
 }
 
 beforeEach(() => {
@@ -999,6 +1010,14 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
 
   it('KF-D127 v19: both views light the places of the open cards, also one drawn again, until none is open', async () => {
     const { root, main } = sidebarProject();
+    // Resolved before the views open, so that no update of its own follows (below).
+    const box = { page: 1, rects: [{ x: 80, y: 400, w: 180, h: 90 }] };
+    const pdfBuildHash = sha256('%PDF-1.4\n%%EOF\n'); // What openViews puts in main.pdf.
+    const resolved = createComment(root, human, {
+      body: 'Label the axes.',
+      anchor: { kind: 'pdf_only', pdf: { ...box, pdfBuildHash } },
+    }).commentId;
+    resolveComment(root, human, resolved);
     const views = await openViews(root, main);
     const lit = (posted: Array<{ type: string }>) =>
       posted
@@ -1007,6 +1026,24 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     const both = () => [lit(views.doc.posted).at(-1), lit(views.pdf.posted).at(-1)];
     await views.sidebar.send({ type: 'sidebar.ready' });
     expect(both()).toEqual([undefined, undefined]);
+
+    // A resolved comment has no mark on the PDF: its place is sent when its card is opened. The
+    // one update that opening the project brings comes first: after it, only the card sends any.
+    const updates = () => views.pdf.posted.filter((msg) => msg.type === 'pdf.stateUpdate');
+    await views.pdf.send({ type: 'pdf.ready' });
+    await vi.waitFor(() => expect(updates()).toHaveLength(1), { timeout: 5000 });
+    const unmarked = () =>
+      updates()
+        .flatMap((msg) => (msg as unknown as { overlays: PdfOverlayPin[] }).overlays)
+        .filter((pin) => pin.unmarked)
+        .map((pin) => ({ id: pin.id, page: pin.page, rects: pin.rects }));
+    expect(unmarked()).toEqual([]);
+    await views.sidebar.send({
+      type: 'review.lit',
+      projectRoot: root,
+      places: [{ kind: 'comment', id: resolved }],
+    });
+    await vi.waitFor(() => expect(unmarked()).toEqual([{ id: resolved, ...box }]));
 
     const comment = createComment(root, human, { body: 'Which?', anchor: span(root, 'invented') });
     const place = { kind: 'comment', id: comment.commentId, ...span(root, 'invented') };
@@ -1045,6 +1082,44 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     await vi.waitFor(() => expect(both()).toEqual([['REV-001'], ['REV-001']]));
     await views.sidebar.send({ type: 'sidebar.ready' });
     await vi.waitFor(() => expect(both()).toEqual([[], []]));
+
+    // The sidebar closed for good: nothing is open anywhere.
+    await open(change);
+    await vi.waitFor(() => expect(both()).toEqual([['REV-001'], ['REV-001']]));
+    views.closeSidebar();
+    await vi.waitFor(() => expect(both()).toEqual([[], []]));
+  });
+
+  it('KF-D127 v27: a note of a PDF outside the project is lit while its card is open, whichever folder the PDF is in', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const { PDFDocument } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const paper = path.join(makeWorkspace(), 'paper.pdf');
+    fs.writeFileSync(paper, await doc.save());
+    const reader = interactivePanel();
+    reader.panel.active = true;
+    const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+    // The workspace's first folder is another one than the project the sidebar lists.
+    vscodeState.workspaceRoot = makeWorkspace();
+    await pdfManager.resolveCustomEditor(
+      pdfManager.openCustomDocument(vscode.Uri.file(paper)),
+      reader.panel as never,
+    );
+    vscodeState.workspaceRoot = root;
+    await reader.send({ type: 'pdf.ready' });
+    const lit = (posted: Array<{ type: string }>) =>
+      posted
+        .filter((msg) => msg.type === 'pdf.lit')
+        .map((msg) => (msg as unknown as { places: Array<{ id: string }> }).places)
+        .at(-1);
+    const note = { kind: 'comment', id: 'note-1', pdfNote: true };
+    await views.sidebar.send({ type: 'review.lit', projectRoot: root, places: [note] });
+    expect(lit(reader.posted)).toEqual([note]);
+    expect(lit(views.pdf.posted)).toEqual([]);
+    await views.sidebar.send({ type: 'review.lit', projectRoot: root, places: [] });
+    expect(lit(reader.posted)).toEqual([]);
   });
 
   it('opens the sidebar when it was never shown, and reveals the card once it is ready', async () => {

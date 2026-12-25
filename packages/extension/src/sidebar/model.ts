@@ -58,6 +58,7 @@ import {
   unsentAgentItems,
   verifyProject,
   whereChangeIs,
+  whereNow,
 } from '@palimtex/core';
 import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
 import type {
@@ -314,7 +315,12 @@ function toSidebarRevision(
   readText: ReadText | undefined,
   card?: RevisionCardModel,
 ): SidebarRevisionItem {
-  const firstOp = rev.sourceOps[0];
+  // Accepted, its new words are in the file, each moved by those before it.
+  const inText = rev.status === 'accepted' || rev.status === 'closed_as_applied';
+  const places = rev.sourceOps.map((op) => {
+    const from = inText ? whereNow(op, rev.sourceOps) : op.from;
+    return { relPath: op.relPath, from, to: inText ? from + op.replacement.length : op.to };
+  });
   const opsPreview = () =>
     rev.sourceOps
       .map((op) => `- ${op.expectedOriginal}\n+ ${op.replacement}`)
@@ -332,8 +338,6 @@ function toSidebarRevision(
       diffPreview = opsPreview();
     }
   }
-  const inText = rev.status === 'accepted' || rev.status === 'closed_as_applied';
-  const to = firstOp && inText ? firstOp.from + firstOp.replacement.length : firstOp?.to;
   // Only while it waits: afterwards the paper has the picture, or the person did not want it.
   const waits = rev.status === 'pending' || rev.status === 'conflicting';
   const newPictures = (waits ? rev.assetOps : []).flatMap((aop) =>
@@ -357,7 +361,8 @@ function toSidebarRevision(
     commentIds: rev.commentIds,
     citedHistoryIds: rev.citedHistoryIds,
     verificationFindings: rev.verificationFindings,
-    ...(firstOp ? { relPath: firstOp.relPath, from: firstOp.from, to } : {}),
+    ...places[0],
+    ...(places.length > 1 ? { places } : {}),
     diffPreview,
     changes: revisionChanges(rev),
     ...(rev.assetOps.length > 0

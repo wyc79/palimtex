@@ -785,6 +785,32 @@
       );
 
       scenario(
+        'KF-D127 v26: a settled suggestion that made several changes is lit in every place, not only the first',
+        async () => {
+          const places = [
+            { relPath: 'src/sections/findings.tex', from: 100, to: 112 },
+            { relPath: 'src/sections/findings.tex', from: 240, to: 251 },
+            { relPath: 'src/article.tex', from: 30, to: 41 },
+          ];
+          await snapshot({
+            historicalRevisions: historicalRevisions.map((rev) =>
+              rev.revisionId === 'REV-010' ? { ...rev, places } : rev,
+            ),
+          });
+          await setResolvedOpen(true);
+          body.click(); // Lets go of the card chosen before.
+          clearPosted();
+          revisionCard('REV-010').querySelector('.ptx-sb-card-head').click();
+          check(
+            JSON.stringify(posted('review.lit').at(-1)?.places) ===
+              JSON.stringify(places.map((at) => ({ kind: 'revision', id: 'REV-010', ...at }))),
+            JSON.stringify(posted('review.lit')),
+          );
+          await resetView();
+        },
+      );
+
+      scenario(
         'D13 (sidebar): the same comment saved twice is shown as a duplicate, not as a conflict',
         async () => {
           const alert = () => document.querySelector('.ptx-sb-alert');

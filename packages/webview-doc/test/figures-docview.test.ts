@@ -173,4 +173,10 @@ describe('KF-D127 what an open card is about, lit in the text', () => {
     expect(litFrom('Press')).not.toContain('raw_latex_block');
     expect(litFrom('\\begin{tabular}', '\\end{tabular}')).toContain('raw_latex_block');
   });
+
+  it('v23: words in a caption are lit alone, not the figure they belong to', () => {
+    expect(litFrom('Timing setup')).toEqual(['Timing setup']);
+    expect(litFrom('Timing setup.')).toEqual(['Timing setup.']);
+    expect(litFrom('\\includegraphics[width=0.5\\linewidth]')).toEqual(['figure_block']);
+  });
 });

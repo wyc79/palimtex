@@ -12,6 +12,7 @@ export {
   type ViewMode,
   type WebviewToHostMessage,
 } from './protocol.js';
+export { chosenAfter } from './lit.js';
 export { palimtexSchema } from './schema.js';
 export {
   environmentLabel,

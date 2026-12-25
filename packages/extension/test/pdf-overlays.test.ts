@@ -360,6 +360,14 @@ describe('KF-D127 "once I click on a certain change or comment, it should light 
       [revisionId, 1, true, 'explicit human approval'],
     ]);
     expect(pins.every((pin) => pin.rects.length > 0)).toBe(true);
+    // A settled change made in two places has both.
+    const twice = await pinsWith(
+      [changed, about].map((place) => ({ kind: 'revision', id: revisionId, ...place })),
+    );
+    expect(twice.map((pin) => [pin.id, pin.quote])).toEqual([
+      [revisionId, 'explicit human approval'],
+      [revisionId, 'reconciling direct prose authoring'],
+    ]);
     // Its words moved since it was resolved: where the card says they are now.
     const [moved] = await pinsWith([{ kind: 'comment', id: commentId, ...changed }]);
     expect(moved).toMatchObject({ from: changed.from, to: changed.to, unmarked: true });

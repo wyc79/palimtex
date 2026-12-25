@@ -809,6 +809,63 @@ describe('the Resolved group: resolved comments and settled suggestions (KF D10)
       [todo.commentId, true],
     ]);
   });
+
+  it('KF-D127 v26: gives every place of a settled suggestion that makes several changes, where its text now is', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-places-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const human = { kind: 'human' as const, name: 'alice' };
+    const relPath = 'sections/introduction.tex';
+    const read = () => fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const text = read();
+    const ops = (pairs: Array<[string, string]>) =>
+      pairs.map(([words, replacement]) => {
+        const at = text.indexOf(words);
+        return makeOp(text, relPath, at, at + words.length, replacement, 'replace');
+      });
+    const [accepted, rejected, single] = proposeRevisions(dir, human, {
+      batchName: 'Wording',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: ops([
+            ['reconciling direct prose authoring', 'joining authoring'],
+            ['explicit human approval', 'the clear approval of a person'],
+          ]),
+          explanation: 'Plainer in both places',
+        },
+        {
+          sourceOps: ops([
+            ['section', 'part'],
+            ['the', 'a'],
+          ]),
+          explanation: 'Not wanted',
+        },
+        { sourceOps: ops([['human', 'person']]), explanation: 'One place' },
+      ],
+    }).revisions;
+    rejectRevision(dir, human, rejected!.revisionId, 'Keep the original');
+    rejectRevision(dir, human, single!.revisionId, 'Keep the original');
+    const placesOf = (id: string) =>
+      buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions.find(
+        (r) => r.revisionId === id,
+      )!.places;
+    // A rejected one: the words it would have changed.
+    expect(placesOf(rejected!.revisionId)!.map((p) => read().slice(p.from, p.to))).toEqual([
+      'section',
+      'the',
+    ]);
+    expect(placesOf(single!.revisionId)).toBeUndefined();
+    // An accepted one: the words it put in, the second moved by the first.
+    acceptRevisions(dir, human, [accepted!.revisionId]);
+    const places = placesOf(accepted!.revisionId)!;
+    expect(places.map((p) => p.relPath)).toEqual([relPath, relPath]);
+    expect(places.map((p) => read().slice(p.from, p.to))).toEqual([
+      'joining authoring',
+      'the clear approval of a person',
+    ]);
+  });
 });
 
 describe('duplicate comments are shown apart from conflicts (KF D13)', () => {

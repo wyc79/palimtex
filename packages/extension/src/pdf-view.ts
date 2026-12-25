@@ -512,11 +512,17 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
   }
 
-  /** The lit places a view can show: its project's, or the notes of the PDF the sidebar lists. */
+  /**
+   * The lit places a view can show: its project's, or the notes of the PDF the sidebar lists,
+   * which may be outside that project.
+   */
   private litIn(entry: ManagedPdfPanel): LitPlace[] {
-    if (path.resolve(entry.projectRoot) !== path.resolve(this.lit.projectRoot)) return [];
-    if (entry.readerMode && entry !== this.lastReader) return [];
-    return this.lit.places.filter((place) => Boolean(place.pdfNote) === Boolean(entry.readerMode));
+    if (entry.readerMode) {
+      return entry === this.lastReader ? this.lit.places.filter((place) => place.pdfNote) : [];
+    }
+    return path.resolve(entry.projectRoot) === path.resolve(this.lit.projectRoot)
+      ? this.lit.places.filter((place) => !place.pdfNote)
+      : [];
   }
 
   private postLit(entry: ManagedPdfPanel): void {

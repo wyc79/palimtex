@@ -313,6 +313,33 @@
         },
       );
 
+      scenario(
+        'KF-D127 v28: a settled change is lit in every place it was made, not only the first',
+        async () => {
+          await light(change('REV-009', 'slowest station'), change('REV-009', 'the fewest stops'));
+          expectLit('the fewest stops | slowest station', 'two places');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
+      scenario(
+        'KF-D127 v25: a comment shown without its card (from Review Threads) gives way to the card opened after it',
+        async () => {
+          const { id, relPath, from, to } = stops();
+          await foldAll();
+          await send({ type: 'reveal.range', relPath, from, to, commentId: id });
+          await wait(1700);
+          expectLit('the fewest stops', 'shown');
+          // Opened with PDF View in front: this view is told of the card, and shows nothing itself.
+          await light(walks());
+          expectLit('fewer walks | shorter trips', 'another card opened after it');
+          check(!editor.querySelector('.palimtex-comment-handle'), 'its handles stay');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
       scenario('KF-D127 v8: lit in the desktop app’s look as well', async () => {
         const theme = document.createElement('link');
         theme.rel = 'stylesheet';

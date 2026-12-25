@@ -245,6 +245,38 @@
         },
       );
 
+      scenario(
+        'KF-D127 v24: one marked before without its card (from Review Threads) gives way to the card opened after it',
+        async () => {
+          atRest = looksNow();
+          /** Shown on the page, no card of it open in Review. */
+          const show = (id) => {
+            const { page, rects } = all.find((p) => p.id === id);
+            return send({
+              type: 'pdf.scrollTo',
+              page,
+              rects,
+              [id.startsWith('C') ? 'commentId' : 'revisionId']: id,
+            });
+          };
+          await foldAll();
+          await show('C001');
+          expectLit('C001', 'shown');
+          await light('REV-001');
+          expectLit('REV-001', 'another card opened after it');
+          check(!document.querySelector('.ptx-pdf-handle'), 'its handles stay');
+          // Shown while a card is open: said again of the same card, that takes nothing from it.
+          await show('C001');
+          expectLit('C001 REV-001', 'shown with a card open');
+          await light('REV-001');
+          expectLit('C001 REV-001', 'the same card said again');
+          await light('REV-002');
+          expectLit('REV-002', 'another card opened');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
       await finish();
     </script>
   </body>

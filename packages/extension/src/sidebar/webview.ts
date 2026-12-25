@@ -1833,18 +1833,18 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   function placesOf(card: HTMLElement, s: SidebarSnapshot): LitPlace[] {
     const { commentId, noteId, revisionId } = card.dataset;
     if (noteId) return [{ kind: 'comment', id: noteId, pdfNote: true }];
-    const kind = revisionId ? 'revision' : 'comment';
-    const id = revisionId ?? commentId;
-    const item = revisionId
-      ? [...s.pendingBatches.flatMap((b) => b.revisions), ...s.historicalRevisions].find(
-          (rev) => rev.revisionId === id,
-        )
-      : [...s.openComments, ...s.highlights, ...s.historicalComments].find(
-          (c) => c.commentId === id,
-        );
-    if (!id || !item) return [];
-    const { relPath, from, to } = item;
-    return [{ kind, id, relPath, from, to }];
+    if (revisionId) {
+      const revisions = [...s.pendingBatches.flatMap((b) => b.revisions), ...s.historicalRevisions];
+      const rev = revisions.find((r) => r.revisionId === revisionId);
+      if (!rev) return [];
+      const { relPath, from, to, places = [{ relPath, from, to }] } = rev;
+      return places.map((place) => ({ kind: 'revision', id: revisionId, ...place }));
+    }
+    const comments = [...s.openComments, ...s.highlights, ...s.historicalComments];
+    const comment = comments.find((c) => c.commentId === commentId);
+    if (!comment) return [];
+    const { relPath, from, to } = comment;
+    return [{ kind: 'comment', id: comment.commentId, relPath, from, to }];
   }
 
   /** Says what the cards open in the list are about, when that changed: both views light it. */
