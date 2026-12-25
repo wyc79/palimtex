@@ -13,6 +13,7 @@ import {
   checkpointFromBuild,
   createComment,
   ensureProjectIdentity,
+  cleanupPdfArchive,
   getPdfArchiveStats,
   getSourceSnapshot,
   initProject,
@@ -24,10 +25,12 @@ import {
   publishPdfBuild,
   DEFAULT_SUBMISSION_PROFILE,
   readEvents,
+  readCurrentState,
   readProjectConfig,
   recordDailyTextVersions,
   setProjectRoots,
   takeAutomaticCheckpoint,
+  updatePdfArchiveSettings,
 } from '@palimtex/core';
 import type {
   SettingsArchiveCounts,
@@ -41,7 +44,11 @@ const ui = vi.hoisted(() => ({
     send: (msg: unknown) => Promise<void>;
     html: () => string;
     close: () => void;
+    /** Another tab comes in front of the page, or the page is in sight again. */
+    setVisible: (visible: boolean) => void;
   }>,
+  /** Set: a message reaches the page only once this resolves. */
+  delivery: undefined as Promise<void> | undefined,
   config: new Map<string, unknown>(),
   updates: [] as Array<{ key: string; value: unknown; target: unknown }>,
   warnings: [] as string[],
@@ -69,6 +76,8 @@ const files = vi.hoisted(() => ({
   log: [] as Array<{ op: string; file: string }>,
   /** Makes an operation fail, as an unreadable file or folder would. */
   fails: undefined as ((op: string, file: string) => boolean) | undefined,
+  /** Holds an operation that does not block back until the promise it gives resolves. */
+  holds: undefined as ((op: string, file: string) => Promise<void> | undefined) | undefined,
   /** How long an operation takes, as on a slow folder: on the thread, or without blocking it. */
   delayMs: undefined as ((op: string, file: string) => number) | undefined,
 }));
@@ -90,6 +99,8 @@ vi.mock('node:fs', async (importOriginal) => {
                 code: 'EACCES',
               });
             }
+            const held = prefix ? files.holds?.(op, file) : undefined;
+            if (held) return held.then(() => (fn as Call)(...args));
             const delay = files.delayMs?.(op, file) ?? 0;
             if (delay === 0) return (fn as Call)(...args);
             if (prefix) {
@@ -161,6 +172,9 @@ vi.mock('vscode', () => {
       createWebviewPanel: () => {
         let handler: ((msg: unknown) => Promise<void>) | undefined;
         let closed = () => {};
+        let disposed = false;
+        let visible = true;
+        const inSight: Array<() => void> = [];
         const posted: Array<{ type: string; state?: unknown; counts?: unknown }> = [];
         const panel = {
           webview: {
@@ -174,11 +188,21 @@ vi.mock('vscode', () => {
             },
             postMessage: async (msg: { type: string }) => {
               posted.push(msg);
+              await ui.delivery;
               return true;
             },
           },
           onDidDispose: (fn: () => void) => {
             closed = fn;
+            return { dispose() {} };
+          },
+          /** As VS Code's panel, whose state cannot be asked for once it is closed. */
+          get visible() {
+            if (disposed) throw new Error('Webview is disposed');
+            return visible;
+          },
+          onDidChangeViewState: (fn: () => void) => {
+            inSight.push(fn);
             return { dispose() {} };
           },
           reveal() {},
@@ -189,7 +213,14 @@ vi.mock('vscode', () => {
           posted,
           send: async (msg) => handler?.(msg),
           html: () => panel.webview.html,
-          close: () => closed(),
+          close: () => {
+            disposed = true;
+            closed();
+          },
+          setVisible: (next) => {
+            visible = next;
+            for (const listener of inSight) listener();
+          },
         });
         return panel;
       },
@@ -247,8 +278,10 @@ beforeEach(() => {
   ui.opened.length = 0;
   ui.configChanged.length = 0;
   ui.output.length = 0;
+  ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
+  files.holds = undefined;
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -266,8 +299,9 @@ function project(): string {
   return dir;
 }
 
-async function open(dir: string) {
+async function open(dir: string, stallMs?: number) {
   openSettingsPanel(dir, {
+    ...(stallMs === undefined ? {} : { stallMs }),
     extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
     resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
     authorFallback: () => 'os-user',
@@ -978,6 +1012,18 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     expect(again.panel).not.toBe(panel);
     expect(again.state().archive).not.toHaveProperty('keptBuilds');
     expect(files.log.filter(inStore(dir))).toEqual([]);
+
+    // Closed while a changed rule is on its way to the page, before counting starts again.
+    await again.count();
+    let deliver = () => {};
+    ui.delivery = new Promise((resolve) => (deliver = resolve));
+    const sent = countsSent(again.panel).length;
+    const changed = again.send({ type: 'settings.archive', key: 'recentBuilds', value: 3 });
+    await vi.waitFor(() => expect(lastState(again.panel).archive.recentBuilds).toBe(3));
+    again.panel.close();
+    deliver();
+    await changed;
+    expect(countsSent(again.panel)).toHaveLength(sent);
   });
 
   it('KF-D124 v10: showing the page, or starting to count, for over a second is named in the PalimTeX log', async () => {
@@ -995,5 +1041,183 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     refreshSettingsPanel(dir);
     expect(ui.output[1]).toMatch(/^slow: Settings page 1\.\d s$/);
     files.delayMs = undefined;
+  });
+
+  it('KF-D124 v17: cleaned up elsewhere meanwhile, Clean Up Now says there is nothing to remove, and the row says so too', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send, count } = await open(dir);
+    await count();
+    expect(state().archive).toMatchObject({ keptBuilds: 2, removableBuilds: 1 });
+    // From the command line, with no view of the paper open: the page is told nothing.
+    cleanupPdfArchive(dir, PERSON);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe('Nothing to remove.');
+    expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
+  });
+
+  it('KF-D124 v18: a cleanup that stops half-way says why, and the row shows what is left', async () => {
+    const dir = project();
+    keepDays(dir, 3);
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send, count } = await open(dir);
+    await count();
+    // The PDFs are removed; then the stored versions cannot be listed.
+    let removed = false;
+    files.fails = (op, file) => {
+      if (op === 'rmSync' && file.includes(path.join('build', 'archive'))) removed = true;
+      return removed && op === 'readdirSync' && file.endsWith('snapshots');
+    };
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    files.fails = undefined;
+    expect(state().error).toMatch(/EACCES/);
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+    expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
+  });
+
+  it('KF-D124 v19: a keep rule changed outside the page is shown when the person asks, with the numbers under it', async () => {
+    const dir = project();
+    keepDays(dir, 5);
+    const { panel, state, count } = await open(dir);
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 1 });
+    await count();
+    expect(state().archive).toMatchObject({
+      dailyTextVersionDays: 1,
+      removableOther: expect.stringMatching(/^4 daily text versions older than 1 days/),
+    });
+    expect(lastState(panel).archive).toMatchObject({ dailyTextVersionDays: 1, counting: true });
+  });
+
+  it('KF-D124 v27: asked while the project’s history cannot be read, the row says why instead of counting for good', async () => {
+    const dir = project();
+    publishCopy(dir);
+    const { state, count } = await open(dir);
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 1 });
+    files.fails = (op, file) => op === 'readFileSync' && file.endsWith('events.jsonl');
+    await count();
+    expect(state().archive).toMatchObject({ countError: expect.stringMatching(/EACCES/) });
+    expect(state().archive).not.toHaveProperty('counting');
+    files.fails = undefined;
+    await count();
+    expect(state().archive).toMatchObject({ dailyTextVersionDays: 1, keptBuilds: 1 });
+  });
+
+  it('KF-D124 v20: one cleanup is one count, also when the event log tells of it afterwards', async () => {
+    const dir = project();
+    for (let i = 0; i < 3; i += 1) publishCopy(dir);
+    const { panel, state, send, count } = await open(dir);
+    await count();
+    panel.posted.length = 0;
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    const finished = () =>
+      countsSent(panel).filter((sent) => !(sent as SettingsArchiveCounts).counting).length;
+    expect(finished()).toBe(1);
+    recountSettingsPanel(dir, readCurrentState(dir));
+    await turns();
+    expect(countsSent(panel).at(-1)).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(finished()).toBe(1);
+    // A PDF it has not counted is another matter.
+    publishCopy(dir);
+    recountSettingsPanel(dir, readCurrentState(dir));
+    await vi.waitFor(() => expect(state().archive).toMatchObject({ removableBuilds: 1 }));
+    expect(finished()).toBe(2);
+  });
+
+  it('KF-D124 v21: nothing is counted while another tab is in front; back in sight, it is counted once', async () => {
+    const dir = project();
+    publishCopy(dir);
+    const { panel, state, count } = await open(dir);
+    await count();
+    panel.setVisible(false);
+    panel.posted.length = 0;
+    files.log.length = 0;
+    const looked = () =>
+      files.log.filter((entry) => inStore(dir)(entry) && !onHostThread(entry)).length;
+    for (let i = 0; i < 3; i += 1) {
+      publishCopy(dir);
+      recountSettingsPanel(dir, readCurrentState(dir));
+      refreshSettingsPanel(dir);
+      await turns();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(looked()).toBe(0);
+    panel.setVisible(true);
+    await vi.waitFor(() =>
+      expect(state().archive).toMatchObject({ keptBuilds: 4, removableBuilds: 3 }),
+    );
+    expect(
+      countsSent(panel).filter((sent) => !(sent as SettingsArchiveCounts).counting),
+    ).toHaveLength(1);
+    // In sight again with nothing changed: nothing to count.
+    const before = looked();
+    panel.setVisible(false);
+    panel.setVisible(true);
+    await turns();
+    expect(looked()).toBe(before);
+  });
+
+  it('KF-D124 v22: a count under the old rule that ends while the new rule is on its way to the page never shows', async () => {
+    const dir = project();
+    keepDays(dir, 5);
+    publishCopy(dir);
+    const { panel, state, send, count } = await open(dir);
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 1 });
+    refreshSettingsPanel(dir);
+    files.delayMs = (op, file) => (op.startsWith('promises.') && file.startsWith(dir) ? 5 : 0);
+    const under = count();
+    await vi.waitFor(() => expect(countsSent(panel).at(-1)).toMatchObject({ keptBuilds: 1 }));
+    // The page takes its time to receive what is sent from now on.
+    let deliver = () => {};
+    ui.delivery = new Promise((resolve) => (deliver = resolve));
+    const changed = send({ type: 'settings.archive', key: 'dailyTextVersionDays', value: 365 });
+    await vi.waitFor(() => expect(lastState(panel).archive.dailyTextVersionDays).toBe(365));
+    const at = panel.posted.length;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(panel.posted.slice(at)).toEqual([]);
+    expect(state().archive).toMatchObject({ dailyTextVersionDays: 365, counting: true });
+    ui.delivery = undefined;
+    deliver();
+    await Promise.all([under, changed]);
+    expect(state().archive).toMatchObject({ dailyTextVersionDays: 365, removableOther: '' });
+  });
+
+  it('KF-D124 v23: a stored version that does not download ends counting with its name; asked again once it is there, the numbers come', async () => {
+    const dir = project();
+    keepDays(dir, 4);
+    publishCopy(dir);
+    const { state, send, count } = await open(dir, 80);
+    let arrives = () => {};
+    const arrived = new Promise<void>((resolve) => (arrives = resolve));
+    files.holds = (op, file) =>
+      op === 'promises.readFile' && file.startsWith(dir) && file.endsWith('manifest.json')
+        ? arrived
+        : undefined;
+    files.log.length = 0;
+    const asked = () =>
+      files.log.filter(({ op, file }) => op === 'promises.readFile' && /manifest\.json$/.test(file))
+        .length;
+    await count();
+    expect(state().archive).toMatchObject({
+      keptBuilds: 1,
+      countError: expect.stringMatching(
+        /^palimtex\/snapshots\/SRC-\w+\/manifest\.json did not download within 0 s$/,
+      ),
+    });
+    expect(state().archive).not.toHaveProperty('counting');
+    // Started again before they are back, it asks for no more of them.
+    await count();
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 3 });
+    expect(state().archive.countError).toMatch(/did not download/);
+    expect(asked()).toBe(3);
+    files.holds = undefined;
+    arrives();
+    await count();
+    expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
+    expect(state().archive).not.toHaveProperty('countError');
   });
 });

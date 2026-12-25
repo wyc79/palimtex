@@ -10,6 +10,7 @@ export type FileSteps<T> = Generator<FileLook<unknown>[], T, Answer[]>;
 
 /** One look at a file or folder, at once or without blocking the thread. */
 export interface FileLook<T> {
+  file: string;
   now: () => T;
   later: () => Promise<T>;
 }
@@ -17,23 +18,30 @@ export interface FileLook<T> {
 type Answer = { value: unknown } | { error: unknown };
 
 /**
- * Looks running together without blocking. Node reads files on four threads; one stays free for
- * the caller's other reads while a synced folder holds these up.
+ * Looks the file system has not answered yet, of every run that does not block. A look cannot be
+ * called back: one that was given up, or whose run was stopped, counts here until it returns. Node
+ * reads files on four threads by default, so at most three wait and the caller's other reads go on.
  */
+const unanswered = new Set<FileLook<unknown>>();
 const LOOKS_AT_ONCE = 3;
+/** Looks waiting for one of those to return, oldest first. */
+const queue: Array<() => void> = [];
 
 export const readTextLook = (file: string): FileLook<string> => ({
+  file,
   now: () => fs.readFileSync(file, 'utf8'),
   later: () => fs.promises.readFile(file, 'utf8'),
 });
 
 export const statLook = (file: string): FileLook<fs.Stats> => ({
+  file,
   now: () => fs.statSync(file),
   later: () => fs.promises.stat(file),
 });
 
 /** The same, `undefined` for a file that is not there (any other failure still fails). */
 export const statIfThereLook = (file: string): FileLook<fs.Stats | undefined> => ({
+  file,
   now: () => fs.statSync(file, { throwIfNoEntry: false }),
   later: () =>
     fs.promises.stat(file).catch((error: NodeJS.ErrnoException) => {
@@ -43,21 +51,25 @@ export const statIfThereLook = (file: string): FileLook<fs.Stats | undefined> =>
 });
 
 export const lstatLook = (file: string): FileLook<fs.Stats> => ({
+  file,
   now: () => fs.lstatSync(file),
   later: () => fs.promises.lstat(file),
 });
 
 export const readDirLook = (dir: string): FileLook<fs.Dirent[]> => ({
+  file: dir,
   now: () => fs.readdirSync(dir, { withFileTypes: true }),
   later: () => fs.promises.readdir(dir, { withFileTypes: true }),
 });
 
 export const realpathLook = (file: string): FileLook<string> => ({
+  file,
   now: () => fs.realpathSync(file),
   later: () => fs.promises.realpath(file),
 });
 
 export const existsLook = (file: string): FileLook<boolean> => ({
+  file,
   now: () => fs.existsSync(file),
   later: () =>
     fs.promises.access(file).then(
@@ -103,25 +115,79 @@ export function runFileSteps<T>(steps: FileSteps<T>): T {
   return next.value;
 }
 
-/** Run the steps without blocking the calling thread; `signal` stops them (it throws its reason). */
-export async function runFileStepsAsync<T>(steps: FileSteps<T>, signal?: AbortSignal): Promise<T> {
+export interface FileStepsAsyncOptions {
+  /** A look not answered for this long ends the run. */
+  stallMs: number;
+  /** What it ends with; `file` is the one that did not answer. */
+  onStall: (file: string) => Error;
+  /** Stops the run (it throws the signal's reason). */
+  signal?: AbortSignal;
+}
+
+/** One look's answer, once at most two others are unanswered. */
+function answerLater(look: FileLook<unknown>, options: FileStepsAsyncOptions): Promise<Answer> {
+  const { signal, stallMs, onStall } = options;
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stopped);
+      const waiting = queue.indexOf(start);
+      if (waiting >= 0) queue.splice(waiting, 1);
+    };
+    const answered = (answer: Answer) => {
+      unanswered.delete(look);
+      queue.shift()?.();
+      done();
+      resolve(answer);
+    };
+    const ask = async () => look.later();
+    const start = () => {
+      unanswered.add(look);
+      ask().then(
+        (value) => answered({ value }),
+        (error: unknown) => answered({ error }),
+      );
+    };
+    const stopped = () => {
+      done();
+      reject(signal!.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      done();
+      // Not even asked yet: the oldest unanswered one is what holds it up.
+      const [oldest] = unanswered;
+      reject(onStall((unanswered.has(look) ? look : (oldest ?? look)).file));
+    }, stallMs);
+    signal?.addEventListener('abort', stopped, { once: true });
+    if (unanswered.size < LOOKS_AT_ONCE) start();
+    else queue.push(start);
+  });
+}
+
+/** Run the steps without blocking the calling thread. */
+export async function runFileStepsAsync<T>(
+  steps: FileSteps<T>,
+  options: FileStepsAsyncOptions,
+): Promise<T> {
+  options.signal?.throwIfAborted();
   let next = steps.next();
   while (!next.done) {
     const looks = next.value;
     const answers: Answer[] = [];
     let taken = 0;
     const worker = async () => {
-      while (taken < looks.length && !signal?.aborted) {
+      while (taken < looks.length) {
         const index = taken++;
         try {
-          answers[index] = { value: await looks[index]!.later() };
+          answers[index] = await answerLater(looks[index]!, options);
         } catch (error) {
-          answers[index] = { error };
+          taken = looks.length;
+          throw error;
         }
       }
     };
     await Promise.all(Array.from({ length: LOOKS_AT_ONCE }, worker));
-    signal?.throwIfAborted();
+    options.signal?.throwIfAborted();
     next = steps.next(answers);
   }
   return next.value;

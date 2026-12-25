@@ -262,6 +262,18 @@ export class ProjectFileUnavailableError extends Error {
   }
 }
 
+/** `file` (absolute) sent no data for `stallMs`, named from the project's folder. */
+export function stalledFileError(
+  root: string,
+  file: string,
+  stallMs: number,
+): ProjectFileUnavailableError {
+  return new ProjectFileUnavailableError(
+    file,
+    `${toPosix(path.relative(root, file))} did not download within ${Math.round(stallMs / 1000)} s`,
+  );
+}
+
 /** What a reader does with a file that stalled or is cloud-only. */
 export interface AsyncProjectFileReaderOptions {
   /**
@@ -333,15 +345,12 @@ export class AsyncProjectFileReader {
   private async load(file: string): Promise<void> {
     const key = this.key(file);
     const name = toPosix(path.relative(this.root, file));
-    const seconds = Math.round(this.stallMs / 1000);
     let stamp: string | undefined;
     try {
       // The file's state before reading: a hash of what was read is only reused for that state.
       stamp = fileStamp(await fs.promises.stat(file));
-      const data = await readFileWatched(
-        file,
-        this.stallMs,
-        () => new ProjectFileUnavailableError(file, `${name} did not download within ${seconds} s`),
+      const data = await readFileWatched(file, this.stallMs, () =>
+        stalledFileError(this.root, file, this.stallMs),
       );
       this.data.set(key, { data, stamp });
     } catch (error) {

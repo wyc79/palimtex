@@ -42,6 +42,7 @@ import {
   dailyVersionsDir,
   partitionDailyTextVersions,
   removeDailyTextVersion,
+  stalledFileError,
 } from '../snapshots/daily.js';
 import {
   activeProposalRevisions,
@@ -1615,30 +1616,40 @@ interface StoredPdfs {
   bytes: number;
 }
 
+interface CleanupPlanOptions {
+  now?: string;
+  /** The event log as the caller has read it (default: read here). */
+  log?: { events: PalimtexEvent[]; state: ProjectedState };
+  /** Told how many PDFs are kept and their size, before what can be removed is worked out. */
+  onStored?: (stored: StoredPdfs) => void;
+}
+
 /**
  * {@link planPdfArchiveCleanup} without blocking the caller's thread (the extension host): only
- * the config and the event log are read at once. `onStored` is told how many PDFs are kept and
- * their size first, before what can be removed is worked out; `signal` stops it.
+ * the config and the event log are read at once. A file that does not answer for `stallMs` (one
+ * of a synced folder that does not download) ends it with a `ProjectFileUnavailableError` naming
+ * the file; `signal` stops it.
  */
 export function planPdfArchiveCleanupAsync(
   root: string,
-  options: {
-    now?: string;
-    signal?: AbortSignal;
-    onStored?: (stored: StoredPdfs) => void;
-  } = {},
+  options: CleanupPlanOptions & { stallMs: number; signal?: AbortSignal },
 ): Promise<PdfArchiveCleanupPlan> {
-  return runFileStepsAsync(cleanupPlanSteps(path.resolve(root), options), options.signal);
+  const absRoot = path.resolve(root);
+  return runFileStepsAsync(cleanupPlanSteps(absRoot, options), {
+    stallMs: options.stallMs,
+    onStall: (file) => stalledFileError(absRoot, file, options.stallMs),
+    signal: options.signal,
+  });
 }
 
 function* cleanupPlanSteps(
   absRoot: string,
-  options: { now?: string; onStored?: (stored: StoredPdfs) => void },
+  options: CleanupPlanOptions,
 ): FileSteps<PdfArchiveCleanupPlan> {
   const now = normalizeNow(options.now);
   const config = ensureProjectIdentity(absRoot);
-  const { events } = readEvents(absRoot);
-  const state = projectState(events);
+  const events = options.log?.events ?? readEvents(absRoot).events;
+  const state = options.log?.state ?? projectState(events);
   const builds = [...state.pdfBuilds.values()];
   const bytes = yield* artifactByteSteps(absRoot, builds);
   options.onStored?.({

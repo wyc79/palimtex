@@ -153,6 +153,8 @@ export interface PdfViewHostCallbacks {
   saveBuildAsCheckpoint?: (projectRoot: string, buildId: string) => Promise<unknown>;
   /** A rebuild became a checkpoint's PDF: other views showing checkpoints refresh. */
   onCheckpointsChanged?: (projectRoot: string) => void;
+  /** Clean Up Now ran, also when it found nothing or stopped half-way: numbers shown may be old. */
+  onArchiveCleaned?: (projectRoot: string) => void;
 }
 
 /** Where to scroll a PDF View once it shows its PDF (a comment located from the sidebar). */
@@ -1699,7 +1701,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** Clean Up Now in the version history: the shared prompt and notice, in PDF View's words. */
   private async cleanupArchivePrompt(entry: ManagedPdfPanel, actor: EventActor): Promise<void> {
-    const outcome = await cleanUpArchiveNow(entry.projectRoot, actor, 'pdf-view');
+    let cancelled = false;
+    let outcome: Awaited<ReturnType<typeof cleanUpArchiveNow>>;
+    try {
+      outcome = await cleanUpArchiveNow(entry.projectRoot, actor, 'pdf-view');
+      cancelled = !outcome;
+    } finally {
+      if (!cancelled) this.callbacks.onArchiveCleaned?.(entry.projectRoot);
+    }
     if (!outcome) return;
     void vscode.window.showInformationMessage(outcome.notice);
     if (outcome.cleaned) await this.postVersionState(entry);

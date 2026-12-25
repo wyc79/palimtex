@@ -22,6 +22,8 @@ export interface RecordingPanel {
   dispose(): void;
   /** Make the panel the active editor or not, firing its view-state event as VS Code does. */
   setActive(active: boolean): void;
+  /** Another tab comes in front of the panel, or it is in sight again (the same event). */
+  setVisible(visible: boolean): void;
   /** The fake panel object, for APIs that take a WebviewPanel (custom editors). */
   panel: unknown;
   /** Where it was opened: `createWebviewPanel`'s column and focus options. */
@@ -199,6 +201,7 @@ export const vscodeModule = (() => {
       },
       // A panel being opened is the active editor until another one is.
       active: true,
+      visible: true,
       onDidChangeViewState: (fn: (event: { webviewPanel: unknown }) => void) => {
         viewStateListeners.push(fn);
         return { dispose() {} };
@@ -222,6 +225,10 @@ export const vscodeModule = (() => {
       dispose: () => onDispose?.(),
       setActive: (active) => {
         panel.active = active;
+        for (const listener of viewStateListeners) listener({ webviewPanel: panel });
+      },
+      setVisible: (visible) => {
+        panel.visible = visible;
         for (const listener of viewStateListeners) listener({ webviewPanel: panel });
       },
       panel,

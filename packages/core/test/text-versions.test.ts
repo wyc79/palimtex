@@ -45,6 +45,10 @@ import { blobListSteps, blobsDir } from '../src/snapshots/blobs.js';
 const reads = vi.hoisted(() => [] as string[]);
 /** Files and folders looked at on the test's own thread, whatever for. */
 const syncLooks = vi.hoisted(() => [] as string[]);
+/** Holds a non-blocking read back until the promise it gives resolves. */
+const heldReads = vi.hoisted(() => ({
+  hold: undefined as ((file: string) => Promise<void> | undefined) | undefined,
+}));
 /** Files whose streamed reads never deliver data (a synced file that does not download). */
 const stallReads = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs', async (importOriginal) => {
@@ -73,7 +77,12 @@ vi.mock('node:fs', async (importOriginal) => {
       },
     ),
   );
-  const patched = { ...looks, readFileSync, createReadStream };
+  const readFile = (async (file: string, options?: unknown) => {
+    await heldReads.hold?.(String(file));
+    return actual.promises.readFile(file, options as 'utf8');
+  }) as typeof actual.promises.readFile;
+  const promises = { ...actual.promises, readFile };
+  const patched = { ...looks, readFileSync, createReadStream, promises };
   return { ...actual, ...patched, default: { ...actual, ...patched } };
 });
 
@@ -423,6 +432,7 @@ describe('the cleanup plan made without blocking (KF-D124)', () => {
     const stats = getPdfArchiveStats(dir);
     const made = planPdfArchiveCleanupAsync(dir, {
       now,
+      stallMs: 10_000,
       onStored: (stored) => {
         order.push('stored');
         expect(stored).toEqual({ builds: stats.retainedBuilds, bytes: stats.bytes });
@@ -439,7 +449,7 @@ describe('the cleanup plan made without blocking (KF-D124)', () => {
     const dir = usedProject();
     syncLooks.length = 0;
     reads.length = 0;
-    await planPdfArchiveCleanupAsync(dir);
+    await planPdfArchiveCleanupAsync(dir, { stallMs: 10_000 });
     const inStore = [...syncLooks, ...reads]
       .filter((file) => file.startsWith(path.join(dir, 'palimtex')))
       .map((file) => path.relative(dir, file).split(path.sep).slice(0, 2).join('/'));
@@ -450,6 +460,7 @@ describe('the cleanup plan made without blocking (KF-D124)', () => {
     const dir = usedProject();
     const stop = new AbortController();
     const stopped = planPdfArchiveCleanupAsync(dir, {
+      stallMs: 10_000,
       signal: stop.signal,
       onStored: () => stop.abort(),
     });
@@ -459,7 +470,45 @@ describe('the cleanup plan made without blocking (KF-D124)', () => {
     fs.rmSync(daily, { recursive: true });
     fs.writeFileSync(daily, 'a file where the folder should be');
     expect(() => planPdfArchiveCleanup(dir)).toThrow(/ENOTDIR/);
-    await expect(planPdfArchiveCleanupAsync(dir)).rejects.toThrow(/ENOTDIR/);
+    await expect(planPdfArchiveCleanupAsync(dir, { stallMs: 10_000 })).rejects.toThrow(/ENOTDIR/);
+  });
+
+  it('ends naming a file that does not download, and asks for no more than three at once, however often it starts again', async () => {
+    const dir = usedProject();
+    const stalled = path.join(dir, 'palimtex', 'snapshots', 'SRC-');
+    const asked: string[] = [];
+    const answer: Array<() => void> = [];
+    heldReads.hold = (file) => {
+      if (!file.startsWith(stalled)) return undefined;
+      asked.push(file);
+      return new Promise((resolve) => answer.push(resolve));
+    };
+    const stored: unknown[] = [];
+    const attempt = () =>
+      planPdfArchiveCleanupAsync(dir, { stallMs: 60, onStored: (pdfs) => stored.push(pdfs) });
+    await expect(attempt()).rejects.toMatchObject({
+      name: 'ProjectFileUnavailableError',
+      message: expect.stringMatching(
+        /^palimtex\/snapshots\/SRC-[a-f0-9]{64}\/manifest\.json did not download within 0 s$/,
+      ),
+    });
+    expect(stored).toHaveLength(1);
+    expect(asked).toHaveLength(3);
+    // Those three have not come back: nothing more is asked for, and the wait has an end too.
+    await expect(attempt()).rejects.toThrow('manifest.json did not download');
+    const stop = new AbortController();
+    const stopped = planPdfArchiveCleanupAsync(dir, { stallMs: 10_000, signal: stop.signal });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stop.abort();
+    await expect(stopped).rejects.toThrow(/abort/i);
+    expect(asked).toHaveLength(3);
+    // They download at last: a new plan is the plan again.
+    heldReads.hold = undefined;
+    for (const resolve of answer) resolve();
+    const now = new Date().toISOString();
+    expect(await planPdfArchiveCleanupAsync(dir, { now, stallMs: 10_000 })).toEqual(
+      planPdfArchiveCleanup(dir, { now }),
+    );
   });
 
   it('reads which PDF is current once for each document and kind of PDF, not once for each PDF', () => {
