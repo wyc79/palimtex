@@ -238,6 +238,16 @@ export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; f
   return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : { rule: 'allowed' };
 }
 
+/**
+ * Why lost settings are not made again, in the words a person is shown; undefined when they are
+ * there, or can be made.
+ */
+export function settingsNotMadeAgain(root: string): string | undefined {
+  return !hasProjectConfig(root) && historyPresence(root) === 'unreadable'
+    ? 'The settings of this paper (palimtex/config.json) are gone and its history cannot be read just now, so new settings were not made. Try again when palimtex/history can be read.'
+    : undefined;
+}
+
 /** A project's review settings; `off` too while the paper's rule cannot be told. */
 export function reviewSettings(root: string): ReviewSettings {
   return { delegatedDecisions: delegatedDecisionRule(root) === 'allowed' ? 'allowed' : 'off' };
@@ -825,16 +835,6 @@ function writeConfigAtomic(configPath: string, config: PalimtexConfig): void {
 /** Whether the project is set up for PalimTeX (it has palimtex/config.json). */
 export function hasProjectConfig(root: string): boolean {
   return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
-}
-
-/**
- * Why lost settings are not made again, in the words a person is shown; undefined when they are
- * there, or can be made.
- */
-export function settingsNotMadeAgain(root: string): string | undefined {
-  return !hasProjectConfig(root) && historyPresence(root) === 'unreadable'
-    ? 'The settings of this paper (palimtex/config.json) are gone and its history cannot be read just now, so new settings were not made. Try again when palimtex/history can be read.'
-    : undefined;
 }
 
 /** The project's palimtex/config.json, or undefined when the project has none. */
