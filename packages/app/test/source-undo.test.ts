@@ -166,6 +166,19 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     expect(paper.text()).toBe(all);
   });
 
+  it('v54: words of one’s own that someone else rewrote are left as they wrote them', async () => {
+    const paper = await source(name);
+    paper.type('slow', 'old');
+    await paper.save();
+    paper.type('cold', 'still warm');
+    await paper.save();
+    await paper.rewrite(['still warm', 'lukewarm']);
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(PAPER.replace('cold', 'lukewarm'));
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(PAPER.replace('cold', 'lukewarm'));
+  });
+
   it('v50: ⌘Z goes back through saves, with the unsaved mark right at each step', async () => {
     const paper = await source(name);
     const first = PAPER.replace('slow', 'old');

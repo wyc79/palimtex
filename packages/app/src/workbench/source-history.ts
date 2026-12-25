@@ -1,7 +1,7 @@
 /**
- * Undo and redo in Source and in a note (KF D133; no DOM, tested), on core's history: only the
- * person's own changes, around what others wrote. CodeMirror's own puts words back at the wrong
- * place once a reload has changed the text around them.
+ * Undo and redo in Source and in a note (KF D133; no DOM, tested), on core's history like Document
+ * View: only the person's own changes, around what others wrote. CodeMirror's own would put words
+ * back into others' that have since taken their place.
  */
 import { StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, type Command } from '@codemirror/view';
