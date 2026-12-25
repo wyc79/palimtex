@@ -683,6 +683,13 @@ describe('a file another program changed too: the host', () => {
     }
   });
 
+  it('right after the file was opened, before its folder is watched, is shown too', async () => {
+    const doc = await host.documents.open(Uri.file(file));
+    host.documents['watchers'].get(doc.uri.toString())!.close();
+    fs.writeFileSync(file, THEIRS);
+    await vi.waitFor(() => expect(state(doc)).toEqual([THEIRS, THEIRS, false]), 5000);
+  });
+
   it('is asked about when it was half written as the person typed into it', async () => {
     const { doc, insert } = await opened();
     // A program that stops for long in the middle: its half is the file's text for a while.

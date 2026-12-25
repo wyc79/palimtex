@@ -754,17 +754,21 @@ export class DocumentRegistry {
     const dir = path.dirname(doc.fileName);
     const name = path.basename(doc.fileName);
     const key = doc.uri.toString();
+    const lookIn = (ms: number) => {
+      clearTimeout(this.reloadTimers.get(key));
+      this.reloadTimers.set(
+        key,
+        setTimeout(() => void this.reloadIfChanged(doc), ms),
+      );
+    };
     try {
       const watcher = fs.watch(dir, { persistent: false }, (_event, changed) => {
-        if (changed && changed.toString() !== name) return;
-        clearTimeout(this.reloadTimers.get(key));
-        this.reloadTimers.set(
-          key,
-          setTimeout(() => void this.reloadIfChanged(doc), 120),
-        );
+        if (!changed || changed.toString() === name) lookIn(120);
       });
       watcher.on('error', () => this.unwatch(doc));
       this.watchers.set(key, watcher);
+      // Nothing is heard of a change made after the file was read and before it was watched.
+      lookIn(1000);
     } catch {
       // A folder that cannot be watched: the document just does not reload by itself.
     }
