@@ -661,6 +661,51 @@ describe('PalimTeX Settings page', () => {
     );
   });
 
+  it('what cannot be opened is said in plain words, counting and by Clean Up Now, its path in the log', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send, count } = await open(dir);
+    const versions = path.join(dir, 'palimtex', 'snapshots');
+    fs.chmodSync(versions, 0o000);
+    try {
+      await count();
+      expect(state().archive.countError).toBe('a folder of what is stored (no permission)');
+      expect(ui.output.join('\n')).toContain(versions);
+      ui.output.length = 0;
+      await send({ type: 'settings.cleanUpNow' });
+      expect(state().error).toBe(
+        'Could not check a folder of what is stored (no permission), so everything that may still be needed was kept. The PalimTeX log names the files.',
+      );
+      expect(ui.output).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^Cleanup stopped: EACCES: .*palimtex\/snapshots/),
+          expect.stringMatching(/^Cleanup could not check palimtex\/snapshots.*: no permission$/),
+        ]),
+      );
+    } finally {
+      fs.chmodSync(versions, 0o755);
+    }
+    await count();
+    expect(state().archive).not.toHaveProperty('countError');
+    expect(state().error).toBeUndefined();
+  });
+
+  it('a cleanup that another process keeps waiting says so without the name of the lock', async () => {
+    const dir = project();
+    publishCopy(dir);
+    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    publishCopy(dir);
+    const { state, send } = await open(dir);
+    const lock = path.join(dir, 'palimtex', 'state', 'events.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    fs.rmSync(lock);
+    expect(state().error).toBe('Old versions were not cleaned up this time.');
+    expect(ui.output.join('\n')).toContain('events.lock');
+  });
+
   it('a rule the person sets on the page is the project’s again', async () => {
     const dir = project();
     publishCopy(dir);

@@ -6,7 +6,9 @@ import {
   type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
   type RenderPdfResult,
+  LockError,
   describeOtherHistory,
+  describeStopped,
   ensureProjectIdentity,
   formatBytes,
   listed,
@@ -184,15 +186,29 @@ function noticeOf({
   return [note, notChecked ? 'The PalimTeX log names the files.' : ''].filter(Boolean).join(' ');
 }
 
+function logStopped(problem: string | undefined): void {
+  if (problem) palimtexOutputChannel().appendLine(`Cleanup stopped: ${problem}`);
+}
+
+/**
+ * What stopped a cleanup a person asked for, in plain words when it is the system's (a file that
+ * cannot be opened, a lock that is not given back): its own words and the file go to the log.
+ */
+function stoppedBy(projectRoot: string, error: unknown): unknown {
+  const { path } = error as NodeJS.ErrnoException;
+  if (path === undefined && !(error instanceof LockError)) return error;
+  const stopped = describeStopped(projectRoot, error);
+  logStopped(stopped.problem);
+  return new Error(noticeOf(stopped));
+}
+
 /** Tells what the cleanup after a render has to say, once: not after every render. */
 export function tellAfterRender(
   projectRoot: string,
   { archiveCleanup }: Pick<RenderPdfResult, 'archiveCleanup'>,
 ): void {
   if (!archiveCleanup?.noteIsNew) return;
-  if (archiveCleanup.problem) {
-    palimtexOutputChannel().appendLine(`Cleanup stopped: ${archiveCleanup.problem}`);
-  }
+  logStopped(archiveCleanup.problem);
   void vscode.window.showInformationMessage(`PalimTeX: ${noticeOf(archiveCleanup)}`);
   rememberTold(projectRoot, archiveCleanup);
 }
@@ -238,6 +254,18 @@ async function confirmRules(projectRoot: string): Promise<boolean> {
  * build was removed; undefined when the person cancelled.
  */
 export async function cleanUpArchiveNow(
+  projectRoot: string,
+  actor: EventActor,
+  surface: ArchiveCleanupSurface,
+): Promise<{ notice: string; cleaned: boolean } | undefined> {
+  try {
+    return await askAndCleanUp(projectRoot, actor, surface);
+  } catch (error) {
+    throw stoppedBy(projectRoot, error);
+  }
+}
+
+async function askAndCleanUp(
   projectRoot: string,
   actor: EventActor,
   surface: ArchiveCleanupSurface,
