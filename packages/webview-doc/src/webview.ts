@@ -1616,7 +1616,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const changeBack = (step: 'undo' | 'redo') => {
     if (currentMode === 'suggesting') {
       const before = view.state.doc;
-      const doc = suggested.changeBack(step);
+      const doc = suggested.changeBack(step, before);
       if (!doc) return;
       currentProj = suggested.proj;
       showDoc(doc, before.content.findDiffEnd(doc.content)?.b);

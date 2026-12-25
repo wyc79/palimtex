@@ -8,8 +8,9 @@ import {
   textChanges,
 } from '@palimtex/core/browser';
 import fc from 'fast-check';
+import { joinForward, setBlockType } from 'prosemirror-commands';
 import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
-import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
+import { EditorState, NodeSelection, TextSelection, type Transaction } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import {
   SuggestedText,
@@ -89,6 +90,15 @@ class Suggesting {
   after(words: string): this {
     return this.put(this.find(words) + words.length);
   }
+  /** The equation, figure or other block that holds `latex`, chosen whole. */
+  choose(latex: string): this {
+    this.state.doc.forEach((node, pos) => {
+      if (!String(node.attrs.rawLatex ?? '').includes(latex)) return;
+      const selection = NodeSelection.create(this.state.doc, pos);
+      this.state = this.state.apply(this.state.tr.setSelection(selection));
+    });
+    return this;
+  }
   type(words: string): this {
     return this.act(true, (dispatch) => {
       for (const letter of words) dispatch(this.state.tr.insertText(letter));
@@ -111,6 +121,16 @@ class Suggesting {
   enter(): this {
     return this.act(false, (dispatch) => safeEnterCommand(this.state, dispatch));
   }
+  heading(words: string): this {
+    const attrs = { level: 1, latexCmd: 'section', starred: false };
+    this.act(false, (dispatch) =>
+      setBlockType(palimtexSchema.nodes.heading, attrs)(this.state, dispatch),
+    );
+    return this.type(words);
+  }
+  joinNext(): this {
+    return this.act(false, (dispatch) => joinForward(this.state, dispatch));
+  }
   backspace(): this {
     return this.act(true, (dispatch) => {
       if (safeBackspace(this.state, dispatch)) return;
@@ -119,7 +139,7 @@ class Suggesting {
     });
   }
   private press(step: 'undo' | 'redo'): this {
-    const doc = this.shown.changeBack(step);
+    const doc = this.shown.changeBack(step, this.state.doc);
     if (doc) this.state = this.newState(doc);
     return this;
   }
@@ -380,6 +400,95 @@ describe('KF-D133 undo and redo in Suggesting', () => {
     view.undo().stored();
     expect(view.state.doc.childCount).toBe(2);
     expect(view.open()).toEqual(['slow > old', 'noon > dusk']);
+  });
+
+  describe('with headings, equations, figures and lists', () => {
+    const MIXED = [
+      '\\section{Method}',
+      '',
+      'The slow kettle boiled.',
+      '',
+      '\\begin{equation}',
+      't = 4',
+      '\\end{equation}',
+      '',
+      '\\begin{figure}',
+      '\\includegraphics{kettle}',
+      '\\caption{A kettle on a stove.}',
+      '\\end{figure}',
+      '',
+      '\\begin{itemize}',
+      '\\item one cup',
+      '\\item two pots',
+      '\\end{itemize}',
+      '',
+      'Nobody noticed.',
+      '',
+    ].join('\n');
+    /** Something else is suggested and taken back, and an agent suggests elsewhere. */
+    const goOn = (view: Suggesting) => {
+      const [text, open] = [view.text, view.open()];
+      view.select('slow').type('old').stored().undo().stored();
+      expect([view.text, view.open()]).toEqual([text, open]);
+      view.arrives(['Nobody', 'No one']);
+      expect(view.text).toBe(text.replace('Nobody', '[-Nobody-]{+No one+}'));
+      expect(view.open()).toEqual([...open, 'Nobody > No one']);
+    };
+
+    it.each([
+      ['a heading', (view: Suggesting) => view.after('Method').enter(), 'Method}'],
+      ['an equation', (view: Suggesting) => view.choose('t = 4').enter(), '{equation}'],
+      ['a figure', (view: Suggesting) => view.choose('kettle').enter(), '{figure}'],
+    ])('a paragraph put in after %s stays in the text, after it in the file', (_, enter, end) => {
+      const view = enter(new Suggesting(MIXED)).type('It held.').stored();
+      expect(view.text).toContain('{+It held.+}');
+      expect(view.open()).toEqual([' > \n\nIt held.']);
+      const { from } = view.revisions[0]!.sourceOps[0]!;
+      expect(MIXED.slice(0, from).endsWith(end)).toBe(true);
+      goOn(view);
+      view.type('!').undo().undo().undo().undo().stored();
+      expect(view.open()).toEqual(['Nobody > No one']);
+    });
+
+    it('goes back item by item, each in the text until it is taken back', () => {
+      const view = new Suggesting(MIXED).after('two pots').enter().type('three pans').stored();
+      view.enter().type('four lids').stored();
+      expect(view.undo().undo().stored().text).toContain('two pots{+three pans+}Nobody');
+      expect(view.open()).toHaveLength(1);
+      // Also in a text others have changed.
+      view.others(['Nobody', 'No one'], ['slow', 'old']);
+      expect(view.text).toContain('two pots{+three pans+}No one');
+      expect(view.stored().open()).toHaveLength(1);
+      expect(view.undo().undo().stored().open()).toEqual([]);
+      expect(view.redo().redo().text).toContain('two pots{+three pans+}No one');
+      expect(view.stored().redo().redo().text).toContain('{+three pansfour lids+}No one');
+    });
+
+    it('a heading typed after a paragraph is one in the file, and two paragraphs can be joined', () => {
+      const view = new Suggesting(MIXED).after('boiled.').enter().heading('Results').stored();
+      expect(view.open()).toEqual([' > \n\n\\section{Results}']);
+      goOn(view);
+      expect(view.text).toContain('boiled.{+Results+}');
+
+      const joined = new Suggesting().after('noon.').joinNext().stored();
+      expect(joined.state.doc.childCount).toBe(1);
+      expect(joined.open()).toHaveLength(1);
+      joined.select('slow').type('old').stored().undo().stored();
+      expect(joined.state.doc.childCount).toBe(1);
+      joined.others(['twice', 'once']);
+      expect(joined.state.doc.childCount).toBe(1);
+      expect(joined.undo().stored().open()).toEqual([]);
+      expect(joined.state.doc.childCount).toBe(2);
+    });
+
+    it('an item put in a list stays in the text while something else is taken back', () => {
+      const view = new Suggesting(MIXED).after('two pots').enter().type('three pans').stored();
+      expect(view.text).toContain('three pans');
+      expect(view.open()).toHaveLength(1);
+      goOn(view);
+      expect(view.undo().undo().stored().open()).toEqual(['Nobody > No one']);
+      expect(view.text).not.toContain('three pans');
+    });
   });
 
   it('takes paragraphs pasted over words as put in after them, and gives the words back', () => {

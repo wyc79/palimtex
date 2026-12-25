@@ -684,6 +684,27 @@ export function liveBlocks(proj: ProjectionResult, doc: PMNode): LiveBlock[] {
   return blocks;
 }
 
+/** `next` with the blocks of `shown` in place of its own for each of the file's blocks `keeps` says. */
+export function withBlocksOf(
+  shown: PMNode,
+  next: PMNode,
+  proj: ProjectionResult,
+  keeps: (entry: ProjectedBlockEntry) => boolean,
+): PMNode {
+  const blocksOf = (doc: PMNode) => {
+    const byEntry = new Map<ProjectedBlockEntry | undefined, PMNode[]>();
+    let last: ProjectedBlockEntry | undefined;
+    for (const { node, entry } of liveBlocks(proj, doc)) {
+      last = entry ?? last;
+      byEntry.set(last, [...(byEntry.get(last) ?? []), node]);
+    }
+    return byEntry;
+  };
+  const [theirs, own] = [blocksOf(shown), blocksOf(next)];
+  const blocks = proj.entries.flatMap((entry) => (keeps(entry) ? theirs : own).get(entry) ?? []);
+  return blocks.length > 0 ? next.type.create(next.attrs, blocks) : next;
+}
+
 /** The runs of words of a live block, with their places in the source of the block it is of. */
 export function blockRuns({ node, part, serFrom }: LiveBlock): InlineRun[] {
   if (part === 0) return inlineRuns(node);

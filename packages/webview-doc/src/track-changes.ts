@@ -8,6 +8,7 @@ import {
   makeOp,
   partition,
   rangesOverlap,
+  textChanges,
 } from '@palimtex/core/browser';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import {
@@ -21,6 +22,7 @@ import {
   inlineRuns,
   inlineTokensToPMNodes,
   liveBlocks,
+  projectLatexToDoc,
   serIdxToOrigOffset,
   serializeBlockNode,
 } from './projection.js';
@@ -116,18 +118,30 @@ function rangesTouchOrOverlap(aFrom: number, aTo: number, bFrom: number, bTo: nu
   return aFrom <= bTo && bFrom <= aTo;
 }
 
-/** The paragraphs a suggestion puts in or cuts, when that is all it does; undefined otherwise. */
-function suggestedParagraphs(op: SourceOp, proj: ProjectionResult): string[] | undefined {
-  const parts = op.replacement.split(PARAGRAPH_END);
-  if (parts.length === 1) return undefined;
+/**
+ * The paragraphs a suggestion puts in or cuts, when that is all it does: their words, each part
+ * after the first a paragraph of its own. `after`: put in after a block that is no paragraph (its
+ * place among the file's blocks, that of its caption when it has one).
+ */
+function suggestedParagraphs(
+  op: SourceOp,
+  proj: ProjectionResult,
+): { words: string[]; after?: number } | undefined {
+  const words = op.replacement.split(PARAGRAPH_END);
   const isWords = (part: string) =>
     part.length === 0 ||
     (!/[\r\n]/.test(part) &&
       partition(part).every(({ kind }) => kind === 'paragraph') &&
       !inlineTokensToPMNodes(part, 0, [], []).hasComment);
-  const at = proj.entries.findIndex((e) => op.from >= e.contentFrom && op.to <= e.contentTo);
-  const block = at < 0 ? undefined : proj.doc.child(at);
-  return block?.type.name === 'paragraph' && parts.every(isWords) ? parts : undefined;
+  if (words.length === 1 || !words.every(isWords)) return undefined;
+  const isParagraph = (index: number) => proj.doc.child(index).type.name === 'paragraph';
+  if (
+    proj.entries.some((e, i) => op.from >= e.contentFrom && op.to <= e.contentTo && isParagraph(i))
+  )
+    return { words };
+  const block = proj.entries.findIndex((e) => op.from === e.contentTo && op.to === e.contentTo);
+  if (block < 0 || words[0] !== '') return undefined;
+  return { words, after: proj.entries[block + 1]?.command ? block + 1 : block };
 }
 
 export function isHydratableInlineRevision(
@@ -142,14 +156,15 @@ export function isHydratableInlineRevision(
   const inlineRanges = collectCanonicalInlineRanges(canonicalProj);
   for (const op of rev.sourceOps) {
     if (op.relPath !== relPath) return false;
-    if (!suggestedParagraphs(op, canonicalProj)) {
+    const paragraphs = suggestedParagraphs(op, canonicalProj);
+    if (!paragraphs) {
       if (!SIMPLE_INLINE_KINDS.has(op.kind)) return false;
       if (isDisplayEquationLatex(op.replacement)) return false;
       if (/[\r\n]/.test(op.replacement)) return false;
     }
 
     const fitsRange = inlineRanges.some((range) => op.from >= range.from && op.to <= range.to);
-    if (!fitsRange) return false;
+    if (!fitsRange && paragraphs?.after === undefined) return false;
 
     const conflicts = occupiedRanges.some(
       (occ) =>
@@ -222,6 +237,26 @@ export function hydrateInlineRevisionsIntoDoc(
   let state = EditorState.create({ schema: palimtexSchema, doc: canonicalProj.doc });
 
   for (const { rev, op } of opsToApply) {
+    const insMark = palimtexSchema.marks.pending_insert.create({
+      revisionId: rev.revisionId,
+      kind: 'insert',
+    });
+    const putIn = (words: string, formats: Mark[]) =>
+      inlineTokensToPMNodes(words, 0, formats, []).nodes.map((n) =>
+        n.mark(insMark.addToSet(n.marks)),
+      );
+    const paragraphs = suggestedParagraphs(op, canonicalProj);
+    if (paragraphs?.after !== undefined) {
+      const block = canonicalProj.entries[paragraphs.after];
+      const [last] = liveBlocks(canonicalProj, state.doc)
+        .filter(({ entry }) => entry === block)
+        .slice(-1);
+      const added = paragraphs.words
+        .slice(1)
+        .map((words) => palimtexSchema.nodes.paragraph.create(null, putIn(words, [])));
+      state = state.apply(state.tr.insert(last!.end, added));
+      continue;
+    }
     const mapped = resolveSourceRangeToPmRange(canonicalProj, op.from, op.to, state.doc);
     if (!mapped || !mapped.inline) continue;
 
@@ -235,24 +270,16 @@ export function hydrateInlineRevisionsIntoDoc(
     }
 
     const baseFmt = collectCommonEnclosingFormatMarks(tr.doc, mapped.to);
-    const insMark = palimtexSchema.marks.pending_insert.create({
-      revisionId: rev.revisionId,
-      kind: 'insert',
-    });
     let at = mapped.to;
-    const paragraphs = suggestedParagraphs(op, canonicalProj) ?? [op.replacement];
-    paragraphs.forEach((words, i) => {
+    (paragraphs?.words ?? [op.replacement]).forEach((words, i) => {
       if (i > 0) {
         tr = tr.split(at);
         at += 2;
       }
-      const { nodes } = inlineTokensToPMNodes(words, 0, baseFmt, []);
+      const nodes = putIn(words, baseFmt);
       if (nodes.length === 0) return;
       const before = tr.doc.content.size;
-      tr = tr.insert(
-        at,
-        nodes.map((n) => n.mark(insMark.addToSet(n.marks))),
-      );
+      tr = tr.insert(at, nodes);
       at += tr.doc.content.size - before;
     });
 
@@ -262,6 +289,52 @@ export function hydrateInlineRevisionsIntoDoc(
   }
 
   return { doc: state.doc, hydratedRevisionIds };
+}
+
+/**
+ * `doc` with the file's blocks as `edit` makes them, for one the words alone cannot show (an item
+ * put in a list, two paragraphs made one): what it puts in is marked. Undefined when it cannot.
+ */
+export function withEditedBlocks(
+  source: string,
+  proj: ProjectionResult,
+  doc: PMNode,
+  edit: SuggestedEdit,
+  revisionId: string,
+): PMNode | undefined {
+  const holding = (at: number) =>
+    proj.entries.filter((e) => !e.command && at >= e.contentFrom && at <= e.contentTo);
+  const [first, last] = [holding(edit.from)[0], holding(edit.to).at(-1)];
+  if (!first || !last || first.contentFrom > last.contentFrom) return undefined;
+  const text =
+    source.slice(first.contentFrom, edit.from) +
+    edit.replacement +
+    source.slice(edit.to, last.contentTo);
+  const made = projectLatexToDoc(text);
+  if (made.isEmptyPlaceholder || made.entries.some((entry) => entry.command)) return undefined;
+  const from = edit.from - first.contentFrom;
+  const put = resolveSourceRangeToPmRange(made, from, from + edit.replacement.length);
+  const { tr } = EditorState.create({ schema: palimtexSchema, doc: made.doc });
+  const mark = palimtexSchema.marks.pending_insert.create({ revisionId, kind: 'insert' });
+  if (put && put.to > put.from) tr.addMark(put.from, put.to, mark);
+  const nodes: PMNode[] = [];
+  tr.doc.forEach((node, _pos, index) => {
+    const { blockId, contentFrom, contentTo } = first;
+    const place =
+      index === 0
+        ? { blockId, sourceFrom: contentFrom, sourceTo: contentTo }
+        : { blockId: '', sourceFrom: -1, sourceTo: -1 };
+    nodes.push(node.type.create({ ...node.attrs, ...place }, node.content));
+  });
+  const blocks: PMNode[] = [];
+  let entry: ProjectedBlockEntry | undefined;
+  for (const block of liveBlocks(proj, doc)) {
+    entry = block.entry ?? entry;
+    const isEdited =
+      entry && entry.contentFrom >= first.contentFrom && entry.contentTo <= last.contentTo;
+    blocks.push(...(isEdited ? nodes.splice(0) : [block.node]));
+  }
+  return nodes.length === 0 ? doc.type.create(doc.attrs, blocks) : undefined;
 }
 
 export function findAdjacentRevisionId(doc: PMNode, from: number, to: number): string {
@@ -869,6 +942,8 @@ function changesInBlock(
   source: string,
   relPath: string,
   parts: readonly LiveBlock[],
+  /** Where the block ends in the file, with all of a caption's figure. */
+  blockEnd: number,
 ): ExtractedTrackedRun[] | null {
   const [first, ...more] = parts as [LiveBlock, ...LiveBlock[]];
   const entry = first.entry!;
@@ -883,7 +958,7 @@ function changesInBlock(
       shown,
     );
 
-  if (more.length > 0 && first.node.type.name === 'paragraph') {
+  if (more.length > 0 && parts.every(({ node }) => node.type.name === 'paragraph')) {
     const end = palimtexSchema.text(PARAGRAPH_END, [
       palimtexSchema.marks.pending_insert.create({ revisionId: '', kind: 'insert' }),
     ]);
@@ -917,7 +992,7 @@ function changesInBlock(
   const ids = new Set<string>();
   more.forEach(({ node }) => collectTouchedRevisionIdsFromNode(node, ids));
   runs.push({
-    op: makeOp(source, relPath, entry.contentTo, entry.contentTo, added, kind),
+    op: makeOp(source, relPath, blockEnd, blockEnd, added, kind),
     touchedRevisionIds: [...ids],
     drawnAt: more.flatMap(({ node, pos }) =>
       wordsOf(node, pos + 1).map(({ node: child, at }) => ({
@@ -927,6 +1002,19 @@ function changesInBlock(
     ),
   });
   return runs;
+}
+
+/** A paragraph cut or joined comes as all of its words: only the part that changes is suggested. */
+function withoutSameEnds(source: string, op: SourceOp): SourceOp {
+  const { expectedOriginal: before, replacement: after } = op;
+  if (op.kind !== 'paragraph_split' && op.kind !== 'paragraph_merge') return op;
+  const changes = textChanges(before, after);
+  const [first, last] = [changes[0], changes.at(-1)];
+  if (!first || !last) return op;
+  const same = before.length - last.from - last.removed.length;
+  const put = after.slice(first.from, after.length - same);
+  const kind = first.from === before.length - same && put.trim() ? 'insert' : op.kind;
+  return makeOp(source, op.relPath, op.from + first.from, op.to - same, put, kind);
 }
 
 /**
@@ -973,7 +1061,8 @@ export function extractTrackedRuns(
       others.push(original);
       continue;
     }
-    const made = changesInBlock(source, relPath, parts);
+    const { contentTo } = entry.command ? canonicalProj.entries[index - 1]! : entry;
+    const made = changesInBlock(source, relPath, parts, contentTo);
     if (made) {
       runs.push(...made);
       others.push(original);
@@ -988,7 +1077,8 @@ export function extractTrackedRuns(
   if (isAll && next === canonicalProj.entries.length) return runs;
 
   const rest = stripDeletedForProposedDoc(liveDoc.type.create(liveDoc.attrs, others));
-  for (const op of diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest)) {
+  for (const whole of diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest)) {
+    const op = withoutSameEnds(source, whole);
     const ids = idsAt.filter((at) => at.from <= op.to && op.from <= at.to);
     const touchedRevisionIds = [...new Set(ids.flatMap((at) => [...at.ids]))];
     runs.push({ op, touchedRevisionIds, drawnAt: [] });

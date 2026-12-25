@@ -12,12 +12,18 @@ import {
   applyTextChanges,
   changesAfter,
   isChangingRevision,
+  isProposedRevision,
   makeOp,
   placeAfter,
   textChanges,
 } from '@palimtex/core/browser';
 import type { Node as PMNode } from 'prosemirror-model';
-import { type ProjectionResult, projectLatexToDoc } from './projection.js';
+import {
+  type ProjectedBlockEntry,
+  type ProjectionResult,
+  projectLatexToDoc,
+  withBlocksOf,
+} from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
 import {
   type SettledHow,
@@ -27,6 +33,7 @@ import {
   isHydratableInlineRevision,
   isSameEdit,
   planSuggestingSync,
+  withEditedBlocks,
 } from './track-changes.js';
 
 // Unicode keeps these for a program's own use: no text has them.
@@ -162,9 +169,19 @@ export class SuggestedText {
     return redlineOf(this.source, together(edits));
   }
 
-  /** The text with `edits`: the stored suggestions among them as they are, the rest as drafts. */
-  private draw(edits: readonly SuggestedEdit[]): PMNode {
-    this.proj = projectLatexToDoc(this.source);
+  /**
+   * The text with `edits`: the stored suggestions among them as they are, the rest as drafts.
+   * Blocks of `shown` (of the same file text) with the same edits as before stay as they are.
+   */
+  private draw(edits: readonly SuggestedEdit[], shown?: PMNode): PMNode {
+    if (!shown) this.proj = projectLatexToDoc(this.source);
+    const isWanted = (edit: SuggestedEdit) => edits.some((other) => isSameEdit(edit, other));
+    const before = shown ? this.editsIn(shown) : [];
+    const isAsShown = ({ contentFrom, contentTo }: ProjectedBlockEntry) => {
+      const isHere = ({ from, to }: SuggestedEdit) => from <= contentTo && contentFrom <= to;
+      const there = before.filter(isHere);
+      return there.every(isWanted) && there.length === edits.filter(isHere).length;
+    };
     const kept = this.open().filter((rev) => this.isIn(rev, edits));
     const keptOps = kept.flatMap((rev) => this.opsOf(rev));
     const drafts = edits
@@ -174,22 +191,39 @@ export class SuggestedText {
     // replace it.
     this.over = new Set();
     for (;;) {
-      const { doc, hydratedRevisionIds } = hydrateInlineRevisionsIntoDoc(
+      const { doc: anew, hydratedRevisionIds } = hydrateInlineRevisionsIntoDoc(
         this.source,
         this.relPath,
         this.proj,
         [...drafts, ...kept.filter((rev) => !this.over.has(rev.revisionId))],
       );
-      const given = this.editsIn(doc);
-      const inText = kept.filter((rev) => hydratedRevisionIds.has(rev.revisionId));
-      const changed = inText.filter((rev) => !this.isIn(rev, given)).at(-1);
+      let doc = shown ? withBlocksOf(shown, anew, this.proj, isAsShown) : anew;
+      let given = this.editsIn(doc);
+      const changed = kept
+        .filter((rev) => hydratedRevisionIds.has(rev.revisionId) && !this.isIn(rev, given))
+        .at(-1);
       if (changed) {
         this.over.add(changed.revisionId);
         continue;
       }
+      // Typed in the text, and more than words: its blocks are drawn as it makes them.
+      const typed = [...drafts, ...kept.filter((rev) => this.inText.has(rev.revisionId))];
+      for (const rev of typed) {
+        const [op] = this.opsOf(rev);
+        if (!op || !isProposedRevision(rev) || this.isIn(rev, given)) continue;
+        if (isHydratableInlineRevision(rev, this.relPath, this.proj)) continue;
+        // Words only taken out are struck.
+        if (!op.replacement && op.expectedOriginal.trim()) continue;
+        const made = withEditedBlocks(this.source, this.proj, doc, op, rev.revisionId);
+        const now = made ? this.editsIn(made) : [];
+        if (!made || ![op, ...given].every((edit) => now.some((other) => isSameEdit(edit, other))))
+          continue;
+        doc = made;
+        given = now;
+      }
       this.inText.clear();
-      for (const { revisionId } of inText) this.inText.add(revisionId);
-      this.drafts = drafts.filter((rev) => !hydratedRevisionIds.has(rev.revisionId));
+      for (const rev of kept) if (this.isIn(rev, given)) this.inText.add(rev.revisionId);
+      this.drafts = drafts.filter((rev) => !this.isIn(rev, given));
       return doc;
     }
   }
@@ -268,7 +302,8 @@ export class SuggestedText {
         this.dropped.set(rev.revisionId, this.undoneSince ? 'undone' : 'edited');
 
     const edits = together([...mine, ...this.editsOf(this.open())]);
-    const drawn = this.shows(edits, isNewText ? undefined : doc) ? undefined : this.draw(edits);
+    const same = isNewText ? undefined : doc;
+    const drawn = this.shows(edits, same) ? undefined : this.draw(edits, same);
     const redline = this.redline(drawn ?? doc!);
     // Others' first: what was suggested here beside the text is the newest change.
     const own = this.editsOf(
@@ -327,8 +362,8 @@ export class SuggestedText {
     this.shown = now;
   }
 
-  /** ⌘Z or ⌘Y: the text with the person's newest change taken back, or brought back. */
-  changeBack(step: 'undo' | 'redo'): PMNode | undefined {
+  /** ⌘Z or ⌘Y in `shown`: the text with the person's newest change taken back, or brought back. */
+  changeBack(step: 'undo' | 'redo', shown: PMNode): PMNode | undefined {
     for (let done = this.history[step](); done; done = this.history[step]()) {
       const redline = applyTextChanges(this.shown, done.changes);
       const to = readRedline(redline);
@@ -346,7 +381,7 @@ export class SuggestedText {
       this.undoneSince = step === 'undo';
       this.history = done.history;
       this.shown = redline;
-      const doc = this.draw(to.edits);
+      const doc = this.draw(to.edits, shown);
       this.follow(this.redline(doc));
       return doc;
     }
