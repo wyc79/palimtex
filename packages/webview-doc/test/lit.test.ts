@@ -4,99 +4,61 @@ import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
 import type { Node as PMNode } from 'prosemirror-model';
 import { describe, expect, it } from 'vitest';
-import { litDecorations, parseLatexTable, projectLatexToDoc } from '@palimtex/webview-doc';
+import { blankCommentsInText } from '@palimtex/core/browser';
+import {
+  type ProjectionResult,
+  litDecorations,
+  projectLatexToDoc,
+  resolveSelectionToSourceRange,
+} from '@palimtex/webview-doc';
+import { cellsDrawnIn } from '../src/lit.js';
 import { inlineRuns, serIdxToOrigOffset } from '../src/projection.js';
 
 const FIXTURES = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 
-/** Floats and what else a paper has that is not plain words, each with its caption's neighbours. */
-const FLOATS = String.raw`\documentclass{article}
-% A note on its own line.
-\usepackage{graphicx}
-\begin{document}
-\section{Timing \emph{the} layouts}\label{sec:timing}
+interface DrawnBlock {
+  node: PMNode;
+  pos: number;
+  /** Its source, a caption's with its command. */
+  from: number;
+  to: number;
+  /** The cells it draws, by the view's own word on it (`tableInBlock`). */
+  cells: Array<{ from: number; to: number }>;
+}
 
-The second layout \textbf{shortened \emph{the slowest} station} by $t^2$, see~\cite{alpha} and
-Figure~\ref{fig:one}. % checked twice
-It needed fewer walks.
+interface Paper {
+  name: string;
+  source: string;
+  proj: ProjectionResult;
+  blocks: DrawnBlock[];
+  /** The block that draws each character: none for a space, or a comment or label in code. */
+  drawnBy: Array<DrawnBlock | undefined>;
+}
 
-Night shifts saw \emph{the fewest} stops.
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.5\linewidth]{figures/one}
-  \caption{Timing \emph{setup} with $n$ stations.} % shorten
-  \label{fig:one}
-\end{figure}
-
-\begin{figure}
-  \includegraphics{figures/two}
-  \caption{Two lines of words, % the second is new
-    with a note between them.}
-\end{figure}
-
-\begin{figure}
-  \includegraphics{figures/empty}
-  \caption{}
-\end{figure}
-
-\begin{figure*}
-  \begin{subfigure}{0.4\linewidth}\includegraphics{figures/a}\caption{Left part.}\end{subfigure}
-  \begin{subfigure}{0.4\linewidth}\includegraphics{figures/b}\caption{Right part.}\end{subfigure}
-  \caption{Both parts together.}\label{fig:both}
-\end{figure*}
-
-\begin{sidewaysfigure}
-  \includegraphics{figures/wide}
-  \caption{A wide plan of the floor.}
-\end{sidewaysfigure}
-
-\begin{table}
-  \caption[Minutes]{Minutes per station.}\label{tab:minutes}
-  \begin{tabular}{ll}
-    \hline
-    Station & Minutes \\ % both shifts
-    \hline
-    Press & Forty \\
-    \multicolumn{2}{c}{Paint and dry} \\
-  \end{tabular}
-\end{table}
-
-\begin{table}
-  \input{tables/errors}
-  \caption{Errors per shift, % by day
-    from another file.}
-\end{table}
-
-\begin{algorithm}
-  \caption{Balance the line}\label{alg:balance}
-  \begin{algorithmic}
-    \State Move one task to the next station.
-  \end{algorithmic}
-\end{algorithm}
-
-\begin{lstlisting}[caption={A listing of steps}]
-move(task, next) % not a comment
-\end{lstlisting}
-
-\begin{equation}\label{eq:sum}
-  t = a + b % seconds
-\end{equation}
-
-\[ x = y \]
-
-\begin{itemize}
-  \item Walks were \emph{shorter}.
-  \item[Two] Stops were rarer,
-
-    and so were faults.
-\end{itemize}
-
-\clearpage
-\input{sections/more}
-\bibliography{refs}
-\end{document}
-`;
+function readPaper(file: string): Paper {
+  const source = fs.readFileSync(file, 'utf8');
+  const proj = projectLatexToDoc(source);
+  const blocks: DrawnBlock[] = [];
+  const drawnBy: Paper['drawnBy'] = Array.from({ length: source.length });
+  proj.doc.forEach((node, pos) => {
+    const entry = proj.entryById.get(String(node.attrs.blockId))!;
+    const { from, to } = entry.command ?? { from: entry.contentFrom, to: entry.contentTo };
+    const cells = cellsDrawnIn(node).map((cell) => ({
+      from: from + cell.from,
+      to: from + cell.to,
+    }));
+    const block = { node, pos, from, to, cells };
+    blocks.push(block);
+    const code = source.slice(from, to);
+    const isCode = inlineRuns(node).length === 0 && node.attrs.blockKind !== 'comment';
+    const drawn = isCode
+      ? blankCommentsInText(code).replace(/\\label\{[^}]*\}/g, (label) => ' '.repeat(label.length))
+      : code;
+    // A caption comes after its figure or table, and takes its command from it.
+    for (const { index } of drawn.matchAll(/\S/g)) drawnBy[from + index] = block;
+  });
+  return { name: path.relative(FIXTURES, file), source, proj, blocks, drawnBy };
+}
 
 const texFiles = (dir: string): string[] =>
   fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -104,54 +66,11 @@ const texFiles = (dir: string): string[] =>
     if (entry.isDirectory()) return texFiles(file);
     return entry.name.endsWith('.tex') ? [file] : [];
   });
-const PAPERS = [
-  { name: 'floats', source: FLOATS },
-  ...texFiles(FIXTURES).map((file) => ({
-    name: path.relative(FIXTURES, file),
-    source: fs.readFileSync(file, 'utf8'),
-  })),
-].map((paper) => ({ ...paper, proj: projectLatexToDoc(paper.source) }));
-
-type Lit = { from: number; to: number; inline: boolean };
-type Paper = (typeof PAPERS)[number];
-const litOn = ({ proj }: Paper, from: number, to: number) =>
-  litDecorations(proj.doc, proj, [{ from, to }]) as unknown as Lit[];
-
-/** What a light shows: the words and formulas in it, or its whole block. */
-function shows({ proj }: Paper, light: Lit): boolean {
-  let some = !light.inline;
-  proj.doc.nodesBetween(light.from, light.to, (node) => {
-    some ||= node.isInline;
-  });
-  return some;
-}
-
-/** Where each block's source is, a caption's with its command. */
-const blocksOf = ({ proj }: Paper) => {
-  const blocks: Array<{ node: PMNode; pos: number; from: number; to: number }> = [];
-  proj.doc.forEach((node, pos) => {
-    const entry = proj.entryById.get(String(node.attrs.blockId))!;
-    const { from, to } = entry.command ?? { from: entry.contentFrom, to: entry.contentTo };
-    blocks.push({ node, pos, from, to });
-  });
-  return blocks;
-};
-
-/** Whether a span is on a cell of a drawn table: the view lights those itself (`webview.ts`). */
-const isOnCell = (paper: Paper, from: number, to: number) =>
-  blocksOf(paper).some(({ node, from: at }) => {
-    if (node.type.name !== 'raw_latex_block' || node.attrs.previewKind === 'math') return false;
-    const table = parseLatexTable(String(node.attrs.rawLatex));
-    return [...(table?.headerRows ?? []), ...(table?.bodyRows ?? [])].flat().some((cell) => {
-      const words = cell.contentTo > cell.contentFrom;
-      const [start, end] = words ? [cell.contentFrom, cell.contentTo] : [cell.rawFrom, cell.rawTo];
-      return to > at + start && from < at + end;
-    });
-  });
+const PAPERS = texFiles(FIXTURES).map(readPaper);
 
 /** Each run of words and where it is: a paragraph, a heading, a caption, a paragraph of an item. */
 const RUNS = PAPERS.flatMap((paper) =>
-  blocksOf(paper).flatMap(({ node, pos }) => {
+  paper.blocks.flatMap(({ node, pos }) => {
     const entry = paper.proj.entryById.get(String(node.attrs.blockId))!;
     return inlineRuns(node).flatMap((run) => {
       const from = serIdxToOrigOffset(entry, run.serFrom);
@@ -162,6 +81,23 @@ const RUNS = PAPERS.flatMap((paper) =>
   }),
 );
 
+interface Lit {
+  from: number;
+  to: number;
+  inline: boolean;
+}
+const litOn = ({ proj }: Paper, from: number, to: number) =>
+  litDecorations(proj.doc, proj, [{ from, to }]) as unknown as Lit[];
+
+/** Whether a light shows: there are words or formulas in it, or it is a whole block. */
+function shows({ proj }: Paper, light: Lit): boolean {
+  let some = !light.inline;
+  proj.doc.nodesBetween(light.from, light.to, (node) => {
+    some ||= node.isInline;
+  });
+  return some;
+}
+
 /** Short spans as often as long ones. */
 const lengthArb = fc.oneof(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 400 }));
 
@@ -169,9 +105,9 @@ const say = (paper: Paper, from: number, to: number) =>
   `${paper.name}: ${JSON.stringify(paper.source.slice(from, to))}`;
 
 describe('KF-D127 v29: what is lit for any span of a paper', () => {
-  // The only source that shows nowhere is the space between things: a comment, a label or a
-  // command not drawn itself lights what it belongs to.
-  it('something is lit for every span that is not only space, and nothing away from it', () => {
+  // The only source that lights nothing is space. A comment, a label or a command that is not
+  // drawn lights what it belongs to, when the span is on nothing else.
+  it('every block that draws some of the span is lit, or its cells are, and no other block', () => {
     fc.assert(
       fc.property(fc.nat(PAPERS.length - 1), fc.nat(), lengthArb, (which, start, length) => {
         const paper = PAPERS[which]!;
@@ -179,14 +115,23 @@ describe('KF-D127 v29: what is lit for any span of a paper', () => {
         const to = Math.min(paper.source.length, from + length);
         fc.pre(paper.source.slice(from, to).trim() !== '');
         const lights = litOn(paper, from, to);
-        const lit = lights.some((light) => shows(paper, light)) || isOnCell(paper, from, to);
-        expect(lit, `nothing is lit for ${say(paper, from, to)}`).toBe(true);
-        const touched = blocksOf(paper).filter((block) => block.to > from && block.from < to);
-        for (const light of lights) {
-          const at = touched.some(
-            ({ pos, node }) => light.from >= pos && light.to <= pos + node.nodeSize,
-          );
-          expect(at, `lit elsewhere for ${say(paper, from, to)}`).toBe(true);
+        const isLit = ({ pos, node }: DrawnBlock) =>
+          lights.some((l) => l.from >= pos && l.to <= pos + node.nodeSize && shows(paper, l));
+        const drawing = new Set(paper.drawnBy.slice(from, to).filter((block) => block));
+        const touched = paper.blocks.filter((block) => block.to > from && block.from < to);
+        if (drawing.size === 0) {
+          expect(touched.some(isLit), `nothing is lit for ${say(paper, from, to)}`).toBe(true);
+        }
+        for (const block of paper.blocks) {
+          if (drawing.size === 0 && touched.includes(block)) continue;
+          // The view lights a table's cells: the table has a ring only when all of it is meant.
+          const onCells = block.cells.some((cell) => cell.to > from && cell.from < to);
+          const all = from <= block.from + 1 && to >= block.to - 2;
+          const expected = drawing.has(block) && (all || !onCells);
+          expect(
+            isLit(block),
+            `a ${block.node.type.name} is ${expected ? 'not ' : ''}lit for ${say(paper, from, to)}`,
+          ).toBe(expected);
         }
       }),
       { numRuns: 6000 },
@@ -212,13 +157,31 @@ describe('KF-D127 v29: what is lit for any span of a paper', () => {
       { numRuns: 6000 },
     );
   });
+
+  it('words chosen in the text, as for a comment on them, are lit exactly', () => {
+    fc.assert(
+      fc.property(fc.nat(RUNS.length - 1), fc.nat(), lengthArb, (which, start, length) => {
+        const { paper, ...run } = RUNS[which]!;
+        const from = run.start + (start % (run.end - run.start));
+        const to = Math.min(run.end, from + length);
+        const { proj, source, name } = paper;
+        const on = resolveSelectionToSourceRange(proj, source, name, from, to, proj.doc)!;
+        const lights = litOn(paper, on.from, on.to).map((light) => [light.from, light.to]);
+        const words = JSON.stringify(proj.doc.textBetween(from, to, '', '*'));
+        expect(lights, `${name}: ${words}`).toEqual([[from, to]]);
+      }),
+      { numRuns: 6000 },
+    );
+  });
 });
 
-describe('KF-D127 v23: captions whose words are drawn in their block, or have code after them', () => {
-  const [floats] = PAPERS as [Paper];
-  const litFor = (words: string) => {
-    const from = FLOATS.indexOf(words);
-    return litOn(floats, from, from + words.length).map((light) =>
+describe('KF-D127 v23: what is lit in a paper of floats', () => {
+  const floats = PAPERS.find((paper) => paper.name === path.join('floats', 'main.tex'))!;
+  /** What is lit from the start of `first` to the end of `last`; `after`: found after that. */
+  const litFor = (first: string, { last = first, after = '' } = {}) => {
+    const from = floats.source.indexOf(after + first) + after.length;
+    const to = floats.source.indexOf(last, from) + last.length;
+    return litOn(floats, from, to).map((light) =>
       light.inline
         ? floats.proj.doc.textBetween(light.from, light.to)
         : floats.proj.doc.resolve(light.from).nodeAfter!.type.name,
@@ -226,25 +189,52 @@ describe('KF-D127 v23: captions whose words are drawn in their block, or have co
   };
 
   it.each([
-    ['the caption of an algorithm', '\\caption{Balance the line}', ['raw_latex_block']],
-    ['words of an algorithm’s caption', 'Balance', ['raw_latex_block']],
+    ['the caption of an algorithm', '\\caption{Balance the line}', 'raw_latex_block'],
+    ['words of an algorithm’s caption', 'Balance', 'raw_latex_block'],
+    ['the caption of a sideways figure', '\\caption{A wide plan of the floor.}', 'raw_latex_block'],
+    ['a caption with a comment in it', '\\caption{Two lines of words, % the', 'figure_block'],
+    ['words of a caption with a comment in it', 'Two lines', 'figure_block'],
+    ['a table caption with a comment in it', 'Errors per shift', 'raw_latex_block'],
+    ['a comment after a caption', '% shorten', 'figure_block'],
+    ['a label', '\\label{tab:minutes}', 'raw_latex_block'],
     [
-      'the caption of a sideways figure',
-      '\\caption{A wide plan of the floor.}',
-      ['raw_latex_block'],
+      'a macro that makes a table',
+      '\\newcommand{\\stack}[1]{\\begin{tabular}{@{}l@{}}#1\\end{tabular}}',
+      'raw_latex_block',
     ],
-    ['a caption with a comment in it', '\\caption{Two lines of words, % the', ['figure_block']],
-    ['words of a caption with a comment in it', 'Two lines', ['figure_block']],
-    ['a table caption with a comment in it', 'Errors per shift', ['raw_latex_block']],
-    [
-      'a caption with a comment after it, the whole line',
-      '  \\caption{Timing \\emph{setup} with $n$ stations.} % shorten\n',
-      ['caption_block'],
-    ],
-    ['the comment alone', '% shorten', ['figure_block']],
-    ['a label alone', '\\label{tab:minutes}', ['raw_latex_block']],
-    ['a command that opens words', '\\section{', ['Timing ']],
-  ])('%s', (_what, words, lit) => {
-    expect(litFor(words)).toEqual(lit);
+    ['a cell after the end of the paper', 'for later', 'raw_latex_block'],
+    ['a figure’s one picture, in a table', '\\includegraphics{figures/plan}', 'figure_block'],
+    ['the words beside that picture', 'Plan of the floor', 'figure_block'],
+  ])('%s: its block', (_what, span, lit) => {
+    expect(litFor(span)).toEqual([lit]);
+  });
+
+  it('a cell of an author table in the folded preamble: the preamble', () => {
+    const source =
+      '\\author{\\begin{tabular}{c}Crew one \\\\ Crew two\\end{tabular}}\n\\begin{document}\nWords.\n';
+    const proj = projectLatexToDoc(source);
+    const from = source.indexOf('Crew two');
+    const lights = litDecorations(proj.doc, proj, [{ from, to: from + 'Crew two'.length }]);
+    expect(lights.map((light) => proj.doc.resolve(light.from).nodeAfter?.attrs.blockKind)).toEqual([
+      'preamble',
+    ]);
+  });
+
+  it('a caption with a comment after it, the whole line: the caption alone', () => {
+    expect(litFor('  \\caption{Timing \\emph{setup}', { last: '% shorten\n' })).toEqual([
+      'caption_block',
+    ]);
+  });
+
+  it('a command that opens words lights them, and so does the brace that closes them', () => {
+    expect(litFor('\\section{')).toEqual(['Timing ']);
+    expect(litFor('\\emph{', { after: 'Night shifts saw ' })).toEqual(['the fewest']);
+    expect(litFor('}', { after: 'the fewest' })).toEqual(['the fewest']);
+    expect(litFor('}', { after: 'slowest} station' })).toEqual([' station']);
+  });
+
+  it('a cell of a table is the view’s to light; on into the next paragraph, its words are lit', () => {
+    expect(litFor('Forty')).toEqual([]);
+    expect(litFor('Paint and dry', { last: 'Shelves were' })).toEqual(['Shelves were']);
   });
 });

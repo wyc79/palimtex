@@ -1,3 +1,4 @@
+import type { Node as PMNode } from 'prosemirror-model';
 import {
   blankCommentsInText,
   findBalanced,
@@ -395,12 +396,19 @@ function parseTableCell(
   };
 }
 
-/** The table a raw block draws as cells, from its own source; null when it draws none. */
-export function tableInBlock(
-  previewKind: string,
-  envName: string,
-  rawLatex: string,
-): ParsedLatexTable | null {
+/** The start and the end of the paper, folded to one line until opened, then plain LaTeX. */
+export const isFoldedBlock = (node: PMNode): boolean =>
+  node.attrs.blockKind === 'preamble' || node.attrs.blockKind === 'postamble';
+
+/**
+ * The table a block draws as cells, from its own source; null when it draws none. Only a card of
+ * raw LaTeX does: a table in a folded block, or around the picture of a figure's card, is code.
+ */
+export function tableInBlock(node: PMNode): ParsedLatexTable | null {
+  if (node.type.name !== 'raw_latex_block' || isFoldedBlock(node)) return null;
+  const previewKind = String(node.attrs.previewKind ?? 'raw');
+  const envName = String(node.attrs.envName ?? '');
+  const rawLatex = String(node.attrs.rawLatex ?? '');
   const mayHaveOne =
     previewKind === 'table' ||
     envName.startsWith('table') ||

@@ -1307,6 +1307,11 @@ html,
   border-radius: 2px;
 }
 
+/* A lit cell is not on screen while its table shows its LaTeX: the table has the ring. */
+.palimtex-editor-pane .ProseMirror .palimtex-showing-raw:has(.palimtex-table-cell.palimtex-lit) {
+  box-shadow: var(--palimtex-lit);
+}
+
 /* All of a table is meant: one ring around it, none on its cells. */
 .palimtex-editor-pane .palimtex-lit .palimtex-table-cell {
   --palimtex-lit-ink: transparent;

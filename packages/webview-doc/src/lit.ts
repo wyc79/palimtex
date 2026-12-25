@@ -34,11 +34,20 @@ function wordsLit(
     shown ||= node.isInline;
   });
   if (shown) return Decoration.inline(mapped.from, mapped.to, LIT);
-  // Only on a command that is not drawn (`\emph{`, `\item`, `\section{`): the words beside it.
-  const { pos: to, nodeAfter } = doc.resolve(mapped.to);
-  if (nodeAfter) return Decoration.inline(to, to + nodeAfter.nodeSize, LIT);
-  const { pos: from, nodeBefore } = doc.resolve(mapped.from);
-  return nodeBefore ? Decoration.inline(from - nodeBefore.nodeSize, from, LIT) : undefined;
+  // Only on a command that is not drawn: the words it opens (`\emph{`, `\item`, `\section{`), or
+  // those a brace closes.
+  const { nodeAfter } = doc.resolve(mapped.to);
+  const { nodeBefore } = doc.resolve(mapped.from);
+  const after = nodeAfter && Decoration.inline(mapped.to, mapped.to + nodeAfter.nodeSize, LIT);
+  const before =
+    nodeBefore && Decoration.inline(mapped.from - nodeBefore.nodeSize, mapped.from, LIT);
+  return (startsAtBrace(proj, span.from) ? (before ?? after) : (after ?? before)) ?? undefined;
+}
+
+/** Whether the source has a closing brace at `at`. */
+function startsAtBrace(proj: ProjectionResult, at: number): boolean {
+  const block = proj.blocks.find(({ from, to }) => at >= from && at < to);
+  return block?.raw[at - block.from] === '}';
 }
 
 /**
@@ -54,17 +63,19 @@ function drawnSource(node: PMNode, entry: ProjectedBlockEntry, caption: Span | u
   return source.slice(0, from) + blank(source.slice(from, to)) + source.slice(to);
 }
 
-/** Whether a span (counted from the block) is on a cell of the table the block draws. */
-function isOnCell(node: PMNode, { from, to }: Span): boolean {
-  const { previewKind, envName, rawLatex } = node.attrs;
-  const table = tableInBlock(String(previewKind ?? ''), String(envName ?? ''), String(rawLatex));
-  return [...(table?.headerRows ?? []), ...(table?.bodyRows ?? [])].flat().some((cell) => {
-    const hasWords = cell.contentTo > cell.contentFrom;
-    return hasWords
-      ? to > cell.contentFrom && from < cell.contentTo
-      : to > cell.rawFrom && from < cell.rawTo;
-  });
+/** Where the cells are that a block draws, counted from it: the view lights those one by one. */
+export function cellsDrawnIn(node: PMNode): Span[] {
+  const table = tableInBlock(node);
+  return [...(table?.headerRows ?? []), ...(table?.bodyRows ?? [])]
+    .flat()
+    .map((cell) =>
+      cell.contentTo > cell.contentFrom
+        ? { from: cell.contentFrom, to: cell.contentTo }
+        : { from: cell.rawFrom, to: cell.rawTo },
+    );
 }
+
+const overlap = (a: Span, b: Span) => a.from < b.to && b.from < a.to;
 
 /**
  * Lights spans of the source (KF D127), block by block: the words of theirs in a block that has
@@ -99,7 +110,7 @@ export function litDecorations(
       const inBlock = { from: Math.max(0, span.from - from), to: span.to - from };
       const drawn = drawnSource(node, entry, proj.entryById.get(captionBlockId(id))?.command);
       if (!drawn.slice(inBlock.from, inBlock.to).trim()) undrawn.push(whole);
-      else if (!allOfIt && isOnCell(node, inBlock)) cells = true;
+      else if (!allOfIt && cellsDrawnIn(node).some((cell) => overlap(cell, inBlock))) cells = true;
       else lit.push(whole);
     });
     return cells || lit.length > 0 ? lit : undrawn;

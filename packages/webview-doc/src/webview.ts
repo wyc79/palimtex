@@ -76,6 +76,7 @@ import {
   extractBalancedCommandArg,
   extractBalancedCommandArgSpan,
   parseLatexTable,
+  isFoldedBlock,
   tableInBlock,
 } from './preview.js';
 import {
@@ -293,7 +294,7 @@ function createRawBlockNodeView(
   }
 
   // 3. Preamble & Postamble: collapsed by default so prose leads
-  if (blockKind === 'preamble' || blockKind === 'postamble') {
+  if (isFoldedBlock(node)) {
     dom.className = 'palimtex-collapsed-block';
     const lineCount = rawLatex.split('\n').length;
     const head = document.createElement('div');
@@ -340,7 +341,7 @@ function createRawBlockNodeView(
   // 5. Equations, Tables, Multi-image Figures, or generic raw LaTeX
   dom.className = 'palimtex-raw-block';
   const previewKind = String(node.attrs.previewKind ?? 'raw');
-  let parsedTable: ParsedLatexTable | null = tableInBlock(previewKind, envName, rawLatex);
+  let parsedTable: ParsedLatexTable | null = tableInBlock(node);
   let includedRelPath: string | null = null;
   let tableTargetRelPath = extras.getCurrentRelPath();
   let tableBaseOffset = sourceFrom;
@@ -726,6 +727,7 @@ function createRawBlockNodeView(
     toggleRawBtn.textContent = 'Show Raw';
     toggleRawBtn.addEventListener('click', () => {
       showingRaw = !showingRaw;
+      dom.classList.toggle('palimtex-showing-raw', showingRaw);
       rawViewEl.style.display = showingRaw ? 'block' : 'none';
       renderedWrap.style.display = showingRaw ? 'none' : 'block';
       toggleRawBtn.textContent = showingRaw ? 'Show Preview' : 'Show Raw';

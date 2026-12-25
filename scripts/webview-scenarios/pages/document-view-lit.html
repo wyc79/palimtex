@@ -124,8 +124,8 @@
           mode: 'suggesting',
           viewMode: 'redline',
           outline: [],
-          comments: comments(),
-          revisions: revisions(),
+          // Those of the paper above, unless another text comes with its own.
+          ...(over.comments ? {} : { comments: comments(), revisions: revisions() }),
           batches: [],
           conflicts: [],
           ...over,
@@ -371,6 +371,11 @@
         },
       );
 
+      /** Whether an element's ring is seen: drawn, in a colour, on something with a size. */
+      const ringSeen = (el) => {
+        const ring = getComputedStyle(el).boxShadow.replace(/(, )?rgba\(0, 0, 0, 0\)[^,]*/g, '');
+        return ring !== 'none' && ring !== '' && el.getClientRects().length > 0;
+      };
       /** Runs `check` with the desktop app's stylesheet under the page's own. */
       const inAppLook = async (run) => {
         const theme = document.createElement('link');
@@ -400,6 +405,60 @@
       );
 
       scenario(
+        'KF-D127 v32: a ring is seen for spans from all over a paper of floats, in both looks',
+        async () => {
+          const before = text;
+          text = await (await fetch('/fixtures/floats/main.tex')).text();
+          await load({ comments: [], revisions: [] });
+          const unseen = (look) => {
+            const missing = [];
+            for (let from = 0; from < text.length; from += 3) {
+              for (const length of [1, 12, 90, 300]) {
+                const to = Math.min(text.length, from + length);
+                if (text.slice(from, to).trim() === '') continue;
+                const place = { kind: 'revision', id: 'REV-009', relPath: RELPATH, from, to };
+                const data = { type: 'review.lit', places: [place] };
+                window.dispatchEvent(new MessageEvent('message', { data }));
+                if (![...editor.querySelectorAll('.palimtex-lit')].some(ringSeen)) {
+                  missing.push(`${JSON.stringify(text.slice(from, to))} (${look})`);
+                }
+              }
+            }
+            return missing;
+          };
+          const missing = unseen('VS Code');
+          await inAppLook(async () => missing.push(...unseen('app')));
+          await foldAll();
+          text = before;
+          await load();
+          check(
+            missing.length === 0,
+            `no ring is seen for ${missing.length} spans: ${missing.slice(0, 6).join(', ')}`,
+          );
+        },
+      );
+
+      scenario(
+        'KF-D127 v33: a cell chosen while its table shows its LaTeX rings the table, and the cell again once it is drawn',
+        async () => {
+          const table = editor.querySelector('.palimtex-raw-block:has(.palimtex-table)');
+          const cell = () => table.querySelector('.palimtex-table-cell.palimtex-lit');
+          await foldAll();
+          button(table, 'Show Raw').click();
+          await light(change('REV-009', 'Forty'));
+          check(ringSeen(table), 'its LaTeX shown: no ring is seen');
+          button(table, 'Show Preview').click();
+          check(cell() && ringSeen(cell()), 'drawn again: the cell has no ring');
+          check(!table.classList.contains('palimtex-lit'), 'drawn again: the table is lit');
+          button(table, 'Show Raw').click();
+          await foldAll();
+          const rest = getComputedStyle(table).boxShadow;
+          button(table, 'Show Preview').click();
+          check(getComputedStyle(table).boxShadow === rest, 'folded: a ring stays');
+        },
+      );
+
+      scenario(
         'KF-D127 v31: a ring is seen on every kind of block a paper has, in VS Code’s look and the app’s',
         async () => {
           const before = text;
@@ -422,19 +481,12 @@
           const preamble = '\\documentclass{article}\n\\begin{document}';
           text = `${preamble}\n\n${Object.values(blocks).join('\n\n')}\n\n${before}`;
           await load({ comments: [], revisions: [] });
-          const shown = (el) => {
-            const seen = getComputedStyle(el).boxShadow.replace(
-              /(, )?rgba\(0, 0, 0, 0\)[^,]*/g,
-              '',
-            );
-            return seen !== 'none' && seen !== '' && el.getClientRects().length > 0;
-          };
           const unlit = async (look) => {
             const missing = [];
             for (const [kind, code] of [...Object.entries(blocks), ['preamble', preamble]]) {
               await light(change('REV-009', code));
               const lit = [...editor.querySelectorAll('.palimtex-lit')];
-              if (!lit.some(shown)) missing.push(`${kind} (${look})`);
+              if (!lit.some(ringSeen)) missing.push(`${kind} (${look})`);
             }
             await foldAll();
             return missing;
