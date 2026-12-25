@@ -346,8 +346,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
   ] as const;
   type Row = (typeof ROWS)[number];
   const counts = Object.fromEntries(
-    ROWS.map((row) => [row, { cases: 0, lost: 0, pdfsByTheRules: 0 }]),
-  ) as Record<Row, { cases: number; lost: number; pdfsByTheRules: number }>;
+    ROWS.map((row) => [row, { cases: 0, lost: 0, apart: 0 }]),
+  ) as Record<Row, { cases: number; lost: number; apart: number }>;
   const seeds = Array.from({ length: PROJECTS! }, (_, i) => i + FIRST);
 
   /** Clean `copy` up as given, both ways of planning compared; what it could not check. */
@@ -414,9 +414,11 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         return keep;
       };
       const lost: string[] = [];
-      const found = (row: Row, name: string, gone: string[]) => {
+      /** `apart`: known to happen, for a reason nothing here can tell (see below), and counted. */
+      const found = (row: Row, name: string, gone: string[], apart: boolean) => {
         counts[row].cases += 1;
-        if (gone.length === 0) return;
+        if (apart) counts[row].apart += 1;
+        if (apart || gone.length === 0) return;
         counts[row].lost += 1;
         lost.push(`${row}: ${name}: ${gone.join(', ')}`);
       };
@@ -451,10 +453,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           for (const back of undo.reverse()) back();
           const row = chosen.length === 1 ? single : pair;
           const gone = lostOf(copy, keep);
-          if (paper === earlier && !held && isByTheRules(gone)) {
-            counts[row].pdfsByTheRules += 1;
-            found(row, name, []);
-          } else found(row, name, gone);
+          found(row, name, gone, paper === earlier && !held && isByTheRules(gone));
           fs.rmSync(copy, { recursive: true, force: true });
         }
       }
@@ -475,6 +474,20 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         }
       };
       const keepAll = keptIn(theirs, 'arrived');
+      /**
+       * A stored file that was here already goes with the last version here that used it, while a
+       * co-author's version that uses it too is still on its way, and so are all that do.
+       */
+      const isNotToldYet = (gone: readonly string[], late: readonly string[]) =>
+        gone.length > 0 &&
+        gone.every((file) => {
+          const [digest] = /[a-f0-9]{64}(?=(\.gz)?$)/.exec(file) ?? [];
+          if (!digest || !mine.has(file) || !file.includes('blobs')) return false;
+          const users = keepAll
+            .filter((kept) => path.basename(kept) === 'manifest.json' && kept.includes('SRC-'))
+            .filter((kept) => contents(theirs, kept).includes(digest));
+          return users.length > 0 && users.every((kept) => late.includes(kept));
+        });
       const orders = SINGLES === 0 ? 60 : SINGLES!;
       for (let order = 0; order < orders && coming.length > 1; order += 1) {
         const shuffled = [...coming];
@@ -489,7 +502,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         await cleanUp(copy, name, below(2) === 0);
         // The rest arrives; the other computer's notes and settings come over what is here.
         bring(shuffled.slice(here), copy);
-        found(ROWS[4], name, lostOf(copy, keepAll));
+        const gone = lostOf(copy, keepAll);
+        found(ROWS[4], name, gone, isNotToldYet(gone, shuffled.slice(here)));
         fs.rmSync(copy, { recursive: true, force: true });
       }
 

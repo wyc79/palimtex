@@ -259,6 +259,7 @@ import {
   recountSettingsPanel,
   refreshSettingsPanel,
 } from '../src/settings/panel.js';
+import { describeKept } from '../src/archive-settings.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -638,6 +639,26 @@ describe('PalimTeX Settings page', () => {
     await send({ type: 'settings.cleanUpNow' });
     expect(ui.warnings).toEqual(['Remove 1 unused stored version?']);
     expect(state().notice).toBe('Removed 1 unused stored version.');
+  });
+
+  it('a stored version that nothing uses yet, and what another copy of the history keeps, are said', async () => {
+    const dir = project();
+    publishCopy(dir);
+    // As when a co-author's version has arrived before what says it is in use.
+    fs.appendFileSync(path.join(dir, MAIN), '\n% On its way.\n');
+    captureSourceSnapshot(dir, { rootTex: MAIN });
+    const { state, send, count } = await open(dir);
+    const said =
+      "1 stored version that nothing here uses yet waits up to 30 days, in case a co-author's part of the history is still on its way.";
+    await count();
+    expect(state().archive).toMatchObject({ removableOther: '', keptFor: said });
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said}`);
+
+    const plan = { otherHistory: { pdfs: 3, versions: 2 }, waitingVersions: 2 };
+    expect(describeKept({ ...planPdfArchiveCleanup(dir), ...plan })).toBe(
+      "3 PDFs and 2 stored versions are kept for another copy of the history: another git branch, or the other side of a merge. 2 stored versions that nothing here uses yet wait up to 30 days, in case a co-author's part of the history is still on its way.",
+    );
   });
 
   it('a rule the person sets on the page is the project’s again', async () => {
