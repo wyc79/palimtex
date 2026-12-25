@@ -11,8 +11,8 @@ import {
 import {
   type SourceSnapshotManifest,
   type VersionDay,
-  againBeside,
   daysBeside,
+  isNoteBeside,
   parseSnapshotManifest,
 } from '../snapshots/index.js';
 import {
@@ -284,12 +284,15 @@ function* askVersions(
   }
 
   const beside = snapshotIds.flatMap((snapshotId, index) => {
-    const names = (listings[index] ?? []).map(({ name }) => name);
-    const notes = [
-      ...daysBeside(names).map(({ file, ...day }) => ({ file, day })),
-      ...againBeside(names).map((file) => ({ file, day: undefined })),
-    ];
-    return notes.map((note) => ({ ...note, snapshotId, dir: dirs[index]! }));
+    const { manifest } = asked.get(snapshotId)!;
+    // Every file but what the system leaves: a sync client's copy of one tells of another
+    // computer. (An earlier PalimTeX had others there, when a version still held its texts.)
+    const names = (listings[index] ?? [])
+      .map(({ name }) => name)
+      .filter((name) => name !== 'manifest.json' && !name.startsWith('.'))
+      .filter((name) => !manifest || saysWhatFor(manifest) || isNoteBeside(name));
+    const days = new Map(daysBeside(names).map(({ file, ...day }) => [file, day]));
+    return names.map((file) => ({ file, day: days.get(file), snapshotId, dir: dirs[index]! }));
   });
   const notes = yield* tryLooks(beside.map(({ dir, file }) => readTextLook(path.join(dir, file))));
   for (const [index, { snapshotId, file, day }] of beside.entries()) {

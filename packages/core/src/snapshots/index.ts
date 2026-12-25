@@ -131,12 +131,8 @@ export const daysBeside = (
     return document && date ? [{ document, date, file }] : [];
   });
 
-/**
- * A version stored earlier and stored again for a new record has a file saying when (and a sync
- * client may have put a copy of it beside).
- */
-export const againBeside = (names: readonly string[]): string[] =>
-  names.filter((name) => /^again.*\.json$/.test(name));
+/** A small file in a version's folder saying that it was stored again, for a record or a day. */
+export const isNoteBeside = (name: string): boolean => /^(again|day-).*\.json$/.test(name);
 
 export interface BuildInputEntry {
   logicalPath: string;

@@ -1226,6 +1226,33 @@ describe('a version that no record names yet', () => {
     },
   );
 
+  it.each([
+    'manifest (1).json',
+    "manifest (Ben's conflicted copy).json",
+    'day-x-2026-12-01 2.json',
+  ])(
+    'stored here, and by a co-author too: a sync client’s copy in its folder tells (%s)',
+    (copy) => {
+      const dir = paper();
+      write(dir, OLD_TEXT);
+      recordDailyTextVersions(dir);
+      const { snapshotId } = listDailyTextVersions(dir, MAIN)[0]!;
+      write(dir, 'In the evening.');
+      recordDailyTextVersions(dir);
+      const manifest = manifestOf(dir, snapshotId);
+      // What the system leaves in any folder does not.
+      fs.writeFileSync(path.join(path.dirname(manifest), '.DS_Store'), '');
+      const his = path.join(path.dirname(manifest), copy);
+      fs.cpSync(manifest, his);
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedSnapshotIds).toEqual([]);
+      expectRestorable(dir, snapshotId, OLD_TEXT);
+      fs.rmSync(his);
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedSnapshotIds).toEqual([
+        snapshotId,
+      ]);
+    },
+  );
+
   it('a cleanup beside a render keeps what was stored since it began', () => {
     const dir = paper();
     write(dir, 'Before.');
