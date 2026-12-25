@@ -62,10 +62,9 @@ import {
   consolidateNestedPalimtex,
   describeInnerFolder,
   describeMergedFolder,
+  describeMergedMeanwhile,
   describeNotMerged,
-  idKindOf,
-  numberNow,
-  othersOnceNumbered,
+  changedNumbers,
   planInnerFolders,
   applyProjectLayout,
   formatProjectLayout,
@@ -171,6 +170,7 @@ import {
   textChangedSince,
   updateCheckpointSettings,
 } from '@palimtex/core';
+import { GivenNumbers } from './given-numbers.js';
 
 class CliError extends Error {
   readonly code: string;
@@ -509,56 +509,6 @@ function threadForCli(
   });
 }
 
-/**
- * Numbers from before a PalimTeX folder was merged into this project: `papers/a:C001`, given to
- * any command, names what is now under another number; and a number of this project's own that a
- * merged thing once had too is said on stderr, so nobody acts on the wrong one unawares.
- */
-function nameMergedThings(root: string, command: Command): void {
-  // Read only when a number is given at all.
-  let read: ProjectedState | undefined;
-  const state = () => (read ??= readCurrentState(root));
-  const said = new Set<string>();
-  const nameNow = (text: string): string => {
-    const at = text.lastIndexOf(':');
-    if (!idKindOf(text.slice(at + 1))) return text;
-    if (at > 0) return numberNow(state(), text) ?? text;
-    for (const { folder, now } of othersOnceNumbered(state(), text)) {
-      said.add(
-        `${text} is this project's own. The ${text} of ${folder}/ is ${now} since that folder was merged (${folder}:${text} names it too).`,
-      );
-    }
-    return text;
-  };
-  const given = <T>(value: T): T => {
-    if (typeof value === 'string') return value.split(',').map(nameNow).join(',') as T;
-    return Array.isArray(value) ? (value.map(given) as T) : value;
-  };
-  try {
-    command.processedArgs = command.processedArgs.map(given);
-    for (const [name, value] of Object.entries(command.opts())) {
-      if (command.getOptionValueSource(name) === 'cli' && NUMBER_OPTIONS.has(name)) {
-        command.setOptionValue(name, given(value));
-      }
-    }
-  } catch {
-    // A history that cannot be read is the command's to report.
-  }
-  for (const line of said) process.stderr.write(`${line}\n`);
-}
-
-/** Options that take numbers of comments, suggestions and the like. */
-const NUMBER_OPTIONS = new Set([
-  ...['round', 'comment', 'batch', 'revisions', 'replaces', 'supersedes', 'id'],
-  ...['fromBuild', 'fromVersion', 'against', 'redlineAgainst'],
-]);
-
-/** The numbers people use that a merge changed (a place in the text has one nobody sees). */
-const changedNumbers = (numbers: Record<string, string>) =>
-  Object.entries(numbers)
-    .filter(([was, now]) => was !== now && idKindOf(was) !== 'anchor')
-    .map(([was, now]) => ({ was, now }));
-
 /** The project shape for `status`: whether it matches, and what tidying would change. */
 function layoutStatus(root: string): Record<string, unknown> {
   try {
@@ -637,6 +587,7 @@ function normalizeProposalFile(
   root: string,
   filePath: string,
   cliOpts: { batchName?: string; roundId?: string; author?: string; agent?: string },
+  numbers: GivenNumbers,
 ): ProposeRevisionsInput & { agentName: string } {
   const absFile = path.resolve(filePath);
   if (!fs.existsSync(absFile)) {
@@ -661,21 +612,22 @@ function normalizeProposalFile(
     });
 
     return {
-      commentIds: item.commentIds,
+      // The file may be from before a PalimTeX folder was merged into this project.
+      commentIds: numbers.all(item.commentIds),
       groupId: item.groupId,
-      dependsOnRevisionIds: item.dependsOnRevisionIds,
+      dependsOnRevisionIds: numbers.all(item.dependsOnRevisionIds),
       sourceOps,
       assetOps: item.assetOps,
       explanation: item.explanation,
-      citedHistoryIds: item.citedHistoryIds,
+      citedHistoryIds: numbers.all(item.citedHistoryIds),
       verificationFindings: item.verificationFindings,
-      retainedBuildIds: item.retainedBuildIds,
+      retainedBuildIds: numbers.all(item.retainedBuildIds),
     };
   });
 
   return {
     batchName: cliOpts.batchName ?? parsed.batchName,
-    roundId: cliOpts.roundId ?? parsed.roundId,
+    roundId: cliOpts.roundId ?? numbers.all(parsed.roundId),
     origin: 'agent_structured',
     // Who it is recorded as (KF D29): a flag beats the file, as --batch-name and --round do.
     agentName:
@@ -729,11 +681,24 @@ export function createProgram(): Command {
     console.log(JSON.stringify(payload, null, pretty ? 2 : 0));
   };
 
-  // Stored times stay UTC; each object with one also gets its local day (`localDates`).
+  /** What the numbers this command was given mean, and why it must not run because of one. */
+  let numbers: GivenNumbers | undefined;
+  let refused: { error: unknown } | undefined;
+  const numbersFor = (root: string) => (numbers ??= new GivenNumbers(root));
+
+  // Stored times stay UTC; each object with one also gets its local day (`localDates`). What a
+  // number was taken for is part of the answer: whoever reads it reads no other output.
+  const printData = (data: unknown): void => {
+    const numberNotes = numbers?.notes ?? [];
+    const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
+    if (numberNotes.length === 0) printEnvelope(ok(withLocalDates(data)));
+    else if (isRecord) printEnvelope(ok(withLocalDates({ ...data, numberNotes })));
+    else printEnvelope({ ...ok(withLocalDates(data)), numberNotes });
+  };
   const runAction = <T>(fn: () => T): void => {
     try {
-      const data = fn();
-      printEnvelope(ok(withLocalDates(data)));
+      if (refused) throw refused.error;
+      printData(fn());
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
@@ -744,8 +709,8 @@ export function createProgram(): Command {
 
   const runAsyncAction = async <T>(fn: () => Promise<T>): Promise<void> => {
     try {
-      const data = await fn();
-      printEnvelope(ok(withLocalDates(data)));
+      if (refused) throw refused.error;
+      printData(await fn());
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
@@ -761,7 +726,12 @@ export function createProgram(): Command {
     const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
     const root = findProjectRoot(start);
     if (!root || !hasProjectConfig(root)) return;
-    nameMergedThings(root, command);
+    try {
+      numbersFor(root).replaceIn(command);
+    } catch (error) {
+      refused = { error };
+      return;
+    }
     try {
       const taken = takeAutomaticCheckpoint(root);
       if (!taken) return;
@@ -963,10 +933,10 @@ export function createProgram(): Command {
             ? {
                 mergedFolders: state.mergedFolders.map(({ numbers, ...folder }) => ({
                   ...folder,
-                  numbersChanged: changedNumbers(numbers).length,
+                  numbersChanged: changedNumbers(Object.entries(numbers)).length,
                 })),
                 oldNumbers:
-                  'palimtex consolidate --numbers lists them; <folder>:<old number> names a thing in any command.',
+                  'palimtex consolidate --numbers lists them; <folder>:<old number> names a thing in any command, .:<number> this project’s own.',
               }
             : {}),
           chainValid: chain.ok,
@@ -1676,12 +1646,11 @@ export function createProgram(): Command {
         `A draft renders as its Proposed or Redline PDF: --mode proposed or redline, not ${mode}.`,
       );
     }
-    const input = normalizeProposalFile(root, opts.file, {
-      batchName: opts.batchName,
-      roundId: opts.round,
-      author: opts.author,
-      agent: opts.agent,
-    });
+    const cliOpts = {
+      ...{ batchName: opts.batchName, roundId: opts.round },
+      ...{ author: opts.author, agent: opts.agent },
+    };
+    const input = normalizeProposalFile(root, opts.file, cliOpts, numbersFor(root));
     const preview = validateProposalInputs(
       root,
       { kind: 'agent', name: input.agentName },
@@ -1773,12 +1742,11 @@ export function createProgram(): Command {
           '--compile and --render go with --dry-run; after proposing, run verify --batch <id> --compile and render --mode proposed --batch <id>.',
         );
       }
-      const input = normalizeProposalFile(root, opts.file, {
-        batchName: opts.batchName,
-        roundId: opts.round,
-        author: opts.author,
-        agent: opts.agent,
-      });
+      const cliOpts = {
+        ...{ batchName: opts.batchName, roundId: opts.round },
+        ...{ author: opts.author, agent: opts.agent },
+      };
+      const input = normalizeProposalFile(root, opts.file, cliOpts, numbersFor(root));
       const actor: EventActor = { kind: 'agent', name: input.agentName };
       const replaces = listedIds(opts.replaces);
       if (replaces.length === 0) return proposeRevisions(root, actor, input);
@@ -2013,6 +1981,9 @@ export function createProgram(): Command {
                 { explanation?: string; commentIds?: string[] }
               >)
             : undefined;
+          for (const note of Object.values(notes ?? {})) {
+            if (note.commentIds) note.commentIds = numbersFor(root).all(note.commentIds);
+          }
           return captureSession(root, { kind: 'agent', name: opts.agent }, id, {
             incremental: opts.incremental,
             batchName: opts.batchName,
@@ -2980,7 +2951,7 @@ export function createProgram(): Command {
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const plan = planProjectLayout(root);
+        const plan = planProjectLayout(root, { openInnerFiles: true });
         return { ...plan, summary: summarizeLayoutPlan(plan) };
       }),
     );
@@ -3016,7 +2987,7 @@ export function createProgram(): Command {
           return {
             folders: mergedFolders.map(({ numbers, ...folder }) => ({
               ...folder,
-              numbers: changedNumbers(numbers),
+              numbers: changedNumbers(Object.entries(numbers)),
             })),
           };
         }
@@ -3028,6 +2999,7 @@ export function createProgram(): Command {
         const summary = [
           ...result.merged.flatMap(describeMergedFolder),
           ...result.refused.map(({ folder, reason }) => describeNotMerged(folder, reason)),
+          ...result.mergedMeanwhile.map(describeMergedMeanwhile),
         ];
         if (result.merged.some((folder) => folder.unfinished)) {
           throw new CliError('MERGE_NOT_FINISHED', summary.join(' '));

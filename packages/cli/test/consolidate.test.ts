@@ -4,7 +4,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { locatePdfPointInSource, resolveSourceOffsetsToPdfBoxes, sha256 } from '@palimtex/core';
+import {
+  captureSourceSnapshot,
+  initProject,
+  listPdfBuilds,
+  locatePdfPointInSource,
+  publishPdfBuild,
+  readCurrentState,
+  readEvents,
+  resolveSourceOffsetsToPdfBoxes,
+  sha256,
+  updateReviewSettings,
+} from '@palimtex/core';
 
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const FIXTURES = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
@@ -178,14 +189,17 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       anchor: { current: { relPath: `${INNER}/${INTRO}` } },
     });
 
-    // The old number, with its folder, names it in any command; alone it is this project's own.
-    const old = await palimtex(root, 'comments', 'get', `${INNER}:C001`);
-    expect(old.json.data).toMatchObject({ body: 'Say what kind of writing.' });
-    const own = await palimtex(root, 'comments', 'get', 'C001');
-    expect(own.json.data).toMatchObject({ body: 'About the paper at the top.' });
-    expect(own.stderr).toBe(
-      `C001 is this project's own. The C001 of papers/harbour/ is ${now.C001} since that folder was merged (papers/harbour:C001 names it too).\n`,
-    );
+    // The old number, with its folder, names it in any command; alone it is taken for this
+    // project's own, and the answer says so.
+    const old = await data<object>(root, 'comments', 'get', `${INNER}:C001`);
+    expect(old).toMatchObject({ body: 'Say what kind of writing.' });
+    expect(old).not.toHaveProperty('numberNotes');
+    expect(await data(root, 'comments', 'get', 'C001')).toMatchObject({
+      body: 'About the paper at the top.',
+      numberNotes: [
+        `C001 was taken for the comment “About the paper at the top.”. It can also mean the comment “Say what kind of writing.” of papers/harbour/, ${now.C001} since papers/harbour/ was merged (write papers/harbour:C001).`,
+      ],
+    });
     const pairs = await data<{ folders: Array<{ numbers: object[] }> }>(
       root,
       ...['consolidate', '--numbers'],
@@ -303,5 +317,150 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       body: 'Say what kind of writing.',
       mergedFrom: { folder: INNER, id: 'C001' },
     });
+  });
+
+  /** Both papers with a comment, a suggestion, a checkpoint and a PDF of their own, merged. */
+  async function mergedPapers() {
+    const { root, inner } = twoPapers();
+    // One after the other: a command in the inner folder is the outer project's once there is one.
+    for (const [dir, whose] of [
+      [inner, 'harbour'],
+      [root, 'top'],
+    ] as const) {
+      initProject(dir, { rootTex: 'main.tex' });
+      await comment(dir, `About the ${whose} paper.`);
+      const file = path.join(root, `${whose}.json`);
+      const { proposal } = suggesting(`For the ${whose} paper`, whose);
+      fs.writeFileSync(file, JSON.stringify(proposal));
+      await data(dir, 'revisions', 'propose', '--file', file, '--author', 'claude');
+      await data(dir, 'checkpoint', 'add', `The ${whose} paper as sent`);
+      publishStandIn(dir, whose);
+    }
+    // Written before the merge, about the harbour paper's comment and suggestion.
+    const { proposal } = suggesting('Written before the merge', 'later', 'Across all');
+    const saved = path.join(root, 'saved.json');
+    const { numbers } = (
+      await data<{ merged: Array<{ numbers: Array<{ was: string; now: string }> }> }>(
+        root,
+        'consolidate',
+      )
+    ).merged[0]!;
+    const now = Object.fromEntries(numbers.map((change) => [change.was, change.now]));
+    return { root, inner, now, proposal, saved };
+  }
+
+  function suggesting(explanation: string, replacement: string, original = 'Collaborative') {
+    const revision = {
+      ...{ explanation, commentIds: ['C001'] },
+      sourceOps: [{ relPath: INTRO, expectedOriginal: original, replacement }],
+    };
+    return { proposal: { revisions: [revision] } };
+  }
+
+  function publishStandIn(dir: string, whose: string): void {
+    const snapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
+    const pdfPath = path.join(dir, `${whose}-stand-in.pdf`);
+    fs.writeFileSync(pdfPath, `%PDF-1.4\n${whose}\n%%EOF\n`);
+    const at = '2026-11-28T10:00:00.000Z';
+    publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'cli-test' },
+      {
+        ...{ rootTex: 'main.tex', buildType: 'canonical', compiledAt: at, publishedAt: at },
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        pdfPath,
+      },
+    );
+  }
+
+  it('a command that decides or removes does nothing on a number that can mean two things, and says which', async () => {
+    const { root, now } = await mergedPapers();
+    const state = () => JSON.stringify([...readEvents(root).events.map((event) => event.hash)]);
+    const before = state();
+    const pdfs = () => listPdfBuilds(root).map((build) => [build.buildId, build.artifactLifecycle]);
+    const pdfsBefore = pdfs();
+    const refused = async (...args: string[]) => {
+      const { status, json } = await palimtex(root, ...args);
+      expect([args[1], status, json.error?.code]).toEqual([args[1], 2, 'AMBIGUOUS_NUMBER']);
+      return json.error!.message;
+    };
+    expect(await refused('revisions', 'accept', 'REV-001', '--human-confirm')).toBe(
+      `REV-001 can mean two things since a PalimTeX folder was merged into this project: the suggestion “For the top paper” (write .:REV-001) and the suggestion “For the harbour paper” of papers/harbour/, ${now['REV-001']} since papers/harbour/ was merged (write papers/harbour:REV-001). Nothing was done: say which.`,
+    );
+    await refused('revisions', 'reject', 'REV-001');
+    await refused('revisions', 'close', 'REV-001');
+    await refused('batch', 'accept', 'BATCH-001', '--human-confirm');
+    await refused('comments', 'resolve', 'C001');
+    await refused('checkpoint', 'delete', 'CKP-001');
+    expect(await refused('pdf', 'archive', 'cleanup', '--force', 'BLD-000001')).toContain(
+      '(write papers/harbour:BLD-000001)',
+    );
+    expect(state()).toBe(before);
+
+    // Named, each does what was meant.
+    await data(root, 'revisions', 'reject', '.:REV-001', '--reason', 'Ours');
+    await data(root, 'revisions', 'reject', 'papers/harbour:REV-001', '--reason', 'Theirs');
+    await data(root, 'checkpoint', 'delete', 'papers/harbour:CKP-001');
+    await data(root, 'pdf', 'archive', 'cleanup', '--force', `${INNER}:BLD-000001`);
+    const { revisions, checkpoints } = readCurrentState(root);
+    expect([revisions.get('REV-001'), revisions.get(now['REV-001']!)]).toMatchObject([
+      { explanation: 'For the top paper', decision: { reason: 'Ours' } },
+      { explanation: 'For the harbour paper', decision: { reason: 'Theirs' } },
+    ]);
+    expect(checkpoints.get('CKP-001')!.deletedAt).toBeUndefined();
+    expect(checkpoints.get(now['CKP-001']!)!.deletedAt).toBeDefined();
+    expect(pdfs()).toEqual(
+      pdfsBefore.map(([id, kept]) => [id, id === now['BLD-000001'] ? 'removed' : kept]),
+    );
+  });
+
+  it('a proposal file from before the merge: a number alone is said, one with its folder is found', async () => {
+    const { root, now, proposal, saved } = await mergedPapers();
+    fs.writeFileSync(saved, JSON.stringify(proposal));
+    const alone = await data<{ numberNotes: string[] }>(
+      root,
+      ...['revisions', 'propose', '--file', saved, '--dry-run'],
+    );
+    expect(alone.numberNotes).toEqual([
+      expect.stringMatching(
+        /^C001 was taken for the comment “About the top paper\.”\. It can also/,
+      ),
+    ]);
+    proposal.revisions[0]!.commentIds = [`${INNER}:C001`];
+    fs.writeFileSync(saved, JSON.stringify(proposal));
+    const named = await data<{ revisions: Array<{ commentIds: string[] }> }>(
+      root,
+      ...['revisions', 'propose', '--file', saved],
+    );
+    expect(named.revisions[0]!.commentIds).toEqual([now.C001]);
+    expect(named).not.toHaveProperty('numberNotes');
+  });
+
+  it('agents may not decide afterwards when either folder said so, and the answer says it', async () => {
+    const { root, inner } = twoPapers();
+    initProject(inner, { rootTex: 'main.tex' });
+    updateReviewSettings(inner, { delegatedDecisions: 'off' });
+    initProject(root, { rootTex: 'main.tex' });
+    const file = path.join(root, 'proposal.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [{ ...suggesting('Plainer', 'Joint').proposal.revisions[0], commentIds: [] }],
+      }),
+    );
+    await data(root, 'revisions', 'propose', '--file', file);
+    const { summary } = await data<{ summary: string[] }>(root, 'consolidate');
+    expect(summary).toContain(
+      'Agents may not accept or reject in this project any more, as it was set for papers/harbour/.',
+    );
+    const text = fs.readFileSync(path.join(root, INTRO), 'utf8');
+    const accept = await palimtex(
+      root,
+      ...['revisions', 'accept', 'REV-001', '--actor-kind', 'agent', '--author', 'claude'],
+      ...['--on-behalf-of', 'mira', '--instruction', 'accept it'],
+    );
+    expect(accept.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');
+    expect(fs.readFileSync(path.join(root, INTRO), 'utf8')).toBe(text);
   });
 });
