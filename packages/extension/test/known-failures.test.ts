@@ -51,6 +51,7 @@ import {
   untrackedPdfRecordOf,
   untrackedPdfVersionPath,
   verifyProject,
+  updateCheckpointSettings,
 } from '@palimtex/core';
 import {
   type PdfCommentDraft,
@@ -6217,6 +6218,9 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page 
    * the numbers shown; one stored version is used by nothing (replaced later the same day).
    */
   async function pdfViewAndSettings(dir: string) {
+    // Its text versions are weeks old: without this, opening the project takes an automatic
+    // checkpoint and compiles its PDFs with the real latexmk.
+    updateCheckpointSettings(dir, { automaticAfterDays: 0 });
     const version = (hour: number) => {
       fs.appendFileSync(path.join(dir, SUPP), `\n% ${hour} o'clock\n`);
       recordDailyTextVersions(dir, { rootTex: SUPP, now: new Date(2026, 10, 20, hour) });

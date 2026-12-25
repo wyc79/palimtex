@@ -6,6 +6,7 @@ import {
   type EventActor,
   type ProjectedState,
   DEFAULT_COPY_STALL_MS,
+  ProjectFileUnavailableError,
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
@@ -40,6 +41,7 @@ import {
   initialDocumentChoices,
   rootsFromChoices,
 } from '../root-documents.js';
+import { palimtexOutputChannel } from '../render-progress.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
 import type {
   ArchiveSettingKey,
@@ -111,6 +113,18 @@ function storedPdfsOf(state: ProjectedState): string {
 
 /** The archive rules that decide which PDFs and stored versions can be removed. */
 const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+
+/** Why counting stopped, in the page's words; a file that did not download is named in the log. */
+function countProblem(err: unknown, stallMs: number): string {
+  if (!(err instanceof ProjectFileUnavailableError)) return errorMessage(err);
+  palimtexOutputChannel().appendLine(`Settings page counting stored PDFs: ${err.message}`);
+  const what = err.file.includes(`${path.sep}snapshots${path.sep}`)
+    ? 'a stored version'
+    : err.file.endsWith('.pdf')
+      ? 'a stored PDF'
+      : 'a stored file';
+  return `${what} did not download within ${Math.round(stallMs / 1000)} s`;
+}
 
 /** Everything the page shows but what the archive holds, which it shows only when asked. */
 function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
@@ -291,11 +305,11 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   };
 
   /** The person asked, or what is stored changed: under the rules the project has now. */
-  const countNow = async (): Promise<void> => {
+  const countNow = async (redraw = false): Promise<void> => {
     recount = true;
-    let changed = false;
+    let changed = redraw;
     try {
-      changed = otherRules(syncArchiveSettings(projectRoot));
+      changed ||= otherRules(syncArchiveSettings(projectRoot));
     } catch {
       // Counting fails for the same reason and says it.
     }
@@ -314,6 +328,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
       await send({ type: 'settings.archiveCounts', counts });
     };
     await put({ counting: true });
+    const stallMs = deps.stallMs ?? DEFAULT_COPY_STALL_MS;
     await timeHandler('Settings page counting stored PDFs', async () => {
       let stored: SettingsArchiveCounts = {};
       try {
@@ -323,7 +338,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         const plan = await planPdfArchiveCleanupAsync(projectRoot, {
           log,
           signal: run.signal,
-          stallMs: deps.stallMs ?? DEFAULT_COPY_STALL_MS,
+          stallMs,
           onStored: ({ builds, bytes }) => {
             stored = { keptBuilds: builds, keptBytes: bytes };
             void put({ ...stored, counting: true });
@@ -336,7 +351,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
           removableOther: describeOtherLeftovers(plan, rules!),
         });
       } catch (err) {
-        await put({ ...stored, countError: errorMessage(err) });
+        await put({ ...stored, countError: countProblem(err, stallMs) });
       }
     });
   };
@@ -486,12 +501,14 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   };
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
-    if (msg.type === 'settings.countArchive') {
-      asked = true;
-      return countNow();
-    }
+    // What an earlier action said goes with the next one.
+    const said = error !== undefined || notice !== undefined;
     error = undefined;
     notice = undefined;
+    if (msg.type === 'settings.countArchive') {
+      asked = true;
+      return countNow(said);
+    }
     try {
       await handle(msg);
     } catch (err) {

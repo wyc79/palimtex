@@ -1103,6 +1103,14 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     files.fails = undefined;
     await count();
     expect(state().archive).toMatchObject({ dailyTextVersionDays: 1, keptBuilds: 1 });
+    expect(state().error).toBeUndefined();
+    // Nor does what an earlier change said stay over the numbers just asked for.
+    const other = await open(project());
+    await other.send({ type: 'settings.archive', key: 'recentBuilds', value: -1 });
+    expect(other.state().error).toMatch(/whole number/);
+    await other.count();
+    expect(other.state().error).toBeUndefined();
+    expect(other.state().archive).toMatchObject({ keptBuilds: 0, removableBuilds: 0 });
   });
 
   it('KF-D124 v20: one cleanup is one count, also when the event log tells of it afterwards', async () => {
@@ -1186,13 +1194,15 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     expect(state().archive).toMatchObject({ dailyTextVersionDays: 365, removableOther: '' });
   });
 
-  it('KF-D124 v23: a stored version that does not download ends counting with its name; asked again once it is there, the numbers come', async () => {
+  it('KF-D124 v23: a stored version that does not download ends counting, said in plain words with the file in the log; asked again once it is there, the numbers come', async () => {
     const dir = project();
     keepDays(dir, 4);
     publishCopy(dir);
     const { state, send, count } = await open(dir, 80);
     let arrives = () => {};
     const arrived = new Promise<void>((resolve) => (arrives = resolve));
+    let comes = () => {};
+    const sizeComes = new Promise<void>((resolve) => (comes = resolve));
     files.holds = (op, file) =>
       op === 'promises.readFile' && file.startsWith(dir) && file.endsWith('manifest.json')
         ? arrived
@@ -1204,10 +1214,13 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     await count();
     expect(state().archive).toMatchObject({
       keptBuilds: 1,
-      countError: expect.stringMatching(
-        /^palimtex\/snapshots\/SRC-\w+\/manifest\.json did not download within 0 s$/,
-      ),
+      countError: 'a stored version did not download within 0 s',
     });
+    expect(ui.output).toEqual([
+      expect.stringMatching(
+        /^Settings page counting stored PDFs: palimtex\/snapshots\/SRC-\w+\/manifest\.json did not download within 0 s$/,
+      ),
+    ]);
     expect(state().archive).not.toHaveProperty('counting');
     // Started again before they are back, it asks for no more of them.
     await count();
@@ -1219,5 +1232,15 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     await count();
     expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
     expect(state().archive).not.toHaveProperty('countError');
+
+    // The same for a PDF whose size does not come.
+    const pdf = storedPdf(dir, 0);
+    files.holds = (op, file) => (op === 'promises.stat' && file === pdf ? sizeComes : undefined);
+    await count();
+    expect(state().archive).toMatchObject({
+      countError: 'a stored PDF did not download within 0 s',
+    });
+    expect(state().archive).not.toHaveProperty('keptBuilds');
+    comes();
   });
 });

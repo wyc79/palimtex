@@ -22,10 +22,18 @@ type Answer = { value: unknown } | { error: unknown };
  * called back: one that was given up, or whose run was stopped, counts here until it returns. Node
  * reads files on four threads by default, so at most three wait and the caller's other reads go on.
  */
-const unanswered = new Set<FileLook<unknown>>();
+const unanswered = new Set<{ file: string; pastLimit: boolean }>();
 const LOOKS_AT_ONCE = 3;
 /** Looks waiting for one of those to return, oldest first. */
-const queue: Array<() => void> = [];
+const queue: Array<{ start: () => void; giveUp: (file: string) => void }> = [];
+
+/** Every look on its way is past its limit, so nothing can start: the oldest one's file. */
+function stuckOn(): string | undefined {
+  const looks = [...unanswered];
+  return looks.length === LOOKS_AT_ONCE && looks.every((look) => look.pastLimit)
+    ? looks[0]!.file
+    : undefined;
+}
 
 export const readTextLook = (file: string): FileLook<string> => ({
   file,
@@ -116,7 +124,7 @@ export function runFileSteps<T>(steps: FileSteps<T>): T {
 }
 
 export interface FileStepsAsyncOptions {
-  /** A look not answered for this long ends the run. */
+  /** A look not answered this long after it was asked ends the run. */
   stallMs: number;
   /** What it ends with; `file` is the one that did not answer. */
   onStall: (file: string) => Error;
@@ -124,43 +132,57 @@ export interface FileStepsAsyncOptions {
   signal?: AbortSignal;
 }
 
-/** One look's answer, once at most two others are unanswered. */
+/** One look's answer; it is asked once at most two others are unanswered. */
 function answerLater(look: FileLook<unknown>, options: FileStepsAsyncOptions): Promise<Answer> {
   const { signal, stallMs, onStall } = options;
   return new Promise((resolve, reject) => {
-    const done = () => {
-      clearTimeout(timer);
+    let wait: ReturnType<typeof setTimeout> | undefined;
+    /** Settles this look for its run; it may still be on its way. */
+    const end = (settle: () => void) => {
+      clearTimeout(wait);
       signal?.removeEventListener('abort', stopped);
-      const waiting = queue.indexOf(start);
-      if (waiting >= 0) queue.splice(waiting, 1);
+      const at = queue.indexOf(waiting);
+      if (at >= 0) queue.splice(at, 1);
+      settle();
     };
-    const answered = (answer: Answer) => {
-      unanswered.delete(look);
-      queue.shift()?.();
-      done();
-      resolve(answer);
-    };
+    const giveUp = (file: string) => end(() => reject(onStall(file)));
+    const stopped = () => end(() => reject(signal!.reason as Error));
     const ask = async () => look.later();
     const start = () => {
-      unanswered.add(look);
+      const asked = { file: look.file, pastLimit: false };
+      unanswered.add(asked);
+      const limit = setTimeout(() => {
+        asked.pastLimit = true;
+        giveUp(look.file);
+        // Then nothing can start for those waiting behind it either.
+        const stuck = stuckOn();
+        if (stuck !== undefined) for (const waiting of queue.splice(0)) waiting.giveUp(stuck);
+      }, stallMs);
+      const answered = (answer: Answer) => {
+        clearTimeout(limit);
+        unanswered.delete(asked);
+        queue.shift()?.start();
+        end(() => resolve(answer));
+      };
       ask().then(
         (value) => answered({ value }),
         (error: unknown) => answered({ error }),
       );
     };
-    const stopped = () => {
-      done();
-      reject(signal!.reason as Error);
-    };
-    const timer = setTimeout(() => {
-      done();
-      // Not even asked yet: the oldest unanswered one is what holds it up.
-      const [oldest] = unanswered;
-      reject(onStall((unanswered.has(look) ? look : (oldest ?? look)).file));
-    }, stallMs);
+    const waiting = { start, giveUp };
     signal?.addEventListener('abort', stopped, { once: true });
-    if (unanswered.size < LOOKS_AT_ONCE) start();
-    else queue.push(start);
+    if (unanswered.size < LOOKS_AT_ONCE) {
+      start();
+    } else {
+      queue.push(waiting);
+      // Nothing moves already: one of them may come back yet, within the same limit.
+      if (stuckOn() !== undefined) {
+        wait = setTimeout(() => {
+          const stuck = stuckOn();
+          if (stuck !== undefined) giveUp(stuck);
+        }, stallMs);
+      }
+    }
   });
 }
 
