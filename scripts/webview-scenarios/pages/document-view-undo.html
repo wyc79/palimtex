@@ -202,6 +202,67 @@
         },
       );
 
+      scenario(
+        'KF-D133 v35: ⌘Z takes back a citation chosen in the picker, before what was typed earlier',
+        async () => {
+          await loadDoc('d133-v35.tex', text);
+          deliver({
+            type: 'latex.index',
+            index: {
+              bibEntries: [
+                {
+                  key: 'amber2020kettle',
+                  entryType: 'article',
+                  title: 'Kettles and their corners',
+                  author: 'Amber, A.',
+                  shortAuthor: 'Amber',
+                  year: '2020',
+                  venue: 'Invented Letters',
+                  bibFile: 'refs.bib',
+                  registered: true,
+                  hasDuplicateKey: false,
+                  duplicateFiles: [],
+                },
+              ],
+              registeredBibFiles: ['refs.bib'],
+              unregisteredBibFiles: [],
+              duplicateKeys: {},
+              labels: [],
+              packages: { packages: [], citationPackage: 'standard', citationStyle: 'numeric' },
+            },
+          });
+          await select('first');
+          await type('last');
+          await settleHost();
+          await caretIn('wait in', 'wait '.length);
+          await type('\\');
+          for (const key of ['c', 'i', 't', 'e', 'Enter']) {
+            document.activeElement.dispatchEvent(
+              new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+            );
+            await wait(60);
+          }
+          document.querySelector('.palimtex-picker-item-title').click();
+          document.querySelector('.palimtex-picker .primary').click();
+          // The host records it and tells the view, as it does for any suggestion made at once.
+          const asked = posted('suggest.propose').at(-1);
+          const [cited] = propose(asked.revisions, asked.batchName);
+          deliver(stateUpdate());
+          await wait(300);
+          const has = () => editor().textContent.includes('[amber2020kettle]');
+          check(has(), 'the citation is not shown');
+          await press('z');
+          check(!has(), 'the citation is still there after ⌘Z');
+          check(drawn().includes('{+last+}'), `⌘Z took back what was typed before: ${drawn()}`);
+          await settleHost();
+          check(!has(), 'the citation came back');
+          check(cited.status === 'rejected', `its suggestion is ${cited.status}`);
+          await press('z');
+          isDrawn(FIRST, 'the second ⌘Z');
+          await settleHost();
+        },
+      );
+
       await finish();
     </script>
   </body>

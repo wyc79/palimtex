@@ -1653,6 +1653,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       view.focus();
     } else if (currentMode === 'suggesting') {
       flushSuggestingNow();
+      suggestedHere.add(op.opId);
       vscode?.postMessage({
         type: 'suggest.propose',
         batchName: `${explanation} in ${currentRelPath}`,
@@ -1660,6 +1661,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
     }
   };
+  /** Edits suggested from here beside the text (a citation picked): drawn once the host has them. */
+  const suggestedHere = new Set<string>();
 
   const openCommandParameterEditor = (
     cmd: LatexCommandDef,
@@ -2382,6 +2385,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
     currentProj = projectLatexToDoc(currentSource);
     let initialDoc = currentProj.doc;
+    const drawnBefore = hydratedRevisionIds;
     if (currentMode === 'suggesting' && currentRelPath && !currentProj.isEmptyPlaceholder) {
       const hydrated = hydrateInlineRevisionsIntoDoc(
         currentSource,
@@ -2403,6 +2407,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     suggestingIn =
       currentMode === 'suggesting' ? { relPath: currentRelPath, source: currentSource } : null;
     const redrawn = sameText ? redrawKeepingHistory(view.state, initialDoc) : null;
+    // Only the person's own citation came in: a change of theirs like any other, for ⌘Z too.
+    const added = [...hydratedRevisionIds].filter((id) => !drawnBefore.has(id));
+    const own =
+      added.length === 1 &&
+      [...drawnBefore].every((id) => hydratedRevisionIds.has(id)) &&
+      currentRevisions
+        .find((rev) => rev.revisionId === added[0])
+        ?.sourceOps.every((op) => suggestedHere.delete(op.opId));
+    if (own) redrawn?.setMeta('addToHistory', true);
     let nextState = redrawn
       ? view.state.apply(redrawn)
       : EditorState.create({
