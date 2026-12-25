@@ -19,6 +19,7 @@ import {
   getSourceSnapshot,
   initProject,
   keepCheckpoint,
+  documentsOfFile,
   keepFileText,
   listCheckpoints,
   listDailyTextVersions,
@@ -663,7 +664,11 @@ describe('a text of one file that is about to be written over or dropped is kept
       data: OTHER,
       name: NAME,
     });
-    expect(kept.documents.map(({ rootTex }) => rootTex)).toEqual([MAIN]);
+    // Its PDF was never tried, so it is none that could not be built.
+    expect([kept!.keptFile, kept!.documents.map(({ rootTex, pdf }) => [rootTex, pdf])]).toEqual([
+      'src/sections/introduction.tex',
+      [[MAIN, 'none']],
+    ]);
     // The files are as they were; only the version has the text.
     expect(fs.readFileSync(introduction(dir))).toEqual(before);
     const { snapshotId } = resolveTextVersion(dir, MAIN, NAME);
@@ -681,35 +686,27 @@ describe('a text of one file that is about to be written over or dropped is kept
     expect(readSnapshotFile(dir, snapshotId, 'sections/introduction.tex')).toEqual(OTHER);
   });
 
-  it('by itself, for a file in no document, and when another file cannot be read now', async () => {
+  it('not of a file in no document, nor beside files that cannot be read now: nobody would find it', async () => {
     const dir = twoDocProject();
+    const keep = (file: string) =>
+      keepFileText(dir, SYSTEM, { file: path.join(dir, file), data: OTHER, name: NAME });
+    const documents = (file: string) => documentsOfFile(dir, path.join(dir, file));
     fs.writeFileSync(path.join(dir, 'notes.md'), 'A note.\n');
-    const note = await keepFileText(dir, SYSTEM, {
-      file: path.join(dir, 'notes.md'),
-      data: OTHER,
-      name: NAME,
-    });
-    const alone = note.documents[0]!;
-    expect([note.documents.length, alone.rootTex]).toEqual([1, 'notes.md']);
-    expect(readSnapshotFile(dir, alone.snapshotId, 'notes.md')).toEqual(OTHER);
+    expect([await documents('notes.md'), await keep('notes.md')]).toEqual([[], undefined]);
+    // Of a file two documents have, each has a version with the text.
+    const refs = 'src/refs.bib';
+    const both = await documents(refs);
+    expect(both).toContain(MAIN);
+    expect((await keep(refs))!.documents.map(({ rootTex }) => rootTex)).toEqual(both);
+    const inMain = 'src/sections/introduction.tex';
+    expect(await documents(inMain)).toEqual([MAIN]);
     fs.rmSync(path.join(dir, MAIN));
     fs.symlinkSync('/nowhere/article.tex', path.join(dir, MAIN));
-    const again = await keepFileText(dir, SYSTEM, {
-      file: introduction(dir),
-      data: OTHER,
-      name: NAME,
-    });
-    expect([again.name, again.documents[0]!.rootTex]).toEqual([
-      `${NAME} (2)`,
-      'src/sections/introduction.tex',
-    ]);
-    expect(readSnapshotFile(dir, again.documents[0]!.snapshotId, 'introduction.tex')).toEqual(
-      OTHER,
-    );
+    expect([await documents(inMain), await keep(inMain)]).toEqual([[], undefined]);
     // What is not in the project is refused, and nothing is kept.
     await expect(
       keepFileText(dir, SYSTEM, { file: '/elsewhere/a.tex', data: OTHER, name: 'x' }),
     ).rejects.toThrow('not in the project');
-    expect(listCheckpoints(dir)).toHaveLength(2);
+    expect(listCheckpoints(dir)).toHaveLength(1);
   });
 });

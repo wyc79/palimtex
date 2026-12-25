@@ -248,6 +248,7 @@ export {
   createCheckpoint,
   deleteCheckpoint,
   describeAutomaticCheckpoint,
+  documentsOfFile,
   getCheckpoint,
   keepCheckpoint,
   keepFileText,

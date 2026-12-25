@@ -73,6 +73,8 @@ export interface CheckpointRecord {
   author: string;
   createdAt: string;
   documents: CheckpointDocument[];
+  /** It only keeps a text this file did not get (`keepFileText`); no PDF is built for it. */
+  keptFile?: string;
   /** Saved from this past build (History's Save as checkpoint). */
   fromBuildId?: string;
   /** The build it pinned (it was not pinned before); unpinned again when it is deleted. */
@@ -83,8 +85,11 @@ export interface CheckpointRecord {
   deletedReason?: 'deleted' | 'pruned';
 }
 
-/** `ready`: its PDF is kept; `pending`: to be built; `failed`: could not be built; `missing`: gone. */
-export type CheckpointPdfState = 'ready' | 'pending' | 'failed' | 'missing';
+/**
+ * `ready`: its PDF is kept; `pending`: to be built; `failed`: could not be built; `missing`: gone;
+ * `none`: none is built, as it only keeps a text.
+ */
+export type CheckpointPdfState = 'ready' | 'pending' | 'failed' | 'missing' | 'none';
 
 /** A checkpoint with each document's PDF state (a pruned one keeps its `deletedAt`). */
 export interface CheckpointSummary extends Omit<CheckpointRecord, 'documents'> {
@@ -252,9 +257,11 @@ function summarize(
         ? pdf
           ? 'ready'
           : 'missing'
-        : document.pdfError
-          ? 'failed'
-          : 'pending';
+        : checkpoint.keptFile
+          ? 'none'
+          : document.pdfError
+            ? 'failed'
+            : 'pending';
       return {
         ...document,
         pdf: pdfState,
@@ -350,8 +357,8 @@ export interface NewCheckpointInput {
   name: string;
   note?: string;
   documents: ReadonlyArray<{ rootTex: string; snapshotId: string }>;
-  /** Why no PDF is to be built for it; one that is kept already is still used. */
-  withoutPdf?: string;
+  /** The file whose text it only keeps: no PDF is built for it, but one kept already is used. */
+  keptFile?: string;
   now?: Date;
 }
 
@@ -371,8 +378,9 @@ export function createCheckpoint(
   transact(absRoot, actor, (state) => {
     const name = checkName(state, input.name);
     const documents = newDocuments(absRoot, state, input.documents).map((document) =>
-      input.withoutPdf && !document.buildId
-        ? { ...document, pdfError: input.withoutPdf }
+      // As earlier versions of PalimTeX know it, so that they build none either.
+      input.keptFile && !document.buildId
+        ? { ...document, pdfError: 'No PDF is made of a text that was only kept.' }
         : document,
     );
     checkpointId = nextId(state, 'checkpoint');
@@ -384,6 +392,7 @@ export function createCheckpoint(
       author: actor.name,
       createdAt: at,
       documents,
+      ...(input.keptFile ? { keptFile: input.keptFile } : {}),
     };
     return [{ type: 'checkpoint.created', at, payload: { checkpoint } }];
   });
@@ -406,43 +415,79 @@ export function addCheckpoint(
   return createCheckpoint(absRoot, actor, { ...input, documents });
 }
 
+/** How a document's version is captured, read through `readFile`. */
+function captureInputs(root: string, rootTex: string, readFile: ProjectFileReader) {
+  const absTex = path.resolve(root, rootTex);
+  return {
+    compileRoot: path.dirname(absTex),
+    rootTex: path.basename(absTex),
+    reuseHashes: true,
+    readFile,
+  };
+}
+
+/**
+ * The documents a file is in (project-relative root files), each of whose stored versions has its
+ * text. Those with a file that cannot be read now are left out. Reads without blocking.
+ */
+export async function documentsOfFile(
+  root: string,
+  file: string,
+  reader = new AsyncProjectFileReader(path.resolve(root)),
+): Promise<string[]> {
+  const absRoot = path.resolve(root);
+  const found: string[] = [];
+  for (const rootTex of checkpointDocuments(absRoot)) {
+    try {
+      const isIn = await reader.run((readFile) => {
+        const inputs = captureInputs(absRoot, rootTex, readFile);
+        const relPath = toPosix(path.relative(inputs.compileRoot, path.resolve(file)));
+        const { inventory } = computeSourceSnapshotIdentity(absRoot, inputs);
+        return inventory.inputs.some(({ logicalPath }) => logicalPath === relPath);
+      });
+      if (isIn) found.push(rootTex);
+    } catch {
+      // A figure that is not on this computer, say.
+    }
+  }
+  return found;
+}
+
 /**
  * Keep a text of one file that is about to be written over or dropped, as a checkpoint: the desktop
  * app asks which of two texts a file gets, and the other one stays here. It is a version of every
- * document the file is in, with this text in its place; of a file in no document, or beside files
- * that cannot be read now, it is the file alone. Reads without blocking; no PDF is built for it.
+ * document the file is in (`documentsOfFile`), with this text in its place, and no PDF is built for
+ * it. Undefined: the file is in none, so there is no version the text could be found in.
  */
 export async function keepFileText(
   root: string,
   actor: EventActor,
   input: { file: string; data: Buffer; name: string; now?: Date; stallMs?: number },
-): Promise<CheckpointSummary> {
+): Promise<CheckpointSummary | undefined> {
   const absRoot = path.resolve(root);
   const file = path.resolve(input.file);
   if (!isContained(absRoot, file)) {
     throw new CheckpointError('CHECKPOINT_DOCUMENT_MISSING', `${file} is not in the project.`);
   }
-  let documents: Array<{ rootTex: string; snapshotId: string }>;
-  try {
-    documents = await captureWithText(absRoot, file, input.data, input.stallMs);
-  } catch {
-    documents = []; // a figure that is not on this computer, say
+  const reader = new AsyncProjectFileReader(absRoot, input.stallMs);
+  const documents: Array<{ rootTex: string; snapshotId: string }> = [];
+  for (const rootTex of await documentsOfFile(absRoot, file, reader)) {
+    const real = fs.realpathSync(file);
+    const snapshotId = await reader.run(
+      (readFile) =>
+        captureSourceSnapshot(absRoot, {
+          ...captureInputs(absRoot, rootTex, readFile),
+          overlay: (realPath) => (realPath === real ? input.data : undefined),
+        }).manifest.snapshotId,
+    );
+    documents.push({ rootTex, snapshotId });
   }
-  if (documents.length === 0) {
-    const name = path.basename(file);
-    const { manifest } = captureSourceSnapshot(absRoot, {
-      rootTex: name,
-      contents: new Map([[name, input.data]]),
-    });
-    documents = [
-      { rootTex: toPosix(path.relative(absRoot, file)), snapshotId: manifest.snapshotId },
-    ];
-  }
+  if (documents.length === 0) return undefined;
   const create = (name: string) =>
     createCheckpoint(absRoot, actor, {
       name,
       documents,
-      withoutPdf: 'No PDF is made of a text that was only kept.',
+      keptFile: toPosix(path.relative(absRoot, file)),
       ...(input.now ? { now: input.now } : {}),
     });
   for (let nth = 2; ; nth++) {
@@ -453,37 +498,6 @@ export async function keepFileText(
       if (!isTaken || nth > 100) throw error;
     }
   }
-}
-
-/** Each document `file` is in, as it would be with `data` in its place. */
-async function captureWithText(
-  root: string,
-  file: string,
-  data: Buffer,
-  stallMs?: number,
-): Promise<Array<{ rootTex: string; snapshotId: string }>> {
-  const real = fs.realpathSync(file);
-  const reader = new AsyncProjectFileReader(root, stallMs);
-  const documents: Array<{ rootTex: string; snapshotId: string }> = [];
-  for (const rootTex of checkpointDocuments(root)) {
-    const absTex = path.resolve(root, rootTex);
-    const snapshotId = await reader.run((readFile) => {
-      const inputs = {
-        compileRoot: path.dirname(absTex),
-        rootTex: path.basename(absTex),
-        reuseHashes: true,
-        readFile,
-        overlay: (realPath: string) => (realPath === real ? data : undefined),
-      };
-      const { inventory } = computeSourceSnapshotIdentity(root, inputs);
-      const relPath = toPosix(path.relative(inputs.compileRoot, file));
-      return inventory.inputs.some(({ logicalPath }) => logicalPath === relPath)
-        ? captureSourceSnapshot(root, inputs).manifest.snapshotId
-        : undefined;
-    });
-    if (snapshotId) documents.push({ rootTex, snapshotId });
-  }
-  return documents;
 }
 
 /**

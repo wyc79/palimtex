@@ -95,9 +95,9 @@ export interface PdfCheckpoint {
   createdAt: string;
   /** This document's version in it. */
   snapshotId: string;
-  /** Its Original PDF (`ready`), else being built, could not be built, or gone. */
+  /** Its Original PDF (`ready`), else being built, could not be built, gone, or none is built. */
   buildId?: string;
-  pdf: 'ready' | 'pending' | 'failed' | 'missing';
+  pdf: 'ready' | 'pending' | 'failed' | 'missing' | 'none';
 }
 
 /** One-click review actions over the comments or suggestions a view lists. */

@@ -210,6 +210,13 @@ describe('checkpoints in History (text versions A2)', () => {
           pdf: 'failed',
           buildId: undefined,
         }),
+        checkpoint({
+          checkpointId: 'CKP-000',
+          name: 'main.tex as another program wrote it, 2026-11-29 09:15',
+          createdAt: new Date(2026, 10, 29, 9, 15).toISOString(),
+          pdf: 'none',
+          buildId: undefined,
+        }),
       ],
       new Date(2026, 11, 1, 12, 0),
     );
@@ -219,6 +226,7 @@ describe('checkpoints in History (text versions A2)', () => {
       ['CKP-003', 'Today', ['Automatic'], 'Building its PDF…', false],
       ['CKP-002', 'Yesterday', [], 'Its PDF could not be built', false],
       ['CKP-001', 'Yesterday', [], '', true],
+      ['CKP-000', '2026-11-29', [], 'Text only', false],
     ]);
     expect(rows[1]!.title).toBe('Broken\nBefore the big move');
   });
