@@ -147,6 +147,20 @@ function expectAll(before: Seen, root: string): void {
 const aside = (root: string): string =>
   path.join(readCurrentState(root).mergedFolders[0]!.setAside, 'palimtex');
 
+/** A PDF kept in the render folder and recorded there, as versions before 2026-12-08 did. */
+function keepInRenderFolder(p: Seeded, buildId: string, pdfRelPath: string): void {
+  const { artifacts } = readCurrentState(p.root).pdfBuilds.get(buildId)!;
+  const to = path.join(p.root, pdfRelPath);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.renameSync(path.join(p.root, artifacts.pdfRelPath!), to);
+  transact(p.root, person('mira'), () => [
+    {
+      type: 'pdf.artifacts_relocated',
+      payload: { moveId: 'older', builds: [{ buildId, pdfRelPath }] },
+    },
+  ]);
+}
+
 function merged(result: ConsolidateResult) {
   expect(result.refused).toEqual([]);
   expect(result.merged.map((folder) => folder.unfinished)).toEqual(
@@ -859,15 +873,19 @@ describe('stored files that cannot be read when an inner PalimTeX folder is merg
     expectRefusal(outer.root, /cannot be opened now \(ENOENT/);
   });
 
-  it('a recorded PDF that cannot be opened stops it too', () => {
+  it('a recorded PDF that cannot be opened stops it too, also one in the render folder', () => {
     const { outer, inner } = twoFolders();
     const buildId = publish(inner, 'canonical');
     const pdf = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
-    fs.chmodSync(path.join(inner.root, pdf), 0);
-    try {
-      expectRefusal(outer.root, /manuscript\.pdf cannot be opened: there is no permission to$/);
-    } finally {
-      fs.chmodSync(path.join(inner.root, pdf), 0o644);
+    const older = 'rendered_pdfs/archive/2026-11-20/main.pdf';
+    for (const file of [pdf, older]) {
+      if (file === older) keepInRenderFolder(inner, buildId, older);
+      fs.chmodSync(path.join(inner.root, file), 0);
+      try {
+        expectRefusal(outer.root, /\.pdf cannot be opened: there is no permission to$/);
+      } finally {
+        fs.chmodSync(path.join(inner.root, file), 0o644);
+      }
     }
   });
 
@@ -1040,14 +1058,20 @@ describe('an open agent session whose working copy is not on this computer', () 
 describe('what the merge does that shows only later', () => {
   it('another project that was once in the same folder is not taken for this one', () => {
     const { outer, inner } = twoFolders();
-    fill(inner, ['comment']);
-    merged(consolidateNestedPalimtex(outer.root));
+    const steps = ['comment', 'group'];
+    fill(outer, steps);
+    fill(inner, steps);
+    const [first] = merged(consolidateNestedPalimtex(outer.root));
+    expect(first!.numbers).toContainEqual({ was: 'C001', now: 'C-oskar-002' });
     const other = setUpProject(inner.root, { ...inner, label: 'Other' });
-    fill(other, ['comment', 'suggestion']);
+    fill(other, steps);
     const before = seen(other.root, INNER);
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
-    // C001 of this one is a new comment, not the one merged as C001 before.
-    expect(folder!.numbers).toContainEqual({ was: 'C001', now: 'C-oskar-002' });
+    // C001 of this one is a new comment, not the one that was C001 there before.
+    expect(folder!.numbers).toContainEqual({ was: 'C001', now: 'C-oskar-003' });
+    // Nor are its suggestions accepted together with that one's, which had the same name for it.
+    const groups = [...readCurrentState(outer.root).revisions.values()].map((r) => r.groupId);
+    expect([groups.length, new Set(groups).size]).toEqual([6, 3]);
     expect(lost(before, seen(outer.root))).toEqual({});
   });
 
@@ -1338,20 +1362,11 @@ describe('tidying with a PalimTeX folder further down that is not merged', () =>
     it(`leaves its PDFs where they are (${shape} shape)`, () => {
       const { outer, inner } = twoFolders({ samePaper: true });
       const buildId = publish(inner, 'canonical', '2026-11-20T12:00:00.000Z');
-      const { pdfRelPath } = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts;
-      const place = path.join(inner.root, ...dir.split('/'));
-      fs.mkdirSync(place, { recursive: true });
-      fs.copyFileSync(path.join(inner.root, pdfRelPath!), path.join(place, 'main.pdf'));
-      if (shape !== 'today’s') {
-        // Recorded there, as versions before 2026-12-08 did.
-        fs.rmSync(path.join(inner.root, pdfRelPath!));
-        transact(inner.root, person('mira'), () => [
-          {
-            type: 'pdf.artifacts_relocated',
-            payload: { moveId: 'older', builds: [{ buildId, pdfRelPath: `${dir}/main.pdf` }] },
-          },
-        ]);
-      }
+      if (shape === 'today’s') {
+        const { pdfRelPath } = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts;
+        fs.mkdirSync(path.join(inner.root, dir), { recursive: true });
+        fs.copyFileSync(path.join(inner.root, pdfRelPath!), path.join(inner.root, dir, 'main.pdf'));
+      } else keepInRenderFolder(inner, buildId, `${dir}/main.pdf`);
       const before = tree(inner.root);
       const pdfs = seen(inner.root, INNER).pdfs;
       applyProjectLayout(outer.root, person('mira'), { mergeInnerFolders: false });
