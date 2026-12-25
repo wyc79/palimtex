@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import {
   type AcceptBeforeSending,
+  type AcceptRevisionsResult,
   type EventActor,
   type ProjectFileReader,
   type RenderPdfResult,
@@ -118,19 +119,45 @@ export async function acceptBeforeSending(
     plan.map((doc) => stillUsable(projectRoot, doc, readFile)),
   );
   // Every document's are accepted or none: one acceptance, whatever is shown or compiled after.
+  // Also those that no longer can be, as when the save changed their words: it refuses them all.
   const { revisions } = readCurrentState(projectRoot);
-  const pending = suggestions.filter((id) => revisions.get(id)?.status === 'pending');
-  if (pending.length > 0) {
-    const accepted = acceptRevisions(projectRoot, actor, pending, { reason: REASON });
+  const waiting = suggestions.filter((id) => !IN_THE_PAPER.has(revisions.get(id)!.status));
+  if (waiting.length > 0) {
+    const accepted = acceptAll(projectRoot, actor, waiting);
     if (request.resolve) {
       const now = new Set(accepted.acceptedRevisionIds);
-      const theirs = pending.filter((id) => now.has(id));
+      const theirs = waiting.filter((id) => now.has(id));
       finishAnsweredComments(projectRoot, actor, theirs, sending);
     }
   }
   const originals = plan.map((doc, i) => originalOf(projectRoot, actor, doc, usable[i]!, views));
   for (const showOrCompile of originals) await showOrCompile();
   return true;
+}
+
+/** Accepted while the question was open, or their change is in the file: nothing left to do. */
+const IN_THE_PAPER: ReadonlySet<Revision['status']> = new Set([
+  'accepted',
+  'already_applied',
+  'closed_as_applied',
+]);
+
+/** Accept them, or say why not: in core's words, or in ours where the computer refused a file. */
+function acceptAll(
+  projectRoot: string,
+  actor: EventActor,
+  revisionIds: string[],
+): AcceptRevisionsResult {
+  try {
+    return acceptRevisions(projectRoot, actor, revisionIds, { reason: REASON });
+  } catch (error) {
+    const { syscall, code } = error as NodeJS.ErrnoException;
+    if (syscall === undefined) throw error;
+    throw new Error(
+      `The suggestions could not be accepted: a file of the paper, or the folder it is in, cannot be written (${code}). Nothing was sent to the agent. Make it writable, then accept again.`,
+      { cause: error },
+    );
+  }
 }
 
 /** Why these suggestions cannot be accepted whatever is saved or answered, in words. */

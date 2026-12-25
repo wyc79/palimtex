@@ -9,6 +9,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  acceptRevisions,
+  checkRevisionsAgainstDisk,
   createComment,
   initProject,
   makeOp,
@@ -423,7 +425,6 @@ describe('Send to Agent with suggestions that cannot be accepted', () => {
 
 describe('Accept and Send with suggestions on two documents', () => {
   it('accepts them together, so one may put in what the other takes out, and compiles both', async () => {
-    const person = { kind: 'human' as const, name: 'Pat' };
     const { dir, ids } = paper('utf8');
     for (const id of ids) rejectRevision(dir, person, id);
     const line = 'Un caf\uFFFD noir.\n';
@@ -471,6 +472,140 @@ describe('Accept and Send with suggestions on two documents', () => {
     expect(now('plain.tex')).toBe('Plain words.\n');
     expect(now('second.tex')).toBe(texts['second.tex'].replace('A text', `${line}A text`));
     expect(compiled).toEqual(['main.tex', 'second.tex']);
+  });
+
+  const person = { kind: 'human' as const, name: 'Pat' };
+  const text = (words: string) =>
+    `\\documentclass{article}\\begin{document}\n${words}\nMore of it.\n\\end{document}\n`;
+  /** Two documents with one suggestion each, and a comment on each to send. */
+  function twoDocuments() {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-enc-ext-')));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'supp'));
+    const files = { 'main.tex': text('A first text.'), 'supp/second.tex': text('A second text.') };
+    for (const [file, now] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), now);
+    initProject(dir);
+    setProjectRoots(dir, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/second.tex', role: 'supplement' },
+    ]);
+    const { revisions } = proposeRevisions(dir, agent, {
+      revisions: Object.entries(files).map(([file, now]) => {
+        const at = now.indexOf('A ');
+        return {
+          sourceOps: [makeOp(now, file, at, at + 1, 'The', 'replace')],
+          explanation: 'clearer',
+        };
+      }),
+    });
+    const items = Object.entries(files).map(([file, now]) => {
+      const from = now.indexOf('More');
+      return {
+        commentId: createComment(dir, person, {
+          body: 'Why?',
+          anchor: { relPath: file, from, to: from + 4 },
+        }).commentId,
+      };
+    });
+    const compiled: string[] = [];
+    const send = () => {
+      vscodeState.warningAnswers.push('Accept and Send');
+      return acceptBeforeSending(
+        dir,
+        person,
+        { items },
+        {
+          showOriginal: async () => undefined,
+          compileOriginal: async (_root, document) => void compiled.push(document),
+        },
+      );
+    };
+    const ids = revisions.map((rev) => rev.revisionId);
+    return {
+      dir,
+      ids,
+      second: path.join(dir, 'supp/second.tex'),
+      send,
+      compiled,
+      words: () =>
+        Object.keys(files).map((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n')[1]),
+      statuses: () => ids.map((id) => statusOf(dir, id)),
+    };
+  }
+  /** Something that happens after the question is shown and before it is answered. */
+  function whileAsked(happens: () => void): void {
+    const ask = vscode.window.showWarningMessage as (...args: unknown[]) => Promise<unknown>;
+    vi.spyOn(vscode.window, 'showWarningMessage').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      happens();
+      return ask(...args);
+    }) as never);
+  }
+
+  it('one found out of date while the question is open: none is accepted, and why is said', async () => {
+    const { dir, second, send, words, statuses, compiled } = twoDocuments();
+    whileAsked(() => {
+      fs.writeFileSync(second, text('Rewritten by hand.'));
+      checkRevisionsAgainstDisk(dir, { relPaths: ['supp/second.tex'] });
+    });
+    await expect(send()).rejects.toThrow(/REV-002 is conflicting: .*Nothing was changed/);
+    expect(words()).toEqual(['A first text.', 'Rewritten by hand.']);
+    expect(statuses()).toEqual(['pending', 'conflicting']);
+    expect(compiled).toEqual([]);
+  });
+
+  it('unsaved typing over the suggested words, which it saves: none is accepted, and why is said', async () => {
+    const { dir, second, send, words, statuses, compiled } = twoDocuments();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const document = {
+      uri: vscode.Uri.file(second),
+      fileName: second,
+      isDirty: true,
+      getText: () => text('Typed anew.'),
+      save: async () => {
+        fs.writeFileSync(second, document.getText());
+        document.isDirty = false;
+        for (const saved of vscodeState.saveListeners) saved(document);
+        return true;
+      },
+    };
+    const { textDocuments } = vscode.workspace as unknown as { textDocuments: unknown[] };
+    textDocuments.splice(0, textDocuments.length, document);
+    await expect(send()).rejects.toThrow(/REV-002 is conflicting: .*Nothing was changed/);
+    textDocuments.length = 0;
+    expect(words()).toEqual(['A first text.', 'Typed anew.']);
+    expect(statuses()).toEqual(['pending', 'conflicting']);
+    expect(compiled).toEqual([]);
+  });
+
+  it('one rejected while the question is open: none is accepted; one accepted: the other is', async () => {
+    const rejected = twoDocuments();
+    whileAsked(() => rejectRevision(rejected.dir, person, rejected.ids[0]!));
+    await expect(rejected.send()).rejects.toThrow(/REV-001 was already rejected.*Nothing was/);
+    expect(rejected.statuses()).toEqual(['rejected', 'pending']);
+    vi.restoreAllMocks();
+    const accepted = twoDocuments();
+    whileAsked(() => acceptRevisions(accepted.dir, person, [accepted.ids[0]!]));
+    expect(await accepted.send()).toBe(true);
+    expect(accepted.words()).toEqual(['The first text.', 'The second text.']);
+    expect(accepted.compiled).toEqual(['main.tex', 'supp/second.tex']);
+  });
+
+  it('a file that cannot be written: why is said in words, and nothing is sent or compiled', async () => {
+    const { dir, send, compiled } = twoDocuments();
+    fs.chmodSync(path.join(dir, 'supp'), 0o555);
+    const sent = send().then(String, (error: Error) => error.message);
+    const said = await sent.finally(() => fs.chmodSync(path.join(dir, 'supp'), 0o755));
+    expect(said).toMatch(/could not be (accepted|written)/);
+    expect(said).not.toMatch(/tmp-|EACCES:|permission denied, open/);
+    expect(compiled).toEqual([]);
   });
 });
 
