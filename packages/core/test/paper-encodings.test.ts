@@ -19,9 +19,12 @@ import {
   captureSession,
   checkRevisionsAgainstDisk,
   createComment,
+  decodePaperText,
+  encodePaperText,
   initProject,
   listNotUtf8Files,
   makeOp,
+  partition,
   placeComments,
   placeProposalOp,
   proposeRevisions,
@@ -117,6 +120,36 @@ function refused(dir: string, files: string[], step: () => unknown): string {
   expect(everyFile(dir)).toEqual(before);
   return error!.message;
 }
+
+describe('a file as text and back', () => {
+  it('gives the same bytes whenever it says so, whole and in the blocks it is parted in', () => {
+    const piece = fc.oneof(
+      fc.constantFrom('\\section{Café}\n', 'Zoë wrote.\r\n', '\n\n', '% déjà\n', '\uFEFF', '\0'),
+      fc.string({ unit: 'grapheme', maxLength: 8 }),
+    );
+    const file = fc.oneof(
+      fc.uint8Array({ maxLength: 40 }).map((list) => Buffer.from(list)),
+      fc
+        .tuple(fc.constantFrom<Encoding>(...WRITABLE, ...READ_ONLY), fc.array(piece))
+        .map(([encoding, pieces]) => encodeAs(encoding, pieces.join(''))),
+    );
+    fc.assert(
+      fc.property(file, (before) => {
+        const { text, marked, exact } = decodePaperText(before);
+        expect(marked).toBe(before.subarray(0, 3).equals(MARK));
+        const back = encodePaperText(
+          partition(text)
+            .map((block) => block.raw)
+            .join(''),
+          marked,
+        );
+        if (exact) expect(back.equals(before)).toBe(true);
+        else expect(back.equals(before) && !before.includes(0)).toBe(false);
+      }),
+      { numRuns: 500 },
+    );
+  });
+});
 
 describe('a suggestion on a file that is not UTF-8', () => {
   for (const encoding of READ_ONLY) {
@@ -260,6 +293,20 @@ describe('a staged session on a paper that is not UTF-8', () => {
       }
     });
   }
+
+  it('a session started by 0.1, which took a UTF-16 file for a figure, is refused too', () => {
+    const { dir, id, copy } = start('utf16');
+    const file = path.join(dir, 'palimtex', 'staging', 'sessions', `${id}.baseline.json`);
+    const baseline = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      manifest: Record<string, { binary: boolean }>;
+      textSnapshots: Record<string, string>;
+    };
+    baseline.manifest['results.tex']!.binary = true;
+    delete baseline.textSnapshots['results.tex'];
+    fs.writeFileSync(file, JSON.stringify(baseline));
+    fs.writeFileSync(copy('results.tex'), 'Tout est en UTF-8, déjà.\n');
+    refused(dir, ['results.tex'], () => captureSession(dir, agent, id));
+  });
 
   it('refuses a copy the agent saved in another encoding, and a new file in one', () => {
     const { dir, files, id, copy } = start('utf8');
