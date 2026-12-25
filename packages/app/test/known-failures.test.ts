@@ -10,7 +10,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
-import { history } from '@codemirror/commands';
 import { ChangeSet, EditorState, type Transaction, type TransactionSpec } from '@codemirror/state';
 import {
   acceptRevisions,
@@ -70,6 +69,7 @@ import {
 import { keepFocusWithin } from '../src/webview/keep-focus.js';
 import { CommandService, ContextKeys, KeybindingService } from '../src/workbench/commands.js';
 import { editorKeys } from '../src/workbench/editor-keys.js';
+import { sourceHistory } from '../src/workbench/source-history.js';
 import { fittedWidths, startState, type PartName } from '../src/workbench/layout.js';
 import {
   connectLeftSide,
@@ -1075,7 +1075,7 @@ describe('KF-D133 "I don\'t think Command Z now works" (the basic keys, each whe
   });
 
   it('v27: ⌘Y brings back in Source and in a note, as ⇧⌘Z does', () => {
-    let state = EditorState.create({ doc: 'Words.', extensions: [history()] });
+    let state = EditorState.create({ doc: 'Words.', extensions: [sourceHistory] });
     const view = {
       get state() {
         return state;

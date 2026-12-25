@@ -1,7 +1,8 @@
-/** The keys of Source and of a note (no DOM, tested): CodeMirror's, ⌘S, and ⌘Y as on Windows. */
-import { defaultKeymap, historyKeymap, indentWithTab, redo } from '@codemirror/commands';
+/** The keys of Source and of a note (no DOM, tested): CodeMirror's, ⌘S, and undo and redo. */
+import { defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { searchKeymap } from '@codemirror/search';
 import type { KeyBinding } from '@codemirror/view';
+import { changeBack } from './source-history.js';
 
 export function editorKeys(save: () => void): KeyBinding[] {
   return [
@@ -12,11 +13,11 @@ export function editorKeys(save: () => void): KeyBinding[] {
         return true;
       },
     },
-    // CodeMirror has only ⇧⌘Z on macOS; ⌘Y does the same everywhere in the app (KF D133).
-    { key: 'Mod-y', run: redo, preventDefault: true },
+    { key: 'Mod-z', run: changeBack('undo') },
+    { key: 'Mod-y', run: changeBack('redo') },
+    { key: 'Mod-Shift-z', run: changeBack('redo') },
     ...defaultKeymap,
     ...searchKeymap,
-    ...historyKeymap,
     indentWithTab,
   ];
 }

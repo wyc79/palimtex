@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
+import { textChanges } from '@palimtex/core/browser';
 import { isMarkdown } from '../../shared/open-with.js';
 import type { DocUpdateDto, DocUpdatesParams, TextEditDto } from '../../shared/protocol.js';
 import { offsetAfter } from '../../shared/text-edits.js';
@@ -414,35 +415,34 @@ export class DocumentRegistry {
     return true;
   }
 
-  /** Give a document the file's text, all but `from` characters at its start and `same` at its end. */
-  private replace(doc: TextDocumentImpl, text: string, from = 0, same = 0): void {
+  /** Give a document the file's text whole. */
+  private replace(doc: TextDocumentImpl, text: string): void {
     const { length } = doc.cmText;
-    const insert = Text.of(text.slice(from, text.length - same).split('\n'));
-    const changes = ChangeSet.of({ from, to: length - same, insert }, length);
-    this.applyAuthorityChange(doc, changes, 'disk');
+    const insert = Text.of(text.split('\n'));
+    this.applyAuthorityChange(doc, ChangeSet.of({ from: 0, to: length, insert }, length), 'disk');
   }
 
-  /**
-   * Give a document the file's text where it differs: as in VS Code, from the first difference to
-   * the last, so a cursor before or after it stays there.
-   */
+  /** Give a document the file's text where it differs, so a cursor elsewhere stays there. */
   private replaceChanged(doc: TextDocumentImpl, after: string): void {
     const before = doc.cmText.toString();
-    const shorter = Math.min(before.length, after.length);
-    let from = 0;
-    while (from < shorter && before[from] === after[from]) from++;
-    let same = 0;
-    while (same < shorter - from && before.at(-1 - same) === after.at(-1 - same)) same++;
-    // Lines only put in or only taken out begin at the end of the line before them, so a cursor at
-    // the start of the next line (on a heading) stays with that line.
-    const lineBreak = before.lastIndexOf('\n', from - 1);
-    const shared = before.slice(lineBreak, from);
-    const removed = before.slice(from, before.length - same);
-    const added = after.slice(from, after.length - same);
-    const lines = removed && added ? '' : removed + added;
-    if (lineBreak >= 0 && lines.endsWith(shared))
-      this.replace(doc, after, lineBreak, same + shared.length);
-    else this.replace(doc, after, from, same);
+    let end = 0;
+    const changes = textChanges(before, after).map(({ from, removed, inserted }) => {
+      // Lines only put in or only taken out begin at the end of the line before them, so a cursor
+      // at the start of the next line (on a heading) stays with that line.
+      const lineBreak = before.lastIndexOf('\n', from - 1);
+      const shared = before.slice(lineBreak, from);
+      const byLine = (lines: string) => shared + lines.slice(0, lines.length - shared.length);
+      const isLines =
+        lineBreak >= end && !(removed && inserted) && (removed + inserted).endsWith(shared);
+      const at = isLines ? lineBreak : from;
+      end = from + removed.length;
+      return {
+        from: at,
+        to: at + removed.length,
+        insert: Text.of((isLines && inserted ? byLine(inserted) : inserted).split('\n')),
+      };
+    });
+    this.applyAuthorityChange(doc, ChangeSet.of(changes, before.length), 'disk');
   }
 
   private applyAuthorityChange(doc: TextDocumentImpl, changes: ChangeSet, clientID: string): void {

@@ -11,7 +11,6 @@ import {
   sendableUpdates,
   type Update,
 } from '@codemirror/collab';
-import { history, redo, undo } from '@codemirror/commands';
 import {
   bracketMatching,
   HighlightStyle,
@@ -69,6 +68,7 @@ import type { EditStep } from '../shared/edit-keys.js';
 import { editorKeys } from './editor-keys.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
 import { cursorInFile, sourceCursor, visitOf } from './source-cursor.js';
+import { changeBack, sourceHistory } from './source-history.js';
 
 export interface TextEditorEvents {
   selection(editor: TextEditorView): void;
@@ -173,7 +173,7 @@ export class TextEditorView {
           sync,
           this.look.of(this.lookOf(this.note?.plain ?? true)),
           highlightSpecialChars(),
-          history(),
+          sourceHistory,
           drawSelection(),
           dropCursor(),
           EditorState.allowMultipleSelections.of(true),
@@ -335,7 +335,7 @@ export class TextEditorView {
   /** Undo or redo, pressed beside the text. */
   changeBack(step: EditStep): void {
     if (!this.view) return;
-    (step === 'undo' ? undo : redo)(this.view);
+    changeBack(step)(this.view);
     this.view.focus();
   }
 
