@@ -305,16 +305,17 @@ describe('nothing kept is removed, whatever cannot be read (sweep)', () => {
         if (gone.length > 0) lost.push(`${name}: ${gone.join(', ')}`);
         fs.rmSync(copy, { recursive: true, force: true });
       }
-      expect(lost).toEqual([]);
       sweep.projects += 1;
       sweep.singles += singles.length;
       sweep.pairs += pairs.length;
+      sweep.lost += lost.length;
+      expect(lost).toEqual([]);
       fs.rmSync(project, { recursive: true, force: true });
     },
     600_000,
   );
 
-  const sweep = { projects: 0, singles: 0, pairs: 0 };
+  const sweep = { projects: 0, singles: 0, pairs: 0, lost: 0 };
   afterAll(() => {
     if (process.env.PALIMTEX_SWEEP) console.log('sweep', JSON.stringify(sweep));
   });
