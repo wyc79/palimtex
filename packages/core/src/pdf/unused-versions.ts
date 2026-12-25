@@ -56,6 +56,8 @@ interface AskedVersion {
   /** One of an earlier PalimTeX, which does not say what for: when there is a record of its day
    * that names it, or a later one. */
   isOfItsDay?: boolean;
+  /** A day's record names it whose note it does not have: another computer stored it as well. */
+  isStoredElsewhere?: boolean;
 }
 
 /** The snapshots in use, and what is kept of the daily text versions. */
@@ -153,6 +155,9 @@ export function* versionsInUse(
   ]);
   for (const [snapshotId, version] of asked) {
     version.isOfItsDay = isOfItsDay(snapshotId, version, versions);
+    version.isStoredElsewhere = [...versions, ...copies].some(
+      (record) => record.snapshotId === snapshotId && !hasNoteOf(version, record),
+    );
   }
   const behind = known.filter((day) => {
     const record = here.get(recordOf(day));
@@ -231,6 +236,17 @@ function isOfItsDay(
   const documents = new Set(ofDocument.map((day) => day.rootTex));
   return documents.size > 0 && later.length === documents.size;
 }
+
+/** Whether the version says itself that it was stored for a day's record (or cannot). */
+const hasNoteOf = ({ manifest, stored }: AskedVersion, record: DailyTextVersion): boolean =>
+  !manifest ||
+  !saysWhatFor(manifest) ||
+  stored.some(
+    ({ day }) =>
+      day?.document === rootStorageKey(record.rootTex) &&
+      day.date === record.date &&
+      day.savedAt === record.savedAt,
+  );
 
 const saysWhatFor = (manifest: SourceSnapshotManifest): boolean =>
   Boolean(manifest.day ?? manifest.awaitsRecord);
@@ -426,11 +442,11 @@ export function* unusedVersions(
 function isDone(
   { log, memory, startedAt, storedHere, isBehind, lastNamed }: CleanupBasis,
   snapshotId: string,
-  { manifest, folder, stored, isOfItsDay: isDays }: AskedVersion,
+  { manifest, folder, stored, isOfItsDay: isDays, isStoredElsewhere }: AskedVersion,
   nowMs: number,
 ): boolean {
   if (folder === 'empty') return true;
-  if (folder === 'unread') return false;
+  if (folder === 'unread' || isStoredElsewhere) return false;
   // A cleanup had begun to remove it, and nothing has stored it since.
   const leftAt = memory?.leaving?.[snapshotId];
   const times = [manifest?.createdAt ?? '', ...stored.map(({ at }) => at)];

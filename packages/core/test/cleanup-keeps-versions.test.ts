@@ -1197,6 +1197,35 @@ describe('a version that no record names yet', () => {
     );
   });
 
+  it.each(['beside mine', 'in its place'])(
+    'stored here, and by a co-author again: his record of a day past its window tells (%s)',
+    (where) => {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 2 });
+      write(dir, OLD_TEXT);
+      const snapshotId = storedOnly(dir);
+      write(dir, 'Mine.');
+      recordDailyTextVersions(dir, { now: daysAgo(6) });
+      const bens = tempDir();
+      fs.cpSync(dir, bens, { recursive: true });
+      write(bens, OLD_TEXT);
+      recordDailyTextVersions(bens, { now: daysAgo(5.9) });
+      addCheckpoint(bens, PERSON, { name: 'As it was' });
+      write(dir, 'Mine today.');
+      recordDailyTextVersions(dir);
+      // Of all that says so, only that record has arrived.
+      const his = listDailyTextVersions(bens, MAIN).find((day) => day.snapshotId === snapshotId)!;
+      const day = (at: string, name: string) =>
+        storeFile(at, 'snapshots', 'daily', rootStorageKey(MAIN), name);
+      const name = where === 'beside mine' ? `${his.date} (1).json` : `${his.date}.json`;
+      fs.cpSync(day(bens, `${his.date}.json`), day(dir, name));
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedSnapshotIds).not.toContain(
+        snapshotId,
+      );
+      expectRestorable(dir, snapshotId, OLD_TEXT);
+    },
+  );
+
   it('a cleanup beside a render keeps what was stored since it began', () => {
     const dir = paper();
     write(dir, 'Before.');
