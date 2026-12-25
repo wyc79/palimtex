@@ -351,10 +351,11 @@ describe('a cleanup never removes the text of a version it keeps', () => {
     const { dir, snapshotId } = keptVersion('daily text version');
     updatePdfArchiveSettings(dir, { dailyTextVersionDays: 2 });
     const [folder] = fs.readdirSync(storeFile(dir, 'snapshots', 'daily'));
-    DAMAGE['cut short'](
+    const undo = DAMAGE['cut short'](
       storeFile(dir, 'snapshots', 'daily', folder!, `${localDateKey(daysAgo(3))}.json`),
     );
     const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    undo();
     expect(result).not.toHaveProperty('notChecked');
     expect(result.removedSnapshotIds).toEqual([snapshotId]);
     expect(result.removedBlobs).toBe(1);
@@ -490,11 +491,12 @@ describe('a cleanup never removes a PDF whose use it could not check', () => {
   it('a person can still remove one by name when only its use could not be checked', () => {
     const { dir, older } = twoBuilds();
     const lease = acquireViewerLease(dir, older.buildId, { ttlMs: 5 * HOUR });
-    DAMAGE['cut short'](storeFile(dir, 'state', 'viewers', `${lease.leaseId}.json`));
+    const undo = DAMAGE['cut short'](storeFile(dir, 'state', 'viewers', `${lease.leaseId}.json`));
     const result = cleanupPdfArchive(dir, SYSTEM, {
       now: later(),
       forceBuildIds: [older.buildId],
     });
+    undo();
     expect(result.removedBuildIds).toEqual([older.buildId]);
   });
 });

@@ -10,6 +10,7 @@ import * as path from 'node:path';
 type Damage = (target: string) => () => void;
 
 function replace(target: string, put: (original: string) => void): () => void {
+  fs.lstatSync(target); // Fails for one that another damage took away.
   const keep = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-away-'));
   const original = path.join(keep, 'original');
   fs.renameSync(target, original);
