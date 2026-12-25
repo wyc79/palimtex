@@ -944,7 +944,9 @@ describe('stored files that cannot be read when an inner PalimTeX folder is merg
 
   it('one this project has a good copy of is not called damaged: it opens here', () => {
     const { outer, inner, file } = oneVersion();
+    // In another version of its own: the main file is not the same.
     fs.copyFileSync(path.join(inner.root, inner.section), path.join(outer.root, outer.section));
+    fs.appendFileSync(path.join(outer.root, outer.doc), '% Of the project.\n');
     fill(outer, ['day']);
     fs.writeFileSync(file, 'not what its name says');
     expect(planInnerFolders(outer.root)[0]!.notes).toEqual([]);

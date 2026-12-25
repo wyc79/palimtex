@@ -284,9 +284,7 @@ export function damagedVersions(innerRoot: string, outerRoot: string): Map<strin
     const files = filesOf(list ?? innerRoot, snapshotId)
       .filter(
         ({ relPath, sha256: digest }) =>
-          !readSnapshotFile(innerRoot, snapshotId, relPath) &&
-          !readSnapshotFile(outerRoot, snapshotId, relPath) &&
-          !readBlob(outerRoot, digest),
+          !readSnapshotFile(innerRoot, snapshotId, relPath) && !readBlob(outerRoot, digest),
       )
       .map((file) => file.relPath);
     if (files.length > 0) damaged.set(snapshotId, files);
