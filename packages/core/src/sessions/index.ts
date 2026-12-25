@@ -449,22 +449,45 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   };
 }
 
+/** A session's editable copy and what that is compared with, read from this computer. */
+interface SessionCopy {
+  stagingDir: string;
+  baseline: SessionBaseline;
+}
+
+/**
+ * None when it is not here: a synced project's sessions stage in the temp folder of the computer
+ * they were started on, in one named after where the project was then.
+ */
+function sessionCopyHere(root: string, session: SessionRecord): SessionCopy | undefined {
+  try {
+    const { stagingDir, baselinePath } = sessionPaths(root, session.sessionId, session);
+    if (!fs.existsSync(stagingDir)) return undefined;
+    const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as SessionBaseline;
+    return baseline.manifest && baseline.textSnapshots ? { stagingDir, baseline } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a session can be gone on with on this computer. */
+export const hasSessionCopy = (root: string, session: SessionRecord): boolean =>
+  sessionCopyHere(path.resolve(root), session) !== undefined;
+
 /**
  * An inner project's session as the session `to` of the project around it: its editable copy and
  * what that is compared with, their files under `folder`. Put in place whole; one that is there
- * already is left. Returns whether the session has a copy here (one without it had none before).
+ * already is left, and one whose copy is not here ({@link hasSessionCopy}) has none there either.
  */
 export function carrySession(
   from: { root: string; session: SessionRecord },
   to: { root: string; session: SessionRecord },
   folder: string,
-): boolean {
-  const source = sessionPaths(path.resolve(from.root), from.session.sessionId, from.session);
+): void {
+  const source = sessionCopyHere(path.resolve(from.root), from.session);
   const target = sessionPaths(path.resolve(to.root), to.session.sessionId, to.session);
   // Written last, so with it the copy is whole.
-  if (fs.existsSync(target.baselinePath)) return true;
-  if (!fs.existsSync(source.baselinePath) || !fs.existsSync(source.stagingDir)) return false;
-  const baseline = JSON.parse(fs.readFileSync(source.baselinePath, 'utf8')) as SessionBaseline;
+  if (!source || fs.existsSync(target.baselinePath)) return;
   const inFolder = <T>(files: Record<string, T>): Record<string, T> =>
     Object.fromEntries(Object.entries(files).map(([rel, file]) => [`${folder}/${rel}`, file]));
   const temp = `${target.stagingDir}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -478,23 +501,22 @@ export function carrySession(
   writeFileAtomicSync(
     target.baselinePath,
     JSON.stringify({
-      manifest: inFolder(baseline.manifest),
-      textSnapshots: inFolder(baseline.textSnapshots),
+      manifest: inFolder(source.baseline.manifest),
+      textSnapshots: inFolder(source.baseline.textSnapshots),
     } satisfies SessionBaseline),
   );
-  return true;
 }
 
-/** Whether a session of an inner project has, as `to`, the same files (none had it no copy). */
+/** Whether a session of an inner project has, as `to`, the same files (or had no copy here). */
 export function sessionCarried(
   from: { root: string; session: SessionRecord },
   to: { root: string; session: SessionRecord },
   folder: string,
 ): boolean {
-  const source = sessionPaths(path.resolve(from.root), from.session.sessionId, from.session);
-  const target = sessionPaths(path.resolve(to.root), to.session.sessionId, to.session);
-  if (!fs.existsSync(source.baselinePath) || !fs.existsSync(source.stagingDir)) return true;
-  if (!fs.existsSync(target.baselinePath)) return false;
+  const source = sessionCopyHere(path.resolve(from.root), from.session);
+  if (!source) return true;
+  const target = sessionCopyHere(path.resolve(to.root), to.session);
+  if (!target) return false;
   const files = (dir: string) => {
     const rels = collectFiles(dir, []);
     return JSON.stringify(rels.map((rel) => [rel, sha256(fs.readFileSync(path.join(dir, rel)))]));

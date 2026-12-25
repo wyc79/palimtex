@@ -132,6 +132,8 @@ interface LayoutWork {
   staleDirs: string[];
   pruneRoots: string[];
   setsRenderDir: boolean;
+  /** The render folder is in a paper with a PalimTeX folder of its own: its copies are there too. */
+  sharesRenderDir: boolean;
 }
 
 const SYNCTEX = '.synctex.gz';
@@ -244,7 +246,12 @@ function olderNotesBackups(absRoot: string): { dirs: string[]; ownNames: Set<str
   return { dirs: dirs.sort(), ownNames };
 }
 
-function planLayout(absRoot: string): LayoutWork {
+export interface PlanLayoutOptions {
+  /** Look at every stored file of a PalimTeX folder further down too, as merging it does. */
+  openInnerFiles?: boolean;
+}
+
+function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWork {
   const config = readProjectConfig(absRoot);
   if (!config) throw new Error(`No PalimTeX config in ${absRoot}`);
   let configured: string | undefined;
@@ -271,7 +278,11 @@ function planLayout(absRoot: string): LayoutWork {
   }
 
   const innerFoldersLeft: ConsolidateResult['refused'] = [];
-  for (const inner of planInnerFolders(absRoot)) {
+  const innerFolders = planInnerFolders(absRoot, { openFiles: options.openInnerFiles === true });
+  // What is in a paper with a PalimTeX folder of its own is that one's, until they are merged.
+  const isInnerFolders = (rel: string) => innerFolders.some(({ folder }) => isInside(folder, rel));
+  for (const inner of innerFolders) {
+    if (inner.staysThere) continue;
     if (inner.refused) {
       innerFoldersLeft.push({ folder: inner.folder, reason: inner.refused });
       continue;
@@ -326,6 +337,7 @@ function planLayout(absRoot: string): LayoutWork {
   const addOlder = (rel: string) => {
     const normalized = toPosix(path.posix.normalize(rel));
     if (normalized === renderDir || isInside(normalized, renderDir)) return;
+    if (isInnerFolders(normalized)) return;
     if (!isDirectory(absRoot, normalized)) return;
     try {
       normalizeRenderDir(absRoot, normalized);
@@ -395,7 +407,7 @@ function planLayout(absRoot: string): LayoutWork {
   }
   // The render folder holds current PDFs only: SyncTeX there goes, and a folder taken on as the
   // render folder (older versions wrote rendered_pdfs/) has its copies checked like older ones.
-  if (isDirectory(absRoot, renderDir)) {
+  if (isDirectory(absRoot, renderDir) && !isInnerFolders(renderDir)) {
     const top = fs
       .readdirSync(fromProjectRel(absRoot, renderDir), { withFileTypes: true })
       .filter((entry) => entry.isFile())
@@ -412,7 +424,7 @@ function planLayout(absRoot: string): LayoutWork {
   // A backup of a PDF elsewhere stays for that PDF's record on this computer, which takes it in
   // when the PDF is next opened with this folder open (KF D47 v7).
   const backups = olderNotesBackups(absRoot);
-  const backupDirs = backups.dirs;
+  const backupDirs = backups.dirs.filter((dir) => !isInnerFolders(dir));
   const outsidePdfBackups: string[] = [];
   for (const dir of backupDirs) {
     for (const rel of listFilesRel(absRoot, dir)) {
@@ -502,7 +514,7 @@ function planLayout(absRoot: string): LayoutWork {
       detail: `the newest ${build.buildType === 'canonical' ? 'Original' : build.buildType === 'proposed' ? 'Proposed PDF' : 'Redline'} (${build.buildId})`,
     });
   }
-  if (isDirectory(absRoot, renderDir)) {
+  if (isDirectory(absRoot, renderDir) && !isInnerFolders(renderDir)) {
     for (const rel of staleRenderedCopyPaths(absRoot, state, renderDir, roots)) {
       if (replaced.has(rel)) continue;
       changes.push({
@@ -543,15 +555,19 @@ function planLayout(absRoot: string): LayoutWork {
     bytes: files.reduce((sum, file) => sum + file.size, 0),
     ...(blockedBy ? { blockedBy } : {}),
   };
-  return { plan, files, removeFiles, staleDirs, pruneRoots, setsRenderDir };
+  const sharesRenderDir = isInnerFolders(renderDir);
+  return { plan, files, removeFiles, staleDirs, pruneRoots, setsRenderDir, sharesRenderDir };
 }
 
 /**
  * Compare a project's folders with the one shape (`../project/layout.ts`) and list every change
  * tidying would make; changes nothing.
  */
-export function planProjectLayout(root: string): ProjectLayoutPlan {
-  return planLayout(path.resolve(root)).plan;
+export function planProjectLayout(
+  root: string,
+  options: PlanLayoutOptions = {},
+): ProjectLayoutPlan {
+  return planLayout(path.resolve(root), options).plan;
 }
 
 /** One line for status and prompts: what tidying would change, counted by kind. */
@@ -611,7 +627,8 @@ export function applyProjectLayout(
   const applied: LayoutChange[] = [];
   let inner: Pick<ConsolidateResult, 'merged' | 'refused'> = { merged: [], refused: [] };
   if (options.mergeInnerFolders !== false && findNestedPalimtexDirs(absRoot).length > 0) {
-    const planned = planProjectLayout(absRoot).changes.filter((c) => c.kind === 'store-merged');
+    const { changes } = planProjectLayout(absRoot);
+    const planned = changes.filter((change) => change.kind === 'store-merged');
     inner = consolidateNestedPalimtex(absRoot, { actor });
     const merged = new Set(inner.merged.map(({ folder }) => `${folder}/palimtex`));
     applied.push(...planned.filter((change) => merged.has(change.path)));
@@ -693,7 +710,9 @@ export function applyProjectLayout(
         );
       }
       applied.push(...writeCurrentCopies(absRoot));
-      const pruned = pruneStaleRenderedCopiesLocked(absRoot);
+      const pruned = work.sharesRenderDir
+        ? { removed: [], filed: [] }
+        : pruneStaleRenderedCopiesLocked(absRoot);
       for (const rel of pruned.removed) {
         applied.push({ kind: 'stale-copy-removed', path: rel, detail: 'nothing pending' });
       }

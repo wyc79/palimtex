@@ -12,7 +12,9 @@ import {
   idNumberOf,
   nextId,
 } from '../events/index.js';
+import { MAKES } from '../events/order.js';
 import { type PdfBuildRecord, pdfBuildStreamKey } from '../pdf/builds.js';
+import type { Revision } from '../revisions/types.js';
 import { toPosix } from '../util/paths.js';
 
 /**
@@ -27,7 +29,8 @@ export class UnknownRecordError extends Error {}
 /** Every number a record gives or names; not one that somebody wrote in words. */
 export function idsNamedIn(value: unknown, found = new Set<string>()): Set<string> {
   if (typeof value === 'string') {
-    if (idKindOf(value)) found.add(value);
+    // One by one, or as history is cited: `R001:C003`.
+    for (const id of value.split(':')) if (idKindOf(id)) found.add(id);
   } else if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) if (!WORDS.has(key)) idsNamedIn(item, found);
   }
@@ -120,8 +123,8 @@ export interface RemapContext {
   numbers: Renumbering;
   /** Staged pictures that needed another name. */
   stagedNames: ReadonlyMap<string, string>;
-  /** Where the inner project keeps a build's record, by its number there. */
-  manifestOf: (buildId: string) => string | undefined;
+  /** What the inner project has under its own numbers. */
+  inner: ProjectedState;
   /** What the suggestions waiting there hash to, under their old numbers and their new ones. */
   proposal?: { was: string; now: string };
   /** Where a session of the outer project stages outside it, by its number there. */
@@ -281,7 +284,70 @@ export function remapRecord<T>(ctx: RemapContext, record: T, actor: EventActor):
   return remapValue(ctx, record, '', {}, actor) as T;
 }
 
-function remapFields(ctx: RemapContext, value: object, actor: EventActor): object {
+/** Sentences PalimTeX writes where a person's words can also be, each with a number in it. */
+const SENTENCES_WITH_NUMBERS = [
+  /^Made the Proposed PDF \S+ the Original$/, // verify/make-original.ts
+  /^Amended \S+$/, // revisions/index.ts
+  /^Updated suggestion \S+ in place$/, // Document View
+  /^(?:Figure|Updated figure) file\(s\) .+ from session \S+[.;] /, // sessions/index.ts
+];
+
+/**
+ * Whether a text is PalimTeX's own, not a person's or an agent's words, and the files it can be
+ * about: why a suggestion no longer fits its file, or is in it already.
+ */
+function ownSentence(
+  ctx: RemapContext,
+  key: string,
+  text: string,
+  parent: object,
+): { files: string[] } | undefined {
+  if (key === 'conflictReason' || key === 'appliedReason') {
+    return { files: filesOfSuggestion((parent as { revisionId?: string }).revisionId, ctx) };
+  }
+  if (key !== 'reason' && key !== 'explanation') return undefined;
+  const { [CAUSE]: about } = parent as { [CAUSE]?: string };
+  if (about !== undefined) return { files: filesOfSuggestion(about, ctx) };
+  return SENTENCES_WITH_NUMBERS.some((sentence) => sentence.test(text)) ? { files: [] } : undefined;
+}
+
+/** Marks a payload whose reason PalimTeX wrote about this suggestion (never stored). */
+const CAUSE = Symbol('the suggestion a reason of PalimTeX’s own is about');
+
+/** A closed suggestion's decision, when its reason is the one PalimTeX found it applied by. */
+function withCause(ctx: RemapContext, record: object): object {
+  const { revisionId, decision } = record as Partial<Revision>;
+  if (!revisionId || decision?.outcome !== 'closed_as_applied') return record;
+  if (decision.reason !== ctx.inner.revisions.get(revisionId)?.appliedReason) return record;
+  return { ...record, decision: { ...decision, [CAUSE]: revisionId } };
+}
+
+function filesOfSuggestion(revisionId: string | undefined, ctx: RemapContext): string[] {
+  const revision = revisionId ? ctx.inner.revisions.get(revisionId) : undefined;
+  const files = [
+    ...(revision?.sourceOps ?? []).map((op) => op.relPath),
+    ...(revision?.assetOps ?? []).map((op) => op.targetRelPath),
+  ];
+  return [...new Set(files)].sort((a, b) => b.length - a.length);
+}
+
+/** PalimTeX's own sentence with the numbers and files as they are now. */
+function rewordNumbers(
+  ctx: RemapContext,
+  text: string,
+  files: readonly string[],
+  actor: EventActor,
+): string {
+  const escaped = files.map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const names = [...escaped, '[A-Z]+(?:-[a-z0-9]+)?-?\\d+'].join('|');
+  return text.replace(new RegExp(`(?<![\\w./-])(?:${names})(?![\\w/-])`, 'g'), (name) => {
+    if (files.includes(name)) return pathFromOuter(ctx, name, actor);
+    return ctx.numbers.numbers.get(name) ?? name;
+  });
+}
+
+function remapFields(ctx: RemapContext, record: object, actor: EventActor): object {
+  const value = withCause(ctx, record);
   return Object.fromEntries(
     Object.entries(value)
       .filter(([key, item]) => item !== undefined && key !== 'mergedFrom')
@@ -302,7 +368,14 @@ function remapValue(
     if (isBuildLike(value)) return remapBuild(ctx, value, actor);
     return remapFields(ctx, value, actor);
   }
-  if (typeof value !== 'string' || WORDS.has(key) || PLAIN.has(key)) return value;
+  if (typeof value !== 'string') return value;
+  const own = ownSentence(ctx, key, value, parent);
+  if (own) return rewordNumbers(ctx, value, own.files, actor);
+  if (WORDS.has(key) || PLAIN.has(key)) return value;
+  if (key === 'citedHistoryIds') {
+    const parts = value.split(':');
+    return parts.map((id) => (idKindOf(id) ? ctx.numbers.of(id, actor) : id)).join(':');
+  }
   if (key === 'groupId') return ctx.numbers.group(value);
   const { sessionId, stagingAbsDir } = parent as { sessionId?: string; stagingAbsDir?: string };
   // A session's copy outside the project is in a folder named after the project.
@@ -324,19 +397,6 @@ function remapValue(
   }
   return value;
 }
-
-/** The thing an entry makes, by its type: where its number is in the payload. */
-const MAKES: Record<string, { record?: string; id: string }> = {
-  'round.started': { id: 'roundId' },
-  'comment.created': { record: 'comment', id: 'commentId' },
-  'batch.created': { record: 'batch', id: 'batchId' },
-  'revision.proposed': { record: 'revision', id: 'revisionId' },
-  'session.started': { record: 'session', id: 'sessionId' },
-  'pdf.build_reserved': { record: 'reservation', id: 'buildId' },
-  'pdf.build_published': { record: 'build', id: 'buildId' },
-  'checkpoint.created': { record: 'checkpoint', id: 'checkpointId' },
-  'agent.requested': { id: 'requestId' },
-};
 
 /** The entries of an inner folder, in their order, as the outer project's. */
 export function remapEvents(ctx: RemapContext, events: readonly PalimtexEvent[]): EventDraft[] {
@@ -370,6 +430,14 @@ export function remapEvents(ctx: RemapContext, events: readonly PalimtexEvent[])
 
     if (event.type === 'project.consolidated') {
       return { ...carried(ctx, event), payload: remapMerge(ctx, event.payload, actor) };
+    }
+    const about = String(payload.revisionId);
+    const why = ctx.inner.revisions.get(about)?.appliedReason;
+    if (
+      ['revision.conflicted', 'revision.already_applied'].includes(event.type) ||
+      (event.type === 'revision.closed' && why !== undefined && payload.reason === why)
+    ) {
+      Object.assign(payload, { [CAUSE]: about });
     }
     const remapped = remapRecord(ctx, payload, actor);
     if (event.type === 'pdf.artifacts_relocated') moveInWithRecords(ctx, payload, remapped, actor);
@@ -420,7 +488,7 @@ function moveInWithRecords(
   const moved = payload.builds as Array<{ buildId: string }> | undefined;
   if (!Array.isArray(moved)) return;
   remapped.builds = moved.flatMap(({ buildId }) => {
-    const manifest = ctx.manifestOf(buildId);
+    const manifest = ctx.inner.pdfBuilds.get(buildId)?.artifacts.manifestRelPath;
     return manifest
       ? [
           {

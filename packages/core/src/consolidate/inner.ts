@@ -10,12 +10,32 @@ import {
 import { SCHEMA_VERSION } from '../index.js';
 import { type PaperNote, readPaperInstructions, readPaperNotes } from '../project/agent-notes.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
-import { errorMessage } from '../util/format.js';
+import { hasSessionCopy } from '../sessions/index.js';
+import { listDailyTextVersions } from '../snapshots/daily.js';
+import { errorMessage, listed, localDateKey, plural } from '../util/format.js';
+import { sha256 } from '../util/hash.js';
 import { toPosix } from '../util/paths.js';
-import { filesIn } from './stored.js';
+import { isCloudPlaceholderError } from '../verify/shadow-tree.js';
+import {
+  buildFiles,
+  damagedVersions,
+  filesIn,
+  openingFails,
+  unopenedFile,
+  unopenedHere,
+} from './stored.js';
 
 /** Why an inner folder is not merged, in plain words. */
 export class NotMerged extends Error {}
+
+/** One that has its place there: a copy of the project, or a paper that is somewhere else's. */
+export class StaysThere extends NotMerged {}
+
+/** What went wrong, as the reason in a sentence that goes on after it. */
+export const asReason = (error: unknown): string =>
+  errorMessage(error)
+    .replace(/\s*Nothing was changed\.*$/, '')
+    .replace(/\.$/, '');
 
 /** What an inner folder holds, for people. */
 export interface InnerFolderCounts {
@@ -118,10 +138,10 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
   const store = path.join(innerRoot, 'palimtex');
   const its = `${folder}/palimtex/`;
   if (fs.lstatSync(store).isSymbolicLink()) {
-    throw new NotMerged(`${its} is a link to a folder somewhere else`);
+    throw new StaysThere(`${its} is a link to a folder somewhere else`);
   }
   if (ownRepository(outerRoot, innerRoot)) {
-    throw new NotMerged(
+    throw new StaysThere(
       `${folder}/ is in a git repository of its own, and its comments belong to that one`,
     );
   }
@@ -179,7 +199,92 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
       `An accept in ${folder}/ was cut off before it finished. Check that the text says what you accepted; the files from before it are in the folder put aside, under state/tx-backups/.`,
     );
   }
+  for (const session of state.sessions.values()) {
+    if (session.status !== 'active' || hasSessionCopy(innerRoot, session)) continue;
+    notes.push(
+      `The agent session “${session.name}” is open, but its working copy is not on this computer. Its record comes over; it cannot be gone on with here, only discarded.`,
+    );
+  }
   return { folder, root: innerRoot, events, state, config, agentNotes, instructions, notes };
+}
+
+/** Refuses a copy of the project kept inside it: merging would double every comment. */
+export function refuseCopy(outerEvents: readonly PalimtexEvent[], inner: Inner): void {
+  const own = new Set(outerEvents.filter((event) => !event.origin).map((event) => event.hash));
+  const theirs = reviewEvents(inner);
+  const since = theirs.filter((event) => !own.has(event.hash)).length;
+  if (theirs.length === 0 || since === theirs.length) return;
+  throw new StaysThere(
+    `${inner.folder}/ is a copy of this project, and its comments are this project’s own${since > 0 ? ` (${since === 1 ? 'one entry was' : `${since} entries were`} added to the copy since)` : ''}`,
+  );
+}
+
+/**
+ * Looks at every file the merge needs. One that is there and cannot be opened now stops it: it
+ * would be left out unnoticed. What is damaged comes over as it is, and is said (returned, a line
+ * each).
+ */
+export function checkFiles(outerRoot: string, inner: Inner): string[] {
+  const its = `${inner.folder}/palimtex/`;
+  const unopened = unopenedFile(path.join(inner.root, 'palimtex'));
+  if (unopened) throw new NotMerged(`${its}${unopened.file} ${cannotOpen(unopened.error)}`);
+  const kept = [...inner.state.pdfBuilds.values()].filter(
+    (build) => build.artifactLifecycle === 'retained',
+  );
+  const damagedPdfs = kept.filter((build) => {
+    const pdf = buildFiles(inner.root, build)?.pdf;
+    const error = pdf && openingFails(pdf);
+    if (error) {
+      const file = toPosix(path.relative(outerRoot, pdf));
+      throw new NotMerged(`${file} ${cannotOpen(error)}`);
+    }
+    return !pdf || sha256(fs.readFileSync(pdf)) !== build.pdfSha256;
+  });
+  const here = unopenedHere(inner.root, outerRoot);
+  if (here) {
+    const file = toPosix(path.relative(outerRoot, here));
+    throw new NotMerged(`${file} of this project ${cannotOpen(openingFails(here))}`);
+  }
+
+  const notes: string[] = [];
+  const damaged = damagedVersions(inner.root);
+  if (damaged.size > 0) {
+    const names = [...damaged].map(([snapshotId, files]) => {
+      const name = versionName(inner, snapshotId);
+      return files.length > 0 ? `${name} (${listed(files)})` : name;
+    });
+    notes.push(
+      `Damaged before, and still so: ${listed(names)}. ${damaged.size === 1 ? 'It cannot' : 'They cannot'} be opened whole; what is left of ${damaged.size === 1 ? 'it' : 'them'} comes over, and the folder put aside keeps the damaged files.`,
+    );
+  }
+  if (damagedPdfs.length > 0) {
+    notes.push(
+      `${plural(damagedPdfs.length, 'PDF')} ${damagedPdfs.length === 1 ? 'was' : 'were'} gone or damaged before, and ${damagedPdfs.length === 1 ? 'is' : 'are'} listed here as before: ${listed(damagedPdfs.map((build) => `the one of ${localDateKey(new Date(build.publishedAt))}`))}.`,
+    );
+  }
+  return notes;
+}
+
+function cannotOpen(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (isCloudPlaceholderError(error)) return 'is not downloaded to this computer';
+  if (code === 'EACCES' || code === 'EPERM') return 'cannot be opened: there is no permission to';
+  return `cannot be opened now (${errorMessage(error)})`;
+}
+
+/** What a stored version is known by. */
+function versionName(inner: Inner, snapshotId: string): string {
+  const day = listDailyTextVersions(inner.root).find((item) => item.snapshotId === snapshotId);
+  if (day) return `the text version of ${day.date}`;
+  const checkpoint = [...inner.state.checkpoints.values()].find((item) =>
+    item.documents.some((document) => document.snapshotId === snapshotId),
+  );
+  if (checkpoint) return `the checkpoint “${checkpoint.name}”`;
+  const build = [...inner.state.pdfBuilds.values()].find(
+    (item) => item.sourceSnapshotId === snapshotId,
+  );
+  if (build) return `the text of the PDF of ${localDateKey(new Date(build.publishedAt))}`;
+  return 'a stored version that nothing names';
 }
 
 /** Its entries without the one that set it up, which says nothing about the project around it. */

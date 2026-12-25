@@ -87,27 +87,76 @@ export function describeFormerNumber(now: string, mergedFrom?: MergedFrom): stri
   return `${mergedFrom.id} in ${mergedFrom.folder}/, before that folder was merged into this project`;
 }
 
-/** The number now of a thing named by its old one and the folder it is from (`papers/a:C001`). */
-export function numberNow(state: ProjectedState, named: string): string | undefined {
-  const at = named.lastIndexOf(':');
-  if (at <= 0 || !idKindOf(named.slice(at + 1))) return undefined;
-  const folder = named.slice(0, at).replace(/\/+$/, '');
-  return state.mergedFolders
-    .filter((merge) => merge.folder === folder)
-    .flatMap((merge) => merge.numbers[named.slice(at + 1)] ?? [])
-    .at(-1);
+/** One thing a number can mean since a merge. */
+export interface NumberMeaning {
+  /** Its number now. */
+  id: string;
+  /** How to write it so that it means nothing else. */
+  name: string;
+  /** What it is, in words. */
+  what: string;
 }
 
-/** Things of merged folders that had the number a thing of this project has, with theirs now. */
-export function othersOnceNumbered(
-  state: ProjectedState,
-  id: string,
-): Array<{ folder: string; now: string }> {
-  return state.mergedFolders.flatMap(({ folder, numbers }) => {
-    const now = numbers[id];
-    return now && now !== id ? [{ folder, now }] : [];
-  });
+/**
+ * What a number somebody gives can mean, after PalimTeX folders were merged into the project:
+ * `C001`, the project's thing with that number and each merged one that had it before; with a
+ * folder (`papers/a:C001`), what had it there; `.:C001`, only the project's own. The first is the
+ * one it is taken for; undefined for text that is no number, or names none.
+ */
+export function meaningsOf(state: ProjectedState, given: string): NumberMeaning[] | undefined {
+  const at = given.lastIndexOf(':');
+  const id = given.slice(at + 1);
+  const folder = at < 0 ? undefined : given.slice(0, at).replace(/\/+$/, '');
+  if (!idKindOf(id) || folder === '') return undefined;
+  const now: NumberMeaning = { id, name: `.:${id}`, what: describeThing(state, id) };
+  if (folder === '.') return [now];
+
+  const merged = state.mergedFolders.filter(
+    (merge) => merge.numbers[id] && (folder === undefined || merge.folder === folder),
+  );
+  const things = new Map<string, NumberMeaning>();
+  // Merged last, first: the folder's latest is the likelier one.
+  for (const { folder: from, numbers } of [...merged].reverse()) {
+    const thing = numbers[id]!;
+    if (things.has(thing) || (folder === undefined && thing === id)) continue;
+    // A folder merged twice can have used the number for two things.
+    const twice = merged.some((other) => other.folder === from && other.numbers[id] !== thing);
+    things.set(thing, {
+      id: thing,
+      name: twice ? `.:${thing}` : `${from}:${id}`,
+      what: `${describeThing(state, thing)}, ${thing} since ${from}/ was merged`,
+    });
+  }
+  if (folder !== undefined) return things.size > 0 ? [...things.values()] : undefined;
+  return [now, ...things.values()];
 }
+
+const quoted = (text: string | undefined): string => {
+  const line = (text ?? '').replace(/\s+/g, ' ').trim();
+  return line ? ` “${line.length > 60 ? `${line.slice(0, 57)}…` : line}”` : '';
+};
+
+/** A thing in a few words, and whose it is when it came with a merged folder. */
+function describeThing(state: ProjectedState, id: string): string {
+  const words: Array<[{ mergedFrom?: MergedFrom } | undefined, string, string | undefined]> = [
+    [state.comments.get(id), 'the comment', state.comments.get(id)?.body],
+    [state.revisions.get(id), 'the suggestion', state.revisions.get(id)?.explanation],
+    [state.batches.get(id), 'the group of suggestions', state.batches.get(id)?.name],
+    [state.rounds.get(id), 'the round', state.rounds.get(id)?.name],
+    [state.checkpoints.get(id), 'the checkpoint', state.checkpoints.get(id)?.name],
+    [state.sessions.get(id), 'the agent session', state.sessions.get(id)?.name],
+    [state.agentRequests.get(id), 'the request', state.agentRequests.get(id)?.note],
+    [state.pdfBuilds.get(id), 'the PDF of', state.pdfBuilds.get(id)?.projectRootTex],
+  ];
+  const [thing, what, text] = words.find(([found]) => found) ?? [];
+  if (!thing) return 'nothing of this project';
+  const from = thing.mergedFrom ? ` of ${thing.mergedFrom.folder}/` : '';
+  return `${what}${what === 'the PDF of' ? ` ${text ?? ''}` : quoted(text)}${from}`;
+}
+
+/** An inner folder that was gone by the time its turn came. */
+export const describeMergedMeanwhile = (folder: string): string =>
+  `${folder}/palimtex/ was merged by another PalimTeX at the same moment.`;
 
 /** Why an inner folder was left as it is. */
 export function describeNotMerged(folder: string, reason: string): string {

@@ -17,6 +17,7 @@ import {
   consolidateNestedPalimtex,
   describeInnerFolder,
   describeMergedFolder,
+  describeMergedMeanwhile,
   describeNotMerged,
   describeNumber,
   correctedWords,
@@ -1514,7 +1515,11 @@ export function activate(context: vscode.ExtensionContext): void {
     provider.refreshAllForRoot(res.rootDir);
     const out = palimtexOutputChannel();
     const refused = res.refused.map(({ folder, reason }) => describeNotMerged(folder, reason));
-    const lines = [...res.merged.flatMap(describeMergedFolder), ...refused];
+    const lines = [
+      ...res.merged.flatMap(describeMergedFolder),
+      ...refused,
+      ...res.mergedMeanwhile.map(describeMergedMeanwhile),
+    ];
     lines.forEach((line) => out.appendLine(line));
     for (const line of refused) void vscode.window.showErrorMessage(`PalimTeX: ${line}`);
     for (const folder of res.merged) {
@@ -1542,9 +1547,10 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   if (workspaceFolder) {
-    const nested = findNestedPalimtexDirs(workspaceFolder);
-    if (nested.length > 0) {
-      const names = nested.map((d) => `${toPosix(path.relative(workspaceFolder, d))}/`);
+    // By their records only: nothing is opened that a synced folder would download first.
+    const inner = planInnerFolders(workspaceFolder, { openFiles: false });
+    const names = inner.filter((plan) => !plan.staysThere).map((plan) => `${plan.folder}/`);
+    if (names.length > 0) {
       void vscode.window
         .showInformationMessage(
           `PalimTeX: ${listed(names)} ${names.length === 1 ? 'has a PalimTeX folder of its own' : 'have PalimTeX folders of their own'}, whose comments do not show in this project. They can be merged into it; you see what changes first.`,

@@ -151,6 +151,7 @@ export function publish(
   p: Seeded,
   buildType: 'canonical' | 'proposed',
   publishedAt = new Date().toISOString(),
+  proposalFingerprint?: string,
 ): string {
   const compileRoot = path.dirname(abs(p.root, p.doc));
   const rootTex = path.basename(p.doc);
@@ -168,6 +169,7 @@ export function publish(
       compileRootRelPath: path.relative(p.root, compileRoot) || '.',
       sourceInventoryRootTex: snapshot.inventory.rootTex,
       sourceInputs: snapshot.inventory.inputs,
+      ...(proposalFingerprint ? { proposalFingerprint } : {}),
       ...writePdf(p),
     },
   ).buildId;

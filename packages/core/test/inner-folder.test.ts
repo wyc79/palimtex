@@ -8,25 +8,42 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type ConsolidateResult,
   type HistoryMode,
+  acceptRevisions,
+  captureDocumentVersion,
   applyProjectLayout,
   captureSession,
   cleanupPdfArchive,
+  closeAppliedRevision,
+  computeProposalFingerprint,
   consolidateNestedPalimtex,
   createComment,
   describeInnerFolder,
   describeMergedFolder,
+  discardSession,
   findNestedPalimtexDirs,
   findProjectRoot,
+  getPdfBuildStatus,
+  initProject,
+  listDailyTextVersions,
+  listPdfBuilds,
   listProjectRoots,
   listTextVersions,
+  makeOp,
   planInnerFolders,
   planPdfArchiveCleanup,
   planProjectLayout,
+  proposeRevisions,
   readCurrentState,
   readEvents,
+  readPdfBuildPointer,
   readProjectConfig,
+  readSnapshotFile,
   recordDailyTextVersion,
+  rejectRevision,
+  replyComment,
   resolveTextVersion,
+  restoreSnapshotFiles,
+  sha256,
   startSession,
   takeAutomaticCheckpoint,
   transact,
@@ -50,7 +67,10 @@ import {
   setUpProject,
   together,
   tree,
+  writePdf,
 } from './support/inner-folder.js';
+import { keepUnrecordedBuildOutput } from '../src/pdf/archive.js';
+import { rootStorageKey } from '../src/util/paths.js';
 import { isKnownField } from '../src/consolidate/remap.js';
 import { idKindOf } from '../src/events/index.js';
 
@@ -121,6 +141,10 @@ function expectAll(before: Seen, root: string): void {
   expect(lost(before, after)).toEqual({});
   expect(lost(after, before)).toEqual({});
 }
+
+/** Where the one folder that was merged is now, project-relative. */
+const aside = (root: string): string =>
+  path.join(readCurrentState(root).mergedFolders[0]!.setAside, 'palimtex');
 
 function merged(result: ConsolidateResult) {
   expect(result.refused).toEqual([]);
@@ -752,6 +776,550 @@ describe('a merge of an inner PalimTeX folder that is interrupted', () => {
     expect(lost(second, after)).toEqual({});
     expect(readCurrentState(pair.outer.root).comments.size).toBe(4);
   });
+});
+
+describe('stored files that cannot be read when an inner PalimTeX folder is merged', () => {
+  const blobs = (root: string) => path.join(root, 'palimtex', 'snapshots', 'blobs');
+  /** The stored file of the inner paper's section, which the outer project does not have. */
+  function oneVersion(): Pair & { file: string } {
+    const pair = twoFolders();
+    fill(pair.inner, ['changeText', 'day', 'checkpoint']);
+    const digest = sha256(fs.readFileSync(path.join(pair.inner.root, pair.inner.section)));
+    return { ...pair, file: path.join(blobs(pair.inner.root), `${digest}.gz`) };
+  }
+  function expectRefusal(root: string, reason: RegExp): void {
+    const [plan] = planInnerFolders(root);
+    expect(plan!.refused).toMatch(reason);
+    expect(consolidateNestedPalimtex(root).refused).toEqual([
+      { folder: INNER, reason: plan!.refused },
+    ]);
+  }
+
+  it('one that cannot be opened now stops the merge and is named, before and at the merge', () => {
+    const { outer, file } = oneVersion();
+    const name = path.basename(file).slice(0, 12);
+    fs.chmodSync(file, 0);
+    try {
+      expectRefusal(
+        outer.root,
+        new RegExp(
+          `^papers/harbour/palimtex/snapshots/blobs/${name}.* cannot be opened: there is no`,
+        ),
+      );
+    } finally {
+      fs.chmodSync(file, 0o644);
+    }
+    merged(consolidateNestedPalimtex(outer.root));
+  });
+
+  it('a link to a file that is not there counts as one that cannot be opened', () => {
+    const { outer, file } = oneVersion();
+    fs.rmSync(file);
+    fs.symlinkSync(`${file}.moved`, file);
+    expectRefusal(outer.root, /cannot be opened now \(ENOENT/);
+  });
+
+  it('a recorded PDF that cannot be opened stops it too', () => {
+    const { outer, inner } = twoFolders();
+    const buildId = publish(inner, 'canonical');
+    const pdf = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
+    fs.chmodSync(path.join(inner.root, pdf), 0);
+    try {
+      expectRefusal(outer.root, /manuscript\.pdf cannot be opened: there is no permission to$/);
+    } finally {
+      fs.chmodSync(path.join(inner.root, pdf), 0o644);
+    }
+  });
+
+  it('a damaged one comes over with its version as it is, is said, and spoils nothing here', () => {
+    const { outer, inner, file } = oneVersion();
+    const text = fs.readFileSync(path.join(inner.root, inner.section));
+    fs.writeFileSync(file, 'not what its name says');
+    const [plan] = planInnerFolders(outer.root);
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    const [day] = listDailyTextVersions(inner.root).concat(listDailyTextVersions(outer.root));
+    expect(folder!.notes).toEqual([
+      `Damaged before, and still so: the text version of ${day!.date} (${inner.section}). It cannot be opened whole; what is left of it comes over, and the folder put aside keeps the damaged files.`,
+    ]);
+    expect(plan!.notes).toEqual(folder!.notes);
+    // The rest of the version opens, and the same words can be stored here again.
+    const target = tempDir();
+    expect(restoreSnapshotFiles(outer.root, day!.snapshotId, target)).toMatchObject({
+      unreadable: [inner.section],
+      restored: expect.arrayContaining(['main.tex']),
+    });
+    captureDocumentVersion(outer.root, `${INNER}/main.tex`);
+    expect(readSnapshotFile(outer.root, day!.snapshotId, inner.section)).toEqual(text);
+  });
+
+  it('one that is damaged in this project is mended by the good one', () => {
+    const { outer, inner, file } = oneVersion();
+    fs.mkdirSync(blobs(outer.root), { recursive: true });
+    const here = path.join(blobs(outer.root), path.basename(file));
+    fs.writeFileSync(here, 'not what its name says');
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(fs.readFileSync(here)).toEqual(
+      fs.readFileSync(
+        path.join(outer.root, aside(outer.root), 'snapshots/blobs', path.basename(file)),
+      ),
+    );
+    const [day] = listDailyTextVersions(outer.root);
+    expect(readSnapshotFile(outer.root, day!.snapshotId, inner.section)).not.toBeNull();
+  });
+
+  it('a PDF that was gone before is listed as before, and said', () => {
+    const { outer, inner } = twoFolders();
+    const buildId = publish(inner, 'canonical', '2026-11-20T12:00:00.000Z');
+    const pdf = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
+    fs.rmSync(path.join(inner.root, pdf));
+    const before = expected({ outer, inner });
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    expect(folder!.notes).toEqual([
+      '1 PDF was gone or damaged before, and is listed here as before: the one of 2026-11-20.',
+    ]);
+    expectAll(before, outer.root);
+  });
+});
+
+describe('numbers in what PalimTeX writes and agents cite', () => {
+  it('a citation of a round’s comment follows both numbers', () => {
+    const { outer, inner } = twoFolders();
+    fill(outer, ['round', 'comment']);
+    fill(inner, ['round', 'comment']);
+    const [text] = [fs.readFileSync(path.join(inner.root, inner.section), 'utf8')];
+    proposeRevisions(inner.root, agent('reviewer'), {
+      batchName: 'Cites',
+      revisions: [
+        {
+          explanation: 'As said before',
+          citedHistoryIds: ['R001:C001', 'C001', 'a letter to the editor'],
+          sourceOps: [makeOp(text, inner.section, 0, 9, 'Section', 'replace')],
+        },
+      ],
+    });
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    const now = Object.fromEntries(folder!.numbers.map((change) => [change.was, change.now]));
+    const cites = [...readCurrentState(outer.root).revisions.values()].map(
+      (r) => r.citedHistoryIds,
+    );
+    expect(cites).toEqual([[`${now.R001}:${now.C001}`, now.C001, 'a letter to the editor']]);
+  });
+
+  it('why a suggestion no longer fits names the suggestion and the file as they are now', () => {
+    const { outer, inner } = twoFolders();
+    const file = path.join(inner.root, inner.section);
+    const at = fs.readFileSync(file, 'utf8').indexOf('Collaborative');
+    const suggest = (project: Seeded, words: string) => {
+      const text = fs.readFileSync(path.join(project.root, project.section), 'utf8');
+      return proposeRevisions(project.root, agent('reviewer'), {
+        batchName: words,
+        revisions: [
+          {
+            explanation: words,
+            sourceOps: [makeOp(text, project.section, at, at + 13, words, 'replace')],
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    };
+    suggest(outer, 'Outer');
+    const first = suggest(inner, 'Joint');
+    suggest(inner, 'Shared');
+    const applied = suggest(inner, 'Joint'); // The same change again: in the file once accepted.
+    acceptRevisions(inner.root, person('mira'), [first]);
+    closeAppliedRevision(inner.root, person('mira'), applied);
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    const now = folder!.numbers.find(({ was }) => was === first)!.now;
+    const revisions = [...readCurrentState(outer.root).revisions.values()];
+    const place = `${INNER}/${inner.section}`;
+    expect(revisions.find((r) => r.explanation === 'Shared')!.conflictReason).toBe(
+      `A suggestion accepted just now (${now}) changed the same text in ${place}.`,
+    );
+    const closed = revisions.find((r) => r.status === 'closed_as_applied')!;
+    expect(closed.appliedReason).toContain(` ${place}`);
+    expect(closed.decision!.reason).toBe(closed.appliedReason);
+  });
+
+  it('a person’s own words stay as they wrote them, whatever they name', () => {
+    const { outer, inner } = twoFolders();
+    fill(outer, ['comment', 'suggestion']);
+    fill(inner, ['comment', 'suggestion', 'suggestion']);
+    const words = 'Not after C001 and REV-001 in sections/introduction.tex';
+    replyComment(inner.root, person('mira'), 'C001', words);
+    rejectRevision(inner.root, person('mira'), 'REV-001', words);
+    acceptRevisions(inner.root, person('mira'), ['REV-002'], {
+      reason: 'Made the Proposed PDF REV-001 the Original',
+    });
+    merged(consolidateNestedPalimtex(outer.root));
+    const state = readCurrentState(outer.root);
+    const replies = [...state.comments.values()].flatMap((c) => c.replies.map((r) => r.body));
+    expect(replies).toEqual([words]);
+    const reasons = [...state.revisions.values()].map((r) => r.decision?.reason).filter(Boolean);
+    // The last is PalimTeX's own sentence, which names a number.
+    expect(reasons).toEqual([words, 'Made the Proposed PDF REV-reviewer-003 the Original']);
+  });
+});
+
+describe('an open agent session whose working copy is not on this computer', () => {
+  /** Started in the temp folder of this computer, in one named after where the project was. */
+  function movedSince(): { root: string; inner: Seeded } {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    startSession(inner.root, agent('reviewer'), { name: 'Pass on the ferry', staging: 'temp' });
+    tempDirs.push(
+      path.dirname([...readCurrentState(inner.root).sessions.values()][0]!.stagingAbsDir!),
+    );
+    const root = `${outer.root}-moved`;
+    fs.renameSync(outer.root, root);
+    tempDirs.push(root);
+    return { root, inner: { ...inner, root: path.join(root, ...INNER.split('/')) } };
+  }
+
+  it('does not block the merge: its record comes over, and it is said that it can only be discarded', () => {
+    const { root } = movedSince();
+    const [plan] = planInnerFolders(root);
+    expect(plan!.refused).toBeUndefined();
+    const [folder] = merged(consolidateNestedPalimtex(root));
+    expect(folder!.notes).toEqual([
+      'The agent session “Pass on the ferry” is open, but its working copy is not on this computer. Its record comes over; it cannot be gone on with here, only discarded.',
+    ]);
+    expect(plan!.notes).toEqual(folder!.notes);
+    const [session] = [...readCurrentState(root).sessions.values()];
+    expect(session).toMatchObject({ name: 'Pass on the ferry', status: 'active' });
+    expect(discardSession(root, person('mira'), session!.sessionId).status).toBe('discarded');
+  });
+
+  it('nor when the project around it is set up just before, as VS Code does', () => {
+    const { root } = movedSince();
+    fs.rmSync(path.join(root, 'palimtex'), { recursive: true });
+    initProject(root, { rootTex: 'main.tex', historyMode: 'per-user' });
+    merged(consolidateNestedPalimtex(root));
+    expect([...readCurrentState(root).comments.values()]).toHaveLength(1);
+  });
+});
+
+describe('what the merge does that shows only later', () => {
+  it('another project that was once in the same folder is not taken for this one', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    merged(consolidateNestedPalimtex(outer.root));
+    const other = setUpProject(inner.root, { ...inner, label: 'Other' });
+    fill(other, ['comment', 'suggestion']);
+    const before = seen(other.root, INNER);
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    // C001 of this one is a new comment, not the one merged as C001 before.
+    expect(folder!.numbers).toContainEqual({ was: 'C001', now: 'C-oskar-002' });
+    expect(lost(before, seen(outer.root))).toEqual({});
+  });
+
+  it('cleaning up only when asked holds for both folders', () => {
+    const { outer, inner } = twoFolders();
+    updatePdfArchiveSettings(inner.root, { cleanup: 'manual' });
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    expect(readProjectConfig(outer.root)!.retention!.cleanup).toBe('manual');
+    expect(folder!.settings).toContain(
+      'Old PDFs are removed only when you ask for it, as in papers/harbour/ (it was after each render).',
+    );
+  });
+
+  it('a PDF folder that no entry names keeps its number and its files', () => {
+    const { outer, inner } = twoFolders();
+    const day = '2026-11-20';
+    publish(inner, 'canonical', `${day}T12:00:00.000Z`);
+    // As after switching git branches: the PDF is there, its entry is on the other branch.
+    const theirs = path.join(outer.root, 'palimtex', 'build', 'archive', day, 'BLD-000001');
+    fs.mkdirSync(theirs, { recursive: true });
+    fs.writeFileSync(path.join(theirs, 'manuscript.pdf'), 'the other branch’s PDF');
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    expect(fs.readFileSync(path.join(theirs, 'manuscript.pdf'), 'utf8')).toBe(
+      'the other branch’s PDF',
+    );
+    expect(folder!.numbers).toContainEqual({
+      was: 'BLD-000001',
+      now: 'BLD-system-000002'.replace('system', 'palimtexrend'),
+    });
+  });
+
+  it('the last output of a build that nothing records comes over', () => {
+    const { outer, inner } = twoFolders();
+    const { pdfPath } = writePdf(inner);
+    const kept = keepUnrecordedBuildOutput(inner.root, inner.doc, 'canonical', {
+      pdfName: 'main.pdf',
+      pdfPath,
+    });
+    merged(consolidateNestedPalimtex(outer.root));
+    const here = path.join(
+      outer.root,
+      'palimtex/build/latest',
+      rootStorageKey(`${INNER}/main.tex`),
+      'canonical/main.pdf',
+    );
+    expect(fs.existsSync(kept.pdfPath!)).toBe(false);
+    expect(fs.readFileSync(here)).toEqual(fs.readFileSync(pdfPath));
+  });
+
+  it('entries that could not be seen before are mentioned', () => {
+    const { outer, inner } = twoFolders({ inner: 'per-user' });
+    fill(inner, ['comment', 'comment', 'comment']);
+    const users = path.join(inner.root, 'palimtex', 'history', 'users');
+    const [file] = fs.readdirSync(users).filter((name) => name.endsWith('.jsonl'));
+    // A sync client's second copy that went on differently: one entry has a number twice.
+    const text = fs.readFileSync(path.join(users, file!), 'utf8');
+    fs.writeFileSync(
+      path.join(users, file!.replace('.jsonl', ' (1).jsonl')),
+      text.replace('Inner comment', 'Inner remark'),
+    );
+    const [plan] = planInnerFolders(outer.root);
+    expect(plan!.notes).toEqual([
+      'An entry of its history had the number of another one and could not be seen before either; the folder put aside still has it.',
+    ]);
+  });
+
+  it('the current PDF of a paper of both folders is its newest', () => {
+    const { outer, inner } = twoFolders({ samePaper: true });
+    publish(outer, 'canonical', '2026-11-20T12:00:00.000Z');
+    publish(inner, 'canonical', '2026-11-22T12:00:00.000Z');
+    merged(consolidateNestedPalimtex(outer.root));
+    const newest = listPdfBuilds(outer.root)[0]!;
+    expect(newest.mergedFrom?.folder).toBe(INNER);
+    expect(readPdfBuildPointer(outer.root, `${INNER}/main.tex`, 'canonical')).toMatchObject({
+      buildId: newest.buildId,
+    });
+  });
+
+  it('PDFs from before notes were saved in them come over; one this project has stays', () => {
+    const { outer, inner } = twoFolders();
+    const backups = (root: string) => path.join(root, 'palimtex', 'state', 'pdf-backups');
+    const names = ['0123456789ab-letter.pdf', 'ba9876543210-map.pdf'] as const;
+    for (const root of [outer.root, inner.root]) fs.mkdirSync(backups(root), { recursive: true });
+    for (const name of names) fs.writeFileSync(path.join(backups(inner.root), name), 'inner');
+    fs.writeFileSync(path.join(backups(outer.root), names[1]), 'outer');
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    const read = (name: string) => fs.readFileSync(path.join(backups(outer.root), name), 'utf8');
+    expect(names.map(read)).toEqual(['inner', 'outer']);
+    expect(folder!.notes).toEqual([
+      'Both folders kept a copy of map.pdf from before notes were saved in it: this project’s stays, the other is in the folder put aside.',
+    ]);
+  });
+
+  it('a Proposed PDF still matches the suggestions it shows', () => {
+    const { outer, inner } = twoFolders();
+    fill(outer, ['suggestion', 'reject']);
+    fill(inner, ['suggestion', 'suggestion']);
+    const waiting = [...readCurrentState(inner.root).revisions.values()];
+    const buildId = publish(inner, 'proposed', undefined, computeProposalFingerprint(waiting));
+    expect(getPdfBuildStatus(inner.root, buildId).matchesCurrentProposal).toBe(true);
+    merged(consolidateNestedPalimtex(outer.root));
+    const [build] = listPdfBuilds(outer.root);
+    expect(build!.proposalFingerprint).not.toBe(computeProposalFingerprint(waiting));
+    expect(getPdfBuildStatus(outer.root, build!.buildId).matchesCurrentProposal).toBe(true);
+  });
+
+  it('a reply and an accept are shown after a merge, though an entry before was dated a year ahead', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.parse('2026-11-20T09:00:00.000Z');
+    const { outer, inner } = twoFolders();
+    let minutes = 0;
+    const later = (step: string, project: Seeded, ahead = 0) => {
+      vi.setSystemTime(start + (minutes += 1) * 60_000 + ahead);
+      STEPS[step]!(project);
+    };
+    for (const project of [outer, inner]) {
+      later('suggestion', project);
+      later('comment', project, 365 * 86_400_000);
+      later('comment', project);
+      later('suggestion', project);
+    }
+    vi.setSystemTime(start + 60 * 60_000);
+    merged(consolidateNestedPalimtex(outer.root));
+    const { comments, revisions } = readCurrentState(outer.root);
+    let n = 0;
+    for (const { commentId } of comments.values()) {
+      vi.setSystemTime(start + (61 + (n += 1)) * 60_000);
+      replyComment(outer.root, person('ada'), commentId, `Reply to ${commentId}`);
+    }
+    for (const { revisionId } of revisions.values()) {
+      vi.setSystemTime(start + (61 + (n += 1)) * 60_000);
+      rejectRevision(outer.root, person('ada'), revisionId, 'Not this one');
+    }
+    const after = readCurrentState(outer.root);
+    expect([...after.comments.values()].map((comment) => comment.replies.length)).toEqual(
+      [...comments.values()].map((comment) => comment.replies.length + 1),
+    );
+    expect(new Set([...after.revisions.values()].map(({ status }) => status))).toEqual(
+      new Set(['rejected']),
+    );
+  });
+});
+
+describe('folders as people have them', () => {
+  /** A project around a paper in `folder`. */
+  function paperIn(folder: string): Pair {
+    const root = tempDir();
+    copyFixture('basic-paper', root);
+    const innerRoot = copyFixture('basic-paper', path.join(root, ...folder.split('/')));
+    const doc = { doc: 'main.tex', section: 'sections/introduction.tex' };
+    return {
+      inner: setUpProject(innerRoot, { label: 'Inner', historyMode: 'single', ...doc }),
+      outer: setUpProject(root, { label: 'Outer', historyMode: 'single', ...doc }),
+    };
+  }
+
+  it('a folder in any script is put aside under a name one can read', () => {
+    const { outer, inner } = paperIn('论文/港口 2026');
+    fill(outer, ['comment']);
+    fill(inner, ['comment', 'original', 'day']);
+    const before = together(seen(outer.root), seen(inner.root, '论文/港口 2026'));
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    expect(folder!.setAside).toMatch(/^palimtex\/merged-folders\/论文-港口-2026-\d{4}-\d\d-\d\d$/);
+    expectAll(before, outer.root);
+  });
+
+  it('a copy of the project kept inside it is recognised, never offered, and not merged', () => {
+    const { outer } = twoFolders();
+    fs.rmSync(path.join(outer.root, 'papers'), { recursive: true });
+    fill(outer, ['comment', 'suggestion', 'day']);
+    const copy = path.join(outer.root, 'old version');
+    const files = path.join(tempDir(), 'copy');
+    fs.cpSync(outer.root, files, { recursive: true });
+    fs.renameSync(files, copy);
+    fill(outer, ['comment']);
+    const [plan] = planInnerFolders(outer.root);
+    expect(plan).toMatchObject({
+      staysThere: true,
+      refused: 'old version/ is a copy of this project, and its comments are this project’s own',
+    });
+    expect(planProjectLayout(outer.root)).toMatchObject({ changes: [], innerFoldersLeft: [] });
+    const before = tree(outer.root);
+    expect(consolidateNestedPalimtex(outer.root).merged).toEqual([]);
+    expect(tree(outer.root)).toEqual(before);
+    // Also when somebody went on in it.
+    fill({ ...outer, root: copy }, ['comment']);
+    expect(planInnerFolders(outer.root)[0]!.refused).toBe(
+      'old version/ is a copy of this project, and its comments are this project’s own (one entry was added to the copy since)',
+    );
+  });
+
+  it('two merges at the same moment merge once', () => {
+    const { outer, inner } = twoFolders();
+    fill(outer, ['comment']);
+    fill(inner, ['comment']);
+    const before = expected({ outer, inner });
+    // The second starts when the first has found the inner folder, and is done before it.
+    let second: ConsolidateResult | undefined;
+    const first = consolidateNestedPalimtex(outer.root, {
+      onStep: () => (second ??= consolidateNestedPalimtex(outer.root)),
+    });
+    expect(merged(second!)).toHaveLength(1);
+    expect(first).toMatchObject({ merged: [], refused: [], mergedMeanwhile: [INNER] });
+    expect(fs.existsSync(path.join(inner.root, 'palimtex'))).toBe(false);
+    expect(fs.readdirSync(path.join(outer.root, 'palimtex/merged-folders'))).toHaveLength(1);
+    expect(readCurrentState(outer.root).mergedFolders).toHaveLength(1);
+    expectAll(before, outer.root);
+  });
+
+  it('a history somebody is writing in is said in plain words', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    const state = path.join(outer.root, 'palimtex', 'state');
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'events.lock'), JSON.stringify({ pid: process.pid }));
+    const before = tree(outer.root);
+    expect(consolidateNestedPalimtex(outer.root).refused).toEqual([
+      {
+        folder: INNER,
+        reason: 'PalimTeX is writing in one of the two folders right now; try again in a moment',
+      },
+    ]);
+    expect(tree(outer.root)).toEqual(before);
+  });
+
+  it('a merge that does not happen leaves no empty folder, one that was killed no unfinished file', () => {
+    const { outer, inner } = twoFolders({ samePaper: true });
+    fill(inner, ['day', 'original', 'picture', 'session']);
+    const folders = () =>
+      fs
+        .readdirSync(outer.root, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(entry.parentPath, entry.name))
+        .sort();
+    const before = folders();
+    const stopped = consolidateNestedPalimtex(outer.root, {
+      onStep: (step) => {
+        if (step.startsWith('session')) throw new Error('stopped');
+      },
+    });
+    expect(stopped.refused).toHaveLength(1);
+    expect(folders()).toEqual(before);
+
+    // What a merge that was killed was writing.
+    const waiting = path.join(outer.root, 'palimtex/state', 'merging-papers-harbour');
+    fs.mkdirSync(waiting, { recursive: true });
+    fs.writeFileSync(path.join(waiting, '0123abcd'), 'half');
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    const users = path.join(outer.root, 'palimtex/history/users');
+    const twin = tempDir();
+    fs.cpSync(outer.root, twin, { recursive: true });
+    merged(consolidateNestedPalimtex(twin));
+    const [name] = fs
+      .readdirSync(path.join(twin, 'palimtex/history/users'))
+      .filter((file) => /^merged-.*\.jsonl$/.test(file));
+    fs.mkdirSync(users, { recursive: true });
+    fs.writeFileSync(path.join(users, `${name}.tmp-${dead}-0123abcd`), '{"half');
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(Object.keys(tree(outer.root)).filter((file) => /tmp-|merging-/.test(file))).toEqual([]);
+  });
+
+  it('second copies of a day’s record, made by a sync client, come over with what they name', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['day']);
+    const daily = path.join(inner.root, 'palimtex/snapshots/daily');
+    const [file] = Object.keys(tree(daily));
+    const copy = file!.replace('.json', ' (1).json');
+    fs.copyFileSync(path.join(daily, file!), path.join(daily, copy));
+    merged(consolidateNestedPalimtex(outer.root));
+    const here = path.join(
+      outer.root,
+      'palimtex/snapshots/daily',
+      rootStorageKey(`${INNER}/main.tex`),
+      path.basename(copy),
+    );
+    expect(JSON.parse(fs.readFileSync(here, 'utf8'))).toMatchObject({
+      rootTex: `${INNER}/main.tex`,
+      mergedFrom: INNER,
+    });
+  });
+});
+
+describe('tidying with a PalimTeX folder further down that is not merged', () => {
+  for (const [shape, dir] of [
+    ['an older version’s', 'rendered_pdfs/archive/2026-11-20'],
+    ['today’s', 'rendered_pdfs'],
+  ] as const) {
+    it(`leaves its PDFs where they are (${shape} shape)`, () => {
+      const { outer, inner } = twoFolders({ samePaper: true });
+      const buildId = publish(inner, 'canonical', '2026-11-20T12:00:00.000Z');
+      const { pdfRelPath } = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts;
+      const place = path.join(inner.root, ...dir.split('/'));
+      fs.mkdirSync(place, { recursive: true });
+      fs.copyFileSync(path.join(inner.root, pdfRelPath!), path.join(place, 'main.pdf'));
+      if (shape !== 'today’s') {
+        // Recorded there, as versions before 2026-12-08 did.
+        fs.rmSync(path.join(inner.root, pdfRelPath!));
+        transact(inner.root, person('mira'), () => [
+          {
+            type: 'pdf.artifacts_relocated',
+            payload: { moveId: 'older', builds: [{ buildId, pdfRelPath: `${dir}/main.pdf` }] },
+          },
+        ]);
+      }
+      const before = tree(inner.root);
+      const pdfs = seen(inner.root, INNER).pdfs;
+      applyProjectLayout(outer.root, person('mira'), { mergeInnerFolders: false });
+      expect(tree(inner.root)).toEqual(before);
+      merged(consolidateNestedPalimtex(outer.root));
+      expect(lost({ pdfs } as Seen, seen(outer.root))).toEqual({});
+    });
+  }
 });
 
 describe('who starts a merge', () => {

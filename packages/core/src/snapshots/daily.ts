@@ -121,12 +121,8 @@ export function listDailyTextVersions(root: string, rootTex?: string): DailyText
 
 /** How many days' records there are: more than are listed when one of them cannot be read. */
 export function countDayFiles(root: string): number {
-  const dir = dailyVersionsDir(root);
-  if (!fs.existsSync(dir)) return 0;
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .flatMap((entry) => fs.readdirSync(path.join(dir, entry.name)))
+  return dayFolders(root)
+    .flatMap((dir) => fs.readdirSync(dir))
     .filter((name) => DAY_FILE.test(name)).length;
 }
 
@@ -174,11 +170,14 @@ export function removeDailyTextVersion(root: string, version: DailyTextVersion):
 }
 
 /**
- * Record a version taken in a merged inner folder (its snapshot is stored here already). A day
- * this project has another version for keeps both. Returns the file written, if any. The caller
- * holds the snapshots lock.
+ * The record of a version taken in a merged inner folder (its snapshot is stored here already), as
+ * this project keeps it: its file and text, none when that version of the day is here. A day this
+ * project has another version for keeps both. The caller holds the snapshots lock, and writes it.
  */
-export function adoptDailyTextVersion(root: string, version: DailyTextVersion): string | undefined {
+export function adoptedDay(
+  root: string,
+  version: DailyTextVersion,
+): { file: string; text: string } | undefined {
   const record = { ...version };
   delete record.besideAnother; // How it was filed there says nothing of here.
   const known = listDailyTextVersions(root, version.rootTex).filter(
@@ -189,9 +188,29 @@ export function adoptDailyTextVersion(root: string, version: DailyTextVersion): 
     ...record,
     ...(fs.existsSync(pointerFile(root, record)) ? { besideAnother: true } : {}),
   };
-  const file = pointerFile(root, adopted);
-  writeFileAtomicSync(file, `${JSON.stringify(adopted, null, 2)}\n`);
-  return file;
+  return { file: pointerFile(root, adopted), text: `${JSON.stringify(adopted, null, 2)}\n` };
+}
+
+/** A sync client's second copies of days' records ("2026-12-20 (1).json"), by their names. */
+export function listDayCopies(root: string): Array<{ name: string; version: DailyTextVersion }> {
+  return dayFolders(root).flatMap((dir) =>
+    fs.readdirSync(dir).flatMap((name) => {
+      const date = /^(\d{4}-\d{2}-\d{2}).+\.json$/.exec(name)?.[1];
+      if (!date || DAY_FILE.test(name)) return [];
+      const version = parsePointer(fs.readFileSync(path.join(dir, name), 'utf8'), date);
+      return version ? [{ name, version }] : [];
+    }),
+  );
+}
+
+/** Each document's folder of days' records. */
+function dayFolders(root: string): string[] {
+  const dir = dailyVersionsDir(root);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(dir, entry.name));
 }
 
 /**

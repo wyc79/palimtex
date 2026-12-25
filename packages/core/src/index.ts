@@ -166,6 +166,7 @@ export {
   type TexGraph,
   type TexGraphFile,
 } from './project/index.js';
+export { changedNumbers } from './consolidate/history.js';
 export {
   consolidateNestedPalimtex,
   planInnerFolders,
@@ -175,16 +176,18 @@ export {
   type InnerFolderPlan,
   type MergedInnerFolder,
   type NumberChange,
+  type PlanInnerFoldersOptions,
 } from './consolidate/index.js';
 export {
   describeFormerNumber,
   describeInnerFolder,
   describeMergedFolder,
+  describeMergedMeanwhile,
   describeNotMerged,
   describeNumber,
-  numberNow,
-  othersOnceNumbered,
+  meaningsOf,
   summarizeInnerFolder,
+  type NumberMeaning,
 } from './consolidate/describe.js';
 export {
   OpError,

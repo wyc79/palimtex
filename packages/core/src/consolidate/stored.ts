@@ -7,8 +7,9 @@ import type { PdfBuildRecord } from '../pdf/builds.js';
 import { type BlobKind, blobsDir, findBlob, readBlob, storeBlob } from '../snapshots/blobs.js';
 import {
   type DailyTextVersion,
-  adoptDailyTextVersion,
+  adoptedDay,
   listDailyTextVersions,
+  listDayCopies,
 } from '../snapshots/daily.js';
 import {
   type SourceSnapshotFile,
@@ -17,28 +18,13 @@ import {
   readSnapshotFile,
 } from '../snapshots/index.js';
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
+import { sha256 } from '../util/hash.js';
 import { fromProjectRel, rootStorageKey } from '../util/paths.js';
 import { type RemapContext, archivedPdf, pathFromOuter, remapRecord } from './remap.js';
-
-/**
- * The files an inner PalimTeX folder keeps (stored versions, PDFs, staged pictures), copied into
- * the outer project's. Every copy is compared with what it was made from before it gets its name;
- * nothing of the inner folder is changed, and nothing there is written over in the outer one, so a
- * copy that was interrupted is simply made again.
- */
-export interface FileCarrier {
-  innerRoot: string;
-  outerRoot: string;
-  /** Told of every file or folder put in place (tests stop a merge there). */
-  placed: (what: string) => void;
-  /** What this merge added so far, to take away again when nothing is merged. */
-  added: string[];
-}
 
 /** Whether two files hold the same bytes. */
 const sameBytes = (a: string, b: string): boolean =>
   fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b));
-const beside = (target: string) => `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
 
 export function filesIn(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -49,31 +35,142 @@ export function filesIn(dir: string): string[] {
 }
 
 /** Whether every file of `from` is in `to` with the same bytes. */
-export function holdsSameFiles(from: string, to: string): boolean {
+function holdsSameFiles(from: string, to: string): boolean {
   return filesIn(from).every((rel) => {
     const copy = path.join(to, rel);
     return fs.existsSync(copy) && sameBytes(copy, path.join(from, rel));
   });
 }
 
-/** Copy a file or folder that is not there yet: beside its place, compared, then given its name. */
-function copyTo(carrier: FileCarrier, from: string, to: string): void {
-  const temp = beside(to);
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  try {
-    if (fs.statSync(from).isDirectory()) {
-      fs.cpSync(from, temp, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-      if (!holdsSameFiles(from, temp)) throw new Error(`${from} changed while it was copied`);
-    } else {
-      fs.copyFileSync(from, temp, fs.constants.COPYFILE_FICLONE);
-      if (!sameBytes(from, temp)) throw new Error(`${from} changed while it was copied`);
-    }
-    renameWithWindowsRetrySync(temp, to);
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
+/**
+ * Copies the files an inner PalimTeX folder keeps (stored versions, PDFs, staged pictures) into the
+ * outer project's. Every copy is made in a waiting folder and compared with what it was made from
+ * before it gets its place; nothing of the inner folder is changed, and nothing in the outer one is
+ * written over. So a copy that was interrupted is simply made again, and what it left is in the
+ * waiting folder, which the next merge empties.
+ */
+export class FileCarrier {
+  private readonly added: string[] = [];
+  private readonly madeFolders: string[] = [];
+
+  constructor(
+    readonly innerRoot: string,
+    readonly outerRoot: string,
+    /** In the outer `palimtex/state/`, for this merge only. */
+    readonly waiting: string,
+    /** Told of every file or folder put in place (tests stop a merge there). */
+    readonly placed: (what: string) => void,
+  ) {}
+
+  /** A name in the waiting folder. */
+  aside(): string {
+    this.folder(this.waiting);
+    return path.join(this.waiting, randomUUID().slice(0, 8));
   }
-  carrier.added.push(to);
-  carrier.placed(to);
+
+  private folder(dir: string): void {
+    const first = fs.mkdirSync(dir, { recursive: true });
+    if (first) this.madeFolders.push(first);
+  }
+
+  /** Give a finished file or folder its place. */
+  place(ready: string, to: string): void {
+    this.folder(path.dirname(to));
+    renameWithWindowsRetrySync(ready, to);
+    this.added.push(to);
+    this.placed(to);
+  }
+
+  /** Copy a file or folder; `extra` is a file that belongs in the folder too, by its name there. */
+  copy(from: string, to: string, extra?: { from: string; name: string }): void {
+    const temp = this.aside();
+    const mode = fs.constants.COPYFILE_FICLONE;
+    const isFolder = fs.statSync(from).isDirectory();
+    if (isFolder) fs.cpSync(from, temp, { recursive: true, mode });
+    else fs.copyFileSync(from, temp, mode);
+    let same = isFolder ? holdsSameFiles(from, temp) : sameBytes(from, temp);
+    if (extra) {
+      const there = path.join(temp, extra.name);
+      fs.copyFileSync(extra.from, there, mode);
+      same = same && sameBytes(extra.from, there);
+    }
+    if (!same) throw new Error(`${from} changed while it was copied`);
+    this.place(temp, to);
+  }
+
+  text(to: string, text: string): void {
+    const temp = this.aside();
+    fs.writeFileSync(temp, text, 'utf8');
+    this.place(temp, to);
+  }
+
+  /** What was put in place stays, whatever happens next. */
+  keep(): void {
+    this.added.length = 0;
+  }
+
+  /** Take everything away again: nothing is merged. */
+  takeBack(): void {
+    for (const file of this.added.reverse()) fs.rmSync(file, { recursive: true, force: true });
+    this.empty();
+    for (const dir of this.madeFolders.reverse()) {
+      if (fs.existsSync(dir) && filesIn(dir).length === 0) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  /** Empty the waiting folder. */
+  empty(): void {
+    fs.rmSync(this.waiting, { recursive: true, force: true });
+  }
+}
+
+/** Folders of a store whose files a merge does not need: scratch, and what is only for a moment. */
+const NOT_NEEDED = new Set(['build/work', 'build/current', 'state/viewers']);
+
+/**
+ * A file of an inner folder that is there but cannot be opened now (no permission, a cloud file
+ * that does not download), and why: it must not pass for one that is damaged, or not there.
+ */
+export function unopenedFile(store: string): { file: string; error: unknown } | undefined {
+  const walk = (dir: string, rel: string): { file: string; error: unknown } | undefined => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      return { file: rel, error };
+    }
+    for (const entry of entries) {
+      const inside = rel ? `${rel}/${entry.name}` : entry.name;
+      if (NOT_NEEDED.has(inside) || entry.name.endsWith('.lock')) continue;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const found = walk(file, inside);
+        if (found) return found;
+        continue;
+      }
+      const error = openingFails(file);
+      if (error !== undefined) return { file: inside, error };
+    }
+    return undefined;
+  };
+  return walk(store, '');
+}
+
+/** Why a file cannot be opened and read; undefined when it can. */
+export function openingFails(file: string): unknown {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      fs.readSync(fd, Buffer.alloc(1), 0, 1, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return undefined;
+  } catch (error) {
+    return error;
+  }
 }
 
 const snapshotsDir = (root: string) => path.join(root, 'palimtex', 'snapshots');
@@ -92,30 +189,49 @@ const filesOf = (root: string, snapshotId: string): SourceSnapshotFile[] => {
   return [...(manifest?.files ?? []), ...(manifest?.binaryFiles ?? [])];
 };
 
-/** Every stored version (its list of files) and the files they name, each stored once. */
+/** The stored files of an inner folder, by the hash their name gives. */
+function blobsOf(root: string): Array<{ name: string; digest: string }> {
+  const dir = blobsDir(root);
+  return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).flatMap((name) => {
+    const digest = /^([a-f0-9]{64})(?:\.gz)?$/.exec(name)?.[1];
+    return digest ? [{ name, digest }] : [];
+  });
+}
+
+/** A stored file of the outer project that the inner folder has too and that cannot be opened now. */
+export function unopenedHere(innerRoot: string, outerRoot: string): string | undefined {
+  return blobsOf(innerRoot)
+    .map(({ digest }) => findBlob(outerRoot, digest))
+    .find((file): file is string => file !== null && openingFails(file) !== undefined);
+}
+
+/**
+ * Every stored version (its list of files) and the files they name, each stored once. Every file
+ * can be opened ({@link unopenedFile}): one that is not what its name says is damaged. It is left
+ * where it is, since a damaged file under that name would spoil the same words stored here later;
+ * the versions it belongs to come over as they are, and {@link damagedVersions} names them.
+ */
 export function carryVersions(carrier: FileCarrier): void {
   const { innerRoot, outerRoot } = carrier;
-  const blobs = blobsDir(innerRoot);
-  for (const name of fs.existsSync(blobs) ? fs.readdirSync(blobs) : []) {
-    const digest = name.replace(/\.gz$/, '');
-    // One that no longer holds what its name says could not be opened before either.
-    if (findBlob(outerRoot, digest) || !readBlob(innerRoot, digest)) continue;
-    copyTo(carrier, path.join(blobs, name), path.join(blobsDir(outerRoot), name));
+  for (const { name, digest } of blobsOf(innerRoot)) {
+    if (!readBlob(innerRoot, digest)) continue;
+    const mine = findBlob(outerRoot, digest);
+    if (mine && readBlob(outerRoot, digest)) continue;
+    // The outer project's copy of it is damaged: mended by the good one.
+    if (mine) fs.rmSync(mine);
+    carrier.copy(path.join(blobsDir(innerRoot), name), path.join(blobsDir(outerRoot), name));
   }
   for (const snapshotId of snapshotIds(innerRoot)) {
     const from = path.join(snapshotsDir(innerRoot), snapshotId);
     const to = path.join(snapshotsDir(outerRoot), snapshotId);
-    if (!fs.existsSync(to)) copyTo(carrier, from, to);
+    if (!fs.existsSync(to)) carrier.copy(from, to);
     else if (
       !getSourceSnapshot(outerRoot, snapshotId) &&
       getSourceSnapshot(innerRoot, snapshotId)
     ) {
-      // The outer project's list of the same version is damaged: kept beside, and mended.
-      const manifest = path.join(to, 'manifest.json');
-      if (fs.existsSync(manifest)) fs.renameSync(manifest, beside(`${manifest}.damaged`));
-      copyTo(carrier, path.join(from, 'manifest.json'), manifest);
-      // Mended either way: nothing to take away again.
-      carrier.added.pop();
+      // As above, for the list of a version's files.
+      fs.rmSync(path.join(to, 'manifest.json'), { force: true });
+      carrier.copy(path.join(from, 'manifest.json'), path.join(to, 'manifest.json'));
     }
     // The same version, stored whole in one folder only.
     for (const file of filesOf(innerRoot, snapshotId)) {
@@ -125,6 +241,19 @@ export function carryVersions(carrier: FileCarrier): void {
       if (data) storeBlob(outerRoot, data, kind);
     }
   }
+}
+
+/** Stored versions that cannot be opened whole, each with the files that cannot be read. */
+export function damagedVersions(root: string): Map<string, string[]> {
+  const damaged = new Map<string, string[]>();
+  for (const snapshotId of snapshotIds(root)) {
+    if (!getSourceSnapshot(root, snapshotId)) damaged.set(snapshotId, []);
+    const files = filesOf(root, snapshotId)
+      .map((file) => file.relPath)
+      .filter((relPath) => !readSnapshotFile(root, snapshotId, relPath));
+    if (files.length > 0) damaged.set(snapshotId, files);
+  }
+  return damaged;
 }
 
 /** Stored versions of the inner folder that open there and not, or not the same, in the outer one. */
@@ -141,20 +270,41 @@ export function versionsNotCarried({ innerRoot, outerRoot }: FileCarrier): strin
 
 /** The inner folder's daily text versions, as the outer project's. */
 export function daysFromOuter(ctx: RemapContext, actor: EventActor): DailyTextVersion[] {
-  return listDailyTextVersions(ctx.innerRoot).map((version) => ({
-    ...version,
-    rootTex: pathFromOuter(ctx, version.rootTex, actor),
-    compileRootRelPath: pathFromOuter(ctx, version.compileRootRelPath, actor),
-    mergedFrom: path.posix.join(ctx.folder, version.mergedFrom ?? ''),
-  }));
+  return listDailyTextVersions(ctx.innerRoot).map((version) => fromOuter(ctx, version, actor));
 }
+
+const fromOuter = (
+  ctx: RemapContext,
+  version: DailyTextVersion,
+  actor: EventActor,
+): DailyTextVersion => ({
+  ...version,
+  rootTex: pathFromOuter(ctx, version.rootTex, actor),
+  compileRootRelPath: pathFromOuter(ctx, version.compileRootRelPath, actor),
+  mergedFrom: path.posix.join(ctx.folder, version.mergedFrom ?? ''),
+});
 
 export function carryDays(carrier: FileCarrier, days: readonly DailyTextVersion[]): void {
   for (const day of days) {
-    const file = adoptDailyTextVersion(carrier.outerRoot, day);
-    if (!file) continue;
-    carrier.added.push(file);
-    carrier.placed(file);
+    const adopted = adoptedDay(carrier.outerRoot, day);
+    if (adopted) carrier.text(adopted.file, adopted.text);
+  }
+}
+
+/**
+ * A sync client's second copies of a day's record ("2026-12-20 (1).json"): they are not listed, but
+ * they name versions that nothing else may name.
+ */
+export function carryDayCopies(carrier: FileCarrier, ctx: RemapContext, actor: EventActor): void {
+  for (const { name, version } of listDayCopies(ctx.innerRoot)) {
+    const day = fromOuter(ctx, version, actor);
+    const text = `${JSON.stringify(day, null, 2)}\n`;
+    const dir = path.join(snapshotsDir(ctx.outerRoot), 'daily', rootStorageKey(day.rootTex));
+    let to = path.join(dir, name);
+    if (fs.existsSync(to) && fs.readFileSync(to, 'utf8') !== text) {
+      to = path.join(dir, `${path.basename(name, '.json')} ${sha256(text).slice(0, 8)}.json`);
+    }
+    if (!fs.existsSync(to)) carrier.text(to, text);
   }
 }
 
@@ -176,7 +326,7 @@ export function carryPictures(carrier: FileCarrier, slug: string): Map<string, s
         `palimtex/staging/assets/${path.basename(target)}`,
       );
     }
-    if (!fs.existsSync(target)) copyTo(carrier, path.join(from, name), target);
+    if (!fs.existsSync(target)) carrier.copy(path.join(from, name), target);
   }
   return renamed;
 }
@@ -188,7 +338,7 @@ export function carryNotesBackups(carrier: FileCarrier): string[] {
   for (const name of filesIn(dir(carrier.innerRoot))) {
     const from = path.join(dir(carrier.innerRoot), name);
     const to = path.join(dir(carrier.outerRoot), name);
-    if (!fs.existsSync(to)) copyTo(carrier, from, to);
+    if (!fs.existsSync(to)) carrier.copy(from, to);
     else if (!sameBytes(from, to)) left.push(name);
   }
   return left;
@@ -206,7 +356,7 @@ export function carryLatestOutput(
   for (const doc of documents) {
     const from = dir(ctx.innerRoot, doc);
     const to = dir(ctx.outerRoot, pathFromOuter(ctx, doc, actor));
-    if (fs.existsSync(from) && !fs.existsSync(to)) copyTo(carrier, from, to);
+    if (fs.existsSync(from) && !fs.existsSync(to)) carrier.copy(from, to);
   }
 }
 
@@ -223,27 +373,18 @@ export function buildFiles(innerRoot: string, build: PdfBuildRecord): BuildFiles
   return { dir, ...(pdf && fs.existsSync(pdf) ? { pdf } : {}) };
 }
 
-/** A build's files copied beside, ready to be given the place its new number names. */
-export function prepareBuild(carrier: FileCarrier, build: PdfBuildRecord, waiting: string): void {
+const readyBuild = (carrier: FileCarrier, build: PdfBuildRecord) =>
+  path.join(carrier.waiting, 'pdfs', build.buildId);
+
+/** A build's files copied to the waiting folder, ready for the place its new number names. */
+export function prepareBuild(carrier: FileCarrier, build: PdfBuildRecord): void {
   const files = buildFiles(carrier.innerRoot, build);
-  const target = path.join(waiting, build.buildId);
-  if (!files || fs.existsSync(target)) return;
-  const temp = beside(target);
-  try {
-    fs.cpSync(files.dir, temp, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-    let copied = holdsSameFiles(files.dir, temp);
-    if (files.pdf && path.dirname(files.pdf) !== files.dir) {
-      // An older version kept it in the render folder: it moves in with its record.
-      const pdf = path.join(temp, 'manuscript.pdf');
-      fs.copyFileSync(files.pdf, pdf, fs.constants.COPYFILE_FICLONE);
-      copied = copied && sameBytes(files.pdf, pdf);
-    }
-    if (!copied) throw new Error(`the PDF of ${build.buildId} changed while it was copied`);
-    fs.renameSync(temp, target);
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
-  }
-  carrier.placed(target);
+  const ready = readyBuild(carrier, build);
+  if (!files || fs.existsSync(ready)) return;
+  // An older version kept the PDF in the render folder: it moves in with its record.
+  const { dir, pdf } = files;
+  const isElsewhere = pdf !== undefined && path.dirname(pdf) !== dir;
+  carrier.copy(dir, ready, isElsewhere ? { from: pdf, name: 'manuscript.pdf' } : undefined);
 }
 
 /** The record beside a stored PDF, under the build's new number (left as it is when damaged). */
@@ -285,18 +426,15 @@ export function placeBuild(
   carrier: FileCarrier,
   ctx: RemapContext,
   build: PdfBuildRecord,
-  waiting: string,
   actor: EventActor,
 ): void {
   if (buildCarried(ctx, build, actor)) return;
-  prepareBuild(carrier, build, waiting);
+  prepareBuild(carrier, build);
   const manifest = pathFromOuter(ctx, build.artifacts.manifestRelPath, actor);
   const target = path.dirname(fromProjectRel(ctx.outerRoot, manifest));
-  const ready = path.join(waiting, build.buildId);
+  const ready = readyBuild(carrier, build);
   writeManifest(ctx, ready, actor);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
   // Only a copy of this build that is not whole can be there: its number is in the history.
   fs.rmSync(target, { recursive: true, force: true });
-  renameWithWindowsRetrySync(ready, target);
-  carrier.placed(target);
+  carrier.place(ready, target);
 }

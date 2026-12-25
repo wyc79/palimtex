@@ -145,7 +145,7 @@ export async function tidyProjectFolders(
 ): Promise<boolean> {
   let plan: ProjectLayoutPlan;
   try {
-    plan = planProjectLayout(root);
+    plan = planProjectLayout(root, { openInnerFiles: true });
   } catch (error) {
     void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
     return false;

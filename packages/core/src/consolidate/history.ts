@@ -8,6 +8,8 @@ import {
   projectState,
   transact,
 } from '../events/index.js';
+import { inOrder } from '../events/order.js';
+import { SCHEMA_VERSION } from '../index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
 import { tempStagingDir } from '../sessions/index.js';
@@ -23,8 +25,13 @@ import { type RemapContext, Renumbering, idsNamedIn, remapEvents, remapRecord } 
 
 /** Whom work that nobody did is put down to, and what numbers are looked up as. */
 export const MERGER: EventActor = { kind: 'system', name: 'palimtex-consolidate' };
+/** A folder's path as one name, in whatever script it is written. */
 export const slugOf = (folder: string) =>
-  folder.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  folder
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(-60) || 'folder';
 
 export interface NumberChange {
   was: string;
@@ -106,7 +113,7 @@ export function draftMerge(
       perPerson: true,
     }),
     stagedNames: input.stagedNames,
-    manifestOf: (buildId) => inner.state.pdfBuilds.get(buildId)?.artifacts.manifestRelPath,
+    inner: inner.state,
     sessionDir: (sessionId) => tempStagingDir(outerRoot, sessionId),
   };
   const drafts = remapEvents(ctx, fresh);
@@ -127,6 +134,20 @@ export function draftMerge(
 
 const byKindAndNumber = (a: NumberChange, b: NumberChange) =>
   a.was.localeCompare(b.was, 'en', { numeric: true });
+
+/** The entries as they would be read together with the history there is; nothing is written. */
+export function asHistory(
+  events: readonly PalimtexEvent[],
+  drafts: readonly EventDraft[],
+): PalimtexEvent[] {
+  const written = drafts.map((draft, index) => ({
+    ...{ schemaVersion: SCHEMA_VERSION, seq: index + 1, streamId: 'merged' },
+    ...{ eventId: `merged-${index + 1}`, hash: `merged-${index + 1}`, prevHash: '' },
+    ...{ type: draft.type, at: draft.at!, actor: draft.actor!, payload: draft.payload },
+    origin: draft.origin!,
+  }));
+  return inOrder([...events, ...written]);
+}
 
 /** The numbers people use that changed (places in the text have numbers nobody sees). */
 export function changedNumbers(numbers: Iterable<[string, string]>): NumberChange[] {
@@ -217,7 +238,9 @@ export function checkHistory(
  */
 export function mergedHistoryFile(outerRoot: string, inner: Inner): { id: string; path: string } {
   const what = sha256(canonicalJson([inner.folder, inner.events.map((event) => event.hash)]));
-  const id = `merged-${slugOf(inner.folder).toLowerCase().slice(0, 40)}-${what.slice(0, 8)}`;
+  // It is in every entry's own number: plain letters, like a person's file.
+  const name = inner.folder.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const id = `merged-${name}-${what.slice(0, 8)}`.replace(/-{2,}/g, '-').slice(-60);
   return { id, path: path.join(outerRoot, 'palimtex', 'history', 'users', `${id}.jsonl`) };
 }
 

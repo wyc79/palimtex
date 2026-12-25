@@ -4,6 +4,7 @@ import { type PalimtexConfig, retentionSettings } from '../project/index.js';
 import type { ProjectRootConfig } from '../project/roots.js';
 import { type SubmissionProfile, submissionProfiles } from '../submission/profiles.js';
 import { canonicalJson } from '../util/canonical-json.js';
+import { slugOf } from './history.js';
 
 /**
  * The outer project's settings once an inner PalimTeX folder is part of it: its documents are
@@ -123,8 +124,9 @@ function addProfiles(
     if (mine.some((item) => canonicalJson(item) === canonicalJson(profile))) continue;
     let { name } = profile;
     if (names.has(name)) {
-      const slug = folder.replace(/[^A-Za-z0-9._-]+/g, '-').slice(-30);
-      name = `${name.slice(0, 25)}-${slug}`;
+      // Profile names are plain letters: they name the export folder.
+      const slug = slugOf(folder).replace(/[^A-Za-z0-9._-]+/g, '');
+      name = `${name.slice(0, 25)}-${slug.slice(-30) || 'merged'}`;
       if (names.has(name)) continue;
       changes.push(
         `The submission profile ${profile.name} of ${folder}/ is called ${name} here, as this project has another ${profile.name}.`,

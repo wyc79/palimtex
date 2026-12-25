@@ -5,6 +5,7 @@ import {
   type EventDraft,
   LockError,
   type ProjectedState,
+  isProcessAlive,
   projectState,
   readEvents,
   resolveHistoryMode,
@@ -29,7 +30,12 @@ import {
 import { MERGED_FOLDERS_DIR } from '../project/layout.js';
 import { scanRootCandidates } from '../project/roots.js';
 import type { SessionRecord } from '../revisions/types.js';
-import { carrySession, discardSessionCopy, sessionCarried } from '../sessions/index.js';
+import {
+  carrySession,
+  discardSessionCopy,
+  hasSessionCopy,
+  sessionCarried,
+} from '../sessions/index.js';
 import { countDayFiles, listDailyTextVersions } from '../snapshots/daily.js';
 import { SNAPSHOTS_LOCK } from '../snapshots/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -39,6 +45,7 @@ import { fromProjectRel, toPosix } from '../util/paths.js';
 import {
   MERGER,
   type NumberChange,
+  asHistory,
   changedNumbers,
   checkHistory,
   draftMerge,
@@ -52,17 +59,22 @@ import {
   type InnerFolderCounts,
   NO_COUNTS,
   NotMerged,
+  StaysThere,
+  asReason,
+  checkFiles,
   countInner,
   openSessions,
   readDir,
   readHistory,
   readInner,
+  refuseCopy,
 } from './inner.js';
 import { type RemapContext, remapRecord } from './remap.js';
 import { mergeSettings } from './settings.js';
 import {
-  type FileCarrier,
+  FileCarrier,
   buildCarried,
+  carryDayCopies,
   carryDays,
   carryLatestOutput,
   carryNotesBackups,
@@ -105,9 +117,11 @@ export interface InnerFolderPlan {
   notes: string[];
   /** Why it cannot be merged now; nothing else is meaningful then. */
   refused?: string;
+  /** It has its place there (a copy of this project, a repository of its own): never offered. */
+  staysThere?: true;
 }
 
-export interface MergedInnerFolder extends Omit<InnerFolderPlan, 'refused'> {
+export interface MergedInnerFolder extends Omit<InnerFolderPlan, 'refused' | 'staysThere'> {
   /**
    * Its records are in this project, but not everything could be finished (both folders are kept,
    * and merging again goes on): why.
@@ -122,6 +136,8 @@ export interface ConsolidateResult {
   importedEvents: number;
   merged: MergedInnerFolder[];
   refused: Array<{ folder: string; reason: string }>;
+  /** Folders another PalimTeX merged at the same moment. */
+  mergedMeanwhile: string[];
 }
 
 export interface ConsolidateOptions {
@@ -143,23 +159,55 @@ function placeAside(outerRoot: string, folder: string): string {
 const isTaken = (outerRoot: string, setAside: string) =>
   fs.existsSync(path.join(fromProjectRel(outerRoot, setAside), 'palimtex'));
 
-/** Run `fn` with nothing else writing to either folder. */
-function withBothLocked<T>(outerRoot: string, innerRoot: string, fn: () => T): T {
-  const locked = (root: string, lockName: string, inside: () => T) => () =>
-    withEventLock(root, inside, { lockName, timeoutMs: 10_000 });
-  const inner = locked(innerRoot, 'build-publish.lock', () =>
-    locked(innerRoot, 'events.lock', locked(innerRoot, SNAPSHOTS_LOCK, fn))(),
+/**
+ * Run `fn` with nothing else writing to either folder; undefined when the inner one is gone by
+ * then, merged by another PalimTeX that held the outer project's locks.
+ */
+function withBothLocked<T>(outerRoot: string, innerRoot: string, fn: () => T): T | undefined {
+  type Inside = () => T | undefined;
+  const locked =
+    (root: string, lockName: string, inside: Inside): Inside =>
+    () =>
+      withEventLock(root, inside, { lockName, timeoutMs: 10_000 });
+  const inner = locked(
+    innerRoot,
+    'build-publish.lock',
+    locked(innerRoot, 'events.lock', locked(innerRoot, SNAPSHOTS_LOCK, fn)),
   );
-  return locked(outerRoot, 'build-publish.lock', locked(outerRoot, SNAPSHOTS_LOCK, inner))();
+  const state = path.join(innerRoot, 'palimtex', 'state');
+  const ifThere: Inside = () => {
+    if (!isPalimtexRootDir(innerRoot)) return undefined;
+    const hadState = fs.existsSync(state);
+    try {
+      return inner();
+    } finally {
+      // Made for the locks only.
+      if (!hadState && fs.existsSync(state) && readDir(state).length === 0) fs.rmdirSync(state);
+    }
+  };
+  return locked(outerRoot, 'build-publish.lock', locked(outerRoot, SNAPSHOTS_LOCK, ifThere))();
+}
+
+export interface PlanInnerFoldersOptions {
+  /**
+   * False: go by the records only, without opening every stored file (at each start, where a
+   * synced folder would be downloaded for it). The merge itself always looks.
+   */
+  openFiles?: boolean;
 }
 
 /** What merging the inner PalimTeX folders of a project would do; changes nothing. */
-export function planInnerFolders(rootDir: string): InnerFolderPlan[] {
+export function planInnerFolders(
+  rootDir: string,
+  options: PlanInnerFoldersOptions = {},
+): InnerFolderPlan[] {
   const outerRoot = path.resolve(rootDir);
-  return findNestedPalimtexDirs(outerRoot).map((innerRoot) => planOne(outerRoot, innerRoot));
+  return findNestedPalimtexDirs(outerRoot).map((innerRoot) =>
+    planOne(outerRoot, innerRoot, options.openFiles !== false),
+  );
 }
 
-function planOne(outerRoot: string, innerRoot: string): InnerFolderPlan {
+function planOne(outerRoot: string, innerRoot: string, openFiles: boolean): InnerFolderPlan {
   const folder = toPosix(path.relative(outerRoot, innerRoot));
   const plan: InnerFolderPlan = {
     folder,
@@ -170,17 +218,16 @@ function planOne(outerRoot: string, innerRoot: string): InnerFolderPlan {
     notes: [],
   };
   try {
-    const inner = readInner(outerRoot, innerRoot);
-    const outerEvents = readHistory(outerRoot, 'this project');
-    const earlier = earlierMerges(outerEvents, inner);
-    const state = projectState(outerEvents);
-    const { ctx } = draftMerge(outerRoot, outerEvents, state, inner, {
+    const { inner, outerEvents, earlier } = readBoth(outerRoot, innerRoot);
+    const damaged = openFiles ? checkFiles(outerRoot, inner) : [];
+    const { ctx, drafts } = draftMerge(outerRoot, outerEvents, projectState(outerEvents), inner, {
       earlier,
       setAside: plan.setAside,
       projectId: '',
       stagedNames: new Map(),
     });
     const days = readDays(ctx);
+    checkHistory(ctx, inner, asHistory(outerEvents, drafts));
     const config = readOuterConfig(outerRoot);
     const historyMode = resolveHistoryMode(outerRoot);
     return {
@@ -190,11 +237,28 @@ function planOne(outerRoot: string, innerRoot: string): InnerFolderPlan {
       settings: config
         ? mergeSettings({ ...config, historyMode }, inner.config, folder, outerRoot).changes
         : [],
-      notes: inner.notes,
+      notes: [...inner.notes, ...damaged],
     };
   } catch (error) {
-    return { ...plan, refused: errorMessage(error) };
+    return {
+      ...plan,
+      refused: asReason(error),
+      ...(error instanceof StaysThere ? { staysThere: true } : {}),
+    };
   }
+}
+
+/** Both folders' records, or why they cannot be merged as they stand. */
+function readBoth(outerRoot: string, innerRoot: string) {
+  const inner = readInner(outerRoot, innerRoot);
+  const outerEvents = readHistory(outerRoot, 'this project');
+  refuseCopy(outerEvents, inner);
+  try {
+    readPaperNotes(outerRoot); // They take in the inner folder's.
+  } catch (error) {
+    throw new NotMerged(`the notes for agents of this project cannot be read (${asReason(error)})`);
+  }
+  return { inner, outerEvents, earlier: earlierMerges(outerEvents, inner) };
 }
 
 function readOuterConfig(outerRoot: string): PalimtexConfig | undefined {
@@ -216,23 +280,6 @@ function readDays(ctx: RemapContext): ReturnType<typeof daysFromOuter> {
   return days;
 }
 
-/** The outer project's own text files a merge changes, to be put back when it does not happen. */
-class Untouched {
-  private readonly texts: Array<[string, string | undefined]>;
-  constructor(files: string[]) {
-    this.texts = files.map((file) => [
-      file,
-      fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined,
-    ]);
-  }
-  putBack(): void {
-    for (const [file, text] of this.texts) {
-      if (text === undefined) fs.rmSync(file, { force: true });
-      else if (fs.readFileSync(file, 'utf8') !== text) writeFileAtomicSync(file, text);
-    }
-  }
-}
-
 function mergeOne(
   outerRoot: string,
   innerRoot: string,
@@ -240,19 +287,18 @@ function mergeOne(
 ): { merged: MergedInnerFolder; importedEvents: number } {
   const step = (name: string) => options.onStep?.(name);
   // Read under the locks: an agent or another window may have written since it was planned.
-  const inner = readInner(outerRoot, innerRoot);
-  const outerEvents = readHistory(outerRoot, 'this project');
-  const earlier = earlierMerges(outerEvents, inner);
+  const { inner, earlier } = readBoth(outerRoot, innerRoot);
+  const damaged = checkFiles(outerRoot, inner);
   const setAside =
     earlier.setAside && !isTaken(outerRoot, earlier.setAside)
       ? earlier.setAside
       : placeAside(outerRoot, inner.folder);
   const slug = slugOf(inner.folder);
   const waiting = path.join(outerRoot, 'palimtex', 'state', `merging-${slug}`);
-  const added: string[] = [];
-  const carrier: FileCarrier = { innerRoot, outerRoot, placed: step, added };
-  const untouched = new Untouched([path.join(outerRoot, 'palimtex', 'config.json')]);
-  const builds = [...inner.state.pdfBuilds.values()];
+  const carrier = new FileCarrier(innerRoot, outerRoot, waiting, step);
+  const configFile = path.join(outerRoot, 'palimtex', 'config.json');
+  const configBefore = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : undefined;
+  const historyFile = mergedHistoryFile(outerRoot, inner);
   const sessions: SessionRecord[] = [];
 
   let settings: string[] = [];
@@ -261,8 +307,9 @@ function mergeOne(
   let importedEvents = 0;
   let stopped: unknown;
   try {
-    fs.rmSync(waiting, { recursive: true, force: true });
-    readPaperNotes(outerRoot); // They take in the inner folder's at the end: said now if they cannot.
+    // What an interrupted merge left.
+    carrier.empty();
+    removeUnfinishedCopies(historyFile.path);
     // First what is kept: a cleanup after an interruption goes by the wider rules already.
     const outerConfig = ensureProjectIdentity(outerRoot);
     const merged = mergeSettings(
@@ -273,10 +320,7 @@ function mergeOne(
     );
     settings = merged.changes;
     if (canonicalJson(merged.config) !== canonicalJson(outerConfig)) {
-      writeFileAtomicSync(
-        path.join(outerRoot, 'palimtex', 'config.json'),
-        `${JSON.stringify(merged.config, null, 2)}\n`,
-      );
+      writeFileAtomicSync(configFile, `${JSON.stringify(merged.config, null, 2)}\n`);
     }
     step('settings');
     const draftInput = {
@@ -288,7 +332,7 @@ function mergeOne(
     step('pictures');
     carryVersions(carrier);
     step('versions');
-    for (const build of builds) prepareBuild(carrier, build, waiting);
+    for (const build of inner.state.pdfBuilds.values()) prepareBuild(carrier, build);
     step('PDFs copied');
 
     // Worked out on the history as it is under its lock, where numbers are given.
@@ -299,6 +343,7 @@ function mergeOne(
       drafted.ctx = ctx;
       importedEvents = draft.fresh.length;
       carryDays(carrier, readDays(ctx));
+      carryDayCopies(carrier, ctx, MERGER);
       step('days');
       if (importedEvents === 0 && earlier.setAside) return { drafts: [], check: () => undefined };
       // Before the entries that name them; a copy no entry names is replaced by the next session.
@@ -333,16 +378,19 @@ function mergeOne(
     });
   } catch (error) {
     // Once its history file is there it is merged, whatever failed right after that.
-    if (!drafted.ctx || !fs.existsSync(mergedHistoryFile(outerRoot, inner).path)) {
-      for (const file of added.reverse()) fs.rmSync(file, { recursive: true, force: true });
+    if (!drafted.ctx || !fs.existsSync(historyFile.path)) {
       for (const session of sessions) discardSessionCopy(outerRoot, session);
-      fs.rmSync(waiting, { recursive: true, force: true });
-      untouched.putBack();
-      throw error instanceof NotMerged ? error : new NotMerged(errorMessage(error));
+      carrier.takeBack();
+      if (configBefore === undefined) fs.rmSync(configFile, { force: true });
+      else if (fs.readFileSync(configFile, 'utf8') !== configBefore) {
+        writeFileAtomicSync(configFile, configBefore);
+      }
+      throw error;
     }
     stopped = error;
   }
   const ctx = drafted.ctx!;
+  carrier.keep();
 
   const merged: MergedInnerFolder = {
     folder: inner.folder,
@@ -350,16 +398,29 @@ function mergeOne(
     numbers: changedNumbers(ctx.numbers.numbers),
     settings,
     setAside,
-    notes: [...inner.notes],
+    notes: [...inner.notes, ...damaged],
   };
   try {
     if (stopped) throw stopped;
     step('history');
-    finishMerge(outerRoot, inner, ctx, carrier, waiting, merged, step);
+    finishMerge(outerRoot, inner, ctx, carrier, merged, step);
   } catch (error) {
-    merged.unfinished = errorMessage(error);
+    merged.unfinished = asReason(error);
   }
   return { merged, importedEvents };
+}
+
+/** Files a killed merge was writing: they never got their name. */
+function removeUnfinishedCopies(historyFile: string): void {
+  const names = [historyFile, path.join(historyFile, '..', '..', '..', 'config.json')];
+  for (const file of names) {
+    const dir = path.dirname(file);
+    const left = `${path.basename(file)}.tmp-`;
+    for (const name of readDir(dir).filter((item) => item.startsWith(left))) {
+      const pid = Number(name.slice(left.length).split('-')[0]);
+      if (!isProcessAlive(pid)) fs.rmSync(path.join(dir, name), { force: true });
+    }
+  }
 }
 
 /** Everything after the history: files under their new numbers, reading back, putting aside. */
@@ -368,13 +429,11 @@ function finishMerge(
   inner: Inner,
   ctx: RemapContext,
   carrier: FileCarrier,
-  waiting: string,
   merged: MergedInnerFolder,
   step: (name: string) => void,
 ): void {
   const builds = [...inner.state.pdfBuilds.values()];
-  for (const build of builds) placeBuild(carrier, ctx, build, waiting, MERGER);
-  fs.rmSync(waiting, { recursive: true, force: true });
+  for (const build of builds) placeBuild(carrier, ctx, build, MERGER);
   step('PDFs');
   const state = projectState(readEvents(outerRoot).events);
   pointAtNewest(outerRoot, state, new Set(builds.map((b) => ctx.numbers.of(b.buildId, MERGER))));
@@ -392,7 +451,8 @@ function finishMerge(
 
   for (const session of openSessions(inner)) {
     const to = { root: outerRoot, session: remapRecord(ctx, session, MERGER) };
-    if (carrySession({ root: inner.root, session }, to, inner.folder)) {
+    carrySession({ root: inner.root, session }, to, inner.folder);
+    if (hasSessionCopy(outerRoot, to.session)) {
       merged.notes.push(
         `The agent session “${session.name}” is open: its working copy is now the one of ${to.session.sessionId}. An agent still working in the old one has to go on in the new one.`,
       );
@@ -408,6 +468,7 @@ function finishMerge(
   }
   step('notes');
 
+  carrier.empty();
   readBack(ctx, inner, carrier);
   step('read back');
   putAside(outerRoot, inner, merged.setAside);
@@ -520,6 +581,7 @@ export function consolidateNestedPalimtex(
     importedEvents: 0,
     merged: [],
     refused: [],
+    mergedMeanwhile: [],
   };
   const settingUp = !isPalimtexRootDir(outerRoot);
   if (settingUp) {
@@ -534,28 +596,41 @@ export function consolidateNestedPalimtex(
   for (const innerRoot of innerRoots) {
     const folder = toPosix(path.relative(outerRoot, innerRoot));
     try {
-      const { merged, importedEvents } = withBothLocked(outerRoot, innerRoot, () =>
+      options.onStep?.('found');
+      const done = withBothLocked(outerRoot, innerRoot, () =>
         mergeOne(outerRoot, innerRoot, options),
       );
+      if (!done) {
+        result.mergedMeanwhile.push(folder);
+        continue;
+      }
       result.consolidatedDirs.push(folder);
-      result.importedEvents += importedEvents;
-      result.merged.push(merged);
+      result.importedEvents += done.importedEvents;
+      result.merged.push(done.merged);
     } catch (error) {
       const busy = error instanceof LockError;
       result.refused.push({
         folder,
         reason: busy
           ? 'PalimTeX is writing in one of the two folders right now; try again in a moment'
-          : errorMessage(error),
+          : asReason(error),
       });
     }
   }
   // Set up for nothing, this project would only hide what the inner folders hold.
-  if (settingUp && innerRoots.length > 0 && result.merged.length === 0) {
+  if (settingUp && innerRoots.length > 0 && !hasHistory(outerRoot)) {
     undoSetUp(outerRoot, hadFolder);
   }
   return result;
 }
+
+/** Whether anything is recorded, by this merge or by another at the same moment. */
+const hasHistory = (root: string): boolean => {
+  const dir = path.join(root, 'palimtex', 'history');
+  return [...readDir(dir), ...readDir(path.join(dir, 'users'))].some((name) =>
+    /\.jsonl(\.tmp-.*)?$/.test(name),
+  );
+};
 
 /** Take back what setting the outer project up made; a `palimtex/` that was there is no store. */
 function undoSetUp(outerRoot: string, hadFolder: boolean): void {
