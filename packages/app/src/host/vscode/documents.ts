@@ -824,7 +824,8 @@ export class DocumentRegistry {
           ? `${name} was saved after all: the drive took it late, and the file now has the text you tried to save. If another program changed the file in between, that change may be gone.`
           : `The drive took what you tried to save in ${name} late, after another program had changed the file. It may now have parts of both texts, or end too early. Look at it before you go on.`,
       );
-    void this.reloadIfChanged(doc);
+    // Closed and opened again meanwhile, it is another document that shows the file.
+    void this.reloadIfChanged(this.get(doc.uri) ?? doc);
   }
 
   /** Before a save: what the file has now, taken where nothing is unsaved. False: it is gone. */

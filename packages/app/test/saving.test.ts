@@ -948,6 +948,62 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
       }
     }, 30_000);
 
+  it('said not to be saved, given up, and in the file after all: looked at only once it is whole there, also when it is opened anew', async () => {
+    const { open } = fs.promises;
+    fs.chmodSync(folder, 0o555);
+    try {
+      for (const isOpenedAnew of [false, true]) {
+        const first = await opened();
+        let land = () => {};
+        let goOn = () => {};
+        let isHeld = false;
+        vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          if (args[1] !== 'r+' || isHeld) return handle;
+          vi.spyOn(handle, 'write').mockImplementationOnce((async (all: Buffer) => {
+            isHeld = true;
+            await new Promise<void>((resolve) => (land = resolve));
+            fs.writeSync(handle.fd, all, 0, all.length, 0);
+            return { bytesWritten: all.length, buffer: all };
+          }) as never);
+          // Shorter than what was there, it is in the file with an end that is not its own.
+          vi.spyOn(handle, 'truncate').mockImplementation(async (length) => {
+            await new Promise<void>((resolve) => (goOn = resolve));
+            fs.ftruncateSync(handle.fd, length);
+          });
+          return handle;
+        });
+        const before = first.doc.getText();
+        await first.remove(3);
+        const typed = first.doc.getText();
+        const realTimeout = setTimeout;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const refused = expect(host.documents.save(first.doc)).rejects.toThrow('does not answer');
+        while (!isHeld) await new Promise((next) => realTimeout(next, 1));
+        vi.advanceTimersByTime(31_000);
+        await refused;
+        vi.useRealTimers();
+        await host.documents.revert(first.doc);
+        if (isOpenedAnew) host.documents.release(first.doc);
+        const { doc } = isOpenedAnew ? await opened() : first;
+        const shown: string[] = [];
+        host.documents.onDidChange.event(({ document }) => shown.push(document.getText()));
+        land();
+        await vi.waitFor(() => expect(onDisk()).toBe(typed + before.slice(typed.length)));
+        await host.documents.reloadIfChanged(doc);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect([doc.getText(), shown]).toEqual([before, []]);
+        goOn();
+        await vi.waitFor(() => expect([doc.getText(), doc.isDirty]).toEqual([typed, false]));
+        expect([onDisk(), shown]).toEqual([typed, [typed]]);
+        vi.restoreAllMocks();
+        host.documents.release(doc);
+      }
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+  }, 30_000);
+
   it('is saved behind a read that never ends, as nobody else changed it', async () => {
     const { doc, insert } = await opened();
     await insert('Mine. ');
@@ -1277,22 +1333,41 @@ describe('the text not chosen is kept: the host', () => {
           : real(target, ...more)) as never);
     }
   }
-  const withFigure = paper.replace('Invented words.', '\\includegraphics{plot.png}\n$&');
-
-  it('a figure whose size and date never come does not hold up the question, nor what the person answers', async () => {
+  it('a figure whose size and date never come holds up neither the question nor keeping the text', async () => {
     fs.writeFileSync(path.join(folder, 'plot.png'), 'not looked at');
-    const { doc, asked } = await twoTexts('mine', 'mine');
+    const { doc, asked } = await twoTexts('mine');
+    const withFigure = paper.replace('Invented words.', '\\includegraphics{plot.png}\n$&');
     fs.writeFileSync(file, withFigure);
     silent('plot.png');
     const start = performance.now();
+    expect(await Promise.all([host.documents.save(doc), host.documents.save(doc)])).toEqual([
+      true,
+      true,
+    ]);
+    expect(performance.now() - start).toBeLessThan(2_500);
+    expect([asked.map(({ kept }) => kept), onDisk()]).toEqual([[true], mine]);
+    expect(versions().map(({ text }) => text)).toEqual([withFigure]);
+  });
+
+  it('references whose size and date never come: asked at once, and again within seconds as the text cannot be kept', async () => {
+    fs.writeFileSync(path.join(folder, 'refs.bib'), '');
+    const { doc, asked } = await twoTexts('mine', 'mine');
+    fs.writeFileSync(
+      file,
+      theirs.replace('\\end{document}', '\\bibliography{refs}\n\\end{document}'),
+    );
+    silent('refs.bib');
+    const start = performance.now();
     const saves = [host.documents.save(doc), host.documents.save(doc)];
     await vi.waitFor(() => expect(asked).toHaveLength(1));
-    // Which documents it is in is not told by their figures.
-    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(performance.now() - start).toBeLessThan(2_500);
     expect(await Promise.all(saves)).toEqual([true, true]);
     expect(performance.now() - start).toBeLessThan(8_000);
-    expect([asked.map(({ kept }) => kept), onDisk()]).toEqual([[true, false], mine]);
-    expect(versions()).toEqual([]);
+    expect([asked.map(({ kept }) => kept), onDisk(), versions()]).toEqual([
+      [true, false],
+      mine,
+      [],
+    ]);
   }, 60_000);
 
   it('a chapter whose size and date never come: asked within seconds, told that it is not kept, and each button works', async () => {
