@@ -3,11 +3,13 @@
  * text as it was, and as it was when the save fails.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import * as fs from 'node:fs';
+import fsModule, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { SAVE_DRAFT_PREFIX } from '@palimtex/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readTextFile, writeTextFile } from '../src/host/vscode/text-file.js';
+import { clearOldDrafts, readTextFile, writeTextFile } from '../src/host/vscode/text-file.js';
 
 const TEXT = 'Invented words of a paper.\n'.repeat(8000);
 const NEXT = `More of them. ${TEXT}`;
@@ -29,8 +31,9 @@ afterEach(() => {
 });
 
 const onDisk = () => fs.readFileSync(file, 'utf8');
-const save = async (text = NEXT, target = file) =>
-  writeTextFile(target, text, (await readTextFile(target))!);
+const write = async (text: string, target = file) =>
+  writeTextFile(target, Buffer.from(text), await readTextFile(target));
+const save = async (text = NEXT, target = file) => (await write(text, target)).file;
 /** The file and nothing beside it. */
 const isAlone = () => expect(fs.readdirSync(dir)).toEqual(['main.tex']);
 
@@ -141,23 +144,162 @@ describe('a file being saved', () => {
   });
 
   it('is not written when another program changed it since it was read, up to the last moment', async () => {
-    const seen = (await readTextFile(file))!;
+    const seen = await readTextFile(file);
     const { writeFile } = fs.promises;
     // While the new text is on its way.
     vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (...args) => {
       await writeFile(...args);
       fs.writeFileSync(file, 'Theirs.\n');
     });
-    expect(await writeTextFile(file, NEXT, seen)).toBeUndefined();
+    expect(await writeTextFile(file, Buffer.from(NEXT), seen)).toEqual({});
     expect(onDisk()).toBe('Theirs.\n');
     // Changed before, gone, and made anew where none was.
-    expect(await writeTextFile(file, NEXT, seen)).toBeUndefined();
-    expect(await writeTextFile(file, NEXT, undefined)).toBeUndefined();
+    expect(await writeTextFile(file, Buffer.from(NEXT), seen)).toEqual({});
+    expect(await writeTextFile(file, Buffer.from(NEXT), undefined)).toEqual({});
     expect(onDisk()).toBe('Theirs.\n');
     isAlone();
     fs.rmSync(file);
-    expect((await writeTextFile(file, NEXT, undefined))?.raw).toBe(NEXT);
+    expect((await writeTextFile(file, Buffer.from(NEXT), undefined)).file?.raw).toBe(NEXT);
     expect(onDisk()).toBe(NEXT);
     isAlone();
+  });
+
+  it('changed by another program in the very moment it is replaced, has that text again', async () => {
+    const seen = await readTextFile(file);
+    const other = path.join(dir, 'theirs.new');
+    const renameSync = fsModule.renameSync;
+    /** What the other program does between the app's last look and the move. */
+    const meanwhile = (act: () => void) => {
+      vi.spyOn(fsModule, 'renameSync').mockImplementationOnce((from, to) => {
+        act();
+        renameSync(from, to);
+      });
+      syncBuiltinESMExports();
+    };
+    try {
+      // Written into the file as it is, in two steps.
+      meanwhile(() => {
+        const handle = fs.openSync(file, 'w');
+        setTimeout(() => {
+          fs.writeSync(handle, 'Theirs, whole.\n');
+          fs.closeSync(handle);
+        }, 50);
+      });
+      expect(await writeTextFile(file, Buffer.from(NEXT), seen)).toEqual({});
+      expect(onDisk()).toBe('Theirs, whole.\n');
+      isAlone();
+      // A new file put in its place: that cannot be had back, but it is known.
+      fs.writeFileSync(other, 'Theirs, lost.\n');
+      meanwhile(() => renameSync(other, file));
+      const written = await writeTextFile(file, Buffer.from(NEXT), await readTextFile(file));
+      expect(onDisk()).toBe(NEXT);
+      if (process.platform === 'darwin') expect(written.lost).toBe(true);
+      isAlone();
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+    // And never said without reason.
+    for (let i = 0; i < 50; i++) expect((await write(`${i}\n`)).lost).toBeUndefined();
+  });
+
+  it('is private from the start, and on a Mac keeps the day it was made', async () => {
+    fs.chmodSync(file, 0o600);
+    const modes: number[] = [];
+    const { open } = fs.promises;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (target, ...more) => {
+      const handle = await open(target, ...more);
+      modes.push(fs.statSync(target).mode & 0o777);
+      return handle;
+    });
+    const day = new Date('2020-02-02T02:02:02Z');
+    fs.utimesSync(file, day, day); // dated before it was made, it was made then
+    for (let i = 0; i < 3; i++) await save(`${i}\n`);
+    expect(modes).toEqual([0o600, 0o600, 0o600]);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform === 'darwin') expect(fs.statSync(file).birthtime).toEqual(day);
+    expect(Date.now() - fs.statSync(file).mtimeMs).toBeLessThan(60_000);
+  });
+
+  it('is in a folder where nothing can be moved or removed: one draft at most, then none', async () => {
+    if (process.platform !== 'darwin') return;
+    execFileSync('chmod', ['+a', 'everyone deny delete_child,delete', dir]);
+    execFileSync('chmod', ['+a', 'everyone deny delete', file]);
+    try {
+      for (const text of [NEXT, 'Short.\n', TEXT]) {
+        expect((await save(text))?.raw).toBe(text);
+        expect(onDisk()).toBe(text);
+      }
+      expect(fs.readdirSync(dir).length).toBeLessThanOrEqual(2);
+    } finally {
+      execFileSync('chmod', ['-R', '-N', dir]);
+    }
+  });
+
+  it('finds the drafts a crash left cleared, and none of a save that is still going', async () => {
+    const [old, young] = ['1', '2'].map((name) =>
+      path.join(dir, `${SAVE_DRAFT_PREFIX}${name}.tmp`),
+    );
+    for (const draft of [old!, young!]) fs.writeFileSync(draft, 'Half a te');
+    const { lstat } = fs.promises;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: string) => {
+      const stat = await lstat(target);
+      if (target === old) stat.ctimeMs -= 3_600_000;
+      return stat;
+    }) as typeof lstat);
+    await clearOldDrafts(dir);
+    expect(fs.readdirSync(dir).sort()).toEqual([path.basename(young!), 'main.tex']);
+  });
+
+  it('never answers, wherever a save is: it has a limit, and the next file is not held up', async () => {
+    const never = () => new Promise<never>(() => {});
+    const realTimeout = setTimeout;
+    const { open, rm } = fs.promises;
+    /** Seconds until a save gave up, with time passing as fast as it can. */
+    const gaveUp = async (saving: Promise<unknown>) => {
+      let over: unknown;
+      void saving.then(
+        () => (over = 'saved'),
+        (error: Error) => (over = error.constructor),
+      );
+      for (let seconds = 0; ; seconds++) {
+        await new Promise((next) => realTimeout(next, 5));
+        if (over) return { over, seconds };
+        vi.advanceTimersByTime(1000);
+      }
+    };
+    const places: Record<string, () => void> = {
+      'the write in place': () => {
+        fs.chmodSync(dir, 0o555);
+        vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          vi.spyOn(handle, 'write').mockImplementation(never);
+          return handle;
+        });
+      },
+      'the removal of a draft': () => {
+        vi.spyOn(fs.promises, 'writeFile').mockRejectedValue(new Error('The drive is full'));
+        vi.spyOn(fs.promises, 'rm').mockImplementation(never);
+      },
+      'the copy of its permissions': () => {
+        vi.spyOn(fs.promises, 'open').mockImplementation(never);
+      },
+    };
+    for (const [place, make] of Object.entries(places)) {
+      const target = path.join(dir, `${place}.tex`);
+      fs.writeFileSync(target, TEXT);
+      const seen = await readTextFile(target);
+      make();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { over, seconds } = await gaveUp(writeTextFile(target, Buffer.from(NEXT), seen));
+      vi.useRealTimers();
+      expect([place, over === 'saved', seconds <= 40]).toEqual([place, false, true]);
+      vi.spyOn(fs.promises, 'open').mockImplementation(open);
+      vi.spyOn(fs.promises, 'rm').mockImplementation(rm);
+      vi.restoreAllMocks();
+      vi.spyOn(console, 'log').mockReturnValue();
+      fs.chmodSync(dir, 0o755);
+    }
+    expect((await save())?.raw).toBe(NEXT);
   });
 });

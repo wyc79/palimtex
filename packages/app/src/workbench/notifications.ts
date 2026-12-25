@@ -79,6 +79,13 @@ export class Notifications {
     void this.show({ severity: 'error', message, items: [], modal: false });
   }
 
+  /** Something goes on; answers how to take the notice away. */
+  busy(title: string): () => void {
+    const id = `page:${title}`;
+    this.progressStart({ id, title, cancellable: false }, () => undefined);
+    return () => this.progressEnd(id);
+  }
+
   progressStart(params: ProgressStartParams, cancel: () => void): void {
     const message = h('div', { class: 'toast-message' }, params.title ?? 'Working…');
     const bar = h(

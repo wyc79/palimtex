@@ -50,8 +50,11 @@ export interface WindowEnvironment {
   log(line: string): void;
 }
 
-/** A host that hangs is ended after this; what it writes takes the old file's place only whole. */
-const FINISH_MS = 60_000;
+/**
+ * A closed window's host has this long to save, as when the person closes it all the same. What it
+ * writes takes the old file's place only whole.
+ */
+const FINISH_MS = 10_000;
 
 let windowCount = 0;
 
@@ -163,7 +166,8 @@ export class ProjectWindow {
     const { port1, port2 } = new MessageChannelMain();
     const host = utilityProcess.fork(path.join(this.env.distDir, 'host.cjs'), [], {
       serviceName: 'PalimTeX Extension Host',
-      env: this.env.shellEnv,
+      // Files on a drive that does not answer each hold one of the threads that read and write.
+      env: { ...this.env.shellEnv, UV_THREADPOOL_SIZE: '16' },
       stdio: 'pipe',
     });
     this.host = host;

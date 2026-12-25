@@ -2,22 +2,34 @@
  * Text changed while its file is being written: it is unsaved until a save has it, in the host's
  * documents and in the page (the unsaved mark, what closing a view or the window asks).
  */
-import * as fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import fsModule, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
 import { ChangeSet, EditorState } from '@codemirror/state';
-import { SAVE_DRAFT_PREFIX } from '@palimtex/core';
+import {
+  SAVE_DRAFT_PREFIX,
+  initProject,
+  listCheckpoints,
+  readSnapshotSource,
+  resolveTextVersion,
+} from '@palimtex/core';
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PaperReader } from '../src/host/paper.js';
+import { withUnsaved } from '../src/host/setup.js';
 import type { TextDocumentImpl } from '../src/host/vscode/documents.js';
 import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import {
   HostMethods,
   WorkbenchMethods,
+  type DocAttachResult,
   type DocUpdatesParams,
   type MessageBoxParams,
   type MessageParams,
+  type PaperDto,
   type UriDto,
   type WebviewCreateParams,
   type WhoseText,
@@ -27,7 +39,13 @@ import type { ContextKeys } from '../src/workbench/commands.js';
 import type { EditorAreaDeps } from '../src/workbench/editors.js';
 import { connectLeftSide } from '../src/workbench/left-side.js';
 import type { PaperPanel } from '../src/workbench/paper-panel.js';
-import { FilesBeingSaved, askWhoseText } from '../src/workbench/saving.js';
+import { onlyRead } from '../src/workbench/read-only.js';
+import {
+  FilesBeingSaved,
+  HeldWindow,
+  askCloseAnyway,
+  askWhoseText,
+} from '../src/workbench/saving.js';
 import { DOCUMENT_VIEW_TYPE } from '../src/workbench/views.js';
 import type { WebviewFrames } from '../src/workbench/webviews.js';
 import { FakeElement, fakeGlobals } from './support/fake-page.js';
@@ -139,11 +157,11 @@ function slowReads() {
     end(): Promise<void>;
   }
   const held: Held[] = [];
-  const slow = ((target: string, how: 'utf8') => {
-    if (target !== file) return read(target, how);
-    return new Promise<string>((resolve) => {
-      let text: string | undefined;
-      const look = () => void (text ??= onDisk());
+  const slow = ((target: string) => {
+    if (target !== file) return read(target);
+    return new Promise<Buffer>((resolve) => {
+      let text: Buffer | undefined;
+      const look = () => void (text ??= fs.readFileSync(file));
       held.push({
         look,
         async end() {
@@ -685,7 +703,7 @@ describe('a file another program changed too: the host', () => {
 
   it('right after the file was opened, before its folder is watched, is shown too', async () => {
     const doc = await host.documents.open(Uri.file(file));
-    host.documents['watchers'].get(doc.uri.toString())!.close();
+    for (const watcher of host.documents['watchers'].get(doc.uri.toString())!) watcher.close();
     fs.writeFileSync(file, THEIRS);
     await vi.waitFor(() => expect(state(doc)).toEqual([THEIRS, THEIRS, false]), 5000);
   });
@@ -807,10 +825,10 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
   async function onSilentDrive(act: () => Promise<unknown>): Promise<{ after: number }> {
     const read = fs.promises.readFile.bind(fs.promises);
     const waiting: (() => void)[] = [];
-    vi.spyOn(fs.promises, 'readFile').mockImplementation(((target: string, how: 'utf8') =>
+    vi.spyOn(fs.promises, 'readFile').mockImplementation(((target: string) =>
       target === file
-        ? new Promise((resolve) => waiting.push(() => resolve('')))
-        : read(target, how)) as typeof fs.promises.readFile);
+        ? new Promise((resolve) => waiting.push(() => resolve(Buffer.alloc(0))))
+        : read(target)) as typeof fs.promises.readFile);
     const realTimeout = setTimeout;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -863,6 +881,329 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
     ]);
     expect([doc.getText(), onDisk(), doc.isDirty]).toEqual([`Mine. ${SAVED}`, 'Theirs.\n', true]);
     expect(asked).toEqual([]);
+  });
+});
+
+describe('a file that is not plain UTF-8: the host', () => {
+  const ACCENTS = 'Un café, déjà vu.\n';
+  const latin1 = (text: string) => Buffer.from(text, 'latin1');
+  const bytes = () => fs.readFileSync(file);
+  /** What the page and the person are told. */
+  function told() {
+    const messages: string[] = [];
+    const locks: (string | undefined)[] = [];
+    rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void messages.push(p.message));
+    rpc.on(WorkbenchMethods.docReadOnly, (p: { why?: string }) => locks.push(p.why));
+    return { messages, locks };
+  }
+
+  it('in Latin-1, nothing the app does changes a byte of it, and why is said once', async () => {
+    fs.writeFileSync(file, latin1(ACCENTS));
+    const { messages } = told();
+    const { doc, insert } = await opened();
+    const uri = uriToDto(doc.uri);
+    // Saved with nothing changed, changed by the extension, saved again, given up.
+    expect(await rpc.request(HostMethods.docSave, { uri })).toBe(true);
+    const again: string[] = [];
+    host.documents.onDidChange.event(() => again.push(doc.getText()));
+    await insert('Mine. ');
+    await insert('More. ');
+    expect(await rpc.request(HostMethods.docSave, { uri })).toBe(true);
+    await rpc.request(HostMethods.docRevert, { uri });
+    expect(bytes()).toEqual(latin1(ACCENTS));
+    expect([doc.getText(), doc.isDirty]).toEqual(['Un caf\uFFFD, d\uFFFDj\uFFFD vu.\n', false]);
+    // A view that shows the change already is given the text again.
+    expect(again).toEqual([doc.getText(), doc.getText()]);
+    expect(messages).toEqual([
+      'main.tex can only be read here. It is not saved as UTF-8, the form PalimTeX writes: its accented letters show as \uFFFD, and changing it here would damage them. To edit it, save it as UTF-8 in another editor first. If it has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1.',
+    ]);
+    // Source is told as it opens, and says so itself.
+    const attached = await rpc.request<DocAttachResult>(HostMethods.docAttach, { uri });
+    expect(attached.whyReadOnly).toBe(messages[0]);
+  });
+
+  it('in Latin-1, changed to other letters that read the same: noticed, and not written over', async () => {
+    fs.writeFileSync(file, latin1(ACCENTS));
+    const { doc } = await opened();
+    const other = latin1(ACCENTS.replaceAll('é', 'è'));
+    fs.writeFileSync(file, other);
+    await host.documents.reloadIfChanged(doc);
+    expect(doc.file.bytes).toEqual(other);
+    await host.documents.save(doc);
+    expect(bytes()).toEqual(other);
+  });
+
+  it('can be changed once another program has saved it as UTF-8, and no more after Latin-1', async () => {
+    fs.writeFileSync(file, latin1(ACCENTS));
+    const { locks } = told();
+    const { doc, insert } = await opened();
+    fs.writeFileSync(file, ACCENTS);
+    await host.documents.reloadIfChanged(doc);
+    expect(doc.getText()).toBe(ACCENTS);
+    await insert('Mine. ');
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(bytes()).toEqual(Buffer.from(`Mine. ${ACCENTS}`));
+    fs.writeFileSync(file, latin1(ACCENTS));
+    await host.documents.reloadIfChanged(doc);
+    await settled();
+    expect(locks).toEqual([undefined, expect.stringContaining('can only be read here')]);
+  });
+
+  it('saved as Latin-1 by another program under unsaved text: refused in words, and nothing is lost', async () => {
+    const { messages } = told();
+    const { doc, insert } = await opened();
+    const asked = answering('mine');
+    await insert('Mine. ');
+    fs.writeFileSync(file, latin1(ACCENTS));
+    const saved = await rpc.request(HostMethods.docSave, { uri: uriToDto(doc.uri) });
+    expect([saved, asked]).toEqual([undefined, []]);
+    expect(bytes()).toEqual(latin1(ACCENTS));
+    expect([doc.getText(), doc.isDirty]).toEqual([`Mine. ${SAVED}`, true]);
+    expect(messages).toEqual([
+      'main.tex was not saved: another program has saved it with letters that are not UTF-8, and saving your text over it would damage them. Your text is still here. Save the file as UTF-8 in the other program, then save again here.',
+    ]);
+  });
+
+  it('with a byte-order mark: it is no part of the text, and stays first in the file', async () => {
+    const MARK = '\uFEFF';
+    fs.writeFileSync(file, `${MARK}${ACCENTS}`);
+    const { doc, type } = await opened();
+    expect(doc.getText()).toBe(ACCENTS);
+    await type('Typed at the very start. ');
+    await host.documents.save(doc);
+    expect(bytes().toString()).toBe(`${MARK}Typed at the very start. ${ACCENTS}`);
+    // Taken out by another program, it stays out, with nothing to ask.
+    const asked = answering();
+    fs.writeFileSync(file, bytes().subarray(3));
+    await type('More. ');
+    await host.documents.save(doc);
+    expect(bytes().toString()).toBe(`More. Typed at the very start. ${ACCENTS}`);
+    expect(asked).toEqual([]);
+  });
+
+  it('with a byte-order mark, a section is found where it is in text not saved yet', async () => {
+    const text = `${ACCENTS}\\section{One}\n`;
+    fs.writeFileSync(file, `\uFEFF${text}`);
+    const { insert } = await opened();
+    await insert('Mine. ');
+    const place = { file: 'main.tex', from: text.indexOf('\\section'), to: text.length };
+    const paper = { documents: [{ contents: [place], figures: [] }] } as unknown as PaperDto;
+    const reader = { folder, files: { text: () => onDisk() } } as unknown as PaperReader;
+    withUnsaved(paper, reader, host.documents);
+    expect(place.from).toBe('Mine. '.length + text.indexOf('\\section'));
+  });
+
+  it('in UTF-16 it is no text file, as before', async () => {
+    fs.writeFileSync(file, Buffer.from(ACCENTS, 'utf16le'));
+    await expect(host.documents.open(Uri.file(file))).rejects.toThrow('is not a text file');
+  });
+
+  it('in Source it takes no typing, by whatever command, and still follows its file', () => {
+    const start = EditorState.create({ doc: ACCENTS, extensions: [collab(), onlyRead('Why.')] });
+    expect(start.readOnly).toBe(true);
+    const typed = start.update({ changes: { from: 0, insert: 'x' } }).state;
+    expect(typed.doc.toString()).toBe(ACCENTS);
+    const changes = ChangeSet.of({ from: 0, insert: 'Theirs. ' }, ACCENTS.length);
+    const followed = receiveUpdates(start, [{ clientID: 'disk', changes }]).state;
+    expect(followed.doc.toString()).toBe(`Theirs. ${ACCENTS}`);
+  });
+});
+
+describe('the text not chosen is kept: the host', () => {
+  const paper = '\\documentclass{article}\n\\begin{document}\nInvented words.\n\\end{document}\n';
+  const mine = `Mine. ${paper}`;
+  const theirs = `% Theirs\n${paper}`;
+
+  /** A paper with main.tex as `text`, changed here and by another program. */
+  async function twoTexts(...answers: WhoseText[]) {
+    fs.writeFileSync(file, paper);
+    initProject(folder, { rootTex: 'main.tex' });
+    const document = await opened();
+    await document.insert('Mine. ');
+    fs.writeFileSync(file, theirs);
+    const asked: { kept: boolean }[] = [];
+    rpc.handle(WorkbenchMethods.docWhoseText, (p: { kept: boolean }) => {
+      asked.push(p);
+      return answers.shift() ?? 'later';
+    });
+    return { ...document, asked };
+  }
+  const versions = () =>
+    listCheckpoints(folder, { rootTex: 'main.tex' }).map(({ checkpointId, name }) => {
+      const { snapshotId } = resolveTextVersion(folder, 'main.tex', checkpointId);
+      return { name, text: readSnapshotSource(folder, snapshotId, 'main.tex') };
+    });
+
+  it('the other program’s, before mine is written over it', async () => {
+    const { doc, asked } = await twoTexts('later', 'mine');
+    expect(await host.documents.save(doc)).toBe(false);
+    expect(versions()).toEqual([]);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(onDisk()).toBe(mine);
+    expect(asked.map(({ kept }) => kept)).toEqual([true, true]);
+    const name = expect.stringMatching(
+      /^main\.tex as another program wrote it, \d{4}-\d\d-\d\d \d\d:\d\d$/,
+    ) as string;
+    expect(versions()).toEqual([{ name, text: theirs }]);
+  });
+
+  it('mine, before the file’s is taken, also what the undo no longer has', async () => {
+    const { doc } = await twoTexts('theirs');
+    expect(await host.documents.save(doc)).toBe(true);
+    expect([doc.getText(), onDisk()]).toEqual([theirs, theirs]);
+    const name = expect.stringMatching(/^main\.tex as typed here, not saved, /) as string;
+    expect(versions()).toEqual([{ name, text: mine }]);
+  });
+
+  it('or else nothing is replaced or dropped, and it is said why', async () => {
+    const messages: string[] = [];
+    rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void messages.push(p.message));
+    const { doc } = await twoTexts('mine', 'theirs');
+    const events = path.join(folder, 'palimtex', 'snapshots');
+    fs.rmSync(events, { recursive: true, force: true });
+    fs.writeFileSync(events, 'in the way');
+    for (let i = 0; i < 2; i++) {
+      await rpc.request(HostMethods.docSave, { uri: uriToDto(doc.uri) });
+      expect([doc.getText(), onDisk(), doc.isDirty]).toEqual([mine, theirs, true]);
+    }
+    expect(messages[0]).toContain(
+      'main.tex was not saved: the text you did not choose could not be kept as an earlier version, so nothing was changed. Your text is still here.',
+    );
+  });
+
+  it('not where PalimTeX is not set up: the question says so, and nothing is made there', async () => {
+    const { doc, insert } = await opened();
+    await insert('Mine. ');
+    fs.writeFileSync(file, 'Theirs.\n');
+    const kept: boolean[] = [];
+    rpc.handle(WorkbenchMethods.docWhoseText, (p: { kept: boolean }): WhoseText => {
+      kept.push(p.kept);
+      return 'mine';
+    });
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(kept).toEqual([false]);
+    expect(fs.existsSync(path.join(folder, 'palimtex'))).toBe(false);
+  });
+});
+
+describe('a file that is somewhere else, or gone: the host', () => {
+  /** main.tex is a link into a folder of its own. */
+  async function linked() {
+    const shared = path.join(folder, 'shared');
+    const real = path.join(shared, 'real.tex');
+    fs.mkdirSync(shared);
+    fs.renameSync(file, real);
+    fs.symlinkSync(path.join('shared', 'real.tex'), file);
+    return { shared, real, link: () => fs.readlinkSync(file) };
+  }
+
+  it('behind a link whose file is missing, it is made where the link leads', async () => {
+    const { real, link } = await linked();
+    const { doc, insert } = await opened();
+    await insert('Mine. ');
+    fs.rmSync(real);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(link()).toBe(path.join('shared', 'real.tex'));
+    expect(fs.readFileSync(real, 'utf8')).toBe(`Mine. ${SAVED}`);
+  });
+
+  it('behind a link whose folder is missing, as of a drive taken out: not saved, and said so', async () => {
+    const { shared, real, link } = await linked();
+    const messages: string[] = [];
+    rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void messages.push(p.message));
+    const { doc, insert } = await opened();
+    await insert('Mine. ');
+    fs.renameSync(shared, `${shared}-away`);
+    const uri = uriToDto(doc.uri);
+    expect(await rpc.request(HostMethods.docSave, { uri })).toBeUndefined();
+    expect([link(), doc.isDirty]).toEqual([path.join('shared', 'real.tex'), true]);
+    expect(messages).toEqual([
+      expect.stringMatching(
+        /^main\.tex was not saved: the folder it belongs in is not there now \(.*shared\)\. Your text is still here\. Save again once the folder is back\.$/,
+      ),
+    ]);
+    fs.renameSync(`${shared}-away`, shared);
+    expect(await rpc.request(HostMethods.docSave, { uri })).toBe(true);
+    expect(fs.readFileSync(real, 'utf8')).toBe(`Mine. ${SAVED}`);
+  });
+
+  it('behind a link, another program’s change is noticed though it is in another folder', async () => {
+    const { real } = await linked();
+    const doc = await host.documents.open(Uri.file(file));
+    host.documents.retain(doc);
+    // Past the looks that come with opening it.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    fs.writeFileSync(real, 'Theirs.\n');
+    await vi.waitFor(() => expect(doc.getText()).toBe('Theirs.\n'), 3000);
+  });
+
+  it('deleted, it is shown as unsaved until it is saved or back, and closes once given up', async () => {
+    const { doc } = await opened();
+    const said: boolean[] = [];
+    rpc.on(WorkbenchMethods.docDirty, (p: { dirty: boolean }) => said.push(p.dirty));
+    fs.rmSync(file);
+    await host.documents.reloadIfChanged(doc);
+    expect([doc.getText(), doc.isDirty]).toEqual([SAVED, true]);
+    fs.writeFileSync(file, 'Back, and another.\n');
+    await host.documents.reloadIfChanged(doc);
+    expect([doc.getText(), doc.isDirty]).toEqual(['Back, and another.\n', false]);
+    fs.rmSync(file);
+    await host.documents.reloadIfChanged(doc);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect([onDisk(), doc.isDirty]).toEqual(['Back, and another.\n', false]);
+    fs.rmSync(file);
+    await host.documents.reloadIfChanged(doc);
+    host.documents.release(doc);
+    expect(host.documents.get(doc.uri)).toBeUndefined();
+    await settled();
+    const changes = said.filter((dirty, i) => dirty !== said[i - 1]);
+    expect(changes).toEqual([true, false, true, false, true]);
+  });
+
+  it('replaced in two steps by another program, it is not unsaved in between', async () => {
+    const { doc } = await opened();
+    const said: boolean[] = [];
+    rpc.on(WorkbenchMethods.docDirty, (p: { dirty: boolean }) => said.push(p.dirty));
+    fs.rmSync(file);
+    const reload = host.documents.reloadIfChanged(doc);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    fs.writeFileSync(file, SAVED);
+    await reload;
+    expect(said).toEqual([]);
+  });
+
+  it('that grows all the time, as a log does, opens with what is there', async () => {
+    const growing = setInterval(() => fs.appendFileSync(file, 'More.\n'), 20);
+    try {
+      const { doc } = await opened();
+      expect(doc.getText()).toMatch(/^Invented words\.\n(More\.\n)+$/);
+    } finally {
+      clearInterval(growing);
+    }
+  });
+
+  it('beside three that do not answer, is saved at once', async () => {
+    const silent = ['one', 'two', 'three'].map((name) => path.join(folder, `${name}.tex`));
+    for (const other of silent) fs.writeFileSync(other, SAVED);
+    const { doc, insert } = await opened();
+    const others = await Promise.all(silent.map((other) => host.documents.open(Uri.file(other))));
+    for (const other of others) host.documents['unwatch'](other);
+    // Read, a pipe nobody writes to answers never.
+    for (const other of silent) {
+      fs.rmSync(other);
+      execFileSync('mkfifo', [other]);
+    }
+    try {
+      for (const other of others) void host.documents.reloadIfChanged(other);
+      await settled();
+      await insert('Mine. ');
+      const start = performance.now();
+      expect(await host.documents.save(doc)).toBe(true);
+      expect(performance.now() - start).toBeLessThan(2000);
+      expect(onDisk()).toBe(`Mine. ${SAVED}`);
+    } finally {
+      for (const other of silent) fs.closeSync(fs.openSync(other, 'r+'));
+    }
   });
 });
 
@@ -1057,7 +1398,7 @@ describe('text changed while its file is being saved: the page', () => {
   it('asks in plain words which text the file gets, and Return or Esc change nothing', async () => {
     const shownBoxes: MessageBoxParams[] = [];
     const press = (button: number) =>
-      askWhoseText('main.tex', async (params) => {
+      askWhoseText('main.tex', true, async (params) => {
         shownBoxes.push(params);
         return button;
       });
@@ -1068,8 +1409,13 @@ describe('text changed while its file is being saved: the page', () => {
       'Decide Later',
       'Decide Later',
     ]);
-    // Each choice is told.
+    // Each choice is told, and what becomes of the other text.
     for (const button of box!.buttons) expect(box!.detail).toContain(button);
+    expect(box!.detail).toContain('is kept as an earlier version of the paper.');
+    await askWhoseText('main.tex', false, async ({ detail }) => {
+      expect(detail).toContain('is not kept.');
+      return 2;
+    });
   });
 
   it('a closing view whose save fails stays open, still marked, and it is said', async () => {
@@ -1087,8 +1433,123 @@ describe('text changed while its file is being saved: the page', () => {
   });
 });
 
+describe('a window closed while a file is being saved: the page', () => {
+  const MAIN = 'file:///paper/main.tex';
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** The window as main.ts has it; the person's answers come when `answer` is called. */
+  function closing() {
+    const shown: string[] = [];
+    const files = new FilesBeingSaved((name) => {
+      shown.push(name);
+      return () => shown.splice(shown.indexOf(name), 1);
+    });
+    const asked: string[][] = [];
+    let closed = 0;
+    let answer: (anyway: boolean) => void = () => {};
+    const held = new HeldWindow(
+      files,
+      (names) => {
+        asked.push(names);
+        return new Promise((resolve) => (answer = resolve));
+      },
+      () => closed++,
+    );
+    return {
+      files,
+      held,
+      shown,
+      asked,
+      closed: () => closed,
+      answer: (yes: boolean) => answer(yes),
+    };
+  }
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  it('says so once it takes long, and closes by itself, once for however many tries', async () => {
+    const { files, held, shown, asked, closed } = closing();
+    files.mark(MAIN, true);
+    for (let i = 0; i < 3; i++) expect(held.holds()).toBe(true);
+    await pass(1000);
+    expect(shown).toEqual([]);
+    await pass(1000);
+    expect(shown).toEqual(['main.tex']);
+    files.mark(MAIN, false);
+    await pass(0);
+    expect([shown, asked, closed()]).toEqual([[], [], 1]);
+    expect(held.holds()).toBe(false);
+  });
+
+  it('asks after a while, also when the host hangs, and closes when the person says so', async () => {
+    const { files, held, asked, closed, answer } = closing();
+    files.mark(MAIN, true);
+    for (let i = 0; i < 3; i++) held.holds();
+    await pass(60_000);
+    for (let i = 0; i < 3; i++) expect(held.holds()).toBe(true);
+    expect([asked, closed()]).toEqual([[['main.tex']], 0]);
+    // Kept waiting, they are asked again only when they try again.
+    answer(false);
+    await pass(60_000);
+    expect(asked).toHaveLength(1);
+    expect(held.holds()).toBe(true);
+    expect(asked).toHaveLength(2);
+    expect(held.isGivenUp(MAIN)).toBe(false);
+    answer(true);
+    await pass(0);
+    expect([closed(), held.holds(), held.isGivenUp(MAIN)]).toEqual([1, false, true]);
+  });
+
+  it('closes once when the save is over while the person is still asked', async () => {
+    const { files, held, closed, answer } = closing();
+    files.mark(MAIN, true);
+    held.holds();
+    await pass(6000);
+    files.mark(MAIN, false);
+    await pass(0);
+    expect(closed()).toBe(1);
+    answer(true);
+    await pass(0);
+    expect(closed()).toBe(1);
+    // Another save later is waited for again.
+    files.mark(MAIN, true);
+    expect([held.holds(), held.isGivenUp(MAIN)]).toEqual([true, false]);
+  });
+
+  it('while the person is asked which text a file gets, nothing says that it is being saved', async () => {
+    const { files, shown } = closing();
+    files.mark(MAIN, true);
+    let answered: (text: string) => void = () => {};
+    const asking = files.whileAsked(MAIN, () => new Promise<string>((done) => (answered = done)));
+    await pass(10_000);
+    expect(shown).toEqual([]);
+    answered('mine');
+    expect(await asking).toBe('mine');
+    await pass(2000);
+    expect(shown).toEqual(['main.tex']);
+    files.clear();
+    expect([shown, files.has()]).toEqual([[], false]);
+  });
+
+  it('is asked about in plain words, and Return and Esc keep waiting', async () => {
+    let box: MessageBoxParams | undefined;
+    const press = (button: number) => async (params: MessageBoxParams) => {
+      box = params;
+      return button;
+    };
+    expect(await askCloseAnyway(['main.tex', 'refs.bib'], press(0))).toBe(false);
+    expect(box!.message).toBe('main.tex and refs.bib are still being saved. Close anyway?');
+    expect(await askCloseAnyway(['main.tex'], press(1))).toBe(true);
+    expect(box!.message).toBe('main.tex is still being saved. Close anyway?');
+    expect([box!.buttons[box!.defaultId ?? 0], box!.buttons[box!.cancelId]]).toEqual([
+      'Keep Waiting',
+      'Keep Waiting',
+    ]);
+  });
+});
+
 describe('saving, typing, reloading and giving up, in any order on a slow drive', () => {
-  /** What the person does, the app by itself (`saved by itself`) and another program (`elsewhere`). */
+  /** What the person does, the app by itself, and others do to the file (`another program: …`). */
   const STEPS = [
     'type',
     'type',
@@ -1100,31 +1561,63 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
     'saved by itself',
     'give up',
     'close and open',
-    'elsewhere',
-    'elsewhere',
+    'let go and open',
+    'types, saves, undoes it and lets go',
+    'another program: writes',
+    'another program: writes',
+    'another program: writes as the app replaces the file',
+    'another program: writes Latin-1',
+    'another program: deletes',
+    'another window: types and saves',
     'the next write fails',
+    'the next read fails',
+    'the drive falls silent',
+    'the drive answers again',
   ] as const;
   interface Step {
     step: (typeof STEPS)[number];
     where: number;
     /** Another program: into the file as it is, or a new one in its place. */
     inPlace: boolean;
+    /** It stops for long in the middle, so its half is the file's text for a while. */
+    slowly: boolean;
     /** What it writes is shorter than what was there. */
     shorter: boolean;
+    /** Its line endings, and whether it begins with a byte-order mark. */
     eol: '\n' | '\r\n';
+    marked: boolean;
+  }
+  interface Start {
+    eol: Step['eol'];
+    marked: boolean;
+    /** The folder takes no new file, so the app writes in place. */
+    locked: boolean;
+    /** The window is closed when all this was asked for, and the host ends. */
+    ends: boolean;
   }
 
   /** The drive of the file under test: each step of a read or a write comes when `s` lets it. */
   interface Drive {
     folder: string;
     s: fc.Scheduler;
+    locked: boolean;
     /** Every text somebody meant the file to have. */
     meant: Set<string>;
-    failing: boolean;
+    failing: { write: boolean; read: boolean };
+    /** Reads that began while it is silent; they go on once it answers. */
+    hung: (() => void)[] | undefined;
     /** Another program is halfway through writing the file; over with its next step. */
     halfway: Promise<void> | undefined;
+    /** It has the file open. */
+    isWritten: boolean;
+    /** The app is writing into the file as it is. */
+    inPlace: boolean;
+    /** What another program does between the app's last look and the move. */
+    sneaks: ((moved: string) => void)[];
   }
   let drive: Drive | undefined;
+  /** Limits of time that are running: they are over only when nothing else can happen. */
+  const limits = new Map<object, () => void>();
 
   /** Each state of the file has its own time, later than any clock here says it is. */
   let clock = Date.now() / 1000 + 1_000_000;
@@ -1132,9 +1625,25 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
 
   function slowDrive() {
     const real = { ...fs.promises };
+    const { renameSync, linkSync } = fsModule;
+    const realTimers = { set: setTimeout, clear: clearTimeout };
+    // Time passes as this test says, however busy the computer is.
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    vi.stubGlobal('setTimeout', (act: () => void, ms = 0) => {
+      if (ms < 1000) return realTimers.set(act, ms);
+      const limit = {};
+      // Nobody waits longer than a minute.
+      if (ms <= 60_000) limits.set(limit, act);
+      return limit;
+    });
+    vi.stubGlobal('clearTimeout', (timer: NodeJS.Timeout) => {
+      if (!limits.delete(timer)) realTimers.clear(timer);
+    });
     const step = (name: string) => drive!.s.schedule(Promise.resolve(), name);
-    const isOurs = (target: unknown) => path.dirname(String(target)) === drive?.folder;
-    const slow = (name: 'stat' | 'realpath' | 'access' | 'rm', act: (target: string) => unknown) =>
+    const isOurs = (target: unknown) =>
+      drive !== undefined && [path.dirname(String(target)), String(target)].includes(drive.folder);
+    type Look = 'stat' | 'realpath' | 'readlink' | 'access' | 'rm';
+    const slow = (name: Look, act: (target: string) => unknown) =>
       vi.spyOn(fs.promises, name).mockImplementation((async (target: string, more: never) => {
         if (!isOurs(target)) return (real[name] as (...args: unknown[]) => unknown)(target, more);
         await step(name);
@@ -1142,50 +1651,114 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       }) as never);
     slow('stat', (target) => fs.statSync(target));
     slow('realpath', (target) => fs.realpathSync(target));
+    slow('readlink', (target) => fs.readlinkSync(target));
     slow('access', (target) => fs.accessSync(target, fs.constants.W_OK));
     slow('rm', (target) => fs.rmSync(target, { force: true }));
     vi.spyOn(fs.promises, 'open').mockImplementation((async (target: string, flags: string) => {
       if (!isOurs(target)) return real.open(target, flags);
-      await step('a new file is made');
-      fs.closeSync(fs.openSync(target, flags));
-      return { close: async () => {} };
+      const now = drive!;
+      await step(flags === 'wx' ? 'a new file is made' : 'the file is opened to be written');
+      if (flags === 'wx') {
+        if (now.locked) throw Object.assign(new Error('No new file here'), { code: 'EACCES' });
+        fs.closeSync(fs.openSync(target, flags));
+        return { close: async () => {} };
+      }
+      const file = fs.openSync(target, flags);
+      return {
+        async write(data: Buffer, from: number, length: number, at: number) {
+          now.inPlace = true;
+          now.meant.add(data.toString());
+          await step('the app writes in place');
+          const some = Math.ceil(length / 2);
+          fs.writeSync(file, data, from, some, at);
+          return { bytesWritten: some };
+        },
+        async truncate(length: number) {
+          await step('the app cuts what is left over');
+          fs.ftruncateSync(file, length);
+          fs.futimesSync(file, ++clock, clock + 0.0005);
+          now.inPlace = false;
+        },
+        sync: async () => {},
+        stat: async () => fs.fstatSync(file),
+        close: async () => fs.closeSync(file),
+      };
     }) as never);
-    vi.spyOn(fs.promises, 'readFile').mockImplementation((async (target: string, how: 'utf8') => {
-      if (!isOurs(target)) return real.readFile(target, how);
+    vi.spyOn(fs.promises, 'readFile').mockImplementation((async (target: string) => {
+      if (!isOurs(target)) return real.readFile(target);
+      const now = drive!;
       await step('a read begins');
-      const text = fs.readFileSync(target, how);
+      if (now.failing.read) {
+        now.failing.read = false;
+        throw new Error('The drive cannot be read');
+      }
+      if (now.hung) await new Promise<void>((resolve) => now.hung!.push(resolve));
+      const text = fs.readFileSync(target);
       await step('a read ends');
       return text;
     }) as never);
-    vi.spyOn(fs.promises, 'writeFile').mockImplementation((async (target: string, data: string) => {
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation((async (target: string, data: Buffer) => {
       if (!isOurs(target)) return real.writeFile(target, data);
-      drive!.meant.add(data);
+      drive!.meant.add(data.toString());
       for (const length of [0, Math.ceil(data.length / 2), data.length]) {
         await step(`a write of ${data.length} is at ${length}`);
-        if (drive!.failing && length > 0) {
-          drive!.failing = false;
+        if (drive!.failing.write && length > 0) {
+          drive!.failing.write = false;
           throw new Error('The drive is full');
         }
-        fs.writeFileSync(target, data.slice(0, length));
+        fs.writeFileSync(target, data.subarray(0, length));
         dated(target);
       }
     }) as never);
+    vi.spyOn(fsModule, 'renameSync').mockImplementation((from, to) => {
+      const isMove = path.basename(String(from)).startsWith(SAVE_DRAFT_PREFIX) && isOurs(to);
+      if (isMove) drive!.sneaks.shift()?.(fs.readFileSync(from, 'utf8'));
+      renameSync(from, to);
+    });
+    vi.spyOn(fsModule, 'linkSync').mockImplementation((from, to) => {
+      if (isOurs(to)) drive!.sneaks.shift()?.(fs.readFileSync(from, 'utf8'));
+      linkSync(from, to);
+    });
+    syncBuiltinESMExports();
     copying.whole = async (from, to) => {
       await step('the file is copied');
       fs.copyFileSync(from, to);
     };
-    // Each run says itself when a change is noticed.
-    vi.spyOn(host.documents as unknown as { watch(): void }, 'watch').mockReturnValue();
-    host.documents.pause = async () => {
+  }
+  afterEach(() => {
+    drive = undefined;
+    limits.clear();
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  });
+
+  /** A window on the folder, without a folder watcher: each run says when a change is noticed. */
+  function openWindow() {
+    const [hostEnd, pageEnd] = memoryTransportPair();
+    // Its settings are watched too, which a window of a moment does not need.
+    vi.spyOn(fsModule, 'watch').mockReturnValue({ on: () => {}, close: () => {} } as never);
+    syncBuiltinESMExports();
+    const { documents, dispose } = windowHost(folder, hostEnd);
+    const page = new RpcEndpoint(pageEnd);
+    vi.spyOn(documents as unknown as { watch(): void }, 'watch').mockReturnValue();
+    documents.pause = async () => {
       if (!drive) return;
-      await step('a while passes');
-      // No program stops for that long in the middle of writing.
+      await drive.s.schedule(Promise.resolve(), 'a while passes');
+      // No program stops for that long in the middle of writing, but one that is said to.
       await drive.halfway;
     };
+    return { documents, page, dispose };
   }
 
+  const windows: { mine?: ReturnType<typeof openWindow>; other?: ReturnType<typeof openWindow> } =
+    {};
+  afterEach(() => {
+    for (const window of [windows.mine, windows.other]) window?.dispose();
+    windows.mine = windows.other = undefined;
+  });
+
   /** Source: an editor that follows the host's document, sending what is typed as the page does. */
-  function editor(doc: TextDocumentImpl, s: fc.Scheduler) {
+  function editor(page: RpcEndpoint, doc: TextDocumentImpl, s: fc.Scheduler) {
     const uri = uriToDto(doc.uri);
     let state = EditorState.create({
       doc: doc.cmText,
@@ -1196,7 +1769,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       if (pushing || sendableUpdates(state).length === 0) return;
       pushing = true;
       await s.schedule(Promise.resolve(), 'what was typed is sent');
-      await rpc.request(HostMethods.docPush, {
+      await page.request(HostMethods.docPush, {
         uri,
         version: getSyncedVersion(state),
         updates: sendableUpdates(state).map(({ clientID, changes }) => ({
@@ -1207,7 +1780,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       pushing = false;
       return push();
     };
-    const off = rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
+    const off = page.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
       if (p.uri.path !== uri.path) return;
       const fresh = p.updates.slice(getSyncedVersion(state) - p.version);
       state = receiveUpdates(
@@ -1231,12 +1804,15 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
 
   const FILLER = 'Many invented words that are not needed. ';
   const START = `${FILLER}${FILLER}${FILLER}Invented words.\nAnother line.\n`;
-  /** What the person wrote (some with a line of its own), and the marks of the other program. */
+  const ORDER_MARK = '\uFEFF';
+  /** What the person wrote (some with a line of its own), and the marks of the others. */
   const WORD = /<\d+>|<\d+\/>\n/g;
   const MARK = /\[\d+\]/g;
   const wordsOf = (text: string): string[] => text.match(WORD) ?? [];
   const marksOf = (text: string): string[] => text.match(MARK) ?? [];
-  const inLf = (text: string) => text.replaceAll('\r\n', '\n');
+  /** What was there before anybody wrote. */
+  const frameOf = (text: string) => text.replace(WORD, '').replace(MARK, '');
+  const inLf = (text: string) => text.replace(ORDER_MARK, '').replaceAll('\r\n', '\n');
   const without = (words: Iterable<string>, text: string) => {
     let left = text;
     for (let before = ''; before !== left;)
@@ -1245,59 +1821,89 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
   };
 
   let runs = 0;
-  /** One order of things, to its end: the words the person has, and the texts there are. */
+  /** One order of things, to its end, as said in the test; all is checked on the way or here. */
   async function live(
     s: fc.Scheduler,
     steps: readonly Step[],
     answers: WhoseText[],
-    startEol: Step['eol'],
+    begins: Start,
   ) {
     const run = path.join(fs.realpathSync(folder), `run-${++runs}`);
     const target = path.join(run, 'main.tex');
     fs.mkdirSync(run);
-    const start = START.replaceAll('\n', startEol);
+    const start = (begins.marked ? ORDER_MARK : '') + START.replaceAll('\n', begins.eol);
     fs.writeFileSync(target, start);
     dated(target);
-    const inFile = () => fs.readFileSync(target, 'utf8');
+    const bytes = () => (fs.existsSync(target) ? fs.readFileSync(target) : undefined);
+    const inFile = () => bytes()?.toString();
     const now: Drive = {
       folder: run,
       s,
+      locked: begins.locked,
       meant: new Set([start]),
-      failing: false,
+      failing: { write: false, read: false },
+      hung: undefined,
       halfway: undefined,
+      isWritten: false,
+      inPlace: false,
+      sneaks: [],
     };
-    let doc = await host.documents.open(Uri.file(target));
-    host.documents.retain(doc);
+    drive = undefined;
+    // A window for all orders, but a new one after its host has ended.
+    windows.mine ??= openWindow();
+    windows.other ??= openWindow();
+    const { documents, page } = windows.mine;
+    const { other } = windows;
+    let doc = await documents.open(Uri.file(target));
+    documents.retain(doc);
+    const theirDoc = await other.documents.open(Uri.file(target));
+    other.documents.retain(theirDoc);
     drive = now;
     const uri = uriToDto(doc.uri);
     const isIt = (p: { uri: { path: string } }) => p.uri.path === uri.path;
-    let source: ReturnType<typeof editor> | undefined = editor(doc, s);
+    let source: ReturnType<typeof editor> | undefined = editor(page, doc, s);
     let marked = false;
+    let isReadOnly = false;
     const saving = new FilesBeingSaved();
+    /** What could not be put back in the file is told, in whichever window. */
+    const told = ({ message }: MessageParams) => {
+      if (!message.includes('at the very moment')) return;
+      for (const mark of [...sneaked, ...toBeTold]) writtenOver.add(mark);
+      sneaked.clear();
+      toBeTold.clear();
+    };
+    page.handle(WorkbenchMethods.showMessage, told);
+    other.page.handle(WorkbenchMethods.showMessage, told);
     /** Erased in Source, and the host has not heard of it. */
     const erasing = new Set<string>();
-    const off = [
-      // The other program's text comes in that very moment: the word may be back with it.
-      rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
-        if (!isIt(p) || !p.updates.some(({ clientID }) => clientID === 'disk')) return;
-        for (const word of erasing) either.add(word);
-      }),
-      rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
+    const heard = [
+      page.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
         if (isIt(p)) marked = p.dirty;
       }),
-      rpc.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) => {
+      page.on(WorkbenchMethods.docReadOnly, (p: { uri: UriDto; why?: string }) => {
+        if (isIt(p)) isReadOnly = p.why !== undefined;
+      }),
+      page.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) => {
         if (isIt(p)) saving.mark('it', p.saving);
+      }),
+      // The other program's text comes in that very moment: the word may be back with it.
+      page.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
+        if (!isIt(p) || !p.updates.some(({ clientID }) => clientID === 'disk')) return;
+        for (const word of erasing) either.add(word);
       }),
     ];
 
     const kept = new Set<string>();
     /** Written, erased or taken out while the file's text was taken: there or not, both are right. */
     const either = new Set<string>();
+    /** In no text any more by the doing of others: there or not from then on. */
+    const dropped = new Set<string>();
     let givingUp = 0;
     let written = 0;
     /** The text is the file's again, but for what is still on its way from Source. */
     const isTheirs = () => {
-      const [there, here] = [wordsOf(inLf(inFile())), wordsOf(source?.text() ?? '')];
+      const there = wordsOf(inLf(inFile() ?? doc.file.raw));
+      const here = wordsOf(source?.text() ?? '');
       kept.clear();
       either.clear();
       for (const word of [...there, ...here])
@@ -1309,17 +1915,45 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       return word;
     };
 
-    /** The changes of the other program: finished, and those the person said to write over. */
+    /** The changes of others that were in the file; and those somebody said to write over. */
     const theirs = new Set<string>();
     const writtenOver = new Set<string>();
+    /** Written as the app moved its text in place: they are the file's again soon. */
+    const sneaked = new Set<string>();
+    const toBeTold = new Set<string>();
     const frames = new Set([START]);
-    const frameOf = (text: string) => text.replace(WORD, '');
-    let eol = startEol;
+    /** How the file is to end up; not known of one that was deleted, seen last at any time. */
+    let ending: { eol: string; marked: boolean } | undefined = {
+      eol: begins.eol,
+      marked: begins.marked,
+    };
     let changes = 0;
+    /** Another one gives the file a text, or a half of one. */
+    let wroteLast: Buffer | undefined;
+    const theyWrote = (before: string, text: string) => {
+      wroteLast = bytes();
+      now.meant.add(text);
+      frames.add(frameOf(inLf(text)));
+      for (const word of wordsOf(before)) if (!inLf(text).includes(word)) dropped.add(word);
+      // Erased here and not in the file yet, a word can come back with the text they made of it.
+      for (const word of wordsOf(inLf(text))) if (!kept.has(word)) dropped.add(word);
+      for (const mark of marksOf(before)) if (!text.includes(mark)) writtenOver.add(mark);
+    };
+    /** The text another program makes of the file as it is, or was when it was deleted. */
+    let deleted = START;
+    const theirText = (how: Step): { before: string; whole: string; mark: string } => {
+      const before = inLf(inFile() ?? deleted).replaceAll('\uFFFD', '');
+      const mark = `[${++changes}]`;
+      const left = before.includes(FILLER) ? FILLER : (wordsOf(before)[0] ?? '');
+      const text = mark + (how.shorter ? before.replace(left, '') : before);
+      const whole = (how.marked ? ORDER_MARK : '') + text.replaceAll('\n', how.eol);
+      return { before, whole, mark };
+    };
 
     let question: Promise<unknown> | undefined;
     let taken = 0;
-    rpc.handle(WorkbenchMethods.docWhoseText, async () => {
+    let unanswered = 0;
+    page.handle(WorkbenchMethods.docWhoseText, async () => {
       const asked = marksOf(doc.file.raw);
       expect(doc.hasOwnChanges).toBe(true);
       question = s.schedule(Promise.resolve(), 'the person answers');
@@ -1333,34 +1967,74 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       }
       return answer;
     });
-    const ask = async (saved: Promise<unknown>) => {
-      await saved.catch((error: Error) => expect(error.message).toBe('The drive is full'));
+    // In the other window it is the other way round.
+    other.page.handle(WorkbenchMethods.docWhoseText, async () => {
+      await s.schedule(Promise.resolve(), 'the person at the other window answers');
+      const answer = answers.shift() ?? 'later';
+      if (answer !== 'mine') return answer;
+      for (const mark of marksOf(theirDoc.file.raw)) writtenOver.add(mark);
+      for (const word of wordsOf(inLf(theirDoc.file.raw)))
+        if (!inLf(theirDoc.getText()).includes(word)) dropped.add(word);
+      // Erased here since that window read it, a word is in the text that is chosen there.
+      for (const word of wordsOf(inLf(theirDoc.getText()))) if (!kept.has(word)) dropped.add(word);
+      return answer;
+    });
+    const REFUSED =
+      /^The drive (is full|cannot be read)$|was not saved: (the drive it is on does not answer|another program (keeps changing|has saved it with letters))/;
+    /** Every save is answered, whatever the drive does. */
+    const ask = async (asked: Promise<unknown>) => {
+      unanswered++;
+      await asked.catch((error: Error) => expect(error.message).toMatch(REFUSED));
+      unanswered--;
       for (; taken > 0; taken--) {
         isTheirs();
         givingUp--;
       }
     };
-    const save = () => ask(rpc.request(HostMethods.docSave, { uri }));
+    const save = () => ask(page.request(HostMethods.docSave, { uri }));
 
     const type = (where: number, line = false) => {
-      if (!source) return;
+      if (!source || isReadOnly) return;
       const text = source.text();
-      const at = [0, text.indexOf('words.'), text.length][where]!;
+      const at = [0, Math.max(0, text.indexOf('words.')), text.length][where]!;
       source.change(at, at, newWord(line));
     };
+    const reopen = async () => {
+      source!.off();
+      source = undefined;
+      documents.release(doc);
+      await s.schedule(Promise.resolve(), 'the file is opened again');
+      // A drive that fails or is silent now does not open it; the person tries again.
+      const again = () => documents.open(Uri.file(target)).catch(() => undefined);
+      let opened = await again();
+      for (; !opened; opened = await again()) {
+        await s.schedule(Promise.resolve(), 'the person opens it once more');
+        if (!fs.existsSync(target)) fs.writeFileSync(target, deleted); // put back for that
+        now.meant.add(deleted);
+        frames.add(frameOf(deleted));
+      }
+      doc = opened;
+      documents.retain(doc);
+      source = editor(page, doc, s);
+      marked = doc.isDirty;
+      isReadOnly = doc.whyReadOnly !== undefined;
+    };
+    /** Nothing to ask about, and its file is there. */
+    const mayClose = () => !marked && !source!.unsent() && fs.existsSync(target);
     const act: Record<Step['step'], (step: Step) => unknown> = {
       type: ({ where }) => type(where),
       'type a line': ({ where }) => type(where, true),
       /** In Document: the extension's edit of the host's text. */
       async write() {
+        if (doc.whyReadOnly !== undefined) return;
         const edit = new WorkspaceEdit();
         edit.insert(doc.uri, new Position(0, 0), newWord());
-        await host.documents.applyEdit(edit);
+        expect(await documents.applyEdit(edit)).toBe(true);
       },
       erase() {
         const text = source?.text() ?? '';
         const word = [...kept].filter((known) => text.includes(known)).at(-1);
-        if (word === undefined) return;
+        if (word === undefined || isReadOnly) return;
         const at = text.indexOf(word);
         source!.change(at, at + word.length, '');
         kept.delete(word);
@@ -1368,10 +2042,10 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         if (givingUp > 0) either.add(word);
       },
       save: () => void save(),
-      'saved by itself': () => void ask(host.documents.save(doc, { unasked: true })),
+      'saved by itself': () => void ask(documents.save(doc, { unasked: true })),
       'give up'() {
         givingUp++;
-        void rpc.request(HostMethods.docRevert, { uri }).then(() => {
+        void ask(page.request(HostMethods.docRevert, { uri })).then(() => {
           isTheirs();
           givingUp--;
         });
@@ -1379,54 +2053,122 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       /** As the page does: not while it is saved, and not with unsaved text (the person cancels). */
       async 'close and open'() {
         await saving.done();
-        if (marked || source!.unsent()) return;
-        source!.off();
-        source = undefined;
-        host.documents.release(doc);
-        await s.schedule(Promise.resolve(), 'the file is opened again');
-        doc = await host.documents.open(Uri.file(target));
-        host.documents.retain(doc);
-        source = editor(doc, s);
-        marked = doc.isDirty;
+        if (mayClose()) await reopen();
       },
-      elsewhere: ({ inPlace, shorter, eol: lineEnds }) =>
+      /** The host is told that no view shows the file, also while it is saved. */
+      async 'let go and open'() {
+        if (mayClose()) await reopen();
+      },
+      async 'types, saves, undoes it and lets go'({ where }) {
+        const isSent = async () => {
+          while (source!.unsent()) await s.schedule(Promise.resolve(), 'the person looks at it');
+        };
+        type(where);
+        await isSent();
+        void save();
+        act.erase(undefined as never);
+        await isSent();
+        if (mayClose()) await reopen();
+      },
+      'another program: writes': (how) =>
         void (async () => {
           await s.schedule(Promise.resolve(), 'another program begins to write');
-          if (now.halfway) return;
-          const before = inLf(inFile());
-          const mark = `[${++changes}]`;
-          const dropped = before.includes(FILLER) ? FILLER : (wordsOf(before)[0] ?? '');
-          const text = mark + (shorter ? before.replace(dropped, '') : before);
-          const whole = text.replaceAll('\n', lineEnds);
+          if (now.isWritten || now.inPlace) return;
+          const { before, whole } = theirText(how);
           const finished = () => {
-            for (const word of wordsOf(before)) {
-              if (text.includes(word)) continue;
-              kept.delete(word);
-              either.add(word);
-            }
-            now.meant.add(whole);
-            theirs.add(mark);
-            frames.add(frameOf(text));
-            eol = lineEnds;
+            theyWrote(before, whole);
+            ending = { eol: how.eol, marked: how.marked };
           };
-          if (!inPlace) {
+          if (!begins.locked && (!how.inPlace || !fs.existsSync(target))) {
             fs.writeFileSync(`${target}.new`, whole);
             dated(`${target}.new`);
             fs.renameSync(`${target}.new`, target);
             finished();
             return;
           }
-          for (const length of [0, Math.ceil(whole.length / 2), whole.length]) {
-            fs.writeFileSync(target, whole.slice(0, length));
-            dated(target);
-            if (length === whole.length) break;
-            await (now.halfway = s.schedule(Promise.resolve(), 'another program writes on'));
+          now.isWritten = true;
+          // It keeps the file it has opened, wherever that is by the time it writes on.
+          const all = Buffer.from(whole);
+          const file = fs.openSync(target, 'w');
+          const isThere = () => fs.fstatSync(file).nlink > 0;
+          const half = Math.ceil(whole.indexOf('words') / 2);
+          for (const [from, to] of [
+            [0, 0],
+            [0, half],
+            [half, all.length],
+          ] as const) {
+            fs.writeSync(file, all, from, to - from);
+            fs.futimesSync(file, ++clock, clock + 0.0005);
+            if (isThere()) wroteLast = bytes();
+            if (to === all.length) break;
+            const next = s.schedule(Promise.resolve(), 'another program writes on');
+            if (!how.slowly || begins.locked) now.halfway = next;
+            else if (isThere()) theyWrote(before, all.subarray(0, to).toString());
+            await next;
           }
           now.halfway = undefined;
-          finished();
+          now.isWritten = false;
+          if (isThere()) finished();
+          fs.closeSync(file);
         })(),
-      'the next write fails': () => (now.failing = true),
+      'another program: writes as the app replaces the file': (how) =>
+        now.sneaks.push((moved) => {
+          if (now.isWritten || bytes()?.includes(0xe9)) return;
+          const { before, whole, mark } = theirText(how);
+          fs.writeFileSync(target, whole);
+          dated(target);
+          theyWrote(before, whole);
+          sneaked.add(mark);
+          // What is moved there goes again. Typed in the other window, it is not saved, and is
+          // asked about; brought back from an earlier such moment, it is told to be lost.
+          for (const gone of marksOf(moved)) {
+            if (marksOf(before).includes(gone)) continue;
+            (sneaked.has(gone) ? toBeTold : writtenOver).add(gone);
+          }
+          ending = undefined; // its text may be the file's again, or told to be lost
+        }),
+      'another program: writes Latin-1': (how) =>
+        void (async () => {
+          await s.schedule(Promise.resolve(), 'another program writes Latin-1');
+          if (now.isWritten || now.inPlace || !fs.existsSync(target)) return;
+          const { before, whole } = theirText({ ...how, marked: false });
+          fs.writeFileSync(target, Buffer.from(`${whole}\u00e9`, 'latin1'));
+          dated(target);
+          theyWrote(before, inFile()!);
+          ending = { eol: how.eol, marked: false };
+        })(),
+      'another program: deletes': () =>
+        void (async () => {
+          await s.schedule(Promise.resolve(), 'another program deletes the file');
+          if (begins.locked || now.isWritten || now.inPlace || !fs.existsSync(target)) return;
+          deleted = inLf(inFile()!).replaceAll('\uFFFD', '');
+          for (const mark of marksOf(deleted)) writtenOver.add(mark);
+          // Made again by somebody who never saw them, the file is without them.
+          for (const word of wordsOf(deleted)) dropped.add(word);
+          fs.rmSync(target);
+          wroteLast = ending = undefined;
+        })(),
+      'another window: types and saves': () =>
+        void (async () => {
+          await s.schedule(Promise.resolve(), 'the person types in the other window');
+          // Two that write into the file as it is mix their texts; nothing here prevents that.
+          if (begins.locked || theirDoc.whyReadOnly !== undefined) return;
+          const edit = new WorkspaceEdit();
+          edit.insert(theirDoc.uri, new Position(0, 0), `[${++changes}]`);
+          await other.documents.applyEdit(edit);
+          await ask(other.documents.save(theirDoc));
+        })(),
+      'the next write fails': () => (now.failing.write = true),
+      'the next read fails': () => (now.failing.read = true),
+      'the drive falls silent': () => (now.hung ??= []),
+      'the drive answers again': () => answer(),
     };
+    const answer = () => {
+      const hung = now.hung;
+      now.hung = undefined;
+      for (const go of hung ?? []) go();
+    };
+    let finishing: Promise<void> | undefined;
     void (async () => {
       for (const step of steps) {
         await s.schedule(Promise.resolve(), `the person: ${step.step}`);
@@ -1434,75 +2176,136 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         await question;
         await act[step.step](step);
       }
+      if (begins.ends) finishing = documents.finish();
     })();
 
     /** What any other program finds, after every single step; and the folder is watched. */
-    let seen = start;
+    let seen = bytes();
     const look = () => {
-      const text = inFile();
-      if (!now.halfway) {
-        expect(now.meant).toContain(text);
-        for (const mark of theirs)
-          if (!writtenOver.has(mark)) expect(marksOf(text)).toContain(mark);
+      const found = bytes();
+      const text = found?.toString();
+      if (text !== undefined && !now.halfway) {
+        if (now.inPlace) expect(text.length).toBeGreaterThan(0);
+        else expect([...now.meant]).toContain(text);
+        const marks = marksOf(text);
+        for (const mark of marks) {
+          theirs.add(mark);
+          sneaked.delete(mark);
+        }
+        if (!now.inPlace)
+          for (const mark of theirs)
+            if (!writtenOver.has(mark) && !sneaked.has(mark) && !toBeTold.has(mark))
+              expect(marks).toContain(mark);
       }
-      if (text === seen) return;
-      seen = text;
-      void s
-        .schedule(Promise.resolve(), 'the change is noticed')
-        .then(() => host.documents.reloadIfChanged(doc));
+      if (found && seen ? found.equals(seen) : found === seen) return;
+      // Letters that are not UTF-8 are left alone by everybody but other programs.
+      if (seen?.includes(0xe9)) expect(found).toEqual(wroteLast);
+      seen = found;
+      void s.schedule(Promise.resolve(), 'the change is noticed').then(() => {
+        void documents.reloadIfChanged(doc);
+        void other.documents.reloadIfChanged(theirDoc);
+      });
     };
     /** Until nothing is left to do. */
     const settle = async () => {
       const quiet = () => new Promise((resolve) => setImmediate(resolve));
       await quiet();
-      while (s.count() > 0) {
-        await s.waitOne();
+      for (let waited = 0; ;) {
+        while (s.count() > 0) {
+          await s.waitOne();
+          await quiet();
+          look();
+          if (!source?.unsent()) erasing.clear();
+        }
+        // Nothing else happens, so time passes.
+        const [limit] = limits;
+        // A person who opens the file again and again would wait for ever.
+        const isEnough = now.hung && ++waited > 30;
+        if (limit && !isEnough) {
+          limits.delete(limit[0]);
+          limit[1]();
+        } else {
+          if (!limit) expect(unanswered).toBe(0);
+          if (!now.hung) break;
+          answer();
+        }
         await quiet();
-        look();
-        if (!source?.unsent()) erasing.clear();
       }
-      return { editor: source!.text(), host: inLf(doc.getText()), file: inLf(inFile()), marked };
+      const file = inFile();
+      return {
+        editor: source!.text(),
+        host: inLf(doc.getText()),
+        file: file === undefined ? undefined : inLf(file),
+        marked,
+      };
     };
     const before = await settle();
+    expect([...sneaked, ...toBeTold]).toEqual([]);
     // Another program's text is kept out only by something the person changed.
-    expect(doc.changedElsewhere && !doc.hasOwnChanges).toBe(false);
-    now.failing = false;
-    answers.splice(0, Infinity, ...Array<WhoseText>(9).fill('mine'));
-    void save();
-    const after = await settle();
-    const lineEnds = new Set(inFile().match(/\r?\n/g));
-    const files = fs.readdirSync(run);
+    expect(doc.changedElsewhere && !doc.hasOwnChanges && !doc.isMissing).toBe(false);
+    const files = () => fs.readdirSync(run);
+    if (begins.ends) {
+      await finishing;
+      expect(files().filter((name) => name !== 'main.tex')).toEqual([]);
+    }
+    const isLatin1 = bytes()?.includes(0xe9) ?? false;
+    let after = before;
+    if (!begins.ends && !isLatin1) {
+      now.failing = { write: false, read: false };
+      now.sneaks.length = 0;
+      answers.splice(0, Infinity, ...Array<WhoseText>(9).fill('mine'));
+      void save();
+      after = await settle();
+      const eols = [...new Set(inFile()!.match(/\r?\n/g))];
+      if (ending) expect(inFile()!.startsWith(ORDER_MARK)).toBe(ending.marked);
+      // Of a half that was empty for long, the person may have chosen a text without any line.
+      if (eols.length > 0) expect(eols).toEqual([ending?.eol ?? eols[0]]);
+      expect(files()).toEqual(['main.tex']);
+      expect(after).toEqual({
+        editor: before.editor,
+        host: before.editor,
+        file: before.editor,
+        marked: false,
+      });
+    }
+    for (const stop of heard) stop();
     source!.off();
-    for (const stop of off) stop();
-    host.documents.release(doc);
-    drive = undefined;
-    return { before, after, kept, either, frames, lineEnds, eol, files };
+    documents['close'](doc);
+    other.documents['close'](theirDoc);
+    if (begins.ends) {
+      windows.mine.dispose();
+      windows.mine = undefined;
+    }
+    return { before, kept, either: new Set([...either, ...dropped]), frames };
   }
 
   it('keeps the person’s words and every other program’s change, and the file whole at any moment', async () => {
     slowDrive();
-    const lineEnds = fc.constantFrom('\n' as const, '\r\n' as const);
-    const step = fc.record({
+    const eol = fc.constantFrom('\n' as const, '\r\n' as const);
+    const step: fc.Arbitrary<Step> = fc.record({
       step: fc.constantFrom(...STEPS),
       where: fc.nat(2),
       inPlace: fc.boolean(),
+      slowly: fc.boolean(),
       shorter: fc.boolean(),
-      eol: lineEnds,
+      eol,
+      marked: fc.boolean(),
+    });
+    const begins: fc.Arbitrary<Start> = fc.record({
+      eol,
+      marked: fc.boolean(),
+      locked: fc.nat(3).map((n) => n === 0),
+      ends: fc.nat(5).map((n) => n === 0),
     });
     const answer = fc.constantFrom<WhoseText[]>('mine', 'theirs', 'later');
     await fc.assert(
       fc.asyncProperty(
         fc.scheduler(),
         fc.array(step, { minLength: 1, maxLength: 12 }),
-        fc.array(answer, { minLength: 3, maxLength: 5 }),
-        lineEnds,
-        async (s, steps, answers, eol) => {
-          const { before, after, kept, either, frames, ...end } = await live(
-            s,
-            steps,
-            answers,
-            eol,
-          );
+        fc.array(answer, { minLength: 3, maxLength: 6 }),
+        begins,
+        async (s, steps, answers, start) => {
+          const { before, kept, either, frames } = await live(s, steps, answers, start);
           const text = before.editor;
           // Every word the person has, once, and nothing of the rest lost. What may be there or
           // not is taken out first.
@@ -1510,16 +2313,13 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
           expect(wordsOf(sure).sort()).toEqual(
             [...kept].filter((word) => !either.has(word)).sort(),
           );
-          expect([...frames]).toContain(sure.replace(WORD, ''));
+          expect([...frames]).toContain(frameOf(sure));
           // The host has that text too, marked as unsaved exactly when the file has another.
           expect(before).toEqual({ ...before, host: text, marked: before.file !== text });
-          expect(after).toEqual({ editor: text, host: text, file: text, marked: false });
-          // In the line endings the file was last given, with nothing left beside it.
-          expect([...end.lineEnds]).toEqual([end.eol]);
-          expect(end.files).toEqual(['main.tex']);
         },
       ),
-      { numRuns: 300 },
+      // Told at once: looking for a shorter order can take longer than the test may.
+      { numRuns: 300, endOnFailure: true, timeout: 10_000 },
     );
   });
 });

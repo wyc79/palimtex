@@ -521,6 +521,12 @@ select {
   color: var(--text);
 }
 
+.text-editor .only-read {
+  margin: 0;
+  padding: 8px 16px;
+  font: 13px/20px var(--font);
+}
+
 .text-editor .cm-textfield,
 .text-editor .cm-button {
   background: var(--raised);

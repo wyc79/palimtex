@@ -4,6 +4,7 @@
  * (`<extension>/dist/extension.cjs`, unchanged from the VSIX) and activates it, then answers
  * the workbench's requests over the MessagePort the main process handed it.
  */
+import { stat } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import {
@@ -24,6 +25,11 @@ import {
   watchFolder,
 } from './setup.js';
 import { hostLog } from './vscode/runtime.js';
+
+// The threads for files start with their first use, as many as window.ts says; the terminals and
+// commands started from here keep their own number.
+stat(process.cwd(), () => undefined);
+delete process.env.UV_THREADPOOL_SIZE;
 
 function portTransport(port: Electron.MessagePortMain): RpcTransport {
   return {

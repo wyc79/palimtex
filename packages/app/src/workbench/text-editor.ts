@@ -71,6 +71,7 @@ import {
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
+import { onlyRead } from './read-only.js';
 import { cursorInFile, sourceCursor, visitOf } from './source-cursor.js';
 
 export interface TextEditorEvents {
@@ -130,6 +131,7 @@ export class TextEditorView {
   private readonly highlighting = new Compartment();
   /** The text as written, or a note shown formatted. */
   private readonly look = new Compartment();
+  private readonly lock = new Compartment();
   private readonly onScheme = () =>
     this.view?.dispatch({
       effects: this.highlighting.reconfigure(codeHighlighting(darkScheme.matches)),
@@ -175,6 +177,7 @@ export class TextEditorView {
           sourceCursor,
           sync,
           this.look.of(this.lookOf(this.note?.plain ?? true)),
+          this.lock.of(doc.whyReadOnly ? onlyRead(doc.whyReadOnly) : []),
           highlightSpecialChars(),
           history(),
           drawSelection(),
@@ -212,6 +215,11 @@ export class TextEditorView {
     return this.note && !plain
       ? formattedMarkdown(this.note)
       : [lineNumbers(), highlightActiveLineGutter(), highlightActiveLine()];
+  }
+
+  /** It can only be read, for the reason given; none: it can be changed again. */
+  setReadOnly(why: string | undefined): void {
+    this.view?.dispatch({ effects: this.lock.reconfigure(why ? onlyRead(why) : []) });
   }
 
   /** A note formatted, or as it is in the file. */

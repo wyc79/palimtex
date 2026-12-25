@@ -28,6 +28,7 @@ import {
   type PaperDto,
   type QuickInputEvent,
   type SelectionDto,
+  type Severity,
   type TabsStateDto,
   type UriDto,
   type WebviewViewStateParams,
@@ -37,6 +38,7 @@ import type { RpcEndpoint } from '../shared/rpc.js';
 import { movePlace } from '../shared/text-edits.js';
 import { PaperReader, folderReader } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
+import { isOtherTextKept, keepOtherText } from './other-text.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
@@ -48,6 +50,7 @@ import { cancelProgress, showMessage } from './vscode/notifications.js';
 import { routeQuickInputEvent } from './vscode/quick-input.js';
 import { setRuntime } from './vscode/runtime.js';
 import { TerminalService } from './vscode/terminals.js';
+import { withoutMark } from './vscode/text-file.js';
 import { ExtensionMode, Uri, ViewColumn, uriFromDto, uriToDto } from './vscode/types.js';
 import { WebviewService } from './vscode/webviews.js';
 
@@ -93,7 +96,14 @@ export function setUpHost(
     saving: (uri, saving) =>
       workbench.notify(WorkbenchMethods.docSaving, { uri: uriToDto(uri), saving }),
     whoseText: (uri) =>
-      workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, { uri: uriToDto(uri) }),
+      workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, {
+        uri: uriToDto(uri),
+        kept: isOtherTextKept(uri.fsPath),
+      }),
+    keepText: (uri, bytes, whose) => keepOtherText(uri.fsPath, bytes, whose),
+    readOnly: (uri, why) =>
+      workbench.notify(WorkbenchMethods.docReadOnly, { uri: uriToDto(uri), why }),
+    tell: (_uri, words) => tellOnce('warning', words),
   };
   const api = createVscodeApi(services);
   registerBuiltinCommands(services);
@@ -102,6 +112,16 @@ export function setUpHost(
     texMissing(process.env, currentPlatform()),
   );
   return { services, api, contributions, manifest };
+}
+
+const toldNow = new Set<string>();
+
+/** Tell the person something about a file; not again while it is still there to be read. */
+function tellOnce(severity: Severity, words: string): void {
+  if (toldNow.has(words)) return;
+  toldNow.add(words);
+  const over = () => void toldNow.delete(words);
+  showMessage(severity, words, []).then(over, over);
 }
 
 /** Make `require('vscode')` return the layer, as VS Code's extension host does. */
@@ -213,6 +233,7 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
       eol: doc.eolString,
       dirty: doc.isDirty,
       languageId: doc.languageId,
+      whyReadOnly: doc.whyReadOnly,
     };
     return result;
   });
@@ -226,7 +247,7 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
       if (await doc.save()) return true;
     } catch (error) {
       if (!(error instanceof NotSavedError)) throw error;
-      void showMessage('error', error.message, []).catch(() => undefined);
+      tellOnce('error', error.message);
     }
     // Told why just now, or left as it is by the person: no more is said about it.
     return doc.isClosed ? false : undefined;
@@ -282,7 +303,10 @@ export function withUnsaved(
     const relPath = toPosix(path.relative(folder, doc.fileName));
     const inFile = places.filter((place) => place.file === relPath);
     // Read before the last save, or changed on disk under the unsaved text: as they are there.
-    if (inFile.length === 0 || doc.normalize(files.text(doc.fileName)) !== doc.savedContent)
+    if (
+      inFile.length === 0 ||
+      doc.normalize(withoutMark(files.text(doc.fileName))) !== doc.savedContent
+    )
       continue;
     for (const place of inFile) movePlace(place, doc.unsavedEdits);
   }

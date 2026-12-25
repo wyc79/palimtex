@@ -117,10 +117,14 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
       setTimeout(() => end('SIGKILL'), 2000).unref();
     },
     async copyWhole(from, to) {
+      if (id !== 'darwin') return fs.promises.copyFile(from, to);
       // Node copies no tags and access lists on a Mac; the system's own `cp` does.
-      if (id === 'darwin') await run('/bin/cp', ['-p', from, to], { timeout: 5000 });
-      else await fs.promises.copyFile(from, to);
+      await run('/bin/cp', ['-p', from, to], { timeout: 5000 });
+      // A file dated before it was made was made then: how a Mac takes the day.
+      const { birthtime } = await fs.promises.stat(from);
+      await fs.promises.utimes(to, new Date(), birthtime);
     },
+    replacesOpenFiles: true,
     extraPathEntries(env) {
       const home = env.HOME || os.homedir();
       const candidates = [

@@ -113,6 +113,8 @@ export interface DocAttachResult {
   eol: '\n' | '\r\n';
   dirty: boolean;
   languageId: string;
+  /** Why it can only be read, in words for the person. */
+  whyReadOnly?: string;
 }
 
 /** One `@codemirror/collab` update: its client and the `ChangeSet` as JSON. */
@@ -388,7 +390,7 @@ export const WorkbenchMethods = {
   showMessage: 'ui.message',
   openText: 'editor.openText',
   executeCommand: 'workbench.execute',
-  /** Answered with a `WhoseText`. */
+  /** Answered with a `WhoseText`; `kept`: the text not chosen is kept (`{ uri, kept }`). */
   docWhoseText: 'doc.whoseText',
   // host → workbench notifications
   ready: 'host.ready',
@@ -403,6 +405,8 @@ export const WorkbenchMethods = {
   editorReveal: 'editor.reveal',
   docUpdates: 'doc.updates',
   docDirty: 'doc.dirty',
+  /** A document can only be read, and `why`; without, it can be changed again (`{ uri, why }`). */
+  docReadOnly: 'doc.readOnly',
   /** A file began to be saved, or that is over (`{ uri, saving }`). */
   docSaving: 'doc.saving',
   quickInputShow: 'quickInput.show',

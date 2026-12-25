@@ -67,7 +67,6 @@ export class EditorArea {
   private reportPending = false;
   private plainNotes = readPlainNotes();
   private readonly viewStates = new Map<string, string>();
-  readonly beingSaved = new FilesBeingSaved();
   private readonly textEvents = {
     selection: (editor: TextEditorView) => {
       this.deps.host()?.notify(HostMethods.editorSelection, {
@@ -82,6 +81,7 @@ export class EditorArea {
   constructor(
     private readonly root: HTMLElement,
     private readonly deps: EditorAreaDeps,
+    readonly beingSaved = new FilesBeingSaved(),
   ) {}
 
   get active(): OpenView | undefined {
@@ -362,6 +362,12 @@ export class EditorArea {
   receive(params: DocUpdatesParams): void {
     const key = uriKey(params.uri);
     for (const { text } of this.views) if (text?.key === key) text.receive(params);
+  }
+
+  /** A document can only be read now, for the reason given; none: it can be changed again. */
+  markReadOnly(uri: UriDto, why?: string): void {
+    const key = uriKey(uri);
+    for (const { text } of this.views) if (text?.key === key) text.setReadOnly(why);
   }
 
   /** A document's unsaved state changed: every view of it follows. */

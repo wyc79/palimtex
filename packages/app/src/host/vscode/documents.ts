@@ -19,9 +19,18 @@ import type {
 import { offsetAfter } from '../../shared/text-edits.js';
 import {
   DriveSilentError,
+  FolderGoneError,
+  NotUtf8Error,
   OPEN_MS,
+  QUIET_MS,
+  bytesOf,
+  clearOldDrafts,
+  hasMark,
+  isExact,
   isMissing,
   isStill,
+  onceAnswered,
+  quietFor,
   readTextFile,
   writeTextFile,
   type FileText,
@@ -135,6 +144,12 @@ export interface DocumentClients {
   saving?(uri: Uri, saving: boolean): void;
   /** Another program changed the file under unsaved text: the person says which text it gets. */
   whoseText?(uri: Uri): Promise<WhoseText>;
+  /** Keep the text of a file that is about to be written over or dropped; false: not kept here. */
+  keepText?(uri: Uri, bytes: Buffer, whose: 'mine' | 'theirs'): Promise<boolean>;
+  /** The document can only be read, for the reason given; none: it can be changed again. */
+  readOnly?(uri: Uri, why: string | undefined): void;
+  /** Something the person has to know about a file. */
+  tell?(uri: Uri, words: string): void;
 }
 
 /** Why a file was not saved, in words for the person. */
@@ -143,6 +158,9 @@ export class NotSavedError extends Error {}
 /** Another program changes a file faster than it can be read. */
 class StillChangingError extends Error {}
 
+/** The text that is not chosen could not be kept, so nothing is replaced or dropped. */
+class NotKeptError extends Error {}
+
 /** Why a save failed, told in words where they are known. */
 function inWords(error: unknown, { fileName }: TextDocumentImpl): unknown {
   const why =
@@ -150,18 +168,28 @@ function inWords(error: unknown, { fileName }: TextDocumentImpl): unknown {
       ? 'the drive it is on does not answer. Your text is still here. Save again once the drive is back.'
       : error instanceof StillChangingError
         ? 'another program keeps changing it. Your text is still here. Save again in a moment.'
-        : undefined;
+        : error instanceof FolderGoneError
+          ? `the folder it belongs in is not there now (${error.folder}). Your text is still here. Save again once the folder is back.`
+          : error instanceof NotUtf8Error
+            ? 'another program has saved it with letters that are not UTF-8, and saving your text over it would damage them. Your text is still here. Save the file as UTF-8 in the other program, then save again here.'
+            : error instanceof NotKeptError
+              ? `the text you did not choose could not be kept as an earlier version, so nothing was changed. Your text is still here. (${error.message})`
+              : undefined;
   return why ? new NotSavedError(`${path.basename(fileName)} was not saved: ${why}`) : error;
 }
 
-/** How long a file changed by another program stays the same before it counts as finished. */
-const QUIET_MS = 100;
-/** An empty one is nearly always about to be filled. */
-const EMPTY_MS = 2_000;
-const quietFor = ({ raw }: FileText) => (raw === '' ? EMPTY_MS : QUIET_MS);
+/** Why a file is only shown, and what the person can do. */
+const onlyShown = (fileName: string): string =>
+  `${path.basename(fileName)} can only be read here. It is not saved as UTF-8, the form PalimTeX writes: its accented letters show as \uFFFD, and changing it here would damage them. To edit it, save it as UTF-8 in another editor first.` +
+  (languageIdFor(fileName) === 'latex'
+    ? ' If it has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1.'
+    : '');
+
+const sameBytes = (a: FileText, b: FileText) => a.bytes.equals(b.bytes);
 const isOlder = ({ mark }: FileText, ms: number) => Date.now() - mark.mtimeMs > ms;
-/** How long a file that keeps changing is looked at. */
+/** How long a file that keeps changing is looked at, by a save and when it is opened. */
 const CHANGING_MS = 5_000;
+const CHANGING_AT_OPEN_MS = 1_000;
 
 export class TextDocumentImpl {
   readonly uri: Uri;
@@ -186,12 +214,18 @@ export class TextDocumentImpl {
   /** Text of another program the person said to write over. */
   private givenUp: string | undefined;
   /** The other text the person left as it is for now, and the last save asked for by then. */
-  leftAsIs: { text: string; upTo: number } | undefined;
+  leftAsIs: { bytes: Buffer; upTo: number } | undefined;
   /** Saves asked for so far, and those of them not over yet. */
   savesAsked = 0;
   saving = 0;
   /** Its drive did not answer the last time it was asked. */
   unanswered = false;
+  /** Reloads in a row that could not read the file. */
+  failedLooks = 0;
+  /** The file is gone. */
+  isMissing = false;
+  /** The page was told that it can only be read. */
+  toldReadOnly = false;
   /** No editor shows it any more. */
   unused = false;
 
@@ -208,15 +242,24 @@ export class TextDocumentImpl {
     this.savedText = this.getText();
     this.onDisk = this.savedText;
     this.file = file;
+    this.toldReadOnly = this.whyReadOnly !== undefined;
   }
 
   get eol(): EndOfLine {
     return this.eolString === '\r\n' ? EndOfLine.CRLF : EndOfLine.LF;
   }
 
-  /** The file has other text, as far as is known. */
+  /** The file has other text, or is gone, as far as is known. */
   get isDirty(): boolean {
-    return !this.isOnDisk(this.getText());
+    return this.isMissing || !this.isOnDisk(this.getText());
+  }
+
+  /**
+   * Why it can only be read: what is shown is not all there is in the file, so nothing written
+   * from here could give it back.
+   */
+  get whyReadOnly(): string | undefined {
+    return isExact(this.file) || this.hasOwnChanges ? undefined : onlyShown(this.fileName);
   }
 
   isOnDisk(text: string): boolean {
@@ -426,7 +469,7 @@ export class DocumentRegistry {
   private readonly docs = new Map<string, TextDocumentImpl>();
   private readonly opening = new Map<string, Promise<TextDocumentImpl>>();
   private readonly refs = new Map<string, number>();
-  private readonly watchers = new Map<string, fs.FSWatcher>();
+  private readonly watchers = new Map<string, fs.FSWatcher[]>();
   private readonly reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The last thing asked for with each file (`inTurn`), over once done or failed. */
   private readonly turns = new Map<string, Promise<void>>();
@@ -475,6 +518,7 @@ export class DocumentRegistry {
       const doc = new TextDocumentImpl(UriImpl.file(uri.fsPath), file, this);
       this.docs.set(key, doc);
       this.watch(doc);
+      void clearOldDrafts(path.dirname(doc.fileName));
       this.onDidOpen.fire(doc);
       return doc;
     });
@@ -484,15 +528,14 @@ export class DocumentRegistry {
   }
 
   private async readToOpen(file: string): Promise<FileText> {
-    const until = Date.now() + CHANGING_MS;
+    const until = Date.now() + CHANGING_AT_OPEN_MS;
     for (;;) {
       const read = await readTextFile(file, OPEN_MS);
       // One just changed may be only half written; a new file is empty, and is not waited for long.
-      if (read && (isOlder(read, QUIET_MS) || (await this.stays(file, read, QUIET_MS))))
+      if (isOlder(read, QUIET_MS) || (await this.stays(file, read, QUIET_MS)))
         return { ...read, settled: true };
-      if (Date.now() > until)
-        throw new Error(`${path.basename(file)} is being changed by another program.`);
-      if (!read) await this.pause(QUIET_MS);
+      // One that grows all the time, as a log does: what is there.
+      if (Date.now() > until) return read;
     }
   }
 
@@ -516,10 +559,12 @@ export class DocumentRegistry {
 
   /**
    * Unsaved changes stay open (the workbench asks before closing their last editor), and so does
-   * text on its way to the file: undone meanwhile, it is unsaved again once it is there.
+   * text on its way to the file: undone meanwhile, it is unsaved again once it is there. One whose
+   * file is gone was asked about too.
    */
   private closeUnused(doc: TextDocumentImpl): void {
-    if (doc.unused && !doc.isDirty && doc.saving === 0) this.close(doc);
+    const isDone = !doc.isDirty || (doc.isMissing && !doc.hasOwnChanges);
+    if (doc.unused && isDone && doc.saving === 0) this.close(doc);
   }
 
   private close(doc: TextDocumentImpl): void {
@@ -535,6 +580,13 @@ export class DocumentRegistry {
   async applyEdit(edit: WorkspaceEdit): Promise<boolean> {
     const entries = edit.entries();
     const docs = await Promise.all(entries.map(([uri]) => this.open(uri)));
+    const locked = docs.filter((doc) => doc.whyReadOnly !== undefined);
+    for (const doc of locked) {
+      this.tellWhyReadOnly(doc);
+      // The view that asked shows the change already: it is given the document again.
+      this.onDidChange.fire({ document: doc, contentChanges: [], reason: undefined });
+    }
+    if (locked.length > 0) return false;
     const plans: { doc: TextDocumentImpl; changes: ChangeSet }[] = [];
     for (let i = 0; i < entries.length; i++) {
       const doc = docs[i]!;
@@ -626,6 +678,7 @@ export class DocumentRegistry {
     }
     this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted, edits, saved });
     this.tellDirty(doc, wasDirty);
+    this.tellReadOnly(doc); // typed before the page heard of it
     return true;
   }
 
@@ -654,6 +707,8 @@ export class DocumentRegistry {
     if (doc.saving++ === 0) this.clients?.saving?.(doc.uri, true);
     const saved = this.inTurn(doc.uri.toString(), () => this.write(doc, nth, unasked))
       .catch((error: unknown) => {
+        // A reload that came meanwhile left it to the save to look at the file.
+        if (doc.unanswered || error instanceof DriveSilentError) this.lookLater(doc, error);
         throw inWords(error, doc);
       })
       .finally(() => {
@@ -684,14 +739,16 @@ export class DocumentRegistry {
       const { version, savedContent } = doc;
       const isThere = await this.lookAgain(doc);
       if (doc.savedContent !== savedContent) continue; // another program's text was taken instead
+      if (isThere && !isExact(doc.file) && doc.hasOwnChanges) throw new NotUtf8Error(doc.fileName);
       if (isThere && doc.changedElsewhere) {
         const left = doc.leftAsIs;
-        if (left?.text === doc.file.raw && (unasked || nth <= left.upTo)) return false;
+        if (left?.bytes.equals(doc.file.bytes) && (unasked || nth <= left.upTo)) return false;
         const whose = await this.askWhose(doc);
         if (whose === 'later') {
-          doc.leftAsIs = { text: doc.file.raw, upTo: doc.savesAsked };
+          doc.leftAsIs = { bytes: doc.file.bytes, upTo: doc.savesAsked };
           return false;
         }
+        await this.keepOther(doc, whose);
         if (whose === 'mine') doc.writeOver();
         else this.takeWhole(doc);
         // It may have changed again while the person was asked.
@@ -700,11 +757,18 @@ export class DocumentRegistry {
       }
       if (!isThere && unasked) return false;
       if (!isThere || !doc.isOnDisk(text)) {
-        const file = await writeTextFile(doc.fileName, text, isThere ? doc.file : undefined);
+        const { file, lost } = await writeTextFile(
+          doc.fileName,
+          bytesOf(text, hasMark(doc.file)),
+          isThere ? doc.file : undefined,
+          this.pause,
+        );
+        if (lost) await this.tellLost(doc, lost);
         if (!file && Date.now() > until) throw new StillChangingError();
         if (!file) continue;
         const wasDirty = doc.isDirty;
         doc.markSaved(text, file, version);
+        doc.isMissing = false;
         // Changed while it was written, it is not saved.
         this.tellDirty(doc, wasDirty);
       }
@@ -721,6 +785,37 @@ export class DocumentRegistry {
     const file = same ? { ...seen, settled: true } : await this.look(doc, true);
     if (file) this.met(doc, file);
     return file !== undefined;
+  }
+
+  /** Another program's change came as the file was replaced, and could not be put back. */
+  private async tellLost(doc: TextDocumentImpl, theirs: Buffer | true): Promise<void> {
+    const keep = this.clients?.keepText;
+    const isKept =
+      theirs !== true &&
+      keep !== undefined &&
+      (await keep(doc.uri, theirs, 'theirs').catch(() => false));
+    this.clients?.tell?.(
+      doc.uri,
+      `Another program changed ${path.basename(doc.fileName)} at the very moment it was saved here. ` +
+        `What it wrote is not in the file${isKept ? ', but is kept as an earlier version of the paper' : ' any more'}.`,
+    );
+  }
+
+  /** The text the person did not choose is kept before it is written over or dropped. */
+  private async keepOther(doc: TextDocumentImpl, chosen: 'mine' | 'theirs'): Promise<void> {
+    const keep = async (bytes: Buffer, whose: 'mine' | 'theirs') => {
+      try {
+        await this.clients?.keepText?.(doc.uri, bytes, whose);
+      } catch (error) {
+        throw new NotKeptError(error instanceof Error ? error.message : String(error));
+      }
+    };
+    if (chosen === 'mine') return keep(doc.file.bytes, 'theirs');
+    // Something may still be written while it is kept.
+    for (let kept: string | undefined; kept !== doc.getText();) {
+      kept = doc.getText();
+      await keep(bytesOf(kept, hasMark(doc.file)), 'mine');
+    }
   }
 
   private async askWhose(doc: TextDocumentImpl): Promise<WhoseText> {
@@ -745,38 +840,62 @@ export class DocumentRegistry {
     doc.markSaved(text, file);
     // All of it: nothing of what is given up is left, nor mixed with what is still being typed.
     if (doc.getText() !== text) this.replace(doc, inLines(file.raw));
-    this.clients?.dirty(doc.uri, false);
+    this.clients?.dirty(doc.uri, doc.isDirty);
+    this.tellReadOnly(doc);
+  }
+
+  /** Say why a document can only be read, where its view does not (or was asked to change it). */
+  tellWhyReadOnly(doc: TextDocumentImpl): void {
+    const why = doc.whyReadOnly;
+    if (why !== undefined) this.clients?.tell?.(doc.uri, why);
+  }
+
+  /** The page shows a document that can only be read as such. */
+  private tellReadOnly(doc: TextDocumentImpl): void {
+    const why = doc.whyReadOnly;
+    if ((why !== undefined) === doc.toldReadOnly) return;
+    doc.toldReadOnly = why !== undefined;
+    this.clients?.readOnly?.(doc.uri, why);
   }
 
   private watch(doc: TextDocumentImpl): void {
-    // Watch the folder rather than the file: atomic writes replace the file, which ends a
-    // watch on the file itself.
-    const dir = path.dirname(doc.fileName);
-    const name = path.basename(doc.fileName);
     const key = doc.uri.toString();
-    const lookIn = (ms: number) => {
+    const watchers: fs.FSWatcher[] = [];
+    this.watchers.set(key, watchers);
+    const lookIn = (ms: number, then?: () => void) => {
       clearTimeout(this.reloadTimers.get(key));
       this.reloadTimers.set(
         key,
-        setTimeout(() => void this.reloadIfChanged(doc), ms),
+        setTimeout(() => void this.reloadIfChanged(doc).then(then), ms),
       );
     };
-    try {
-      const watcher = fs.watch(dir, { persistent: false }, (_event, changed) => {
-        if (!changed || changed.toString() === name) lookIn(120);
-      });
-      watcher.on('error', () => this.unwatch(doc));
-      this.watchers.set(key, watcher);
-      // Nothing is heard of a change made after the file was read and before it was watched.
-      lookIn(1000);
-    } catch {
-      // A folder that cannot be watched: the document just does not reload by itself.
-    }
+    // Watch the folder rather than the file: atomic writes replace the file, which ends a
+    // watch on the file itself.
+    const watchIn = (file: string) => {
+      try {
+        const watcher = fs.watch(path.dirname(file), { persistent: false }, (_event, changed) => {
+          if (!changed || changed.toString() === path.basename(file)) lookIn(120);
+        });
+        watcher.on('error', () => this.unwatch(doc));
+        watchers.push(watcher);
+      } catch {
+        // A folder that cannot be watched: the document just does not reload by itself.
+      }
+    };
+    watchIn(doc.fileName);
+    // Behind a symbolic link, the file changes in another folder.
+    const isLink = fs.promises.readlink(doc.fileName);
+    void isLink
+      .then(() => fs.promises.realpath(doc.fileName))
+      .then((real) => this.watchers.get(key) === watchers && watchIn(real))
+      .catch(() => undefined); // it is no link, or leads nowhere now
+    // Nothing is heard of a change made after the file was read and before it was watched.
+    lookIn(200, () => this.watchers.get(key) === watchers && lookIn(1000));
   }
 
   private unwatch(doc: TextDocumentImpl): void {
     const key = doc.uri.toString();
-    this.watchers.get(key)?.close();
+    for (const watcher of this.watchers.get(key) ?? []) watcher.close();
     this.watchers.delete(key);
     clearTimeout(this.reloadTimers.get(key));
     this.reloadTimers.delete(key);
@@ -801,11 +920,21 @@ export class DocumentRegistry {
     if (doc.isClosed) return;
     // A save that waits asks a silent drive itself, and once is enough.
     if (doc.unanswered && doc.saving > 0) return;
-    // Not to be read now: the text stays, and a save looks at the file itself.
-    const file = await this.look(doc, !doc.hasOwnChanges, true).catch(() => undefined);
-    if (!file || doc.isClosed) return;
-    this.met(doc, file);
-    this.closeUnused(doc);
+    try {
+      const file = await this.look(doc, !doc.hasOwnChanges, true);
+      if (!file || doc.isClosed) return;
+      this.met(doc, file);
+      this.closeUnused(doc);
+    } catch {
+      // Not to be read now: the text stays, and a save looks at the file itself.
+    }
+  }
+
+  /** The file could not be read: again once its drive answers, or a few times in a while. */
+  private lookLater(doc: TextDocumentImpl, error: unknown): void {
+    if (++doc.failedLooks > 5) return;
+    const later = error instanceof DriveSilentError ? onceAnswered(doc.fileName) : undefined;
+    void (later ?? this.pause(1000)).then(() => this.reloadIfChanged(doc));
   }
 
   /**
@@ -819,29 +948,45 @@ export class DocumentRegistry {
     reloaded = false,
   ): Promise<FileText | undefined> {
     const until = Date.now() + CHANGING_MS;
-    try {
-      for (;;) {
+    for (let isMissed = false; ;) {
+      try {
         const file = await readTextFile(doc.fileName);
         doc.unanswered = false;
-        if (file && doc.file.settled && file.raw === doc.file.raw)
-          return { ...file, settled: true };
-        if (file && !settled) return file;
+        doc.failedLooks = 0;
+        this.setMissing(doc, false);
+        if (doc.file.settled && sameBytes(file, doc.file)) return { ...file, settled: true };
+        if (!settled) return file;
         // A reload comes when nothing was heard of the file for a while; its date says so too.
-        const isOld = file && reloaded && isOlder(file, quietFor(file));
-        if (file && (isOld || (await this.stays(doc.fileName, file))))
-          return { ...file, settled: true };
+        const isOld = reloaded && isOlder(file, quietFor(file.mark.size));
+        if (isOld || (await this.stays(doc.fileName, file))) return { ...file, settled: true };
         if (reloaded && doc.saving > 0) return undefined;
         if (Date.now() > until) throw new StillChangingError();
-        if (!file) await this.pause(QUIET_MS);
+      } catch (error) {
+        doc.unanswered = error instanceof DriveSilentError;
+        if (!isMissing(error)) {
+          this.lookLater(doc, error);
+          throw error;
+        }
+        // Deleted or moved: the text stays, and is in no file. Some programs save so, in two steps.
+        if (isMissed) this.setMissing(doc, true);
+        if (isMissed) return undefined;
+        isMissed = true;
+        await this.pause(QUIET_MS);
       }
-    } catch (error) {
-      doc.unanswered = error instanceof DriveSilentError;
-      if (isMissing(error)) return undefined; // deleted or moved: the text stays, as in VS Code
-      throw error;
     }
   }
 
-  private async stays(file: string, seen: FileText, quiet = quietFor(seen)): Promise<boolean> {
+  private setMissing(doc: TextDocumentImpl, isMissing: boolean): void {
+    const wasDirty = doc.isDirty;
+    doc.isMissing = isMissing;
+    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
+  }
+
+  private async stays(
+    file: string,
+    seen: FileText,
+    quiet = quietFor(seen.mark.size),
+  ): Promise<boolean> {
     for (let waited = 0; waited < quiet; waited += QUIET_MS) {
       await this.pause(QUIET_MS);
       if (!(await isStill(file, seen))) return false;
@@ -852,7 +997,7 @@ export class DocumentRegistry {
   /** The file was read: its text is taken where nothing is unsaved, else it is remembered. */
   private met(doc: TextDocumentImpl, file: FileText): void {
     if (file.settled) this.followEol(doc, file);
-    if (file.raw === doc.file.raw && file.settled && !doc.changedElsewhere) {
+    if (sameBytes(file, doc.file) && file.settled && !doc.changedElsewhere) {
       doc.file = file;
       return;
     }
@@ -871,6 +1016,7 @@ export class DocumentRegistry {
     doc.markSaved(text, file);
     if (doc.getText() !== text) this.replaceChanged(doc, inLines(file.raw));
     else this.tellDirty(doc, wasDirty);
+    this.tellReadOnly(doc);
   }
 
   /** Another program gave the file other line endings: as in VS Code, the document has them too. */
