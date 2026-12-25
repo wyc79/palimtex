@@ -332,6 +332,7 @@ describe('a file being saved', () => {
       answer();
       await over;
       expect([place, onDisk()]).toEqual([place, has]);
+      if (place === 'opened' && !theirs) expect(fs.statSync(file).mtimeMs).toBe(seen.mark.mtimeMs);
       vi.restoreAllMocks();
       vi.spyOn(console, 'log').mockReturnValue();
     }

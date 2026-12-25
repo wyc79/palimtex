@@ -1189,6 +1189,20 @@ describe('the text not chosen is kept: the host', () => {
     });
   }
 
+  for (const lock of ['events.lock', 'snapshots.lock'])
+    it(`the same, in seconds, while another process holds the paper’s ${lock}`, async () => {
+      const { doc, asked } = await twoTexts('mine', 'mine');
+      const file = path.join(folder, 'palimtex', 'state', lock);
+      const at = new Date().toISOString();
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at }));
+      const start = performance.now();
+      expect(await host.documents.save(doc)).toBe(true);
+      expect(performance.now() - start).toBeLessThan(10_000);
+      expect([asked.map(({ kept }) => kept), onDisk()]).toEqual([[true, false], mine]);
+      fs.rmSync(file);
+      expect(versions()).toEqual([]);
+    }, 60_000);
+
   it('also of a file with a very long name', async () => {
     file = path.join(folder, `${'long name '.repeat(17)}.tex`);
     fs.writeFileSync(file, paper);

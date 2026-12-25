@@ -457,7 +457,8 @@ export async function documentsOfFile(
  * Keep a text of one file that is about to be written over or dropped, as a checkpoint: the desktop
  * app asks which of two texts a file gets, and the other one stays here. It is a version of every
  * document the file is in (`documentsOfFile`), with this text in its place, and no PDF is built for
- * it. Undefined: the file is in none, so there is no version the text could be found in.
+ * it. Undefined: the file is in none, so there is no version the text could be found in. `stallMs`:
+ * how long a file, or another process that holds the stored versions, is waited for.
  */
 export async function keepFileText(
   root: string,
@@ -478,6 +479,7 @@ export async function keepFileText(
         captureSourceSnapshot(absRoot, {
           ...captureInputs(absRoot, rootTex, readFile),
           overlay: (realPath) => (realPath === real ? input.data : undefined),
+          ...(input.stallMs ? { lockTimeoutMs: input.stallMs } : {}),
         }).manifest.snapshotId,
     );
     documents.push({ rootTex, snapshotId });

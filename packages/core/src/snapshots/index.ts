@@ -136,6 +136,8 @@ export interface CaptureSourceSnapshotOptions {
    * for the file as it is.
    */
   overlay?: (realPath: string) => Buffer | undefined;
+  /** How long to wait while another process stores or cleans up versions (default 30 s). */
+  lockTimeoutMs?: number;
 }
 
 /**
@@ -808,7 +810,7 @@ export function captureSourceSnapshot(
   return withEventLock(
     path.resolve(projectRoot),
     () => captureSourceSnapshotLocked(projectRoot, options),
-    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
+    { lockName: SNAPSHOTS_LOCK, timeoutMs: options.lockTimeoutMs ?? 30_000 },
   );
 }
 
