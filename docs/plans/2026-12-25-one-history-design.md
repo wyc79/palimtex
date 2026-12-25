@@ -21,6 +21,8 @@ Each has my answer. The design below assumes these answers; where yours differs,
 
 **Answers so far.** Question 3 (owner, 2026-12-25): "I'm the only person on 0.1 probably." So papers made with 0.1 must still open and lose nothing, and the note to co-authors on 0.1 can stay small.
 
+Question 4 (owner, 2026-12-25): count the 365 days from the paper's last day of work, by one clock for every computer (UTC), and keep all manual checkpoints. As it will be built: the window is measured from the exact time each version was saved (already stored in UTC), so time zones and travel cannot shift it; the names of the day files stay as they are; a version dated later than this computer's today does not count as the last day of work; manual checkpoints are never removed by a cleanup, as today. A computer whose clock is wrong at the moment of the cleanup cannot be told from one that is right; the 30-day holding folder covers that case.
+
 ## The recommendation in short
 
 Keep **one history, in two parts with one shape, one writer and one reader**:
