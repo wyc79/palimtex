@@ -2407,6 +2407,11 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         source!.change(at, at + word.length, '');
         kept.delete(word);
         erasing.add(word);
+        // Another program made its text of the one saved here a moment ago, and it is not taken
+        // yet: the word may come back with it, as when it is erased first (`theyWrote`).
+        const there = inFile() ?? '';
+        const isTheirText = marksOf(there).some((mark) => !doc.savedContent.includes(mark));
+        if (isTheirText && inLf(there).includes(word)) dropped.add(word);
         if (givingUp > 0) either.add(word);
       },
       save: () => void save(),
