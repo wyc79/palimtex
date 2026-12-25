@@ -528,31 +528,40 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
       bring(coming, project);
       const keepAll = keptIn(keepAside(project, 'arrived'));
       /**
-       * What was here already, and is no longer used here, goes: also when the co-author uses it
-       * again (a text of before, a figure of another version) and every file that says so is still
-       * on its way. Nothing here can tell.
+       * Nothing here can tell of these, since what says it is still on its way, all of it:
+       * a text of before, or a stored file of another version, that the co-author uses again; and
+       * an older PDF, with its text, that an entry of theirs or their viewer keeps.
        */
       const isNotToldYet = (gone: readonly string[], late: readonly string[]) => {
+        const textOf = (file: string) =>
+          contents(fs.existsSync(path.join(theirs, file)) ? theirs : here.paper, file);
+        // The notes of a cleanup only list what it saw before.
         const says = (file: string, id: string) =>
-          file.includes(id) || contents(theirs, file).includes(id);
+          !file.includes('cleanup-memory') && (file.includes(id) || textOf(file).includes(id));
         const isOfVersion = (file: string) => file.endsWith('manifest.json') && idIn(file) !== '';
-        const again = gone.filter(
+        const pdfs = gone.filter((file) => {
+          const [id] = /BLD-(?:[a-z]+-)?\d+/.exec(file) ?? [];
+          return id && late.some((other) => /history|viewers/.test(other) && says(other, id));
+        });
+        const ofPdfs = pdfs.filter((file) => file.endsWith('manifest.json')).map(textOf);
+        const versions = gone.filter(
           (file) =>
             isOfVersion(file) &&
-            mine.has(file) &&
-            coming.every((other) => late.includes(other) || !says(other, idIn(file))),
+            (ofPdfs.some((text) => text.includes(idIn(file))) ||
+              (mine.has(file) &&
+                coming.every((other) => late.includes(other) || !says(other, idIn(file))))),
         );
+        const isToldLate = (file: string) => [...late, ...versions].includes(file);
         return (
           gone.length > 0 &&
           gone.every((file) => {
-            if (again.includes(file)) return true;
+            if (pdfs.includes(file) || versions.includes(file)) return true;
             const digest = path.basename(file, '.gz');
             if (!mine.has(file) || !/^[a-f0-9]{64}$/.test(digest)) return false;
-            const users = keepAll.filter((kept) => {
-              const at = fs.existsSync(path.join(theirs, kept)) ? theirs : here.paper;
-              return isOfVersion(kept) && contents(at, kept).includes(digest);
-            });
-            return users.length > 0 && users.every((kept) => [...late, ...again].includes(kept));
+            const users = keepAll.filter(
+              (kept) => isOfVersion(kept) && textOf(kept).includes(digest),
+            );
+            return users.length > 0 && users.every(isToldLate);
           })
         );
       };
