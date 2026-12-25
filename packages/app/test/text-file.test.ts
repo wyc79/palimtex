@@ -367,7 +367,9 @@ describe('a file being saved', () => {
       { late: 'landing', ours: LONG, theirs: LATER, has: LONG, told: 'whole' },
       { late: 'the cut', theirs: LATER, has: LATER.slice(0, 7), told: 'mixed', cuts: 1 },
       { late: 'after all of it', atTheCut: LATER, has: LATER.slice(0, 7), told: 'mixed', cuts: 1 },
+      { late: 'the flush', theirs: LATER, has: LATER, cuts: 1 },
       // Only the last step hangs: the text is in the file.
+      { late: 'the flush', ours: LONG, has: LONG, told: 'whole' },
       { late: 'the date', ours: LONG, has: LONG, told: 'whole' },
       { late: 'closing', ours: LONG, has: LONG, told: 'whole' },
       { late: 'closing', ours: LONG, theirs: LATER, has: LATER },
@@ -422,6 +424,7 @@ describe('a file being saved', () => {
           fs.ftruncateSync(handle.fd, length);
         });
         for (const [name, when] of [
+          ['sync', 'the flush'],
           ['stat', 'the date'],
           ['close', 'closing'],
         ] as const) {

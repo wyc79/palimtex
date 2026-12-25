@@ -564,7 +564,9 @@ async function writeInPlace(
       return {};
     }
     const isOverTheirs = isUnsure ? ours > 0 : at > 0 && ours >= at;
-    return isCut || isOverTheirs ? { landed: 'mixed' } : {};
+    // Theirs cut to the length of this text; of another length, it was written after the cut.
+    const isTheirsCut = isCut && now.length === bytes.length;
+    return isTheirsCut || isOverTheirs ? { landed: 'mixed' } : {};
   } finally {
     await file.close();
   }
