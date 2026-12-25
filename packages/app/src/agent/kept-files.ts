@@ -6,10 +6,17 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { documentTexts, fromProjectRel, readCurrentState, readPaperText } from '@palimtex/core';
+import {
+  documentTexts,
+  fromProjectRel,
+  readCurrentState,
+  readPaperText,
+  stripCommentsFromText,
+} from '@palimtex/core';
 import { isPicture } from '../shared/open-with.js';
 import { fileKind } from '../shared/project-files.js';
 import type { PaperDto } from '../shared/protocol.js';
+import { ToolProblem } from './tool-parts.js';
 
 const { COPYFILE_FICLONE } = fs.constants;
 
@@ -58,17 +65,21 @@ const IN_BRACES_RE = /\{([^{}]{1,300})\}/g;
 
 /** `\newcommand{\data}{plots}` and the like: a macro without arguments that is plain letters. */
 const PLAIN_MACRO_RE =
-  /\\(?:(?:(?:re)?new|provide)command\*?\s{0,9}\{?|def)\s{0,9}\\([A-Za-z@]+)\s{0,9}\}?\s{0,9}\{([^{}\\%#~$&]{1,200})\}/g;
-/** Of a macro defined again and again, as many of its texts are tried. */
+  /\\(?:(?:(?:re)?newcommand|providecommand|DeclareRobustCommand)\*?\s{0,9}\{?|[gex]?def)\s{0,9}\\([A-Za-z@]+)\s{0,9}\}?\s{0,9}(?:\[0\]\s{0,9})?\{([^{}\\%#~$&]{1,200})\}/g;
+/** Of a macro defined again and again, as many of its texts are tried: the first ones. */
 const MOST_TEXTS = 4;
 
 /** The texts with each such macro put in: as they are, and once more for each text one has. */
 function withMacros(texts: readonly string[]): string[] {
   const macros = new Map<string, Set<string>>();
-  for (const [, name, plain] of texts.flatMap((text) => [...text.matchAll(PLAIN_MACRO_RE)])) {
-    macros.set(name!, (macros.get(name!) ?? new Set()).add(plain!.trim()));
+  let most = 0;
+  for (const text of texts) {
+    for (const [, name, plain] of stripCommentsFromText(text).matchAll(PLAIN_MACRO_RE)) {
+      const known = macros.get(name!) ?? new Set<string>();
+      if (known.size < MOST_TEXTS) macros.set(name!, known.add(plain!.trim()));
+      most = Math.max(most, known.size);
+    }
   }
-  const most = Math.min(MOST_TEXTS, Math.max(0, ...[...macros.values()].map(({ size }) => size)));
   const put = (text: string, nth: number): string => {
     const plain = (whole: string, name: string) => {
       const all = [...(macros.get(name) ?? [])];
@@ -188,13 +199,23 @@ interface Kept {
   stat: fs.Stats;
 }
 
-function canBeRead(place: string): boolean {
-  try {
-    fs.accessSync(place, fs.constants.R_OK);
-    return true;
-  } catch {
-    return false;
-  }
+/** Refuse a run while a file of the paper cannot be read: there would be no copy to put back. */
+export function assertCanBePutBack(root: string, files: readonly string[]): void {
+  const closed = files.filter((file) => {
+    const place = fromProjectRel(root, file);
+    if (!fs.lstatSync(place, { throwIfNoEntry: false })?.isFile()) return false;
+    try {
+      fs.accessSync(place, fs.constants.R_OK);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (closed.length === 0) return;
+  const [are, them] = closed.length === 1 ? ['is a file', 'it'] : ['are files', 'them'];
+  throw new ToolProblem(
+    `${closed.join(', ')} ${are} of the paper and cannot be read, so what a command does to ${them} could not be put back. Nothing was run. Make ${them} readable, then run it again.`,
+  );
 }
 
 export class KeptFiles {
@@ -209,7 +230,7 @@ export class KeptFiles {
       for (const file of files) {
         const place = fromProjectRel(root, file);
         const stat = fs.lstatSync(place, { throwIfNoEntry: false });
-        if (!stat?.isFile() || !canBeRead(place)) continue;
+        if (!stat?.isFile()) continue;
         const copy = path.join(this.folder, `${this.kept.length}${path.extname(file)}`);
         fs.copyFileSync(place, copy, COPYFILE_FICLONE);
         this.kept.push({ file, copy, stat });
@@ -220,7 +241,7 @@ export class KeptFiles {
     }
   }
 
-  /** Those there is a copy of: all that were there and could be read. */
+  /** Those there is a copy of: all that were there. */
   get files(): string[] {
     return this.kept.map(({ file }) => file);
   }

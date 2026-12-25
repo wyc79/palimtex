@@ -18,6 +18,7 @@ import {
   formatRevisionDiff,
   fromProjectRel,
   isContained,
+  notToBeConverted,
   plural,
   proposeRevisions,
   readCurrentState,
@@ -39,6 +40,7 @@ import { similarRun } from './allowed-runs.js';
 import { CommandOutput } from './command-output.js';
 import { CLOSING, type Agreed, type ToolResult } from './engine.js';
 import {
+  assertCanBePutBack,
   isSamePicture,
   isFigure,
   KeptFiles,
@@ -66,8 +68,11 @@ const SHOWN_CHARS = 8000;
 const TOLD_CHARS = 16_000;
 const SHOW_EVERY_MS = 150;
 const MAX_FILES_NAMED = 30;
-/** A table or a drawing the paper reads is suggested as its text up to this size, else as a file. */
-const MAX_SHOWN_AS_TEXT = 200_000;
+/**
+ * A table or a drawing the paper reads is suggested as its text up to this size, so that accepting
+ * never writes over what was typed into it since; a longer one goes as a file, and that is said.
+ */
+const MAX_SHOWN_AS_TEXT = 2_000_000;
 /** Something it left running may hold its output open after it ended. */
 const WAIT_FOR_OUTPUT_MS = 1000;
 
@@ -177,9 +182,6 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       agreed.end('stopped', 'Stopped before it ran.');
       return { text: 'The person stopped it before it ran.', done: 'Stopped' };
     }
-    const filesBefore = await options.projectFiles();
-    const paper = await options.readPaper();
-    const ofPaper = paperFiles(paper, filesBefore, readByPaper(root, filesBefore));
     let kept: KeptFiles | undefined;
     const saved = new Set<string>();
     const stopListening = options.onSaved((absFile) =>
@@ -188,6 +190,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     let changed: ChangedFile[] | undefined;
     const putBack = () => kept && (changed ??= kept.putBack(saved));
     try {
+      const filesBefore = await options.projectFiles();
+      const read = readByPaper(root, filesBefore);
+      // Its texts first: with one that cannot be read, the paper cannot be looked at either.
+      const texts = filesBefore.filter((file) => fileKind(file) === 'paper' || read.has(file));
+      assertCanBePutBack(root, texts);
+      const paper = await options.readPaper();
+      const ofPaper = paperFiles(paper, filesBefore, read);
+      assertCanBePutBack(root, ofPaper);
       acceptChanges(changes, command, agreed.allowed);
       // After that: what the person accepts for the run may be a file the paper reads, and stays.
       kept = new KeptFiles(root, ofPaper);
@@ -203,6 +213,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       const { suggested, refused, onlyMarks } = worked
         ? suggestMade(changed ?? [], run)
         : { suggested: [], refused: [], onlyMarks: [] };
+      const whole = suggested.filter((made) => made.whole).map(({ file }) => file);
       const gone = (changed ?? []).filter(({ now }) => !now).map(({ file }) => file);
       const before = new Set(filesBefore);
       const filesNow = await options.projectFiles();
@@ -211,6 +222,8 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       const wrote = filesNow.filter(
         (file) => before.has(file) && !apart.has(file) && isWritten(file),
       );
+      // Not the paper's as far as anything shows, so not put back: it is said that they are gone.
+      const deleted = filesBefore.filter((file) => !apart.has(file) && !isThere(root, file));
       const told = new Set([
         ...[...suggested, ...refused].map(({ file }) => file),
         ...onlyMarks,
@@ -244,6 +257,10 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
         ),
         ...(wrote.length > 0 ? [`It wrote ${named(wrote.map(baseName), 5)}.`] : []),
         ...(added.length > 0 ? [`New: ${named(added.map(baseName), 5)}.`] : []),
+        ...(deleted.length > 0 ? [`It deleted ${named(deleted.map(baseName), 5)}.`] : []),
+        ...(gone.length > 0
+          ? [`It deleted ${named(gone.map(baseName), 5)}; that was put back.`]
+          : []),
         ...(old.length > 0
           ? [
               `The paper’s ${named(old.map(baseName), 5)} ${old.length === 1 ? 'is still the old one' : 'are still the old ones'}.`,
@@ -268,7 +285,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
                 )
                 .join(
                   ', ',
-                )}. See a picture with look_at_picture and its suggestion before you say what it shows.`,
+                )}.${whole.length > 0 ? ` ${whole.join(', ')} ${whole.length === 1 ? 'goes as a whole file' : 'go as whole files'}: accepting replaces all of it, and changes made to it since are not kept.` : ''} See a picture with look_at_picture and its suggestion before you say what it shows.`,
             ]
           : []),
         ...(!worked && changed?.length
@@ -287,7 +304,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
           : []),
         // Not beside files it wrote: one of them may be the paper's, though nothing here shows it.
         ...(worked &&
-        [suggested, refused, onlyMarks, gone, wrote, added].every((files) => files.length === 0)
+        [suggested, refused, onlyMarks, gone, wrote, added, deleted].every(
+          (files) => files.length === 0,
+        )
           ? ['Nothing in the paper’s own files changed.']
           : []),
         ...(same.length > 0
@@ -299,6 +318,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
           ? [`It wrote these files of the project: ${named(wrote, MAX_FILES_NAMED)}.`]
           : []),
         ...(added.length > 0 ? [`New files: ${named(added, MAX_FILES_NAMED)}.`] : []),
+        ...(deleted.length > 0
+          ? [`It deleted these files of the project: ${named(deleted, MAX_FILES_NAMED)}.`]
+          : []),
         ...(old.length > 0
           ? [
               `${named(old, MAX_FILES_NAMED)}, which the paper shows, ${old.length === 1 ? 'was' : 'were'} NOT made anew: the person still sees the old picture. Another step makes it from what this run wrote: look for a build script, Makefile or README beside these files (search_paper for their names and endings), and ask for that run now, before you finish.`,
@@ -428,7 +450,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       if (now === undefined || isSamePicture(before, now)) return [];
       const id = waitingAlready(file, now, commentIds);
       if (id) {
-        waiting.push({ file, id, insteadOf: [] });
+        waiting.push({ file, id, insteadOf: [], whole: !isFigure(file) });
         return [];
       }
       try {
@@ -465,10 +487,11 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
             proposal,
           )
         : proposeRevisions(root, author, proposal);
-    const suggested = made.map(({ file }, index) => ({
+    const suggested = made.map(({ file, change }, index) => ({
       file,
       id: revisions[index]!.revisionId,
       insteadOf: earlier.filter((own) => own.files.includes(file)).map(({ id }) => id),
+      whole: change.assetOps !== undefined && !isFigure(file),
     }));
     return { suggested: [...suggested, ...waiting], refused, onlyMarks };
   }
@@ -484,13 +507,16 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     if (ofPaper) assertUtf8Files(root, [file]);
     if (ofPaper && !is.exact) {
       throw new ToolProblem(
-        `The command saved ${file} as something other than UTF-8, so its accented letters cannot be read. A command that writes a file of the paper has to write UTF-8.`,
+        `The command saved ${file} as something other than UTF-8, so its accented letters cannot be read. ${notToBeConverted([file]) ?? 'A command that writes a file of the paper has to write UTF-8.'}`,
       );
     }
     const isText = was.exact && is.exact && !isFigure(file);
     if (isText && was.text === is.text) return undefined;
-    if (isText && (ofPaper || bytes.length <= MAX_SHOWN_AS_TEXT)) {
-      const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file, { inTime: true }) };
+    if (isText && (ofPaper || Math.max(old.length, bytes.length) <= MAX_SHOWN_AS_TEXT)) {
+      // The paper's own words always line by line: comments and other suggestions hold on to them.
+      const change = {
+        sourceOps: buildDiffSourceOps(was.text, is.text, file, { inTime: !ofPaper }),
+      };
       assertLettersKept(root, [change]);
       return change;
     }
@@ -548,6 +574,8 @@ interface Suggested {
   file: string;
   id: string;
   insteadOf: string[];
+  /** A text or a table as a whole file, not as its changed words. */
+  whole: boolean;
 }
 
 type MadeChange = Pick<ProposeRevisionsInput['revisions'][number], 'sourceOps' | 'assetOps'>;
@@ -607,6 +635,9 @@ const filesOf = (revision: Revision): string[] => [
     ...revision.assetOps.map((op) => toPosix(op.targetRelPath)),
   ]),
 ];
+
+const isThere = (root: string, file: string): boolean =>
+  fs.lstatSync(fromProjectRel(root, file), { throwIfNoEntry: false }) !== undefined;
 
 /** How many accepted suggestions there are for each file. */
 function acceptedFiles(root: string): Map<string, number> {

@@ -11,6 +11,7 @@ import {
   acceptRevisions,
   buildDiffSourceOps,
   createComment,
+  makeOp,
   proposeRevisions,
   readCurrentState,
   rejectRevision,
@@ -678,15 +679,48 @@ describe('T28: a command and the letters of the paper’s files', () => {
     expect(read('plots/table.csv')).toEqual(before);
   });
 
-  it('one that cannot be read does not stop the run, and is named when it is written', async () => {
+  it('nothing is run while a file of the paper cannot be read, and which one is said in words', async () => {
+    addSecondDocument('\\usepackage{mine}\n');
+    save('sections/closed.tex', 'Closed.\n');
+    save('mine.sty', '% own\n');
+    save('notes.md', 'A note.\n');
+    for (const file of [
+      'mine.sty',
+      'notes.md',
+      'plots/table.csv',
+      'figures/results.png',
+      'sections/closed.tex',
+      'references.bib',
+    ]) {
+      const before = read(file);
+      fs.chmodSync(inPaper(file), 0);
+      const said = `${file} is a file of the paper and cannot be read, so what a command does to it could not be put back. Nothing was run. Make it readable, then run it again.`;
+      const asked = await runOnce(`rm -f ${file} && printf 'a;1\\n' > ran.csv`);
+      expect(asked.state, file).toBe('failed');
+      expect(asked.result).toBe(said);
+      expect(answered()).toContain(said);
+      expect(fs.existsSync(inPaper('ran.csv'))).toBe(false);
+      fs.chmodSync(inPaper(file), 0o644);
+      expect(read(file), file).toEqual(before);
+    }
+  });
+
+  it('what a command would take along is not accepted when it cannot be run', async () => {
     addSecondDocument('');
     fs.chmodSync(inPaper('plots/table.csv'), 0);
-    const asked = await runOnce(
-      "rm -f plots/table.csv && printf 'a;1\\n' > plots/table.csv && printf 'More.\\n' >> sections/results.tex",
+    const edits = [
+      { file: 'analysis/style.txt', original: 'results', replacement: 'other', reason: 'x' },
+    ];
+    pi.say(
+      call('suggest_edits', { summary: 'Style', edits }),
+      run('true', { with_suggestions: ['REV-001'] }),
+      fauxAssistantMessage('Done.'),
     );
-    expect(asked.result).toBe(
-      'Done in under a second. In Review: results.tex, REV-001. It wrote table.csv.',
-    );
+    service.send('Go.');
+    service.answer((await question('asking')).id, true);
+    await settled(service);
+    expect((await asks()).at(-1)!.result).toContain('Nothing was run.');
+    expect(suggestion('REV-001')!.status).toBe('pending');
   });
 
   it('one in a folder a macro names is found, whichever way the macro is written', async () => {
@@ -700,7 +734,13 @@ describe('T28: a command and the letters of the paper’s files', () => {
       '\\renewcommand{\\data}{plots}',
       '\\providecommand{\\data}{ plots }',
       '\\def\\data{plots}',
+      '\\gdef\\data{plots}',
+      '\\edef\\data{plots}',
+      '\\newcommand{\\data}[0]{plots}',
+      '\\DeclareRobustCommand{\\data}{plots}',
+      '\\newcommand{\\data}{%\n  plots% the folder\n}',
       '\\newcommand{\\data}{other}\n\\renewcommand{\\data}{plots}',
+      `${[1, 2, 3, 4].map((n) => `% \\newcommand{\\data}{old${n}}\n`).join('')}\\newcommand{\\data}{plots}`,
     ]) {
       for (const use of ['\\data/table.csv', '{\\data}/table.csv', '\\data{}/table.csv']) {
         expect(names(`${macro}\n\\addplot table [x=a] {${use}};`), macro + use).toContain(
@@ -750,6 +790,16 @@ describe('T28: a command and the letters of the paper’s files', () => {
         'It wrote these files of the project: plots/new.csv.',
       ],
       ["printf 'a;2\\n' > plots/made.csv", 'New: made.csv.', 'New files: plots/made.csv.'],
+      [
+        'mv plots/new.csv plots/moved.csv',
+        'New: moved.csv. It deleted new.csv.',
+        'New files: plots/moved.csv.\\nIt deleted these files of the project: plots/new.csv.',
+      ],
+      [
+        'rm plots/table.csv',
+        'It deleted table.csv.',
+        'It deleted these files of the project: plots/table.csv.',
+      ],
     ] as const) {
       const asked = await runOnce(command);
       expect(asked.result).toBe(`Done in under a second. ${person}`);
@@ -763,12 +813,16 @@ describe('T28: a command and the letters of the paper’s files', () => {
       'values never closed': 'x [0,1 '.repeat(20_000),
       'one long line of spaces': `\\newcommand${' '.repeat(200_000)}\\input${' '.repeat(200_000)}x`,
       'braces never closed': '{\\data[ '.repeat(40_000),
+      'one macro defined again and again': Array.from(
+        { length: 20_000 },
+        (_, n) => `\\def\\data{folder${n}}\n`,
+      ).join(''),
     };
     for (const [what, text] of Object.entries(odd)) {
       save('main.tex', `\\documentclass{article}\n\\begin{document}\n${text}\n\\end{document}\n`);
       const started = performance.now();
       readByPaper(paper, ['plots/table.csv']);
-      // 12,000 such values took 5 s, 100,000 spaces 16 s.
+      // 12,000 such values took 5 s, 100,000 spaces 16 s, 20,000 definitions 7 s.
       expect(performance.now() - started, what).toBeLessThan(2000);
     }
   });
@@ -836,9 +890,95 @@ describe('T28: a command and the letters of the paper’s files', () => {
     expect(readCurrentState(paper).revisions.size).toBe(0);
   });
 
-  it('a long table keeps its mark when a command writes it anew without one', async () => {
+  it('a file of the paper it deleted is put back, and the person is told so too', async () => {
+    const asked = await runOnce('rm references.bib');
+    expect(asked.result).toBe(
+      'Done in under a second. It deleted references.bib; that was put back.',
+    );
+    expect(answered()).toContain('It deleted references.bib; put back.');
+    expect(fs.existsSync(inPaper('references.bib'))).toBe(true);
+  });
+
+  it('accepting a long table made anew keeps what was typed into it since, or is refused', async () => {
+    const row = (i: number, seed: number) =>
+      `${i};${(i * 7919 + seed * 104729) % 1000003};${'x'.repeat(8)}\n`;
+    const table = (seed: (i: number) => number) =>
+      Array.from({ length: 10_000 }, (_, i) => row(i, seed(i))).join('');
     addFilesItReads();
-    const long = 'café;1\n'.repeat(30_000);
+    const old = table(() => 1);
+    expect(old.length).toBeGreaterThan(200_000);
+    // A few rows made anew: the row typed since stays beside them.
+    save('plots/table.csv', old);
+    const few = table((i) => (i % 100 === 0 ? 2 : 1));
+    await runOnce(saves('plots/table.csv', Buffer.from(few)));
+    save('plots/table.csv', `${old}typed;by;hand\n`);
+    acceptRevisions(paper, ana, [inReview('plots/table.csv')[0]!.revisionId]);
+    expect(read('plots/table.csv').toString()).toBe(`${few}typed;by;hand\n`);
+    // Every row made anew: with one of them changed since, it is refused.
+    save('plots/table.csv', old);
+    await runOnce(saves('plots/table.csv', Buffer.from(table(() => 2))));
+    const typed = old.replace('\n5000;', '\ntyped;by;hand\n5000;');
+    save('plots/table.csv', typed);
+    const [made] = inReview('plots/table.csv');
+    expect(() => acceptRevisions(paper, ana, [made!.revisionId])).toThrow(/conflicting.*Nothing/);
+    expect(read('plots/table.csv').toString()).toBe(typed);
+  });
+
+  it('a section written anew is suggested line by line: accepting is quick, and what else waits there stays', async () => {
+    const words =
+      'lantern harbour granite willow copper meadow signal thicket orchard ribbon'.split(' ');
+    const row = (i: number, anew: boolean) =>
+      `Row ${i} ${words[(i * 3 + (anew ? 1 : 0)) % 10]} ${(i * (anew ? 104729 : 7919)) % 1000003}.`;
+    /** Every second line of the first `upTo` is one the command writes anew. */
+    const section = (rows: number, upTo: number, anew: boolean) =>
+      Array.from({ length: rows }, (_, i) =>
+        i % 2 && i < upTo ? row(i, anew) : `Line ${i} of the ${words[(i * 7) % 10]} stays here.`,
+      ).join('\n');
+    const file = 'sections/long.tex';
+    const main = read('main.tex').toString();
+    save(
+      'main.tex',
+      main.replace('\\end{document}', () => '\\input{sections/long}\n\\end{document}'),
+    );
+    for (const [rows, upTo] of [
+      [2400, 1010],
+      [2400, 2400],
+      [6000, 6000],
+    ] as const) {
+      const before = section(rows, upTo, false);
+      save(file, before);
+      const at = (line: number) => before.indexOf(`Line ${line} of`);
+      for (const line of [100, 200, 300, 500, 700]) {
+        const anchor = { relPath: file, from: at(line), to: at(line) + 8 };
+        createComment(paper, ana, { body: `About line ${line}`, anchor });
+      }
+      const wording = (line: number) => ({
+        explanation: 'x',
+        sourceOps: [makeOp(before, file, at(line), at(line) + 4, 'LINE', 'replace')],
+      });
+      const agent = { kind: 'agent', name: AGENT_NAME } as const;
+      const ids = [
+        ...proposeRevisions(paper, agent, { revisions: [150, 400, 650].map(wording) }).revisions,
+        ...proposeRevisions(paper, ana, { revisions: [wording(250)] }).revisions,
+      ].map((rev) => rev.revisionId);
+      const waiting = () => ids.map((id) => suggestion(id)!.status);
+
+      await runOnce(saves(file, Buffer.from(section(rows, upTo, true))));
+      expect(waiting()).toEqual(ids.map(() => 'pending'));
+      const made = [...readCurrentState(paper).revisions.values()].at(-1)!;
+      const started = performance.now();
+      acceptRevisions(paper, ana, [made.revisionId]);
+      // It took 2.7 s, 16 s and 111 s; under a second now.
+      expect(performance.now() - started, `${rows} lines`).toBeLessThan(2500);
+      expect(read(file).toString()).toBe(section(rows, upTo, true));
+      expect(waiting()).toEqual(ids.map(() => 'pending'));
+      for (const id of ids) rejectRevision(paper, ana, id);
+    }
+  }, 60_000);
+
+  it('a very long table keeps its mark when a command writes it anew without one', async () => {
+    addFilesItReads();
+    const long = 'café;1\n'.repeat(300_000);
     save('plots/table.csv', Buffer.concat([MARK, Buffer.from(long)]));
     await runOnce(saves('plots/table.csv', Buffer.from(`${long}fermé;2\n`)));
     acceptRevisions(paper, ana, [inReview('plots/table.csv')[0]!.revisionId]);
@@ -858,11 +998,17 @@ describe('T28: a command and the letters of the paper’s files', () => {
     expect(readCurrentState(paper).revisions.size).toBe(0);
   });
 
-  it('a long table the paper reads is suggested whole', async () => {
+  it('a table over 2 MB is suggested as a file, and the model is told what accepting does', async () => {
     addFilesItReads();
-    const long = 'café;1\n'.repeat(30_000);
+    const long = 'café;1\n'.repeat(300_000);
     save('plots/table.csv', long);
-    await runOnce("printf 'fermé;2\\n' >> plots/table.csv");
+    const asked = await runOnce(
+      "printf 'fermé;2\\n' >> plots/table.csv && printf 'a third one' > figures/results.png",
+    );
+    expect(asked.result).toMatch(/In Review: .*table\.csv, REV-/);
+    expect(answered()).toContain(
+      'plots/table.csv goes as a whole file: accepting replaces all of it, and changes made to it since are not kept.',
+    );
     expect(inReview('plots/table.csv')[0]!.assetOps).toHaveLength(1);
     expect(read('plots/table.csv').toString()).toBe(long);
   });
