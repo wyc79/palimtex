@@ -25,6 +25,7 @@ export class FakeElement {
   readonly classList = {
     contains: (name: string) => this.classes.includes(name),
     add: (name: string) => void this.classList.toggle(name, true),
+    remove: (name: string) => void this.classList.toggle(name, false),
     toggle: (name: string, on = !this.classes.includes(name)) => {
       const others = this.classes.filter((other) => other !== name);
       this.className = (on ? [...others, name] : others).join(' ');
@@ -66,6 +67,11 @@ export class FakeElement {
     this.children = [];
     this.append(...children);
     this.laidOut();
+  }
+
+  remove(): void {
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = undefined;
   }
 
   get textContent(): string {
@@ -173,6 +179,7 @@ export function fakeGlobals(): Record<string, unknown> {
   const stored = new Map<string, string>();
   return {
     document: {
+      documentElement: new FakeElement('html'),
       createElement: (tag: string) => new FakeElement(tag),
       createElementNS: (_: string, tag: string) => new FakeElement(tag),
     },

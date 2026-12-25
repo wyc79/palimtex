@@ -19,12 +19,7 @@ import {
   type EventActor,
 } from '@palimtex/core';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  projectDocuments,
-  registerWorkbenchHandlers,
-  setUpHost,
-  type HostSetup,
-} from '../src/host/setup.js';
+import { projectDocuments } from '../src/host/setup.js';
 import { Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
@@ -44,6 +39,7 @@ import {
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import { PaperPanel, type PaperPanelDeps } from '../src/workbench/paper-panel.js';
 import { fakeGlobals, type FakeElement } from './support/fake-page.js';
+import { windowHost } from './support/window-host.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
 import {
   allowedLabel,
@@ -1090,12 +1086,9 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
   // Writing in Source: the host as a window has it, and an editor that follows its document; of the
   // window's page, the left side with its connections. Only the editor's own drawing is left out.
 
-  const hosts: HostSetup[] = [];
+  const hosts: ReturnType<typeof windowHost>[] = [];
   afterEach(() => {
-    for (const { services } of hosts.splice(0)) {
-      services.documents.dispose();
-      services.configuration.dispose();
-    }
+    for (const host of hosts.splice(0)) host.dispose();
   });
 
   const textOf = (sections: string[]) =>
@@ -1117,25 +1110,9 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     );
     const { page, rpc } = left;
     page.root = folder;
-    const host = new RpcEndpoint(left.hostEnd);
-    const setup = setUpHost(
-      {
-        folders: [{ name: 'paper', path: folder }],
-        extensionPath: path.join(REPO, 'packages', 'extension'),
-        userDataPath: path.join(folder, '.data'),
-        workspaceStoragePath: path.join(folder, '.data', 'paper'),
-        cliPath: '',
-        agentEnginePath: '',
-        appVersion: '0',
-        idPrefix: 'left',
-        settingDefaults: {},
-      },
-      host,
-      new RpcEndpoint(memoryTransportPair()[0]),
-    );
-    hosts.push(setup);
-    registerWorkbenchHandlers(host, setup.services);
-    const registry = setup.services.documents;
+    const host = windowHost(folder, left.hostEnd);
+    hosts.push(host);
+    const registry = host.documents;
     const doc = await registry.open(Uri.file(file));
     registry.retain(doc); // open in the middle
     const uri = uriToDto(doc.uri);

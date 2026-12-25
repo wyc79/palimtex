@@ -196,7 +196,7 @@ describe('places of a file while its text is changed and not saved (KF-D125)', (
       replace.replace(uri, new Range(at(from), at(from + removed)), words);
       await registry.applyEdit(replace);
     };
-    const places = () => names.map((name) => doc.getText().indexOf(name));
+    const places = (text = doc.getText()) => names.map((name) => text.indexOf(name));
     return { doc, edit, places };
   }
 
@@ -251,11 +251,11 @@ describe('places of a file while its text is changed and not saved (KF-D125)', (
     await edit(2, 0, 0, 'first ');
     const saving = [registry.save(doc)];
     await edit(4, 0, 0, 'second ');
-    const saved = places();
     saving.push(registry.save(doc));
     await edit(6, 0, 0, 'third ');
     await edit(8, 0, 0, 'fourth ');
     await Promise.all(saving);
+    const saved = places(doc.savedContent);
     expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
   });
 

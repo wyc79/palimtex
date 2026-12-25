@@ -319,6 +319,8 @@ export class DocumentRegistry {
   private readonly refs = new Map<string, number>();
   private readonly watchers = new Map<string, fs.FSWatcher>();
   private readonly reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Each document's last save, over once it is written or has failed. */
+  private readonly saves = new WeakMap<TextDocumentImpl, Promise<void>>();
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
   readonly onDidChange = new EventEmitter<ChangeEvent>();
   readonly onDidSave = new EventEmitter<TextDocumentImpl>();
@@ -461,20 +463,35 @@ export class DocumentRegistry {
     return true;
   }
 
-  async save(doc: TextDocumentImpl): Promise<boolean> {
+  /** One write of a file at a time: of two at once the slower one would be what is on disk. */
+  save(doc: TextDocumentImpl): Promise<boolean> {
+    const saved = this.written(doc).then(() => this.write(doc));
+    const over = () => undefined;
+    this.saves.set(doc, saved.then(over, over));
+    return saved;
+  }
+
+  /** Resolves when no save asked for by now is still being written. */
+  private written(doc: TextDocumentImpl): Promise<void> {
+    return this.saves.get(doc) ?? Promise.resolve();
+  }
+
+  private async write(doc: TextDocumentImpl): Promise<boolean> {
     if (doc.isClosed) return false;
     const text = doc.getText();
     const { version } = doc;
     await fs.promises.writeFile(doc.fileName, text, 'utf8');
     const wasDirty = doc.isDirty;
     doc.markSaved(text, text, version);
-    if (wasDirty) this.clients?.dirty(doc.uri, false);
+    // Changed while it was written, it is not saved.
+    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
     this.onDidSave.fire(doc);
     return true;
   }
 
   /** Throw away unsaved changes: the text on disk again. */
   async revert(doc: TextDocumentImpl): Promise<void> {
+    await this.written(doc);
     const raw = await fs.promises.readFile(doc.fileName, 'utf8');
     const text = doc.normalize(raw);
     doc.markSaved(text, raw);
@@ -515,6 +532,7 @@ export class DocumentRegistry {
 
   /** The file changed on disk: reload a document without unsaved changes. */
   async reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
+    await this.written(doc);
     if (doc.isClosed) return;
     let raw: string;
     try {
