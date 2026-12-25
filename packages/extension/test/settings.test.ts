@@ -570,7 +570,7 @@ describe('PalimTeX Settings page', () => {
     const kept = () => planPdfArchiveCleanup(dir).builds.length;
 
     const { state, send, count } = await open(dir);
-    expect(state().archive).toMatchObject({ recentBuilds: 10, rulesLost: true });
+    expect(state().archive).toMatchObject({ recentBuilds: 10, rulesInDoubt: 'lost' });
     await count();
     expect(state().archive).toMatchObject({
       removableBuilds: 0,
@@ -581,14 +581,63 @@ describe('PalimTeX Settings page', () => {
     ui.warningAnswers.push(undefined);
     await send({ type: 'settings.cleanUpNow' });
     expect(ui.warnings).toEqual(['The rules for what to keep were lost. Use the usual ones?']);
-    expect(state().archive).toMatchObject({ rulesLost: true });
+    expect(state().archive).toMatchObject({ rulesInDoubt: 'lost' });
     expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
 
     ui.warningAnswers.push('Use These Rules', undefined);
     await send({ type: 'settings.cleanUpNow' });
     expect(ui.warnings.at(-1)).toMatch(/^Remove 2 PDFs from the archive/);
     expect(kept()).toBe(12);
-    expect(state().archive).not.toHaveProperty('rulesLost');
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('rules found lower than the ones last set here are asked for too', async () => {
+    const dir = project();
+    const config = path.join(dir, 'palimtex', 'config.json');
+    updatePdfArchiveSettings(dir, { recentBuilds: 2 });
+    const older = fs.readFileSync(config);
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 4; i += 1) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${i}\n`);
+      publishCopy(dir);
+    }
+    fs.writeFileSync(config, older);
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ recentBuilds: 2, rulesInDoubt: 'lower' });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual([
+      'The rules for what to keep now keep less than the ones last set here. Use them?',
+    ]);
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+    ui.warningAnswers.push('Use These Rules', 'Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 2 PDFs/);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('Clean Up Now of a paper made earlier says that old text versions go from the next time on', async () => {
+    const dir = project();
+    for (const hour of [9, 12]) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${hour}\n`);
+      recordDailyTextVersions(dir, { rootTex: MAIN, now: new Date(2026, 10, 20, hour) });
+    }
+    // Made by a version that kept no notes.
+    for (const file of ['cleanup-memory.json', 'open-pdfs.json']) {
+      fs.rmSync(path.join(dir, 'palimtex', 'state', file));
+    }
+    const { state, send, count } = await open(dir);
+    const said =
+      'Old text versions are cleaned up from the next time on: this first time PalimTeX only noted which there are.';
+    await count();
+    expect(state().archive).toMatchObject({ removableOther: '', keptFor: said });
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said}`);
+    // And so it does.
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['Remove 1 unused stored version?']);
+    expect(state().notice).toBe('Removed 1 unused stored version.');
   });
 
   it('a rule the person sets on the page is the project’s again', async () => {
@@ -598,10 +647,10 @@ describe('PalimTeX Settings page', () => {
     fs.rmSync(path.join(dir, 'palimtex', 'config.json'));
     initProject(dir, { rootTex: MAIN });
     const { state, send } = await open(dir);
-    expect(state().archive).toMatchObject({ rulesLost: true });
+    expect(state().archive).toMatchObject({ rulesInDoubt: 'lost' });
     await send({ type: 'settings.archive', key: 'recentBuilds', value: 50 });
     expect(state().archive).toMatchObject({ recentBuilds: 50 });
-    expect(state().archive).not.toHaveProperty('rulesLost');
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
   });
 
   it('your own settings go to VS Code settings for you, not into the project', async () => {

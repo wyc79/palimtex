@@ -194,6 +194,11 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
+  const RULES_IN_DOUBT = {
+    lost: 'The rules for what to keep were lost, and these are the usual ones.',
+    lower: 'These rules keep less than the ones last set here.',
+  };
+
   const countsText = (counts: SettingsArchiveCounts): string => {
     const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
     if (keptBuilds === undefined) {
@@ -233,20 +238,19 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       stats.textContent = countsText(counts);
       ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
       ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
-      cleanUp.hidden = !ask.hidden && !archive.rulesLost;
-      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther && !archive.rulesLost;
+      cleanUp.hidden = !ask.hidden && !archive.rulesInDoubt;
+      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther && !archive.rulesInDoubt;
     };
     showCounts(archive);
     return el(
       'div',
       {},
       el('h3', { textContent: 'PDF Archive' }),
-      ...(archive.rulesLost
+      ...(archive.rulesInDoubt
         ? [
             el('p', {
               className: 'ptx-hint',
-              textContent:
-                'The rules for what to keep were lost, and these are the usual ones. Nothing is removed until you change one of them or press Clean Up Now.',
+              textContent: `${RULES_IN_DOUBT[archive.rulesInDoubt]} Nothing is removed until you change one of them or press Clean Up Now.`,
             }),
           ]
         : []),

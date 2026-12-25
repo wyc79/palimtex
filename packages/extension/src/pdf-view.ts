@@ -449,7 +449,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   readonly buildManager = new ShadowBuildManager(async (projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
     const result = await renderPdfAsync(projectRoot, opts);
-    tellAfterRender(result);
+    tellAfterRender(projectRoot, result);
     return result;
   });
 
@@ -2360,7 +2360,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? ` ${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} already in the file and not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`
         : '';
     if (result.render) {
-      tellAfterRender(result.render);
+      tellAfterRender(root, result.render);
       this.buildManager.setLatestResult(result.render, root);
       this.ensureResourceRoots(entry, result.render.pdfPath);
       entry.selection?.openLatest('canonical');

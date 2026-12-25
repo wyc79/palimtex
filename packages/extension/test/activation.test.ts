@@ -1551,6 +1551,11 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
     expect(logged()).toHaveLength(11);
     expect(logged()[0]).toBe(`Cleanup could not check ${day(10)}: not downloaded`);
     expect(logged().at(-1)).toBe('… and 2 more');
+    // Noted as told: the next cleanup knows (`noteIsNew`).
+    const notes = path.join(root, 'palimtex', 'state', 'cleanup-memory.json');
+    expect(JSON.parse(fs.readFileSync(notes, 'utf8'))).toMatchObject({
+      said: 'daily_version: not downloaded',
+    });
     // The same after the next renders: nothing more is said.
     await render(false);
     await render(false);

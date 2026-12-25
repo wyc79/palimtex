@@ -68,8 +68,11 @@ export interface SettingsState {
     /** Days each document keeps its daily text versions. */
     dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
-    /** The rules were lost and these are the usual ones: nothing is removed until a person says. */
-    rulesLost?: true;
+    /**
+     * The rules were lost and these are the usual ones, or they are lower than the ones last set
+     * here: nothing is removed until a person says.
+     */
+    rulesInDoubt?: 'lost' | 'lower';
   } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {

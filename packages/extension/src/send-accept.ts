@@ -124,7 +124,7 @@ async function makeDocumentOriginal(
         }),
       );
       if (result.render) {
-        tellAfterRender(result.render);
+        tellAfterRender(projectRoot, result.render);
         await views?.showOriginal(projectRoot, doc.document, result.render);
       } else {
         await views?.compileOriginal(projectRoot, doc.document);

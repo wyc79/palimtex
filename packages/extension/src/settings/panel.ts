@@ -10,7 +10,6 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
-  describeOtherHistory,
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
@@ -20,6 +19,7 @@ import {
   projectState,
   readEvents,
   resolveHistoryMode,
+  rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
   setSubmissionProfiles,
@@ -33,6 +33,7 @@ import {
   ARCHIVE_VSCODE_KEYS,
   type ArchiveVsCodeRule,
   cleanUpArchiveNow,
+  describeKept,
   describeOtherLeftovers,
   logNotChecked,
   syncArchiveSettings,
@@ -141,6 +142,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   const retention = syncArchiveSettings(projectRoot);
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
+  const doubt = rulesInDoubt(projectRoot);
   return {
     projectName: path.basename(projectRoot),
     documents: [...choices].map(([rel, choice]) => ({
@@ -157,7 +159,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       dailyCanonicalDays: retention.dailyCanonicalDays,
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
-      ...(retention.madeAnew ? { rulesLost: true } : {}),
+      ...(doubt ? { rulesInDoubt: doubt } : {}),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -352,7 +354,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
             void put({ ...stored, counting: true });
           },
         });
-        const keptFor = [plan.note, describeOtherHistory(plan.otherHistory)].filter(Boolean);
+        const keptFor = [plan.note, describeKept(plan)].filter(Boolean);
         await put({
           ...stored,
           removableBuilds: plan.eligibleBuilds.length,

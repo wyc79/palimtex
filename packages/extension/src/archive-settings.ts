@@ -6,13 +6,14 @@ import {
   type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
   type RenderPdfResult,
-  describeNotChecked,
   describeOtherHistory,
   ensureProjectIdentity,
   formatBytes,
   listed,
   planPdfArchiveCleanup,
   plural,
+  rememberTold,
+  rulesInDoubt,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 import { palimtexOutputChannel } from './render-progress.js';
@@ -174,32 +175,52 @@ export function logNotChecked(items: readonly CleanupNotChecked[] = []): void {
   for (const line of lines) palimtexOutputChannel().appendLine(line);
 }
 
-/** What a cleanup could not check, for its notice; the log gets the files. */
-function notCheckedNotice(items: readonly CleanupNotChecked[] | undefined): string {
-  logNotChecked(items);
-  const said = describeNotChecked(items);
-  return said && `${said} The PalimTeX log names the files.`;
+/** What a cleanup has to say, for its notice; the log gets the files. */
+function noticeOf({
+  note,
+  notChecked,
+}: Pick<PdfArchiveCleanupPlan, 'note' | 'notChecked'>): string {
+  logNotChecked(notChecked);
+  return [note, notChecked ? 'The PalimTeX log names the files.' : ''].filter(Boolean).join(' ');
 }
 
-/**
- * Tells what the cleanup after a render could not check: once, when there is something new to say
- * (a lasting state, such as a co-author's versions that git does not share, is not said again).
- */
-export function tellAfterRender({ archiveCleanup }: Pick<RenderPdfResult, 'archiveCleanup'>): void {
+/** Tells what the cleanup after a render has to say, once: not after every render. */
+export function tellAfterRender(
+  projectRoot: string,
+  { archiveCleanup }: Pick<RenderPdfResult, 'archiveCleanup'>,
+): void {
   if (!archiveCleanup?.noteIsNew) return;
-  const notice = notCheckedNotice(archiveCleanup.notChecked) || archiveCleanup.note;
-  void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
+  if (archiveCleanup.problem) {
+    palimtexOutputChannel().appendLine(`Cleanup stopped: ${archiveCleanup.problem}`);
+  }
+  void vscode.window.showInformationMessage(`PalimTeX: ${noticeOf(archiveCleanup)}`);
+  rememberTold(projectRoot, archiveCleanup);
 }
 
 const USE_THESE = 'Use These Rules';
 
-/** The rules for what to keep were lost, and the usual ones filled in: only a person can say so. */
+/** What is kept for a reason that is no problem, in sentences: for the pages that show it. */
+export function describeKept(plan: PdfArchiveCleanupPlan): string {
+  const waiting = plan.waitingVersions ?? 0;
+  return [
+    describeOtherHistory(plan.otherHistory),
+    waiting > 0
+      ? `${plural(waiting, 'stored version')} that nothing names yet ${waiting === 1 ? 'waits' : 'wait'} up to 30 days, in case a co-author's part of the history is still on its way.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** The rules for what to keep were lost, or found lower than set here: only a person can say so. */
 async function confirmRules(projectRoot: string): Promise<boolean> {
-  const { recentBuilds, dailyTextVersionDays, madeAnew } =
-    ensureProjectIdentity(projectRoot).retention!;
-  if (!madeAnew) return true;
+  const doubt = rulesInDoubt(projectRoot);
+  if (!doubt) return true;
+  const { recentBuilds, dailyTextVersionDays } = ensureProjectIdentity(projectRoot).retention!;
   const choice = await vscode.window.showWarningMessage(
-    'The rules for what to keep were lost. Use the usual ones?',
+    doubt === 'lost'
+      ? 'The rules for what to keep were lost. Use the usual ones?'
+      : 'The rules for what to keep now keep less than the ones last set here. Use them?',
     {
       modal: true,
       detail: `They keep the ${recentBuilds} newest versions of each document and its daily text versions for ${dailyTextVersionDays} days. If yours kept more, set them in Settings first. Nothing is removed until then.`,
@@ -227,11 +248,9 @@ export async function cleanUpArchiveNow(
   const plan = planPdfArchiveCleanup(projectRoot);
   const others = otherLeftovers(plan, retention);
   if (plan.eligibleBuilds.length === 0 && others.length === 0) {
-    const notice = [
-      words.nothing(plan.builds.length),
-      notCheckedNotice(plan.notChecked),
-      describeOtherHistory(plan.otherHistory),
-    ];
+    // It removes nothing yet, and notes what there is: the next one cleans up.
+    if (plan.firstTime) cleanupPdfArchive(projectRoot, actor);
+    const notice = [words.nothing(plan.builds.length), noticeOf(plan), describeKept(plan)];
     return { notice: notice.filter(Boolean).join(' '), cleaned: false };
   }
   const also = others.map(({ what, why }) => `Also removes ${what}: ${why}`).join(' ');
@@ -282,8 +301,8 @@ export async function cleanUpArchiveNow(
   ].filter(Boolean);
   const notice = [
     ...(removed.length > 0 ? removed : [words.nothing(plan.builds.length)]),
-    notCheckedNotice(result.notChecked),
-    describeOtherHistory(plan.otherHistory),
+    noticeOf(result),
+    describeKept(plan),
   ];
   return { notice: notice.filter(Boolean).join(' '), cleaned: true };
 }

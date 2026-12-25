@@ -252,7 +252,7 @@ async function renderPdfForUri(
   if (result.warningsSummary) {
     outChannel.appendLine(`Warnings / BibTeX notes:\n${result.warningsSummary}`);
   }
-  tellAfterRender(result);
+  tellAfterRender(projectRoot, result);
   if (!result.ok && result.logTail) {
     outChannel.appendLine(result.logTail);
   }
