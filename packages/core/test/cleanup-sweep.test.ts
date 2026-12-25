@@ -17,10 +17,13 @@ import {
   proposeRevisions,
   publishPdfBuild,
   recordDailyTextVersions,
+  renewViewerLease,
   setPdfBuildPinned,
   setProjectRoots,
   updatePdfArchiveSettings,
+  type CleanupNotChecked,
   type EventActor,
+  type PdfArchiveCleanupPlan,
 } from '@palimtex/core';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { FILE_DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
@@ -101,13 +104,21 @@ function noteCopies(dir: string, copies: OlderCopies): void {
   }
 }
 
+/** Three days' versions, two PDFs, one of them open for a while: records that have older copies. */
+const BEGINNING = [4, 4, 4, 7, 7, 11, 11, 11];
+
 let built = 0;
 /** Goes on with the paper as people do; `copies` gets what its records held after each step. */
 function work(
   dir: string,
   { below, one }: Numbers,
   steps: number,
-  { seed, copies, canClean = true }: { seed: number; copies?: OlderCopies; canClean?: boolean },
+  {
+    seed,
+    first = [],
+    copies,
+    canClean = true,
+  }: { seed: number; first?: readonly number[]; copies?: OlderCopies; canClean?: boolean },
 ): void {
   const write = () =>
     fs.writeFileSync(path.join(dir, one(ROOTS)), `\\documentclass{article}\nText ${below(7)}.\n`);
@@ -144,10 +155,14 @@ function work(
   for (let step = 0; step < steps; step += 1) {
     const builds = listPdfBuilds(dir).map((build) => build.buildId);
     const live = listCheckpoints(dir);
-    const what = below(15);
+    const what = first[step] ?? below(15);
     if (what < 4 || (what > 9 && builds.length === 0)) write();
-    else if (what < 7) recordDailyTextVersions(dir, { now: new Date(Date.now() - below(8) * DAY) });
-    else if (what < 9) {
+    else if (what < 7) {
+      // Often the same day again: its record has older copies then.
+      write();
+      const now = new Date(Date.now() - one([0, 0, 0, 1, 1, 4, 7]) * DAY);
+      recordDailyTextVersions(dir, { now });
+    } else if (what < 9) {
       try {
         publish();
       } catch (error) {
@@ -159,7 +174,11 @@ function work(
       addCheckpoint(dir, one(PEOPLE), { name: `Checkpoint number ${checkpoints}` });
     } else if (what === 10) setPdfBuildPinned(dir, one(PEOPLE), one(builds), below(4) > 0);
     else if (what === 11) {
-      acquireViewerLease(dir, one(builds), { ttlMs: below(3) === 0 ? 1 : 10 * HOUR });
+      // A viewer renews its record as long as it shows the PDF.
+      const open = entriesIn(dir, 'state', 'viewers').map((file) => path.basename(file, '.json'));
+      if (open.length > 0 && below(3) > 0) {
+        renewViewerLease(dir, one(open), { ttlMs: 10 * HOUR });
+      } else acquireViewerLease(dir, one(builds), { ttlMs: below(2) === 0 ? 1 : 10 * HOUR });
     } else if (what === 12) {
       const anchor = { kind: 'pdf_only' as const };
       createComment(dir, one(PEOPLE), {
@@ -326,14 +345,17 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     'only part has arrived',
   ] as const;
   type Row = (typeof ROWS)[number];
-  const counts = Object.fromEntries(ROWS.map((row) => [row, { cases: 0, lost: 0 }])) as Record<
-    Row,
-    { cases: number; lost: number }
-  >;
+  const counts = Object.fromEntries(
+    ROWS.map((row) => [row, { cases: 0, lost: 0, pdfsByTheRules: 0 }]),
+  ) as Record<Row, { cases: number; lost: number; pdfsByTheRules: number }>;
   const seeds = Array.from({ length: PROJECTS! }, (_, i) => i + FIRST);
 
-  /** Clean `copy` up as given, both ways of planning compared. */
-  async function cleanUp(copy: string, name: string, afterRender: boolean): Promise<void> {
+  /** Clean `copy` up as given, both ways of planning compared; what it could not check. */
+  async function cleanUp(
+    copy: string,
+    name: string,
+    afterRender: boolean,
+  ): Promise<CleanupNotChecked[]> {
     const now = new Date().toISOString();
     const plan = await inspect(() => planPdfArchiveCleanup(copy, { now }));
     const planned = await inspect(() => planPdfArchiveCleanupAsync(copy, { now, stallMs: 10_000 }));
@@ -341,7 +363,23 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     await inspect(() =>
       afterRender ? cleanUpArchiveAfterRender(copy, SYSTEM) : cleanupPdfArchive(copy, SYSTEM),
     );
+    const { notChecked = [] } = plan as PdfArchiveCleanupPlan;
+    return notChecked;
   }
+  /** With one of these in doubt every PDF stays (with `current_pdf`, those of its document). */
+  const HOLDS_PDFS = ['history', 'rules', 'last_time', 'open_pdf'];
+  const NEXT = ' (by the next cleanup)';
+  /**
+   * The first cleanup of a paper made earlier removes the PDFs the rules let go, and has no notes
+   * to tell that a viewer's record is gone, or that the settings are an older copy. So decided: it
+   * is counted apart. It is no excuse for a version, a stored file or a day, nor for a PDF that
+   * went although the cleanup saw that something was not all there.
+   */
+  const isByTheRules = (gone: readonly string[]) =>
+    gone.length > 0 &&
+    gone.every(
+      (file) => file.startsWith(path.join('palimtex', 'build', 'archive')) && !file.endsWith(NEXT),
+    );
   /** What of `keep` is gone; then again after one more cleanup, of the whole paper. */
   function lostOf(copy: string, keep: readonly string[]): string[] {
     const gone = () => {
@@ -351,7 +389,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     const then = gone();
     if (then.length > 0) return then;
     cleanupPdfArchive(copy, SYSTEM);
-    return gone().map((file) => `${file} (by the next cleanup)`);
+    return gone().map((file) => `${file}${NEXT}`);
   }
 
   it.each(seeds)(
@@ -360,7 +398,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
       const chance = numbers(seed);
       const project = setUp(seed, chance);
       const copies: OlderCopies = new Map();
-      work(project, chance, 14 + chance.below(14), { seed, copies });
+      const steps = BEGINNING.length + 10 + chance.below(14);
+      work(project, chance, steps, { seed, first: BEGINNING, copies });
       const copyOf = (from: string, name: string) => {
         const copy = path.join(base, `${name}-${seed}`);
         fs.cpSync(from, copy, { recursive: true, preserveTimestamps: true });
@@ -404,9 +443,18 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
             }
           }
           const name = chosen.map((item) => item.name).join(' + ');
-          await cleanUp(copy, name, below(2) === 0);
+          const notChecked = await cleanUp(copy, name, below(2) === 0);
+          const held = notChecked.some(
+            ({ what }) =>
+              HOLDS_PDFS.includes(what) || (chosen.length === 1 && what === 'current_pdf'),
+          );
           for (const back of undo.reverse()) back();
-          found(chosen.length === 1 ? single : pair, name, lostOf(copy, keep));
+          const row = chosen.length === 1 ? single : pair;
+          const gone = lostOf(copy, keep);
+          if (paper === earlier && !held && isByTheRules(gone)) {
+            counts[row].pdfsByTheRules += 1;
+            found(row, name, []);
+          } else found(row, name, gone);
           fs.rmSync(copy, { recursive: true, force: true });
         }
       }

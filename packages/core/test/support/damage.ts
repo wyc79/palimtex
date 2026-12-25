@@ -13,7 +13,12 @@ function replace(target: string, put: (original: string) => void): () => void {
   fs.lstatSync(target); // Fails for one that another damage took away.
   const keep = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-away-'));
   const original = path.join(keep, 'original');
-  fs.renameSync(target, original);
+  try {
+    fs.renameSync(target, original);
+  } catch (error) {
+    fs.rmSync(keep, { recursive: true });
+    throw error;
+  }
   const undo = () => {
     // With the folder it was in gone, nothing kept it: it goes too.
     if (fs.existsSync(path.dirname(target))) {
