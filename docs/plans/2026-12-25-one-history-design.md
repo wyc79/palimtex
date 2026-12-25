@@ -23,6 +23,10 @@ Each has my answer. The design below assumes these answers; where yours differs,
 
 Question 4 (owner, 2026-12-25): count the 365 days from the paper's last day of work, by one clock for every computer (UTC), and keep all manual checkpoints. As it will be built: the window is measured from the exact time each version was saved (already stored in UTC), so time zones and travel cannot shift it; the names of the day files stay as they are; a version dated later than this computer's today does not count as the last day of work; manual checkpoints are never removed by a cleanup, as today. A computer whose clock is wrong at the moment of the cleanup cannot be told from one that is right; the 30-day holding folder covers that case.
 
+Question 2 (owner, 2026-12-25): "yes, one history file per computer". New numbers carry a short code of the computer's file. They are shown on screen (cards, the Send list, a comment's hover), so the build must make them plain to read there.
+
+Taken as recommended, with the owner told and no objection (2026-12-25): question 1 (the record of stored files lives beside them; the shared copy keeps being written), question 5 ("go by what is here": people only, into the holding folder), the second reader's two added questions (any co-author may empty the holding folder or say "go by what is here", with their name written down and the 30 days kept; a checkpoint deleted on one git branch goes to the holding folder). Question 6 is treated as a fault and is being built. Question 7 (`.diff.md`) is still open. Question 8: steps 1 and 2 are being built in 0.2; step 3 follows them in 0.2 now that question 2 is answered; steps 4 to 8 after the cleanup fix and the holding folder; step 9 not before 0.3.
+
 ## The recommendation in short
 
 Keep **one history, in two parts with one shape, one writer and one reader**:
