@@ -25,11 +25,13 @@ import {
   parseBibtexEntries,
   parseGraphicsPaths,
   readCurrentState,
+  scanRootCandidates,
   stripCommentsFromText,
   texFileSuggestion,
   toPosix,
   type ContentsEntry,
   type ProjectedState,
+  type RootCandidate,
 } from '@palimtex/core';
 import type {
   PaperDocumentDto,
@@ -52,6 +54,24 @@ type ReadText = (absFile: string) => string;
 export function folderReader(folder: string): AsyncProjectFileReader {
   return new AsyncProjectFileReader(folder, FILE_STALL_MS, { unavailable: 'empty' });
 }
+
+/**
+ * The documents the left side lists of a folder, among its .tex files `tex`: not copies, drawings
+ * or a second paper beside the one it takes for the main one.
+ */
+export async function listedDocuments(
+  folder: string,
+  tex: readonly string[],
+  files: AsyncProjectFileReader,
+): Promise<RootCandidate[]> {
+  await files.prefetch(tex.map((file) => path.join(folder, file)));
+  const candidates = await files.runText((readText) => scanRootCandidates(folder, readText));
+  return candidates.filter((c) => c.suggestedRole !== 'ignore' || c.reason === 'other document');
+}
+
+/** The PalimTeX project of a file in the folder opened: the outermost one inside that is set up. */
+export const projectRootIn = (folder: string, file: string): string =>
+  findProjectRoot(path.dirname(file), folder) ?? folder;
 
 /** Lists the folder's papers, keeping what it read until a file changes. */
 export class PaperReader {
@@ -111,9 +131,8 @@ export class PaperReader {
     });
   }
 
-  /** A document's PalimTeX project: the nearest folder set up for it inside the one opened. */
   private projectRootOf(absRootTex: string): string {
-    return findProjectRoot(path.dirname(absRootTex), this.folder) ?? this.folder;
+    return projectRootIn(this.folder, absRootTex);
   }
 
   private async document(
@@ -301,6 +320,7 @@ function versionsOf(projectRoot: string, rootTex: string): PaperVersionDto[] {
         against: checkpoint.checkpointId,
         name: checkpoint.name,
         savedAt: checkpoint.createdAt,
+        ...(checkpoint.keptFile ? { isKeptText: true } : {}),
       })),
       ...listDailyTextVersions(projectRoot, rootTex)
         .filter((version) => version.date !== today)

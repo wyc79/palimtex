@@ -73,7 +73,17 @@ const FOLDED_KEY = 'palimtex.foldedSections';
 /** Rows shown before "Show all" in the sections that can be long. */
 const FIGURES_LISTED = 6;
 const VERSIONS_LISTED = 4;
+/** Of them, texts kept when another program changed a file too, so there is room for the rest. */
+const KEPT_TEXTS_LISTED = 2;
 const NOTES_LISTED = 5;
+
+/** The versions listed at once, newest first; all of them are behind "Another version…". */
+export function listedVersions(versions: readonly PaperVersionDto[]): PaperVersionDto[] {
+  let kept = 0;
+  return versions
+    .filter(({ isKeptText }) => !isKeptText || ++kept <= KEPT_TEXTS_LISTED)
+    .slice(0, VERSIONS_LISTED);
+}
 
 export class PaperPanel {
   readonly element: HTMLDivElement;
@@ -501,9 +511,7 @@ export class PaperPanel {
       'versions',
       'Compare with',
       [
-        ...document.versions
-          .slice(0, VERSIONS_LISTED)
-          .map((version) => this.version(document, version)),
+        ...listedVersions(document.versions).map((version) => this.version(document, version)),
         this.row({
           label: document.versions.length > 0 ? 'Another version…' : 'An earlier version…',
           title: 'Choose a checkpoint, a day or a saved PDF to compare the paper with',

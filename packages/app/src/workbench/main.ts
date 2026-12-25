@@ -56,6 +56,7 @@ import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
 import { PictureCache } from './pictures.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
+import { FilesBeingSaved, HeldWindow, askCloseAnyway, askWhoseText } from './saving.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
 import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
@@ -167,36 +168,40 @@ async function start(): Promise<void> {
   const emptyState = (startPage ?? papers)!.element;
   layout.editorArea.append(viewsRoot, emptyState);
   const findBar = new FindBar(layout.editorArea);
-  const editors = new EditorArea(viewsRoot, {
-    frames,
-    context,
-    host: () => host,
-    confirmClose: async (label) => {
-      const choice = await native.messageBox({
-        severity: 'warning',
-        message: `Save the changes you made to ${label}?`,
-        detail: 'They are lost if you don’t save them.',
-        buttons: ['Save', 'Don’t Save', 'Cancel'],
-        cancelId: 2,
-      });
-      return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
+  const editors = new EditorArea(
+    viewsRoot,
+    {
+      frames,
+      context,
+      host: () => host,
+      confirmClose: async (label) => {
+        const choice = await native.messageBox({
+          severity: 'warning',
+          message: `Save the changes you made to ${label}?`,
+          detail: 'They are lost if you don’t save them.',
+          buttons: ['Save', 'Don’t Save', 'Cancel'],
+          cancelId: 2,
+        });
+        return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
+      },
+      noteOf: (uri) => {
+        const note = relPathOf(uri);
+        if (!note || !isMarkdown(note)) return undefined;
+        return {
+          note,
+          picture: (relPath) => pictures.get(relPath),
+          openFile: (relPath) => openFile(relPath),
+          openWeb: (url) => void window.open(url),
+        };
+      },
+      picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
+      notSaved: (label) =>
+        notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
+      focusState: () => focus,
+      changed: () => updateChrome(),
     },
-    noteOf: (uri) => {
-      const note = relPathOf(uri);
-      if (!note || !isMarkdown(note)) return undefined;
-      return {
-        note,
-        picture: (relPath) => pictures.get(relPath),
-        openFile: (relPath) => openFile(relPath),
-        openWeb: (url) => void window.open(url),
-      };
-    },
-    picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
-    notSaved: (label) =>
-      notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
-    focusState: () => focus,
-    changed: () => updateChrome(),
-  });
+    new FilesBeingSaved((name) => notifications.busy(`Saving ${name}…`)),
+  );
   const fsPathOf = (relPath: string) => fsPath(uriOf(relPath));
   const pictures = new PictureCache(native.picture, fsPathOf);
   const header = new ViewHeader(layout.centerTitle, layout.centerActions, {
@@ -572,10 +577,19 @@ async function start(): Promise<void> {
   });
 
   let closingAfterSave = false;
+  const held = new HeldWindow(
+    editors.beingSaved,
+    (names) => askCloseAnyway(names, native.messageBox),
+    () => window.close(),
+  );
   window.addEventListener('beforeunload', (event) => {
-    if (closingAfterSave || editors.dirtyUris().length === 0) return;
+    const next = held.closing(editors.dirtyUris().map(uriKey));
+    // Nothing to ask about yet: once the file is saved, the window closes, or asks then.
+    if (next === 'waits') closingAfterSave = false;
+    else if (next === 'closes' || closingAfterSave) return;
     event.preventDefault();
     event.returnValue = false;
+    if (next === 'waits') native.closeWaits();
   });
 
   async function webviewMenu(
@@ -858,7 +872,13 @@ async function start(): Promise<void> {
       agent.open('accounts');
     },
     'workbench.action.output.toggleOutput': () => side.toggleTab('output'),
-    'workbench.action.reloadWindow': () => location.reload(),
+    'workbench.action.reloadWindow': async () => {
+      // Not for ever: it is also what starts a host that hangs again.
+      const enough = new Promise((resolve) => setTimeout(resolve, 5000));
+      await Promise.race([editors.beingSaved.done(), enough]);
+      editors.beingSaved.clear();
+      location.reload();
+    },
     'workbench.view.explorer': () => {
       layout.setVisible('sidebar', true);
       panel?.focus();
@@ -868,6 +888,7 @@ async function start(): Promise<void> {
       showView(String(viewId), Boolean(preserveFocus)),
     'palimtex.app.saveAllAndClose': async () => {
       await editors.saveAll();
+      await editors.beingSaved.done();
       if (editors.dirtyUris().length === 0) {
         closingAfterSave = true;
         window.close();
@@ -952,6 +973,7 @@ async function start(): Promise<void> {
       readPaper: () => void readPaper(),
     });
   native.onHostExited(({ code }) => {
+    editors.beingSaved.clear();
     void notifications
       .show({
         severity: 'error',
@@ -1005,6 +1027,17 @@ async function start(): Promise<void> {
       for (const [, tab] of pageTabs) tab.disposed(p.id);
       if (!inSidePanel) editors.disposeWebview(p.id);
     });
+    rpc.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) =>
+      editors.beingSaved.mark(uriKey(p.uri), p.saving),
+    );
+    rpc.on(WorkbenchMethods.docReadOnly, (p: { uri: UriDto; why?: string }) =>
+      editors.markReadOnly(p.uri, p.why),
+    );
+    rpc.handle(WorkbenchMethods.docWhoseText, (p: { uri: UriDto; kept: boolean }) =>
+      editors.beingSaved.whileAsked(uriKey(p.uri), () =>
+        askWhoseText(baseName(p.uri.path), p.kept, native.messageBox),
+      ),
+    );
     rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {
       const selection = p.selections[0];
       if (selection) editors.view(p.editorId)?.text?.select(selection);

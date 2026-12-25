@@ -29,7 +29,7 @@ export interface SettingsCheckpointRow {
   /** ISO 8601. */
   createdAt: string;
   /** Each document it holds, and whether its Original PDF is kept yet. */
-  documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' }>;
+  documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' | 'none' }>;
 }
 
 /**

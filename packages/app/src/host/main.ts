@@ -4,9 +4,11 @@
  * (`<extension>/dist/extension.cjs`, unchanged from the VSIX) and activates it, then answers
  * the workbench's requests over the MessagePort the main process handed it.
  */
+import { stat } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import {
+  HostControlMethods,
   HostMethods,
   WorkbenchMethods,
   type HostInitParams,
@@ -23,6 +25,11 @@ import {
   watchFolder,
 } from './setup.js';
 import { hostLog } from './vscode/runtime.js';
+
+// The threads for files start with their first use, as many as window.ts says; the terminals and
+// commands started from here keep their own number.
+stat(process.cwd(), () => undefined);
+delete process.env.UV_THREADPOOL_SIZE;
 
 function portTransport(port: Electron.MessagePortMain): RpcTransport {
   return {
@@ -53,6 +60,7 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   const folder = init.folders[0]?.path;
   provideVscodeModule(api);
   registerWorkbenchHandlers(workbench, services);
+  main.handle(HostControlMethods.finish, () => services.documents.finish());
   const agent = setUpAgent(init, workbench, main, services);
   process.on('exit', () => agent?.dispose());
   // A closing window ends this process with a signal, which Node alone takes without `exit`.

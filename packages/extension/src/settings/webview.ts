@@ -266,6 +266,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     pending: ' (PDF being built)',
     failed: ' (PDF could not be built)',
     missing: ' (PDF missing)',
+    none: ' (text only)',
   };
 
   const checkpointRow = (checkpoint: SettingsState['checkpoints']['list'][number]) => {

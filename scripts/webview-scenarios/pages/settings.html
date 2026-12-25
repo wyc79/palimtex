@@ -311,6 +311,15 @@
           check(rows[1].textContent.includes('PDF could not be built'), rows[1].textContent);
           check(button(rows[0], 'Keep'), 'automatic checkpoint without Keep');
           check(!button(rows[1], 'Keep'), 'manual checkpoint with Keep');
+          const [, kept] = baseState().checkpoints.list;
+          kept.documents = [{ rootTex: 'src/article.tex', pdf: 'none' }];
+          show({ ...baseState(), checkpoints: { ...baseState().checkpoints, list: [kept] } });
+          const row = textVersions().querySelector('tbody tr') ?? textVersions();
+          check(
+            row.textContent.includes('src/article.tex (text only)') &&
+              !row.textContent.includes('could not be built'),
+            row.textContent,
+          );
           show({ ...baseState(), checkpoints: { ...baseState().checkpoints, list: [] } });
           check(textVersions().textContent.includes('No checkpoints yet'), 'empty list hint');
         },

@@ -24,6 +24,9 @@ const TEX_INTERMEDIATE_SUFFIXES = [
   '.run.xml',
 ];
 
+/** The desktop app saves a text into a new file named so, for a moment, before it moves in place. */
+export const SAVE_DRAFT_PREFIX = '.~palimtex-';
+
 export function isTexIntermediateFile(fileName: string): boolean {
   const lower = fileName.toLowerCase();
   return TEX_INTERMEDIATE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
@@ -122,6 +125,8 @@ function addEntry(
     return relPath;
   }
   if (!entry.isFile() || isTexIntermediateFile(entry.name)) return undefined;
+  // Gone again before it could be copied.
+  if (entry.name.startsWith(SAVE_DRAFT_PREFIX)) return undefined;
   if (relDir === '' && opts.skipRootPdfName && entry.name === opts.skipRootPdfName) {
     return undefined;
   }
@@ -148,7 +153,7 @@ export function listShadowTreeSync(
 }
 
 /** Settle with `work`, or fail when it takes longer than `stallMs` or the build is cancelled. */
-function watched<T>(
+export function watched<T>(
   work: Promise<T>,
   stallMs: number,
   onStall: () => Error,

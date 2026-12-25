@@ -89,6 +89,8 @@ export interface SourceSnapshotManifest {
   files: SourceSnapshotFile[];
   /** Schema 2: figures and other binary inputs inside the compile root (absent when none). */
   binaryFiles?: SourceSnapshotFile[];
+  /** Its figures were left out, so nothing is known of them. */
+  withoutFigures?: boolean;
   externalInputs: ExternalSnapshotInput[];
   contentHash: string;
 }
@@ -131,6 +133,18 @@ export interface CaptureSourceSnapshotOptions {
    * pass a reader that serves files already read without blocking (and throws for one not read yet).
    */
   readFile?: ProjectFileReader;
+  /**
+   * The content of an input (by its real path) as it is in a text that is not on disk; undefined
+   * for the file as it is.
+   */
+  overlay?: (realPath: string) => Buffer | undefined;
+  /**
+   * Leave the figures out, without looking at them, as they can be large or slow to read: compiled
+   * or compared with, the version is written over a copy of the project and so uses its figures.
+   */
+  withoutFigures?: boolean;
+  /** How long to wait while another process stores or cleans up versions (default 30 s). */
+  lockTimeoutMs?: number | undefined;
 }
 
 /**
@@ -313,22 +327,73 @@ function discoverGraphicInputs(
   return [...found];
 }
 
+/** What a document's .tex files are and name, read through `readFile`. */
+function texInputs(compileRoot: string, rootTex: string, readFile: ProjectFileReader) {
+  const { files, bibFiles, graphicsPaths } = buildTexGraph(compileRoot, rootTex, (absFile) =>
+    readFile(absFile).data.toString('utf8'),
+  );
+  return { texPaths: files.map((file) => file.relPath), bibFiles, graphicsPaths };
+}
+
 function fallbackInputs(
   compileRoot: string,
   rootTex: string,
   readFile: ProjectFileReader,
+  withFigures = true,
 ): string[] {
-  const graph = buildTexGraph(compileRoot, rootTex, (absFile) =>
-    readFile(absFile).data.toString('utf8'),
-  );
-  const texPaths = graph.files.map((file) => file.relPath);
+  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
   const paths = new Set<string>([
     ...texPaths,
-    ...graph.bibFiles,
+    ...bibFiles,
     ...walkLocalSupportFiles(compileRoot),
-    ...discoverGraphicInputs(compileRoot, texPaths, graph.graphicsPaths, readFile),
+    ...(withFigures ? discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile) : []),
   ]);
   return [...paths];
+}
+
+/** Where an input is, by the name a version has it under; no `realPath`: no version holds it. */
+function locateInput(
+  compileRoot: string,
+  realCompileRoot: string,
+  rawPath: string,
+): { logicalPath: string; realPath?: string } {
+  const absolutePath = path.isAbsolute(rawPath)
+    ? path.normalize(rawPath)
+    : path.resolve(compileRoot, rawPath);
+  const logicalPath = logicalPathForInput(compileRoot, absolutePath, rawPath);
+  if (!fs.existsSync(absolutePath)) return { logicalPath };
+
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(absolutePath);
+  } catch {
+    return { logicalPath };
+  }
+  const isIn = isContained(realCompileRoot, realPath) && fs.statSync(realPath).isFile();
+  return isIn ? { logicalPath, realPath } : { logicalPath };
+}
+
+/**
+ * Whether the versions of a document (`captureSourceSnapshot` from its files) hold the text of this
+ * file, told by its .tex files alone: no figure is looked at.
+ */
+export function isInVersionsOf(
+  file: string,
+  document: { compileRoot: string; rootTex: string; readFile: ProjectFileReader },
+): boolean {
+  const { compileRoot, rootTex, readFile } = document;
+  const extension = path.extname(file).toLowerCase();
+  const { texPaths, bibFiles } = texInputs(compileRoot, rootTex, readFile);
+  const paths = [...texPaths, ...bibFiles];
+  if (LOCAL_SUPPORT_EXTENSIONS.has(extension)) paths.push(...walkLocalSupportFiles(compileRoot));
+  const wanted = toPosix(path.relative(compileRoot, file));
+  const realCompileRoot = fs.realpathSync(compileRoot);
+  return paths.some((rawPath) => {
+    if (isTransientInput(rawPath)) return false;
+    if (path.basename(rawPath) !== path.basename(file)) return false;
+    const { logicalPath, realPath } = locateInput(compileRoot, realCompileRoot, rawPath);
+    return logicalPath === wanted && realPath !== undefined;
+  });
 }
 
 function bufferFilesystemInput(
@@ -337,37 +402,34 @@ function bufferFilesystemInput(
   rawPath: string,
   reuseHashes: boolean,
   readFile: ProjectFileReader,
+  overlay?: (realPath: string) => Buffer | undefined,
 ): { input?: BufferedInput; external?: ExternalSnapshotInput } {
-  const absolutePath = path.isAbsolute(rawPath)
-    ? path.normalize(rawPath)
-    : path.resolve(compileRoot, rawPath);
-  const logicalPath = logicalPathForInput(compileRoot, absolutePath, rawPath);
-  if (!fs.existsSync(absolutePath)) {
-    return { external: { logicalPath, available: false } };
-  }
-
-  let realPath: string;
-  try {
-    realPath = fs.realpathSync(absolutePath);
-  } catch {
-    return { external: { logicalPath, available: false } };
-  }
-  if (!isContained(realCompileRoot, realPath) || !fs.statSync(realPath).isFile()) {
-    return { external: { logicalPath, available: false } };
-  }
-
+  const { logicalPath, realPath } = locateInput(compileRoot, realCompileRoot, rawPath);
+  if (!realPath) return { external: { logicalPath, available: false } };
+  const replaced = overlay?.(realPath);
+  if (replaced) return { input: bufferContent(logicalPath, replaced) };
   const hashed = hashInput(realPath, reuseHashes, readFile);
-  const extension = path.extname(logicalPath).toLowerCase();
   return {
     input: {
       logicalPath,
       sha256: hashed.sha256,
       bytes: hashed.bytes,
-      kind: NAVIGABLE_EXTENSIONS.has(extension) ? 'navigable' : 'binary',
+      kind: kindOfInput(logicalPath),
       load: hashed.load,
     },
   };
 }
+
+const kindOfInput = (logicalPath: string) =>
+  NAVIGABLE_EXTENSIONS.has(path.extname(logicalPath).toLowerCase()) ? 'navigable' : 'binary';
+
+const bufferContent = (logicalPath: string, data: Buffer): BufferedInput => ({
+  logicalPath,
+  sha256: sha256(data),
+  bytes: data.length,
+  kind: kindOfInput(logicalPath),
+  load: () => data,
+});
 
 function bufferGeneratedInput(input: GeneratedSourceInput, realCompileRoot: string): BufferedInput {
   const relPath = normalizeRelativePath(input.relPath);
@@ -601,7 +663,7 @@ function prepareSnapshotInputs(
         rootTex,
       ]
     : [
-        ...fallbackInputs(compileRoot, rootTex, options.readFile ?? readFromDisk),
+        ...fallbackInputs(compileRoot, rootTex, readThrough(options), !options.withoutFigures),
         ...(options.synctexInputPaths ?? []),
       ];
 
@@ -615,6 +677,7 @@ function prepareSnapshotInputs(
       rawInput,
       options.reuseHashes === true,
       options.readFile ?? readFromDisk,
+      options.overlay,
     );
     if (input) bufferedByLogicalPath.set(input.logicalPath, input);
     if (external) externalByLogicalPath.set(external.logicalPath, external);
@@ -658,6 +721,15 @@ function prepareSnapshotInputs(
     sourceStateHash,
   };
   return { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory };
+}
+
+/** The files as a text that is not on disk has them, for finding what they include. */
+function readThrough({ readFile = readFromDisk, overlay }: CaptureSourceSnapshotOptions) {
+  if (!overlay) return readFile;
+  return (absPath: string) => {
+    const replaced = overlay(fs.realpathSync(absPath));
+    return replaced ? { data: replaced } : readFile(absPath);
+  };
 }
 
 /** Compute the current deterministic build-input inventory without writing a snapshot. */
@@ -780,7 +852,7 @@ export function captureSourceSnapshot(
   return withEventLock(
     path.resolve(projectRoot),
     () => captureSourceSnapshotLocked(projectRoot, options),
-    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
+    { lockName: SNAPSHOTS_LOCK, timeoutMs: options.lockTimeoutMs ?? 30_000 },
   );
 }
 
@@ -813,6 +885,7 @@ export function captureSourceSnapshotLocked(
     createdAt: new Date().toISOString(),
     files,
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
+    ...(options.withoutFigures ? { withoutFigures: true } : {}),
     externalInputs,
     contentHash,
   };

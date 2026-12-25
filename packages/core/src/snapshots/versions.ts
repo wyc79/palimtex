@@ -47,8 +47,9 @@ interface VersionContent {
   bytes: number;
   /** Text files (TeX, bib, local styles). */
   files: number;
-  figures: number;
-  /** Figures changed since the next older row; null for the oldest (nothing to compare). */
+  /** Null: not known, as the version holds none of them (a text that was only kept). */
+  figures: number | null;
+  /** Figures changed since the next older row whose figures are known; null: nothing to compare. */
   figuresChanged: TextVersionFigureChange[] | null;
   /** Its snapshot is stored and intact. */
   available: boolean;
@@ -182,7 +183,7 @@ function contentOf(
       files: manifest.files.length,
       // Schema-1 snapshots stored no figures: unknown unless a build recorded them.
       figures:
-        manifest.schemaVersion >= 2
+        manifest.schemaVersion >= 2 && !manifest.withoutFigures
           ? new Map(binaries.map((file) => [file.relPath, file.sha256]))
           : null,
     };
@@ -212,7 +213,7 @@ function figureChanges(newer: FigureMap | null, older: FigureMap | null | undefi
   return changes.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** Rows newest first; each row's figure changes compare it with the next older row. */
+/** Rows newest first; each row's figure changes compare it with the next older row with figures. */
 function withFigureChanges<T>(
   items: readonly T[],
   read: (item: T) => {
@@ -227,14 +228,16 @@ function withFigureChanges<T>(
     return { item, snapshotId, manifest, ...contentOf(manifest, build) };
   });
   return rows.map((row, index) => {
-    const older = rows.slice(index + 1).find((other) => group(other.item) === group(row.item));
+    const older = rows
+      .slice(index + 1)
+      .find((other) => other.figures && group(other.item) === group(row.item));
     return {
       item: row.item,
       content: {
         snapshotId: row.snapshotId,
         bytes: row.bytes,
         files: row.files,
-        figures: row.figures?.size ?? 0,
+        figures: row.figures?.size ?? null,
         figuresChanged: older ? figureChanges(row.figures, older.figures) : null,
         available: row.manifest !== null,
       },

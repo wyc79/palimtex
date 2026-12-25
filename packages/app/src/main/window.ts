@@ -19,6 +19,7 @@ import {
 } from 'electron';
 import { currentPlatform } from '../platform/index.js';
 import {
+  HostControlMethods,
   IpcChannels,
   MainMethods,
   type HostInitParams,
@@ -27,6 +28,7 @@ import {
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { APP_SCHEME } from '../shared/webview-urls.js';
 import { isInsideRoot } from './protocols.js';
+import { hostEnvironment } from './host-environment.js';
 import type { CloseAnswer } from './quitting.js';
 import type { Secret, SecretStore } from './secrets.js';
 import { pictureToLookAt } from './thumbnails.js';
@@ -44,8 +46,16 @@ export interface WindowEnvironment {
   onBoundsChanged(bounds: { x: number; y: number; width: number; height: number }): void;
   /** The answer given for unsaved changes as the window was closing. */
   onCloseAnswer(answer: CloseAnswer): void;
+  /** The window is closed; its files are saved once this is done. */
+  onFinishing(work: Promise<void>): void;
   log(line: string): void;
 }
+
+/**
+ * A closed window's host has this long to save, as when the person closes it all the same. What it
+ * writes takes the old file's place only whole.
+ */
+const FINISH_MS = 10_000;
 
 let windowCount = 0;
 
@@ -66,6 +76,7 @@ export class ProjectWindow {
   private host: UtilityProcess | undefined;
   private hostRpc: RpcEndpoint | undefined;
   private closing = false;
+  private isWaiting = false;
 
   constructor(
     readonly folder: string | undefined,
@@ -123,6 +134,11 @@ export class ProjectWindow {
     });
     // The page holds the window while files have unsaved changes; ask what to do.
     this.window.webContents.on('will-prevent-unload', (event) => {
+      if (this.isWaiting) {
+        this.isWaiting = false;
+        env.onCloseAnswer('save');
+        return;
+      }
       const choice = dialog.showMessageBoxSync(this.window, {
         type: 'warning',
         message: 'Some files have unsaved changes.',
@@ -139,6 +155,11 @@ export class ProjectWindow {
     });
   }
 
+  /** The page holds the window only until a file is saved, and closes it after that. */
+  closeWaits(): void {
+    this.isWaiting = true;
+  }
+
   /** The page asks for its host connection (at load, and again after a reload). */
   connectHost(): void {
     if (!this.folder) return;
@@ -146,7 +167,7 @@ export class ProjectWindow {
     const { port1, port2 } = new MessageChannelMain();
     const host = utilityProcess.fork(path.join(this.env.distDir, 'host.cjs'), [], {
       serviceName: 'PalimTeX Extension Host',
-      env: this.env.shellEnv,
+      env: hostEnvironment(this.env.shellEnv),
       stdio: 'pipe',
     });
     this.host = host;
@@ -185,12 +206,26 @@ export class ProjectWindow {
     this.window.webContents.postMessage(IpcChannels.hostPort, null, [port2]);
   }
 
+  /** End the host once the files it is saving are whole; Windows has no signal it could catch. */
   private stopHost(): void {
-    const host = this.host;
+    const { host, hostRpc: rpc } = this;
     this.host = undefined;
-    this.hostRpc?.close('The extension host stopped');
     this.hostRpc = undefined;
-    host?.kill();
+    if (!host || !rpc) return;
+    const finished = new Promise<void>((resolve) => {
+      host.once('exit', () => resolve());
+      setTimeout(resolve, FINISH_MS).unref();
+      void rpc.request(HostControlMethods.finish).then(
+        () => resolve(),
+        () => resolve(),
+      );
+    });
+    this.env.onFinishing(
+      finished.then(() => {
+        rpc.close('The extension host stopped');
+        host.kill();
+      }),
+    );
   }
 
   private handleNativeRequests(rpc: RpcEndpoint): void {

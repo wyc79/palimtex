@@ -178,6 +178,7 @@ const PDF_LABELS: Record<PdfCheckpoint['pdf'], string> = {
   pending: 'Building its PDF…',
   failed: 'Its PDF could not be built',
   missing: 'Its PDF is missing',
+  none: 'Text only',
 };
 
 function localDay(date: Date): string {

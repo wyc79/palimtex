@@ -25,12 +25,13 @@ import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 import { localDateKey } from '../util/format.js';
-import { type DailyTextVersion, listDailyTextVersions } from './daily.js';
+import { AsyncProjectFileReader, type DailyTextVersion, listDailyTextVersions } from './daily.js';
 import {
   type ProjectFileReader,
   captureSourceSnapshot,
   computeSourceSnapshotIdentity,
   getSourceSnapshot,
+  isInVersionsOf,
 } from './index.js';
 
 /**
@@ -73,6 +74,8 @@ export interface CheckpointRecord {
   author: string;
   createdAt: string;
   documents: CheckpointDocument[];
+  /** It only keeps a text this file did not get (`keepFileText`); no PDF is built for it. */
+  keptFile?: string;
   /** Saved from this past build (History's Save as checkpoint). */
   fromBuildId?: string;
   /** The build it pinned (it was not pinned before); unpinned again when it is deleted. */
@@ -83,8 +86,11 @@ export interface CheckpointRecord {
   deletedReason?: 'deleted' | 'pruned';
 }
 
-/** `ready`: its PDF is kept; `pending`: to be built; `failed`: could not be built; `missing`: gone. */
-export type CheckpointPdfState = 'ready' | 'pending' | 'failed' | 'missing';
+/**
+ * `ready`: its PDF is kept; `pending`: to be built; `failed`: could not be built; `missing`: gone;
+ * `none`: none is built, as it only keeps a text.
+ */
+export type CheckpointPdfState = 'ready' | 'pending' | 'failed' | 'missing' | 'none';
 
 /** A checkpoint with each document's PDF state (a pruned one keeps its `deletedAt`). */
 export interface CheckpointSummary extends Omit<CheckpointRecord, 'documents'> {
@@ -252,9 +258,11 @@ function summarize(
         ? pdf
           ? 'ready'
           : 'missing'
-        : document.pdfError
-          ? 'failed'
-          : 'pending';
+        : checkpoint.keptFile
+          ? 'none'
+          : document.pdfError
+            ? 'failed'
+            : 'pending';
       return {
         ...document,
         pdf: pdfState,
@@ -350,7 +358,11 @@ export interface NewCheckpointInput {
   name: string;
   note?: string;
   documents: ReadonlyArray<{ rootTex: string; snapshotId: string }>;
+  /** The file whose text it only keeps: no PDF is built for it, but one kept already is used. */
+  keptFile?: string;
   now?: Date;
+  /** How long to wait while another process writes the paper's history (default 3 s). */
+  lockTimeoutMs?: number | undefined;
 }
 
 /**
@@ -366,21 +378,32 @@ export function createCheckpoint(
   const at = (input.now ?? new Date()).toISOString();
   const note = input.note?.trim();
   let checkpointId = '';
-  transact(absRoot, actor, (state) => {
-    const name = checkName(state, input.name);
-    const documents = newDocuments(absRoot, state, input.documents);
-    checkpointId = nextId(state, 'checkpoint');
-    const checkpoint: CheckpointRecord = {
-      checkpointId,
-      name,
-      ...(note ? { note } : {}),
-      kind: 'manual',
-      author: actor.name,
-      createdAt: at,
-      documents,
-    };
-    return [{ type: 'checkpoint.created', at, payload: { checkpoint } }];
-  });
+  transact(
+    absRoot,
+    actor,
+    (state) => {
+      const name = checkName(state, input.name);
+      const documents = newDocuments(absRoot, state, input.documents).map((document) =>
+        // As earlier versions of PalimTeX know it, so that they build none either.
+        input.keptFile && !document.buildId
+          ? { ...document, pdfError: 'No PDF is made of a text that was only kept.' }
+          : document,
+      );
+      checkpointId = nextId(state, 'checkpoint');
+      const checkpoint: CheckpointRecord = {
+        checkpointId,
+        name,
+        ...(note ? { note } : {}),
+        kind: 'manual',
+        author: actor.name,
+        createdAt: at,
+        documents,
+        ...(input.keptFile ? { keptFile: input.keptFile } : {}),
+      };
+      return [{ type: 'checkpoint.created', at, payload: { checkpoint } }];
+    },
+    { timeoutMs: input.lockTimeoutMs },
+  );
   return readSummary(absRoot, checkpointId);
 }
 
@@ -398,6 +421,98 @@ export function addCheckpoint(
     snapshotId: captureDocumentVersion(absRoot, rootTex),
   }));
   return createCheckpoint(absRoot, actor, { ...input, documents });
+}
+
+/** Where a document is compiled, and its file there. */
+function compiledAt(root: string, rootTex: string): { compileRoot: string; rootTex: string } {
+  const absTex = path.resolve(root, rootTex);
+  return { compileRoot: path.dirname(absTex), rootTex: path.basename(absTex) };
+}
+
+/**
+ * The documents a file is in (project-relative root files): the stored versions of each hold its
+ * text. Told by their .tex files alone, read without blocking.
+ */
+export async function documentsOfFile(
+  root: string,
+  file: string,
+  reader = new AsyncProjectFileReader(path.resolve(root)),
+): Promise<string[]> {
+  const absRoot = path.resolve(root);
+  const found: string[] = [];
+  for (const rootTex of checkpointDocuments(absRoot)) {
+    try {
+      const document = compiledAt(absRoot, rootTex);
+      const isIn = await reader.run((readFile) =>
+        isInVersionsOf(path.resolve(file), { ...document, readFile }),
+      );
+      if (isIn) found.push(rootTex);
+    } catch {
+      // One of its .tex files is not on this computer, say.
+    }
+  }
+  return found;
+}
+
+/**
+ * Keep a text of one file that is about to be written over or dropped, as a checkpoint: the desktop
+ * app asks which of two texts a file gets, and the other one stays here. It is a version of every
+ * document the file is in (`documentsOfFile`), with this text in its place. The figures are not in
+ * question and can take long, so they are left out, and no PDF is built for it. Undefined: the file
+ * is in no document, so there is no version the text could be found in. It fails once it takes
+ * longer than `limitMs`, and stores nothing after that.
+ */
+export async function keepFileText(
+  root: string,
+  actor: EventActor,
+  input: { file: string; data: Buffer; name: string; now?: Date; limitMs?: number },
+): Promise<CheckpointSummary | undefined> {
+  const absRoot = path.resolve(root);
+  const file = path.resolve(input.file);
+  if (!isContained(absRoot, file)) {
+    throw new CheckpointError('CHECKPOINT_DOCUMENT_MISSING', `${file} is not in the project.`);
+  }
+  const { limitMs } = input;
+  const until = limitMs && Date.now() + limitMs;
+  const timeLeft = () => {
+    if (!until) return undefined;
+    if (Date.now() < until) return until - Date.now();
+    throw new CheckpointError('CHECKPOINT_TOO_SLOW', 'It took too long to keep the text.');
+  };
+  const reader = new AsyncProjectFileReader(absRoot, limitMs);
+  const documents: Array<{ rootTex: string; snapshotId: string }> = [];
+  for (const rootTex of await documentsOfFile(absRoot, file, reader)) {
+    const real = fs.realpathSync(file);
+    const snapshotId = await reader.run(
+      (readFile) =>
+        captureSourceSnapshot(absRoot, {
+          ...compiledAt(absRoot, rootTex),
+          reuseHashes: true,
+          readFile,
+          withoutFigures: true,
+          overlay: (realPath) => (realPath === real ? input.data : undefined),
+          lockTimeoutMs: timeLeft(),
+        }).manifest.snapshotId,
+    );
+    documents.push({ rootTex, snapshotId });
+  }
+  if (documents.length === 0) return undefined;
+  const create = (name: string) =>
+    createCheckpoint(absRoot, actor, {
+      name,
+      documents,
+      keptFile: toPosix(path.relative(absRoot, file)),
+      lockTimeoutMs: timeLeft(),
+      ...(input.now ? { now: input.now } : {}),
+    });
+  for (let nth = 2; ; nth++) {
+    try {
+      return create(nth === 2 ? input.name : `${input.name} (${nth - 1})`);
+    } catch (error) {
+      const isTaken = error instanceof CheckpointError && error.code === 'CHECKPOINT_NAME_TAKEN';
+      if (!isTaken || nth > 100) throw error;
+    }
+  }
 }
 
 /**

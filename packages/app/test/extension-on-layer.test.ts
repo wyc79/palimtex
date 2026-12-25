@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createComment, readCurrentState, requestAgent } from '@palimtex/core';
+import { anchorSpan, createComment, readCurrentState, requestAgent } from '@palimtex/core';
 import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
@@ -501,5 +501,126 @@ describe('the extension on the app layer', () => {
         expect.objectContaining({ keptBuilds: 0, keptBytes: 0, removableBuilds: 0 }),
       ]),
     );
+  });
+
+  it('moves a comment to the words it was put on, or nowhere when saving first gave another text', async () => {
+    const relPath = 'sections/methods.tex';
+    const file = path.join(folder, relPath);
+    const start = fs.readFileSync(file, 'utf8');
+    const words = 'Our formulation';
+    const { commentId } = createComment(
+      folder,
+      { kind: 'human', name: 'A. Writer' },
+      {
+        body: 'Invented note.',
+        anchor: { relPath, from: start.indexOf(words), to: start.indexOf(words) + words.length },
+      },
+    );
+    const at = () => {
+      const { from, to } = anchorSpan(readCurrentState(folder).comments.get(commentId)!.anchor);
+      return fs.readFileSync(file, 'utf8').slice(from, to);
+    };
+    const doc = await services.documents.open(Uri.file(file));
+    const { id } = notes
+      .filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          (n.params.placement as { customEditorUri?: { path: string } }).customEditorUri?.path ===
+            doc.uri.path,
+      )
+      .at(-1)!.params;
+    const place = 'Invented and new. ';
+    const moveThere = async () => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, doc.positionAt(0), place);
+      await services.documents.applyEdit(edit);
+      return () =>
+        workbench.notify(HostMethods.webviewMessage, {
+          id,
+          message: { type: 'comment.reanchor', commentId, relPath, from: 0, to: place.length },
+        });
+    };
+    let answer = 'theirs';
+    workbench.handle(WorkbenchMethods.docWhoseText, () => answer);
+    for (const [chosen, added, why] of [
+      ['theirs', '% Theirs, first.\n', 'has another text now'],
+      ['later', '% Theirs, second.\n', 'could not be saved first'],
+    ] as const) {
+      const move = await moveThere();
+      fs.writeFileSync(file, added + start);
+      answer = chosen;
+      const before = messages.length;
+      move();
+      await expect.poll(() => messages.length).toBeGreaterThan(before);
+      expect(messages.at(-1)!.message).toBe(
+        `PalimTeX: the comment was not moved, because methods.tex ${why}. Try again where you want it.`,
+      );
+      expect(at()).not.toContain('Theirs');
+    }
+    await services.documents.revert(doc);
+    const move = await moveThere();
+    move();
+    await expect.poll(at).toBe(place);
+    fs.writeFileSync(file, start);
+    await services.documents.reloadIfChanged(doc);
+  });
+
+  it('puts a figure in the place it was asked for, or nowhere when saving first gave another text', async () => {
+    const file = path.join(folder, 'sections', 'methods.tex');
+    const start = fs.readFileSync(file, 'utf8');
+    const doc = await services.documents.open(Uri.file(file));
+    const { id } = notes
+      .filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          (n.params.placement as { customEditorUri?: { path: string } }).customEditorUri?.path ===
+            doc.uri.path,
+      )
+      .at(-1)!.params;
+    const place = '\nAfter these words.';
+    const insert = async () => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, doc.positionAt(doc.getText().length), place);
+      await services.documents.applyEdit(edit);
+      return doc.getText();
+    };
+    const send = (typed: string) =>
+      workbench.notify(HostMethods.webviewMessage, {
+        id,
+        message: {
+          type: 'figure.insertExisting',
+          relPath: 'sections/methods.tex',
+          insertOffset: typed.length,
+          existingRelPath: 'figures/results.png',
+          caption: 'An invented drawing.',
+        },
+      });
+    // Another program has made the file much shorter, and the person takes its text.
+    let answer = 'theirs';
+    workbench.handle(WorkbenchMethods.docWhoseText, () => answer);
+    for (const [chosen, text, why] of [
+      ['theirs', 'Short.\n', 'has another text now'],
+      ['later', 'Shorter.\n', 'could not be saved first'],
+    ] as const) {
+      const typed = await insert();
+      fs.writeFileSync(file, text);
+      answer = chosen;
+      const before = messages.length;
+      send(typed);
+      await expect.poll(() => messages.length).toBeGreaterThan(before);
+      expect(messages.at(-1)!.message).toBe(
+        `PalimTeX: the figure was not inserted, because methods.tex ${why}. Try again where you want it.`,
+      );
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    }
+    await services.documents.revert(doc);
+    // Nothing else having changed, it is where it was asked for.
+    const typed = await insert();
+    send(typed);
+    await expect.poll(() => fs.readFileSync(file, 'utf8')).toContain('An invented drawing.');
+    const now = fs.readFileSync(file, 'utf8');
+    expect(now.startsWith(typed)).toBe(true);
+    fs.writeFileSync(file, start);
+    await services.documents.reloadIfChanged(doc);
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Quitting } from '../src/main/quitting.js';
 
 /**
@@ -110,5 +110,34 @@ describe('quitting with unsaved text (KF-D85)', () => {
     one.quit();
     expect(one.ended).toBe(true);
     expect(one.remembered).toEqual(['kettle']);
+  });
+});
+
+describe('quitting while a file is being saved', () => {
+  function quitter() {
+    let asked = 0;
+    const quitting = new Quitting<string>({ quit: () => asked++, rememberOpen: () => {} });
+    return { quitting, asked: () => asked };
+  }
+
+  it('ends the app at once when nothing is being saved', () => {
+    const { quitting, asked } = quitter();
+    expect(quitting.mayEnd()).toBe(true);
+    expect(asked()).toBe(0);
+  });
+
+  it('waits for the files of every closed window, saved or not, and then quits', async () => {
+    const { quitting, asked } = quitter();
+    let kettle = () => {};
+    let grid: (error: Error) => void = () => {};
+    quitting.finishes(new Promise((resolve) => (kettle = resolve)));
+    quitting.finishes(new Promise((_, reject) => (grid = reject)));
+    expect(quitting.mayEnd()).toBe(false);
+    kettle();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(asked()).toBe(0);
+    grid(new Error('The host stopped'));
+    await vi.waitFor(() => expect(asked()).toBe(1));
+    expect(quitting.mayEnd()).toBe(true);
   });
 });

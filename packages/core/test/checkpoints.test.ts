@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CheckpointError,
   TextVersionError,
@@ -10,8 +10,10 @@ import {
   attachCheckpointPdfs,
   buildCheckpointPdfs,
   captureSourceSnapshot,
+  checkpointDocuments,
   checkpointFromBuild,
   cleanupPdfArchive,
+  computeSourceSnapshotIdentity,
   createCheckpoint,
   deleteCheckpoint,
   describeAutomaticCheckpoint,
@@ -19,6 +21,8 @@ import {
   getSourceSnapshot,
   initProject,
   keepCheckpoint,
+  documentsOfFile,
+  keepFileText,
   listCheckpoints,
   listDailyTextVersions,
   listTextVersions,
@@ -27,16 +31,19 @@ import {
   publishPdfBuild,
   readCurrentState,
   readEvents,
+  readSnapshotFile,
   readSnapshotSource,
   recordCheckpointPdf,
   recordDailyTextVersions,
   renameCheckpoint,
   renderPdf,
   resolveTextVersion,
+  restoreSnapshotFiles,
   setPdfBuildPinned,
   setProjectRoots,
   takeAutomaticCheckpoint,
   textChangedSince,
+  toPosix,
   updateCheckpointSettings,
   updatePdfArchiveSettings,
   type PdfBuildRecord,
@@ -65,6 +72,14 @@ function twoDocProject(): string {
     { path: MAIN, role: 'main' },
     { path: SUPP, role: 'supplement' },
   ]);
+  return dir;
+}
+
+function basicProject(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-checkpoints-'));
+  tempDirs.push(dir);
+  fs.cpSync(path.join(path.dirname(FIXTURE), 'basic-paper'), dir, { recursive: true });
+  initProject(dir, { rootTex: 'main.tex' });
   return dir;
 }
 
@@ -644,5 +659,146 @@ describe('building the PDFs a checkpoint still needs (decisions 2 and 4)', () =>
       ['Fourth', MAIN],
       ['Fourth', SUPP],
     ]);
+  });
+});
+
+describe('a text of one file that is about to be written over or dropped is kept', () => {
+  const OTHER = Buffer.from('\uFEFFAnother program’s words, é.\r\n');
+  const NAME = 'kept text';
+  const introduction = (dir: string) => path.join(dir, 'src', 'sections', 'introduction.tex');
+
+  it('as a version of the documents the file is in, found by name and given back byte for byte', async () => {
+    const dir = twoDocProject();
+    const before = fs.readFileSync(introduction(dir));
+    const kept = await keepFileText(dir, SYSTEM, {
+      file: introduction(dir),
+      data: OTHER,
+      name: NAME,
+    });
+    // Its PDF was never tried, so it is none that could not be built.
+    expect([kept!.keptFile, kept!.documents.map(({ rootTex, pdf }) => [rootTex, pdf])]).toEqual([
+      'src/sections/introduction.tex',
+      [[MAIN, 'none']],
+    ]);
+    // The files are as they were; only the version has the text.
+    expect(fs.readFileSync(introduction(dir))).toEqual(before);
+    const { snapshotId } = resolveTextVersion(dir, MAIN, NAME);
+    const back = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-checkpoints-'));
+    tempDirs.push(back);
+    const { unreadable } = restoreSnapshotFiles(dir, snapshotId, back);
+    expect(unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(back, 'sections', 'introduction.tex'))).toEqual(OTHER);
+    expect(fs.readFileSync(path.join(back, 'article.tex'))).toEqual(
+      fs.readFileSync(path.join(dir, MAIN)),
+    );
+    // No PDF is made of it by itself, and a cleanup leaves it.
+    expect(pendingCheckpointPdfs(dir)).toEqual([]);
+    cleanupPdfArchive(dir, SYSTEM, { now: new Date(Date.now() + 90 * 86_400_000).toISOString() });
+    expect(readSnapshotFile(dir, snapshotId, 'sections/introduction.tex')).toEqual(OTHER);
+  });
+
+  it('not of a file in no document, nor beside files that cannot be read now: nobody would find it', async () => {
+    const dir = twoDocProject();
+    const keep = (file: string) =>
+      keepFileText(dir, SYSTEM, { file: path.join(dir, file), data: OTHER, name: NAME });
+    const documents = (file: string) => documentsOfFile(dir, path.join(dir, file));
+    fs.writeFileSync(path.join(dir, 'notes.md'), 'A note.\n');
+    expect([await documents('notes.md'), await keep('notes.md')]).toEqual([[], undefined]);
+    // Of a file two documents have, each has a version with the text.
+    const refs = 'src/refs.bib';
+    const both = await documents(refs);
+    expect(both).toContain(MAIN);
+    expect((await keep(refs))!.documents.map(({ rootTex }) => rootTex)).toEqual(both);
+    const inMain = 'src/sections/introduction.tex';
+    expect(await documents(inMain)).toEqual([MAIN]);
+    fs.rmSync(path.join(dir, MAIN));
+    fs.symlinkSync('/nowhere/article.tex', path.join(dir, MAIN));
+    expect([await documents(inMain), await keep(inMain)]).toEqual([[], undefined]);
+    // What is not in the project is refused, and nothing is kept.
+    await expect(
+      keepFileText(dir, SYSTEM, { file: '/elsewhere/a.tex', data: OTHER, name: 'x' }),
+    ).rejects.toThrow('not in the project');
+    expect(listCheckpoints(dir)).toHaveLength(1);
+  });
+
+  it('in the documents whose versions hold it, as the versions themselves say, told without a look at a figure', async () => {
+    for (const make of [twoDocProject, basicProject]) {
+      const dir = make();
+      const files = fs
+        .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+        .map(toPosix)
+        .filter((file) => !file.startsWith('palimtex/') && path.extname(file) !== '');
+      const holding = new Map(files.map((file) => [file, [] as string[]]));
+      for (const rootTex of checkpointDocuments(dir)) {
+        const folder = path.posix.dirname(rootTex);
+        const { inventory } = computeSourceSnapshotIdentity(dir, {
+          compileRoot: path.join(dir, folder),
+          rootTex: path.posix.basename(rootTex),
+        });
+        // A figure is no text anybody changes here; all others are.
+        for (const { logicalPath, kind } of inventory.inputs)
+          if (kind === 'navigable')
+            holding.get(path.posix.join(folder, logicalPath))?.push(rootTex);
+      }
+      expect([...holding.values()].flat().length).toBeGreaterThan(5);
+      const looks = vi.spyOn(fs.promises, 'stat');
+      for (const [file, documents] of holding)
+        expect([file, await documentsOfFile(dir, path.join(dir, file))]).toEqual([file, documents]);
+      const looked = looks.mock.calls.map(([file]) => path.extname(String(file)));
+      expect([...new Set(looked)]).toEqual(['.tex']);
+      looks.mockRestore();
+    }
+  });
+
+  it('without a look at a figure, however large or slow they are; nothing is said of them', async () => {
+    const dir = twoDocProject();
+    addCheckpoint(dir, PERSON, { name: 'Before' });
+    const { stat, readFile } = fs.promises;
+    const never = (real: (file: string) => unknown) => (file: string) =>
+      String(file).endsWith('.png') ? new Promise(() => {}) : real(file);
+    const silent = [
+      vi.spyOn(fs.promises, 'stat').mockImplementation(never(stat as never) as never),
+      vi.spyOn(fs.promises, 'readFile').mockImplementation(never(readFile as never) as never),
+    ];
+    const kept = await keepFileText(dir, SYSTEM, {
+      file: introduction(dir),
+      data: OTHER,
+      name: NAME,
+      limitMs: 3000,
+    });
+    for (const spy of silent) spy.mockRestore();
+    const { snapshotId } = kept!.documents[0]!;
+    expect(readSnapshotFile(dir, snapshotId, 'sections/introduction.tex')).toEqual(OTHER);
+    fs.appendFileSync(path.join(dir, 'src', 'figures', 'main', 'diagram.png'), 'redrawn');
+    addCheckpoint(dir, PERSON, { name: 'After' });
+    const [main] = listTextVersions(dir, { rootTex: MAIN }).documents;
+    const changed = [{ path: 'figures/main/diagram.png', change: 'changed' }];
+    expect(main!.checkpoints.map((row) => [row.name, row.figures, row.figuresChanged])).toEqual([
+      ['After', 1, changed],
+      [NAME, null, null],
+      ['Before', 1, null],
+    ]);
+  });
+
+  it('or it fails in the time given, and stores nothing after that', async () => {
+    const dir = twoDocProject();
+    const { stat } = fs.promises;
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const silent = vi.spyOn(fs.promises, 'stat').mockImplementation((async (file: string) => {
+      if (String(file).endsWith('.bib')) await answered;
+      return stat(file);
+    }) as typeof stat);
+    const keeping = keepFileText(dir, SYSTEM, {
+      file: introduction(dir),
+      data: OTHER,
+      name: NAME,
+      limitMs: 200,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    answer();
+    await expect(keeping).rejects.toThrow('too long');
+    expect(listCheckpoints(dir)).toEqual([]);
+    silent.mockRestore();
   });
 });

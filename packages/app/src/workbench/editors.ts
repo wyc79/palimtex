@@ -25,6 +25,7 @@ import type { ContextKeys } from './commands.js';
 import { h } from './dom.js';
 import type { MarkdownDeps } from './markdown-editor.js';
 import { TextEditorView, uriKey } from './text-editor.js';
+import { FilesBeingSaved } from './saving.js';
 import { paperViewOf, staysBehind, viewsToClose } from './views.js';
 import type { WebviewFrames } from './webviews.js';
 
@@ -80,6 +81,7 @@ export class EditorArea {
   constructor(
     private readonly root: HTMLElement,
     private readonly deps: EditorAreaDeps,
+    readonly beingSaved = new FilesBeingSaved(),
   ) {}
 
   get active(): OpenView | undefined {
@@ -302,6 +304,12 @@ export class EditorArea {
 
   /** Close a view; false when the person kept it (unsaved changes, Cancel). */
   async close(view: OpenView): Promise<boolean> {
+    // Undone while it is written, a text is unsaved again once it is in the file.
+    const key = view.uri && uriKey(view.uri);
+    if (key && this.beingSaved.has(key)) {
+      await this.beingSaved.done(key);
+      return !this.view(view.id) || this.close(view);
+    }
     if (view.dirty && view.uri && this.isLastOf(view)) {
       const choice = await this.deps.confirmClose(view.label);
       if (choice === 'cancel') return false;
@@ -354,6 +362,12 @@ export class EditorArea {
   receive(params: DocUpdatesParams): void {
     const key = uriKey(params.uri);
     for (const { text } of this.views) if (text?.key === key) text.receive(params);
+  }
+
+  /** A document can only be read now, for the reason given; none: it can be changed again. */
+  markReadOnly(uri: UriDto, why?: string): void {
+    const key = uriKey(uri);
+    for (const { text } of this.views) if (text?.key === key) text.setReadOnly(why);
   }
 
   /** A document's unsaved state changed: every view of it follows. */

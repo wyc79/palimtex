@@ -72,6 +72,16 @@ export {
 } from './util/format.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
+export { renameWithWindowsRetrySync } from './util/atomic-file.js';
+export {
+  oneLook,
+  readTextLook,
+  realpathLook,
+  runFileStepsAsync,
+  statIfThereLook,
+  statLook,
+  type FileSteps,
+} from './util/file-steps.js';
 export {
   EventLogError,
   LockError,
@@ -238,8 +248,10 @@ export {
   createCheckpoint,
   deleteCheckpoint,
   describeAutomaticCheckpoint,
+  documentsOfFile,
   getCheckpoint,
   keepCheckpoint,
+  keepFileText,
   listCheckpoints,
   pendingCheckpointPdfs,
   recordCheckpointPdf,
@@ -594,7 +606,13 @@ export {
   type LatexCompileResult,
   type LatexEngineName,
 } from './verify/latex-runner.js';
-export { BuildCopyError, DEFAULT_COPY_STALL_MS, readFileWatched } from './verify/shadow-tree.js';
+export {
+  BuildCopyError,
+  DEFAULT_COPY_STALL_MS,
+  SAVE_DRAFT_PREFIX,
+  readFileWatched,
+  watched,
+} from './verify/shadow-tree.js';
 export {
   checkMakeOriginal,
   makeProposedPdfOriginal,

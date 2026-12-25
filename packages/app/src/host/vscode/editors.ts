@@ -420,6 +420,7 @@ export class EditorService {
     );
     this.customPanels.set(key, panel);
     if (textDoc) this.documents.retain(textDoc);
+    if (textDoc) this.documents.tellWhyReadOnly(textDoc);
     panel.onDidDispose(() => {
       if (this.customPanels.get(key) === panel) this.customPanels.delete(key);
       if (textDoc) this.documents.release(textDoc);
