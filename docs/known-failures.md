@@ -284,8 +284,16 @@ The owner reviewed a design document, two columns, many images, labelled lists a
 
 ## Pending: reported, fix not landed yet
 
-Each needs scenarios with variants when its fix lands. Workstream letters refer to `docs/plans/2026-11-30-feedback-backlog.md`.
+Each needs scenarios with variants when its fix lands. Workstream letters refer to `docs/plans/2026-11-30-feedback-backlog.md`, steps to `docs/plans/0.2-plan.md`.
 
 | ID | Report | Workstream |
 |---|---|---|
-| — | None at the moment. | |
+| D124 | Settings sometimes takes over ten seconds to open | 0.2 plan, step 1 |
+| D125 | Scrolled down, the left side jumps back to the section being read | 0.2 plan, step 1 |
+| D126 | “Accept group (3)” does not say what the three are or where | 0.2 plan, step 1 |
+| D127 | A change or comment chosen in Review is lit in the text only for a moment | 0.2 plan, step 1 |
+| D128 | Which agent Send to Agent goes to, the app's or the Terminal's, is not clear | 0.2 plan, step 1 |
+| D129 | Tidying does not say where the files went | 0.2 plan, step 1 |
+| D130 | New comments in a paper on a mounted drive do not show | 0.2 plan, step 2 |
+| D131 | Several agent changes on overlapping words, drawn over each other | 0.2 plan, step 3 |
+| D132 | The person's edits inside an agent's change are not kept as theirs after Accept | 0.2 plan, step 3 |
