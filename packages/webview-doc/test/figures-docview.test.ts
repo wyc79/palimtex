@@ -147,7 +147,7 @@ describe('comments on a figure (#1)', () => {
 describe('KF-D127 what an open card is about, lit in the text', () => {
   const source = SOURCE.replace(
     '\\begin{figure}',
-    '\\begin{tabular}{ll}\nPress & Forty \\\\\n\\end{tabular}\n\nNight shifts were calm.\n\n\\begin{figure}',
+    '\\begin{tabular}{ll}\nPress & Forty \\\\\n\\end{tabular}\n\nNight shifts were calm.\n\n\\begin{table}\n  \\caption[Short]{Minutes per station.}\n\\begin{tabular}{ll}\nPaint & Sixty \\\\\n\\end{tabular}\n\\end{table}\n\n\\begin{figure}',
   );
   const proj = projectLatexToDoc(source);
   /** What is lit for the source from the start of `first` to the end of `last`. */
@@ -157,7 +157,7 @@ describe('KF-D127 what an open card is about, lit in the text', () => {
       const block = proj.doc.resolve(from).nodeAfter;
       return block?.isBlock && from + block.nodeSize === to
         ? block.type.name
-        : proj.doc.textBetween(from, to, ' ', ' ');
+        : proj.doc.textBetween(from, to, ' ', ' ').trim();
     });
   };
 
@@ -178,5 +178,33 @@ describe('KF-D127 what an open card is about, lit in the text', () => {
     expect(litFrom('Timing setup')).toEqual(['Timing setup']);
     expect(litFrom('Timing setup.')).toEqual(['Timing setup.']);
     expect(litFrom('\\includegraphics[width=0.5\\linewidth]')).toEqual(['figure_block']);
+  });
+
+  // Its command, as an agent's rewrite has it, or its whole line, as a comment on a line does.
+  it.each([
+    ['a figure', '\\caption{Timing setup.}', ['caption_block']],
+    [
+      'a figure, its label after it',
+      '\\caption{Timing setup.}\\label{fig:diagram}\n',
+      ['caption_block'],
+    ],
+    ['a figure, only its first word', '\\caption{Timing', ['Timing']],
+    ['a table', '\\caption[Short]{Minutes per station.}', ['caption_block']],
+    ['a table, the whole line', '  \\caption[Short]{Minutes per station.}\n', ['caption_block']],
+  ])('v23: the caption command of %s lights the caption alone', (_where, span, lit) => {
+    expect(litFrom(span)).toEqual(lit);
+  });
+
+  it.each([
+    [
+      'the picture and the caption',
+      '{figures/main/diagram}',
+      '\\caption{Timing setup.}',
+      'figure_block',
+    ],
+    ['a whole figure', '\\begin{figure}', '\\end{figure}', 'figure_block'],
+    ['a whole table', '\\begin{table}', '\\end{table}\n', 'raw_latex_block'],
+  ])('v23: %s: both are lit', (_what, first, last, block) => {
+    expect(litFrom(first, last)).toEqual(expect.arrayContaining([block, 'caption_block']));
   });
 });

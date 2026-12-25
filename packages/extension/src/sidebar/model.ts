@@ -49,6 +49,7 @@ import {
   describeDecision,
   formatRevisionDiff,
   isActiveRevision,
+  isAlreadyApplied,
   isChangingRevision,
   isClosedComment,
   isHighlightComment,
@@ -315,8 +316,9 @@ function toSidebarRevision(
   readText: ReadText | undefined,
   card?: RevisionCardModel,
 ): SidebarRevisionItem {
-  // Accepted, its new words are in the file, each moved by those before it.
-  const inText = rev.status === 'accepted' || rev.status === 'closed_as_applied';
+  // Accepted, or typed in by hand: its new words are in the file, each moved by those before it.
+  const inText =
+    rev.status === 'accepted' || rev.status === 'closed_as_applied' || isAlreadyApplied(rev);
   const places = rev.sourceOps.map((op) => {
     const from = inText ? whereNow(op, rev.sourceOps) : op.from;
     return { relPath: op.relPath, from, to: inText ? from + op.replacement.length : op.to };
