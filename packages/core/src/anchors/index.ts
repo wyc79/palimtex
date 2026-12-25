@@ -6,7 +6,7 @@ import {
   mapThroughOps,
 } from '../source/ops.js';
 import { partition } from '../source/partition.js';
-import { BYTE_ORDER_MARK, withoutMark } from '../util/byte-order-mark.js';
+import { BYTE_ORDER_MARK, comparableLetters, withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
 import { anchorSpan } from './span.js';
 
@@ -464,7 +464,10 @@ export function followAnchor(anchor: Anchor, live: string): Anchor {
   const { from, to } = place;
   if (live.slice(from, to) === place.quote && isBetween(live, place)) return anchor;
 
-  const letters = lettersToCompare(live, place);
+  const letters = comparableLetters(
+    live,
+    `${place.prefix ?? ''}${place.quote}${place.suffix ?? ''}`,
+  );
   const text = letters(live);
   const quote = letters(place.quote);
   const prefix = letters(place.prefix ?? '');
@@ -511,21 +514,6 @@ function isBetween(
     text.slice(Math.max(0, from - NEAR), from).endsWith(prefix.slice(-NEAR)) &&
     text.slice(to, to + NEAR).startsWith(suffix.slice(0, NEAR))
   );
-}
-
-/**
- * How to compare a file's text with words recorded from it. A letter that is not UTF-8 reads as the
- * replacement character, so where the file was saved in another form since, or the words were, any
- * accented letter may be any other; each keeps its place. Usually the letters as they are.
- */
-function lettersToCompare(
-  text: string,
-  { quote, prefix = '', suffix = '' }: AnchorHistorical & { quote: string },
-): (words: string) => string {
-  const unread = (words: string) => words.includes('\uFFFD');
-  return unread(quote + prefix + suffix) !== unread(text)
-    ? (words) => words.replace(/[^\0-\x7f]/g, '\uFFFD')
-    : (words) => words;
 }
 
 /** One step of a change to a file: ops made on its text together, and the text after them. */

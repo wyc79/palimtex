@@ -55,7 +55,7 @@ import {
   type SourceOpKind,
 } from '../source/ops.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
-import { withoutMark } from '../util/byte-order-mark.js';
+import { withoutMark } from '../util/encoding.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import {

@@ -7,7 +7,7 @@ import { isUtf8 } from 'node:buffer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT_CODES, type ExitCode } from '../index.js';
-import { BYTE_ORDER_MARK, withoutMark } from './byte-order-mark.js';
+import { BYTE_ORDER_MARK, withoutMark } from './encoding.js';
 
 export interface PaperText {
   /** The text, without the byte-order mark some programs begin a file with. */

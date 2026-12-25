@@ -20,7 +20,7 @@ import {
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
-import { withoutMark } from '../util/byte-order-mark.js';
+import { withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
 import {
   NotUtf8Error,

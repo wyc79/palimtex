@@ -1,6 +1,7 @@
 import { type IncludeGraphics, findBalanced, findIncludeGraphics } from '../latex/commands.js';
 import { type Block, partition } from '../source/partition.js';
 import { findAllOccurrences } from '../source/ops.js';
+import { comparableLetters } from '../util/encoding.js';
 
 export const MAX_LINE_HEIGHT_PT = 36;
 export const ANCHOR_CONFIDENCE_THRESHOLD = 0.85;
@@ -622,7 +623,9 @@ function matchQuoteInWindow(
   const quoteLower = normalizedQuote.toLowerCase();
 
   // 1. Exact (or case-insensitive) normalized match in window
-  const exact = findAllOccurrences(norm.toLowerCase(), quoteLower).map((startNorm) => {
+  const letters = comparableLetters(norm, quoteLower);
+  const inWindow = findAllOccurrences(letters(norm.toLowerCase()), letters(quoteLower));
+  const exact = inWindow.map((startNorm) => {
     const endNorm = startNorm + quoteLower.length - 1;
     const rawFrom = windowFrom + (normToRaw[startNorm] ?? 0);
     const rawTo = Math.min(windowTo, windowFrom + (normToRaw[endNorm] ?? 0) + 1);

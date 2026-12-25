@@ -1,4 +1,4 @@
-import { withoutMark } from '../util/byte-order-mark.js';
+import { withoutMark } from '../util/encoding.js';
 import { sha256Pure } from '../util/sha256-pure.js';
 
 const OP_EXIT_VALIDATION = 2 as const;

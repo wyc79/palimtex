@@ -9,7 +9,7 @@ import {
   resolveTexGraphPath,
 } from '../project/index.js';
 import { blankCommentsInText } from '../project/strip-comments.js';
-import { BYTE_ORDER_MARK } from '../util/byte-order-mark.js';
+import { BYTE_ORDER_MARK } from '../util/encoding.js';
 import { isContained, toPosix } from '../util/paths.js';
 
 /**

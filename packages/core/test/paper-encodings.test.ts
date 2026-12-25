@@ -14,6 +14,7 @@ import {
   acceptAndSettle,
   acceptBatch,
   acceptRevisions,
+  alignNormalizedQuoteToSourceWindow,
   amendPendingRevision,
   anchorSpan,
   captureSession,
@@ -375,6 +376,20 @@ describe('such files are named, and still read', () => {
       expect(textOf(dir, 'results.tex').slice(from, to)).toBe(quote);
     });
   }
+});
+
+describe('words selected in the PDF of a paper that is not UTF-8', () => {
+  it('are found in its source, one word or many, though its accented letters cannot be read', () => {
+    const text = 'The caf\uFFFD stayed open. Another caf\uFFFD, d\uFFFDj\uFFFD closed.\n';
+    for (const [quote, found] of [
+      ['déjà', 'd\uFFFDj\uFFFD'],
+      ['café stayed', 'caf\uFFFD stayed'],
+      ['Another café, déjà closed', 'Another caf\uFFFD, d\uFFFDj\uFFFD closed'],
+    ] as const) {
+      const match = alignNormalizedQuoteToSourceWindow(text, 1, quote);
+      expect([match.status, text.slice(match.from, match.to)]).toEqual(['valid', found]);
+    }
+  });
 });
 
 describe('a file saved in another form after it was reviewed', () => {
