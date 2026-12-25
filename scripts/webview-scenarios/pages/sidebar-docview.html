@@ -137,33 +137,106 @@
         },
       );
 
+      scenario('D6 v6: Accept and Reject act on every suggestion decided together', async () => {
+        clearPosted();
+        const card = revisionCard('REV-002');
+        button(card, 'Accept').click();
+        button(card, 'Reject').click();
+        check(
+          JSON.stringify(posted('revision.accept')) ===
+            JSON.stringify([{ type: 'revision.accept', revisionIds: ['REV-002', 'REV-001'] }]),
+          JSON.stringify(posted('revision.accept')),
+        );
+        check(
+          posted('revision.reject')
+            .map((m) => m.revisionId)
+            .join() === 'REV-002,REV-001',
+          JSON.stringify(posted('revision.reject')),
+        );
+        clearPosted();
+        button(revisionCard('REV-004'), 'Accept').click();
+        button(revisionCard('REV-004'), 'Reject').click();
+        check(
+          JSON.stringify(window.__posted.map((m) => m.revisionIds ?? m.revisionId)) ===
+            JSON.stringify([['REV-004'], 'REV-004']),
+          JSON.stringify(window.__posted),
+        );
+      });
+
+      // Owner: "Accept group (3)": what the number counts and where the changes are.
+      const groupPlaces = [
+        {
+          revisionId: 'REV-001',
+          where: 'Findings',
+          relPath: FINDINGS,
+          from: 60,
+          to: 70,
+          removed: 'shortened the slowest station',
+          inserted: 'shortened the slowest stop',
+        },
+        {
+          revisionId: 'REV-002',
+          where: 'Timing (Supplement)',
+          relPath: SUPP,
+          from: 80,
+          to: 87,
+          removed: 'every station',
+          inserted: 'every stop',
+        },
+        { revisionId: 'REV-002', where: 'figures/stops.png', file: 'new' },
+      ];
+      const rows = (card) =>
+        [...card.querySelectorAll('.ptx-sb-also-place')].map((row) =>
+          row.innerText.replace(/\s+/g, ' ').trim(),
+        );
       scenario(
-        'D6 v6: Accept group / Reject group act on every suggestion accepted together',
+        'KF-D126 original: a card says what it also changes, each place by its section and words; its buttons say Accept and Reject',
+        async () => {
+          await snapshot({ groupPlaces });
+          const card = revisionCard('REV-001');
+          check(card.querySelector('.ptx-sb-also-title')?.textContent === 'Also changes', 'title');
+          check(
+            rows(card).join(' / ') ===
+              'Timing (Supplement) every station stop / figures/stops.png new file',
+            rows(card).join(' / '),
+          );
+          check(
+            rows(revisionCard('REV-002')).join() === 'Findings shortened the slowest station stop',
+            rows(revisionCard('REV-002')).join(),
+          );
+          check(button(card, 'Accept') && button(card, 'Reject'), 'no Accept or Reject');
+          check(!/group|\(\d+\)/i.test(card.innerText), card.innerText);
+          check(
+            !revisionCard('REV-004').querySelector('.ptx-sb-also'),
+            'one on its own lists some',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D126 v1: a place chosen is shown, and all of them are lit while the card is chosen',
         async () => {
           clearPosted();
-          const card = revisionCard('REV-002');
-          check(!button(card, 'Accept'), 'a grouped suggestion offers a single Accept');
-          button(card, 'Accept group (2)').click();
-          button(card, 'Reject group (2)').click();
-          check(
-            JSON.stringify(posted('revision.accept')) ===
-              JSON.stringify([{ type: 'revision.accept', revisionIds: ['REV-001', 'REV-002'] }]),
-            JSON.stringify(posted('revision.accept')),
-          );
-          check(
-            posted('revision.reject')
-              .map((m) => m.revisionId)
-              .join() === 'REV-001,REV-002',
-            JSON.stringify(posted('revision.reject')),
-          );
+          revisionCard('REV-001').querySelector('.ptx-sb-diff').click();
+          const lit = () =>
+            posted('review.lit')
+              .at(-1)
+              ?.places.map((place) => `${place.id} ${place.relPath} ${place.from}`)
+              .join();
+          const both = `REV-001 ${FINDINGS} 60,REV-002 ${SUPP} 80`;
+          check(lit() === both, `lit: ${lit()}`);
           clearPosted();
-          button(revisionCard('REV-004'), 'Accept').click();
-          button(revisionCard('REV-004'), 'Reject').click();
+          revisionCard('REV-001').querySelector('button.ptx-sb-also-place').click();
           check(
-            JSON.stringify(window.__posted.map((m) => m.revisionIds ?? m.revisionId)) ===
-              JSON.stringify([['REV-004'], 'REV-004']),
-            JSON.stringify(window.__posted),
+            JSON.stringify(posted('reveal.doc')) ===
+              JSON.stringify([
+                { type: 'reveal.doc', relPath: SUPP, from: 80, to: 87, revisionId: 'REV-002' },
+              ]),
+            JSON.stringify(posted('reveal.doc')),
           );
+          check(revisionCard('REV-001').classList.contains('active'), 'its card let go');
+          check(posted('review.lit').length === 0, 'lit something else');
+          await snapshot();
         },
       );
 

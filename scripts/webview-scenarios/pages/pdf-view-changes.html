@@ -175,6 +175,22 @@
       });
 
       scenario(
+        'KF-D126 v4: a mark whose Accept and Reject are for other places too says so, and where they are listed',
+        async () => {
+          const words = 'Also changes other places, listed on its card in Review';
+          const tied = { ...replaced, change: { ...replaced.change, alsoOthers: true } };
+          window.postMessage({ type: 'pdf.stateUpdate', overlays: [tied, deleted] }, '*');
+          await wait(30);
+          click(marks('REV-001')[0]);
+          await wait(30);
+          check(card().innerText.includes(words), card().innerText);
+          click(marks('REV-002')[0]);
+          await wait(30);
+          check(shown(card()) && !card().innerText.includes(words), card().innerText);
+        },
+      );
+
+      scenario(
         'KF-D22 v8c: a mark that goes (accepted elsewhere) takes its open card with it',
         async () => {
           click(marks('REV-002')[0]);

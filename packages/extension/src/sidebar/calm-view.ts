@@ -325,6 +325,8 @@ export interface CalmRevisionParts {
   edit?: HTMLElement;
   /** What to do next being written, in place of its buttons (KF D86). */
   instruct?: HTMLElement;
+  /** The other places changed with it (KF D126). */
+  also?: HTMLElement;
   /** Where the project's files are loaded from; without it new pictures are only named. */
   projectUri?: string;
 }
@@ -419,6 +421,7 @@ export function drawCalmRevision(
   if (check?.state === 'right') {
     line('ptx-sb-why ptx-sb-checked', `Checked by the agent: ${check.note ?? 'right as it is.'}`);
   }
+  if (parts.also) card.append(parts.also);
   if (parts.open) {
     if (rev.citedHistoryIds.length > 0) {
       line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);

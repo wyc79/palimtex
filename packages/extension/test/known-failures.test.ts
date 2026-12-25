@@ -2570,6 +2570,41 @@ describe('KF-D22 "the agent changed the paper, and PDF View did not show what it
     expect(panel.reveals.at(-1)).toMatchObject({ preserveFocus: true });
   });
 
+  it('KF-D126 v6: Accept and Reject on a mark are for all decided together, and the mark says there are others', async () => {
+    const dir = project();
+    const { m } = counted(dir, realBuild);
+    const update = tailEvents(dir, m);
+    const together = (...edits: Array<[string, string]>) => {
+      const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+      return proposeRevisions(dir, AGENT, {
+        batchName: 'One idea',
+        origin: 'agent_structured',
+        revisions: edits.map(([find, replacement]) => {
+          const at = text.indexOf(find);
+          return {
+            groupId: edits[0]![0],
+            explanation: 'The same word everywhere',
+            sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          };
+        }),
+      }).revisions.map((rev) => rev.revisionId) as [string, string];
+    };
+    const [first, second] = together(['second layout', 'later layout'], ['slowest', 'longest']);
+    const alone = agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    const panel = await opened();
+    const { overlays } = panel.last('pdf.load');
+    const says = (id: string) => pinsOf(overlays, id)[0]?.change?.alsoOthers;
+    expect([says(first), says(second), says(alone)]).toEqual([true, true, undefined]);
+
+    const statusOf = (id: string) => readCurrentState(dir).revisions.get(id)?.status;
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: second, action: 'reject' });
+    expect([first, second, alone].map(statusOf)).toEqual(['rejected', 'rejected', 'pending']);
+    const [third, fourth] = together(['shift', 'day'], ['are reported', 'are given']);
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: fourth, action: 'accept' });
+    expect([third, fourth, alone].map(statusOf)).toEqual(['accepted', 'accepted', 'pending']);
+  });
+
   it('v10: a suggestion the person already typed in (D25) gets no mark and no Accept; a stale Accept on it is refused', async () => {
     const dir = project();
     const { m } = counted(dir, realBuild);
@@ -6092,7 +6127,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(moves).toEqual([]);
   });
 
-  it('KF-D121 v4: one of a group edited in Document View: “Accept group” on the others accepts them', async () => {
+  it('KF-D121 v4: one of a group edited in Document View: Accept on the others accepts them', async () => {
     const dir = project();
     const [first, second, third] = suggest(
       dir,

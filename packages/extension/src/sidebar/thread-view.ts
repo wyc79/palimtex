@@ -6,6 +6,8 @@ export interface ThreadActions {
   accept(revisionId: string, button: HTMLButtonElement): void;
   reject(revisionId: string, button: HTMLButtonElement): void;
   resolve(button: HTMLButtonElement): void;
+  /** The other places Accept and Reject on a suggestion are for, too (KF D126). */
+  alsoChanges(revisionId: string): HTMLElement | undefined;
   /** Whether a click on this key is still waiting for the host (its button stays disabled). */
   waiting(key: string): boolean;
 }
@@ -205,6 +207,8 @@ function renderEntry(
   };
   if (entry.canDecide && entry.revisionId) {
     const revisionId = entry.revisionId;
+    const also = actions.alsoChanges(revisionId);
+    if (also) el.appendChild(also);
     addButton('Accept', `accept:${revisionId}`, (b) => actions.accept(revisionId, b)).className =
       'primary';
     addButton('Reject', `reject:${revisionId}`, (b) => actions.reject(revisionId, b));

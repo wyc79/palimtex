@@ -279,6 +279,51 @@
       );
 
       scenario(
+        'KF-D126 v5: decided from its comment’s thread, a suggestion says there what it also changes, and takes it along',
+        async () => {
+          const group = ['REV-002', 'REV-005'];
+          const at = { relPath: SUPP, from: 40, to: 50 };
+          await showSnapshot({
+            ...snapshot,
+            pendingBatches: [
+              {
+                batchId: 'BATCH-002',
+                name: 'Shifts',
+                origin: 'agent_structured',
+                provenance: { author: 'review-agent', createdAt: '2026-12-08' },
+                status: 'open',
+                revisions: group.map((revisionId) => ({
+                  ...{ revisionId, batchId: 'BATCH-002', status: 'pending', group, documents: [] },
+                  ...{ explanation: '', commentIds: ['C002'], citedHistoryIds: [], changes: [] },
+                  ...{ verificationFindings: [], diffPreview: '', updatedAt: '2026-12-08' },
+                })),
+              },
+            ],
+            groupPlaces: [
+              { revisionId: 'REV-005', where: 'Shifts (Supplement)', ...at, inserted: 'day' },
+            ],
+          });
+          clearPosted();
+          const proposed = cardOf('C002').querySelector(
+            '.ptx-sb-thread-entry[data-kind="proposed"]',
+          );
+          const also = proposed.querySelector('.ptx-sb-also');
+          check(/Also changes\s+Shifts \(Supplement\) day/.test(also?.innerText), also?.innerText);
+          button(proposed, 'Accept').click();
+          button(proposed, 'Reject').click();
+          also.querySelector('button').click();
+          check(
+            posted('revision.accept')[0]?.revisionIds.join() === 'REV-002,REV-005',
+            JSON.stringify(posted('revision.accept')),
+          );
+          const rejected = posted('revision.reject').map((m) => m.revisionId);
+          check(rejected.join() === 'REV-002,REV-005', rejected.join());
+          check(posted('reveal.doc')[0]?.from === 40, JSON.stringify(posted('reveal.doc')));
+          await showSnapshot(snapshot);
+        },
+      );
+
+      scenario(
         'D31 v6: Send to Agent… asks the host; its list opens with the whole project, the document in front first, every item ticked',
         async () => {
           clearPosted();

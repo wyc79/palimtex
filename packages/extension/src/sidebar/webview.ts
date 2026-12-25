@@ -12,6 +12,7 @@ import {
   mergeDrafts,
   parseDrafts,
 } from '@palimtex/webview-doc';
+import { drawAlsoChanges } from './also-changes.js';
 import {
   type CalmPart,
   type CalmTurn,
@@ -36,6 +37,7 @@ import type {
   SidebarCommentItem,
   SidebarCommentSurface,
   SidebarDraftBox,
+  SidebarGroupPlace,
   SidebarHostToWebviewMessage,
   SidebarRevisionItem,
   SidebarSnapshot,
@@ -988,8 +990,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   /** What a thread's own buttons do: decide a suggestion, or resolve its comment. */
   const threadActions = (c: SidebarCommentItem, pdfNote: boolean): ThreadActions => ({
-    accept: (revisionId) => post({ type: 'revision.accept', revisionIds: [revisionId] }),
-    reject: (revisionId) => post({ type: 'revision.reject', revisionId }),
+    accept: (revisionId) => post({ type: 'revision.accept', revisionIds: groupOf(revisionId) }),
+    reject: rejectSuggestion,
+    alsoChanges: (revisionId) => alsoChanges(revisionId, calm && !isOpen(cardKeyOf(c, pdfNote))),
     resolve: (button) => {
       resolveOnce(c, pdfNote, button);
       render(); // The card's own Resolve waits with it.
@@ -1164,6 +1167,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       actions: batch ? revisionActions(rev, commentId) : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
       ...(instructing && batch ? { instruct: renderEditor(instructing, '') } : {}),
+      ...(batch ? { also: alsoChanges(rev.revisionId, !open) } : {}),
       ...(projectUri ? { projectUri } : {}),
     });
     return card;
@@ -1405,7 +1409,32 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return [...new Set([revisionId, ...(rev?.group ?? [])])];
   }
 
-  /** Accept a suggestion (with its group; it is named first) once, and what else goes with it. */
+  /** The places the others decided together with a suggestion change, as the paper is read. */
+  function otherPlaces(revisionId: string): SidebarGroupPlace[] {
+    const others = groupOf(revisionId).slice(1);
+    return (snapshot?.groupPlaces ?? []).filter((place) => others.includes(place.revisionId));
+  }
+
+  /** Those places on its card, each going there when clicked (KF D126). */
+  function alsoChanges(revisionId: string, brief = false): HTMLElement | undefined {
+    const goTo = (place: SidebarGroupPlace) =>
+      post({
+        type: 'reveal.doc',
+        relPath: place.relPath!,
+        from: place.from,
+        to: place.to,
+        revisionId: place.revisionId,
+        ...(calm ? { inFront: true } : {}),
+      });
+    return drawAlsoChanges(otherPlaces(revisionId), goTo, brief);
+  }
+
+  /** Reject a suggestion and those it goes together with. */
+  function rejectSuggestion(revisionId: string): void {
+    for (const id of groupOf(revisionId)) post({ type: 'revision.reject', revisionId: id });
+  }
+
+  /** Accept a suggestion (and those it goes together with) once, and what else goes with it. */
   function acceptSuggestion(
     revisionId: string,
     also: { resolve?: true; instruct?: string } = {},
@@ -1438,18 +1467,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    * nothing to decide on it. Behind the arrow: with what to do next, rejected with what to do
    * instead (KF D110), or the comment left open.
    */
-  function acceptActions(
-    rev: SidebarRevisionItem,
-    group: readonly string[],
-    commentId: string,
-  ): CardAction {
-    const resolves = settlesComment(group);
-    const accept = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
+  function acceptActions(rev: SidebarRevisionItem, commentId: string): CardAction {
+    const resolves = settlesComment(groupOf(rev.revisionId));
     const disabled = waiting.has(`accept:${rev.revisionId}`);
     const key: CardKey = `revision:${rev.revisionId}`;
     return {
       name: 'accept',
-      label: resolves ? `${accept} and resolve` : accept,
+      label: resolves ? 'Accept and resolve' : 'Accept',
       ...(resolves ? { title: 'Puts it in the paper and resolves the comment it answers' } : {}),
       className: 'primary',
       disabled,
@@ -1485,11 +1509,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
-   * What can be done on a pending suggestion's card: Accept and Reject (its whole group's when it
-   * is accepted with others), or Close for one already in the file; Edit; where to see it.
+   * What can be done on a pending suggestion's card: Accept and Reject (with what its card lists
+   * under Also changes), or Close for one already in the file; Edit; where to see it.
    */
   function revisionActions(rev: SidebarRevisionItem, commentId = ''): CardAction[] {
-    const group = rev.group ?? [rev.revisionId];
     const decide: CardAction[] =
       rev.status === 'already_applied'
         ? [
@@ -1504,20 +1527,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           ]
         : [
             calm
-              ? acceptActions(rev, group, commentId)
+              ? acceptActions(rev, commentId)
               : {
                   name: 'accept',
-                  label: group.length > 1 ? `Accept group (${group.length})` : 'Accept',
+                  label: 'Accept',
                   className: 'primary',
-                  run: () => post({ type: 'revision.accept', revisionIds: group }),
+                  run: () =>
+                    post({ type: 'revision.accept', revisionIds: groupOf(rev.revisionId) }),
                 },
-            {
-              name: 'reject',
-              label: group.length > 1 ? `Reject group (${group.length})` : 'Reject',
-              run: () => {
-                for (const revisionId of group) post({ type: 'revision.reject', revisionId });
-              },
-            },
+            { name: 'reject', label: 'Reject', run: () => rejectSuggestion(rev.revisionId) },
           ];
     const editing = amendBox?.revisionId === rev.revisionId;
     const edit: CardAction = {
@@ -1536,8 +1554,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
-   * A pending suggestion's card: what it changes and why, Accept and Reject (for its whole group
-   * when it is accepted with others), Edit, and where to see it.
+   * A pending suggestion's card: what it changes and why, the other places changed with it,
+   * Accept and Reject for all of them, Edit, and where to see it.
    */
   function renderRevisionCard(rev: SidebarRevisionItem): HTMLElement {
     const revKey: CardKey = `revision:${rev.revisionId}`;
@@ -1592,7 +1610,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       files.className = 'ptx-sb-meta';
       files.textContent = `Figure files: ${rev.assetFiles
         .map((file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`)
-        .join(', ')}${rev.groupId ? ' · accepted together with its group' : ''}`;
+        .join(', ')}`;
       rBox.appendChild(files);
     }
     if (rev.diffPreview) {
@@ -1607,6 +1625,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       note.textContent = `Already in the file: ${rev.appliedReason ?? 'its change is there.'}`;
       rBox.insertBefore(note, rBox.querySelector('pre.ptx-sb-diff'));
     }
+    const also = alsoChanges(rev.revisionId);
+    if (also) rBox.appendChild(also);
     const rActs = document.createElement('div');
     rActs.className = 'ptx-sb-actions';
     rActs.append(...revisionActions(rev).map(actionButton));
@@ -1829,7 +1849,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     tellOpenPlaces();
   }
 
-  /** Every place an open card is about: a card on several places lights them all (KF D127). */
+  /**
+   * Every place an open card is about: a card on several places lights them all (KF D127), with
+   * those decided together with it (KF D126).
+   */
   function placesOf(card: HTMLElement, s: SidebarSnapshot): LitPlace[] {
     const { commentId, noteId, revisionId } = card.dataset;
     if (noteId) return [{ kind: 'comment', id: noteId, pdfNote: true }];
@@ -1838,7 +1861,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       const rev = revisions.find((r) => r.revisionId === revisionId);
       if (!rev) return [];
       const { relPath, from, to, places = [{ relPath, from, to }] } = rev;
-      return places.map((place) => ({ kind: 'revision', id: revisionId, ...place }));
+      const also = otherPlaces(revisionId).filter((place) => place.relPath);
+      return [
+        ...places.map((place): LitPlace => ({ kind: 'revision', id: revisionId, ...place })),
+        ...also.map(({ revisionId: id, relPath, from, to }): LitPlace => {
+          return { kind: 'revision', id, relPath, from, to };
+        }),
+      ];
     }
     const comments = [...s.openComments, ...s.highlights, ...s.historicalComments];
     const comment = comments.find((c) => c.commentId === commentId);

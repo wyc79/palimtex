@@ -235,6 +235,24 @@ export interface SidebarBatchItem {
   revisions: SidebarRevisionItem[];
 }
 
+/**
+ * A place changed by a suggestion that is accepted and rejected together with others: what the
+ * others' cards list under Also changes (KF D126).
+ */
+export interface SidebarGroupPlace {
+  revisionId: string;
+  /** Its section, or the file it is in when that is in none; for a picture or other file, its name. */
+  where: string;
+  relPath?: string;
+  from?: number;
+  to?: number;
+  /** The words it takes out and puts in; none for a file. */
+  removed?: string;
+  inserted?: string;
+  /** A picture or other file it adds, or replaces. */
+  file?: 'new' | 'replaced';
+}
+
 /** A section of a document with what waits in it, in reading order (the calm list's order). */
 export interface SidebarSection {
   /** Comments, highlights and pending suggestions by ID, in reading order. */
@@ -258,6 +276,8 @@ export interface SidebarSnapshot {
   /** Open reading highlights, listed apart from the comments. */
   highlights: SidebarCommentItem[];
   pendingBatches: SidebarBatchItem[];
+  /** Every place of the pending suggestions decided together, as the paper is read (KF D126). */
+  groupPlaces?: SidebarGroupPlace[];
   conflicts: BatchConflict[];
   unsavedDirtyPaths: string[];
   verifyReport: VerifyReport | null;

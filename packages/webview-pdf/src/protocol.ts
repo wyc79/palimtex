@@ -351,6 +351,8 @@ export interface PdfChangeMark {
   answers?: Array<{ commentId: string; author?: string; body: string }>;
   /** Pages of the Original PDF the changed text is on, when its SyncTeX says. */
   originalPages?: number[];
+  /** Accept and Reject on it are for other suggestions too, which its card in Review lists. */
+  alsoOthers?: true;
 }
 
 export type PdfBuildAndChangesHostMessage =

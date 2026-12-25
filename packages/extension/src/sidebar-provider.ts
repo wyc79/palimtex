@@ -83,7 +83,12 @@ export interface SidebarHostCallbacks {
   /** Show a comment where it was made (clicking its card). */
   locateComment: (projectRoot: string, commentId: string) => Promise<void>;
   /** Show a suggestion on the PDF View in front; false when none is, or it draws no mark for it. */
-  revealSuggestionInFront?: (projectRoot: string, revisionId: string) => Promise<boolean>;
+  revealSuggestionInFront?: (
+    projectRoot: string,
+    revisionId: string,
+    /** Which of its changes, by where it starts. */
+    from?: number,
+  ) => Promise<boolean>;
   /** The notes of the reader-mode PDF in front (listed as their own group), if any. */
   readPdfNotes?: () => { fileName: string; comments: readonly Comment[] } | undefined;
   /** An action on one of those notes: saved into that PDF, not the review log. */
@@ -728,7 +733,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           if (
             msg.inFront &&
             msg.revisionId &&
-            (await this.callbacks.revealSuggestionInFront?.(root, msg.revisionId))
+            (await this.callbacks.revealSuggestionInFront?.(root, msg.revisionId, msg.from))
           ) {
             break;
           }
