@@ -29,6 +29,7 @@ import {
   resolveTextVersion,
   startSession,
   takeAutomaticCheckpoint,
+  transact,
   updatePdfArchiveSettings,
   updateReviewSettings,
   verifyChain,
@@ -642,6 +643,26 @@ describe('a merge of an inner PalimTeX folder that is interrupted', () => {
       );
       await new Promise((resolve) => setImmediate(resolve));
     }
+  });
+
+  it('one with nothing in it yet but its set-up and a text version is finished too', () => {
+    const { outer, inner } = twoFolders();
+    transact(inner.root, person('mira'), () => [
+      { type: 'project.initialized', payload: { rootTex: inner.doc } },
+    ]);
+    fill(inner, ['day']);
+    const kept = consolidateNestedPalimtex(outer.root, {
+      onStep: (step) => {
+        if (step === 'history') throw new Error('stopped');
+      },
+    });
+    expect(kept.merged[0]!.unfinished).toBe('stopped');
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(readCurrentState(outer.root).mergedFolders).toHaveLength(1);
+    expect(listTextVersions(outer.root).documents).toMatchObject([
+      { dailyVersions: [] },
+      { rootTex: `${INNER}/main.tex`, dailyVersions: [{ available: true }] },
+    ]);
   });
 
   it('what was written in the inner folder since comes over too, under a number of its own', () => {

@@ -123,7 +123,9 @@ function place(p: Seeded): { relPath: string; from: number; to: number; text: st
     text = read(p.root, file);
     spans = wordSpans(text);
   }
-  return { relPath: file, ...spans[p.n % spans.length]!, text };
+  // Every line of plain words was changed by accepted suggestions: the start of the file, then.
+  const span = spans[p.n % Math.max(1, spans.length)] ?? { from: 0, to: 24 };
+  return { relPath: file, ...span, text };
 }
 const who = (p: Seeded) => person(p.people[p.n % 2]!);
 const HELPER = agent('reviewer');
