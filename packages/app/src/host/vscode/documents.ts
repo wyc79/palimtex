@@ -9,7 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
 import { isMarkdown } from '../../shared/open-with.js';
-import type { DocUpdateDto, DocUpdatesParams } from '../../shared/protocol.js';
+import type { DocUpdateDto, DocUpdatesParams, TextEditDto } from '../../shared/protocol.js';
+import { offsetAfter } from '../../shared/text-edits.js';
 import {
   EndOfLine,
   EventEmitter,
@@ -91,6 +92,16 @@ export interface ChangeEvent {
   reason: undefined;
 }
 
+/** A file's text with the line breaks an editor counts, one character each. */
+const inLines = (raw: string): string => raw.replace(/\r\n|\r/g, '\n');
+
+const editsOf = (changes: readonly ContentChange[]): TextEditDto[] =>
+  changes.map(({ rangeOffset, rangeLength, text }) => ({
+    at: rangeOffset,
+    removed: rangeLength,
+    added: text.length,
+  }));
+
 /** Who wants to hear about a document's updates (the workbench's editors). */
 export interface DocumentClients {
   updates(params: DocUpdatesParams): void;
@@ -110,8 +121,13 @@ export class TextDocumentImpl {
   private doc: Text;
   private cached: string | undefined;
   private savedText: string;
+  /** The `version` of the saved text, and what each version since it (or before) changed. */
+  private savedVersion = 1;
+  private changed: { version: number; edits: TextEditDto[] }[] = [];
   /** Text on disk the last time it was read or written, to tell our own writes apart. */
   private diskText: string;
+  /** Saves asked for and not over yet. */
+  saving = 0;
 
   constructor(
     uri: Uri,
@@ -251,6 +267,8 @@ export class TextDocumentImpl {
     this.doc = changes.apply(this.doc);
     this.cached = undefined;
     this.version++;
+    this.changed.push({ version: this.version, edits: editsOf(contentChanges) });
+    if (!this.isDirty) this.savedVersion = this.version;
     return contentChanges;
   }
 
@@ -259,9 +277,29 @@ export class TextDocumentImpl {
     return new Position(line.number - 1, pos - line.from);
   }
 
-  markSaved(text: string, raw: string): void {
+  /** `version`: the one `text` is of; typing goes on while it is written. */
+  markSaved(text: string, raw: string, version = this.version): void {
     this.savedText = text;
     this.diskText = raw;
+    this.savedVersion = this.isDirty ? version : this.version;
+    this.changed = this.changed.filter((change) => change.version > version);
+  }
+
+  /** The file has other text now, under unsaved changes. */
+  sawOnDisk(raw: string): void {
+    this.diskText = raw;
+  }
+
+  /** What was changed since the text was the saved one, one entry for each update. */
+  get unsavedEdits(): TextEditDto[][] {
+    return this.changed
+      .filter(({ version }) => version > this.savedVersion)
+      .map(({ edits }) => edits);
+  }
+
+  /** Where an offset of the saved text is in the text as it is now. */
+  offsetNow(saved: number): number {
+    return offsetAfter(saved, this.unsavedEdits);
   }
 
   /** The file changed on disk: true when it differs from what we last read or wrote. */
@@ -286,6 +324,10 @@ export class DocumentRegistry {
   private readonly refs = new Map<string, number>();
   private readonly watchers = new Map<string, fs.FSWatcher>();
   private readonly reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The last thing asked for with each document's file (`inTurn`), over once done or failed. */
+  private readonly turns = new WeakMap<TextDocumentImpl, Promise<void>>();
+  /** The reload of each document that waits for its turn. */
+  private readonly reloads = new WeakMap<TextDocumentImpl, Promise<void>>();
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
   readonly onDidChange = new EventEmitter<ChangeEvent>();
   readonly onDidSave = new EventEmitter<TextDocumentImpl>();
@@ -372,65 +414,123 @@ export class DocumentRegistry {
     return true;
   }
 
-  /** Replace the whole text (a reload from disk, a revert). */
-  private replaceAll(doc: TextDocumentImpl, text: string, clientID: string): void {
-    const changes = ChangeSet.of(
-      [{ from: 0, to: doc.cmText.length, insert: Text.of(text.split(/\r\n|\r|\n/)) }],
-      doc.cmText.length,
-    );
-    this.applyAuthorityChange(doc, changes, clientID);
+  /** Give a document the file's text, all but `from` characters at its start and `same` at its end. */
+  private replace(doc: TextDocumentImpl, text: string, from = 0, same = 0): void {
+    const { length } = doc.cmText;
+    const insert = Text.of(text.slice(from, text.length - same).split('\n'));
+    const changes = ChangeSet.of({ from, to: length - same, insert }, length);
+    this.applyAuthorityChange(doc, changes, 'disk');
+  }
+
+  /**
+   * Give a document the file's text where it differs: as in VS Code, from the first difference to
+   * the last, so a cursor before or after it stays there.
+   */
+  private replaceChanged(doc: TextDocumentImpl, after: string): void {
+    const before = doc.cmText.toString();
+    const shorter = Math.min(before.length, after.length);
+    let from = 0;
+    while (from < shorter && before[from] === after[from]) from++;
+    let same = 0;
+    while (same < shorter - from && before.at(-1 - same) === after.at(-1 - same)) same++;
+    // Lines only put in or only taken out begin at the end of the line before them, so a cursor at
+    // the start of the next line (on a heading) stays with that line.
+    const lineBreak = before.lastIndexOf('\n', from - 1);
+    const shared = before.slice(lineBreak, from);
+    const removed = before.slice(from, before.length - same);
+    const added = after.slice(from, after.length - same);
+    const lines = removed && added ? '' : removed + added;
+    if (lineBreak >= 0 && lines.endsWith(shared))
+      this.replace(doc, after, lineBreak, same + shared.length);
+    else this.replace(doc, after, from, same);
   }
 
   private applyAuthorityChange(doc: TextDocumentImpl, changes: ChangeSet, clientID: string): void {
     const before = doc.collabVersion;
-    this.applyAndAnnounce(doc, changes);
+    const wasDirty = doc.isDirty;
+    const edits = this.applyAndAnnounce(doc, changes);
     doc.collabVersion++;
     this.clients?.updates({
       uri: uriToDto(doc.uri),
       version: before,
       updates: [{ clientID, changes: changes.toJSON() }],
+      edits: [edits],
+      saved: !doc.isDirty,
     });
+    this.tellDirty(doc, wasDirty);
   }
 
-  private applyAndAnnounce(doc: TextDocumentImpl, changes: ChangeSet): void {
-    const wasDirty = doc.isDirty;
+  /** Said after the change that made it so: the page's places are then those of the text saved. */
+  private tellDirty(doc: TextDocumentImpl, wasDirty: boolean): void {
+    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
+  }
+
+  private applyAndAnnounce(doc: TextDocumentImpl, changes: ChangeSet): TextEditDto[] {
     const contentChanges = doc.applyChanges(changes);
     this.onDidChange.fire({ document: doc, contentChanges, reason: undefined });
-    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
+    return editsOf(contentChanges);
   }
 
   /** A client's typing: accepted only on the current version (else it rebases and retries). */
   push(uri: Uri, version: number, updates: DocUpdateDto[]): boolean {
     const doc = this.get(uri);
     if (!doc || version !== doc.collabVersion) return false;
+    const wasDirty = doc.isDirty;
     const accepted: DocUpdateDto[] = [];
+    const edits: TextEditDto[][] = [];
+    let saved = false;
     for (const update of updates) {
       const changes = ChangeSet.fromJSON(update.changes);
-      this.applyAndAnnounce(doc, changes);
+      edits.push(this.applyAndAnnounce(doc, changes));
+      saved ||= !doc.isDirty;
       doc.collabVersion++;
       accepted.push(update);
     }
-    this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted });
+    this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted, edits, saved });
+    this.tellDirty(doc, wasDirty);
     return true;
   }
 
-  async save(doc: TextDocumentImpl): Promise<boolean> {
+  /**
+   * Save, revert and reload one at a time, in the order asked for. A write empties the file before
+   * it fills it: read meanwhile, the file would empty the document, and the next save the paper.
+   */
+  private inTurn<T>(doc: TextDocumentImpl, act: () => Promise<T>): Promise<T> {
+    const done = (this.turns.get(doc) ?? Promise.resolve()).then(act);
+    const over = () => undefined;
+    this.turns.set(doc, done.then(over, over));
+    return done;
+  }
+
+  save(doc: TextDocumentImpl): Promise<boolean> {
+    doc.saving++;
+    return this.inTurn(doc, () => this.write(doc)).finally(() => doc.saving--);
+  }
+
+  private async write(doc: TextDocumentImpl): Promise<boolean> {
     if (doc.isClosed) return false;
     const text = doc.getText();
+    const { version } = doc;
     await fs.promises.writeFile(doc.fileName, text, 'utf8');
     const wasDirty = doc.isDirty;
-    doc.markSaved(text, text);
-    if (wasDirty) this.clients?.dirty(doc.uri, false);
+    doc.markSaved(text, text, version);
+    // Changed while it was written, it is not saved.
+    this.tellDirty(doc, wasDirty);
     this.onDidSave.fire(doc);
     return true;
   }
 
   /** Throw away unsaved changes: the text on disk again. */
-  async revert(doc: TextDocumentImpl): Promise<void> {
+  revert(doc: TextDocumentImpl): Promise<void> {
+    return this.inTurn(doc, () => this.giveUp(doc));
+  }
+
+  private async giveUp(doc: TextDocumentImpl): Promise<void> {
     const raw = await fs.promises.readFile(doc.fileName, 'utf8');
     const text = doc.normalize(raw);
     doc.markSaved(text, raw);
-    if (doc.getText() !== text) this.replaceAll(doc, text, 'disk');
+    // All of it: nothing of what is given up is left, nor mixed with what is still being typed.
+    if (doc.getText() !== text) this.replace(doc, inLines(raw));
     this.clients?.dirty(doc.uri, false);
     if (!this.refs.has(doc.uri.toString())) this.close(doc);
   }
@@ -465,8 +565,22 @@ export class DocumentRegistry {
     this.reloadTimers.delete(key);
   }
 
-  /** The file changed on disk: reload a document without unsaved changes. */
-  async reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
+  /**
+   * The file changed on disk: reload a document without unsaved changes. One that waits for its
+   * turn will see this change too, so a save never waits behind more than that one.
+   */
+  reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
+    const waiting = this.reloads.get(doc);
+    if (waiting) return waiting;
+    const reload = this.inTurn(doc, () => {
+      this.reloads.delete(doc);
+      return this.reload(doc);
+    });
+    this.reloads.set(doc, reload);
+    return reload;
+  }
+
+  private async reload(doc: TextDocumentImpl): Promise<void> {
     if (doc.isClosed) return;
     let raw: string;
     try {
@@ -478,11 +592,17 @@ export class DocumentRegistry {
     const text = doc.normalize(raw);
     if (doc.isDirty) {
       // Unsaved changes win until the person saves or reverts; remember what disk has.
-      doc.markSaved(doc.savedContent, raw);
+      doc.sawOnDisk(raw);
+      return;
+    }
+    // Another program may be halfway through writing it; the save would then write that back.
+    // Looked at again after the save: if that fails, the file still has the other text.
+    if (doc.saving > 0 && text.length < doc.getText().length) {
+      void this.reloadIfChanged(doc);
       return;
     }
     doc.markSaved(text, raw);
-    if (doc.getText() !== text) this.replaceAll(doc, text, 'disk');
+    if (doc.getText() !== text) this.replaceChanged(doc, inLines(raw));
   }
 
   dispose(): void {

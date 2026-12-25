@@ -32,6 +32,28 @@ export interface SettingsCheckpointRow {
   documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' }>;
 }
 
+/**
+ * What the PDF archive holds and what Clean Up Now would remove, counted only when the person asks
+ * on this page (KF D124): empty until then.
+ */
+export interface SettingsArchiveCounts {
+  /** Being counted; the numbers so far are given. */
+  counting?: true;
+  /** Why counting stopped. */
+  countError?: string;
+  /** PDFs kept and what the archive takes on disk: known first. */
+  keptBuilds?: number;
+  keptBytes?: number;
+  /** PDFs Clean Up Now removes: known last. */
+  removableBuilds?: number;
+  removableBytes?: number;
+  /**
+   * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
+   * uses), in words; empty when nothing.
+   */
+  removableOther?: string;
+}
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -44,16 +66,7 @@ export interface SettingsState {
     /** Days each document keeps its daily text versions. */
     dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
-    keptBuilds: number;
-    keptBytes: number;
-    removableBuilds: number;
-    removableBytes: number;
-    /**
-     * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
-     * uses), in words; empty when nothing.
-     */
-    removableOther: string;
-  };
+  } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {
     list: SettingsCheckpointRow[];
@@ -87,7 +100,10 @@ export interface SettingsState {
   notice?: string;
 }
 
-export type SettingsHostToWebviewMessage = { type: 'settings.state'; state: SettingsState };
+export type SettingsHostToWebviewMessage =
+  | { type: 'settings.state'; state: SettingsState }
+  /** What was counted so far; everything else on the page stays as it is. */
+  | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts };
 
 export type ArchiveSettingKey =
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';
@@ -105,6 +121,8 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.renameCheckpoint'; checkpointId: string; name: string }
   | { type: 'settings.keepCheckpoint'; checkpointId: string }
   | { type: 'settings.deleteCheckpoint'; checkpointId: string }
+  /** Count what the archive holds: nothing stored is looked at before (KF D124). */
+  | { type: 'settings.countArchive' }
   | { type: 'settings.cleanUpNow' }
   /** The whole list as edited (each change sends it). */
   | { type: 'settings.submissionProfiles'; profiles: SubmissionProfile[] }

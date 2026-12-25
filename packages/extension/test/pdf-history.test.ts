@@ -296,6 +296,39 @@ describe('PDF View version history host (Task 5)', () => {
     expect(vscodeState.errors).toEqual([]);
   });
 
+  it('KF-D124 v26: tells other views of its cleanup when it removed something, found nothing or failed, not when cancelled', async () => {
+    const root = makeProject();
+    publish(root, 'canonical', '2026-11-27T09:00:00.000Z');
+    const latest = publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    const cleaned: string[] = [];
+    const manager = makeManager(
+      root,
+      async () => {
+        throw new Error('no compile expected');
+      },
+      { onArchiveCleaned: (projectRoot) => cleaned.push(projectRoot) },
+    );
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    vscodeState.settings = { pdfArchiveRecentBuilds: 1, pdfArchiveDailyCanonicalDays: 0 };
+    vscodeState.warningAnswers.push(undefined, 'Remove');
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    expect(cleaned).toEqual([]);
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    expect(vscodeState.infos.at(-1)).toContain('PalimTeX removed 1 archived PDF build(s)');
+    expect(cleaned).toEqual([root]);
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    expect(vscodeState.infos.at(-1)).toContain('nothing to clean up');
+    expect(cleaned).toEqual([root, root]);
+    // The stored versions cannot be listed: a file where their folder should be.
+    const daily = path.join(root, 'palimtex', 'snapshots', 'daily');
+    fs.rmSync(daily, { recursive: true, force: true });
+    fs.writeFileSync(daily, '');
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    expect(vscodeState.errors.at(-1)).toMatch(/ENOTDIR/);
+    expect(cleaned).toEqual([root, root, root]);
+  });
+
   it('Clean Up Old PDFs offers stored versions nothing uses; a pinned and an open PDF keep theirs (Q42)', async () => {
     const root = makeProject();
     const write = (text: string) =>
