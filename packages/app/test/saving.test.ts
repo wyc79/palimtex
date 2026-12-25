@@ -1065,6 +1065,21 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
       expect([onDisk(), asked.length]).toEqual([`Mine. ${SAVED}`, what === 'deleted' ? 0 : 1]);
     });
 
+  it('said not to be saved, given up, and replaced before the drive takes it: nothing of the person’s is missing, so nothing is said', async () => {
+    const messages = messagesTold();
+    const { doc, insert } = await opened();
+    await insert('Mine. ');
+    fs.chmodSync(folder, 0o555);
+    const { goOn } = await refusedAt('write', doc);
+    fs.chmodSync(folder, 0o755);
+    await host.documents.revert(doc);
+    fs.rmSync(file);
+    fs.writeFileSync(file, 'Theirs.\n');
+    goOn();
+    await vi.waitFor(() => expect(doc.getText()).toBe('Theirs.\n'));
+    expect([onDisk(), doc.isDirty, messages]).toEqual(['Theirs.\n', false, []]);
+  });
+
   it('waited for a late save, and changed once by another program: that is asked about, not said to go on', async () => {
     fs.chmodSync(folder, 0o555);
     try {
