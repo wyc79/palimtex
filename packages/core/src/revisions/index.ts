@@ -50,12 +50,21 @@ import {
   rangesOverlap,
   rebaseOp,
   validateOp,
+  withoutMarkInOp,
   type SourceOp,
   type SourceOpKind,
 } from '../source/ops.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
+import { withoutMark } from '../util/byte-order-mark.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
+import {
+  type PaperText,
+  assertUtf8Files,
+  decodePaperText,
+  readPaperText,
+} from '../util/paper-text.js';
+import { isTextInputFile } from '../snapshots/index.js';
 import type {
   AssetOp,
   BatchConflict,
@@ -371,7 +380,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
     if (!fs.existsSync(absFile)) {
       throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.anchor.relPath}`);
     }
-    preloadedText = fs.readFileSync(absFile, 'utf8');
+    preloadedText = readPaperText(absFile);
   }
 
   let createdComment: Comment | undefined;
@@ -773,7 +782,7 @@ export function reanchorComment(
     if (!fs.existsSync(absTarget)) {
       throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.relPath}`);
     }
-    sourceText = fs.readFileSync(absTarget, 'utf8');
+    sourceText = readPaperText(absTarget);
   }
 
   transact(root, actor, (state) => {
@@ -888,7 +897,13 @@ const quoted = (text: string) =>
  * text is there more than once, the text found at the offsets when it is not the original.
  */
 export function placeProposalOp(text: string | undefined, input: ProposalOpInput): SourceOp {
-  const { relPath, expectedOriginal, replacement } = input;
+  const { relPath } = input;
+  // An agent that read the file as it is may quote its byte-order mark, which is no text.
+  const expectedOriginal = withoutMark(input.expectedOriginal);
+  const replacement =
+    expectedOriginal === input.expectedOriginal
+      ? input.replacement
+      : withoutMark(input.replacement);
   if (
     input.opId &&
     input.baseSha256 &&
@@ -918,7 +933,7 @@ export function placeProposalOp(text: string | undefined, input: ProposalOpInput
     }
     return op;
   }
-  const prefix = input.contextPrefix ?? '';
+  const prefix = withoutMark(input.contextPrefix ?? '');
   const suffix = input.contextSuffix ?? '';
   if (expectedOriginal === '' && prefix === '' && suffix === '') {
     throw new ReviewError(
@@ -995,7 +1010,7 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
       continue;
     }
 
-    const liveText = fs.readFileSync(absPath, 'utf8');
+    const liveText = readPaperText(absPath);
     for (const op of ops) {
       const check = validateOp(liveText, op);
       if (!check.ok) {
@@ -1011,6 +1026,21 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
       throw new ReviewError('INVALID_SOURCE_OP', (err as Error).message);
     }
   }
+}
+
+/**
+ * The paper's text files that suggestions change: what must be UTF-8 (`assertUtf8Files`) before
+ * they are recorded or accepted. Figures are taken whole, as bytes.
+ */
+export function textFilesChangedBy(
+  revisions: Iterable<Pick<ProposeRevisionItemInput, 'sourceOps' | 'assetOps'>>,
+): string[] {
+  return [...revisions].flatMap(({ sourceOps = [], assetOps = [] }) => [
+    ...sourceOps.map((op) => toPosix(op.relPath)),
+    ...assetOps
+      .filter((op) => op.kind !== 'reference_existing' && isTextInputFile(op.targetRelPath))
+      .map((op) => toPosix(op.targetRelPath)),
+  ]);
 }
 
 /** An op that creates its file (made against empty text). */
@@ -1060,12 +1090,13 @@ function changeAlreadyThere(text: string, op: SourceOp): boolean {
 /** One op against its file's text: where it goes now, already made there, or why neither. */
 type OpFit = { op: SourceOp; moved: boolean } | { applied: string } | { reason: string };
 
-function fitOp(text: string | undefined, op: SourceOp, siblings: readonly SourceOp[]): OpFit {
+function fitOp(text: string | undefined, recorded: SourceOp, siblings: readonly SourceOp[]): OpFit {
+  const op = withoutMarkInOp(recorded);
   if (text === undefined) {
     return createsFile(op) ? { op, moved: false } : { reason: `${op.relPath} no longer exists.` };
   }
   if (createsFile(op) && text.length > 0) {
-    return text === op.replacement
+    return text === withoutMark(op.replacement)
       ? { applied: `${op.relPath}, which it creates, already has its text.` }
       : { reason: `${op.relPath}, which it creates, already exists.` };
   }
@@ -1075,7 +1106,7 @@ function fitOp(text: string | undefined, op: SourceOp, siblings: readonly Source
   const rebased = rebaseOp(text, op);
   // In place, or found again with all its context: it still applies.
   if (rebased.status === 'valid' || (rebased.status === 'rebased' && rebased.confidence >= 0.95)) {
-    return { op: rebased.op!, moved: rebased.status === 'rebased' };
+    return { op: rebased.op!, moved: rebased.status === 'rebased' || op !== recorded };
   }
   // Its new text already stands between its old surroundings, also when it extends the old text
   // (which would otherwise be found inside it, and applied twice).
@@ -1173,6 +1204,11 @@ export interface RevisionDiskCheckOptions {
    * downloaded as empty: nothing on such a file is judged).
    */
   readText?: (absFile: string) => string;
+  /**
+   * With `readText`: whether a file is UTF-8. No suggestion on one that is not is judged, as its
+   * letters cannot be compared: it waits as it is. Without `readText` the file's bytes say.
+   */
+  isUtf8?: (absFile: string) => boolean;
 }
 
 function planDiskCheck(
@@ -1184,15 +1220,19 @@ function planDiskCheck(
   const unsaved = new Map(
     Object.entries(opts.unsavedTexts ?? {}).map(([relPath, text]) => [toPosix(relPath), text]),
   );
-  const saved = new Map<string, string | undefined>();
-  const savedText = (relPath: string) => {
+  const saved = new Map<string, Pick<PaperText, 'text' | 'exact'> | undefined>();
+  const readSaved = (abs: string) =>
+    opts.readText
+      ? { text: opts.readText(abs), exact: opts.isUtf8?.(abs) ?? true }
+      : decodePaperText(fs.readFileSync(abs));
+  const savedFile = (relPath: string) => {
     if (!saved.has(relPath)) {
       const abs = resolveInsideRoot(absRoot, relPath);
-      const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
-      saved.set(relPath, fs.existsSync(abs) ? readText(abs) : undefined);
+      saved.set(relPath, fs.existsSync(abs) ? readSaved(abs) : undefined);
     }
     return saved.get(relPath);
   };
+  const savedText = (relPath: string) => savedFile(relPath)?.text;
   const textOf = (relPath: string) => unsaved.get(toPosix(relPath)) ?? savedText(relPath);
   const isUnsaved = (relPath: string) => {
     const live = unsaved.get(toPosix(relPath));
@@ -1214,6 +1254,7 @@ function planDiskCheck(
       continue;
     }
     if (opts.readText && rev.sourceOps.some((op) => textOf(op.relPath) === '')) continue;
+    if (rev.sourceOps.some((op) => savedFile(op.relPath)?.exact === false)) continue;
     let fit = fitRevisionOps(rev.sourceOps, textOf);
     // Its text is there, but not a figure it brings: closing would leave the figure out.
     if ('applied' in fit && rev.assetOps.some((aop) => aop.kind !== 'reference_existing')) {
@@ -1384,6 +1425,8 @@ function buildProposedDrafts(
   if (actor.kind === 'agent') {
     refuseAddedNoteMarkers(input.revisions.flatMap((item) => item.sourceOps ?? []));
   }
+
+  assertUtf8Files(root, textFilesChangedBy(input.revisions));
 
   const batchId = nextId(state, 'batch');
   const origin: BatchOrigin =
@@ -2091,7 +2134,7 @@ export function validateProposalInputs(
   const textOf = (relPath: string) => {
     if (!texts.has(relPath)) {
       const abs = resolveInsideRoot(root, relPath);
-      texts.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
     }
     return texts.get(relPath);
   };
@@ -2131,7 +2174,7 @@ export function validateProposalInputs(
 export function formatRevisionDiff(
   root: string,
   revision: Revision,
-  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+  readText: (absFile: string) => string = readPaperText,
 ): string {
   const parts: string[] = [];
   const opsByFile = new Map<string, SourceOp[]>();

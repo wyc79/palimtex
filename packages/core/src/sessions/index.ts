@@ -18,8 +18,17 @@ import {
   refuseAddedNoteMarkers,
 } from '../revisions/index.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
+import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
+import { withoutMark } from '../util/byte-order-mark.js';
 import { sha256 } from '../util/hash.js';
+import {
+  NotUtf8Error,
+  SAVE_AS_UTF8,
+  assertUtf8Files,
+  decodePaperText,
+  notUtf8Reason,
+} from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 
 export class SessionError extends Error {
@@ -42,6 +51,7 @@ export interface SessionFileEntry {
 
 export interface SessionBaseline {
   manifest: Record<string, SessionFileEntry>;
+  /** Each text file as read, its byte-order mark included. */
   textSnapshots: Record<string, string>;
 }
 
@@ -142,14 +152,61 @@ function isIgnoredArtifact(relPosix: string): boolean {
   return TEX_BUILD_EXTS.has(ext);
 }
 
+/**
+ * Whether a file is taken whole, as bytes. The paper's own text files never are, in whatever form
+ * they are saved (capture refuses a change to one that is not UTF-8); another file is when its
+ * text would not give back its bytes, such as a table saved as Latin-1.
+ */
 function isBinaryContent(filePath: string, buf: Buffer): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  if (BINARY_EXTS.has(ext)) return true;
-  const sampleLen = Math.min(buf.length, 8192);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
+  if (BINARY_EXTS.has(path.extname(filePath).toLowerCase())) return true;
+  return !isTextInputFile(filePath) && !decodePaperText(buf).exact;
+}
+
+/** Whether a file's baseline text gives back the bytes the session started from. */
+function baselineIsUtf8(baseline: SessionBaseline, rel: string): boolean {
+  const text = baseline.textSnapshots[rel];
+  return (
+    text !== undefined && !text.includes('\0') && sha256(text) === baseline.manifest[rel]?.sha256
+  );
+}
+
+/** Whether only the byte-order mark is different, as some editors drop it: no change to the text. */
+function onlyMarkDiffers(baseline: SessionBaseline, rel: string, buf: Buffer): boolean {
+  if (!baselineIsUtf8(baseline, rel)) return false;
+  const { text, exact } = decodePaperText(buf);
+  return exact && text === withoutMark(baseline.textSnapshots[rel]!);
+}
+
+/**
+ * Refuse to capture a change to a text file of the paper that is not UTF-8, in the paper or as the
+ * session's copy is saved now: read as text, its letters would be lost. Nothing is captured.
+ */
+function assertCapturable(
+  absRoot: string,
+  stagingDir: string,
+  baseline: SessionBaseline,
+  changed: readonly string[],
+): void {
+  const inPaper = changed.filter(
+    (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
+  );
+  if (inPaper.length > 0) {
+    throw new NotUtf8Error(
+      inPaper,
+      `${notUtf8Reason(inPaper)} Nothing was captured. Put ${inPaper.join(', ')} back as ${inPaper.length === 1 ? 'it was' : 'they were'} in the session’s copy to capture the rest. ${SAVE_AS_UTF8}`,
+    );
   }
-  return false;
+  assertUtf8Files(absRoot, changed);
+  const inCopy = changed.filter((rel) => {
+    const abs = path.join(stagingDir, rel);
+    return fs.existsSync(abs) && !decodePaperText(fs.readFileSync(abs)).exact;
+  });
+  if (inCopy.length > 0) {
+    throw new NotUtf8Error(
+      inCopy,
+      `The session’s copy of ${inCopy.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. Nothing was captured. Please save it as UTF-8 and capture again.`,
+    );
+  }
 }
 
 function copyFileCoW(src: string, dst: string, binary: boolean): void {
@@ -422,7 +479,7 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     if (!prev) {
       if (binary) addedBinary.push(rel);
       else addedText.push(rel);
-    } else if (prev.sha256 !== digest) {
+    } else if (prev.sha256 !== digest && !onlyMarkDiffers(baseline, rel, buf)) {
       if (binary || prev.binary) modifiedBinary.push(rel);
       else modifiedText.push(rel);
     }
@@ -559,11 +616,21 @@ export function captureSession(
   const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, sessionRecord);
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
 
+  assertCapturable(absRoot, stagingDir, baseline, [
+    ...diff.modifiedText,
+    ...diff.addedText,
+    ...diff.deletedText,
+    // A session started by an earlier version took the paper's UTF-16 files as binary ones.
+    ...[...diff.modifiedBinary, ...diff.addedBinary].filter(isTextInputFile),
+  ]);
+
   const opsByFile = new Map<string, SourceOp[]>();
+  // Places are those of the text without a byte-order mark; accepting keeps the file's.
+  const textBefore = (rel: string) => withoutMark(baseline.textSnapshots[rel] ?? '');
 
   for (const rel of diff.modifiedText) {
-    const oldText = baseline.textSnapshots[rel] ?? '';
-    const newText = fs.readFileSync(path.join(stagingDir, rel), 'utf8');
+    const oldText = textBefore(rel);
+    const newText = decodePaperText(fs.readFileSync(path.join(stagingDir, rel))).text;
     const ops = buildDiffSourceOps(oldText, newText, rel);
     if (ops.length > 0) {
       opsByFile.set(rel, ops);
@@ -576,7 +643,7 @@ export function captureSession(
   }
 
   for (const rel of diff.deletedText) {
-    const oldText = baseline.textSnapshots[rel] ?? '';
+    const oldText = textBefore(rel);
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
 

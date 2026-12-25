@@ -13,6 +13,7 @@ import {
   tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
+import { decodePaperText } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
 import {
@@ -331,7 +332,7 @@ export class AsyncProjectFileReader {
   get text(): (absFile: string) => string {
     this.textReader ??= (file) => {
       try {
-        return this.read(file).data.toString('utf8');
+        return decodePaperText(this.read(file).data).text;
       } catch (error) {
         if (this.options.unavailable === 'empty' && error instanceof ProjectFileUnavailableError) {
           return '';
@@ -341,6 +342,19 @@ export class AsyncProjectFileReader {
     };
     return this.textReader;
   }
+
+  /**
+   * Whether a file is UTF-8, which PalimTeX may change. One that does not download now is taken to
+   * be: whatever changes it reads it again first.
+   */
+  readonly isUtf8 = (file: string): boolean => {
+    try {
+      return decodePaperText(this.read(file).data).exact;
+    } catch (error) {
+      if (error instanceof ProjectFileUnavailableError) return true;
+      throw error;
+    }
+  };
 
   private async load(file: string): Promise<void> {
     const key = this.key(file);

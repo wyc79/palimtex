@@ -22,6 +22,7 @@ import { type IncludeGraphics, findIncludeGraphics } from '../latex/commands.js'
 import { resolveFigure } from '../project/figures.js';
 import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { sha256 } from '../util/hash.js';
+import { readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 import type { PdfBuildRecord } from './builds.js';
 import { projectPathForSynctexHit, readSelectionSource, runSynctexEdit } from './synctex.js';
@@ -268,7 +269,7 @@ function lineNow(
 ): { line?: number } {
   const lineOf = (text: string, offset: number) => text.slice(0, offset).split('\n').length;
   const file = path.join(root, source.relPath);
-  const now = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const now = fs.existsSync(file) ? readPaperText(file) : '';
   if (now === source.text) return { line: lineOf(now, include.from) };
   const same = (text: string) =>
     findIncludeGraphics(text).filter((other) => other.path === include.path);

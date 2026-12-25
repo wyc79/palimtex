@@ -1,0 +1,647 @@
+/**
+ * A paper's files in the forms programs save them (T28): what is not UTF-8 is read, shown,
+ * commented on and built, and never changed; the byte-order mark stays where it was and is never
+ * part of the text; and any sequence of steps leaves a file as it was or exactly as intended.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import fc from 'fast-check';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  SimulatedCrashError,
+  type SourceOp,
+  acceptAndSettle,
+  acceptBatch,
+  acceptRevisions,
+  amendPendingRevision,
+  anchorSpan,
+  captureSession,
+  checkRevisionsAgainstDisk,
+  createComment,
+  initProject,
+  listNotUtf8Files,
+  makeOp,
+  placeComments,
+  placeProposalOp,
+  proposeRevisions,
+  readCurrentState,
+  readEvents,
+  recoverIncompleteTransaction,
+  rejectRevision,
+  restoreChange,
+  stageAsset,
+  startSession,
+  supersedeRevisions,
+  transact,
+  validateProposalInputs,
+  verifyProject,
+} from '@palimtex/core';
+import {
+  type Encoding,
+  LOST,
+  MARK,
+  PASSAGE,
+  READ_ONLY,
+  WRITABLE,
+  encodeAs,
+  everyFile,
+  mainTex,
+  spliced,
+  writePaper,
+} from './support/encodings.js';
+
+const person = { kind: 'human' as const, name: 'Pat' };
+const agent = { kind: 'agent' as const, name: 'agent' };
+const asked = { ...agent, onBehalfOf: 'Pat', instruction: 'accept all of them' };
+
+const tempDirs: string[] = [];
+function tempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-enc-'));
+  tempDirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+const bytes = (dir: string, file: string) => fs.readFileSync(path.join(dir, file));
+/** A file's text as every reader outside core has it (VS Code's too): without the mark. */
+const textOf = (dir: string, file: string) =>
+  bytes(dir, file)
+    .toString('utf8')
+    .replace(/^\uFEFF/, '');
+
+function opOn(dir: string, file: string, from: string, to: string): SourceOp {
+  const text = textOf(dir, file);
+  const at = text.indexOf(from);
+  if (at < 0) throw new Error(`not in ${file}: ${from}`);
+  return makeOp(text, file, at, at + from.length, to, 'replace');
+}
+
+const propose = (dir: string, ops: SourceOp[], groupId?: string) =>
+  proposeRevisions(dir, agent, {
+    revisions: ops.map((op) => ({ sourceOps: [op], explanation: 'shorter', groupId })),
+  });
+
+/** What was suggested while the files were UTF-8, before another program saved them as they are. */
+function paperWithSuggestions(encoding: Encoding, edits: Array<[string, string, string]>) {
+  const dir = tempDir();
+  writePaper(dir, 'utf8');
+  initProject(dir);
+  const { batch, revisions } = propose(
+    dir,
+    edits.map(([file, from, to]) => opOn(dir, file, from, to)),
+  );
+  const files = writePaper(dir, encoding);
+  return { dir, files, batchId: batch.batchId, ids: revisions.map((rev) => rev.revisionId) };
+}
+
+/** The file of the paper that is in the encoding, and plain words in it. */
+const ODD: [string, string, string] = ['results.tex', 'the lantern study', 'the study'];
+const PLAIN: [string, string, string] = ['plain.tex', 'plain words', 'few words'];
+
+/** `step` is refused with the reason and the file's name, and nothing on disk is different. */
+function refused(dir: string, files: string[], step: () => unknown): string {
+  const before = everyFile(dir);
+  let error: (Error & { code?: string; exitCode?: number }) | undefined;
+  try {
+    step();
+  } catch (caught) {
+    error = caught as Error;
+  }
+  expect(error?.code).toBe('FILE_NOT_UTF8');
+  expect(error?.exitCode).toBe(2);
+  for (const file of files) expect(error?.message).toContain(file);
+  expect(error?.message).toMatch(/not saved as UTF-8.*save .* as UTF-8/s);
+  expect(everyFile(dir)).toEqual(before);
+  return error!.message;
+}
+
+describe('a suggestion on a file that is not UTF-8', () => {
+  for (const encoding of READ_ONLY) {
+    it(`${encoding}: is not accepted, by a person or an agent they asked, and stays pending`, () => {
+      const { dir, files, ids } = paperWithSuggestions(encoding, [ODD]);
+      for (const actor of [person, asked]) {
+        refused(dir, ['results.tex'], () => acceptRevisions(dir, actor, ids));
+        refused(dir, ['results.tex'], () =>
+          acceptAndSettle(dir, actor, ids, { instruct: 'and check the number' }),
+        );
+      }
+      expect(bytes(dir, 'results.tex')).toEqual(files['results.tex']);
+      expect(readCurrentState(dir).revisions.get(ids[0]!)?.status).toBe('pending');
+    });
+
+    it(`${encoding}: is refused when it is made, in a dry run too`, () => {
+      const dir = tempDir();
+      writePaper(dir, encoding);
+      initProject(dir);
+      const op = makeOp(textOf(dir, 'results.tex'), 'results.tex', 0, 0, '% a line\n', 'insert');
+      const input = { revisions: [{ sourceOps: [op], explanation: 'a line' }] };
+      refused(dir, ['results.tex'], () => proposeRevisions(dir, agent, input));
+      refused(dir, ['results.tex'], () => proposeRevisions(dir, person, input));
+      refused(dir, ['results.tex'], () => validateProposalInputs(dir, agent, input));
+    });
+  }
+
+  it('a .bib file is refused as a .tex file is', () => {
+    const { dir, ids } = paperWithSuggestions('latin1', [['refs.bib', 'a plain note', 'a note']]);
+    refused(dir, ['refs.bib'], () => acceptRevisions(dir, person, ids));
+  });
+
+  it('nothing of a batch is applied when one of its files is not UTF-8, and each is named', () => {
+    const { dir, batchId, ids } = paperWithSuggestions('latin1', [
+      PLAIN,
+      ODD,
+      ['refs.bib', 'a plain note', 'a note'],
+    ]);
+    const message = refused(dir, ['results.tex', 'refs.bib'], () =>
+      acceptBatch(dir, person, batchId),
+    );
+    expect(message).not.toContain('plain.tex');
+    refused(dir, ['results.tex'], () => acceptRevisions(dir, asked, ids));
+    // What is on the healthy file alone still goes in.
+    acceptRevisions(dir, person, [ids[0]!]);
+    expect(textOf(dir, 'plain.tex')).toContain('few words');
+  });
+
+  it('nothing of a tied group is applied, whichever of them is accepted', () => {
+    const dir = tempDir();
+    writePaper(dir, 'utf8');
+    initProject(dir);
+    const { revisions } = propose(dir, [opOn(dir, ...PLAIN), opOn(dir, ...ODD)], 'GRP-1');
+    writePaper(dir, 'latin1');
+    for (const { revisionId } of revisions) {
+      refused(dir, ['results.tex'], () => acceptRevisions(dir, person, [revisionId]));
+    }
+  });
+
+  it('is not replaced by another one, and can be rejected', () => {
+    const { dir, ids } = paperWithSuggestions('latin1', [ODD]);
+    const op = opOn(dir, 'results.tex', 'is short', 'is brief');
+    refused(dir, ['results.tex'], () =>
+      amendPendingRevision(dir, person, ids[0]!, { sourceOps: [op] }),
+    );
+    refused(dir, ['results.tex'], () =>
+      supersedeRevisions(dir, person, ids, { revisions: [{ sourceOps: [op], explanation: 'x' }] }),
+    );
+    rejectRevision(dir, person, ids[0]!);
+    expect(readCurrentState(dir).revisions.get(ids[0]!)?.status).toBe('rejected');
+  });
+
+  it('a change decided earlier is not reverted or brought back, and no agent is asked to', () => {
+    const { dir, ids } = paperWithSuggestions('utf8', [ODD, ['results.tex', 'is short', 'is']]);
+    acceptRevisions(dir, person, [ids[0]!]);
+    rejectRevision(dir, person, ids[1]!);
+    fs.writeFileSync(path.join(dir, 'results.tex'), encodeAs('latin1', textOf(dir, 'results.tex')));
+    for (const id of ids) refused(dir, ['results.tex'], () => restoreChange(dir, person, id));
+    // Nor when its words have changed since, where the agent would be asked.
+    fs.writeFileSync(path.join(dir, 'results.tex'), encodeAs('latin1', 'Autre chose, déjà.\n'));
+    for (const id of ids) refused(dir, ['results.tex'], () => restoreChange(dir, person, id));
+  });
+
+  it('a file is not put in the place of one that is not UTF-8 as if it were a figure', () => {
+    const dir = tempDir();
+    writePaper(dir, 'latin1');
+    initProject(dir);
+    const other = path.join(tempDir(), 'other.tex');
+    fs.writeFileSync(other, 'Autre chose.\n');
+    const assetOp = stageAsset(dir, other, 'results.tex', 'replace_asset');
+    refused(dir, ['results.tex'], () =>
+      proposeRevisions(dir, agent, { revisions: [{ assetOps: [assetOp], explanation: 'x' }] }),
+    );
+  });
+});
+
+describe('a staged session on a paper that is not UTF-8', () => {
+  const start = (encoding: Encoding) => {
+    const dir = tempDir();
+    const files = writePaper(dir, encoding);
+    initProject(dir);
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    return {
+      dir,
+      files,
+      id: session.sessionId,
+      copy: (file: string) => path.join(stagingDir, file),
+    };
+  };
+
+  for (const encoding of READ_ONLY) {
+    it(`${encoding}: copies every byte, and refuses a change to such a file`, () => {
+      const { dir, files, id, copy } = start(encoding);
+      for (const [file, before] of Object.entries(files)) {
+        expect(fs.readFileSync(copy(file))).toEqual(before);
+      }
+      fs.writeFileSync(copy('plain.tex'), 'A file with few words.\n');
+      for (const now of [
+        Buffer.concat([files['results.tex']!, Buffer.from('% more\n')]),
+        // The agent's editor saved the copy as UTF-8: the paper is not converted that way either.
+        Buffer.from(files['results.tex']!.toString('latin1'), 'utf8'),
+      ]) {
+        fs.writeFileSync(copy('results.tex'), now);
+        const message = refused(dir, ['results.tex'], () => captureSession(dir, agent, id));
+        expect(message).toContain('Put results.tex back as it was in the session’s copy');
+      }
+      fs.rmSync(copy('results.tex'));
+      refused(dir, ['results.tex'], () => captureSession(dir, agent, id));
+
+      // Put back, the rest of the session is captured and accepted.
+      fs.writeFileSync(copy('results.tex'), files['results.tex']!);
+      const { revisions } = captureSession(dir, agent, id);
+      expect(revisions.map((rev) => rev.sourceOps[0]?.relPath)).toEqual(['plain.tex']);
+      acceptRevisions(
+        dir,
+        person,
+        revisions.map((rev) => rev.revisionId),
+      );
+      for (const file of ['main.tex', 'results.tex', 'refs.bib']) {
+        expect(bytes(dir, file)).toEqual(files[file]);
+      }
+    });
+  }
+
+  it('refuses a copy the agent saved in another encoding, and a new file in one', () => {
+    const { dir, files, id, copy } = start('utf8');
+    fs.writeFileSync(copy('results.tex'), encodeAs('latin1', 'Le café déjà fermé.\n'));
+    const message = refused(dir, ['results.tex'], () => captureSession(dir, agent, id));
+    expect(message).toMatch(/session’s copy/);
+    fs.writeFileSync(copy('results.tex'), files['results.tex']!);
+    fs.writeFileSync(copy('new.tex'), encodeAs('latin1', 'Le café déjà fermé.\n'));
+    refused(dir, ['new.tex'], () => captureSession(dir, agent, id));
+  });
+
+  it('takes a data file that is not UTF-8 whole, byte for byte', () => {
+    const { dir, id, copy } = start('utf8');
+    const data = encodeAs('latin1', 'café;1\ndéjà;2\n');
+    fs.writeFileSync(copy('table.csv'), data);
+    const { revisions } = captureSession(dir, agent, id);
+    acceptRevisions(
+      dir,
+      person,
+      revisions.map((rev) => rev.revisionId),
+    );
+    expect(bytes(dir, 'table.csv')).toEqual(data);
+  });
+});
+
+describe('such files are named, and still read', () => {
+  for (const encoding of [...WRITABLE, ...READ_ONLY]) {
+    it(`${encoding}: verify names each such file once, in one finding`, () => {
+      const dir = tempDir();
+      writePaper(dir, encoding);
+      initProject(dir);
+      const odd = (READ_ONLY as readonly string[]).includes(encoding);
+      const files = !odd
+        ? []
+        : encoding === 'utf16'
+          ? ['refs.bib', 'results.tex']
+          : ['main.tex', 'refs.bib', 'results.tex'];
+      expect(listNotUtf8Files(dir)).toEqual(files);
+      const found = verifyProject(dir).findings.filter((f) => f.code === 'FILE_NOT_UTF8');
+      expect(found).toHaveLength(odd ? 1 : 0);
+      if (!odd) return;
+      expect(found[0]!.severity).toBe('warning');
+      expect(found[0]!.details?.relPaths).toEqual(files);
+      for (const file of files) expect(found[0]!.message.split(file)).toHaveLength(2);
+    });
+  }
+
+  for (const encoding of READ_ONLY) {
+    it(`${encoding}: a comment is made, stays on its words and is resolved`, () => {
+      const dir = tempDir();
+      const files = writePaper(dir, encoding);
+      initProject(dir);
+      const text = textOf(dir, 'results.tex');
+      const at = encoding === 'utf16' ? 4 : text.indexOf('of the lantern study');
+      const { commentId } = createComment(dir, person, {
+        body: 'Which study?',
+        anchor: { relPath: 'results.tex', from: at, to: at + 20 },
+      });
+      const quote = text.slice(at, at + 20);
+      fs.writeFileSync(
+        path.join(dir, 'results.tex'),
+        Buffer.concat([encodeAs(encoding, 'Déjà.\n'), files['results.tex']!]),
+      );
+      checkRevisionsAgainstDisk(dir);
+      const { from, to } = anchorSpan(readCurrentState(dir).comments.get(commentId)!.anchor);
+      expect(textOf(dir, 'results.tex').slice(from, to)).toBe(quote);
+    });
+  }
+});
+
+describe('a file saved in another form after it was reviewed', () => {
+  // Accented letters in the words, and in the text on both sides of them.
+  const words = 'The café stayed';
+  const text = 'The naïve résumé, déjà vu. The café stayed open, déjà vu, all night.\n';
+  const save = (dir: string, encoding: Encoding) =>
+    fs.writeFileSync(path.join(dir, 'results.tex'), encodeAs(encoding, text));
+  const start = (encoding: Encoding) => {
+    const dir = tempDir();
+    writePaper(dir, encoding);
+    save(dir, encoding);
+    initProject(dir);
+    const from = text.indexOf(words);
+    const { commentId } = createComment(dir, person, {
+      body: 'Which café?',
+      anchor: { relPath: 'results.tex', from, to: from + words.length },
+    });
+    /** The words the comment is recorded on, in the file as it is now, and how sure that is. */
+    const marked = () => {
+      const { anchor } = readCurrentState(dir).comments.get(commentId)!;
+      const { from, to } = anchorSpan(anchor);
+      return [textOf(dir, 'results.tex').slice(from, to), anchor.current.status];
+    };
+    return { dir, marked };
+  };
+
+  it('its suggestions wait, unjudged, and its comments stay on their words, until it is UTF-8 again', () => {
+    const { dir, marked } = start('utf8');
+    const [rev] = propose(dir, [
+      opOn(dir, 'results.tex', 'naïve résumé', 'plain summary'),
+    ]).revisions;
+    save(dir, 'latin1');
+    expect(checkRevisionsAgainstDisk(dir).conflicted).toEqual([]);
+    expect(readCurrentState(dir).revisions.get(rev!.revisionId)?.status).toBe('pending');
+    expect(marked()).toEqual(['The caf\uFFFD stayed', 'valid']);
+    // Read through a kept reader, as VS Code's views read it, it is not judged either.
+    const readText = (file: string) => fs.readFileSync(file, 'utf8');
+    const isUtf8 = (file: string) => !readText(file).includes('\uFFFD');
+    expect(checkRevisionsAgainstDisk(dir, { readText, isUtf8 }).conflicted).toEqual([]);
+
+    save(dir, 'utf8');
+    checkRevisionsAgainstDisk(dir);
+    expect(marked()).toEqual([words, 'valid']);
+    acceptRevisions(dir, person, [rev!.revisionId]);
+    expect(textOf(dir, 'results.tex')).toContain('The plain summary, déjà vu.');
+  });
+
+  it('comments made while it was not UTF-8 are on their words once it is, as the person is told to do', () => {
+    const { dir, marked } = start('latin1');
+    save(dir, 'utf8');
+    checkRevisionsAgainstDisk(dir);
+    expect(marked()).toEqual([words, 'valid']);
+  });
+});
+
+describe('a byte-order mark at the start of a file', () => {
+  const start = () => {
+    const dir = tempDir();
+    const files = writePaper(dir, 'utf8-marked');
+    initProject(dir);
+    return { dir, files };
+  };
+
+  it('is no character of the text: places and quotes are those without it', () => {
+    const { dir } = start();
+    const at = mainTex('utf8').indexOf('stayed open');
+    const comment = createComment(dir, person, {
+      body: 'Really?',
+      anchor: { relPath: 'main.tex', from: at, to: at + 'stayed open'.length },
+    });
+    expect(comment.anchor.historical.quote).toBe('stayed open');
+    const first = createComment(dir, person, {
+      body: 'Class?',
+      anchor: { relPath: 'main.tex', from: 0, to: '\\documentclass'.length },
+    });
+    expect(first.anchor.historical.quote).toBe('\\documentclass');
+    // A suggestion made on the text without it, as VS Code gives it, fits the file.
+    const [op] = propose(dir, [opOn(dir, 'main.tex', PASSAGE, 'A passage')]).revisions[0]!
+      .sourceOps;
+    expect(op!.from).toBe(mainTex('utf8').indexOf(PASSAGE));
+  });
+
+  it('stays where it was through accepting, reverting and the whole first line replaced', () => {
+    const { dir, files } = start();
+    const before = files['main.tex']!;
+    const [first] = propose(dir, [opOn(dir, 'main.tex', PASSAGE, 'A passage')]).revisions;
+    acceptRevisions(dir, person, [first!.revisionId]);
+    expect(bytes(dir, 'main.tex')).toEqual(spliced(before, PASSAGE, 'A passage'));
+    const back = restoreChange(dir, person, first!.revisionId).revision!;
+    acceptRevisions(dir, person, [back.revisionId]);
+    expect(bytes(dir, 'main.tex')).toEqual(before);
+    const [line] = propose(dir, [
+      opOn(dir, 'main.tex', '\\documentclass{article}', '\\documentclass{report}'),
+    ]).revisions;
+    acceptRevisions(dir, person, [line!.revisionId]);
+    expect(bytes(dir, 'main.tex')).toEqual(spliced(before, '{article}', '{report}'));
+  });
+
+  it('is left out of what an agent quotes with it, having read the file as it is', () => {
+    const { dir } = start();
+    const read = { relPath: 'main.tex', expectedOriginal: '\uFEFF\\documentclass{article}' };
+    const text = textOf(dir, 'main.tex');
+    for (const replacement of ['\uFEFF\\documentclass{report}', '\\documentclass{report}']) {
+      expect(placeProposalOp(text, { ...read, replacement })).toMatchObject({
+        from: 0,
+        expectedOriginal: '\\documentclass{article}',
+        replacement: '\\documentclass{report}',
+      });
+    }
+  });
+
+  it('comes back with the file when an accept was cut off', () => {
+    const { dir, files } = start();
+    const [rev] = propose(dir, [opOn(dir, 'main.tex', PASSAGE, 'A passage')]).revisions;
+    expect(() =>
+      acceptRevisions(dir, person, [rev!.revisionId], { failAfterStep: 'sources_applied' }),
+    ).toThrowError(SimulatedCrashError);
+    recoverIncompleteTransaction(dir);
+    expect(bytes(dir, 'main.tex')).toEqual(files['main.tex']);
+  });
+
+  it('stays when the agent’s editor dropped it from the session’s copy', () => {
+    const { dir, files } = start();
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    const copy = path.join(stagingDir, 'main.tex');
+    const plain = files['main.tex']!.subarray(MARK.length);
+    fs.writeFileSync(copy, plain);
+    // Only the mark differs: there is nothing to suggest.
+    expect(() => captureSession(dir, agent, session.sessionId)).toThrow(/No changes detected/);
+    fs.writeFileSync(copy, spliced(plain, PASSAGE, 'A passage'));
+    const { revisions } = captureSession(dir, agent, session.sessionId);
+    acceptRevisions(dir, person, [revisions[0]!.revisionId]);
+    expect(bytes(dir, 'main.tex')).toEqual(spliced(files['main.tex']!, PASSAGE, 'A passage'));
+  });
+
+  it('what 0.1 recorded with it counted is still found', () => {
+    const { dir, files } = start();
+    const counted = files['main.tex']!.toString('utf8');
+    const old = (from: string, to: string) => {
+      const at = counted.indexOf(from);
+      return makeOp(counted, 'main.tex', at, at + from.length, to, 'replace');
+    };
+    const line = '\uFEFF\\documentclass{article}';
+    const ids = propose(dir, [
+      opOn(dir, 'main.tex', PASSAGE, 'A passage'),
+      opOn(dir, 'main.tex', '\\documentclass{article}', '\\documentclass{report}'),
+    ]).revisions.map((rev) => rev.revisionId);
+    const { commentId } = createComment(dir, person, {
+      body: 'Class?',
+      anchor: { relPath: 'main.tex', from: 0, to: line.length - 1 },
+    });
+    const words = { from: 0, to: line.length, quote: line, prefix: '', suffix: '\n\\usepackage' };
+    transact(dir, person, () => [
+      ...[old(PASSAGE, 'A passage'), old(line, '\uFEFF\\documentclass{report}')].map((op, i) => ({
+        type: 'revision.rebased',
+        payload: { revisionId: ids[i]!, sourceOps: [op] },
+      })),
+      {
+        type: 'comment.reanchored',
+        payload: {
+          commentId,
+          anchor: {
+            anchorId: readCurrentState(dir).comments.get(commentId)!.anchor.anchorId,
+            kind: 'source_range',
+            historical: {},
+            current: { relPath: 'main.tex', ...words, status: 'valid', confidence: 1 },
+          },
+        },
+      },
+    ]);
+    const [shown] = placeComments(dir, [readCurrentState(dir).comments.get(commentId)!]);
+    expect(anchorSpan(shown!.anchor)).toMatchObject({ from: 0, to: line.length - 1 });
+    acceptRevisions(dir, person, ids);
+    expect(bytes(dir, 'main.tex')).toEqual(
+      spliced(spliced(files['main.tex']!, PASSAGE, 'A passage'), '{article}', '{report}'),
+    );
+  });
+});
+
+describe('any steps on files in any form', () => {
+  const word = fc.constantFrom(
+    ...['café', 'naïve', 'résumé', 'Zoë', 'garçon', 'lantern', 'study', 'plain', 'words', 'night'],
+  );
+  const words = (min: number, max: number) =>
+    fc.array(word, { minLength: min, maxLength: max }).map((list) => list.join(' '));
+  const step = fc.record({
+    what: fc.constantFrom('propose', 'accept', 'batch', 'reject', 'restore', 'session', 'crash'),
+    file: fc.nat(1),
+    at: fc.nat(1000),
+    length: fc.nat(12),
+    put: words(0, 2),
+    which: fc.nat(20),
+    asked: fc.boolean(),
+  });
+
+  it('leave each file as it was or exactly as intended, and a refused step changes nothing', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom<Encoding>(...WRITABLE, ...READ_ONLY),
+        fc.constantFrom<Encoding>(...WRITABLE, ...READ_ONLY),
+        fc.array(words(3, 8), { minLength: 2, maxLength: 6 }),
+        fc.array(step, { minLength: 1, maxLength: 7 }),
+        (one, other, lines, steps) => {
+          const dir = tempDir();
+          const forms = [one, other];
+          const files = ['one.tex', 'other.tex'];
+          fs.writeFileSync(
+            path.join(dir, 'main.tex'),
+            '\\documentclass{article}\\begin{document}\\input{one}\\input{other}\\end{document}\n',
+          );
+          const body = `${lines.join('.\n\n')}.\n`;
+          // The odd letters `encodeAs` adds at the end keep every such file from being UTF-8.
+          const start = forms.map((form) => encodeAs(form, `${body}Fin déjà.\n`));
+          files.forEach((file, i) => fs.writeFileSync(path.join(dir, file), start[i]!));
+          initProject(dir);
+          /** What each file should hold: the text model of the steps that were done. */
+          const expected = [...start];
+          const readOnly = forms.map((form) => (READ_ONLY as readonly string[]).includes(form));
+          const check = () =>
+            files.forEach((file, i) => expect(bytes(dir, file).equals(expected[i]!)).toBe(true));
+          const apply = (ids: readonly string[], done: () => { acceptedRevisionIds: string[] }) => {
+            // The intended bytes, from core's record of where each op is, computed on the text.
+            const before = everyFile(dir);
+            let accepted: string[];
+            try {
+              accepted = done().acceptedRevisionIds;
+            } catch (error) {
+              // Refused: the paper's files are as they were; no journal is left behind.
+              files.forEach((file) =>
+                expect(bytes(dir, file).toString('base64')).toBe(before[file]),
+              );
+              if ((error as { code?: string }).code === 'FILE_NOT_UTF8') {
+                expect(everyFile(dir)).toEqual(before);
+              }
+              return;
+            }
+            const { revisions } = readCurrentState(dir);
+            files.forEach((file, i) => {
+              const ops = accepted.flatMap((id) =>
+                revisions.get(id)!.sourceOps.filter((op) => op.relPath === file),
+              );
+              if (ops.length === 0) return;
+              expect(readOnly[i]).toBe(false);
+              const marked = expected[i]!.subarray(0, 3).equals(MARK);
+              let text = expected[i]!.subarray(marked ? 3 : 0).toString('utf8');
+              for (const op of [...ops].sort((a, b) => b.from - a.from || b.to - a.to)) {
+                expect(text.slice(op.from, op.to)).toBe(op.expectedOriginal);
+                text = text.slice(0, op.from) + op.replacement + text.slice(op.to);
+              }
+              const now = Buffer.from(text, 'utf8');
+              expected[i] = marked ? Buffer.concat([MARK, now]) : now;
+            });
+            expect(ids.length).toBeGreaterThan(0);
+          };
+
+          for (const { what, file: i, at, length, put, which, asked: byAgent } of steps) {
+            const file = files[i]!;
+            const state = readCurrentState(dir);
+            const all = [...state.revisions.values()];
+            const pending = all.filter((rev) => rev.status === 'pending');
+            const pick = <T>(list: T[]): T | undefined => list[which % Math.max(1, list.length)];
+            const actor = byAgent ? asked : person;
+            const text = textOf(dir, file);
+            const from = at % (text.length + 1);
+            const to = Math.min(text.length, from + length);
+            if (what === 'propose') {
+              const op = makeOp(text, file, from, to, put, 'replace');
+              const input = { revisions: [{ sourceOps: [op], explanation: 'x' }] };
+              if (readOnly[i]) refused(dir, [file], () => proposeRevisions(dir, agent, input));
+              else proposeRevisions(dir, agent, input);
+            } else if (what === 'accept' && pending.length > 0) {
+              const ids = [pick(pending)!.revisionId];
+              apply(ids, () => acceptRevisions(dir, actor, ids));
+            } else if (what === 'batch' && pending.length > 0) {
+              const { batchId } = pick(pending)!;
+              apply([batchId], () => acceptBatch(dir, actor, batchId));
+            } else if (what === 'reject' && pending.length > 0) {
+              rejectRevision(dir, actor, pick(pending)!.revisionId);
+            } else if (what === 'restore') {
+              const settled = pick(all.filter((r) => ['accepted', 'rejected'].includes(r.status)));
+              if (settled) {
+                try {
+                  restoreChange(dir, person, settled.revisionId);
+                } catch {
+                  // Already brought back, or nowhere left to ask.
+                }
+              }
+            } else if (what === 'crash' && pending.length > 0) {
+              expect(() =>
+                acceptRevisions(dir, person, [pick(pending)!.revisionId], {
+                  failAfterStep: 'sources_applied',
+                }),
+              ).toThrow();
+              recoverIncompleteTransaction(dir);
+            } else if (what === 'session') {
+              const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+              const copy = path.join(stagingDir, file);
+              fs.appendFileSync(copy, `${put || 'more'}\n`);
+              const capture = () => captureSession(dir, agent, session.sessionId);
+              if (readOnly[i]) refused(dir, [file], capture);
+              else capture();
+            }
+            check();
+          }
+          files.forEach((file, i) => {
+            if (readOnly[i]) expect(bytes(dir, file)).toEqual(start[i]);
+            else expect(bytes(dir, file).includes(LOST)).toBe(false);
+          });
+          expect(readEvents(dir).truncatedTail).toBe(false);
+          fs.rmSync(dir, { recursive: true, force: true });
+        },
+      ),
+      { numRuns: 60 },
+    );
+  });
+});

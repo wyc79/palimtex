@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { findTexIncludes, resolveTexGraphPath } from '../project/index.js';
 import { getProjectRootConfig } from '../project/roots.js';
 import { blankCommentsInText } from '../project/strip-comments.js';
+import { readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 import {
   type LatexCompileOptions,
@@ -67,7 +68,7 @@ export interface ResolveEngineInput {
 
 function readFromDisk(absPath: string): string | undefined {
   try {
-    return fs.readFileSync(absPath, 'utf8');
+    return readPaperText(absPath);
   } catch {
     return undefined;
   }

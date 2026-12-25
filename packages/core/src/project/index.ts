@@ -17,6 +17,7 @@ import { hasDocumentClass, scanRootCandidates, texRootMagicComment } from './roo
 import { parseGraphicsPaths } from '../latex/commands.js';
 import { toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { readPaperText } from '../util/paper-text.js';
 import type { SubmissionProfile } from '../submission/profiles.js';
 import { DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
 
@@ -348,7 +349,7 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
 
   const magicTargets = new Set<string>();
   for (const name of topTexFiles) {
-    const target = texRootMagicComment(fs.readFileSync(path.join(absDir, name), 'utf8'));
+    const target = texRootMagicComment(readPaperText(path.join(absDir, name)));
     if (target) magicTargets.add(toPosix(path.relative(absDir, path.resolve(absDir, target))));
   }
 
@@ -366,7 +367,7 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
   }
 
   const docClassCandidates = topTexFiles.filter((name) =>
-    hasDocumentClass(fs.readFileSync(path.join(absDir, name), 'utf8')),
+    hasDocumentClass(readPaperText(path.join(absDir, name))),
   );
 
   if (docClassCandidates.length === 1) {
@@ -595,7 +596,10 @@ export function buildTexGraph(
   rootTex: string,
   readText?: (absFile: string) => string,
 ): TexGraph {
-  if (!readText) return buildTexGraphWith(dir, rootTex, (file) => fs.readFileSync(file, 'utf8'));
+  // The disk's files change: a graph read from there is never kept.
+  if (!readText || readText === readPaperText) {
+    return buildTexGraphWith(dir, rootTex, readPaperText);
+  }
   let graphs = GRAPHS_BY_READER.get(readText);
   if (!graphs) {
     graphs = new Map();

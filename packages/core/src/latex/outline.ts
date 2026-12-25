@@ -9,6 +9,7 @@ import {
 import { findRootTexForFile } from '../project/roots.js';
 import { stripCommentsFromText } from '../project/strip-comments.js';
 import { partition } from '../source/partition.js';
+import { readPaperText } from '../util/paper-text.js';
 import { findBalanced, skipWs } from './commands.js';
 
 /** A section heading of a file, with its offsets in the file's text. */
@@ -110,7 +111,7 @@ export function documentTitle(texts: readonly string[]): string | undefined {
 }
 
 type ReadText = (absFile: string) => string;
-const readFromDisk: ReadText = (absFile) => fs.readFileSync(absFile, 'utf8');
+const readFromDisk: ReadText = readPaperText;
 
 function extractOutlineEntry(
   absRoot: string,

@@ -22,6 +22,7 @@ import {
   isProposedRevision,
   readCurrentState,
   revisionsToAccept,
+  textFilesChangedBy,
 } from '../revisions/index.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
@@ -29,6 +30,14 @@ import { type SourceOp, transformOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
+import {
+  NotUtf8Error,
+  type PaperText,
+  assertUtf8Files,
+  decodePaperText,
+  encodePaperText,
+  readPaperText,
+} from '../util/paper-text.js';
 
 const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new TransactionError('PATH_OUTSIDE_ROOT', message));
@@ -240,10 +249,12 @@ function computePatchedSources(
   revisions: Revision[],
 ): {
   patchedByFile: Map<string, string>;
+  /** The files that begin with a byte-order mark, which goes back before the new text. */
+  markedFiles: Set<string>;
   existedBeforeByFile: Map<string, boolean>;
   stepsByFile: Map<string, PatchStep[]>;
 } {
-  const diskByFile = new Map<string, string>();
+  const diskByFile = new Map<string, PaperText>();
   const existedBeforeByFile = new Map<string, boolean>();
 
   for (const rev of revisions) {
@@ -253,15 +264,21 @@ function computePatchedSources(
         const abs = resolveInsideRoot(root, rel);
         const exists = fs.existsSync(abs);
         existedBeforeByFile.set(rel, exists);
-        diskByFile.set(rel, exists ? fs.readFileSync(abs, 'utf8') : '');
+        diskByFile.set(rel, decodePaperText(exists ? fs.readFileSync(abs) : Buffer.alloc(0)));
       }
     }
   }
 
+  // Read again after the check that refused such files: one may have been saved since.
+  const unreadable = [...diskByFile].filter(([, { exact }]) => !exact).map(([rel]) => rel);
+  if (unreadable.length > 0) throw new NotUtf8Error(unreadable);
+
   const patchedByFile = new Map<string, string>();
+  const markedFiles = new Set<string>();
   const stepsByFile = new Map<string, PatchStep[]>();
 
-  for (const [rel, diskText] of diskByFile) {
+  for (const [rel, { text: diskText, marked }] of diskByFile) {
+    if (marked) markedFiles.add(rel);
     // Dependent revisions on one file apply in order, each on the text after the last.
     const patched = applyRevisionOps(
       diskText,
@@ -280,7 +297,7 @@ function computePatchedSources(
     stepsByFile.set(rel, patched.steps);
   }
 
-  return { patchedByFile, existedBeforeByFile, stepsByFile };
+  return { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile };
 }
 
 /**
@@ -301,7 +318,7 @@ function carryOtherRevisions(
     const rel = toPosix(relPath);
     if (patchedByFile.has(rel)) return patchedByFile.get(rel);
     const abs = resolveInsideRoot(root, rel);
-    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
+    return fs.existsSync(abs) ? readPaperText(abs) : undefined;
   };
   const acceptedOn = (rel: string) =>
     accepted
@@ -423,6 +440,8 @@ export function acceptRevisions(
   }
 
   const expand = () => revisionsToAccept(readCurrentState(root), revisionIds);
+  // Before anything is recorded or written, and for all of them: never half a decision.
+  assertUtf8Files(root, textFilesChangedBy(expand().filter(isChangingRevision)));
   // Check the suggestions against the files as they are now: one whose text moved follows it;
   // one whose text, or the text around an insertion, changed is marked conflicting instead of
   // being applied to the wrong place.
@@ -467,7 +486,7 @@ export function acceptRevisions(
     );
   }
 
-  const { patchedByFile, existedBeforeByFile, stepsByFile } = computePatchedSources(
+  const { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile } = computePatchedSources(
     root,
     expandedRevisions,
   );
@@ -603,8 +622,8 @@ export function acceptRevisions(
   const textBefore = new Map<string, string>();
   for (const [relPath, nextText] of patchedByFile.entries()) {
     const target = resolveInsideRoot(root, relPath);
-    textBefore.set(relPath, fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '');
-    writeFileAtomicSync(target, nextText);
+    textBefore.set(relPath, fs.existsSync(target) ? readPaperText(target) : '');
+    writeFileAtomicSync(target, encodePaperText(nextText, markedFiles.has(relPath)));
     modifiedFiles.push(relPath);
   }
   journal.state = 'sources_applied';

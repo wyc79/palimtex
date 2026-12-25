@@ -1,3 +1,4 @@
+import { withoutMark } from '../util/byte-order-mark.js';
 import { sha256Pure } from '../util/sha256-pure.js';
 
 const OP_EXIT_VALIDATION = 2 as const;
@@ -120,6 +121,20 @@ function nearContextMatches(
     text.slice(Math.max(0, from - prefix.length), from) === prefix &&
     text.slice(to, to + suffix.length) === suffix
   );
+}
+
+/**
+ * An op recorded by 0.1 on a file with a byte-order mark, which counted the mark as text: its words
+ * without it. Its place is one too far along, which `rebaseOp` finds.
+ */
+export function withoutMarkInOp(op: SourceOp): SourceOp {
+  const contextPrefix = withoutMark(op.contextPrefix);
+  const expectedOriginal = withoutMark(op.expectedOriginal);
+  if (expectedOriginal !== op.expectedOriginal) {
+    const replacement = withoutMark(op.replacement);
+    return { ...op, contextPrefix, expectedOriginal, replacement, to: op.to - 1 };
+  }
+  return contextPrefix === op.contextPrefix ? op : { ...op, contextPrefix };
 }
 
 /** The op moved to [from, to) of `text`, with its context and base hash taken from there. */

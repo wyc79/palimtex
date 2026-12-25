@@ -5,6 +5,7 @@ import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { isProposedRevision } from '../revisions/status.js';
 import type { Revision } from '../revisions/types.js';
 import { type SourceOp, applyOps, mapThroughOps, validateOp } from '../source/ops.js';
+import { decodePaperText, encodePaperText, readPaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 
 /**
@@ -116,6 +117,24 @@ export function applyRevisionsToFileText(
   revisions: readonly Revision[],
 ): string {
   return applyRevisionOps(text, revisions, compileFileOps(projectRoot, compileRoot, relPath)).text;
+}
+
+/**
+ * {@link applyRevisionsToFileText} on a file's bytes, for the copies builds compile: its
+ * byte-order mark stays, and a file that is not UTF-8 comes back as it is, its suggestions left out
+ * (`notUtf8FilesChangedBy` names them).
+ */
+export function applyRevisionsToFileBytes(
+  projectRoot: string,
+  compileRoot: string,
+  relPath: string,
+  bytes: Buffer,
+  revisions: readonly Revision[],
+): Buffer {
+  const { text, marked, exact } = decodePaperText(bytes);
+  if (!exact) return bytes;
+  const proposed = applyRevisionsToFileText(projectRoot, compileRoot, relPath, text, revisions);
+  return encodePaperText(proposed, marked);
 }
 
 /** A suggestion's ops on one compile-root file, with that compile-root-relative path. */
@@ -287,7 +306,7 @@ export function hasPendingRedlineChanges(
   }
   const affectsManuscript = (rel: string) =>
     !graphTex || !rel.toLowerCase().endsWith('.tex') || graphTex.has(rel);
-  const readText = options.readText ?? ((abs: string) => fs.readFileSync(abs, 'utf8'));
+  const readText = options.readText ?? readPaperText;
   const readCanonical = (rel: string) => {
     const abs = path.join(compileRoot, ...rel.split('/'));
     return fs.existsSync(abs) ? readText(abs) : '';

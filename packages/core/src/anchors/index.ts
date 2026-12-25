@@ -6,6 +6,7 @@ import {
   mapThroughOps,
 } from '../source/ops.js';
 import { partition } from '../source/partition.js';
+import { BYTE_ORDER_MARK, withoutMark } from '../util/byte-order-mark.js';
 import { sha256 } from '../util/hash.js';
 import { anchorSpan } from './span.js';
 
@@ -372,8 +373,19 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   };
 }
 
-/** The words an anchor was last placed on, with those around them; else those it was made on. */
+/**
+ * The words an anchor was last placed on, with those around them; else those it was made on. 0.1
+ * counted a file's byte-order mark as text: without it, the words are found where they are.
+ */
 function lastPlace(anchor: Anchor): Omit<AnchorHistorical, 'pdf'> {
+  const place = recordedPlace(anchor);
+  const { quote, prefix } = place;
+  return quote?.startsWith(BYTE_ORDER_MARK) || prefix?.startsWith(BYTE_ORDER_MARK)
+    ? { ...place, quote: withoutMark(quote ?? ''), prefix: withoutMark(prefix ?? '') }
+    : place;
+}
+
+function recordedPlace(anchor: Anchor): Omit<AnchorHistorical, 'pdf'> {
   const { current, historical } = anchor;
   const { from, to, relPath = historical.relPath } = current;
   if (from === undefined || to === undefined) return historical;
@@ -446,26 +458,18 @@ function hasPlace(anchor: Anchor): boolean {
  * text that was around them when they were rewritten, else lost (`orphaned`, an empty range). One
  * with no place in the source yet stays as it is: a person chooses, or accepting places it.
  */
-export function followAnchor(anchor: Anchor, text: string): Anchor {
+export function followAnchor(anchor: Anchor, live: string): Anchor {
   if (!hasPlace(anchor)) return anchor;
-  const {
-    from,
-    to,
-    quote,
-    prefix = '',
-    suffix = '',
-  } = lastPlace(anchor) as AnchorHistorical & {
-    from: number;
-    to: number;
-    quote: string;
-  };
-  const { confidence } = anchor.current;
-  const near = (start: number, end: number) =>
-    text.slice(Math.max(0, start - NEAR), start).endsWith(prefix.slice(-NEAR)) &&
-    text.slice(end, end + NEAR).startsWith(suffix.slice(0, NEAR));
-  const inPlace = text.slice(from, to) === quote;
-  if (inPlace && near(from, to)) return anchor;
+  const place = lastPlace(anchor) as AnchorHistorical & { from: number; to: number; quote: string };
+  const { from, to } = place;
+  if (live.slice(from, to) === place.quote && isBetween(live, place)) return anchor;
 
+  const letters = lettersToCompare(live, place);
+  const text = letters(live);
+  const quote = letters(place.quote);
+  const prefix = letters(place.prefix ?? '');
+  const suffix = letters(place.suffix ?? '');
+  const { confidence } = anchor.current;
   const hits = findAllOccurrences(text, quote);
   const best = closestInContext(text, hits, quote.length, prefix, suffix, from);
   const lost = anchor.current.status === 'orphaned';
@@ -479,7 +483,7 @@ export function followAnchor(anchor: Anchor, text: string): Anchor {
             status: 'rebased' as const,
             confidence: lost ? best.confidence : Math.min(confidence, best.confidence),
           };
-    return placedOn(anchor, text, at, at + quote.length, how);
+    return placedOn(anchor, live, at, at + quote.length, how);
   }
   if (lost) return anchor;
   const before = onlyPlaceOf(text, prefix);
@@ -488,13 +492,40 @@ export function followAnchor(anchor: Anchor, text: string): Anchor {
     const start = before + prefix.length;
     const [first, last] = trimmed(text, start, after);
     if (first < last && last - first <= 2 * quote.length + 200) {
-      return placedOn(anchor, text, first, last, { status: 'rebased', confidence: 0.5 });
+      return placedOn(anchor, live, first, last, { status: 'rebased', confidence: 0.5 });
     }
   }
   return lostAt(
     anchor,
     before !== undefined ? before + prefix.length : (after ?? Math.min(from, text.length)),
   );
+}
+
+/** Whether the text right around an anchor's place is what it was. */
+function isBetween(
+  text: string,
+  place: { from: number; to: number; prefix?: string; suffix?: string },
+): boolean {
+  const { from, to, prefix = '', suffix = '' } = place;
+  return (
+    text.slice(Math.max(0, from - NEAR), from).endsWith(prefix.slice(-NEAR)) &&
+    text.slice(to, to + NEAR).startsWith(suffix.slice(0, NEAR))
+  );
+}
+
+/**
+ * How to compare a file's text with words recorded from it. A letter that is not UTF-8 reads as the
+ * replacement character, so where the file was saved in another form since, or the words were, any
+ * accented letter may be any other; each keeps its place. Usually the letters as they are.
+ */
+function lettersToCompare(
+  text: string,
+  { quote, prefix = '', suffix = '' }: AnchorHistorical & { quote: string },
+): (words: string) => string {
+  const unread = (words: string) => words.includes('\uFFFD');
+  return unread(quote + prefix + suffix) !== unread(text)
+    ? (words) => words.replace(/[^\0-\x7f]/g, '\uFFFD')
+    : (words) => words;
 }
 
 /** One step of a change to a file: ops made on its text together, and the text after them. */

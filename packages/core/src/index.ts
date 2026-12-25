@@ -71,6 +71,15 @@ export {
   type LocalClock,
 } from './util/format.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
+export {
+  NotUtf8Error,
+  assertUtf8Files,
+  decodePaperText,
+  encodePaperText,
+  notUtf8Notice,
+  readPaperText,
+  type PaperText,
+} from './util/paper-text.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export {
   EventLogError,
@@ -311,6 +320,7 @@ export {
   findRootTexForFile,
   getProjectRootConfig,
   isBackupLikeDir,
+  listNotUtf8Files,
   listProjectRoots,
   rootRoleFromName,
   scanRootCandidates,
@@ -364,6 +374,7 @@ export {
   formatRevisionDiff,
   getDependencyGroup,
   revisionsToAccept,
+  textFilesChangedBy,
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,

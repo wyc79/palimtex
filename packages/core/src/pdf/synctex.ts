@@ -29,6 +29,7 @@ import {
   normalizePdfSelectionText,
   picturesAtLine,
 } from './text-utils.js';
+import { readPaperText } from '../util/paper-text.js';
 import { readFileInsideRoot, toPosix } from '../util/paths.js';
 
 export interface SynctexEditMatch {
@@ -533,9 +534,7 @@ export function locatePdfPointInSource(opts: {
   if (!relPath) return null;
   const abs = path.join(absRoot, relPath);
   if (!fs.existsSync(abs)) return null;
-  const lines = (opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8')))(abs).split(
-    '\n',
-  );
+  const lines = (opts.readText ?? readPaperText)(abs).split('\n');
   const line = Math.min(Math.max(1, hit.line), lines.length);
   let offset = 0;
   for (let i = 0; i < line - 1; i++) offset += lines[i]!.length + 1;
@@ -587,7 +586,7 @@ export function readSelectionSource(
   relPath: string,
   opts: Pick<AnchorPdfSelectionOptions, 'readText' | 'sourceSnapshotId' | 'buildId'>,
 ): string | null {
-  const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
+  const readText = opts.readText ?? readPaperText;
   if (opts.sourceSnapshotId) {
     const build = opts.buildId
       ? listPdfBuilds(projectRoot).find((candidate) => candidate.buildId === opts.buildId)
@@ -735,7 +734,7 @@ export function anchorPdfSelectionToSource(
   const absRoot = path.resolve(input.projectRoot);
   const opts = withBuildAssociation(absRoot, input);
   const runSynctexEdit = opts.synctexEdit ?? runSynctexEditSync;
-  const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
+  const readText = opts.readText ?? readPaperText;
   const associatedBuild = opts.buildId
     ? listPdfBuilds(absRoot).find((build) => build.buildId === opts.buildId)
     : undefined;
@@ -1194,8 +1193,7 @@ export function resolveSourceOffsetsToPdfBoxes(
   opts: ResolveSourceToPdfOptions,
 ): ResolvedPdfTarget | null {
   const absSource = path.resolve(path.resolve(opts.projectRoot), opts.relPath);
-  const text =
-    opts.sourceText ?? (fs.existsSync(absSource) ? fs.readFileSync(absSource, 'utf8') : undefined);
+  const text = opts.sourceText ?? (fs.existsSync(absSource) ? readPaperText(absSource) : undefined);
   if (text === undefined) return null;
   const { line, col, candidates } = sourceLookup(opts, text);
   for (const inputCandidate of candidates) {

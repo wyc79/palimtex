@@ -1,4 +1,3 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { EventActor, ProjectedState } from '../events/index.js';
 import {
@@ -15,6 +14,7 @@ import {
 } from '../revisions/index.js';
 import type { Revision } from '../revisions/types.js';
 import { makeOp } from '../source/ops.js';
+import { readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 
 /** What ends a document's sections: its references, its appendix, its end. */
@@ -59,7 +59,7 @@ export function connectTexFile(
   const waiting = state.revisions.get(texFileSuggestion(state, rootTex, texFile) ?? '');
   if (waiting) return { revision: waiting, suggestedBefore: true };
 
-  const text = fs.readFileSync(path.join(absRoot, rootTex), 'utf8');
+  const text = readPaperText(path.join(absRoot, rootTex));
   const name = path.posix.relative(path.posix.dirname(rootTex), texFile).replace(/\.tex$/i, '');
   const place = placeForSection(text);
   if (!place) {
