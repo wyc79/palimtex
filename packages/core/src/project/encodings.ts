@@ -41,8 +41,8 @@ export interface DocumentTexts {
   texts: string[];
   /** The project's own class, package and bibliography style files it loads. */
   styles: string[];
-  /** The line that names the encoding of its files, when that is not UTF-8, and where it is. */
-  inputenc?: { line: string; file: string };
+  /** The line that names the encoding of its files, and where it is; one that says UTF-8 wins. */
+  inputenc?: { line: string; file: string; utf8: boolean };
 }
 
 /** What a document reads, by the reader that served it and the project (see `documentTexts`). */
@@ -103,12 +103,12 @@ function readDocumentTexts(
     }
   };
   for (const file of files) follow(file, read(file));
-  const other = encodings.some(({ utf8 }) => utf8) ? undefined : encodings[0];
+  const inputenc = encodings.find(({ utf8 }) => utf8) ?? encodings[0];
   return {
     rootTex,
     texts: [...files, ...graph.bibFiles],
     styles: [...styles],
-    ...(other ? { inputenc: { line: other.line, file: other.file } } : {}),
+    ...(inputenc ? { inputenc } : {}),
   };
 }
 
@@ -150,8 +150,9 @@ export type OtherEncoding = { line: string; file: string } | { notUtf8: string[]
 
 /**
  * Why new accented letters do not belong in `relPath`, a file that has none yet: a document that
- * reads it says its files are in another encoding, or another file of it is. A file no document
- * reads (a new one) is judged as part of every document. Undefined when they do belong.
+ * reads it says its files are in another encoding, or does not say and another file of it is not
+ * UTF-8. A file no document reads (a new one) is judged as part of every document. Undefined when
+ * they do belong.
  */
 export function otherEncodingOf(
   projectRoot: string,
@@ -162,7 +163,7 @@ export function otherEncodingOf(
   const isUtf8 = readers.isUtf8 ?? isUtf8OnDisk;
   const documents = documentTexts(absRoot, readers.readText);
   const why = ({ inputenc, texts }: DocumentTexts): OtherEncoding | undefined => {
-    if (inputenc) return inputenc;
+    if (inputenc) return inputenc.utf8 ? undefined : inputenc;
     const notUtf8 = texts.filter((file) => {
       const abs = path.join(absRoot, file);
       return file !== relPath && fs.existsSync(abs) && !isUtf8(abs);

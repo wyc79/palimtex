@@ -136,13 +136,17 @@ export function assertLettersBelong(
 ): void {
   const word = ACCENTED_WORD_RE.exec(after)?.[0];
   if (word === undefined) return;
-  const reason =
+  // Without an inputenc line it is up to the LaTeX that builds the paper.
+  const [reason, come] =
     'line' in why
-      ? `${why.file} says ${why.line}`
-      : `${why.notUtf8.join(', ')} of the same paper ${why.notUtf8.length === 1 ? 'is' : 'are'} not saved as UTF-8`;
+      ? [`${why.file} says ${why.line}`, 'would come']
+      : [
+          `${why.notUtf8.join(', ')} of the same paper ${why.notUtf8.length === 1 ? 'is' : 'are'} not saved as UTF-8`,
+          'could come',
+        ];
   throw new ReviewError(
     'LETTERS_NEED_UTF8',
-    `“${word}” cannot go into ${relPath}: ${reason}, and PalimTeX writes UTF-8, so the letters that are not plain ASCII could come out wrong in the PDF. ${nothing} Write them the LaTeX way, such as \\'e for é, or, to have them as they are, ${CONVERT_THE_PAPER}`,
+    `“${word}” cannot go into ${relPath}: ${reason}, and PalimTeX writes UTF-8, so the letters that are not plain ASCII ${come} out wrong in the PDF. ${nothing} Write them the LaTeX way, such as \\'e for é, or, to have them as they are, ${CONVERT_THE_PAPER}`,
   );
 }
 

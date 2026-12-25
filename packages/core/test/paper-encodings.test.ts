@@ -538,7 +538,7 @@ describe('accented letters in a file that has none, of a paper in another encodi
   it('are refused when suggested, in a dry run and when a session is captured', () => {
     const dir = start('latin1');
     const why =
-      /“déjà” cannot go into plain\.tex: main\.tex says \\usepackage\[latin1\]\{inputenc\}/;
+      /“déjà” cannot go into plain\.tex: main\.tex says \\usepackage\[latin1\]\{inputenc\}.*would come out wrong/;
     refusedLetters(dir, why, () => proposeRevisions(dir, agent, accents(dir)));
     refusedLetters(dir, why, () => proposeRevisions(dir, person, accents(dir)));
     refusedLetters(dir, why, () => validateProposalInputs(dir, agent, accents(dir)));
@@ -576,14 +576,32 @@ describe('accented letters in a file that has none, of a paper in another encodi
     refusedLetters(dir, /into more\.tex/, () => propose(dir, [op]));
   });
 
-  it('are refused where only another file of the paper is not UTF-8, which is named', () => {
+  it('are refused where no line names the encoding and another file is not UTF-8, which is named', () => {
     const dir = start('utf8', (at) => {
       save(at, 'main.tex', mainTex('utf8').replace('\\usepackage[utf8]{inputenc}\n', ''));
       fs.writeFileSync(path.join(at, 'results.tex'), encodeAs('latin1', 'Un café.\n'));
     });
-    refusedLetters(dir, /plain\.tex: results\.tex of the same paper is not saved as UTF-8/, () =>
-      proposeRevisions(dir, agent, accents(dir)),
+    refusedLetters(
+      dir,
+      /plain\.tex: results\.tex of the same paper is not saved as UTF-8.*could come out wrong/,
+      () => proposeRevisions(dir, agent, accents(dir)),
     );
+  });
+
+  it('go in where the paper says utf8, whatever another file of it is; that one stays as it is', () => {
+    for (const line of ['utf8', 'utf8x']) {
+      const dir = start('utf8', (at) => {
+        save(at, 'main.tex', mainTex(line));
+        fs.writeFileSync(path.join(at, 'results.tex'), encodeAs('latin1', 'Un café.\n'));
+      });
+      const before = bytes(dir, 'results.tex');
+      const [rev] = proposeRevisions(dir, agent, accents(dir)).revisions;
+      acceptRevisions(dir, person, [rev!.revisionId]);
+      expect(textOf(dir, 'plain.tex')).toContain('mots déjà vus');
+      expect(listNotUtf8Files(dir)).toEqual(['results.tex']);
+      refused(dir, ['results.tex'], () => propose(dir, [opOn(dir, 'results.tex', 'Un', 'Le')]));
+      expect(bytes(dir, 'results.tex')).toEqual(before);
+    }
   });
 
   it('go in where they belong: a UTF-8 paper, however it looks, a file that has some, a script', () => {
