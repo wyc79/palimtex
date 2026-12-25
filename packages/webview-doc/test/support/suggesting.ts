@@ -265,6 +265,20 @@ export class Suggesting {
     );
     return this.told();
   }
+  /** An agent suggests words after others. */
+  arrivesAfter(words: string, put: string): this {
+    const at = this.saved.indexOf(words) + words.length;
+    this.store(
+      [makeOp(this.saved, FILE, at, at, put, 'insert')],
+      `AGENT-${this.revisions.length + 1}`,
+    );
+    return this.told();
+  }
+  /** Another mode chosen, and Suggesting again: the text is drawn anew from what is stored. */
+  reopened(): this {
+    this.state = this.newState(this.shown.read(this.host())!);
+    return this;
+  }
   /**
    * Decided in the review list. Accepted, the view is told of it with the text it has already;
    * the new text comes a moment later, with `meanwhile` between them.

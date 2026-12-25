@@ -39,8 +39,11 @@ export interface ExtractedTrackedRun {
   drawnAt: Array<{ from: number; to: number }>;
 }
 
-/** How a stored suggestion came to be not wanted any more: by ⌘Z, or by other edits. */
-export type SettledHow = 'undone' | 'edited';
+/**
+ * How a stored suggestion came to be not wanted any more: by ⌘Z, by other edits, or because the
+ * person's own edit has another's words in it now (`taken`: that replaces it, nobody rejects it).
+ */
+export type SettledHow = 'undone' | 'edited' | 'taken';
 
 export interface SuggestingSyncPlan {
   syncOps: SuggestSyncAction[];
@@ -1251,19 +1254,18 @@ export function planSuggestingSync(
   sessionTrackedRevisionIds?: ReadonlySet<string>,
   /**
    * Not in the text: what is suggested beside it, and stored suggestions not wanted any more.
-   * `asSuggested`: the edit suggested, for one the text gives in other LaTeX.
+   * `asSuggested`: the edits suggested, for one the text gives in other LaTeX.
    */
   beside: {
     suggested?: readonly SourceOp[];
     dropped?: ReadonlyMap<string, SettledHow>;
-    asSuggested?: (op: SourceOp) => SourceOp;
+    asSuggested?: (op: SourceOp) => readonly SourceOp[];
   } = {},
 ): SuggestingSyncPlan {
   const extractedRuns = [
-    ...extractTrackedRuns(source, relPath, canonicalProj, liveDoc).map((run) => ({
-      ...run,
-      op: beside.asSuggested?.(run.op) ?? run.op,
-    })),
+    ...extractTrackedRuns(source, relPath, canonicalProj, liveDoc).flatMap((run) =>
+      (beside.asSuggested?.(run.op) ?? [run.op]).map((op) => ({ ...run, op })),
+    ),
     ...(beside.suggested ?? []).map((op) => ({ op, touchedRevisionIds: [], drawnAt: [] })),
   ];
   const ownedIds = new Set([
@@ -1299,16 +1301,32 @@ export function planSuggestingSync(
     if (opsOf(rev).length > 0 && opsOf(rev).every(stands)) matchedRevIds.add(rev.revisionId);
   }
   const stored = candidateRevs.filter((rev) => matchedRevIds.has(rev.revisionId)).flatMap(opsOf);
+  /** The edit that has the words of another's suggestion in it: the nearest one. */
+  const takenBy = new Map<string, SourceOp>();
+  for (const rev of candidateRevs) {
+    const [op] = opsOf(rev);
+    if (!op || beside.dropped?.get(rev.revisionId) !== 'taken') continue;
+    const away = (by: SourceOp) => Math.max(by.from - op.to, op.from - by.to);
+    const [nearest] = extractedRuns
+      .map((run) => run.op)
+      .filter((by) => !stored.some((other) => isSameEdit(other, by)))
+      .sort((a, b) => away(a) - away(b));
+    if (nearest) takenBy.set(rev.revisionId, nearest);
+  }
 
   for (const run of extractedRuns) {
     if (stored.some((op) => isSameEdit(op, run.op))) continue;
     const matches = candidateRevs.filter(({ revisionId, sourceOps }) => {
       if (matchedRevIds.has(revisionId)) return false;
       if (run.touchedRevisionIds.includes(revisionId)) return true;
-      return sourceOps.some(
-        (opA) =>
-          opA.relPath === relPath && rangesTouchOrOverlap(opA.from, opA.to, run.op.from, run.op.to),
-      );
+      if (takenBy.has(revisionId)) return takenBy.get(revisionId) === run.op;
+      // One only drawn over the text stays with a word typed at it, or in it: it is replaced by an
+      // edit that has all of it.
+      const isReplaced = ({ from, to }: SourceOp) =>
+        ownedIds.has(revisionId)
+          ? rangesTouchOrOverlap(from, to, run.op.from, run.op.to)
+          : from < to && run.op.from <= from && to <= run.op.to;
+      return sourceOps.some((op) => op.relPath === relPath && isReplaced(op));
     });
 
     for (const m of matches) {
@@ -1344,7 +1362,7 @@ export function planSuggestingSync(
   }
 
   for (const revId of ownedIds) {
-    if (matchedRevIds.has(revId)) continue;
+    if (matchedRevIds.has(revId) || beside.dropped?.get(revId) === 'taken') continue;
     const rev = currentRevisions.find((r) => r.revisionId === revId);
     if (rev && isChangingRevision(rev)) {
       syncOps.push({

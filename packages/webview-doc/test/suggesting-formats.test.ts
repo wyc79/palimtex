@@ -127,6 +127,11 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
       'T',
     ],
     [
+      'two changes of a paragraph with a format in another',
+      (v) => v.before('loudly').backspace().before('he slow').backspace().after('very').type('x y'),
+      'T',
+    ],
+    [
       'two paragraphs joined, and cut there again over some words',
       (v) => v.before('Every').backspace().selectFrom('oudly', 6).enter(),
       'The slow',
@@ -163,15 +168,15 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
       'typed over across its start',
       (v) => v.across('was', 'tim').type('is'),
       {
-        gets: [' > is'],
+        gets: [' > is', 'tim > '],
         once: ['was \\emph{tim > is\\emph{'],
-        plain: [' > is'],
+        plain: ['was  > is', 'tim > '],
       },
     ],
     [
       'struck across its end',
       (v) => v.across('wice', ' by').cut(),
-      { gets: ['wice} by > }'], once: [], plain: [] },
+      { gets: ['wice} by > }'], once: [' by > '], plain: ['wice > ', ' by > '] },
     ],
     [
       'bold across its start',
@@ -200,8 +205,12 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     };
     for (const [name, change] of Object.entries(pulls)) {
       const view = act(new Suggesting(paper)).others(change);
-      check(view);
-      expect([name, view.open()]).toEqual([name, stored[name]]);
+      expect([name, view.stored().open()]).toEqual([name, stored[name]]);
+      const accepted = applyOps(view.source, view.pending());
+      expect([name, openBraces(accepted)]).toEqual([name, 0]);
+      // A strike beside words put in at the edge of a format is drawn over the text.
+      if (!view.over) check(view);
+      else expect(view.over).toMatch(/^[^/]*\[-[a-z ]+-\]\{\+\+\}[^/]*$/);
     }
   });
 

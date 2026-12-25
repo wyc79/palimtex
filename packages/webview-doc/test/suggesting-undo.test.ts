@@ -423,6 +423,68 @@ describe('KF-D133 paragraphs joined, struck across and put in', () => {
     expect(agents.open()).toEqual(['noon. > noon.\n\nIt sang. more']);
   });
 
+  it('words moved to another block are stored once, however the page is drawn anew', () => {
+    const item =
+      'Before it.\n\n\\begin{itemize}\n  \\item One pot\n  \\item Two pans\n\\end{itemize}\n';
+    const heading = 'Before it.\n\n\\section{Results}\n\nOne pot sang.\n\nTwo pans.\n';
+    for (const [paper, moved] of [
+      [
+        `${item}\nThe end came late.\n`,
+        'One pot\n\n\\begin{itemize}\n  \\item Two x pans\n\\end{itemize}',
+      ],
+      [`${heading}\nThe end came late.\n`, '\\section{ResultsOne pot sang.}\n\nTwo x pans.'],
+    ] as const) {
+      for (const [name, drawAnew] of [
+        ['another mode and back', (view: Suggesting) => view.reopened()],
+        ['⌘Z ⌘Y', (view: Suggesting) => view.undo().redo()],
+        ['a pull', (view: Suggesting) => view.others(['late', 'soon'])],
+      ] as const) {
+        const view = new Suggesting(paper).before('One pot').backspace().stored();
+        drawAnew(view).after('Two').type(' x');
+        const end = `The end came ${name === 'a pull' ? 'soon' : 'late'}.`;
+        expect([name, accepted(view)]).toEqual([name, `Before it.\n\n${moved}\n\n${end}\n`]);
+        // Not in one place as if it were in both.
+        expect(view.paragraphs.filter((words) => words.includes('One pot'))).toHaveLength(1);
+      }
+    }
+  });
+
+  it('⌘Z and ⌘Y never reject an agent’s suggestion whose words are in one’s own now', () => {
+    for (const [name, act] of [
+      ['⌘Z', (view: Suggesting) => view.after('kettle').type('s').undo()],
+      ['⌘Z ⌘Y', (view: Suggesting) => view.undo().redo()],
+    ] as const) {
+      const view = new Suggesting(PAPER).arrivesAfter('The', ' big').before('Every').backspace();
+      act(view).stored();
+      expect([name, view.settled]).toEqual([name, []]);
+      expect(view.revisions[0]!.status).toBe('superseded');
+      expect(accepted(view)).toBe(
+        `${FIRST.replace('slow', 'big slow')}${SECOND}\n\nA third line.\n`,
+      );
+    }
+  });
+
+  it('a strike over two paragraphs stays when a word is typed at it, or in it', () => {
+    const struck = 'at noon.\n\nEvery station';
+    const own = (view: Suggesting) => view.across('at noon', 'station').cut().stored().reopened();
+    const agents = (view: Suggesting) => view.arrives([struck, '']);
+    for (const strike of [own, agents]) {
+      for (const place of [
+        (view: Suggesting) => view.before('at noon'),
+        (view: Suggesting) => view.after('noon.'),
+        (view: Suggesting) => view.after('station'),
+      ]) {
+        const view = place(strike(new Suggesting(PAPER)))
+          .type('X')
+          .stored();
+        expect(view.open().sort()).toEqual([' > X', `${struck} > `].sort());
+      }
+    }
+    const joined = new Suggesting(PAPER).before('Every').backspace().stored();
+    joined.arrives(['boiled', 'sang']).after('noon.').type('X').stored();
+    expect(joined.open().sort()).toEqual([' > X', '\n\n > ', 'boiled > sang'].sort());
+  });
+
   it('⌘Z after Backspace at the start of a list leaves the list as it was (I-1)', () => {
     const list = '\\begin{itemize}\n  \\item One \\textbf{bold} item\n  \\item Two\n\\end{itemize}';
     for (const isStoredFirst of [false, true]) {
