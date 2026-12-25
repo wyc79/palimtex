@@ -22,6 +22,7 @@ import {
 import { computeProposalFingerprint } from '../revisions/index.js';
 import {
   type LeftoverBuildFolder,
+  leftoverBuildFolderSteps,
   listLeftoverBuildFolders,
   removeLeftoverBuildFolders,
 } from '../project/scratch.js';
@@ -34,11 +35,11 @@ import {
   type BuildInputEntry,
   type ProjectFileReader,
 } from '../snapshots/index.js';
-import { type BlobEntry, blobsDir, listBlobs } from '../snapshots/blobs.js';
+import { type BlobEntry, blobListSteps, blobsDir } from '../snapshots/blobs.js';
 import { checkpointHoldings } from '../snapshots/checkpoints.js';
 import {
+  dailyTextVersionSteps,
   dailyVersionsDir,
-  listDailyTextVersions,
   partitionDailyTextVersions,
   removeDailyTextVersion,
 } from '../snapshots/daily.js';
@@ -58,6 +59,17 @@ import { OLDER_DEFAULT_RENDER_DIR } from '../project/layout.js';
 import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
+import {
+  type FileSteps,
+  existsLook,
+  oneLook,
+  readDirLook,
+  readTextLook,
+  runFileSteps,
+  runFileStepsAsync,
+  statLook,
+  tryLooks,
+} from '../util/file-steps.js';
 import {
   type PdfBuildRecord,
   type PdfBuildReservation,
@@ -355,10 +367,31 @@ export function readPdfBuildPointer(
   rootTex: string,
   buildType: PdfBuildType,
 ): PdfBuildPointer | null {
-  const target = pointerPath(path.resolve(root), rootTex, buildType);
-  if (!fs.existsSync(target)) return null;
+  const [pointer] = runFileSteps(buildPointerSteps(path.resolve(root), [{ rootTex, buildType }]));
+  return pointer ?? null;
+}
+
+/** The current PDF recorded for each document and build type; null where there is none. */
+function* buildPointerSteps(
+  root: string,
+  streams: Array<{ rootTex: string; buildType: PdfBuildType }>,
+): FileSteps<Array<PdfBuildPointer | null>> {
+  const texts = yield* tryLooks(
+    streams.map(({ rootTex, buildType }) => readTextLook(pointerPath(root, rootTex, buildType))),
+  );
+  return streams.map(({ rootTex, buildType }, index) =>
+    parseBuildPointer(texts[index], rootTex, buildType),
+  );
+}
+
+function parseBuildPointer(
+  text: string | undefined,
+  rootTex: string,
+  buildType: PdfBuildType,
+): PdfBuildPointer | null {
+  if (text === undefined) return null;
   try {
-    const pointer = JSON.parse(fs.readFileSync(target, 'utf8')) as PdfBuildPointer;
+    const pointer = JSON.parse(text) as PdfBuildPointer;
     if (
       pointer.schemaVersion !== ARCHIVE_SCHEMA_VERSION ||
       pointer.streamKey !== pdfBuildStreamKey(rootTex, buildType) ||
@@ -982,14 +1015,24 @@ function normalizeNow(value?: string): string {
 }
 
 function artifactBytes(root: string, build: PdfBuildRecord): number {
-  let bytes = 0;
-  for (const relPath of [build.artifacts.pdfRelPath, build.artifacts.synctexRelPath]) {
-    if (!relPath) continue;
-    try {
-      bytes += fs.statSync(fromProjectRel(root, relPath)).size;
-    } catch {
-      // Missing artifacts contribute no current disk bytes.
-    }
+  return runFileSteps(artifactByteSteps(root, [build])).get(build.buildId)!;
+}
+
+/** Each build's size on disk (PDF and SyncTeX), from the file listing: nothing is opened. */
+function* artifactByteSteps(
+  root: string,
+  builds: PdfBuildRecord[],
+): FileSteps<Map<string, number>> {
+  const files = builds.flatMap((build) =>
+    [build.artifacts.pdfRelPath, build.artifacts.synctexRelPath]
+      .filter((relPath): relPath is string => Boolean(relPath))
+      .map((relPath) => ({ buildId: build.buildId, file: fromProjectRel(root, relPath) })),
+  );
+  const stats = yield* tryLooks(files.map(({ file }) => statLook(file)));
+  const bytes = new Map(builds.map((build) => [build.buildId, 0]));
+  for (const [index, { buildId }] of files.entries()) {
+    // Missing artifacts contribute no current disk bytes.
+    bytes.set(buildId, bytes.get(buildId)! + (stats[index]?.size ?? 0));
   }
   return bytes;
 }
@@ -1028,13 +1071,20 @@ function viewerLeasePath(root: string, leaseId: string): string {
 }
 
 function readViewerLeases(root: string): ViewerLease[] {
+  return runFileSteps(viewerLeaseSteps(root));
+}
+
+function* viewerLeaseSteps(root: string): FileSteps<ViewerLease[]> {
   const dir = viewerLeaseDir(root);
-  if (!fs.existsSync(dir)) return [];
+  if (!(yield* oneLook(existsLook(dir)))) return [];
+  const names = (yield* oneLook(readDirLook(dir)))
+    .map((entry) => entry.name)
+    .filter((name) => /^[0-9a-f-]{36}\.json$/i.test(name));
   const leases: ViewerLease[] = [];
-  for (const name of fs.readdirSync(dir)) {
-    if (!/^[0-9a-f-]{36}\.json$/i.test(name)) continue;
+  for (const text of yield* tryLooks(names.map((name) => readTextLook(path.join(dir, name))))) {
+    if (text === undefined) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as ViewerLease;
+      const parsed = JSON.parse(text) as ViewerLease;
       if (
         parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION &&
         typeof parsed.leaseId === 'string' &&
@@ -1374,6 +1424,31 @@ function buildPdfArchiveCleanupPlan(
   leases: ViewerLease[],
   leftoverWorkFolders: LeftoverBuildFolder[],
 ): PdfArchiveCleanupPlan {
+  return runFileSteps(
+    buildCleanupPlanSteps(
+      absRoot,
+      now,
+      state,
+      events,
+      config,
+      leases,
+      leftoverWorkFolders,
+      runFileSteps(artifactByteSteps(absRoot, [...state.pdfBuilds.values()])),
+    ),
+  );
+}
+
+/** Which builds the keep rules protect, and why; `bytes`: each build's size on disk. */
+function* buildCleanupPlanSteps(
+  absRoot: string,
+  now: string,
+  state: ProjectedState,
+  events: PalimtexEvent[],
+  config: PalimtexConfig,
+  leases: ViewerLease[],
+  leftoverWorkFolders: LeftoverBuildFolder[],
+  bytes: Map<string, number>,
+): FileSteps<PdfArchiveCleanupPlan> {
   const nowMs = Date.parse(now);
   const builds = [...state.pdfBuilds.values()];
   const reasons = new Map(builds.map((build) => [build.buildId, [] as PdfBuildProtectionReason[]]));
@@ -1442,14 +1517,17 @@ function buildPdfArchiveCleanupPlan(
     addReason(reasons, kept.buildId, { kind: 'daily_canonical_retention' });
   }
 
+  // One pointer per document and build type, however many builds it has.
+  const documentOf = (build: PdfBuildRecord) => ({
+    rootTex: build.projectRootTex ?? build.rootTex,
+    buildType: build.buildType,
+  });
+  const documents = new Map(builds.map((build) => [JSON.stringify(documentOf(build)), build]));
+  const pointers = yield* buildPointerSteps(absRoot, [...documents.values()].map(documentOf));
+  const currentOf = new Map([...documents.keys()].map((key, i) => [key, pointers[i]?.buildId]));
   for (const build of builds) {
     if (build.pinned) addReason(reasons, build.buildId, { kind: 'pinned' });
-    const pointer = readPdfBuildPointer(
-      absRoot,
-      build.projectRootTex ?? build.rootTex,
-      build.buildType,
-    );
-    if (pointer?.buildId === build.buildId) {
+    if (currentOf.get(JSON.stringify(documentOf(build))) === build.buildId) {
       addReason(reasons, build.buildId, { kind: 'current_pointer' });
     }
   }
@@ -1506,7 +1584,7 @@ function buildPdfArchiveCleanupPlan(
       const buildReasons = reasons.get(build.buildId)!;
       return {
         buildId: build.buildId,
-        bytes: artifactBytes(absRoot, build),
+        bytes: bytes.get(build.buildId)!,
         reasons: buildReasons,
         eligible: build.artifactLifecycle === 'retained' && buildReasons.length === 0,
       };
@@ -1528,28 +1606,63 @@ export function planPdfArchiveCleanup(
   root: string,
   options: { now?: string } = {},
 ): PdfArchiveCleanupPlan {
-  const absRoot = path.resolve(root);
+  return runFileSteps(cleanupPlanSteps(path.resolve(root), options));
+}
+
+/** The PDFs the archive keeps, and what every archived file takes on disk. */
+interface StoredPdfs {
+  builds: number;
+  bytes: number;
+}
+
+/**
+ * {@link planPdfArchiveCleanup} without blocking the caller's thread (the extension host): only
+ * the config and the event log are read at once. `onStored` is told how many PDFs are kept and
+ * their size first, before what can be removed is worked out; `signal` stops it.
+ */
+export function planPdfArchiveCleanupAsync(
+  root: string,
+  options: {
+    now?: string;
+    signal?: AbortSignal;
+    onStored?: (stored: StoredPdfs) => void;
+  } = {},
+): Promise<PdfArchiveCleanupPlan> {
+  return runFileStepsAsync(cleanupPlanSteps(path.resolve(root), options), options.signal);
+}
+
+function* cleanupPlanSteps(
+  absRoot: string,
+  options: { now?: string; onStored?: (stored: StoredPdfs) => void },
+): FileSteps<PdfArchiveCleanupPlan> {
   const now = normalizeNow(options.now);
   const config = ensureProjectIdentity(absRoot);
   const { events } = readEvents(absRoot);
   const state = projectState(events);
-  const plan = buildPdfArchiveCleanupPlan(
+  const builds = [...state.pdfBuilds.values()];
+  const bytes = yield* artifactByteSteps(absRoot, builds);
+  options.onStored?.({
+    builds: builds.filter((build) => build.artifactLifecycle === 'retained').length,
+    bytes: [...bytes.values()].reduce((sum, size) => sum + size, 0),
+  });
+  const plan = yield* buildCleanupPlanSteps(
     absRoot,
     now,
     state,
     events,
     config,
-    readViewerLeases(absRoot),
-    listLeftoverBuildFolders(absRoot),
+    yield* viewerLeaseSteps(absRoot),
+    yield* leftoverBuildFolderSteps(absRoot),
+    bytes,
   );
-  const usage = snapshotsInUse(
+  const usage = yield* snapshotsInUse(
     absRoot,
     state,
     new Set(plan.protectedBuilds.map((item) => item.buildId)),
     config.retention!,
     now,
   );
-  const unused = unusedSnapshotStorage(absRoot, usage.needed, now);
+  const unused = yield* unusedSnapshotStorage(absRoot, usage.needed, now);
   const unusedBlobs = unused.blobs.filter((blob) => blob.sha256);
   return {
     ...plan,
@@ -1654,9 +1767,10 @@ interface SnapshotCleanup {
 }
 
 /** The blob digests a manifest names (read without its checks, so one that fails them keeps its blobs). */
-function manifestBlobDigests(manifestPath: string): string[] {
+function manifestBlobDigests(manifestText: string | undefined): string[] {
+  if (manifestText === undefined) return [];
   try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+    const manifest = JSON.parse(manifestText) as {
       files?: Array<{ sha256?: unknown }>;
       binaryFiles?: Array<{ sha256?: unknown }>;
     };
@@ -1669,11 +1783,10 @@ function manifestBlobDigests(manifestPath: string): string[] {
 }
 
 /** The snapshot folders stored (`palimtex/snapshots/SRC-…`). */
-function storedSnapshotIds(root: string): string[] {
+function* storedSnapshotIds(root: string): FileSteps<string[]> {
   const dir = path.join(root, 'palimtex', 'snapshots');
-  if (!fs.existsSync(dir)) return [];
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
+  if (!(yield* oneLook(existsLook(dir)))) return [];
+  return (yield* oneLook(readDirLook(dir)))
     .filter((entry) => entry.isDirectory() && /^SRC-[a-f0-9]{64}$/.test(entry.name))
     .map((entry) => entry.name);
 }
@@ -1683,27 +1796,22 @@ function storedSnapshotIds(root: string): string[] {
  * (and interrupted temporary writes) no needed manifest names, once past their hour. The plan
  * counts these; cleanup removes them.
  */
-function unusedSnapshotStorage(
+function* unusedSnapshotStorage(
   root: string,
   needed: Set<string>,
   now: string,
-): { snapshotIds: string[]; blobs: BlobEntry[] } {
+): FileSteps<{ snapshotIds: string[]; blobs: BlobEntry[] }> {
   const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
-  const referenced = new Set<string>();
-  const snapshotIds: string[] = [];
-  for (const snapshotId of storedSnapshotIds(root)) {
-    if (!needed.has(snapshotId)) {
-      snapshotIds.push(snapshotId);
-      continue;
-    }
-    for (const digest of manifestBlobDigests(
-      path.join(snapshotsDir, snapshotId, 'manifest.json'),
-    )) {
-      referenced.add(digest);
-    }
-  }
+  const stored = yield* storedSnapshotIds(root);
+  const snapshotIds = stored.filter((snapshotId) => !needed.has(snapshotId));
+  const manifests = yield* tryLooks(
+    stored
+      .filter((snapshotId) => needed.has(snapshotId))
+      .map((snapshotId) => readTextLook(path.join(snapshotsDir, snapshotId, 'manifest.json'))),
+  );
+  const referenced = new Set(manifests.flatMap(manifestBlobDigests));
   const nowMs = Date.parse(now);
-  const { blobs, temporary } = listBlobs(root);
+  const { blobs, temporary } = yield* blobListSteps(root);
   return {
     snapshotIds: snapshotIds.sort(),
     blobs: [...blobs, ...temporary].filter(
@@ -1717,13 +1825,13 @@ function unusedSnapshotStorage(
  * The snapshots in use: those of kept (or protected) builds, of the daily text versions cleanup
  * keeps and of live checkpoints, with the daily versions split into kept and expired.
  */
-function snapshotsInUse(
+function* snapshotsInUse(
   root: string,
   state: ProjectedState,
   protectedBuildIds: Set<string>,
   retention: ArchiveRetentionSettings,
   now: string,
-): { needed: Set<string>; daily: ReturnType<typeof partitionDailyTextVersions> } {
+): FileSteps<{ needed: Set<string>; daily: ReturnType<typeof partitionDailyTextVersions> }> {
   const needed = new Set<string>();
   for (const build of state.pdfBuilds.values()) {
     if (build.artifactLifecycle === 'retained' || protectedBuildIds.has(build.buildId)) {
@@ -1737,7 +1845,7 @@ function snapshotsInUse(
     }
   }
   const daily = partitionDailyTextVersions(
-    listDailyTextVersions(root),
+    yield* dailyTextVersionSteps(root),
     retention.dailyTextVersionDays,
     new Date(now),
   );
@@ -1775,13 +1883,15 @@ function cleanOrphanedSnapshots(
   return withEventLock(
     root,
     () => {
-      const { needed, daily } = snapshotsInUse(root, state, protectedBuildIds, retention, now);
+      const { needed, daily } = runFileSteps(
+        snapshotsInUse(root, state, protectedBuildIds, retention, now),
+      );
       for (const version of daily.expired) {
         removeDailyTextVersion(root, version);
         result.removedDailyVersions.push({ rootTex: version.rootTex, date: version.date });
       }
 
-      const unused = unusedSnapshotStorage(root, needed, now);
+      const unused = runFileSteps(unusedSnapshotStorage(root, needed, now));
       for (const snapshotId of unused.snapshotIds) {
         const target = path.join(snapshotsDir, snapshotId);
         const realTarget = fs.realpathSync(target);
