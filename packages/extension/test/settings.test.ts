@@ -12,10 +12,12 @@ import {
   captureSourceSnapshot,
   createComment,
   ensureProjectIdentity,
+  getPdfArchiveStats,
   getSourceSnapshot,
   initProject,
   listCheckpoints,
   listDailyTextVersions,
+  listPdfBuilds,
   listProjectRoots,
   planPdfArchiveCleanup,
   publishPdfBuild,
@@ -26,14 +28,21 @@ import {
   setProjectRoots,
   takeAutomaticCheckpoint,
 } from '@palimtex/core';
-import type { SettingsState, SettingsWebviewToHostMessage } from '../src/settings/protocol.js';
+import type {
+  SettingsArchiveCounts,
+  SettingsState,
+  SettingsWebviewToHostMessage,
+} from '../src/settings/protocol.js';
 
 const ui = vi.hoisted(() => ({
   panels: [] as Array<{
-    posted: Array<{ type: string; state: unknown }>;
+    posted: Array<{ type: string; state?: unknown; counts?: unknown }>;
     send: (msg: unknown) => Promise<void>;
     html: () => string;
+    close: () => void;
   }>,
+  /** Set: a message reaches the page only once this resolves. */
+  delivery: undefined as Promise<void> | undefined,
   config: new Map<string, unknown>(),
   updates: [] as Array<{ key: string; value: unknown; target: unknown }>,
   warnings: [] as string[],
@@ -51,6 +60,39 @@ const archive = vi.hoisted(() => ({
   /** Runs inside the cleanup's final check, as another window protecting a PDF right then would. */
   duringCleanup: undefined as (() => void) | undefined,
 }));
+
+/** Every file operation in order, with the messages posted to the page between them (KF D124). */
+const files = vi.hoisted(() => ({
+  log: [] as Array<{ op: string; file: string }>,
+  /** Makes an operation fail, as an unreadable file or folder would. */
+  fails: undefined as ((op: string, file: string) => boolean) | undefined,
+}));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  type Call = (...args: unknown[]) => unknown;
+  const recorded = (from: object, prefix = '') =>
+    Object.fromEntries(
+      Object.entries(from)
+        .filter(([name, fn]) => typeof fn === 'function' && /^[a-z]/.test(name))
+        .map(([name, fn]) => {
+          const op = prefix + name;
+          const call: Call = (...args) => {
+            const file = String(args[0]);
+            files.log.push({ op, file });
+            if (files.fails?.(op, file)) {
+              throw Object.assign(new Error(`EACCES: permission denied, ${op}`), {
+                code: 'EACCES',
+              });
+            }
+            return (fn as Call)(...args);
+          };
+          return [name, Object.assign(call, fn)];
+        }),
+    );
+  const promises = { ...actual.promises, ...recorded(actual.promises, 'promises.') };
+  const patched = { ...actual, ...recorded(actual), promises };
+  return { ...patched, default: patched };
+});
 
 vi.mock('@palimtex/core', async (importOriginal) => {
   const core = await importOriginal<typeof import('@palimtex/core')>();
@@ -101,7 +143,8 @@ vi.mock('vscode', () => {
     window: {
       createWebviewPanel: () => {
         let handler: ((msg: unknown) => Promise<void>) | undefined;
-        const posted: Array<{ type: string; state: unknown }> = [];
+        let closed = () => {};
+        const posted: Array<{ type: string; state?: unknown; counts?: unknown }> = [];
         const panel = {
           webview: {
             html: '',
@@ -112,12 +155,17 @@ vi.mock('vscode', () => {
               handler = fn;
               return { dispose() {} };
             },
-            postMessage: async (msg: { type: string; state: unknown }) => {
+            postMessage: async (msg: { type: string }) => {
               posted.push(msg);
+              files.log.push({ op: 'posted', file: msg.type });
+              await ui.delivery;
               return true;
             },
           },
-          onDidDispose: () => ({ dispose() {} }),
+          onDidDispose: (fn: () => void) => {
+            closed = fn;
+            return { dispose() {} };
+          },
           reveal() {},
           dispose() {},
           title: '',
@@ -126,9 +174,11 @@ vi.mock('vscode', () => {
           posted,
           send: async (msg) => handler?.(msg),
           html: () => panel.webview.html,
+          close: () => closed(),
         });
         return panel;
       },
+      createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
       showWarningMessage: async (message: string) => {
         ui.warnings.push(message);
         return ui.warningAnswers.shift();
@@ -172,6 +222,8 @@ beforeEach(() => {
   ui.executedArgs.length = 0;
   ui.app = undefined;
   ui.opened.length = 0;
+  ui.delivery = undefined;
+  files.fails = undefined;
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -189,18 +241,31 @@ function project(): string {
   return dir;
 }
 
-async function open(dir: string) {
+type Counted = Extract<SettingsArchiveCounts, { keptBuilds: number }>;
+
+function openPage(dir: string) {
   openSettingsPanel(dir, {
     extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
     resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
     authorFallback: () => 'os-user',
   });
   const panel = ui.panels.at(-1)!;
-  await panel.send({ type: 'settings.ready' });
-  const state = () =>
-    panel.posted.filter((m) => m.type === 'settings.state').at(-1)!.state as SettingsState;
+  /** What the page shows: its last state, with the counts that came after it put in. */
+  const state = () => {
+    const at = panel.posted.map((m) => m.type).lastIndexOf('settings.state');
+    const shown = panel.posted[at]!.state as SettingsState;
+    const counted = panel.posted.slice(at).filter((m) => m.type === 'settings.archiveCounts');
+    const archive = { ...shown.archive, ...(counted.at(-1)?.counts as object) };
+    return { ...shown, archive: archive as SettingsState['archive'] & Counted };
+  };
   const send = (msg: SettingsWebviewToHostMessage) => panel.send(msg);
   return { panel, state, send };
+}
+
+async function open(dir: string) {
+  const page = openPage(dir);
+  await page.send({ type: 'settings.ready' });
+  return page;
 }
 
 let builds = 0;
@@ -585,5 +650,176 @@ describe('KF-D119 "TeX is missing" on the Settings page', () => {
     expect(state().tex).toBeUndefined();
     expect(state().error).toBeUndefined();
     expect(ui.executed).not.toContain('palimtex.app.texMissing');
+  });
+});
+
+describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
+  /** The operations since `from`: all of them, and those before the page's first content. */
+  const since = (from: number) => {
+    const all = files.log.slice(from);
+    const shown = all.findIndex((entry) => entry.op === 'posted');
+    return { all, beforeShown: all.slice(0, shown) };
+  };
+  const opened = (log: typeof files.log) =>
+    log.filter(
+      ({ op, file }) =>
+        file.endsWith('.pdf') && /^(promises\.)?(read|open|copy|cp|createReadStream)/.test(op),
+    );
+  const inStore = (log: typeof files.log) =>
+    log.filter(({ op, file }) => op !== 'posted' && file.includes(path.join('build', 'archive')));
+  const messages = (panel: { posted: Array<{ type: string }> }) => panel.posted.map((m) => m.type);
+  const storedPdf = (dir: string, index: number) =>
+    path.join(dir, ...listPdfBuilds(dir)[index]!.artifacts.pdfRelPath!.split('/'));
+
+  it('KF-D124: the page shows before any stored PDF is looked at, and none is opened to count them', async () => {
+    const dir = project();
+    for (let i = 0; i < 6; i += 1) publishCopy(dir);
+    const stats = getPdfArchiveStats(dir);
+    const from = files.log.length;
+    const { state, panel } = await open(dir);
+    const { all, beforeShown } = since(from);
+    expect(opened(all)).toEqual([]);
+    expect(inStore(beforeShown)).toEqual([]);
+    // The settings first, without the numbers; then the numbers, as the archive command has them.
+    expect(messages(panel)).toEqual(['settings.state', 'settings.archiveCounts']);
+    const first = panel.posted[0]!.state as SettingsState;
+    expect(first.archive).toMatchObject({ recentBuilds: 10, cleanup: 'automatic' });
+    expect(first.archive).not.toHaveProperty('keptBuilds');
+    expect(first.documents).toHaveLength(3);
+    expect(stats).toMatchObject({ retainedBuilds: 6, availableBuilds: 6 });
+    expect(state().archive).toMatchObject({
+      keptBuilds: stats.retainedBuilds,
+      keptBytes: stats.bytes,
+      removableBuilds: 5,
+    });
+  });
+
+  it('KF-D124 v1: a changed setting is shown again the same way, without opening a PDF', async () => {
+    const dir = project();
+    for (let i = 0; i < 3; i += 1) publishCopy(dir);
+    const { state, send, panel } = await open(dir);
+    for (const change of [
+      { type: 'settings.archive', key: 'recentBuilds', value: 4 },
+      { type: 'settings.personal', key: 'authorName', value: 'Reviewer A' },
+      { type: 'settings.documentHistory', path: SUPP, history: 'latest-only' },
+    ] satisfies SettingsWebviewToHostMessage[]) {
+      const from = files.log.length;
+      panel.posted.length = 0;
+      await send(change);
+      const { all, beforeShown } = since(from);
+      expect(opened(all)).toEqual([]);
+      expect(inStore(beforeShown)).toEqual([]);
+      expect(messages(panel)).toEqual(['settings.state', 'settings.archiveCounts']);
+      expect(state().archive).toMatchObject({ recentBuilds: 4, keptBuilds: 3, removableBuilds: 2 });
+    }
+  });
+
+  it('KF-D124 v2: with many stored PDFs the page takes no more file operations to show than with one', async () => {
+    const operationsToShow = async (stored: number) => {
+      const dir = project();
+      for (let i = 0; i < stored; i += 1) publishCopy(dir);
+      const from = files.log.length;
+      const { state } = await open(dir);
+      expect(state().archive.keptBuilds).toBe(stored);
+      const { all, beforeShown } = since(from);
+      expect(opened(all)).toEqual([]);
+      return beforeShown.length;
+    };
+    expect(await operationsToShow(25)).toBe(await operationsToShow(1));
+  });
+
+  it('KF-D124 v3: a PDF that cannot be read, a damaged one and a missing one are counted as before', async () => {
+    const dir = project();
+    for (let i = 0; i < 4; i += 1) publishCopy(dir);
+    const unreadable = storedPdf(dir, 0);
+    fs.writeFileSync(storedPdf(dir, 1), 'cut off');
+    fs.rmSync(storedPdf(dir, 2));
+    files.fails = (op, file) => file === unreadable && /read|open/i.test(op);
+    // The archive command still reads every PDF and says which are damaged.
+    const stats = getPdfArchiveStats(dir);
+    expect(stats).toMatchObject({ availableBuilds: 1, missingBuilds: 1, corruptBuilds: 2 });
+    const { state } = await open(dir);
+    expect(state().error).toBeUndefined();
+    expect(state().archive).toMatchObject({
+      keptBuilds: stats.retainedBuilds,
+      keptBytes: stats.bytes,
+    });
+    expect(stats.retainedBuilds).toBe(4);
+  });
+
+  it('KF-D124 v4: a setting changed before the PDFs are counted is saved and shown, and they are counted once', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    let deliver = () => {};
+    ui.delivery = new Promise((resolve) => (deliver = resolve));
+    const { panel, state, send } = openPage(dir);
+    const ready = send({ type: 'settings.ready' });
+    const changed = send({ type: 'settings.archive', key: 'cleanup', value: 'manual' });
+    await vi.waitFor(() => expect(messages(panel)).toHaveLength(2));
+    expect(ensureProjectIdentity(dir).retention!.cleanup).toBe('manual');
+    expect(state().archive.cleanup).toBe('manual');
+    expect(state().archive).not.toHaveProperty('keptBuilds');
+    deliver();
+    await Promise.all([ready, changed]);
+    expect(messages(panel)).toEqual(['settings.state', 'settings.state', 'settings.archiveCounts']);
+    expect(state().archive).toMatchObject({ cleanup: 'manual', keptBuilds: 2, removableBuilds: 1 });
+  });
+
+  it('KF-D124 v5: PDFs that cannot be counted leave the page working and say why', async () => {
+    const dir = project();
+    publishCopy(dir);
+    files.fails = (op, file) => op === 'readdirSync' && file.endsWith('snapshots');
+    const { state, send } = await open(dir);
+    expect(state().documents).toHaveLength(3);
+    expect(state().archive).toMatchObject({
+      countError: 'EACCES: permission denied, readdirSync',
+    });
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 3 });
+    expect(state().archive.recentBuilds).toBe(3);
+    // Readable again, the next change counts them.
+    files.fails = undefined;
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 5 });
+    expect(state().archive).toMatchObject({ recentBuilds: 5, keptBuilds: 1 });
+    expect(state().archive).not.toHaveProperty('countError');
+  });
+
+  it('KF-D124 v6: numbers a change made wrong are not shown while counting again; others stay', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { panel, send } = await open(dir);
+    const shownFirst = async (change: SettingsWebviewToHostMessage) => {
+      panel.posted.length = 0;
+      await send(change);
+      return (panel.posted[0]!.state as SettingsState).archive;
+    };
+    expect(
+      await shownFirst({ type: 'settings.personal', key: 'authorName', value: 'Reviewer A' }),
+    ).toMatchObject({ keptBuilds: 2, removableBuilds: 1 });
+    expect(
+      await shownFirst({ type: 'settings.archive', key: 'recentBuilds', value: 2 }),
+    ).not.toHaveProperty('keptBuilds');
+    // Cancelled, nothing changed; removed, the old numbers are gone at once.
+    ui.warningAnswers.push(undefined);
+    expect(await shownFirst({ type: 'settings.cleanUpNow' })).toMatchObject({ keptBuilds: 2 });
+    ui.warningAnswers.push('Remove');
+    expect(await shownFirst({ type: 'settings.cleanUpNow' })).not.toHaveProperty('keptBuilds');
+  });
+
+  it('KF-D124 v7: Settings closed before the PDFs are counted counts nothing', async () => {
+    const dir = project();
+    publishCopy(dir);
+    let deliver = () => {};
+    ui.delivery = new Promise((resolve) => (deliver = resolve));
+    const { panel, send } = openPage(dir);
+    const ready = send({ type: 'settings.ready' });
+    await vi.waitFor(() => expect(messages(panel)).toEqual(['settings.state']));
+    const from = files.log.length;
+    panel.close();
+    deliver();
+    await ready;
+    expect(messages(panel)).toEqual(['settings.state']);
+    expect(files.log.slice(from)).toEqual([]);
   });
 });

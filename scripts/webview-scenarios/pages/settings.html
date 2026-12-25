@@ -466,6 +466,82 @@
         },
       );
 
+      // The page shows before its stored PDFs are counted (KF D124): no numbers in the state.
+      const uncounted = () => {
+        const state = baseState();
+        for (const key of Object.keys(state.archive)) {
+          if (/^(kept|removable)/.test(key)) delete state.archive[key];
+        }
+        return state;
+      };
+      const count = (counts) =>
+        window.dispatchEvent(
+          new MessageEvent('message', { data: { type: 'settings.archiveCounts', counts } }),
+        );
+      const counts = {
+        keptBuilds: 6,
+        keptBytes: 8_600_000,
+        removableBuilds: 2,
+        removableBytes: 2_800_000,
+        removableOther: '',
+      };
+      const stats = () => app.querySelector('.ptx-stats').textContent;
+
+      scenario(
+        'KF-D124 v8: the page shows with its PDFs not counted yet and says so; the numbers fill in, and Clean Up Now with them',
+        async () => {
+          clearPosted();
+          show(uncounted());
+          check(rows().length === 3, `rows: ${rows().length}`);
+          check(stats() === 'Counting stored PDFs…', stats());
+          check(button(app, 'Clean Up Now').disabled, 'offered before anything is counted');
+          count(counts);
+          check(stats() === '6 PDFs · 8.2 MB · 2 removable (2.7 MB)', stats());
+          button(app, 'Clean Up Now').click();
+          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
+          count({ ...counts, removableBuilds: 0, removableBytes: 0 });
+          check(stats() === '6 PDFs · 8.2 MB · none removable', stats());
+          check(button(app, 'Clean Up Now').disabled, 'nothing to remove: should be disabled');
+        },
+      );
+
+      scenario(
+        'KF-D124 v9: a setting changed and a name half typed while the PDFs are counted stay when the numbers arrive',
+        async () => {
+          clearPosted();
+          show(uncounted());
+          const mode = app.querySelector('select[aria-label="Cleanup"]');
+          change(mode, 'manual');
+          check(posted('settings.archive')[0]?.value === 'manual', 'the change was not sent');
+          const name = app.querySelector('input[placeholder="reviewer"]');
+          name.focus();
+          document.execCommand('insertText', false, 'Review');
+          count(counts);
+          check(stats().startsWith('6 PDFs'), stats());
+          check(mode.isConnected && mode.value === 'manual', `cleanup: ${mode.value}`);
+          check(
+            name.isConnected && document.activeElement === name && name.value === 'Review',
+            `typed: ${name.value}`,
+          );
+        },
+      );
+
+      scenario(
+        'KF-D124 v10: PDFs that cannot be counted: the page works and says why, and Clean Up Now is off',
+        async () => {
+          clearPosted();
+          show(uncounted());
+          count({ countError: 'EACCES: permission denied' });
+          check(
+            stats() === 'The stored PDFs could not be counted: EACCES: permission denied',
+            stats(),
+          );
+          check(button(app, 'Clean Up Now').disabled, 'offered without a count');
+          change(role(rows()[1]), 'main');
+          check(posted('settings.documentRole').length === 1, 'the page does not save');
+        },
+      );
+
       await finish();
     </script>
   </body>

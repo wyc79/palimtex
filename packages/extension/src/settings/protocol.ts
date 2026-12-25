@@ -32,6 +32,25 @@ export interface SettingsCheckpointRow {
   documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' }>;
 }
 
+/**
+ * What the PDF archive holds and what Clean Up Now would remove. Counted only once the page shows,
+ * from the file listing (KF D124): without `keptBuilds` they are still being counted, or could not
+ * be (`countError` says why).
+ */
+export type SettingsArchiveCounts =
+  | {
+      keptBuilds: number;
+      keptBytes: number;
+      removableBuilds: number;
+      removableBytes: number;
+      /**
+       * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
+       * uses), in words; empty when nothing.
+       */
+      removableOther: string;
+    }
+  | { keptBuilds?: undefined; countError?: string };
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -44,16 +63,7 @@ export interface SettingsState {
     /** Days each document keeps its daily text versions. */
     dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
-    keptBuilds: number;
-    keptBytes: number;
-    removableBuilds: number;
-    removableBytes: number;
-    /**
-     * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
-     * uses), in words; empty when nothing.
-     */
-    removableOther: string;
-  };
+  } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {
     list: SettingsCheckpointRow[];
@@ -87,7 +97,10 @@ export interface SettingsState {
   notice?: string;
 }
 
-export type SettingsHostToWebviewMessage = { type: 'settings.state'; state: SettingsState };
+export type SettingsHostToWebviewMessage =
+  | { type: 'settings.state'; state: SettingsState }
+  /** The counts, after the state they belong to; everything else on the page stays as it is. */
+  | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts };
 
 export type ArchiveSettingKey =
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';

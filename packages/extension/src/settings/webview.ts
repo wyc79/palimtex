@@ -4,6 +4,7 @@ import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
   PdfHistoryChoice,
+  SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
   SettingsState,
   SettingsWebviewToHostMessage,
@@ -193,11 +194,35 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
+  const countsText = (counts: SettingsArchiveCounts): string => {
+    if (counts.keptBuilds === undefined) {
+      return counts.countError
+        ? `The stored PDFs could not be counted: ${counts.countError}`
+        : 'Counting stored PDFs…';
+    }
+    return (
+      `${plural(counts.keptBuilds, 'PDF')} · ${formatBytes(counts.keptBytes)}` +
+      (counts.removableBuilds > 0
+        ? ` · ${counts.removableBuilds} removable (${formatBytes(counts.removableBytes)})`
+        : ' · none removable') +
+      (counts.removableOther ? ` · also ${counts.removableOther}` : '')
+    );
+  };
+
+  /** Puts the counts into the page as it is shown, so nothing being typed is lost. */
+  let showCounts: (counts: SettingsArchiveCounts) => void = () => {};
+
   const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
+    const stats = el('span', { className: 'ptx-stats' });
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
-    cleanUp.disabled = archive.removableBuilds === 0 && !archive.removableOther;
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
+    showCounts = (counts) => {
+      stats.textContent = countsText(counts);
+      cleanUp.disabled =
+        counts.keptBuilds === undefined || (counts.removableBuilds === 0 && !counts.removableOther);
+    };
+    showCounts(archive);
     return el(
       'div',
       {},
@@ -220,20 +245,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         ),
         'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, PDFs of checkpoints, and PDFs linked to comments or suggestions.',
       ),
-      el(
-        'div',
-        { className: 'ptx-row' },
-        el('span', {
-          className: 'ptx-stats',
-          textContent:
-            `${plural(archive.keptBuilds, 'PDF')} · ${formatBytes(archive.keptBytes)}` +
-            (archive.removableBuilds > 0
-              ? ` · ${archive.removableBuilds} removable (${formatBytes(archive.removableBytes)})`
-              : ' · none removable') +
-            (archive.removableOther ? ` · also ${archive.removableOther}` : ''),
-        }),
-        cleanUp,
-      ),
+      el('div', { className: 'ptx-row' }, stats, cleanUp),
     );
   };
 
@@ -630,6 +642,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   window.addEventListener('message', (event: MessageEvent) => {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
+    else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
   });
   mountEl.replaceChildren(el('p', { className: 'ptx-hint', textContent: 'Loading…' }));
   send({ type: 'settings.ready' });
