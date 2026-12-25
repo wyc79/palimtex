@@ -86,20 +86,22 @@ const unanswered = new Map<string, Promise<void>>();
  * Ask the drive for something about a file, for a limited time. Each file waits for its own drive
  * only, never for another file's. What a file has not answered is not asked again until it does,
  * so a silent one never takes all the threads there are; something else still is: a file that
- * does not download has its size and date.
+ * does not download has its size and date. What was asked goes on when it is late; `isLate` tells
+ * it so.
  */
 function inTime<T>(
   what: 'look' | 'read' | 'write' | 'remove',
   file: string,
-  ask: () => Promise<T>,
+  ask: (isLate: () => boolean) => Promise<T>,
   limitMs = ANSWER_MS,
 ): Promise<T> {
   const key = `${what} ${file}`;
   const before = unanswered.get(key);
   let late = false;
+  const isLate = () => late;
   const asked = before
-    ? before.then(() => (late ? Promise.reject(new DriveSilentError(file)) : ask()))
-    : ask();
+    ? before.then(() => (late ? Promise.reject(new DriveSilentError(file)) : ask(isLate)))
+    : ask(isLate);
   return watched(asked, limitMs, () => {
     late = true;
     const over = asked.then(
@@ -159,8 +161,8 @@ const withoutDrafts = new Set<string>();
 export interface Written {
   /** The file as written; none: it is not as it was seen, and has another program's text. */
   file?: FileText;
-  /** What another program wrote in the very moment and is in no file now, where that is known. */
-  lost?: Buffer | true;
+  /** What others wrote in the very moment that is in no file now; undefined: one not known. */
+  lost?: (Buffer | undefined)[];
 }
 
 /**
@@ -208,7 +210,7 @@ async function write(
         }
         const ours = fileText(bytes, drafted.mark, true);
         if (moved === 'moved') return { file: ours };
-        if (moved === 'lost') return { file: ours, lost: true };
+        if (moved === 'lost') return { file: ours, lost: [undefined] };
         return bringBack(file, target, ours, moved.old, pause);
       }
       why = drafted.unlike;
@@ -220,7 +222,13 @@ async function write(
     }
   }
   hostLog(`${path.basename(file)} is written in place, not replaced as a whole (${why})`);
-  return { file: await inTime('write', file, () => writeInPlace(target, bytes, seen!), WRITE_MS) };
+  const put = await inTime(
+    'write',
+    file,
+    (isLate) => writeInPlace(target, bytes, seen!, isLate),
+    WRITE_MS,
+  );
+  return { file: put };
 }
 
 /** Where a file that is not there is made: what a symbolic link leads to, not the link itself. */
@@ -359,68 +367,98 @@ async function bringBack(
   old: number,
   pause: (ms: number) => Promise<void>,
 ): Promise<Written> {
-  let theirs: Buffer | true = true;
-  let lost: Buffer | undefined;
+  /** Theirs that were put back; the last one is in the file. */
+  const back: Buffer[] = [];
   for (let there = ours; ;) {
-    // Once theirs was put back, ours is not in the file, whatever comes after.
-    const stillOurs = there === ours ? ours : undefined;
     const draft = path.join(
       path.dirname(target),
       `${SAVE_DRAFT_PREFIX}${randomUUID().slice(0, 8)}.tmp`,
     );
+    // Once theirs was put back, ours is not in the file, whatever comes after.
+    const stillOurs = back.length === 0 ? ours : undefined;
+    let theirs: Buffer | undefined;
     try {
-      theirs = await settledBytes(old, pause);
+      const written = await settledBytes(old, pause);
+      theirs = written.bytes;
+      if (!written.isWhole) throw new Error('Another program goes on writing it');
       const drafted = await makeDraft(file, draft, target, theirs);
       const moved = 'mark' in drafted ? moveOver(draft, target, there) : 'changed';
-      if (moved === 'moved') return { lost };
-      if (moved === 'lost') return { lost: true };
+      if (moved === 'moved') return back.length > 0 ? { lost: back } : {};
+      if (moved === 'lost') return { lost: [...back, undefined] };
       if (moved === 'changed' || !('mark' in drafted)) {
         await tidyUp(file, draft);
-        return { file: stillOurs, lost: theirs };
+        return { file: stillOurs, lost: [...back, theirs] };
       }
       // Changed once more in that moment: the later text is brought back.
       there = fileText(theirs, drafted.mark, true);
       old = moved.old;
-      lost = theirs;
+      back.push(theirs);
     } catch {
       await tidyUp(file, draft);
-      return { file: stillOurs, lost: theirs };
+      return { file: stillOurs, lost: [...back.slice(0, -1), theirs] };
     }
   }
 }
 
-/** All that is in an open file once nobody writes to it any more; closes it. */
-async function settledBytes(old: number, pause: (ms: number) => Promise<void>): Promise<Buffer> {
+/** How long another program is waited for that goes on writing to a file already replaced. */
+const WRITING_ON_MS = 5_000;
+
+/** What is in an open file once nobody writes to it any more, or after a while; closes it. */
+async function settledBytes(
+  old: number,
+  pause: (ms: number) => Promise<void>,
+): Promise<{ bytes: Buffer; isWhole: boolean }> {
   try {
     let seen = fs.fstatSync(old);
-    for (let quiet = 0; quiet < quietFor(seen.size); quiet += QUIET_MS) {
+    let quiet = 0;
+    for (
+      let waited = 0;
+      quiet < quietFor(seen.size) && waited < WRITING_ON_MS;
+      waited += QUIET_MS
+    ) {
       await pause(QUIET_MS);
       const now = fs.fstatSync(old);
-      if (!isSame(markOf(now), markOf(seen))) [seen, quiet] = [now, -QUIET_MS];
+      quiet = isSame(markOf(now), markOf(seen)) ? quiet + QUIET_MS : 0;
+      seen = now;
     }
-    return fs.readFileSync(old);
+    return { bytes: fs.readFileSync(old), isWhole: quiet >= quietFor(seen.size) };
   } finally {
     fs.closeSync(old);
   }
 }
 
-/** Where the file cannot be replaced: never emptied first, and put back when the write fails. */
+/**
+ * Where the file cannot be replaced: never emptied first, and put back when the write fails. Once
+ * it is said that the file was not saved (`isLate`) nothing more of it is written, and what is
+ * there is put back only if nobody else has written since.
+ */
 async function writeInPlace(
   target: string,
   bytes: Buffer,
   seen: FileText,
+  isLate: () => boolean,
 ): Promise<FileText | undefined> {
   const file = await fs.promises.open(target, 'r+');
-  const put = async (all: Buffer) => {
-    for (let at = 0; at < all.length;)
+  /** How much of `all` is in the file. */
+  let at = 0;
+  const put = async (all: Buffer, isOver = () => false) => {
+    const step = () => {
+      if (isOver()) throw new DriveSilentError(target);
+    };
+    for (at = 0; at < all.length;) {
+      step();
       at += (await file.write(all, at, all.length - at, at)).bytesWritten;
+    }
+    step();
     await file.truncate(all.length);
     await file.sync();
   };
   try {
-    if (!isSame(markOf(fs.statSync(target)), seen.mark)) return undefined;
-    await put(bytes).catch(async (error: unknown) => {
-      await put(seen.bytes);
+    if (isLate() || !isSame(markOf(fs.statSync(target)), seen.mark)) return undefined;
+    await put(bytes, isLate).catch(async (error: unknown) => {
+      const half = Buffer.concat([bytes.subarray(0, at), seen.bytes.subarray(at)]);
+      const now = await file.readFile().catch(() => undefined);
+      if (now?.equals(half) || now?.equals(bytes)) await put(seen.bytes);
       throw error;
     });
     return fileText(bytes, markOf(await file.stat()), true);
@@ -432,8 +470,10 @@ async function writeInPlace(
 /** A crash can leave a draft beside its file; one of a save that is still going is younger. */
 const OLD_DRAFT_MS = 10 * 60_000;
 
-export async function clearOldDrafts(folder: string): Promise<void> {
-  await inTime('look', folder, async () => {
+/** Behind a symbolic link, the drafts are beside the file it leads to. */
+export async function clearOldDrafts(file: string): Promise<void> {
+  await inTime('look', path.dirname(file), async () => {
+    const folder = path.dirname(await fs.promises.realpath(file));
     for (const name of await fs.promises.readdir(folder)) {
       if (!name.startsWith(SAVE_DRAFT_PREFIX)) continue;
       const draft = path.join(folder, name);

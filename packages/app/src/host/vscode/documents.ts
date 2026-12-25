@@ -34,7 +34,9 @@ import {
   readTextFile,
   writeTextFile,
   type FileText,
+  type Written,
 } from './text-file.js';
+import { hostLog } from './runtime.js';
 import {
   EndOfLine,
   EventEmitter,
@@ -142,9 +144,14 @@ export interface DocumentClients {
   dirty(uri: Uri, dirty: boolean): void;
   /** The file began to be saved, or that is over: until then nothing showing it closes. */
   saving?(uri: Uri, saving: boolean): void;
-  /** Another program changed the file under unsaved text: the person says which text it gets. */
-  whoseText?(uri: Uri): Promise<WhoseText>;
-  /** Keep the text of a file that is about to be written over or dropped; false: not kept here. */
+  /**
+   * Another program changed the file under unsaved text: the person says which text it gets, and
+   * is told whether the other one is `kept`.
+   */
+  whoseText?(uri: Uri, kept: boolean): Promise<WhoseText>;
+  /** Whether a text of this file can be kept where the person finds it. */
+  keepsText?(uri: Uri): Promise<boolean>;
+  /** Keep a text of the file that is about to be written over or dropped; false: it is not kept. */
   keepText?(uri: Uri, bytes: Buffer, whose: 'mine' | 'theirs'): Promise<boolean>;
   /** The document can only be read, for the reason given; none: it can be changed again. */
   readOnly?(uri: Uri, why: string | undefined): void;
@@ -158,8 +165,8 @@ export class NotSavedError extends Error {}
 /** Another program changes a file faster than it can be read. */
 class StillChangingError extends Error {}
 
-/** The text that is not chosen could not be kept, so nothing is replaced or dropped. */
-class NotKeptError extends Error {}
+/** Words typed into a text whose letters are missing here: written, it would be without them. */
+class LettersMissingError extends Error {}
 
 /** Why a save failed, told in words where they are known. */
 function inWords(error: unknown, { fileName }: TextDocumentImpl): unknown {
@@ -172,8 +179,8 @@ function inWords(error: unknown, { fileName }: TextDocumentImpl): unknown {
           ? `the folder it belongs in is not there now (${error.folder}). Your text is still here. Save again once the folder is back.`
           : error instanceof NotUtf8Error
             ? 'another program has saved it with letters that are not UTF-8, and saving your text over it would damage them. Your text is still here. Save the file as UTF-8 in the other program, then save again here.'
-            : error instanceof NotKeptError
-              ? `the text you did not choose could not be kept as an earlier version, so nothing was changed. Your text is still here. (${error.message})`
+            : error instanceof LettersMissingError
+              ? 'another program has saved it with letters that are not UTF-8, so its accented letters show as \uFFFD here, and saving this text would damage them. What you typed is still here. Copy it, close the file without saving, and put it in again once the file is saved as UTF-8.'
               : undefined;
   return why ? new NotSavedError(`${path.basename(fileName)} was not saved: ${why}`) : error;
 }
@@ -208,11 +215,13 @@ export class TextDocumentImpl {
   /** The `version` of the saved text, and what each version since it (or before) changed. */
   private savedVersion = 1;
   private changed: { version: number; edits: TextEditDto[] }[] = [];
-  /** The file as last read or written, and its text as this document would have it. */
+  /** The file whose text was last saved or taken: a whole one. */
+  savedFile: FileText;
+  /** The file as last read or written, maybe half written, and its text as it would be here. */
   file: FileText;
   private onDisk: string;
-  /** The text came from a file that is not UTF-8: letters of it are missing here. */
-  isLossy: boolean;
+  /** What a save not known to be done writes: a slow drive may have it in the file yet. */
+  writing: { text: string; version: number } | undefined;
   /** Text of another program the person said to write over. */
   private givenUp: string | undefined;
   /** The other text the person left as it is for now, and the last save asked for by then. */
@@ -243,8 +252,7 @@ export class TextDocumentImpl {
     this.doc = Text.of(file.raw.split(/\r\n|\r|\n/));
     this.savedText = this.getText();
     this.onDisk = this.savedText;
-    this.file = file;
-    this.isLossy = !isExact(file);
+    this.file = this.savedFile = file;
     this.toldReadOnly = this.whyReadOnly !== undefined;
   }
 
@@ -263,6 +271,11 @@ export class TextDocumentImpl {
    */
   get whyReadOnly(): string | undefined {
     return this.isLossy && !this.hasOwnChanges ? onlyShown(this.fileName) : undefined;
+  }
+
+  /** The text came from a file that is not UTF-8: letters of it are missing here. */
+  get isLossy(): boolean {
+    return !isExact(this.savedFile);
   }
 
   isOnDisk(text: string): boolean {
@@ -397,7 +410,7 @@ export class TextDocumentImpl {
     this.version++;
     this.changed.push({ version: this.version, edits: editsOf(contentChanges) });
     // Typed here what the file has there: that is the saved text now.
-    if (!this.isDirty) this.savedText = this.onDisk;
+    if (!this.isDirty) [this.savedText, this.savedFile] = [this.onDisk, this.file];
     if (!this.hasOwnChanges) this.savedVersion = this.version;
     return contentChanges;
   }
@@ -409,10 +422,9 @@ export class TextDocumentImpl {
 
   /** `version`: the one `text` is of; typing goes on while it is written. */
   markSaved(text: string, file: FileText, version = this.version): void {
-    this.file = file;
-    this.isLossy = !isExact(file);
+    this.file = this.savedFile = file;
     this.savedText = this.onDisk = text;
-    this.givenUp = this.leftAsIs = undefined;
+    this.givenUp = this.leftAsIs = this.writing = undefined;
     this.savedVersion = this.isDirty ? version : this.version;
     this.changed = this.changed.filter((change) => change.version > version);
   }
@@ -435,6 +447,7 @@ export class TextDocumentImpl {
     const [before, after] = [inEol(this.savedText), inEol(this.getText())];
     this.onDisk = inEol(this.onDisk);
     this.givenUp &&= inEol(this.givenUp);
+    this.writing = undefined;
     this.savedText = before;
     this.eolString = eol;
     this.cached = undefined;
@@ -522,7 +535,7 @@ export class DocumentRegistry {
       const doc = new TextDocumentImpl(UriImpl.file(uri.fsPath), file, this);
       this.docs.set(key, doc);
       this.watch(doc);
-      void clearOldDrafts(path.dirname(doc.fileName));
+      void clearOldDrafts(doc.fileName);
       this.onDidOpen.fire(doc);
       return doc;
     });
@@ -737,23 +750,31 @@ export class DocumentRegistry {
 
   private async write(doc: TextDocumentImpl, nth: number, unasked: boolean): Promise<boolean> {
     let until = Date.now() + CHANGING_MS;
+    let mayKeep = true;
     while (!doc.isClosed) {
       // The text as it is now: what is typed from here on is for the next save.
       const text = doc.getText();
       const { version, savedContent } = doc;
-      const isOnlyShown = doc.whyReadOnly !== undefined;
       const isThere = await this.lookAgain(doc);
       if (doc.savedContent !== savedContent) continue; // another program's text was taken instead
-      if (isThere && !isExact(doc.file) && doc.hasOwnChanges) throw new NotUtf8Error(doc.fileName);
+      if (isThere && doc.hasOwnChanges) {
+        if (doc.isLossy) throw new LettersMissingError();
+        if (!isExact(doc.file)) throw new NotUtf8Error(doc.fileName);
+      }
       if (isThere && doc.changedElsewhere) {
         const left = doc.leftAsIs;
         if (left?.bytes.equals(doc.file.bytes) && (unasked || nth <= left.upTo)) return false;
-        const whose = await this.askWhose(doc);
+        const kept = mayKeep && ((await this.clients?.keepsText?.(doc.uri)) ?? false);
+        const whose = await this.askWhose(doc, kept);
         if (whose === 'later') {
           doc.leftAsIs = { bytes: doc.file.bytes, upTo: doc.savesAsked };
           return false;
         }
-        await this.keepOther(doc, whose);
+        if (kept && !(await this.keepOther(doc, whose))) {
+          // It was said to be kept: the person is asked again, now that it is not.
+          mayKeep = false;
+          continue;
+        }
         if (whose === 'mine') doc.writeOver();
         else this.takeWhole(doc);
         // It may have changed again while the person was asked.
@@ -762,18 +783,18 @@ export class DocumentRegistry {
       }
       if (!isThere && unasked) return false;
       if (!isThere || !doc.isOnDisk(text)) {
-        // Letters that are in no file any more, and not in this text either.
-        if (!isThere && doc.isLossy && !isOnlyShown) await this.keepOther(doc, 'mine');
+        const last = isThere ? doc.file : doc.savedFile;
+        if (!doc.isLossy) doc.writing = { text, version };
         const { file, lost } = await writeTextFile(
           doc.fileName,
-          // One that can only be read and is gone is put back as it was.
-          isOnlyShown ? doc.file.bytes : bytesOf(text, hasMark(doc.file)),
-          isThere ? doc.file : undefined,
+          // One whose letters are missing here is gone: it is put back as it was.
+          doc.isLossy ? last.bytes : bytesOf(text, hasMark(last)),
+          isThere ? last : undefined,
           this.pause,
         );
         if (lost) await this.tellLost(doc, lost);
         if (!file && Date.now() > until) throw new StillChangingError();
-        if (!file) continue;
+        if (!file || (doc.isLossy && text !== savedContent)) continue;
         const wasDirty = doc.isDirty;
         doc.markSaved(text, file, version);
         doc.isMissing = false;
@@ -796,48 +817,58 @@ export class DocumentRegistry {
   }
 
   /** Another program's change came as the file was replaced, and could not be put back. */
-  private async tellLost(doc: TextDocumentImpl, theirs: Buffer | true): Promise<void> {
-    const keep = this.clients?.keepText;
-    const isKept =
-      theirs !== true &&
-      keep !== undefined &&
-      (await keep(doc.uri, theirs, 'theirs').catch(() => false));
+  private async tellLost(doc: TextDocumentImpl, lost: NonNullable<Written['lost']>): Promise<void> {
+    let kept = 0;
+    for (const theirs of lost) if (theirs && (await this.keep(doc, theirs, 'theirs'))) kept++;
     this.clients?.tell?.(
       doc.uri,
       `Another program changed ${path.basename(doc.fileName)} at the very moment it was saved here. ` +
-        `What it wrote is not in the file${isKept ? ', but is kept as an earlier version of the paper' : ' any more'}.`,
+        (kept === 0
+          ? 'What it wrote is not in the file any more.'
+          : kept < lost.length
+            ? 'What it wrote is not in the file any more, and only a part of that is kept: as an earlier version of the paper, listed under Compare with.'
+            : 'What it wrote is not in the file, but is kept as an earlier version of the paper, listed under Compare with.'),
     );
   }
 
-  /** The text the person did not choose is kept before it is written over or dropped. */
-  private async keepOther(doc: TextDocumentImpl, chosen: 'mine' | 'theirs'): Promise<void> {
-    const keep = async (bytes: Buffer, whose: 'mine' | 'theirs') => {
-      try {
-        await this.clients?.keepText?.(doc.uri, bytes, whose);
-      } catch (error) {
-        throw new NotKeptError(error instanceof Error ? error.message : String(error));
-      }
-    };
-    if (chosen === 'mine') return keep(doc.file.bytes, 'theirs');
-    // Something may still be written while it is kept.
-    for (let kept: string | undefined; kept !== doc.getText();) {
-      kept = doc.getText();
-      await keep(bytesOf(kept, hasMark(doc.file)), 'mine');
+  /** Whether a text was kept as an earlier version of the paper. */
+  private async keep(
+    doc: TextDocumentImpl,
+    bytes: Buffer,
+    whose: 'mine' | 'theirs',
+  ): Promise<boolean> {
+    try {
+      return (await this.clients?.keepText?.(doc.uri, bytes, whose)) ?? false;
+    } catch (error) {
+      hostLog(`${path.basename(doc.fileName)}: its other text was not kept (${String(error)})`);
+      return false;
     }
   }
 
-  private async askWhose(doc: TextDocumentImpl): Promise<WhoseText> {
-    const asked = this.clients?.whoseText?.(doc.uri).catch(() => 'later' as const);
+  /** Keep the text the person did not choose, before it is written over or dropped. */
+  private async keepOther(doc: TextDocumentImpl, chosen: 'mine' | 'theirs'): Promise<boolean> {
+    if (chosen === 'mine') return this.keep(doc, doc.file.bytes, 'theirs');
+    // Something may still be written while it is kept.
+    for (let kept: string | undefined; kept !== doc.getText();) {
+      kept = doc.getText();
+      if (!(await this.keep(doc, bytesOf(kept, hasMark(doc.file)), 'mine'))) return false;
+    }
+    return true;
+  }
+
+  private async askWhose(doc: TextDocumentImpl, kept: boolean): Promise<WhoseText> {
+    const asked = this.clients?.whoseText?.(doc.uri, kept).catch(() => 'later' as const);
     return asked ? Promise.race([asked, this.left]) : 'later';
   }
 
   /** Throw away unsaved changes: the text on disk again. */
   revert(doc: TextDocumentImpl): Promise<void> {
     return this.inTurn(doc.uri.toString(), async () => {
-      // Of a file that is gone, or a drive that does not answer, what was last seen.
       const file = await this.look(doc, true).catch(() => undefined);
       if (file) this.followEol(doc, file);
-      this.takeWhole(doc, file);
+      // Of a file that is gone, or cannot be read, the last whole text: what was seen of it since
+      // may be half of what another program was writing.
+      this.takeWhole(doc, file ?? doc.savedFile);
       if (!this.refs.has(doc.uri.toString())) this.close(doc);
     });
   }
@@ -1015,6 +1046,13 @@ export class DocumentRegistry {
       return;
     }
     const wasDirty = doc.isDirty;
+    const late = doc.writing;
+    if (late && late.text === doc.normalize(file.raw)) {
+      // Said not to be saved, as the drive took too long; it is by now.
+      doc.markSaved(late.text, file, late.version);
+      this.tellDirty(doc, wasDirty);
+      return;
+    }
     if (doc.hasOwnChanges) {
       doc.sawOnDisk(file);
       this.tellDirty(doc, wasDirty);

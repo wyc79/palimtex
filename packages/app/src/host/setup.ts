@@ -95,11 +95,9 @@ export function setUpHost(
       workbench.notify(WorkbenchMethods.docDirty, { uri: uriToDto(uri), dirty }),
     saving: (uri, saving) =>
       workbench.notify(WorkbenchMethods.docSaving, { uri: uriToDto(uri), saving }),
-    whoseText: (uri) =>
-      workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, {
-        uri: uriToDto(uri),
-        kept: isOtherTextKept(uri.fsPath),
-      }),
+    keepsText: (uri) => isOtherTextKept(uri.fsPath),
+    whoseText: (uri, kept) =>
+      workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, { uri: uriToDto(uri), kept }),
     keepText: (uri, bytes, whose) => keepOtherText(uri.fsPath, bytes, whose),
     readOnly: (uri, why) =>
       workbench.notify(WorkbenchMethods.docReadOnly, { uri: uriToDto(uri), why }),

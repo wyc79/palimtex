@@ -307,6 +307,8 @@ export interface PaperVersionDto {
   against: string;
   name: string;
   savedAt: string;
+  /** It keeps a text the person did not choose for a file (`palimtex` made it, not they). */
+  isKeptText?: boolean;
 }
 
 export interface PaperDocumentDto {

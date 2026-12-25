@@ -301,6 +301,7 @@ function versionsOf(projectRoot: string, rootTex: string): PaperVersionDto[] {
         against: checkpoint.checkpointId,
         name: checkpoint.name,
         savedAt: checkpoint.createdAt,
+        ...(checkpoint.keptFile ? { isKeptText: true } : {}),
       })),
       ...listDailyTextVersions(projectRoot, rootTex)
         .filter((version) => version.date !== today)

@@ -28,6 +28,7 @@ import {
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { APP_SCHEME } from '../shared/webview-urls.js';
 import { isInsideRoot } from './protocols.js';
+import { hostEnvironment } from './host-environment.js';
 import type { CloseAnswer } from './quitting.js';
 import type { Secret, SecretStore } from './secrets.js';
 import { pictureToLookAt } from './thumbnails.js';
@@ -166,8 +167,7 @@ export class ProjectWindow {
     const { port1, port2 } = new MessageChannelMain();
     const host = utilityProcess.fork(path.join(this.env.distDir, 'host.cjs'), [], {
       serviceName: 'PalimTeX Extension Host',
-      // Files on a drive that does not answer each hold one of the threads that read and write.
-      env: { ...this.env.shellEnv, UV_THREADPOOL_SIZE: '16' },
+      env: hostEnvironment(this.env.shellEnv),
       stdio: 'pipe',
     });
     this.host = host;
