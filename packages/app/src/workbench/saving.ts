@@ -17,6 +17,8 @@ type MessageBox = (params: MessageBoxParams) => Promise<number>;
 interface BeingSaved {
   /** Who waits for it. */
   waiting: (() => void)[];
+  /** The person is asked about it: it is not being written until they answer. */
+  isAsked?: boolean;
   slow?: ReturnType<typeof setTimeout>;
   hide?: () => void;
 }
@@ -38,12 +40,25 @@ export class FilesBeingSaved {
 
   /** The person is asked about the file: until they answer, it is they who take long. */
   async whileAsked<T>(key: string, ask: () => Promise<T>): Promise<T> {
-    this.quiet(this.files.get(key));
+    const file = this.files.get(key);
+    this.quiet(file);
+    if (file) file.isAsked = true;
     try {
       return await ask();
     } finally {
+      if (file) file.isAsked = false;
       this.showLater(key);
     }
+  }
+
+  /** Whether the person has a question about this file in front of them. */
+  isAsked(key: string): boolean {
+    return this.files.get(key)?.isAsked ?? false;
+  }
+
+  /** This file being saved, and not a later save of it. */
+  current(key: string): object | undefined {
+    return this.files.get(key);
   }
 
   /** The host is gone, and what it was saving with it. */
@@ -96,7 +111,9 @@ export class FilesBeingSaved {
 export class HeldWindow {
   private waits = false;
   private asked: 'not yet' | 'now' | 'kept' = 'not yet';
-  private givenUp = new Set<string>();
+  /** The saves the person closes the window without waiting for. */
+  private readonly givenUp = new Set<object>();
+  private patience: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly files: FilesBeingSaved,
@@ -104,6 +121,18 @@ export class HeldWindow {
     private readonly ask: (names: string[]) => Promise<boolean>,
     private readonly close: () => void,
   ) {}
+
+  /**
+   * The window is closing, with unsaved changes in these files: it closes, or `waits` until they
+   * are saved and closes by itself, or the person is `asked` about them. Then it may stay open, and
+   * nothing is given up any more.
+   */
+  closing(unsaved: readonly string[]): 'closes' | 'waits' | 'asks' {
+    if (this.holds()) return 'waits';
+    if (unsaved.every((key) => this.isGivenUp(key))) return 'closes';
+    this.givenUp.clear();
+    return 'asks';
+  }
 
   /** Whether the window is held now. */
   holds(): boolean {
@@ -115,35 +144,43 @@ export class HeldWindow {
 
   /** The person closes the window without waiting for this file. */
   isGivenUp(key: string): boolean {
-    return this.givenUp.has(key) && this.files.has(key);
+    const save = this.files.current(key);
+    return save !== undefined && this.givenUp.has(save);
   }
 
   private waiting(): string[] {
-    return this.files.keys.filter((key) => !this.givenUp.has(key));
+    return this.files.keys.filter((key) => !this.isGivenUp(key));
   }
 
   private async wait(): Promise<void> {
     this.waits = true;
-    this.asked = 'not yet';
-    const slow = setTimeout(() => void this.askNow(), PATIENCE_MS);
-    await this.files.done();
-    clearTimeout(slow);
-    this.givenUp.clear();
+    this.askLater();
+    for (let [next] = this.waiting(); next; [next] = this.waiting()) await this.files.done(next);
     this.end();
   }
 
+  private askLater(): void {
+    clearTimeout(this.patience);
+    if (this.asked === 'kept') this.asked = 'not yet';
+    this.patience = setTimeout(() => void this.askNow(), PATIENCE_MS);
+  }
+
   private async askNow(): Promise<void> {
+    // Where another question is open, it is that one the person has to answer.
+    const keys = this.waiting().filter((key) => !this.files.isAsked(key));
+    if (this.asked === 'now' || keys.length === 0) return this.askLater();
     this.asked = 'now';
-    const keys = this.waiting();
+    const saves = keys.map((key) => this.files.current(key)!);
     const anyway = await this.ask(keys.map(baseName));
     this.asked = 'kept';
     if (!anyway || !this.waits) return;
-    for (const key of keys) this.givenUp.add(key);
+    for (const save of saves) this.givenUp.add(save);
     this.end();
   }
 
   /** Once: also when the save is over while the person is still asked. */
   private end(): void {
+    clearTimeout(this.patience);
     if (!this.waits) return;
     this.waits = false;
     this.close();

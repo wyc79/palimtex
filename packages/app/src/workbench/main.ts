@@ -583,14 +583,13 @@ async function start(): Promise<void> {
     () => window.close(),
   );
   window.addEventListener('beforeunload', (event) => {
+    const next = held.closing(editors.dirtyUris().map(uriKey));
     // Nothing to ask about yet: once the file is saved, the window closes, or asks then.
-    const waits = held.holds();
-    if (waits) closingAfterSave = false;
-    const unsaved = editors.dirtyUris().some((uri) => !held.isGivenUp(uriKey(uri)));
-    if (!waits && (closingAfterSave || !unsaved)) return;
+    if (next === 'waits') closingAfterSave = false;
+    else if (next === 'closes' || closingAfterSave) return;
     event.preventDefault();
     event.returnValue = false;
-    if (waits) native.closeWaits();
+    if (next === 'waits') native.closeWaits();
   });
 
   async function webviewMenu(

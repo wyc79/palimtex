@@ -1548,6 +1548,63 @@ describe('a window closed while a file is being saved: the page', () => {
     expect([closed(), held.isGivenUp(MAIN)]).toEqual([1, false]);
   });
 
+  it('given up and then kept open, asks again: what was typed since is not dropped', async () => {
+    const [A, B] = ['file:///paper/a.tex', 'file:///paper/b.tex'];
+    const { files, held, asked, closed, answer } = closing();
+    files.mark(A, true); // hangs
+    expect(held.closing([A, B])).toBe('waits');
+    await pass(5000);
+    answer(true);
+    await pass(0);
+    expect(closed()).toBe(1);
+    // The window asks about b.tex, and the person cancels, types on in a.tex and saves b.tex.
+    expect(held.closing([A, B])).toBe('asks');
+    expect(held.closing([A])).toBe('waits');
+    await pass(5000);
+    expect(asked).toEqual([['a.tex'], ['a.tex']]);
+    // Given up with nothing else to ask about, it closes.
+    answer(true);
+    await pass(0);
+    expect([closed(), held.closing([A])]).toEqual([2, 'closes']);
+  });
+
+  it('waits only for the other file beside one given up, and asks about none without a name', async () => {
+    const [A, B] = ['file:///paper/a.tex', 'file:///paper/b.tex'];
+    const { files, held, asked, closed, answer } = closing();
+    files.mark(A, true); // hangs
+    held.closing([A]);
+    await pass(5000);
+    answer(true);
+    await pass(0);
+    files.mark(B, true);
+    expect(held.closing([A, B])).toBe('waits');
+    files.mark(B, false);
+    await pass(0);
+    expect(closed()).toBe(2);
+    await pass(60_000);
+    expect(asked).toEqual([['a.tex']]);
+    // Saved again later, it is waited for again.
+    files.mark(A, false);
+    files.mark(A, true);
+    expect(held.closing([A])).toBe('waits');
+  });
+
+  it('is not asked about a file whose question is open: it is not being saved until that is answered', async () => {
+    const { files, held, asked, closed } = closing();
+    files.mark(MAIN, true);
+    let answered = () => {};
+    void files.whileAsked(MAIN, () => new Promise<void>((done) => (answered = done)));
+    for (let i = 0; i < 3; i++) expect(held.closing([MAIN])).toBe('waits');
+    await pass(60_000);
+    expect(asked).toEqual([]);
+    answered();
+    await pass(10_000);
+    expect(asked).toEqual([['main.tex']]);
+    files.mark(MAIN, false);
+    await pass(0);
+    expect(closed()).toBe(1);
+  });
+
   it('closes once when the save is over while the person is still asked', async () => {
     const { files, held, closed, answer } = closing();
     files.mark(MAIN, true);
