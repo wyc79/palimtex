@@ -372,6 +372,21 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
     expectAll(before, outer.root);
   });
 
+  it('its last text version is kept however old, when this project has newer ones of the paper', () => {
+    const { outer, inner } = twoFolders({ samePaper: true });
+    for (const { root } of [outer, inner]) {
+      updatePdfArchiveSettings(root, { dailyTextVersionDays: 5 });
+    }
+    recordDailyTextVersion(inner.root, inner.doc, { now: dayOf(8) });
+    STEPS.changeText!(outer);
+    recordDailyTextVersion(outer.root, outer.doc, { now: dayOf(39) });
+    const before = expected({ outer, inner });
+    expect(before.versions).toHaveLength(2);
+    merged(consolidateNestedPalimtex(outer.root));
+    cleanupPdfArchive(outer.root, person('mira'));
+    expectAll(before, outer.root);
+  });
+
   it('automatic checkpoints that came with it are not counted against this project’s', () => {
     const { outer, inner } = twoFolders();
     for (const project of [outer, inner]) {
