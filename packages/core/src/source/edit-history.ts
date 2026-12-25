@@ -133,15 +133,33 @@ export function textChanges(before: string, after: string): TextChange[] {
   if (before === after) return [];
   const { from, removed, inserted } = stretchThatDiffers(before, after);
   if (!removed || !inserted) return [atLineEnd(before, { from, removed, inserted })];
-  return placesThatDiffer(removed, inserted, from).map((change) => atLineEnd(before, change));
+  const changes: TextChange[] = [];
+  for (const place of placesThatDiffer(removed, inserted, from)) {
+    const last = () => changes.at(-1);
+    let change = atLineEnd(before, place, last());
+    // Now right after the one before it: the two are one.
+    while (last() && endOf(last()!) === change.from) {
+      const { from: at, ...first } = changes.pop()!;
+      const both = {
+        from: at,
+        removed: first.removed + change.removed,
+        inserted: first.inserted + change.inserted,
+      };
+      change = atLineEnd(before, both, last());
+    }
+    changes.push(change);
+  }
+  return changes;
 }
 
 /**
  * Lines only put in or only taken out, with the line break before them and not the one after: so
  * they are beside the lines around them, and not inside (one's own new paragraph and another's).
+ * Never past the end of the change before it.
  */
-function atLineEnd(before: string, change: TextChange): TextChange {
+function atLineEnd(before: string, change: TextChange, last?: TextChange): TextChange {
   if (change.removed && change.inserted) return change;
+  const first = last ? endOf(last) : 0;
   let { from } = change;
   let lines = change.removed || change.inserted;
   const slide = (length: number) => {
@@ -150,8 +168,10 @@ function atLineEnd(before: string, change: TextChange): TextChange {
   };
   // From inside a line that begins as the one before it, to where that line ends.
   const line = before.slice(Math.max(0, before.lastIndexOf('\n', from - 1)), from);
-  if (line.startsWith('\n') && lines.endsWith(line)) slide(line.length);
-  while (/[\r\n]/.test(before[from - 1] ?? '') && lines.endsWith(before[from - 1]!)) slide(1);
+  if (from - line.length >= first && line.startsWith('\n') && lines.endsWith(line))
+    slide(line.length);
+  while (from > first && /[\r\n]/.test(before[from - 1]!) && lines.endsWith(before[from - 1]!))
+    slide(1);
   if (splitsPair(before, from)) return change;
   return { from, removed: change.removed && lines, inserted: change.inserted && lines };
 }

@@ -73,6 +73,62 @@ describe('textChanges', () => {
     expect(applyTextChanges(before, changes)).toBe(after);
   });
 
+  it('puts a line under a paragraph where it is, with whatever changed after it', () => {
+    for (const eol of ['\n', '\r\n']) {
+      for (const line of ['Both agreed.', '% check this', '\\item Half.']) {
+        const before = ['It was timed.', '', 'The cup was cold.', ''].join(eol);
+        const after = ['It was timed.', line, '', 'The cup was hot.', ''].join(eol);
+        expect(textChanges(before, after)).toEqual([
+          { from: 'It was timed.'.length, removed: '', inserted: `${eol}${line}` },
+          { from: before.indexOf('cold'), removed: 'cold', inserted: 'hot' },
+        ]);
+      }
+    }
+  });
+
+  /** The changes in their order, no two at one place, and what they make of the text. */
+  const giveOther = (before: string, after: string) => {
+    const changes = textChanges(before, after);
+    expect(applyTextChanges(before, changes)).toBe(after);
+    for (const [i, { from, removed }] of changes.entries())
+      expect(from + removed.length).toBeLessThan(changes[i + 1]?.from ?? before.length + 1);
+  };
+
+  it('gives a paper with lines put in, taken out and changed (property)', () => {
+    const word = fc.constantFrom('the', 'kettle', 'cup', 'was', 'cold', 'timed', 'twice');
+    const line = fc
+      .tuple(
+        fc.constantFrom('', '', '% ', '\\item '),
+        fc.array(word, { minLength: 1, maxLength: 5 }),
+      )
+      .map(([command, words]) => `${command}${words.join(' ')}.`);
+    const paragraph = fc.array(line, { minLength: 1, maxLength: 3 });
+    const edit = fc.record({
+      at: fc.nat(30),
+      how: fc.constantFrom('put in', 'taken out', 'changed'),
+      line: fc.oneof(line, fc.constant('')),
+    });
+    fc.assert(
+      fc.property(
+        fc.array(paragraph, { minLength: 2, maxLength: 6 }),
+        fc.array(edit, { minLength: 1, maxLength: 5 }),
+        fc.constantFrom('\n', '\r\n'),
+        (paragraphs, edits, eol) => {
+          const before = paragraphs.flatMap((lines) => [...lines, '']);
+          const after = [...before];
+          for (const { at, how, line: words } of edits)
+            after.splice(
+              at % after.length,
+              how === 'put in' ? 0 : 1,
+              ...(how === 'taken out' ? [] : [words]),
+            );
+          giveOther(before.join(eol), after.join(eol));
+        },
+      ),
+      { numRuns: 2000 },
+    );
+  });
+
   it('gives the other text, whatever the two are (property)', () => {
     const words = fc
       .array(fc.constantFrom('a', 'b', 'kettle', ' ', '\n', '\r\n', '😀', '书', '.'), {
@@ -80,12 +136,8 @@ describe('textChanges', () => {
       })
       .map((parts) => parts.join(''));
     fc.assert(
-      fc.property(words, words, (before, after) => {
-        const changes = textChanges(before, after);
-        expect(applyTextChanges(before, changes)).toBe(after);
-        for (const [i, { from, removed }] of changes.entries())
-          expect(from + removed.length).toBeLessThanOrEqual(changes[i + 1]?.from ?? before.length);
-      }),
+      fc.property(words, words, (before, after) => giveOther(before, after)),
+      { numRuns: 5000 },
     );
   });
 });

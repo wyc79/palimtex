@@ -101,6 +101,19 @@
         await isText(START, '⌘Z after the cut');
       });
 
+      scenario('KF-D133 v84: paragraphs pasted over words are in the file as shown', async () => {
+        await open();
+        await select('was timed');
+        const pasted = 'station was cold.\n\nEvery station was timed.\n\nOne cup';
+        clipboard('paste', pasted);
+        const after = START.replace('was timed', pasted);
+        await isText(after, 'pasted');
+        const shown = [...editor().children].map((block) => block.textContent).join(' / ');
+        check(shown.includes('station was cold. / Every station was timed. / One cup'), shown);
+        await press('z');
+        await isText(START, '⌘Z after the paste');
+      });
+
       scenario(
         'KF-D133 v5: one change at a time, and nothing to bring back after a new one',
         async () => {

@@ -290,6 +290,28 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     expect(paper.allSelected()).toEqual(['slow', 'cold']);
   });
 
+  it('v83: a line a co-author puts under a paragraph is shown where it is, with nothing unsaved', async () => {
+    const lines = ['Both times agreed.', '% check this', '\\item Half a cup.'];
+    const papers = lines.flatMap((line) => ['\n', '\r\n'].map((eol) => ({ line, eol })));
+    for (const [i, { line, eol }] of papers.entries()) {
+      const paper = await source(`${i}-${name}`, PAPER.replace(/\n/g, eol));
+      paper.type('kettle', 'pot');
+      await paper.save();
+      paper.marks.length = 0;
+      const { length } = 'the same person.';
+      const own = paper.onDisk();
+      const at = own.indexOf('the same person.') + length;
+      const pulled = `${own.slice(0, at)}${eol}${line}${own.slice(at)}`.replace('cold', 'lukewarm');
+      // The page shows the file as it is now (checked by `others`).
+      await paper.others(() => fs.writeFileSync(path.join(folder, `${i}-${name}`), pulled));
+      expect([paper.isDirty(), paper.marks.includes(true)]).toEqual([false, false]);
+      await paper.save();
+      expect(paper.onDisk()).toBe(pulled);
+      paper.press('Mod-z');
+      expect(paper.text()).toBe(pulled.replace(/\r\n/g, '\n').replace('pot', 'kettle'));
+    }
+  });
+
   it('v51: what is typed after ⌘Z is one change, with nothing to bring back', async () => {
     const paper = await source(name);
     paper.type('slow', 'old');
