@@ -12,7 +12,11 @@ import {
 } from '../events/index.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
-import { takeInPaperInstructions, takeInPaperNotes } from '../project/agent-notes.js';
+import {
+  readPaperNotes,
+  takeInPaperInstructions,
+  takeInPaperNotes,
+} from '../project/agent-notes.js';
 import {
   type PalimtexConfig,
   discoverRootTex,
@@ -24,6 +28,7 @@ import {
 } from '../project/index.js';
 import { MERGED_FOLDERS_DIR } from '../project/layout.js';
 import { scanRootCandidates } from '../project/roots.js';
+import type { SessionRecord } from '../revisions/types.js';
 import { carrySession, discardSessionCopy, sessionCarried } from '../sessions/index.js';
 import { countDayFiles, listDailyTextVersions } from '../snapshots/daily.js';
 import { SNAPSHOTS_LOCK } from '../snapshots/index.js';
@@ -38,6 +43,7 @@ import {
   checkHistory,
   draftMerge,
   earlierMerges,
+  mergedHistoryFile,
   slugOf,
   transactMerge,
 } from './history.js';
@@ -247,12 +253,16 @@ function mergeOne(
   const carrier: FileCarrier = { innerRoot, outerRoot, placed: step, added };
   const untouched = new Untouched([path.join(outerRoot, 'palimtex', 'config.json')]);
   const builds = [...inner.state.pdfBuilds.values()];
+  const sessions: SessionRecord[] = [];
 
   let settings: string[] = [];
-  let ctx!: RemapContext;
+  /** The numbers and places given, once they are worked out. */
+  const drafted: { ctx?: RemapContext } = {};
   let importedEvents = 0;
+  let stopped: unknown;
   try {
     fs.rmSync(waiting, { recursive: true, force: true });
+    readPaperNotes(outerRoot); // They take in the inner folder's at the end: said now if they cannot.
     // First what is kept: a cleanup after an interruption goes by the wider rules already.
     const outerConfig = ensureProjectIdentity(outerRoot);
     const merged = mergeSettings(
@@ -281,14 +291,12 @@ function mergeOne(
     for (const build of builds) prepareBuild(carrier, build, waiting);
     step('PDFs copied');
 
-    const activeRound = (state: ProjectedState, given: RemapContext) =>
-      state.activeRoundId ??
-      (inner.state.activeRoundId && given.numbers.of(inner.state.activeRoundId, MERGER));
     // Worked out on the history as it is under its lock, where numbers are given.
     transactMerge(outerRoot, inner, options.actor ?? MERGER, (state, events) => {
       const before = projectState(events);
       const draft = draftMerge(outerRoot, events, state, inner, draftInput);
-      ctx = draft.ctx;
+      const { ctx } = draft;
+      drafted.ctx = ctx;
       importedEvents = draft.fresh.length;
       carryDays(carrier, readDays(ctx));
       step('days');
@@ -298,10 +306,13 @@ function mergeOne(
         const to = remapRecord(ctx, session, MERGER);
         if (state.sessions.has(to.sessionId)) continue;
         discardSessionCopy(outerRoot, to);
+        sessions.push(to);
         carrySession({ root: innerRoot, session }, { root: outerRoot, session: to }, inner.folder);
         step(`session ${to.sessionId}`);
       }
-      const activeRoundId = activeRound(before, ctx);
+      const theirRound = inner.state.activeRoundId;
+      const activeRoundId =
+        before.activeRoundId ?? (theirRound && ctx.numbers.of(theirRound, MERGER));
       const record: EventDraft = {
         type: 'project.consolidated',
         payload: {
@@ -321,11 +332,17 @@ function mergeOne(
       };
     });
   } catch (error) {
-    for (const file of added.reverse()) fs.rmSync(file, { recursive: true, force: true });
-    fs.rmSync(waiting, { recursive: true, force: true });
-    untouched.putBack();
-    throw error instanceof NotMerged ? error : new NotMerged(errorMessage(error));
+    // Once its history file is there it is merged, whatever failed right after that.
+    if (!drafted.ctx || !fs.existsSync(mergedHistoryFile(outerRoot, inner).path)) {
+      for (const file of added.reverse()) fs.rmSync(file, { recursive: true, force: true });
+      for (const session of sessions) discardSessionCopy(outerRoot, session);
+      fs.rmSync(waiting, { recursive: true, force: true });
+      untouched.putBack();
+      throw error instanceof NotMerged ? error : new NotMerged(errorMessage(error));
+    }
+    stopped = error;
   }
+  const ctx = drafted.ctx!;
 
   const merged: MergedInnerFolder = {
     folder: inner.folder,
@@ -336,6 +353,7 @@ function mergeOne(
     notes: [...inner.notes],
   };
   try {
+    if (stopped) throw stopped;
     step('history');
     finishMerge(outerRoot, inner, ctx, carrier, waiting, merged, step);
   } catch (error) {

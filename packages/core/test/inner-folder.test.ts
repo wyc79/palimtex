@@ -509,6 +509,7 @@ describe('an inner PalimTeX folder that cannot be merged', () => {
 
   it('the disk is full before the history is written: everything is as it was', () => {
     const template = small();
+    fill(template.inner, ['session', 'picture', 'original', 'checkpoint', 'agentNote']);
     let steps = 0;
     const count = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-inner-'));
     tempDirs.push(count);
@@ -552,6 +553,37 @@ describe('an inner PalimTeX folder that cannot be merged', () => {
     expect(tree(path.join(pair.inner.root, 'palimtex'))).toEqual(store);
     merged(consolidateNestedPalimtex(pair.outer.root));
     expectAll(before, pair.outer.root);
+  });
+
+  it('something fails right after the history is written: it is merged, and finished the next time', () => {
+    const pair = small();
+    const copy = tempDir();
+    fs.cpSync(pair.outer.root, copy, { recursive: true });
+    merged(consolidateNestedPalimtex(copy));
+    const users = (root: string) => path.join(root, 'palimtex', 'history', 'users');
+    const [file] = fs.readdirSync(users(copy)).filter((name) => /^merged-.*\.jsonl$/.test(name));
+    // The readable copy written next cannot be: a folder has its name.
+    const readable = path.join(users(pair.outer.root), file!.replace(/\.jsonl$/, '.diff.md'));
+    fs.mkdirSync(readable, { recursive: true });
+    const before = expected(pair);
+
+    const [folder] = consolidateNestedPalimtex(pair.outer.root).merged;
+    expect(folder!.unfinished).toContain('EISDIR');
+    expect(lost(before, seen(pair.outer.root))).toEqual({});
+    expect(findNestedPalimtexDirs(pair.outer.root)).toEqual([pair.inner.root]);
+    merged(consolidateNestedPalimtex(pair.outer.root));
+    expectAll(before, pair.outer.root);
+  });
+
+  it('this project’s notes for agents cannot be read', () => {
+    const pair = small();
+    fs.mkdirSync(path.join(pair.outer.root, 'palimtex', 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(pair.outer.root, 'palimtex', 'agent', 'memory.json'), '{');
+    const before = tree(pair.outer.root);
+    expect(consolidateNestedPalimtex(pair.outer.root).refused[0]!.reason).toMatch(
+      /memory\.json is not valid JSON/,
+    );
+    expect(tree(pair.outer.root)).toEqual(before);
   });
 
   it('a folder of the person’s that is only called palimtex is never taken for one of PalimTeX’s', () => {

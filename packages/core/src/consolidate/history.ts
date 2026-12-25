@@ -160,10 +160,9 @@ const THINGS: ReadonlyArray<[keyof Things, string]> = [
   ['agentRequests', 'request to an agent'],
 ];
 
-const asRecorded = (thing: object | undefined) => {
-  const { mergedFrom: _, ...rest } = (thing ?? {}) as { mergedFrom?: unknown };
-  return thing && canonicalJson(rest);
-};
+/** A thing as it is written, but for where it came from; undefined for none. */
+const asRecorded = (thing: object | undefined): string | undefined =>
+  thing && canonicalJson({ ...thing, mergedFrom: undefined });
 
 /**
  * Whether a history holds everything of the inner folder, each thing as it is there but for its
@@ -212,7 +211,17 @@ export function checkHistory(
   }
 }
 
-/** Add the entries as one new history file, named after what it brings. */
+/**
+ * The new history file a merge writes, named after what it brings: the same folder merged on two
+ * computers gives one file, not two that say the same.
+ */
+export function mergedHistoryFile(outerRoot: string, inner: Inner): { id: string; path: string } {
+  const what = sha256(canonicalJson([inner.folder, inner.events.map((event) => event.hash)]));
+  const id = `merged-${slugOf(inner.folder).toLowerCase().slice(0, 40)}-${what.slice(0, 8)}`;
+  return { id, path: path.join(outerRoot, 'palimtex', 'history', 'users', `${id}.jsonl`) };
+}
+
+/** Add the entries as one new history file. */
 export function transactMerge(
   outerRoot: string,
   inner: Inner,
@@ -222,9 +231,7 @@ export function transactMerge(
     events: PalimtexEvent[],
   ) => { drafts: EventDraft[]; check: (history: PalimtexEvent[]) => void },
 ): void {
-  // The same folder merged on two computers gives one file, not two that say the same.
-  const what = sha256(canonicalJson([inner.folder, inner.events.map((event) => event.hash)]));
-  const id = `merged-${slugOf(inner.folder).toLowerCase().slice(0, 40)}-${what.slice(0, 8)}`;
+  const { id } = mergedHistoryFile(outerRoot, inner);
   let check: (history: PalimtexEvent[]) => void = () => undefined;
   transact(
     outerRoot,

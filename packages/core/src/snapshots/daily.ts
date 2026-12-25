@@ -179,7 +179,8 @@ export function removeDailyTextVersion(root: string, version: DailyTextVersion):
  * holds the snapshots lock.
  */
 export function adoptDailyTextVersion(root: string, version: DailyTextVersion): string | undefined {
-  const { besideAnother: _, ...record } = version;
+  const record = { ...version };
+  delete record.besideAnother; // How it was filed there says nothing of here.
   const known = listDailyTextVersions(root, version.rootTex).filter(
     (item) => item.date === version.date,
   );
