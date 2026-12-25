@@ -316,8 +316,13 @@ export {
   type UntrackedPdfRecord,
   type UntrackedPdfSeen,
 } from './pdf/untracked-pdfs.js';
-export { listNotUtf8Files } from './project/encodings.js';
-export { assertLettersKept, type PaperChange } from './revisions/letters.js';
+export { listNotUtf8Files, otherEncodingOf, type OtherEncoding } from './project/encodings.js';
+export {
+  assertLettersBelong,
+  assertLettersKept,
+  isAscii,
+  type PaperChange,
+} from './revisions/letters.js';
 export {
   findRootTexForFile,
   getProjectRootConfig,

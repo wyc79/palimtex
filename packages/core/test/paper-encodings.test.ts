@@ -23,6 +23,7 @@ import {
   decodePaperText,
   encodePaperText,
   initProject,
+  isAscii,
   listNotUtf8Files,
   makeOp,
   partition,
@@ -34,6 +35,7 @@ import {
   recoverIncompleteTransaction,
   rejectRevision,
   restoreChange,
+  setProjectRoots,
   stageAsset,
   startSession,
   supersedeRevisions,
@@ -501,6 +503,142 @@ describe('a word with a letter nobody could read', () => {
   });
 });
 
+describe('accented letters in a file that has none, of a paper in another encoding', () => {
+  /** Refused with the word, the file, the reason and both ways on, and nothing is different. */
+  const refusedLetters = (dir: string, why: RegExp, step: () => unknown): void => {
+    const before = everyFile(dir);
+    let error: (Error & { code?: string }) | undefined;
+    try {
+      step();
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error?.code).toBe('LETTERS_NEED_UTF8');
+    expect(error?.message).toMatch(why);
+    expect(error?.message).toMatch(
+      /such as \\'e for é, or, .* saved as UTF-8 first.*asks the person/,
+    );
+    expect(everyFile(dir)).toEqual(before);
+  };
+  const start = (encoding: Encoding, change: (dir: string) => void = () => undefined) => {
+    const dir = tempDir();
+    writePaper(dir, encoding);
+    change(dir);
+    initProject(dir);
+    return dir;
+  };
+  const accents = (dir: string) => ({
+    revisions: [
+      { sourceOps: [opOn(dir, 'plain.tex', 'plain words', 'mots déjà vus')], explanation: 'x' },
+    ],
+  });
+  const save = (dir: string, file: string, text: string) =>
+    fs.writeFileSync(path.join(dir, file), text);
+
+  it('are refused when suggested, in a dry run and when a session is captured', () => {
+    const dir = start('latin1');
+    const why =
+      /“déjà” cannot go into plain\.tex: main\.tex says \\usepackage\[latin1\]\{inputenc\}/;
+    refusedLetters(dir, why, () => proposeRevisions(dir, agent, accents(dir)));
+    refusedLetters(dir, why, () => proposeRevisions(dir, person, accents(dir)));
+    refusedLetters(dir, why, () => validateProposalInputs(dir, agent, accents(dir)));
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    fs.appendFileSync(path.join(stagingDir, 'plain.tex'), 'Encore déjà.\n');
+    refusedLetters(dir, /déjà.*Nothing was captured/, () =>
+      captureSession(dir, agent, session.sessionId),
+    );
+    // The LaTeX way goes in, as does any other plain text.
+    const [rev] = propose(dir, [
+      opOn(dir, 'plain.tex', 'plain words', "mots d\\'ej\\`a vus"),
+    ]).revisions;
+    acceptRevisions(dir, person, [rev!.revisionId]);
+  });
+
+  it('are refused when accepted, where the paper was saved in another encoding since', () => {
+    const dir = start('utf8');
+    const { batch } = proposeRevisions(dir, agent, accents(dir));
+    writePaper(dir, 'latin1');
+    for (const actor of [person, asked]) {
+      refusedLetters(dir, /plain\.tex/, () => acceptBatch(dir, actor, batch.batchId));
+    }
+  });
+
+  it('are refused in a paper with none at all whose inputenc line names another encoding', () => {
+    const dir = start('utf8', (at) => {
+      save(at, 'main.tex', mainTex('cp1252').replace(/[^\0-\x7f]/g, 'e'));
+      for (const file of ['results.tex', 'refs.bib']) save(at, file, 'Plain.\n');
+    });
+    refusedLetters(dir, /main\.tex says \\usepackage\[cp1252\]/, () =>
+      proposeRevisions(dir, agent, accents(dir)),
+    );
+    // A new file of the paper is no different.
+    const op = makeOp('', 'more.tex', 0, 0, 'Encore déjà.\n', 'insert');
+    refusedLetters(dir, /into more\.tex/, () => propose(dir, [op]));
+  });
+
+  it('are refused where only another file of the paper is not UTF-8, which is named', () => {
+    const dir = start('utf8', (at) => {
+      save(at, 'main.tex', mainTex('utf8').replace('\\usepackage[utf8]{inputenc}\n', ''));
+      fs.writeFileSync(path.join(at, 'results.tex'), encodeAs('latin1', 'Un café.\n'));
+    });
+    refusedLetters(dir, /plain\.tex: results\.tex of the same paper is not saved as UTF-8/, () =>
+      proposeRevisions(dir, agent, accents(dir)),
+    );
+  });
+
+  it('go in where they belong: a UTF-8 paper, however it looks, a file that has some, a script', () => {
+    const fine: Array<[string, (dir: string) => void]> = [
+      ['a UTF-8 paper', () => undefined],
+      [
+        'no inputenc line, as papers have now',
+        (dir) => save(dir, 'main.tex', mainTex('utf8').replace(/.*inputenc.*\n/, '')),
+      ],
+      [
+        'the old line left as a comment',
+        (dir) =>
+          save(
+            dir,
+            'main.tex',
+            mainTex('utf8').replace('\\usepackage[utf8]', '% \\usepackage[latin1]{inputenc}\n$&'),
+          ),
+      ],
+      [
+        'a journal’s class with a Latin-1 name in it',
+        (dir) => {
+          save(dir, 'main.tex', mainTex('utf8').replace('{article}', '{journal}'));
+          const style = '% Zoë\n\\LoadClass{article}\n';
+          fs.writeFileSync(path.join(dir, 'journal.cls'), encodeAs('latin1', style));
+        },
+      ],
+    ];
+    for (const [what, change] of fine) {
+      const dir = start('utf8', change);
+      const [rev] = proposeRevisions(dir, agent, accents(dir)).revisions;
+      acceptRevisions(dir, person, [rev!.revisionId]);
+      expect(textOf(dir, 'plain.tex'), what).toContain('déjà');
+    }
+    const dir = start('latin1', (at) => {
+      save(at, 'plain.tex', 'Un café, and plain words.\n');
+      save(at, 'plot.py', 'title = "plain words"\n');
+    });
+    propose(dir, [
+      opOn(dir, 'plain.tex', 'plain words', 'déjà'),
+      opOn(dir, 'plot.py', 'plain words', 'déjà'),
+    ]);
+  });
+
+  it('are judged by the document that reads the file', () => {
+    const second = '\\documentclass{article}\\begin{document}\nplain words\n\\end{document}\n';
+    const dir = start('latin1', (at) => save(at, 'second.tex', second));
+    setProjectRoots(dir, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'second.tex', role: 'supplement' },
+    ]);
+    propose(dir, [opOn(dir, 'second.tex', 'plain words', 'mots déjà vus')]);
+    refusedLetters(dir, /plain\.tex/, () => proposeRevisions(dir, agent, accents(dir)));
+  });
+});
+
 describe('such files are named, and still read', () => {
   for (const encoding of [...WRITABLE, ...READ_ONLY]) {
     it(`${encoding}: verify names each such file once, in one finding`, () => {
@@ -863,7 +1001,17 @@ describe('any steps on files in any form', () => {
               const op = makeOp(text, file, from, to, put, 'replace');
               const input = { revisions: [{ sourceOps: [op], explanation: 'x' }] };
               if (readOnly[i]) refused(dir, [file], () => proposeRevisions(dir, agent, input));
-              else proposeRevisions(dir, agent, input);
+              else {
+                const before = everyFile(dir);
+                try {
+                  proposeRevisions(dir, agent, input);
+                } catch (error) {
+                  // Accented letters into a file that has lost its own, beside one not UTF-8.
+                  expect((error as { code?: string }).code).toBe('LETTERS_NEED_UTF8');
+                  expect(isAscii(text) && readOnly.includes(true)).toBe(true);
+                  expect(everyFile(dir)).toEqual(before);
+                }
+              }
             } else if (what === 'accept' && pending.length > 0) {
               const ids = [pick(pending)!.revisionId];
               apply(ids, () => acceptRevisions(dir, actor, ids));

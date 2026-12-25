@@ -21,7 +21,11 @@ export interface PaperText {
 export function decodePaperText(bytes: Buffer): PaperText {
   const raw = bytes.toString('utf8');
   const text = withoutMark(raw);
-  return { text, marked: text !== raw, exact: isUtf8(bytes) && !bytes.includes(0) };
+  return { text, marked: text !== raw, exact: isUtf8Text(bytes) };
+}
+
+export function isUtf8Text(bytes: Buffer): boolean {
+  return isUtf8(bytes) && !bytes.includes(0);
 }
 
 /** The bytes of a text, with the byte-order mark where the file had one. */
@@ -49,8 +53,9 @@ export function notUtf8Reason(files: readonly string[]): string {
  * What can be done about it, for people and agents alike. Whether a paper is converted is the
  * person's to say: PalimTeX does not do it, and an agent that reads this must not either.
  */
-export const SAVE_AS_UTF8 =
-  'To make changes, the paper’s files have to be saved as UTF-8 first, in a text editor that can, such as VS Code; if the paper has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1. An agent asks the person to do this and does not convert the paper itself.';
+export const CONVERT_THE_PAPER =
+  'the paper’s files have to be saved as UTF-8 first, in a text editor that can, such as VS Code; if the paper has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1. An agent asks the person to do this and does not convert the paper itself.';
+export const SAVE_AS_UTF8 = `To make changes, ${CONVERT_THE_PAPER}`;
 
 /** Both, for the places that name such files before anyone asks for a change. */
 export function notUtf8Notice(files: readonly string[]): string {

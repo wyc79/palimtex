@@ -4,12 +4,17 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { documentTexts } from '../project/encodings.js';
+import { type OtherEncoding, documentTexts, otherEncodingOf } from '../project/encodings.js';
 import { FileNotReadYet } from '../project/index.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import type { SourceOp } from '../source/ops.js';
 import { UNREAD } from '../util/encoding.js';
-import { NotUtf8Error, decodePaperText } from '../util/paper-text.js';
+import {
+  CONVERT_THE_PAPER,
+  NotUtf8Error,
+  decodePaperText,
+  isUtf8Text,
+} from '../util/paper-text.js';
 import { stagedAssetPath, toPosix } from '../util/paths.js';
 import { ReviewError } from './index.js';
 import type { AssetOp } from './types.js';
@@ -94,7 +99,7 @@ const countUnread = (text: string) => text.split(UNREAD).length - 1;
  * Refuse changes that put in a word with a letter that could not be read, as one copied from a
  * file read in the wrong encoding has. One already in the paper may stay, move or go.
  */
-export function assertNoBrokenWords(
+function assertNoBrokenWords(
   changes: readonly TextChange[],
   nothing = 'Nothing was changed.',
 ): void {
@@ -114,6 +119,83 @@ export function assertNoBrokenWords(
       );
     }
   }
+}
+
+const ACCENTED_WORD_RE = /[\p{L}\p{M}\p{N}]*[^\0-\x7f][\p{L}\p{M}\p{N}]*/u;
+export const isAscii = (text: string): boolean => !/[^\0-\x7f]/.test(text);
+
+/**
+ * Refuse accented letters in a file that has none yet, of a paper that is in another encoding
+ * (`why`): PalimTeX writes UTF-8, and they would come out wrong in the PDF without a word.
+ */
+export function assertLettersBelong(
+  why: OtherEncoding,
+  relPath: string,
+  after: string,
+  nothing = 'Nothing was changed.',
+): void {
+  const word = ACCENTED_WORD_RE.exec(after)?.[0];
+  if (word === undefined) return;
+  const reason =
+    'line' in why
+      ? `${why.file} says ${why.line}`
+      : `${why.notUtf8.join(', ')} of the same paper ${why.notUtf8.length === 1 ? 'is' : 'are'} not saved as UTF-8`;
+  throw new ReviewError(
+    'LETTERS_NEED_UTF8',
+    `“${word}” cannot go into ${relPath}: ${reason}, and PalimTeX writes UTF-8, so the letters that are not plain ASCII could come out wrong in the PDF. ${nothing} Write them the LaTeX way, such as \\'e for é, or, to have them as they are, ${CONVERT_THE_PAPER}`,
+  );
+}
+
+/** {@link assertLettersBelong} for changes to files of the project, whichever need it. */
+function assertNewLettersBelong(
+  root: string,
+  changes: readonly TextChange[],
+  isPaperText: (relPath: string) => boolean,
+  opts: { nothing?: string; readFile?: ReadBytes },
+): void {
+  const { nothing, readFile = fromDisk } = opts;
+  const isUtf8 = (absFile: string) => isUtf8Text(readFile(absFile).data);
+  const readText = (absFile: string) => decodePaperText(readFile(absFile).data).text;
+  /** By file with no accented letter yet: why none belongs there, if so. */
+  const reasons = new Map<string, OtherEncoding | undefined>();
+  for (const { relPath, after } of changes) {
+    if (isAscii(after) || !isPaperText(relPath)) continue;
+    if (!reasons.has(relPath)) {
+      const abs = path.resolve(root, relPath);
+      const hasNone = !isFile(abs) || isAscii(readText(abs));
+      reasons.set(relPath, hasNone ? whyNotIn(root, relPath, { isUtf8, readText }) : undefined);
+    }
+    const why = reasons.get(relPath);
+    if (why) assertLettersBelong(why, relPath, after, nothing);
+  }
+}
+
+function whyNotIn(
+  root: string,
+  relPath: string,
+  readers: Parameters<typeof otherEncodingOf>[2],
+): OtherEncoding | undefined {
+  try {
+    return otherEncodingOf(root, relPath, readers);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    return undefined; // No document to look at.
+  }
+}
+
+/** What the words of a change may be, whoever makes it: `nothing` says what was not done. */
+export function assertWordsFit(
+  root: string,
+  changes: readonly TextChange[],
+  opts: { nothing?: string; readFile?: ReadBytes; isPaperText?: (relPath: string) => boolean } = {},
+): void {
+  assertNoBrokenWords(changes, opts.nothing);
+  assertNewLettersBelong(
+    root,
+    changes,
+    opts.isPaperText ?? paperTextTest(root, opts.readFile),
+    opts,
+  );
 }
 
 /**
@@ -165,5 +247,5 @@ export function assertLettersKept(
       `The new version of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. Nothing was changed. Save it as UTF-8 and suggest it again.`,
     );
   }
-  assertNoBrokenWords(texts);
+  assertWordsFit(root, texts, { readFile, isPaperText });
 }

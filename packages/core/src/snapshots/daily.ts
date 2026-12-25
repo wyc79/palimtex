@@ -13,7 +13,7 @@ import {
   tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
-import { decodePaperText } from '../util/paper-text.js';
+import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
 import {
@@ -349,7 +349,7 @@ export class AsyncProjectFileReader {
    */
   readonly isUtf8 = (file: string): boolean => {
     try {
-      return decodePaperText(this.read(file).data).exact;
+      return isUtf8Text(this.read(file).data);
     } catch (error) {
       if (error instanceof ProjectFileUnavailableError) return true;
       throw error;
