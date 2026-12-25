@@ -20,6 +20,7 @@ import {
 const DECIDES = new Set([
   ...['revisions accept', 'revisions reject', 'revisions close', 'revisions restore'],
   ...['batch accept', 'comments resolve', 'checkpoint delete', 'session discard'],
+  ...['round complete', 'requests done'],
 ]);
 /** The same for what one option of a command does. */
 const DECIDING_OPTIONS: Record<string, string> = {

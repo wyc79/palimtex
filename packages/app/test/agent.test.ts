@@ -2201,12 +2201,16 @@ describe('a paper that another PalimTeX folder was merged into', () => {
       });
     pi.say(correct([wrong]), correct([`.:${wrong}`]), fauxAssistantMessage('Corrected.'));
     service.sendRequest({ id: requestId, items: 2 });
-    await settled();
+    const items = await settled();
     expect(pi.requests[1]).toContain(`${wrong} can mean two things`);
     expect(pi.requests[1]).toContain(`write .:${wrong}`);
     expect(pi.requests[2]).toContain(`${commentId} was taken for the comment “Ours”`);
-    const state = readCurrentState(paper);
-    expect(state.revisions.get(wrong)!.status).toBe('superseded');
+    const { revisions } = readCurrentState(paper);
+    expect(revisions.get(wrong)!.status).toBe('superseded');
+    const correction = [...revisions.keys()].at(-1)!;
+    expect(words(items)).toContain(
+      `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+    );
   });
 });
 

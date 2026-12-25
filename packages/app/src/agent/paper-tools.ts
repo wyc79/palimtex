@@ -672,8 +672,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     };
     const check = args.check === 'only' || args.check === 'compile' ? args.check : undefined;
     const replaces = (Array.isArray(args.replaces) ? args.replaces : []).map(String);
-    // `.:REV-001` is REV-001 of this paper, where another paper's was merged into it.
-    const replaced = new Set(replaces.map((id) => id.replace(/^\.:/, '')));
     const what = plural(edits.length, 'edit');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-'));
     try {
@@ -709,7 +707,8 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       const overlapping = waitingOnSameWords(draft.data);
       const toCheck = overlapping.filter(
         (id) =>
-          !replaced.has(id) && checkWaitingIn(readCurrentState(root).agentRequests.values(), id),
+          !replaces.includes(id) &&
+          checkWaitingIn(readCurrentState(root).agentRequests.values(), id),
       );
       if (toCheck.length > 0) {
         throw new ToolProblem(
@@ -737,6 +736,8 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         numberNotes?: string[];
       };
       const ids = revisions.map((revision) => revision.revisionId);
+      // `.:REV-001` is REV-001 of this paper, where another paper was merged into it.
+      const replaced = replaces.map((id) => id.replace(/^\.:/, '')).join(', ');
       return {
         text: hidePaths(
           JSON.stringify({
@@ -748,7 +749,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             warnings,
           }),
         ),
-        done: `Suggested ${what}: ${ids.join(', ')}${replaced.size > 0 ? ` instead of ${[...replaced].join(', ')}` : ''}`,
+        done: `Suggested ${what}: ${ids.join(', ')}${replaced ? ` instead of ${replaced}` : ''}`,
       };
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });

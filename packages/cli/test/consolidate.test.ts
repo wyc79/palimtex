@@ -328,6 +328,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       [root, 'top'],
     ] as const) {
       initProject(dir, { rootTex: 'main.tex' });
+      await data(dir, 'round', 'start', '--name', `Round of the ${whose} paper`);
       await comment(dir, `About the ${whose} paper.`);
       const file = path.join(root, `${whose}.json`);
       const { proposal } = suggesting(`For the ${whose} paper`, whose);
@@ -393,6 +394,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     await refused('batch', 'accept', 'BATCH-001', '--human-confirm');
     await refused('comments', 'resolve', 'C001');
     await refused('checkpoint', 'delete', 'CKP-001');
+    await refused('round', 'complete', '--id', 'R001');
     expect(await refused('pdf', 'archive', 'cleanup', '--force', 'BLD-000001')).toContain(
       '(write papers/harbour:BLD-000001)',
     );
