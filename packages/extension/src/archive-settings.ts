@@ -205,7 +205,7 @@ export function describeKept(plan: PdfArchiveCleanupPlan): string {
   return [
     describeOtherHistory(plan.otherHistory),
     waiting > 0
-      ? `${plural(waiting, 'stored version')} that nothing names yet ${waiting === 1 ? 'waits' : 'wait'} up to 30 days, in case a co-author's part of the history is still on its way.`
+      ? `${plural(waiting, 'stored version')} that nothing here uses yet ${waiting === 1 ? 'waits' : 'wait'} up to 30 days, in case a co-author's part of the history is still on its way.`
       : '',
   ]
     .filter(Boolean)

@@ -51,6 +51,8 @@ interface AskedVersion {
   /** When it was last stored for a record written right after; undefined when only for days, or
    * by a version of PalimTeX that did not say. */
   storedAt?: string;
+  /** Each day it was stored for has a later record here, or had it removed by a cleanup. */
+  isPastDays?: boolean;
 }
 
 /** The snapshots in use, and what is kept of the daily text versions. */
@@ -117,6 +119,8 @@ export function* versionsInUse(
   }
   const recordOf = ({ document, date }: Pick<VersionDay, 'document' | 'date'>) =>
     `${document}/${date}.json`;
+  const wasRemoved = ({ document, date, at }: AskedVersion['days'][number]) =>
+    (memory?.removedDays?.[document]?.[date] ?? '') >= at;
   const known: KnownDay[] = [
     ...Object.entries(memory?.days ?? {}).flatMap(([document, byDay]) =>
       Object.entries(byDay)
@@ -126,9 +130,7 @@ export function* versionsInUse(
     ...[...asked].flatMap(([snapshotId, version]) =>
       version.days
         // Else removed by a cleanup, while something else kept the version.
-        .filter(({ document, date, at }) => {
-          return (memory?.removedDays?.[document]?.[date] ?? '') < at;
-        })
+        .filter((day) => !wasRemoved(day))
         .map((day) => ({ ...day, snapshotId })),
     ),
   ];
@@ -144,6 +146,14 @@ export function* versionsInUse(
         ] as const,
     ),
   ]);
+  const isOver = (day: AskedVersion['days'][number]) => {
+    // One here that cannot be read holds everything, unless the day is past its window.
+    const savedAt = here.has(recordOf(day))
+      ? (here.get(recordOf(day))?.savedAt ?? day.savedAt)
+      : '';
+    return savedAt >= day.savedAt || wasRemoved(day);
+  };
+  for (const version of asked.values()) version.isPastDays = version.days.every(isOver);
   const behind = known.filter((day) => {
     const record = here.get(recordOf(day));
     return record && record.snapshotId !== day.snapshotId && record.savedAt < day.savedAt;
@@ -365,31 +375,30 @@ export function* unusedVersions(
   };
 }
 
-/** Whether a record has named the version since it was last stored, or none is to come. */
+/**
+ * Whether a record has named the version since it was last stored, or none is to come. One that is
+ * new on this computer may be in use for a reason that has not arrived, whatever is known of it
+ * from before.
+ */
 function wasNamed(
   { memory, isBehind, lastNamed }: CleanupBasis,
   snapshotId: string,
-  { manifest, storedAt }: AskedVersion,
+  { manifest, storedAt, isPastDays }: AskedVersion,
   nowMs: number,
 ): boolean {
-  const leftAt = memory?.leaving?.[snapshotId];
+  const { versions, made, leaving } = memory ?? {};
+  const leftAt = leaving?.[snapshotId];
   if (leftAt && (storedAt ?? '') <= leftAt) return true;
-  if (storedAt === undefined) {
-    // A day's: its record is there, or `versionsInUse` keeps it. Else stored by an earlier
-    // PalimTeX: named if it was there at the last cleanup (or this is the first one, which only
-    // notes it), or by the history.
-    const { versions } = memory ?? {};
-    return Boolean(
-      manifest?.day || !versions || versions.includes(snapshotId) || lastNamed().has(snapshotId),
-    );
-  }
-  if (storedAt <= (lastNamed().get(snapshotId) ?? '')) return true;
+  const isMadeHere = made?.[snapshotId]?.on === thisComputer();
+  // The first cleanup only notes what there is.
+  const isKnown = !versions || versions.includes(snapshotId) || isMadeHere;
+  if (storedAt === undefined) return isKnown || Boolean(manifest?.day && isPastDays);
+  if (storedAt <= (lastNamed().get(snapshotId) ?? '')) return isKnown;
   // Stored here: the record would be here too, but for a render that is writing it just now, or a
   // history that has gone back since. (Stored after `now`: the clock was put back.)
-  const made = memory?.made?.[snapshotId];
   const age = nowMs - Date.parse(storedAt);
   const mayFollow = age >= 0 && age <= RECORD_FOLLOWS_MS;
-  return !isBehind && !mayFollow && made?.on === thisComputer() && storedAt <= made.at;
+  return !isBehind && !mayFollow && isMadeHere && storedAt <= made![snapshotId]!.at;
 }
 
 const digestsOf = (manifest: SourceSnapshotManifest | undefined): string[] =>

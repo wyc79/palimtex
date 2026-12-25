@@ -1004,6 +1004,58 @@ describe('a version that no record names yet', () => {
     expectRestorable(dir, snapshotId, OLD_TEXT);
   });
 
+  describe('new on this computer, used again by a co-author, and nothing says so yet', () => {
+    const NOTE = /^(again|day-).*\.json$/;
+    /** The stored versions of `from` arrive, without the notes of when they were used again. */
+    const versionsArrive = (from: string, to: string) =>
+      fs.cpSync(storeFile(from, 'snapshots'), storeFile(to, 'snapshots'), {
+        recursive: true,
+        filter: (file) => !NOTE.test(path.basename(file)) && !file.includes(`${path.sep}daily`),
+      });
+
+    it('first stored for a day long past', () => {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 2 });
+      const theirs = tempDir();
+      fs.cpSync(dir, theirs, { recursive: true });
+      for (const [text, days] of [
+        [OLD_TEXT, 6],
+        ['Between.', 5],
+        [OLD_TEXT, 0],
+      ] as const) {
+        write(theirs, text);
+        recordDailyTextVersions(theirs, { now: daysAgo(days) });
+      }
+      const [today] = listDailyTextVersions(theirs, MAIN);
+      // Here the day has a version too, so the one of days ago is past its window.
+      write(dir, 'Mine.');
+      recordDailyTextVersions(dir);
+      versionsArrive(theirs, dir);
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedSnapshotIds).toEqual([]);
+      expectRestorable(dir, today!.snapshotId, OLD_TEXT);
+    });
+
+    it('first stored for a PDF that the rules let go', () => {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+      const theirs = tempDir();
+      fs.cpSync(dir, theirs, { recursive: true });
+      write(theirs, OLD_TEXT);
+      const old = publish(theirs);
+      write(theirs, 'Newer text.');
+      publish(theirs);
+      for (const folder of ['history', 'build']) {
+        fs.cpSync(storeFile(theirs, folder), storeFile(dir, folder), { recursive: true });
+      }
+      write(theirs, OLD_TEXT);
+      addCheckpoint(theirs, PERSON, { name: 'As it was' });
+      versionsArrive(theirs, dir);
+      const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      expect(result).toMatchObject({ removedBuildIds: [old.buildId], removedSnapshotIds: [] });
+      expectRestorable(dir, old.sourceSnapshotId, OLD_TEXT);
+    });
+  });
+
   it('one whose list of files is damaged holds the stored files back for 30 days, not for good', () => {
     const dir = paper();
     write(dir, 'Orphaned.');
