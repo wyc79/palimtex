@@ -464,6 +464,34 @@
         },
       );
 
+      scenario(
+        'KF-D127 v16: in VS Code the card clicked is lit until another is, or a click beside the cards lets go of it',
+        async () => {
+          await snapshot();
+          const lit = () =>
+            posted('review.lit')
+              .at(-1)
+              ?.places.map(({ kind, id }) => `${kind} ${id}`)
+              .join(', ');
+          clearPosted();
+          revisionCard('REV-002').querySelector('.ptx-sb-diff').click();
+          check(lit() === 'revision REV-002', `a change: ${lit()}`);
+          revisionCard('REV-004').querySelector('.ptx-sb-diff').click();
+          check(lit() === 'revision REV-004', `another: ${lit()}`);
+          await snapshot();
+          check(revisionCard('REV-004').classList.contains('active'), 'drawn again: let go of');
+          check(posted('review.lit').length === 2, 'drawn again: said again');
+          button(revisionCard('REV-004'), 'Source').click();
+          check(lit() === 'revision REV-004', `its button pressed: ${lit()}`);
+          body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          check(lit() === '', `a click beside the cards: ${lit()}`);
+          check(!body.querySelector('.ptx-sb-card.active'), 'it still looks chosen');
+          // Shown from the text or the PDF: it is chosen here, so it is lit there.
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-001' });
+          check(lit() === 'revision REV-001', `shown from the text: ${lit()}`);
+        },
+      );
+
       await finish();
     </script>
   </body>

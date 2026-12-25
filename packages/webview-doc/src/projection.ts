@@ -27,7 +27,12 @@ export interface ProjectedBlockEntry {
    * editor holds in its own order is not: an edit there is checked before it is sent (KF-D77).
    */
   exact: boolean;
+  /** A caption's whole `\caption{…}` in the source; its content is the words in it. */
+  command?: { from: number; to: number };
 }
+
+/** The caption block drawn under a figure or table, when its words can be (no comment in them). */
+export const captionBlockId = (blockId: string): string => `${blockId}-cap`;
 
 export interface ProjectionResult {
   doc: PMNode;
@@ -796,7 +801,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
           const parentLabel = String(
             node.attrs.label || extractBalancedCommandArg(content, 'label') || '',
           );
-          const capBlockId = `${blockId}-cap`;
+          const capBlockId = captionBlockId(blockId);
           const capNode = palimtexSchema.nodes.caption_block.create(
             {
               blockId: capBlockId,
@@ -821,6 +826,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
             initialSerialized: serializeBlockNode(capNode),
             offsetMap: capWords.offsetMap,
             exact: capWords.exact,
+            command: { from: contentFrom + capSpan.start, to: contentFrom + capSpan.end },
           };
           nodes.push(capNode);
           entries.push(capEntry);

@@ -1,0 +1,104 @@
+\documentclass{article}
+% A note on its own line.
+\usepackage{graphicx}
+\newcommand{\stack}[1]{\begin{tabular}{@{}l@{}}#1\end{tabular}}
+\author{\begin{tabular}{c}Crew one \\ Crew two\end{tabular}} % both shifts
+\begin{document}
+\section{Timing \emph{the} layouts}\label{sec:timing}
+
+The second layout \textbf{shortened \emph{the slowest} station} by $t^2$, see~\cite{alpha} and
+Figure~\ref{fig:one}.
+
+Walks were counted by hand, % checked twice
+and there were fewer.
+
+Night shifts saw \emph{the fewest} stops.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.5\linewidth]{figures/one}
+  \caption{Timing \emph{setup} with $n$ stations.} % shorten
+  \label{fig:one}
+\end{figure}
+
+\begin{figure}
+  \includegraphics{figures/two}
+  \caption{Two lines of words, % the second is new
+    with a note between them.}
+\end{figure}
+
+\begin{figure}
+  \includegraphics{figures/empty}
+  \caption{}
+\end{figure}
+
+\begin{figure}
+  \begin{tabular}{cc}
+    \includegraphics{figures/plan} & Plan of the floor \\
+  \end{tabular}
+  \caption{One picture in a table.}
+\end{figure}
+
+\begin{figure*}
+  \begin{subfigure}{0.4\linewidth}\includegraphics{figures/a}\caption{Left part.}\end{subfigure}
+  \begin{subfigure}{0.4\linewidth}\includegraphics{figures/b}\caption{Right part.}\end{subfigure}
+  \caption{Both parts together.}\label{fig:both}
+\end{figure*}
+
+\begin{sidewaysfigure}
+  \includegraphics{figures/wide}
+  \caption{A wide plan of the floor.}
+\end{sidewaysfigure}
+
+\begin{table}
+  \caption[Minutes]{Minutes per station.}\label{tab:minutes}
+  \begin{tabular}{ll}
+    \hline
+    Station & Minutes \\ % both shifts
+    \hline
+    Press & Forty \\
+    \multicolumn{2}{c}{Paint and dry} \\
+  \end{tabular}
+\end{table}
+
+Shelves were moved twice after that.
+
+\begin{table}
+  \input{tables/errors}
+  \caption{Errors per shift, % by day
+    from another file.}
+\end{table}
+
+\begin{algorithm}
+  \caption{Balance the line}\label{alg:balance}
+  \begin{algorithmic}
+    \State Move one task to the next station.
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{lstlisting}[caption={A listing of steps}]
+move(task, next) % not a comment
+\end{lstlisting}
+
+\begin{equation}\label{eq:sum}
+  t = a + b % seconds
+\end{equation}
+
+\[ x = y \]
+
+\begin{itemize}
+  \item Walks were \emph{shorter}.
+  \item[Two] Stops were rarer,
+
+    and so were faults.
+\end{itemize}
+
+\clearpage
+\input{sections/more}
+\bibliography{refs}
+\end{document}
+
+Notes after the end:
+\begin{tabular}{ll}
+Kept & for later \\
+\end{tabular}

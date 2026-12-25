@@ -19,6 +19,8 @@ import {
   startRound,
   startSession,
   transact,
+  checkRevisionsAgainstDisk,
+  closeAppliedRevision,
 } from '@palimtex/core';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
@@ -808,6 +810,81 @@ describe('the Resolved group: resolved comments and settled suggestions (KF D10)
     expect(snap.historicalComments.map((c) => [c.commentId, c.done])).toEqual([
       [todo.commentId, true],
     ]);
+  });
+
+  describe('KF-D127 v26: every place of a suggestion that makes several changes', () => {
+    const human = { kind: 'human' as const, name: 'alice' };
+    const relPath = 'sections/introduction.tex';
+    const two: Array<[string, string]> = [
+      ['reconciling direct prose authoring', 'joining authoring'],
+      ['explicit human approval', 'the clear approval of a person'],
+    ];
+    /** A paper with one suggestion making each list of changes. */
+    const paper = (...suggestions: Array<Array<[string, string]>>) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-places-'));
+      tempDirs.push(dir);
+      fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+      initProject(dir);
+      const file = path.join(dir, relPath);
+      const text = fs.readFileSync(file, 'utf8');
+      const ids = proposeRevisions(dir, human, {
+        batchName: 'Wording',
+        origin: 'manual_suggesting',
+        revisions: suggestions.map((changes) => ({
+          sourceOps: changes.map(([words, replacement]) => {
+            const at = text.indexOf(words);
+            return makeOp(text, relPath, at, at + words.length, replacement, 'replace');
+          }),
+          explanation: 'Plainer',
+        })),
+      }).revisions.map((rev) => rev.revisionId);
+      const cardOf = (id: string) => {
+        const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+        const pending = snap.pendingBatches.flatMap((batch) => batch.revisions);
+        return [...pending, ...snap.historicalRevisions].find((rev) => rev.revisionId === id)!;
+      };
+      /** A card's status, and the file's words at each of its places. */
+      const shown = (id: string) => {
+        const { status, places } = cardOf(id);
+        const now = fs.readFileSync(file, 'utf8');
+        expect(places?.every((place) => place.relPath === relPath)).toBe(true);
+        return [status, ...places!.map((place) => now.slice(place.from, place.to))];
+      };
+      return { dir, file, text, ids, cardOf, shown };
+    };
+
+    it('rejected: the words it would have changed; one change needs no list', () => {
+      const { dir, ids, cardOf, shown } = paper(
+        [
+          ['section', 'part'],
+          ['the', 'a'],
+        ],
+        [['human', 'person']],
+      );
+      for (const id of ids) rejectRevision(dir, human, id, 'Keep the original');
+      expect(shown(ids[0]!)).toEqual(['rejected', 'section', 'the']);
+      expect(cardOf(ids[1]!).places).toBeUndefined();
+    });
+
+    it('accepted: the words it put in, the second moved by the first', () => {
+      const { dir, ids, shown } = paper(two);
+      expect(shown(ids[0]!)).toEqual(['pending', ...two.map(([words]) => words)]);
+      acceptRevisions(dir, human, ids);
+      expect(shown(ids[0]!)).toEqual(['accepted', ...two.map(([, words]) => words)]);
+    });
+
+    it('typed in by hand: the words that are there, before it is closed and after', () => {
+      const { dir, file, text, ids, shown } = paper(two);
+      fs.writeFileSync(
+        file,
+        two.reduce((now, [words, replacement]) => now.replace(words, replacement), text),
+      );
+      checkRevisionsAgainstDisk(dir, { actor: human });
+      const inFile = two.map(([, words]) => words);
+      expect(shown(ids[0]!)).toEqual(['already_applied', ...inFile]);
+      closeAppliedRevision(dir, human, ids[0]!);
+      expect(shown(ids[0]!)).toEqual(['closed_as_applied', ...inFile]);
+    });
   });
 });
 

@@ -33,6 +33,13 @@ export function orderLineBoxes(rects: readonly PdfRect[]): PdfRect[] {
   return columns.flatMap((column) => column.sort((a, b) => a.y - b.y || a.x - b.x));
 }
 
+/** Whether two places on one page share any of it. */
+export function overlapping(a: readonly PdfRect[], b: readonly PdfRect[]): boolean {
+  return a.some((r) =>
+    b.some((s) => r.x < s.x + s.w && s.x < r.x + r.w && r.y < s.y + s.h && s.y < r.y + r.h),
+  );
+}
+
 const PREVIEW_LENGTH = 120;
 
 /**

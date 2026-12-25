@@ -510,7 +510,7 @@ function textInProject(root: string, relPath: string): string {
 }
 
 /** Where a change starts now that all of `ops` are in their files. */
-function whereNow(op: SourceOp, ops: readonly SourceOp[]): number {
+export function whereNow(op: SourceOp, ops: readonly SourceOp[]): number {
   return ops
     .filter((other) => other.relPath === op.relPath && other.from < op.from)
     .reduce((at, other) => at + other.replacement.length - (other.to - other.from), op.from);

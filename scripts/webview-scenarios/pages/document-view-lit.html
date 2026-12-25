@@ -1,0 +1,505 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1000px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Document View scenarios for known failure D127 (owner: "once I click on a certain change
+      // or comment, it should light up the place a little bit to make it easier to navigate and
+      // see"): the words a card is about stay lit while the card is open in Review. The host says
+      // which cards are open (`review.lit`), then shows the one clicked (`reveal.range`).
+      await wait(300);
+      const RELPATH = 'main.tex';
+      const lines = [
+        'The second layout shortened the slowest station. It needed fewer walks between shelves.',
+        '',
+        'Night shifts saw the fewest stops, and the timer was \\emph{checked twice} each week.',
+        '',
+        'An older remark sat on these settled words before it was resolved.',
+        '',
+        '\\begin{table}',
+        '\\begin{tabular}{ll}',
+        'Station & Minutes \\\\',
+        'Press & Forty \\\\',
+        '\\end{tabular}',
+        '\\end{table}',
+        '',
+        '\\begin{equation}',
+        't = a + b',
+        '\\end{equation}',
+        '',
+        ...Array.from({ length: 24 }, (_, i) => `Filler paragraph ${i} about assembly stations.\n`),
+        'A late sentence stands far down.',
+        '',
+      ];
+      let text = lines.join('\n');
+      const range = (find) => {
+        const from = text.indexOf(find);
+        if (from < 0) throw new Error(`not in the text: ${find}`);
+        return { from, to: from + find.length };
+      };
+      const mkComment = (id, find, over = {}) => {
+        const at = { relPath: RELPATH, ...range(find), quote: find };
+        return {
+          commentId: id,
+          body: `About ${find}`,
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: at,
+            current: { ...at, status: 'valid', confidence: 1 },
+          },
+          ...over,
+        };
+      };
+      const mkRevision = (id, find, replacement, over = {}) => ({
+        revisionId: id,
+        batchId: 'BATCH-001',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        sourceOps: [
+          {
+            opId: `op-${id}`,
+            relPath: RELPATH,
+            kind: replacement ? 'replace' : 'delete',
+            ...range(find),
+            expected: find,
+            expectedOriginal: find,
+            replacement,
+            baseSha256: 'x',
+            contextBefore: '',
+            contextAfter: '',
+          },
+        ],
+        assetOps: [],
+        status: 'pending',
+        explanation: 'Plainer',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        ...over,
+      });
+      const comments = () => [
+        mkComment('C001', 'the fewest stops'),
+        mkComment('C002', 'Press'),
+        mkComment('C003', 'A late sentence', { annotationKind: 'todo', todoType: 'verify' }),
+        mkComment('C004', 't = a + b'),
+        mkComment('C009', 'these settled words', { status: 'resolved' }),
+      ];
+      const revisions = () => [
+        mkRevision('REV-001', 'fewer walks', 'shorter trips'),
+        mkRevision('REV-002', 'about assembly stations.', 'about stations.'),
+        mkRevision('REV-009', 'slowest station', 'last station', { status: 'rejected' }),
+      ];
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(60);
+      };
+      const load = async (over = {}) => {
+        await send({
+          type: 'document.load',
+          relPath: RELPATH,
+          text,
+          baseSha256: 'x',
+          mode: 'suggesting',
+          viewMode: 'redline',
+          outline: [],
+          // Those of the paper above, unless another text comes with its own.
+          ...(over.comments ? {} : { comments: comments(), revisions: revisions() }),
+          batches: [],
+          conflicts: [],
+          ...over,
+        });
+        await wait(150);
+      };
+      await load();
+      const editor = document.querySelector('.ProseMirror');
+
+      const comment = (id, find) => ({ kind: 'comment', id, relPath: RELPATH, ...range(find) });
+      const change = (id, find) => ({ kind: 'revision', id, relPath: RELPATH, ...range(find) });
+      const walks = () => change('REV-001', 'fewer walks');
+      const stops = () => comment('C001', 'the fewest stops');
+      /** Cards open in Review, as the host says it; nothing is shown. */
+      const light = (...places) => send({ type: 'review.lit', places });
+      /** A card clicked in Review: it is open, and its words are shown (outlined for 1.5 s). */
+      const choose = async (place) => {
+        await light(place);
+        const { kind, id, relPath, from, to } = place;
+        await send({
+          type: 'reveal.range',
+          relPath,
+          from,
+          to,
+          [kind === 'comment' ? 'commentId' : 'revisionId']: id,
+        });
+        await wait(1700);
+        check(!document.querySelector('.palimtex-focus-box'), 'the first outline never ends');
+      };
+      const foldAll = () => light();
+
+      /** The element the words are in, from their own text on the page. */
+      const holding = (words) => {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.data.includes(words)) return node.parentElement;
+        }
+        throw new Error(`not on the page: ${words}`);
+      };
+      const PARTS = ['boxShadow', 'outline', 'backgroundImage', 'backgroundColor', 'filter'];
+      /** How the words look, and what they stand in: up to the page, or a table's own card. */
+      const look = (words) => {
+        const looks = [];
+        const page = holding(words).closest('.palimtex-raw-block, .ProseMirror');
+        for (let el = holding(words); el !== page; el = el.parentElement) {
+          const style = getComputedStyle(el);
+          looks.push(PARTS.map((part) => style[part]).join(' / '));
+        }
+        // An element may be split in two around the light: what is asked is whether any is lit.
+        return [...new Set(looks)].sort().join('\n');
+      };
+      const WORDS = ['fewer walks', 'shorter trips', 'the fewest stops', 'these settled words'];
+      const OTHERS = ['slowest station', 'Press', 'Forty', 'A late sentence', 'Filler paragraph 3'];
+      const atRest = new Map([...WORDS, ...OTHERS].map((words) => [words, look(words)]));
+      const isLit = (words) => look(words) !== atRest.get(words);
+      const lit = () => [...atRest.keys()].filter(isLit).join(' | ');
+      const expectLit = (expected, when) => check(lit() === expected, `${when}: lit “${lit()}”`);
+
+      scenario(
+        'KF-D127 v1: the words of a change chosen in Review stay lit until its card is folded',
+        async () => {
+          await choose(walks());
+          expectLit('fewer walks | shorter trips', 'chosen');
+          await wait(1500);
+          expectLit('fewer walks | shorter trips', 'later');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
+      scenario(
+        'KF-D127 v2: so do the words of a comment, and nothing of it stays after',
+        async () => {
+          await choose(stops());
+          expectLit('the fewest stops', 'chosen');
+          // Clicked elsewhere in the text, its card is still open.
+          holding('Filler paragraph 3').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          await wait(60);
+          expectLit('the fewest stops', 'after a click in the text');
+          await choose(stops());
+          await foldAll();
+          expectLit('', 'folded');
+          check(!editor.querySelector('.palimtex-comment-handle'), 'its handles stay');
+        },
+      );
+
+      scenario('KF-D127 v3: another card opened lights its words instead', async () => {
+        await choose(walks());
+        await choose(stops());
+        expectLit('the fewest stops', 'a comment after a change');
+        await choose(comment('C003', 'A late sentence'));
+        expectLit('A late sentence', 'a to-do after a comment');
+        await choose(walks());
+        expectLit('fewer walks | shorter trips', 'a change after a to-do');
+        await foldAll();
+        expectLit('', 'folded');
+      });
+
+      scenario(
+        'KF-D127 v4: they stay lit when the view is drawn again: a new comment, words added above, another mode',
+        async () => {
+          await choose(walks());
+          await send({
+            type: 'state.update',
+            comments: [...comments(), mkComment('C010', 'checked twice')],
+            revisions: revisions(),
+          });
+          expectLit('fewer walks | shorter trips', 'a new comment');
+          const before = text;
+          text = `A sentence was added above.\n\n${text}`;
+          await load();
+          expectLit('fewer walks | shorter trips', 'words added above');
+          for (const mode of ['reviewing', 'editing', 'suggesting']) {
+            await load({ mode });
+            expectLit('fewer walks | shorter trips', mode);
+          }
+          await choose(stops());
+          await load();
+          expectLit('the fewest stops', 'a comment, drawn again');
+          await foldAll();
+          expectLit('', 'folded');
+          text = before;
+          await load();
+          expectLit('', 'drawn again after that');
+        },
+      );
+
+      scenario('KF-D127 v5: every place of the open cards is lit, not only one', async () => {
+        await light(walks(), stops(), comment('C003', 'A late sentence'));
+        expectLit('fewer walks | shorter trips | the fewest stops | A late sentence', 'three');
+        await light(walks(), comment('C003', 'A late sentence'));
+        expectLit('fewer walks | shorter trips | A late sentence', 'two');
+        await foldAll();
+        expectLit('', 'none');
+      });
+
+      scenario(
+        'KF-D127 v6: words with no mark are lit too: a resolved comment, a rejected change; in a table, its cell',
+        async () => {
+          await choose(comment('C009', 'these settled words'));
+          expectLit('these settled words', 'a resolved comment');
+          await choose(change('REV-009', 'slowest station'));
+          expectLit('slowest station', 'a rejected change');
+          await choose(comment('C002', 'Press'));
+          expectLit('Press', 'a comment on a cell');
+          await load();
+          expectLit('Press', 'a cell, drawn again');
+          const equation = () => getComputedStyle(editor.querySelector('.palimtex-math-block'));
+          const { boxShadow } = equation();
+          await choose(comment('C004', 't = a + b'));
+          expectLit('', 'a comment on an equation');
+          check(equation().boxShadow !== boxShadow, 'the equation is not lit');
+          await foldAll();
+          expectLit('', 'folded');
+          check(equation().boxShadow === boxShadow, 'the equation stays lit');
+        },
+      );
+
+      scenario(
+        'KF-D127 v7: the light is its own: the colours of a deletion, an addition, a comment and a to-do stay, and it is none of them',
+        async () => {
+          const marks = {
+            'fewer walks': '[data-revision-id="REV-001"]',
+            'shorter trips': '[data-revision-id="REV-001"]',
+            'the fewest stops': '[data-comment-id="C001"]',
+            'A late sentence': '[data-comment-id="C003"]',
+          };
+          const inks = () =>
+            Object.entries(marks).map(([words, mark]) => {
+              const style = getComputedStyle(holding(words).closest(mark));
+              return [words, style.color, style.backgroundColor, style.borderBottom].join(' ');
+            });
+          const before = inks().join('\n');
+          await light(walks(), stops(), comment('C003', 'A late sentence'));
+          check(inks().join('\n') === before, `colours changed:\n${before}\n${inks().join('\n')}`);
+          const light1 = getComputedStyle(holding('fewer walks').closest(marks['fewer walks']));
+          const light2 = getComputedStyle(
+            holding('the fewest stops').closest(marks['the fewest stops']),
+          );
+          check(
+            light1.boxShadow !== 'none' && light1.boxShadow === light2.boxShadow,
+            `not one light: ${light1.boxShadow}, ${light2.boxShadow}`,
+          );
+          await foldAll();
+        },
+      );
+
+      scenario(
+        'KF-D127 v30: a whole table has one ring, its cells none of their own; so has table code that is in no cell',
+        async () => {
+          const table = editor.querySelector('.palimtex-raw-block:has(.palimtex-table)');
+          const rings = () =>
+            [table, ...table.querySelectorAll('.palimtex-table-cell')].map((el) => {
+              const seen = getComputedStyle(el).boxShadow.replace(
+                /(, )?rgba\(0, 0, 0, 0\)[^,]*/g,
+                '',
+              );
+              return seen !== 'none' && seen !== '';
+            });
+          const all = '\\begin{table}\n\\begin{tabular}{ll}\nStation & Minutes';
+          await foldAll();
+          const rest = rings().join();
+          for (const [find, over] of [
+            ['\\begin{tabular}{ll}', {}],
+            [all, { to: text.indexOf('\\end{table}') + '\\end{table}'.length }],
+          ]) {
+            await light({ ...change('REV-009', find), ...over });
+            check(table.classList.contains('palimtex-lit'), `${find}: the table is not lit`);
+            check(
+              rings().slice(1).join() === rest.split(',').slice(1).join(),
+              `${find}: rings on ${rings()}, at rest ${rest}`,
+            );
+          }
+          await foldAll();
+          check(rings().join() === rest, 'folded: still lit');
+        },
+      );
+
+      scenario(
+        'KF-D127 v28: a settled change is lit in every place it was made, not only the first',
+        async () => {
+          await light(change('REV-009', 'slowest station'), change('REV-009', 'the fewest stops'));
+          expectLit('the fewest stops | slowest station', 'two places');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
+      scenario(
+        'KF-D127 v25: a comment shown without its card (from Review Threads) gives way to the card opened after it',
+        async () => {
+          const { id, relPath, from, to } = stops();
+          await foldAll();
+          await send({ type: 'reveal.range', relPath, from, to, commentId: id });
+          await wait(1700);
+          expectLit('the fewest stops', 'shown');
+          // Opened with PDF View in front: this view is told of the card, and shows nothing itself.
+          await light(walks());
+          expectLit('fewer walks | shorter trips', 'another card opened after it');
+          check(!editor.querySelector('.palimtex-comment-handle'), 'its handles stay');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
+      /** Whether an element's ring is seen: drawn, in a colour, on something with a size. */
+      const ringSeen = (el) => {
+        const ring = getComputedStyle(el).boxShadow.replace(/(, )?rgba\(0, 0, 0, 0\)[^,]*/g, '');
+        return ring !== 'none' && ring !== '' && el.getClientRects().length > 0;
+      };
+      /** Runs `check` with the desktop app's stylesheet under the page's own. */
+      const inAppLook = async (run) => {
+        const theme = document.createElement('link');
+        theme.rel = 'stylesheet';
+        theme.href = 'app-theme.css';
+        await new Promise((resolve) => {
+          theme.addEventListener('load', resolve);
+          document.head.prepend(theme);
+        });
+        try {
+          await run();
+        } finally {
+          theme.remove();
+        }
+      };
+      scenario('KF-D127 v8: lit in the desktop app’s look as well', () =>
+        inAppLook(async () => {
+          const rest = ['fewer walks', 'the fewest stops', 'Press'].map((words) => look(words));
+          await light(walks(), stops(), comment('C002', 'Press'));
+          const now = ['fewer walks', 'the fewest stops', 'Press'].map((words) => look(words));
+          check(
+            rest.every((was, i) => was !== now[i]),
+            `not lit: ${rest.map((was, i) => was !== now[i])}`,
+          );
+          await foldAll();
+        }),
+      );
+
+      scenario(
+        'KF-D127 v32: a ring is seen for spans from all over a paper of floats, in both looks',
+        async () => {
+          const before = text;
+          text = await (await fetch('/fixtures/floats/main.tex')).text();
+          await load({ comments: [], revisions: [] });
+          const unseen = (look) => {
+            const missing = [];
+            for (let from = 0; from < text.length; from += 3) {
+              for (const length of [1, 12, 90, 300]) {
+                const to = Math.min(text.length, from + length);
+                if (text.slice(from, to).trim() === '') continue;
+                const place = { kind: 'revision', id: 'REV-009', relPath: RELPATH, from, to };
+                const data = { type: 'review.lit', places: [place] };
+                window.dispatchEvent(new MessageEvent('message', { data }));
+                if (![...editor.querySelectorAll('.palimtex-lit')].some(ringSeen)) {
+                  missing.push(`${JSON.stringify(text.slice(from, to))} (${look})`);
+                }
+              }
+            }
+            return missing;
+          };
+          const missing = unseen('VS Code');
+          await inAppLook(async () => missing.push(...unseen('app')));
+          await foldAll();
+          text = before;
+          await load();
+          check(
+            missing.length === 0,
+            `no ring is seen for ${missing.length} spans: ${missing.slice(0, 6).join(', ')}`,
+          );
+        },
+      );
+
+      scenario(
+        'KF-D127 v33: a cell chosen while its table shows its LaTeX rings the table, and the cell again once it is drawn',
+        async () => {
+          const table = editor.querySelector('.palimtex-raw-block:has(.palimtex-table)');
+          const cell = () => table.querySelector('.palimtex-table-cell.palimtex-lit');
+          await foldAll();
+          button(table, 'Show Raw').click();
+          await light(change('REV-009', 'Forty'));
+          check(ringSeen(table), 'its LaTeX shown: no ring is seen');
+          button(table, 'Show Preview').click();
+          check(cell() && ringSeen(cell()), 'drawn again: the cell has no ring');
+          check(!table.classList.contains('palimtex-lit'), 'drawn again: the table is lit');
+          button(table, 'Show Raw').click();
+          await foldAll();
+          const rest = getComputedStyle(table).boxShadow;
+          button(table, 'Show Preview').click();
+          check(getComputedStyle(table).boxShadow === rest, 'folded: a ring stays');
+        },
+      );
+
+      scenario(
+        'KF-D127 v31: a ring is seen on every kind of block a paper has, in VS Code’s look and the app’s',
+        async () => {
+          const before = text;
+          const blocks = {
+            heading: '\\section{Timing the layouts}',
+            paragraph: 'Night shifts saw the fewest stops.',
+            list: '\\begin{itemize}\n\\item Walks were shorter.\n\\end{itemize}',
+            figure:
+              '\\begin{figure}\n\\includegraphics{figures/one}\n\\caption{Timing setup.}\n\\end{figure}',
+            'two pictures':
+              '\\begin{figure}\n\\includegraphics{figures/a}\n\\includegraphics{figures/b}\n\\end{figure}',
+            table: '\\begin{tabular}{ll}\nPress & Forty \\\\\n\\end{tabular}',
+            equation: '\\begin{equation}\nt = a + b\n\\end{equation}',
+            algorithm: '\\begin{algorithm}\n\\caption{Balance the line}\n\\end{algorithm}',
+            listing: '\\begin{lstlisting}\nmove(task, next)\n\\end{lstlisting}',
+            command: '\\clearpage',
+            'another file': '\\input{sections/more}',
+            comment: '% A note on its own line.',
+          };
+          const preamble = '\\documentclass{article}\n\\begin{document}';
+          text = `${preamble}\n\n${Object.values(blocks).join('\n\n')}\n\n${before}`;
+          await load({ comments: [], revisions: [] });
+          const unlit = async (look) => {
+            const missing = [];
+            for (const [kind, code] of [...Object.entries(blocks), ['preamble', preamble]]) {
+              await light(change('REV-009', code));
+              const lit = [...editor.querySelectorAll('.palimtex-lit')];
+              if (!lit.some(ringSeen)) missing.push(`${kind} (${look})`);
+            }
+            await foldAll();
+            return missing;
+          };
+          const missing = await unlit('VS Code');
+          await inAppLook(async () => missing.push(...(await unlit('app'))));
+          text = before;
+          await load();
+          check(missing.length === 0, `no ring is seen on: ${missing.join(', ')}`);
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>
