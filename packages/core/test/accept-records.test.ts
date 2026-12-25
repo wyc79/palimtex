@@ -541,11 +541,18 @@ describe('an accept that stopped half way', () => {
   it('the history locked meanwhile: the files are put back, the rest once it is free', () => {
     const { dir, ids } = newPaper();
     const before = paperFiles(dir);
+    const lock = path.join(stateDir(dir), 'events.lock');
+    // Held by a program that runs: this one.
+    const locked = JSON.stringify({ pid: process.pid, at: new Date().toISOString() });
+    // Not looked at half way, there is nothing to write to the history, and no lock to wait for.
+    stopAccept(dir, ids, 'sources_applied');
+    fs.writeFileSync(lock, locked);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    fs.rmSync(lock);
+
     stopAccept(dir, ids, 'sources_applied');
     checkRevisionsAgainstDisk(dir);
-    const lock = path.join(stateDir(dir), 'events.lock');
-    // A program that runs: this one.
-    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    fs.writeFileSync(lock, locked);
     let stopped: unknown;
     try {
       recoverIncompleteTransaction(dir);

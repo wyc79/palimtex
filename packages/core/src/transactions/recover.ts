@@ -19,7 +19,12 @@ import {
 import { readEveryHistoryEntry } from '../events/history-files.js';
 import { EXIT_CODES } from '../index.js';
 import { applyRevisionOps } from '../pdf/proposed-changes.js';
-import { type Revision, checkRevisionsAgainstDisk, isActiveRevision } from '../revisions/index.js';
+import {
+  type Revision,
+  checkRevisionsAgainstDisk,
+  isActiveRevision,
+  readCurrentState,
+} from '../revisions/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { localClock } from '../util/format.js';
@@ -324,7 +329,7 @@ const changesOneOf = (files: ReadonlySet<string>, { sourceOps, assetOps }: Revis
  * half way, as `status` does, they were marked as in the file already, in conflict with it, or moved.
  */
 function letSuggestionsWait(root: string, files: Set<string>, then: ProjectedState): void {
-  transact(root, { kind: 'system', name: 'palimtex' }, ({ revisions }) =>
+  const waitingAgain = ({ revisions }: ProjectedState) =>
     [...revisions.values()].flatMap((now) => {
       const was = then.revisions.get(now.revisionId);
       if (was?.status !== 'pending' || !isActiveRevision(now) || !changesOneOf(files, was)) {
@@ -335,8 +340,11 @@ function letSuggestionsWait(root: string, files: Set<string>, then: ProjectedSta
         return [];
       }
       return [{ type: 'revision.reactivated', payload: { revisionId, sourceOps } }];
-    }),
-  );
+    });
+  // Nothing to write, no lock to wait for.
+  if (waitingAgain(readCurrentState(root)).length > 0) {
+    transact(root, { kind: 'system', name: 'palimtex' }, waitingAgain);
+  }
   // Those made since, and the comments on these files.
   checkRevisionsAgainstDisk(root, { relPaths: [...files] });
 }
