@@ -568,6 +568,32 @@ describe('a word with a letter nobody could read', () => {
     expect(textOf(dir, 'plain.tex')).toBe('Un mot trè\uFFFDs bon.\nUne ligne.\n');
   });
 
+  it('putting some right makes no room for a word that was whole, in a text, a bibliography or a style', () => {
+    const F = '\uFFFD';
+    for (const [file, was, now] of [
+      ['plain.tex', `Un caf${F} tr${F}s bon. Zoë vient.\n`, `Un café très bon. Zo${F} vient.\n`],
+      [
+        'refs.bib',
+        `@book{k,\n author={Zo${F} M${F}ry},\n title={Une théorie},\n}\n`,
+        `@book{k,\n author={Zoë Méry},\n title={Une th${F}orie},\n}\n`,
+      ],
+      ['own.sty', `% caf${F} tr${F}s Zoë\n`, `% café très Zo${F}\n`],
+      // Fewer signs are left, but not in what was left of the word that had them.
+      ['plain.tex', `Un tr${F}${F}s bon.\n`, `Un tr${F}p bon.\n`],
+      // One word that had two makes room for one that has one, not for two.
+      ['plain.tex', `Un tr${F}${F}${F}s bon.\n`, `Un trè${F}s trè${F}s bon.\n`],
+    ] as const) {
+      const dir = start();
+      fs.writeFileSync(path.join(dir, file), was);
+      const broken = expect.objectContaining({ code: 'LETTER_NOT_READABLE' });
+      expect(() => propose(dir, [opOn(dir, file, was, now)]), now).toThrow(broken);
+      const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+      fs.writeFileSync(path.join(stagingDir, file), now);
+      expect(() => captureSession(dir, agent, session.sessionId), now).toThrow(broken);
+      expect(bytes(dir, file).toString()).toBe(was);
+    }
+  });
+
   it('one that was put right comes back with a revert, and no other broken word with it', () => {
     const dir = broken();
     const [rev] = propose(dir, [opOn(dir, 'plain.tex', 'tr\uFFFDs', 'très')]).revisions;
@@ -831,6 +857,10 @@ describe('such files are named, and still read', () => {
     ]);
     fs.chmodSync(path.join(dir, 'plain.tex'), 0);
     expect(listNotUtf8Files(dir)).toEqual(['main.tex', 'more.tex', 'refs.bib', 'results.tex']);
+    // To verify the paper all of it has to be read: which file cannot be is said in words.
+    expect(() => verifyProject(dir)).toThrow(
+      'plain.tex is a file of the paper and cannot be read, so the paper was not verified. Make it readable, then verify it again.',
+    );
   });
 
   for (const encoding of [...WRITABLE, ...READ_ONLY]) {

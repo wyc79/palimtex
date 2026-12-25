@@ -1075,6 +1075,22 @@ function engineFieldsOf(compile: ShadowCompileResult): Partial<ShadowCompileResu
  * Never mutates canonical files.
  */
 export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyReport {
+  try {
+    return verifyFiles(root, opts);
+  } catch (error) {
+    const { code, path: file = '' } = error as NodeJS.ErrnoException;
+    const relPath = toPosix(path.relative(path.resolve(root), file));
+    const isClosed = file !== '' && (code === 'EACCES' || code === 'EPERM');
+    // Not of the paper: outside its folder, or the review's own record.
+    if (!isClosed || /^(\.\.|palimtex)(\/|$)/.test(relPath)) throw error;
+    throw new ProjectError(
+      'file_not_readable',
+      `${relPath} is a file of the paper and cannot be read, so the paper was not verified. Make it readable, then verify it again.`,
+    );
+  }
+}
+
+function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
   const absRoot = path.resolve(root);
   const findings: VerificationFinding[] = [];
 

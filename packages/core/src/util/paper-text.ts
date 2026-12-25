@@ -29,6 +29,7 @@ export function isUtf8Text(bytes: Buffer): boolean {
 }
 
 type ByteOrder = 'little' | 'big';
+const SIGN = UNREAD.charCodeAt(0);
 
 function utf16Text(bytes: Buffer, order: ByteOrder): string {
   return (order === 'big' ? Buffer.from(bytes).swap16() : bytes).toString('utf16le');
@@ -42,9 +43,9 @@ const NOT_IN_TEXT_RE = /(?![\0\t\n\v\f\r])[\p{Cc}\p{Co}\p{Cs}\p{Cn}]/u;
 const LOOKED_AT = 8192;
 
 /**
- * Whether bytes without a mark plainly are UTF-16 in this order: every two of them are a character
- * a text can have, and one at least is plain ASCII, as a space or a line end is. The numbers and
- * pixels of other files soon are none; those of a few bytes can be taken for text.
+ * Whether bytes without a mark plainly are UTF-16 text in this order: every two of them are a
+ * character a text can have, and one at least is plain ASCII, as a space or a line end is. The
+ * numbers and pixels of other files soon are none; those of a few bytes can be taken for text.
  */
 function isUtf16Text(bytes: Buffer, order: ByteOrder): boolean {
   const highByte = order === 'big' ? 0 : 1;
@@ -59,6 +60,23 @@ function isUtf16Text(bytes: Buffer, order: ByteOrder): boolean {
     at = end;
   }
   return ascii;
+}
+
+/**
+ * Or most of them are plain ASCII or the sign for a letter that was lost: what a program leaves
+ * that read a picture, or a UTF-16 text, as UTF-8, a few control characters among them. The zeros
+ * such a UTF-16 text is left with are half of it at most.
+ */
+function isMostlyPlain(bytes: Buffer, order: ByteOrder): boolean {
+  let [plain, zeros] = [0, 0];
+  for (let at = 0; at < bytes.length; at += 2) {
+    const pair = order === 'big' ? bytes.readUInt16BE(at) : bytes.readUInt16LE(at);
+    if (pair === 0) zeros += 1;
+    else if ((pair >= 0x20 && pair < 0x7f) || pair === SIGN) plain += 1;
+    else if (pair === 0x09 || pair === 0x0a || pair === 0x0d) plain += 1;
+  }
+  const others = bytes.length / 2 - zeros - plain;
+  return plain > others && zeros <= plain + others;
 }
 
 const UNREAD_UTF8 = Buffer.from(UNREAD, 'utf8');
@@ -82,7 +100,9 @@ function unreadInUtf16(bytes: Buffer): number {
   const counts = (['little', 'big'] as const).map((order) => {
     const count = countOf(pairs, UNREAD_UTF16[order], 2);
     const isThis =
-      marked.little || marked.big ? marked[order] : count > 0 && isUtf16Text(pairs, order);
+      marked.little || marked.big
+        ? marked[order]
+        : count > 0 && (isUtf16Text(pairs, order) || isMostlyPlain(pairs, order));
     return isThis ? count : 0;
   });
   return Math.max(...counts);

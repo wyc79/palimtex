@@ -139,6 +139,30 @@ for (const [route, bring] of Object.entries(ROUTES)) {
       }
     });
 
+    it(`nobody is told to convert a class or a style that is not UTF-8; a new one ${route === 'a proposal' ? 'is taken as it is' : 'is refused'}`, () => {
+      const own = Buffer.concat([
+        encodeAs('latin1', '% Zoë and others\n\\LoadClass{article}\n'),
+        Buffer.from([0x93, 0x0a]),
+      ]);
+      for (const file of ['own.cls', 'own.sty', 'own.bst', 'own.def', 'own.cfg']) {
+        const refusedAsItIs = (dir: string) => {
+          const step = bring(dir, file, own);
+          refusedWhole(dir, file, step);
+          expect(step).toThrow(/A class or a style that others made is not to be converted/);
+          expect(step).not.toThrow(/save it as UTF-8/i);
+        };
+        refusedAsItIs(paper({ [file]: '% Zoë\n' }));
+        const dir = paper();
+        if (route === 'a session') {
+          refusedAsItIs(dir);
+          continue;
+        }
+        const ids = bring(dir, file, own)().map((rev) => rev.revisionId);
+        acceptRevisions(dir, person, ids);
+        expect(bytes(dir, file).equals(own), file).toBe(true);
+      }
+    });
+
     it('a picture an editor saved as text is refused, old or new, in the words for a picture', () => {
       const eps = encodeAs('latin1', '%!PS-Adobe-3.0 EPSF-3.0\n%%Title: café\nshowpage\n');
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0xff, 0xd8]);
@@ -298,16 +322,32 @@ describe('the rule itself', () => {
     }
   });
 
+  it('finds the signs without a mark also among control characters: a UTF-16 text or a picture misread', () => {
+    const quoted = 'Le café “fermé” de Zoë.\nPlain words here.\n';
+    const jpeg = Buffer.concat([
+      Buffer.from('ffd8ffe000104a46494600010100', 'hex'),
+      Buffer.from(Array.from({ length: 600 }, (_, i) => (i * 7919 + (i >> 3) * 31) % 256)),
+    ]);
+    for (const was of [...UTF16_FORMS.map((form) => encodeUtf16(quoted, form)), jpeg]) {
+      for (const form of UTF16_FORMS) {
+        const lost = encodeUtf16(was.toString('utf8'), form);
+        for (const file of ['data.csv', 'photo.jpg']) {
+          expect(kept(file, was, lost), form.name).toBe(false);
+          expect(kept(file, undefined, lost), form.name).toBe(false);
+        }
+      }
+    }
+  });
+
   it('cannot tell everything: what it takes though letters are lost, and refuses though none is', () => {
     const [, bare] = UTF16_FORMS;
-    // UTF-16 without a mark and without one plain letter, space or line end.
-    expect(kept('data.csv', encodeAs('latin1', 'é'), encodeUtf16('\uFFFD', bare))).toBe(true);
-    // Numbers of two bytes each, all of which could be letters: 65, 65533, 66.
-    const numbers = Buffer.from(new Uint16Array([65, 65533, 66]).buffer);
-    expect(kept('counts.dat', undefined, numbers)).toBe(false);
-    // One that could not be a letter (3) is enough.
-    const more = Buffer.from(new Uint16Array([65, 65533, 66, 3]).buffer);
-    expect(kept('counts.dat', undefined, more)).toBe(true);
+    // UTF-16 without a mark, mostly of other letters and without one plain letter, space or line end.
+    expect(kept('data.csv', undefined, encodeUtf16('灯笼研究\uFFFD', bare))).toBe(true);
+    // Numbers of two bytes each, -3 among them, most of which could be plain letters.
+    const numbers = (list: number[]) => Buffer.from(new Int16Array(list).buffer);
+    expect(kept('counts.dat', undefined, numbers([65, -3, 66, 3]))).toBe(false);
+    // Half of them that could not be is enough.
+    expect(kept('counts.dat', undefined, numbers([65, -3, 3, 4]))).toBe(true);
     // Letters written as "?" leave no sign to count.
     const asked = encodeAs('latin1', '<svg><title>caf?</title></svg>');
     expect(kept('plot.svg', encodeAs('latin1', '<svg><title>café</title></svg>'), asked)).toBe(

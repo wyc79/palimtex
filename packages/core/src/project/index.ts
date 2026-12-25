@@ -43,7 +43,12 @@ export const PROJECT_SKIP_DIRS: ReadonlySet<string> = new Set([
 ]);
 
 export type ProjectErrorCode =
-  'ambiguous_root' | 'root_not_found' | 'invalid_config' | 'invalid_roots' | 'project_not_found';
+  | 'ambiguous_root'
+  | 'root_not_found'
+  | 'invalid_config'
+  | 'invalid_roots'
+  | 'project_not_found'
+  | 'file_not_readable';
 
 export class ProjectError extends Error {
   readonly code: ProjectErrorCode;

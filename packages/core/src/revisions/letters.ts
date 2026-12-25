@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type DocumentTexts, type InputEncoding, documentTexts } from '../project/encodings.js';
 import { FileNotReadYet } from '../project/index.js';
-import { isTextInputFile } from '../snapshots/index.js';
+import { LOCAL_SUPPORT_EXTENSIONS, isTextInputFile } from '../snapshots/index.js';
 import type { SourceOp } from '../source/ops.js';
 import { UNREAD } from '../util/encoding.js';
 import { plural } from '../util/format.js';
@@ -56,6 +56,19 @@ export const isTakenWhole = (file: string): boolean => TAKEN_WHOLE.has(extension
 const isPictureFile = (file: string): boolean =>
   isTakenWhole(file) || ['.svg', '.ps'].includes(extensionOf(file));
 
+/** What a person writes a paper in: a new one is refused when it is not UTF-8. */
+const isLatexOrBib = (file: string): boolean => /\.(tex|bib)$/i.test(file);
+
+/**
+ * What to do about a new version of a class or a style that is not UTF-8, when one is among these
+ * files: it is mostly a publisher's, so nobody is told to convert it.
+ */
+export function notToBeConverted(files: readonly string[]): string | undefined {
+  return files.some((file) => LOCAL_SUPPORT_EXTENSIONS.has(extensionOf(file)))
+    ? 'A class or a style that others made is not to be converted: an agent asks the person what to do.'
+    : undefined;
+}
+
 /**
  * Whether a file is the paper's text: LaTeX, bibliography and style files by their ending, and
  * whatever else a document reads (`\input{plot.tikz}`). The documents are looked at only when the
@@ -101,38 +114,59 @@ export const textChange = (op: SourceOp): TextChange => ({
   after: op.replacement,
 });
 
-const signsIn = (texts: readonly string[]): number =>
-  texts.reduce((count, text) => count + text.split(UNREAD).length - 1, 0);
+const signsIn = (text: string): number => text.split(UNREAD).length - 1;
 const BROKEN_WORD_RE = /[\p{L}\p{M}\p{N}\uFFFD]*\uFFFD[\p{L}\p{M}\p{N}\uFFFD]*/gu;
 const brokenWords = (text: string): string[] =>
   text.includes(UNREAD) ? (text.match(BROKEN_WORD_RE) ?? []) : [];
 
+/** Whether `word` is the broken word `was` with some of its lost letters put right, and no more. */
+function isPutRight(was: string, word: string): boolean {
+  if (signsIn(word) >= signsIn(was)) return false;
+  const kept = was.split(/\uFFFD+/);
+  const [first, last] = [kept.shift()!, kept.pop()!];
+  let from = first.length;
+  const to = word.length - last.length;
+  if (from > to || !word.startsWith(first) || !word.endsWith(last)) return false;
+  for (const letters of kept) {
+    const at = word.indexOf(letters, from);
+    if (at < 0 || at + letters.length > to) return false;
+    from = at + letters.length;
+  }
+  return true;
+}
+
 /**
  * Refuse changes that put in a word with a letter that could not be read, as one copied from a
  * file read in the wrong encoding has. One already in the paper may stay, move or go: as often as
- * the changes take it out, or keep it in the words they are about, they may put it in. What an edit
- * leaves of the broken letters it is about, putting some right, is never refused.
+ * the changes take it out, or keep it in the words they are about, they may put it in. So may an
+ * edit put in a broken word of its own with some of its letters put right.
  */
 function assertNoBrokenWords(
   changes: readonly TextChange[],
   nothing = 'Nothing was changed.',
 ): void {
   if (!changes.some(({ after }) => after.includes(UNREAD))) return;
-  const taken = changes.flatMap(({ before, putsBack = [] }) => [before, ...putsBack]);
-  const there = taken.flatMap(brokenWords);
-  const noMore = signsIn(changes.map(({ after }) => after)) <= signsIn(taken);
-  for (const { relPath, before, after } of changes) {
-    const putsRight = noMore && signsIn([after]) < signsIn([before]);
-    for (const word of brokenWords(after)) {
-      const at = there.indexOf(word);
-      if (at >= 0) there.splice(at, 1);
-      else if (!putsRight) {
-        throw new ReviewError(
-          'LETTER_NOT_READABLE',
-          `The new text for ${relPath} has “${word}”. “${UNREAD}” stands for a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
-        );
-      }
-    }
+  const there = changes.flatMap(({ before, putsBack = [] }) =>
+    [before, ...putsBack].flatMap(brokenWords),
+  );
+  /** Each word there makes room for one, itself or what is left of it. */
+  const makesRoom = (fits: (was: string) => boolean): boolean => {
+    const at = there.findIndex(fits);
+    if (at >= 0) there.splice(at, 1);
+    return at >= 0;
+  };
+  const others = changes.flatMap(({ relPath, before, after }) => {
+    const own = new Set(brokenWords(before));
+    return brokenWords(after)
+      .filter((word) => !makesRoom((was) => was === word))
+      .map((word) => ({ relPath, word, own }));
+  });
+  for (const { relPath, word, own } of others) {
+    if (makesRoom((was) => own.has(was) && isPutRight(was, word))) continue;
+    throw new ReviewError(
+      'LETTER_NOT_READABLE',
+      `The new text for ${relPath} has “${word}”. “${UNREAD}” stands for a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
+    );
   }
 }
 
@@ -269,7 +303,8 @@ export interface WholeFile {
  * every file, whichever way it comes: proposed, captured, made by a command, or accepted):
  *
  * - whatever it is, a picture too, it does not come with letters nobody could read (`lostLetters`);
- * - a text file of the paper is UTF-8 before and after, a new one too;
+ * - a text file of the paper is UTF-8 before and after, and so is a new `.tex` or `.bib`; a new
+ *   class or style, which others made, is taken as it is;
  * - any other text that was not UTF-8 does not become UTF-8, which is how a program saves what it
  *   misread. A picture may be made anew in another form.
  */
@@ -294,13 +329,13 @@ export function assertWholeFilesKept(
   );
   if (notUtf8.length > 0) throw new NotUtf8Error(notUtf8, words.notUtf8?.(notUtf8));
   const newNotUtf8 = named(
-    files.filter((it) => !isPictureFile(it.file) && isText(it) && !isUtf8Text(it.after)),
+    files.filter((it) => (it.before ? isText(it) : isLatexOrBib(it.file)) && !isUtf8Text(it.after)),
   );
   if (newNotUtf8.length > 0) {
     throw new NotUtf8Error(
       newNotUtf8,
       words.newNotUtf8?.(newNotUtf8) ??
-        `The new version of ${newNotUtf8.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} Save it as UTF-8 and suggest it again.`,
+        `The new version of ${newNotUtf8.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} ${notToBeConverted(newNotUtf8) ?? 'Save it as UTF-8 and suggest it again.'}`,
     );
   }
   for (const { file, before, after } of files) {

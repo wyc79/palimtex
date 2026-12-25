@@ -322,6 +322,7 @@ export {
   assertLettersKept,
   assertWholeFileFits,
   isAscii,
+  notToBeConverted,
   otherEncodingOf,
   type OtherEncoding,
   type PaperChange,

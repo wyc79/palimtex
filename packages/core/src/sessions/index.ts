@@ -21,6 +21,7 @@ import {
   assertWholeFilesKept,
   assertWordsFit,
   isTakenWhole,
+  notToBeConverted,
   paperTextTest,
   textChange,
 } from '../revisions/letters.js';
@@ -188,7 +189,7 @@ function assertCapturable(
   const notUtf8 = (files: readonly string[]) =>
     `${notUtf8Reason(files)} ${nothing} Put ${files.join(', ')} back as ${files.length === 1 ? 'it was' : 'they were'} in the session’s copy to capture the rest. ${SAVE_AS_UTF8}`;
   const newNotUtf8 = (files: readonly string[]) =>
-    `The session’s copy of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} Please save it as UTF-8 and capture again.`;
+    `The session’s copy of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} ${notToBeConverted(files) ?? 'Please save it as UTF-8 and capture again.'}`;
 
   const asText = [
     ...diff.modifiedText,
