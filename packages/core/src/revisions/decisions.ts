@@ -61,24 +61,31 @@ export function decisionActorProblem(
   return undefined;
 }
 
+/** How a person lets agents decide again: there is no control for it yet. */
+const TURN_ON =
+  'To let agents decide again, a person opens palimtex/config.json and writes "review": { "delegatedDecisions": "allowed" } there.';
+
 /** What is wrong with the settings, and what makes agents decide again. */
 const RULE_PROBLEMS = {
   unreadable: [
     'its settings cannot be read (palimtex/config.json)',
-    'Agents may again once the file can be read.',
+    'Agents may again once the file can be read, if it allows them.',
   ],
   damaged: [
     'its settings are damaged or cut short (palimtex/config.json)',
-    'Agents may again once a whole copy of the file is back.',
+    'Agents may again once a whole copy of the file is back, if it allows them.',
   ],
-  gone: ['its settings are gone (palimtex/config.json)', 'Agents may again once the file is back.'],
+  gone: [
+    'its settings are gone (palimtex/config.json)',
+    'Agents may again once the file is back, if it allows them.',
+  ],
   'not-understood': [
-    'review.delegatedDecisions in palimtex/config.json is neither "allowed" nor "off"',
-    'Agents may again once a person sets it to "allowed".',
+    'its settings say neither "allowed" nor "off" about it (review.delegatedDecisions in palimtex/config.json)',
+    TURN_ON,
   ],
   older: [
     'its settings said "off" before and now say nothing, as an older copy does (palimtex/config.json)',
-    'Agents may again once a person sets review.delegatedDecisions there to "allowed".',
+    TURN_ON,
   ],
 } as const;
 
@@ -95,7 +102,7 @@ export function decisionRuleProblem(
   if (rule === 'off') {
     return {
       code: 'DELEGATED_DECISIONS_OFF',
-      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again: a person can set it to "allowed".`,
+      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again. ${TURN_ON}`,
     };
   }
   const [wrong, next] = RULE_PROBLEMS[rule];

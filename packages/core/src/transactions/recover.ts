@@ -13,10 +13,13 @@ import {
   isProcessAlive,
   projectState,
   readEvents,
+  transact,
 } from '../events/index.js';
+import { readEveryHistoryEntry } from '../events/history-files.js';
 import { applyRevisionOps } from '../pdf/proposed-changes.js';
-import type { Revision } from '../revisions/index.js';
+import { type Revision, checkRevisionsAgainstDisk, isActiveRevision } from '../revisions/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { canonicalJson } from '../util/canonical-json.js';
 import { localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, resolveInsideRoot, toPosix } from '../util/paths.js';
@@ -24,9 +27,9 @@ import {
   type TxJournal,
   TransactionError,
   acceptBackupsPath,
-  cleanupCommittedStagedAssets,
+  checkUnsavedBuffers,
   journalPath,
-  removeAcceptRecord,
+  removeStagedCopies,
 } from './index.js';
 
 /** Why the record of an accept was not acted on; also in the name of the folder it is kept in. */
@@ -35,6 +38,8 @@ export type UnusedAcceptRecord =
   | 'already-accepted'
   /** The history says so of some of its suggestions. */
   | 'accepted-in-part'
+  /** This very accept was undone once: a second time would take away what was written since. */
+  | 'undone-before'
   /** Since then another suggestion on its files was accepted, or closed as in the file. */
   | 'others-accepted-since'
   | 'files-changed-since'
@@ -53,14 +58,21 @@ export interface RecoveryResult {
   restoredFiles?: string[];
   /** Set aside: why, */
   reason?: UnusedAcceptRecord;
-  /** the files that are neither as before the accept nor as it left them, */
+  /** and the files that are neither as before the accept nor as it left them. */
   changedFiles?: string[];
-  /** and the folder that now holds the record and the files from before the accept. */
+  /** The folder that now holds the record and the files from before the accept. */
   keptIn?: string;
+  /** Left by the accept when it was stopped while writing a file, and removed. */
+  removedTemporaryFiles?: string[];
 }
 
 /** An accept takes a moment: a record this young may be one another program is still writing. */
 const MAY_STILL_RUN_MS = 60_000;
+
+/** Where records go once they are dealt with, each in a folder that says when and why. */
+const KEPT_IN = 'palimtex/state/unused-accept-records';
+/** So many are kept without a word; nothing removes them. */
+const A_FEW = 3;
 
 /** The contents of a file, by their hash; null when there is none. */
 type Contents = string | null;
@@ -77,10 +89,11 @@ interface Target {
 
 /**
  * Undo an accept that stopped half way, or clear up after one that had finished. Changes files of
- * the paper only when the history does not hold the accept, nothing was accepted since, and each
- * file it touched is exactly as before the accept or as the accept left it; sets the record aside
- * otherwise. Refuses, changing nothing, while that cannot be told (`RECOVERY_CANNOT_TELL`) or the
- * accept may still be running (`ACCEPT_STILL_RUNNING`).
+ * the paper only when no file of the history holds the accept, it was not undone before, nothing was
+ * accepted on its files since, and each file it touched is exactly as before the accept or as the
+ * accept left it. The record is put aside in every case, never deleted. Refuses, changing nothing,
+ * while that cannot be told (`RECOVERY_CANNOT_TELL`), the accept may still be running
+ * (`ACCEPT_STILL_RUNNING`), or a file to put back has unsaved text (`BLOCKED_UNSAVED_BUFFER`).
  */
 export function recoverIncompleteTransaction(root: string): RecoveryResult {
   if (!fs.existsSync(journalPath(root))) return { recovered: false };
@@ -117,19 +130,30 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
   if (inTheFile.length === revisions.length) {
     const asItLeftThem = targets.every(({ now, after }) => now === after);
     if (journal.state === 'committed' || (journal.state === 'sources_applied' && asItLeftThem)) {
-      cleanupCommittedStagedAssets(root, journal.txId, journal.assetTargets);
-      return {
+      removeStagedCopies(root, journal.assetTargets);
+      return putAway(root, journal, 'finished', {
         recovered: true,
         action: 'finalized_cleanup',
-        txId: journal.txId,
-        message: `The ${acceptAt(journal)} was finished: only its working files were left, and they are removed. No file of the paper was changed.`,
-      };
+        message: `The ${acceptAt(journal)} was finished: only its record was left, and is put aside. No file of the paper was changed.`,
+      });
     }
     return setAside(root, journal, 'already-accepted');
   }
-  if (inTheFile.length > 0) return setAside(root, journal, 'accepted-in-part');
+  // An entry the history leaves out still says that the change belongs in the paper.
+  const anywhere = cannotTellUnlessRead('The history of the paper', () =>
+    decidedAnywhere(root, new Set(journal.revisionIds)),
+  );
+  const decided = new Set([...inTheFile.map(({ revisionId }) => revisionId), ...anywhere]);
+  if (decided.size > 0) {
+    const all = decided.size === revisions.length;
+    return setAside(root, journal, all ? 'already-accepted' : 'accepted-in-part');
+  }
   // It says it finished, and the history does not know of it.
   if (journal.state === 'committed') return setAside(root, journal, 'not-of-this-paper');
+  const undoneBefore = cannotTellUnlessRead('What was undone before', () =>
+    wasUndone(root, journal.txId),
+  );
+  if (undoneBefore) return setAside(root, journal, 'undone-before');
   if (othersAcceptedSince(journal, events.slice(start + 1), state)) {
     return setAside(root, journal, 'others-accepted-since');
   }
@@ -144,24 +168,36 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
   );
   if (lost.length > 0) return setAside(root, journal, 'text-before-gone', lost);
 
+  const restoredFiles = toRestore.map(({ relPath }) => relPath).sort();
+  const unsaved = checkUnsavedBuffers(root, restoredFiles).dirtyPaths;
+  if (unsaved.length > 0) {
+    const one = unsaved.length === 1;
+    throw new TransactionError(
+      'BLOCKED_UNSAVED_BUFFER',
+      `${named(unsaved)} ${one ? 'has' : 'have'} changes in an open editor that are not saved yet. Nothing was changed; save ${one ? 'it' : 'them'}, or close ${one ? 'it' : 'them'} without saving, then run “palimtex recover” again.`,
+    );
+  }
+
   for (const { relPath, backup } of toRestore) {
     const file = fromProjectRel(root, relPath);
     if (backup) writeFileAtomicSync(file, fs.readFileSync(backup));
     else fs.rmSync(file, { force: true });
   }
-  removeAcceptRecord(root, journal.txId);
-  const restoredFiles = toRestore.map(({ relPath }) => relPath).sort();
-  return {
+  // The record goes last: stopped before that, the same is done again.
+  // A record by 0.1 does not say where in the history the accept began: the clock does.
+  const until = ({ at }: PalimtexEvent, index: number) =>
+    start < 0 ? at <= journal.startedAt : index <= start;
+  letSuggestionsWait(root, filesOf(journal), projectState(events.filter(until)));
+  return putAway(root, journal, 'undone', {
     recovered: true,
     action: 'rolled_back',
-    txId: journal.txId,
     message: `The ${acceptAt(journal)} had stopped ${
       restoredFiles.length > 0
         ? `half way and was undone: ${named(restoredFiles)} ${restoredFiles.length === 1 ? 'is' : 'are'} as before it.`
         : 'before it changed any file.'
     } Its suggestions were not accepted: accept them again if you still want them.`,
     restoredFiles,
-  };
+  });
 }
 
 const STATES: readonly unknown[] = [
@@ -245,6 +281,50 @@ function readHistory(root: string): { events: PalimtexEvent[]; state: ProjectedS
   });
 }
 
+/** Which of the suggestions any file of the history says are accepted, or closed as in the file. */
+function decidedAnywhere(root: string, revisionIds: ReadonlySet<string>): string[] {
+  return readEveryHistoryEntry(root).flatMap(({ type, payload: { revisionId } }) =>
+    (type === 'revision.accepted' || type === 'revision.closed') &&
+    typeof revisionId === 'string' &&
+    revisionIds.has(revisionId)
+      ? [revisionId]
+      : [],
+  );
+}
+
+/** The files an accept changes. */
+const filesOf = (journal: TxJournal): Set<string> =>
+  new Set([
+    ...journal.sourceTargets.map((target) => target.relPath),
+    ...journal.assetTargets.map((target) => target.targetRelPath),
+  ]);
+
+const changesOneOf = (files: ReadonlySet<string>, { sourceOps, assetOps }: Revision): boolean =>
+  sourceOps.some((op) => files.has(toPosix(op.relPath))) ||
+  assetOps.some((op) => files.has(toPosix(op.targetRelPath)));
+
+/**
+ * The files are as before the accept again, and so are the suggestions on them (`then`): looked at
+ * half way, as `status` does, they were marked as in the file already, in conflict with it, or moved.
+ */
+function letSuggestionsWait(root: string, files: Set<string>, then: ProjectedState): void {
+  transact(root, { kind: 'system', name: 'palimtex' }, ({ revisions }) =>
+    [...revisions.values()].flatMap((now) => {
+      const was = then.revisions.get(now.revisionId);
+      if (was?.status !== 'pending' || !isActiveRevision(now) || !changesOneOf(files, was)) {
+        return [];
+      }
+      const { revisionId, sourceOps } = was;
+      if (now.status === 'pending' && canonicalJson(now.sourceOps) === canonicalJson(sourceOps)) {
+        return [];
+      }
+      return [{ type: 'revision.reactivated', payload: { revisionId, sourceOps } }];
+    }),
+  );
+  // Those made since, and the comments on these files.
+  checkRevisionsAgainstDisk(root, { relPaths: [...files] });
+}
+
 /**
  * Whether the history has put anything else into the files of the accept since it began, which
  * undoing it could take away. A record by 0.1 does not say where it began: the clock does.
@@ -254,21 +334,12 @@ function othersAcceptedSince(
   since: PalimtexEvent[],
   { revisions }: ProjectedState,
 ): boolean {
-  const files = new Set([
-    ...journal.sourceTargets.map((target) => target.relPath),
-    ...journal.assetTargets.map((target) => target.targetRelPath),
-  ]);
+  const files = filesOf(journal);
   return since.some(({ type, at, payload }) => {
     if (type !== 'revision.accepted' && type !== 'revision.closed') return false;
     if (journal.historyEnd === undefined && at <= journal.startedAt) return false;
     const other = revisions.get(String(payload.revisionId));
-    return (
-      other !== undefined &&
-      [
-        ...other.sourceOps.map((op) => op.relPath),
-        ...other.assetOps.map((op) => op.targetRelPath),
-      ].some((relPath) => files.has(toPosix(relPath)))
-    );
+    return other !== undefined && changesOneOf(files, other);
   });
 }
 
@@ -340,7 +411,7 @@ function named(files: readonly string[]): string {
 }
 
 const LOOK_AT_SUGGESTIONS =
-  'Look at the suggestions that still wait: close or reject one whose change is in the paper already (the paper stays as it is), and accept the others again.';
+  'Look at the suggestions that still wait. Close one whose change is in the paper already: that writes down that the change belongs there, so no older record can take it out again. Rejecting it would leave it without that protection. Accept the others again.';
 
 /** What was found, and what the person can do. */
 function whyUnused(
@@ -366,9 +437,15 @@ function whyUnused(
         `By the history, only some of the suggestions of the ${accept} were accepted. Nothing was undone, so that those stay in the paper.`,
         LOOK_AT_SUGGESTIONS,
       ];
+    case 'undone-before':
+      return [
+        `The ${accept} was undone before: this record of it is an older copy, put back by a sync or a backup. Nothing was undone a second time, as that could take away what was written since.`,
+        LOOK_AT_SUGGESTIONS,
+      ];
     case 'others-accepted-since':
       return [
         `Since the ${accept} another suggestion on the same files was accepted, or closed as in the file. Nothing was undone, so that it stays in the paper.`,
+        LOOK_AT_SUGGESTIONS,
       ];
     case 'files-changed-since':
       return [
@@ -378,6 +455,7 @@ function whyUnused(
     case 'not-of-this-paper':
       return [
         `${record} does not fit the history of this paper: it is another paper’s, or one of the two is an older copy. Nothing was undone.`,
+        LOOK_AT_SUGGESTIONS,
       ];
     case 'text-before-gone':
       return [
@@ -387,18 +465,56 @@ function whyUnused(
   }
 }
 
-/**
- * Move the record, and the files from before the accept, out of the way of the next accept into a
- * folder that says when and why. No file of the paper changes.
- */
+/** Whether this very accept was undone before: its record is kept since. */
+function wasUndone(root: string, txId: string): boolean {
+  return keptRecords(root)
+    .filter((name) => /-undone(-\d+)?$/.test(name))
+    .some((name) => {
+      const record = path.join(fromProjectRel(root, KEPT_IN), name, 'tx-journal.json');
+      return fs.existsSync(record) && fs.readFileSync(record, 'utf8').includes(`"${txId}"`);
+    });
+}
+
+function keptRecords(root: string): string[] {
+  try {
+    return fs.readdirSync(fromProjectRel(root, KEPT_IN)).filter((name) => !name.startsWith('.'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 function setAside(
   root: string,
   journal: TxJournal | undefined,
   reason: UnusedAcceptRecord,
   targets: readonly Target[] = [],
 ): RecoveryResult {
+  const files = targets.map(({ relPath }) => relPath).sort();
+  const [found, next] = whyUnused(journal, reason, files);
+  return putAway(root, journal, reason, {
+    recovered: false,
+    action: 'set_aside',
+    reason,
+    message: [found, 'No file of the paper was changed.', next].filter(Boolean).join(' '),
+    ...(files.length > 0 ? { changedFiles: files } : {}),
+  });
+}
+
+/**
+ * Move the record, and the files from before the accept, out of the way of the next accept into a
+ * folder that says when and why, and finish the answer with it. No file of the paper changes.
+ */
+function putAway(
+  root: string,
+  journal: TxJournal | undefined,
+  why: UnusedAcceptRecord | 'undone' | 'finished',
+  answer: RecoveryResult & { message: string },
+): RecoveryResult {
+  const removed =
+    journal && why !== 'not-of-this-paper' ? removeUnfinishedWrites(root, journal) : [];
   const { date, hours, minutes, seconds } = localClock(new Date());
-  const name = `palimtex/state/unused-accept-records/${date}-${hours}${minutes}${seconds}-${reason}`;
+  const name = `${KEPT_IN}/${date}-${hours}${minutes}${seconds}-${why}`;
   let keptIn = name;
   for (let n = 2; fs.existsSync(fromProjectRel(root, keptIn)); n += 1) keptIn = `${name}-${n}`;
   const folder = fromProjectRel(root, keptIn);
@@ -413,15 +529,41 @@ function setAside(
   } catch {
     // None there, or in use: they stay where they are, in nobody's way.
   }
-  const files = targets.map(({ relPath }) => relPath).sort();
-  const [found, next] = whyUnused(journal, reason, files);
+  const count = keptRecords(root).length;
   return {
-    recovered: false,
-    action: 'set_aside',
+    ...answer,
     ...(journal ? { txId: journal.txId } : {}),
-    reason,
-    message: [found, 'No file of the paper was changed.', next].filter(Boolean).join(' '),
-    ...(files.length > 0 ? { changedFiles: files } : {}),
+    message:
+      count > A_FEW
+        ? `${answer.message} There are ${count} records of accepts in ${KEPT_IN} by now; they are kept until a person removes them.`
+        : answer.message,
     keptIn,
+    ...(removed.length > 0 ? { removedTemporaryFiles: removed } : {}),
   };
+}
+
+/**
+ * A program stopped while it wrote a file leaves the unfinished copy beside it, named after the
+ * file and the program (`writeFileAtomicSync`). Remove those of this accept; a record by 0.1 does
+ * not say which program it was.
+ */
+function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
+  if (journal.pid === undefined) return [];
+  return [...filesOf(journal)].sort().flatMap((relPath) => {
+    const start = `${path.posix.basename(relPath)}.tmp-${journal.pid}-`;
+    const folder = path.posix.dirname(relPath);
+    let names: string[];
+    try {
+      names = fs.readdirSync(fromProjectRel(root, folder));
+    } catch {
+      return []; // Its folder is gone, and they with it.
+    }
+    return names
+      .filter((name) => name.startsWith(start) && /^[0-9a-f]{8}$/.test(name.slice(start.length)))
+      .map((name) => {
+        const left = path.posix.join(folder, name);
+        fs.rmSync(fromProjectRel(root, left), { force: true });
+        return left;
+      });
+  });
 }

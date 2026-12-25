@@ -217,6 +217,36 @@ describe('palimtex recover', () => {
     ).toEqual(ids);
   });
 
+  it('after which the same suggestions are accepted, though `status` had looked half way', () => {
+    const { dir, batchId, ids } = paper();
+    const before = paperFiles(dir);
+    for (const [asked, accept] of [
+      [ids, ['batch', 'accept', batchId]],
+      [[ids[0]!], ['revisions', 'accept', ids[0]!]],
+    ] as const) {
+      // Ended after the first of the files was written.
+      dieAccepting(dir, [...asked], 'assets_copied');
+      const intro = read(dir, INTRO).replace('explicit human approval', 'direct human approval');
+      fs.writeFileSync(path.join(dir, INTRO), intro);
+      data(cli(dir, 'status'));
+      expect(data(cli(dir, 'recover'))).toMatchObject({
+        action: 'rolled_back',
+        restoredFiles: [INTRO],
+      });
+      expect(paperFiles(dir)).toEqual(before);
+      const accepted = data(cli(dir, ...accept, '--human-confirm', '--author', 'sam'));
+      expect(accepted).toMatchObject({ acceptedRevisionIds: asked, alreadyAppliedRevisionIds: [] });
+      expect(accepted).not.toHaveProperty('notice');
+      expect(read(dir, INTRO)).toBe(intro);
+      if (asked.length === 2) {
+        // The second time on a paper of its own.
+        const next = paper();
+        fs.rmSync(dir, { recursive: true });
+        fs.renameSync(next.dir, dir);
+      }
+    }
+  });
+
   it('puts a file that begins with a byte-order mark back byte for byte', () => {
     const { dir, ids } = paper((copy) => {
       const file = path.join(copy, INTRO);
@@ -326,6 +356,30 @@ describe("an agent's decision when the paper's settings cannot be read as they s
       expect(read(dir, INTRO)).toContain('direct human approval');
       if (fs.existsSync(settingsFile(dir))) fs.chmodSync(settingsFile(dir), 0o644);
     }
+  });
+
+  it('is refused when a person wrote `"review": "off"` by hand, and told how to turn it on', () => {
+    const { dir, batchId, ids } = paper();
+    const settings = JSON.parse(fs.readFileSync(settingsFile(dir), 'utf8')) as object;
+    const write = (review: unknown) =>
+      fs.writeFileSync(settingsFile(dir), JSON.stringify({ ...settings, review }));
+    write('off');
+    const now = paperFiles(dir);
+    for (const command of [
+      ['batch', 'accept', batchId],
+      ['revisions', 'reject', ids[1]!],
+    ]) {
+      const refused = cli(dir, ...command, ...AS_AGENT);
+      expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      expect(refused.json.error?.message).toContain(
+        'To let agents decide again, a person opens palimtex/config.json and writes "review": { "delegatedDecisions": "allowed" } there.',
+      );
+    }
+    expect(paperFiles(dir)).toEqual(now);
+    // As the sentence says.
+    write({ delegatedDecisions: 'allowed' });
+    data(cli(dir, 'batch', 'accept', batchId, ...AS_AGENT));
+    expect(read(dir, INTRO)).toContain('direct human approval');
   });
 
   it('is refused after another command has made the lost settings again', () => {

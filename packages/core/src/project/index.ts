@@ -19,6 +19,7 @@ import { toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import type { SubmissionProfile } from '../submission/profiles.js';
 import { DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
+import { historyPresence } from '../events/history-files.js';
 
 export { blankCommentsInText, stripComments, stripCommentsFromText };
 
@@ -183,23 +184,24 @@ export type DelegatedDecisionRule = ReviewSettings['delegatedDecisions'] | Decis
 export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
   const absRoot = path.resolve(root);
   const inHistory = (problem: DecisionRuleProblem) =>
-    hasHistory(absRoot) ? problem : DEFAULT_REVIEW.delegatedDecisions;
+    historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem;
   let text: string;
   try {
     text = fs.readFileSync(path.join(absRoot, 'palimtex', 'config.json'), 'utf8');
   } catch (error) {
     return inHistory((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unreadable');
   }
-  let config: Partial<PalimtexConfig> | null;
+  let config: unknown;
   try {
-    config = JSON.parse(text) as Partial<PalimtexConfig> | null;
+    config = JSON.parse(text);
   } catch {
     return inHistory('damaged');
   }
-  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
-    return inHistory('damaged');
-  }
-  const rule = config.review === null ? null : config.review?.delegatedDecisions;
+  if (!isObject(config)) return inHistory('damaged');
+  const { review = {} } = config;
+  // Written by hand (`"review": "off"`, say): a person meant something by it.
+  if (!isObject(review)) return inHistory('not-understood');
+  const rule = review.delegatedDecisions;
   if (rule === 'allowed' || rule === 'off') {
     noteDecisionRule(absRoot, rule);
     return rule;
@@ -213,14 +215,8 @@ export function reviewSettings(root: string): ReviewSettings {
   return { delegatedDecisions: delegatedDecisionRule(root) === 'allowed' ? 'allowed' : 'off' };
 }
 
-/** Whether anything is in the paper's history; one that cannot be read has something in it. */
-function hasHistory(absRoot: string): boolean {
-  try {
-    return readEvents(absRoot).events.length > 0;
-  } catch {
-    return true;
-  }
-}
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** In `palimtex/state/`, which git leaves out: the settings in this folder have said `off`. */
 const decisionsOffNote = (absRoot: string): string =>
@@ -274,7 +270,8 @@ export function updateReviewSettings(
     absRoot,
     () => {
       const config = ensureProjectIdentity(absRoot);
-      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...config.review, ...settings };
+      const earlier = isObject(config.review) ? config.review : {};
+      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...earlier, ...settings };
       if (next.delegatedDecisions !== 'allowed' && next.delegatedDecisions !== 'off') {
         throw new ProjectError(
           'invalid_config',
@@ -936,13 +933,22 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     };
   }
 
+  const history = historyPresence(absDir);
+  if (history === 'unreadable') {
+    throw new ProjectError(
+      'invalid_config',
+      'The settings of this paper are gone and its history cannot be read just now, so new settings were not made. Try again when palimtex/history can be read.',
+      [],
+      EXIT_CODES.VALIDATION,
+    );
+  }
   const rootTex = newRootTex!;
   const config: PalimtexConfig = {
     schemaVersion: SCHEMA_VERSION,
     rootTex,
     gitPolicy,
     // The settings of a paper that has a history were lost, and with them whether agents may decide.
-    ...(hasHistory(absDir) ? { review: { delegatedDecisions: 'off' } } : {}),
+    ...(history === 'there' ? { review: { delegatedDecisions: 'off' } } : {}),
     compileMode: 'latexmk',
     ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
     renderDir: DEFAULT_RENDER_DIR,

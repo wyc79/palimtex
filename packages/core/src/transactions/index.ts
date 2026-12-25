@@ -144,8 +144,8 @@ export function acceptBackupsPath(root: string, txId = ''): string {
   return path.join(root, 'palimtex', 'state', 'tx-backups', txId);
 }
 
-/** The accept is dealt with: its record goes first, as without it the copies mean nothing. */
-export function removeAcceptRecord(root: string, txId: string): void {
+/** The accept is done: its record goes first, as without it the copies mean nothing. */
+function removeAcceptRecord(root: string, txId: string): void {
   fs.rmSync(journalPath(root), { force: true });
   fs.rmSync(acceptBackupsPath(root, txId), { recursive: true, force: true });
 }
@@ -383,11 +383,8 @@ function carryOtherRevisions(
   return drafts;
 }
 
-export function cleanupCommittedStagedAssets(
-  root: string,
-  txId: string,
-  assetTargets: TxAssetTarget[],
-): void {
+/** Remove the staged copies of pictures now in the paper, but for those another suggestion needs. */
+export function removeStagedCopies(root: string, assetTargets: TxAssetTarget[]): void {
   const state = readCurrentState(root);
   const stillNeededStaged = new Set<string>();
   for (const rev of state.revisions.values()) {
@@ -410,8 +407,6 @@ export function cleanupCommittedStagedAssets(
       }
     }
   }
-
-  removeAcceptRecord(root, txId);
 }
 
 /**
@@ -677,7 +672,8 @@ export function acceptRevisions(
   writeJournal(root, journal);
 
   // Step 5: cleanup staged copies, backups, and journal
-  cleanupCommittedStagedAssets(root, txId, assetTargets);
+  removeStagedCopies(root, assetTargets);
+  removeAcceptRecord(root, txId);
 
   // Comments made on a Proposed PDF on the words just accepted go on them (KF D45). The
   // acceptance stands whatever happens here: a comment not placed stays as it was.

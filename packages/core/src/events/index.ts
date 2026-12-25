@@ -1110,6 +1110,7 @@ const REDUCERS: Record<string, Reducer> = {
     rev.status = 'pending';
     if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
     delete rev.appliedReason;
+    delete rev.conflictReason;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },

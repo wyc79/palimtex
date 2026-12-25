@@ -258,7 +258,9 @@ Who decides:
               --instruction "<what they asked, quoted exactly>"
               Recorded as the agent on behalf of the person, with the quote. Refused
               without both, and when the project's palimtex/config.json has
-              "review": {"delegatedDecisions": "off"} or cannot be read as it stands.
+              "review": {"delegatedDecisions": "off"} or cannot be read as it stands. To
+              let agents decide again, a person opens that file and writes
+              "review": { "delegatedDecisions": "allowed" } there.
 `;
 
 interface DecisionCommandOptions {
