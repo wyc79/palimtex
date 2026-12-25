@@ -5349,8 +5349,12 @@ describe('KF-D133 a suggestion taken back with ⌘Z, as an agent sees it (CLI)',
     const context = JSON.stringify(data(cli(dir, 'context', '--file', FINDINGS)));
     expect(context).toContain('zircon layout');
     expect(context).not.toContain('zircon rates');
-    expect(JSON.stringify(data(cli(dir, 'revisions', 'list')))).not.toContain(tried);
+    const all = JSON.stringify(data(cli(dir, 'revisions', 'list', '--all')));
+    expect(all).toContain(turnedDown);
+    expect(all).not.toContain(tried);
     expect(cli(dir, 'revisions', 'show', tried).json.error?.code).toBe('REVISION_NOT_FOUND');
+    expect(cli(dir, 'history', 'get', turnedDown).json.ok).toBe(true);
+    expect(cli(dir, 'history', 'get', tried).json.ok).toBe(false);
   });
 });
 

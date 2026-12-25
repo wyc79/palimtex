@@ -50,6 +50,15 @@ import {
   setProjectRoots,
   updateProjectRoot,
   verifyProject,
+  acceptBatch,
+  acceptRevisions,
+  activeProposalRevisions,
+  answerCheck,
+  changesToCheck,
+  detectRevisionConflicts,
+  projectState,
+  readCommentThreads,
+  uncheckedChanges,
 } from '@palimtex/core';
 
 /**
@@ -931,5 +940,133 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
     const { rejectedRevisions } = buildContextBundle(dir, { relPath: FINDINGS });
     expect(rejectedRevisions.map((rev) => rev.revisionId)).toEqual([own, agents, mine, colleagues]);
     for (const { payload } of readEvents(dir).events) expect(payload.takenBack).toBeUndefined();
+  });
+
+  it('v68: one another suggestion depends on stays in the record, so that one can be accepted', () => {
+    const accept = (dir: string, ids_: string[]) =>
+      acceptRevisions(dir, ana, ids_).acceptedRevisionIds;
+    for (const isTypedOn of [false, true]) {
+      for (const how of ['alone', 'with another', 'its batch'] as const) {
+        const dir = project();
+        const mine = typed(dir, 'Error rates by shift', 'Zircon rates');
+        const input = words(dir, 'second layout', 'zircon layout');
+        const { revisions, batch } = proposeRevisions(dir, agent, {
+          ...input,
+          revisions: [{ ...input.revisions[0]!, dependsOnRevisionIds: [mine] }],
+        });
+        const other = typed(dir, 'slowest station', 'last station', agent);
+        const last = isTypedOn
+          ? typedOn(dir, mine, 'Error rates by shift', 'Zircon rates by weekday')
+          : mine;
+        rejectRevision(dir, ana, last, 'Taken back', { takenBack: true });
+        const agents = revisions[0]!.revisionId;
+        const status = (id: string) => readCurrentState(dir).revisions.get(id)?.status;
+        expect([status(mine), status(last)]).toEqual([
+          isTypedOn ? 'superseded' : 'rejected',
+          'rejected',
+        ]);
+        if (how === 'its batch') {
+          expect(acceptBatch(dir, ana, batch.batchId).acceptedRevisionIds).toEqual([agents]);
+        } else {
+          const asked = how === 'alone' ? [agents] : [agents, other];
+          expect(accept(dir, asked).sort()).toEqual([...asked].sort());
+        }
+        expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8')).toContain('zircon layout');
+      }
+    }
+  });
+
+  it('v69: one a co-author accepted is never as if never made, whichever log says so first', () => {
+    const dir = project();
+    const mine = typed(dir, 'Error rates by shift', 'Zircon rates');
+    const { events } = readEvents(dir);
+    const decision = (type: 'revision.accepted' | 'revision.rejected', takenBack: boolean) => ({
+      ...events.at(-1)!,
+      type,
+      actor: type === 'revision.accepted' ? { kind: 'human' as const, name: 'bo' } : ana,
+      payload: { revisionId: mine, ...(takenBack ? { takenBack } : {}) },
+    });
+    const accepted = decision('revision.accepted', false);
+    const undone = decision('revision.rejected', true);
+    for (const order of [
+      [accepted, undone],
+      [undone, accepted],
+    ]) {
+      const state = projectState([...events, ...order]);
+      expect(state.revisions.get(mine)).toMatchObject({
+        status: 'accepted',
+        decision: { actor: { name: 'bo' } },
+      });
+      expect(state.batches.size).toBe(1);
+    }
+    // Nor is one that somebody else pressed Reject on.
+    const rejected = decision('revision.rejected', false);
+    for (const order of [
+      [rejected, undone],
+      [undone, rejected],
+    ])
+      expect(projectState([...events, ...order]).revisions.get(mine)?.status).toBe('rejected');
+    expect(projectState([...events, undone]).revisions.size).toBe(0);
+  });
+
+  it('v70: a comment it answered is open again, with nothing of it in the thread or for an agent', () => {
+    const dir = project();
+    const { commentId } = createComment(dir, ana, {
+      body: 'Say which rates.',
+      anchor: { relPath: FINDINGS, from: 0, to: 20 },
+    });
+    const before = readCurrentState(dir).comments.get(commentId)!.status;
+    const input = words(dir, 'Error rates by shift', 'Zircon rates');
+    const { revisions } = proposeRevisions(dir, ana, {
+      ...input,
+      revisions: [{ ...input.revisions[0]!, commentIds: [commentId] }],
+    });
+    const mine = revisions[0]!.revisionId;
+    const toCheck = typed(dir, 'slowest station', 'zircon station');
+    const { requestId } = requestAgent(dir, ana, { items: [{ commentId }], checks: [toCheck] });
+    expect(readCurrentState(dir).comments.get(commentId)!.status).not.toBe(before);
+    expect(uncheckedChanges(readCurrentState(dir), requestId)).toEqual([toCheck]);
+    const clashing = typed(dir, 'rates by shift are', 'rates are', agent);
+    const conflicts = () => detectRevisionConflicts([...readCurrentState(dir).revisions.values()]);
+    expect(conflicts()).toHaveLength(1);
+    for (const id of [mine, toCheck])
+      rejectRevision(dir, ana, id, 'Taken back', { takenBack: true });
+
+    const { state, threads } = readCommentThreads(dir);
+    expect(state.comments.get(commentId)).toMatchObject({ status: before, linkedRevisionIds: [] });
+    expect(threads.get(commentId)!.map(({ kind }) => kind)).toEqual(['comment', 'sent']);
+    expect(conflicts()).toEqual([]);
+    expect(changesToCheck(state, 'ana')).toEqual([]);
+    expect(uncheckedChanges(state, requestId)).toEqual([]);
+    // An agent that was at work on it meanwhile is told so, and nothing is recorded.
+    const length = readEvents(dir).events.length;
+    expect(() => answerCheck(dir, agent, requestId, toCheck)).toThrow(/not among the changes/);
+    expect(() =>
+      supersedeRevisions(dir, agent, [toCheck], words(dir, 'slowest station', 'zircon')),
+    ).toThrow(/not found/i);
+    expect(readEvents(dir).events).toHaveLength(length);
+    // What the Proposed PDF and the Redline are made of.
+    expect(activeProposalRevisions(state).map((rev) => rev.revisionId)).toEqual([clashing]);
+  });
+
+  it('v71: accepting a long rewrite leaves a comment inside it on its words (D120)', () => {
+    const dir = project();
+    const file = path.join(dir, FINDINGS);
+    const WORDS = 'the kettle boiled';
+    const many = (word: string) => Array.from({ length: 1100 }, (_, i) => `${word}${i}`).join(' ');
+    fs.appendFileSync(file, `\n${many('old')} ${WORDS} ${many('was')}\n`);
+    const text = fs.readFileSync(file, 'utf8');
+    const from = text.indexOf(WORDS);
+    const { commentId } = createComment(dir, ana, {
+      body: 'At what hour?',
+      anchor: { relPath: FINDINGS, from, to: from + WORDS.length },
+    });
+    const all = `${many('old')} ${WORDS} ${many('was')}`;
+    const rewrite = typed(dir, all, `${many('new')} ${WORDS} ${many('is')}`, agent);
+    acceptRevisions(dir, ana, [rewrite]);
+    const { current } = readCurrentState(dir).comments.get(commentId)!.anchor;
+    const after = fs.readFileSync(file, 'utf8');
+    expect(current.status).toBe('valid');
+    expect(after.slice(current.from, current.to)).toBe(WORDS);
   });
 });

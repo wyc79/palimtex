@@ -553,34 +553,51 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
 }
 
 /**
- * A suggestion its author took back with undo (`takenBack`, KF D133): as if it had never been
- * made. Neither it nor what it replaced (typing goes on by replacing the suggestion so far) is in
- * the state any more, so no reader of the review lists, counts or searches it. Only the log
- * keeps it, and its number, which is not given again.
+ * Suggestions their author took back with undo (`takenBack`, KF D133): as if never made. Neither
+ * one nor what it replaced (typing goes on by replacing the suggestion so far) is in the state any
+ * more, so no reader of the review lists, counts or searches it; only the log keeps it, and its
+ * number, which is not given again. One that anybody accepted or rejected is not among `takenBack`,
+ * and one another suggestion depends on stays in the state as rejected, with all it replaced.
  */
-function forgetTakenBack(state: ProjectedState, takenBack: Revision, at: string): void {
-  const gone = [takenBack];
-  for (const rev of gone) {
-    state.revisions.delete(rev.revisionId);
+function forgetTakenBack(state: ProjectedState, takenBack: readonly string[]): void {
+  const replacedBy = (rev: Revision) => rev.decision?.supersededBy ?? [];
+  const gone = new Set(takenBack.filter((id) => state.revisions.has(id)));
+  for (let size = -1; size !== gone.size;) {
+    size = gone.size;
+    for (const rev of state.revisions.values())
+      if (replacedBy(rev).length > 0 && replacedBy(rev).every((id) => gone.has(id)))
+        gone.add(rev.revisionId);
+  }
+  /** One that stays keeps what it replaced and what replaced it. */
+  const keep = (id: string): void => {
+    if (!gone.delete(id)) return;
+    replacedBy(state.revisions.get(id)!).forEach(keep);
+    for (const rev of state.revisions.values())
+      if (replacedBy(rev).includes(id)) keep(rev.revisionId);
+  };
+  for (let size = -1; size !== gone.size;) {
+    size = gone.size;
+    for (const rev of state.revisions.values())
+      if (!gone.has(rev.revisionId)) rev.dependsOnRevisionIds.forEach(keep);
+  }
+
+  for (const id of gone) {
+    const rev = state.revisions.get(id)!;
+    state.revisions.delete(id);
     const batch = state.batches.get(rev.batchId);
     if (batch) {
-      batch.revisionIds = batch.revisionIds.filter((id) => id !== rev.revisionId);
+      batch.revisionIds = batch.revisionIds.filter((of) => of !== id);
       if (batch.revisionIds.length === 0) state.batches.delete(batch.batchId);
       else recomputeBatchStatus(state, batch.batchId);
     }
-    for (const id of rev.commentIds) {
-      const comment = state.comments.get(id);
+    for (const commentId of rev.commentIds) {
+      const comment = state.comments.get(commentId);
       if (!comment) continue;
-      comment.linkedRevisionIds = comment.linkedRevisionIds.filter((of) => of !== rev.revisionId);
-      syncCommentStatusFromRevisions(state, comment, at);
+      comment.linkedRevisionIds = comment.linkedRevisionIds.filter((of) => of !== id);
+      syncCommentStatusFromRevisions(state, comment, rev.updatedAt);
     }
     for (const request of state.agentRequests.values())
-      request.checks &&= request.checks.filter((id) => id !== rev.revisionId);
-    gone.push(
-      ...[...state.revisions.values()].filter(({ decision }) =>
-        decision?.supersededBy?.every((id) => !state.revisions.has(id)),
-      ),
-    );
+      request.checks &&= request.checks.filter((of) => of !== id);
   }
 }
 
@@ -1073,10 +1090,12 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev) return;
-    if (event.payload.takenBack === true) {
-      forgetTakenBack(state, rev, event.at);
+    // Accepted by a co-author before this came: its words are in the paper.
+    if (
+      event.payload.takenBack === true &&
+      (rev.status === 'accepted' || rev.status === 'closed_as_applied')
+    )
       return;
-    }
     rev.status = 'rejected';
     rev.updatedAt = event.at;
     rev.decision = {
@@ -1247,12 +1266,24 @@ export function createInitialState(): ProjectedState {
  */
 export function projectState(events: PalimtexEvent[]): ProjectedState {
   const state = createInitialState();
+  const takenBack = new Set<string>();
+  const decided = new Set<string>();
   for (const event of events) {
     const reducer = REDUCERS[event.type];
     if (reducer) {
       reducer(state, event);
     }
+    if (event.type === 'revision.rejected' || event.type === 'revision.accepted') {
+      const { revisionId, takenBack: isTakenBack } = event.payload;
+      if (typeof revisionId === 'string')
+        (isTakenBack === true ? takenBack : decided).add(revisionId);
+    }
   }
+  if (takenBack.size > 0)
+    forgetTakenBack(
+      state,
+      [...takenBack].filter((id) => !decided.has(id)),
+    );
   return state;
 }
 
