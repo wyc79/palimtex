@@ -100,35 +100,42 @@ export interface NumberMeaning {
 /**
  * What a number somebody gives can mean, after PalimTeX folders were merged into the project:
  * `C001`, the project's thing with that number and each merged one that had it before; with a
- * folder (`papers/a:C001`), what had it there; `.:C001`, only the project's own. The first is the
- * one it is taken for; undefined for text that is no number, or names none.
+ * folder (`papers/a:C001`), what had it there; `.:C001`, only the project's own. A comment cited
+ * with its round (`R001:C001`) is one thing. The first is the one it is taken for; undefined for
+ * text that is no number, or names none.
  */
 export function meaningsOf(state: ProjectedState, given: string): NumberMeaning[] | undefined {
-  const at = given.lastIndexOf(':');
-  const id = given.slice(at + 1);
-  const folder = at < 0 ? undefined : given.slice(0, at).replace(/\/+$/, '');
-  if (!idKindOf(id) || folder === '') return undefined;
-  const now: NumberMeaning = { id, name: `.:${id}`, what: describeThing(state, id) };
-  if (folder === '.') return [now];
+  const parts = given.split(':');
+  const ids = [parts.pop()!];
+  if (!idKindOf(ids[0]!)) return undefined;
+  const isFolder = state.mergedFolders.some((merge) => merge.folder === parts.join(':'));
+  if (!isFolder && idKindOf(parts.at(-1) ?? '') === 'round') ids.unshift(parts.pop()!);
+  const folder = parts.length > 0 ? parts.join(':').replace(/\/+$/, '') : undefined;
+  if (folder === '') return undefined;
+  const id = ids.join(':');
+  const describe = (thing: string) => describeThing(state, thing.split(':').at(-1)!);
+  const own: NumberMeaning = { id, name: `.:${id}`, what: describe(id) };
+  if (folder === '.') return [own];
 
-  const merged = state.mergedFolders.filter(
-    (merge) => merge.numbers[id] && (folder === undefined || merge.folder === folder),
-  );
+  const merged = state.mergedFolders.flatMap(({ folder: from, numbers }) => {
+    const now = ids.map((each) => numbers[each]);
+    const isThere = now.every(Boolean) && (folder === undefined || folder === from);
+    return isThere ? [{ from, thing: now.join(':') }] : [];
+  });
   const things = new Map<string, NumberMeaning>();
   // Merged last, first: the folder's latest is the likelier one.
-  for (const { folder: from, numbers } of [...merged].reverse()) {
-    const thing = numbers[id]!;
+  for (const { from, thing } of [...merged].reverse()) {
     if (things.has(thing) || (folder === undefined && thing === id)) continue;
     // A folder merged twice can have used the number for two things.
-    const twice = merged.some((other) => other.folder === from && other.numbers[id] !== thing);
+    const twice = merged.some((other) => other.from === from && other.thing !== thing);
     things.set(thing, {
       id: thing,
       name: twice ? `.:${thing}` : `${from}:${id}`,
-      what: `${describeThing(state, thing)}, ${thing} since ${from}/ was merged`,
+      what: `${describe(thing)}, ${thing} since ${from}/ was merged`,
     });
   }
   if (folder !== undefined) return things.size > 0 ? [...things.values()] : undefined;
-  return [now, ...things.values()];
+  return [own, ...things.values()];
 }
 
 const quoted = (text: string | undefined): string => {

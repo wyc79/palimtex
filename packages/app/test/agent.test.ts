@@ -2171,7 +2171,7 @@ describe('a paper that another PalimTeX folder was merged into', () => {
     }).revisions[0]!.revisionId;
   };
 
-  it('the agent reads what else a number can mean, and can say which one it replaces', async () => {
+  it('the agent is told what else a number can mean, and can say which one it means', async () => {
     const inner = copyPaper(path.join(paper, 'papers', 'harbour'), { reviewed: true });
     const comment = (root: string, body: string) =>
       createComment(root, person, { body, anchor: { relPath: INTRO, from: 0, to: 9 } }).commentId;
@@ -2185,31 +2185,50 @@ describe('a paper that another PalimTeX folder was merged into', () => {
     );
 
     const { requestId } = requestAgent(paper, person, { items: [{ commentId }], checks: [wrong] });
-    const correct = (replaces: string[]) =>
+    const reply = (comment_id: string) =>
+      ask('reply_to_comment', { comment_id, reply: 'It is ours.' });
+    const correct = (comment: string, replaces: string) =>
       ask('suggest_edits', {
         summary: 'Grammar',
-        replaces,
+        replaces: [replaces],
         edits: [
           {
             file: INTRO,
             original: 'keeping memory overhead',
             replacement: 'keeping the memory overhead',
             reason: 'No plural.',
-            comment_ids: [commentId],
+            comment_ids: [comment],
           },
         ],
       });
-    pi.say(correct([wrong]), correct([`.:${wrong}`]), fauxAssistantMessage('Corrected.'));
+    pi.say(
+      ask('read_comment', { comment_id: commentId }),
+      reply(commentId),
+      reply(`.:${commentId}`),
+      correct(`.:${commentId}`, wrong),
+      correct(`.:${commentId}`, `.:${wrong}`),
+      ask('finish_request', { request_id: `.:${requestId}`, summary: 'Corrected.' }),
+      fauxAssistantMessage('Corrected.'),
+    );
     service.sendRequest({ id: requestId, items: 2 });
     const items = await settled();
-    expect(pi.requests[1]).toContain(`${wrong} can mean two things`);
-    expect(pi.requests[1]).toContain(`write .:${wrong}`);
-    expect(pi.requests[2]).toContain(`${commentId} was taken for the comment “Ours”`);
-    const { revisions } = readCurrentState(paper);
+    expect(pi.requests[1]).toContain(
+      `${commentId} was taken for the comment “Ours” (write .:${commentId}). It can also mean`,
+    );
+    expect(pi.requests[2]).toContain(`${commentId} can mean two things`);
+    expect(pi.requests[4]).toContain(`${wrong} can mean two things`);
+    expect(pi.requests[4]).toContain(`write .:${wrong}`);
+    const { comments, revisions, agentRequests } = readCurrentState(paper);
+    expect(comments.get(commentId)!.replies.map(({ body }) => body)).toEqual(['It is ours.']);
     expect(revisions.get(wrong)!.status).toBe('superseded');
     const correction = [...revisions.keys()].at(-1)!;
-    expect(words(items)).toContain(
-      `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+    expect(agentRequests.get(requestId)!.answeredAt).toBeDefined();
+    expect(words(items)).toEqual(
+      expect.arrayContaining([
+        `done step: Replied to ${commentId}`,
+        `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+        `done step: Finished ${requestId}`,
+      ]),
     );
   });
 });

@@ -625,9 +625,12 @@ function normalizeProposalFile(
     };
   });
 
+  const roundId = cliOpts.roundId ?? numbers.all(parsed.roundId);
+  numbers.settle();
+
   return {
     batchName: cliOpts.batchName ?? parsed.batchName,
-    roundId: cliOpts.roundId ?? numbers.all(parsed.roundId),
+    roundId,
     origin: 'agent_structured',
     // Who it is recorded as (KF D29): a flag beats the file, as --batch-name and --round do.
     agentName:
@@ -686,14 +689,15 @@ export function createProgram(): Command {
   let refused: { error: unknown } | undefined;
   const numbersFor = (root: string) => (numbers ??= new GivenNumbers(root));
 
-  // Stored times stay UTC; each object with one also gets its local day (`localDates`). What a
-  // number was taken for is part of the answer: whoever reads it reads no other output.
+  // What a number was taken for is part of the answer: whoever reads it reads no other output.
+  const withNotes = <T extends object>(envelope: T): T & { numberNotes?: string[] } =>
+    numbers && numbers.notes.length > 0 ? { ...envelope, numberNotes: numbers.notes } : envelope;
+  // Stored times stay UTC; each object with one also gets its local day (`localDates`).
   const printData = (data: unknown): void => {
-    const numberNotes = numbers?.notes ?? [];
     const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
-    if (numberNotes.length === 0) printEnvelope(ok(withLocalDates(data)));
-    else if (isRecord) printEnvelope(ok(withLocalDates({ ...data, numberNotes })));
-    else printEnvelope({ ...ok(withLocalDates(data)), numberNotes });
+    printEnvelope(
+      isRecord ? ok(withLocalDates(withNotes(data))) : withNotes(ok(withLocalDates(data))),
+    );
   };
   const runAction = <T>(fn: () => T): void => {
     try {
@@ -702,7 +706,7 @@ export function createProgram(): Command {
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
-      printEnvelope(fail(mapped.code, mapped.message, mapped.exitCode));
+      printEnvelope(withNotes(fail(mapped.code, mapped.message, mapped.exitCode)));
       process.exitCode = mapped.exitCode;
     }
   };
@@ -714,7 +718,7 @@ export function createProgram(): Command {
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
-      printEnvelope(fail(mapped.code, mapped.message, mapped.exitCode));
+      printEnvelope(withNotes(fail(mapped.code, mapped.message, mapped.exitCode)));
       process.exitCode = mapped.exitCode;
     }
   };
@@ -1981,9 +1985,11 @@ export function createProgram(): Command {
                 { explanation?: string; commentIds?: string[] }
               >)
             : undefined;
+          const numbers = numbersFor(root);
           for (const note of Object.values(notes ?? {})) {
-            if (note.commentIds) note.commentIds = numbersFor(root).all(note.commentIds);
+            note.commentIds = numbers.all(note.commentIds);
           }
+          numbers.settle();
           return captureSession(root, { kind: 'agent', name: opts.agent }, id, {
             incremental: opts.incremental,
             batchName: opts.batchName,

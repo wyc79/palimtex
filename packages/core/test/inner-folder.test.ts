@@ -48,6 +48,7 @@ import {
   resolveTextVersion,
   restoreSnapshotFiles,
   sha256,
+  startRound,
   startSession,
   takeAutomaticCheckpoint,
   transact,
@@ -370,9 +371,15 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     ]);
     expect(meaningsOf(state(), 'papers/annex/:C002')!.map(({ id }) => id)).toEqual(['C002']);
     expect(meaningsOf(state(), '.:C001')!.map(({ id }) => id)).toEqual(['C001']);
-    for (const nothing of ['main', 'papers/annex:C009', 'elsewhere:C001', 'R001:C001']) {
+    for (const nothing of ['main', 'papers/annex:C009', 'elsewhere:C001', 'papers/annex:R001:C001']) {
       expect(meaningsOf(state(), nothing)).toBeUndefined();
     }
+
+    // A comment cited with its round is one thing.
+    startRound(outer.root, person('mira'), { name: 'First' });
+    expect(meaningsOf(state(), 'R001:C001')).toEqual([
+      { id: 'R001:C001', name: '.:R001:C001', what: 'the comment “Outer comment 1”' },
+    ]);
 
     // Another paper in the same folder later, with a C001 of its own: the folder is not enough.
     const later = setUpProject(inner.root, { ...inner, label: 'Later' });
