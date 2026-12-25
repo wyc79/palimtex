@@ -577,7 +577,8 @@ describe('Accept and Send with suggestions on two documents', () => {
       },
     };
     const { textDocuments } = vscode.workspace as unknown as { textDocuments: unknown[] };
-    textDocuments.splice(0, textDocuments.length, document);
+    // Typed by the time the question is answered: seen earlier, the question would not name it.
+    whileAsked(() => textDocuments.splice(0, textDocuments.length, document));
     await expect(send()).rejects.toThrow(/REV-002 is conflicting: .*Nothing was changed/);
     textDocuments.length = 0;
     expect(words()).toEqual(['A first text.', 'Typed anew.']);
