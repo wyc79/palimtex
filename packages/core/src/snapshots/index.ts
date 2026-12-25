@@ -136,8 +136,6 @@ export interface CaptureSourceSnapshotOptions {
    * for the file as it is.
    */
   overlay?: (realPath: string) => Buffer | undefined;
-  /** Exactly these files, by their paths in the compile root; nothing is read from disk. */
-  contents?: ReadonlyMap<string, Buffer>;
 }
 
 /**
@@ -593,13 +591,6 @@ function prepareSnapshotInputs(
       `Snapshot root must be relative and contained in the compile root: ${requestedRootTex}`,
     );
   }
-  if (options.contents) {
-    return preparedInputs(
-      absProjectRoot,
-      normalizedRootTex,
-      [...options.contents].map(([relPath, data]) => bufferContent(relPath, data)),
-    );
-  }
   const rootPath = path.resolve(compileRoot, normalizedRootTex);
   if (
     !isContained(compileRoot, rootPath) ||
@@ -656,33 +647,12 @@ function prepareSnapshotInputs(
     if (rootTex === originalRelPath) snapshotRootTex = input.logicalPath;
   }
 
-  return preparedInputs(
-    absProjectRoot,
-    snapshotRootTex,
-    [...bufferedByLogicalPath.values()],
-    [...externalByLogicalPath.values()],
-    recorderUsed,
+  const bufferedInputs = [...bufferedByLogicalPath.values()].sort((a, b) =>
+    a.logicalPath.localeCompare(b.logicalPath),
   );
-}
-
-/** The files as a text that is not on disk has them, for finding what they include. */
-function readThrough({ readFile = readFromDisk, overlay }: CaptureSourceSnapshotOptions) {
-  if (!overlay) return readFile;
-  return (absPath: string) => {
-    const replaced = overlay(fs.realpathSync(absPath));
-    return replaced ? { data: replaced } : readFile(absPath);
-  };
-}
-
-function preparedInputs(
-  absProjectRoot: string,
-  snapshotRootTex: string,
-  buffered: readonly BufferedInput[],
-  external: readonly ExternalSnapshotInput[] = [],
-  recorderUsed = false,
-): PreparedSnapshotInputs {
-  const bufferedInputs = [...buffered].sort((a, b) => a.logicalPath.localeCompare(b.logicalPath));
-  const externalInputs = [...external].sort((a, b) => a.logicalPath.localeCompare(b.logicalPath));
+  const externalInputs = [...externalByLogicalPath.values()].sort((a, b) =>
+    a.logicalPath.localeCompare(b.logicalPath),
+  );
   const inventoryEntries: BuildInputEntry[] = bufferedInputs.map((input) => ({
     logicalPath: input.logicalPath,
     sha256: input.sha256,
@@ -707,6 +677,15 @@ function preparedInputs(
     sourceStateHash,
   };
   return { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory };
+}
+
+/** The files as a text that is not on disk has them, for finding what they include. */
+function readThrough({ readFile = readFromDisk, overlay }: CaptureSourceSnapshotOptions) {
+  if (!overlay) return readFile;
+  return (absPath: string) => {
+    const replaced = overlay(fs.realpathSync(absPath));
+    return replaced ? { data: replaced } : readFile(absPath);
+  };
 }
 
 /** Compute the current deterministic build-input inventory without writing a snapshot. */
