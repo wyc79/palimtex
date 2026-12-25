@@ -2,10 +2,17 @@ import * as vscode from 'vscode';
 import {
   type AcceptBeforeSending,
   type EventActor,
+  type ProjectFileReader,
   type RenderPdfResult,
+  type Revision,
   ReviewError,
+  FileNotReadYet,
+  NotUtf8Error,
   acceptRevisions,
+  assertAcceptable,
+  assertLettersKept,
   commentsAnsweredBy,
+  errorMessage,
   finishAnsweredComments,
   makeProposedPdfOriginal,
   planAcceptBeforeSending,
@@ -68,6 +75,21 @@ export async function acceptBeforeSending(
     planAcceptBeforeSending(projectRoot, request, { readFile, readText: files.text }),
   );
   if (plan.length === 0) return true;
+  const refusal = await files.run((readFile) =>
+    whyNotAcceptable(
+      projectRoot,
+      plan.flatMap((doc) => doc.suggestions),
+      readFile,
+    ),
+  );
+  if (refusal) {
+    const answer = await vscode.window.showWarningMessage(
+      'The suggestions waiting on this paper cannot be accepted before sending. Send without deciding them?',
+      { modal: true, detail: refusal },
+      SEND_ONLY,
+    );
+    return answer === SEND_ONLY;
+  }
   const suggestions = [...new Set(plan.flatMap((doc) => doc.suggestions.map((r) => r.revisionId)))];
   const count = suggestions.length;
   const sending = new Set(request.items.map((item) => item.commentId));
@@ -89,7 +111,12 @@ export async function acceptBeforeSending(
   );
   if (answer === SEND_ONLY) return true;
   if (answer !== ACCEPT_AND_SEND) return false;
-  for (const doc of plan) await makeDocumentOriginal(projectRoot, actor, doc, views);
+  // Every document's are accepted or none: all looked at first, and shown and compiled after.
+  await saveFilesOfSuggestions(projectRoot, suggestions);
+  assertAcceptable(projectRoot, actor, suggestions);
+  const originals: Array<() => Promise<void> | undefined> = [];
+  for (const doc of plan) originals.push(await acceptDocument(projectRoot, actor, doc, views));
+  for (const showOrCompile of originals) await showOrCompile();
   if (request.resolve) {
     const { revisions } = readCurrentState(projectRoot);
     const accepted = suggestions.filter((id) => revisions.get(id)?.status === 'accepted');
@@ -98,22 +125,38 @@ export async function acceptBeforeSending(
   return true;
 }
 
+/** Why these suggestions cannot be accepted whatever is saved or answered, in words. */
+function whyNotAcceptable(
+  projectRoot: string,
+  suggestions: readonly Revision[],
+  readFile: ProjectFileReader,
+): string | undefined {
+  try {
+    assertLettersKept(projectRoot, suggestions, readFile);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    // A file that does not download is looked at again when its suggestions are accepted.
+    if (error instanceof NotUtf8Error || error instanceof ReviewError) return errorMessage(error);
+  }
+  return undefined;
+}
+
 /**
- * One document's suggestions made its Original: its Proposed PDF as it is when the plan found it
- * usable and it still is, else the suggestions still pending accepted (one in a file another
- * document read may be accepted already) and the Original compiled.
+ * One document's suggestions accepted, and what makes its Original of them: its Proposed PDF as it
+ * is when the plan found it usable and it still is, else the suggestions still pending accepted
+ * (one in a file another document read may be accepted already) and the Original compiled.
  */
-async function makeDocumentOriginal(
+async function acceptDocument(
   projectRoot: string,
   actor: EventActor,
   doc: AcceptBeforeSending,
   views: OriginalViews | undefined,
-): Promise<void> {
+): Promise<() => Promise<void> | undefined> {
   const state = readCurrentState(projectRoot);
   const pending = doc.suggestions
     .map((revision) => revision.revisionId)
     .filter((id) => state.revisions.get(id)?.status === 'pending');
-  await saveFilesOfSuggestions(projectRoot, pending);
+  const compile = () => views?.compileOriginal(projectRoot, doc.document);
   if (doc.proposedBuildId && pending.length === doc.suggestions.length) {
     try {
       const result = await projectFiles(projectRoot).run((readFile) =>
@@ -122,12 +165,8 @@ async function makeDocumentOriginal(
           reason: REASON,
         }),
       );
-      if (result.render) {
-        await views?.showOriginal(projectRoot, doc.document, result.render);
-      } else {
-        await views?.compileOriginal(projectRoot, doc.document);
-      }
-      return;
+      const { render } = result;
+      return render ? () => views?.showOriginal(projectRoot, doc.document, render) : compile;
     } catch (error) {
       // Changed since it was checked (refused, nothing accepted): accepted and compiled instead.
       if (!(error instanceof ReviewError)) throw error;
@@ -137,5 +176,5 @@ async function makeDocumentOriginal(
     (id) => readCurrentState(projectRoot).revisions.get(id)?.status === 'pending',
   );
   if (still.length > 0) acceptRevisions(projectRoot, actor, still, { reason: REASON });
-  await views?.compileOriginal(projectRoot, doc.document);
+  return compile;
 }

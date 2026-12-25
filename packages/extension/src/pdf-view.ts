@@ -701,7 +701,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const revisions = activeProposalRevisions(state);
     const texts = new Map<string, string | undefined>();
     for (const relPath of new Set(revisions.flatMap((r) => r.sourceOps.map((op) => op.relPath)))) {
-      texts.set(relPath, await this.sourceText(entry.projectRoot, relPath));
+      // The build leaves the suggestions on a file that is not UTF-8 out: nothing to mark (T28).
+      const file = path.resolve(entry.projectRoot, relPath);
+      const bytes = await this.bytesOf(entry.projectRoot, file);
+      const read = bytes && decodePaperText(bytes);
+      texts.set(relPath, read?.exact ? read.text : undefined);
     }
     return proposedChanges(entry.projectRoot, entry.compileRoot, revisions, (relPath) =>
       texts.get(relPath),

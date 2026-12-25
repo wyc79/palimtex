@@ -8,7 +8,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { initProject, makeOp, proposeRevisions, readCurrentState } from '@palimtex/core';
+import {
+  createComment,
+  initProject,
+  makeOp,
+  proposeRevisions,
+  readCurrentState,
+  renderPdfAsync,
+  setProjectRoots,
+} from '@palimtex/core';
 import {
   type Encoding,
   READ_ONLY,
@@ -19,8 +27,11 @@ import {
   writePaper,
 } from '../../core/test/support/encodings.js';
 import { activate } from '../src/extension.js';
+import { PalimtexPdfViewManager } from '../src/pdf-view.js';
+import { acceptBeforeSending } from '../src/send-accept.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 import type { SidebarSnapshot } from '../src/sidebar/protocol.js';
+import { openSidebar } from './support/sidebar-view.js';
 import { type RecordingPanel, resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
@@ -127,7 +138,8 @@ async function open(dir: string, opts: { dirty?: boolean } = {}) {
   };
 }
 
-const NOT_UTF8 = /results\.tex is not saved as UTF-8, .* but not change it: .* save the paper’s/;
+const NOT_UTF8 =
+  /results\.tex is not saved as UTF-8, .* but not change it: .* saved as UTF-8 first, .* An agent asks the person to do this/;
 
 describe('Document View on a file that is not UTF-8', () => {
   for (const encoding of [...WRITABLE, ...READ_ONLY]) {
@@ -231,6 +243,115 @@ describe('the review list on a paper that is not UTF-8', () => {
     expect(everyFile(dir)).toEqual(before);
     expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
   });
+});
+
+describe('a project chosen while the last one is still looked at', () => {
+  it('stays in the list: the other’s files that are not UTF-8 do not bring it back', async () => {
+    const [odd, healthy] = [paper('latin1').dir, paper('utf8').dir];
+    const { posted, provider } = openSidebar(odd, { kind: 'human', name: 'Pat' });
+    const shown = () =>
+      posted.flatMap((msg) => (msg.type === 'sidebar.snapshot' ? [msg.snapshot.projectRoot] : []));
+    provider.refresh(odd);
+    await vi.waitFor(() => expect(shown()).toEqual([odd]), { interval: 1 });
+    provider.refresh(healthy);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(shown()).toEqual([odd, healthy]);
+  });
+});
+
+describe('Send to Agent with suggestions that cannot be accepted', () => {
+  const person = { kind: 'human' as const, name: 'Pat' };
+  const commentOn = (dir: string, file: string) =>
+    createComment(dir, person, { body: 'Why?', anchor: { relPath: file, from: 0, to: 5 } })
+      .commentId;
+
+  it('says why instead of offering to accept them, and sends without them when asked to', async () => {
+    const { dir, ids } = paper('latin1');
+    const items = [{ commentId: commentOn(dir, 'plain.tex') }];
+    const before = everyFile(dir);
+    for (const [answer, sent] of [
+      ['Send Only', true],
+      [undefined, false],
+    ] as const) {
+      vscodeState.warningAnswers.push(answer);
+      expect(await acceptBeforeSending(dir, person, { items })).toBe(sent);
+    }
+    expect(vscodeState.warnings).toHaveLength(2);
+    expect(vscodeState.warnings[0]).toMatch(/cannot be accepted before sending/);
+    expect(vscodeState.warningDetails[0]).toMatch(NOT_UTF8);
+    expect(everyFile(dir)).toEqual(before);
+    expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
+  });
+
+  it('accepts none when one document’s cannot be, though the other’s could', async () => {
+    const { dir, ids } = paper('utf8');
+    const second = '\\documentclass{article}\\begin{document}\nA second text.\n\\end{document}\n';
+    fs.writeFileSync(path.join(dir, 'second.tex'), second);
+    setProjectRoots(dir, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'second.tex', role: 'supplement' },
+    ]);
+    const at = second.indexOf('A second');
+    const { revisions } = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [makeOp(second, 'second.tex', at, at + 8, 'The other', 'replace')],
+          explanation: 'clearer',
+        },
+      ],
+    });
+    // Rewritten by hand since: the first document's could be accepted, this one's could not.
+    fs.writeFileSync(path.join(dir, 'second.tex'), second.replace('A second text', 'Rewritten'));
+    const files = ['main.tex', 'results.tex', 'plain.tex', 'second.tex'];
+    const now = () => files.map((file) => fs.readFileSync(path.join(dir, file), 'utf8'));
+    const before = now();
+    const items = ['plain.tex', 'second.tex'].map((file) => ({ commentId: commentOn(dir, file) }));
+    const compiled: string[] = [];
+    vscodeState.warningAnswers.push('Accept and Send');
+    await expect(
+      acceptBeforeSending(
+        dir,
+        person,
+        { items },
+        {
+          showOriginal: async () => undefined,
+          compileOriginal: async (_root, document) => void compiled.push(document),
+        },
+      ),
+    ).rejects.toThrow(revisions[0]!.revisionId);
+    expect(now()).toEqual(before);
+    expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
+    expect(compiled).toEqual([]);
+  });
+});
+
+describe('PDF View on a Proposed PDF of a paper that is not UTF-8', () => {
+  it('marks the change it shows, not the one the build left out', async () => {
+    const { dir, ids } = paper('latin1');
+    const [odd, plain] = ids;
+    const build = await renderPdfAsync(dir, { mode: 'proposed' });
+    expect(build.ok, build.logTail).toBe(true);
+    const manager = new PalimtexPdfViewManager(
+      {
+        extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      } as unknown as vscode.ExtensionContext,
+      {
+        ensureInitialized: async () => true,
+        resolveAuthor: () => ({ kind: 'human', name: 'Pat' }),
+        resolveOutputDir: () => path.join(dir, 'rendered_pdfs'),
+        onStateMutated: () => undefined,
+        revealInDocumentView: async () => undefined,
+        jumpToSourceOffset: async () => undefined,
+      },
+    );
+    await manager.openRenderedPdf(dir, build);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const marked = () => panel.last('pdf.load').overlays.map((pin) => pin.id);
+    await vi.waitFor(() => expect(marked()).toContain(plain), { timeout: 20_000 });
+    expect(marked()).not.toContain(odd);
+    manager.dispose();
+  }, 60_000);
 });
 
 describe('a byte-order mark, which VS Code leaves out of the text it gives', () => {
