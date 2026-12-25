@@ -97,6 +97,38 @@ function slowWrites() {
   };
 }
 
+/** Reads of the paper take as long as the test says too. */
+function slowReads() {
+  const read = fs.promises.readFile.bind(fs.promises);
+  interface Held {
+    /** What the file holds now is what was read. */
+    look(): void;
+    end(): Promise<void>;
+  }
+  const held: Held[] = [];
+  const slow = ((target: string, how: 'utf8') => {
+    if (target !== file) return read(target, how);
+    return new Promise<string>((resolve) => {
+      let text: string | undefined;
+      const look = () => void (text ??= onDisk());
+      held.push({
+        look,
+        async end() {
+          look();
+          resolve(text!);
+          await settled();
+        },
+      });
+    });
+  }) as typeof fs.promises.readFile;
+  vi.spyOn(fs.promises, 'readFile').mockImplementation(slow);
+  /** The reads under way now. */
+  return async (): Promise<Held[]> => {
+    await settled();
+    return held.splice(0);
+  };
+}
+
 async function opened() {
   const doc = await host.documents.open(Uri.file(file));
   host.documents.retain(doc);
@@ -248,6 +280,79 @@ describe('text changed while its file is being saved: the host', () => {
     expect(doc.getText()).toBe(`One. ${SAVED}`);
     expect(onDisk()).toBe(`One. ${SAVED}`);
     expect(said).toEqual([true, false]);
+  });
+
+  it('keeps its text when a slow reload began before the second save and ends after it', async () => {
+    const { doc, insert } = await opened();
+    const writes = slowWrites();
+    await insert('One. ');
+    const first = host.documents.save(doc);
+    await (await writes.one()).done();
+    await first;
+    const reads = slowReads();
+    const reload = host.documents.reloadIfChanged(doc);
+    const [read] = await reads();
+    const second = host.documents.save(doc);
+    // Were the second write not to wait for the read, the read would find the file half filled.
+    const [write] = await writes.underWay();
+    if (write) fs.writeFileSync(file, `One. ${SAVED}`.slice(0, 8));
+    read!.look();
+    await write?.done();
+    await read!.end();
+    for (const waited of await writes.underWay()) await waited.done();
+    await Promise.all([second, reload]);
+    expect(doc.getText()).toBe(`One. ${SAVED}`);
+    expect(onDisk()).toBe(`One. ${SAVED}`);
+    expect(doc.isDirty).toBe(false);
+  });
+
+  it('is saved after one reload more, however often the file was seen to change', async () => {
+    const { doc, insert } = await opened();
+    const writes = slowWrites();
+    const reads = slowReads();
+    const reloads = [host.documents.reloadIfChanged(doc)];
+    const [running] = await reads();
+    for (let i = 0; i < 5; i++) reloads.push(host.documents.reloadIfChanged(doc));
+    await insert('One. ');
+    const saving = host.documents.save(doc);
+    for (let i = 0; i < 5; i++) reloads.push(host.documents.reloadIfChanged(doc));
+    fs.writeFileSync(file, 'By another program.\n');
+    await running!.end();
+    // The one that waited sees what has changed since, and is all the save waits for.
+    const [waited, ...others] = await reads();
+    expect(others).toEqual([]);
+    await waited!.end();
+    expect(await reads()).toEqual([]);
+    await (await writes.one()).done();
+    expect(await saving).toBe(true);
+    await Promise.all(reloads);
+    expect(onDisk()).toBe(`One. ${SAVED}`);
+    // A change seen from here on is looked at again.
+    const later = host.documents.reloadIfChanged(doc);
+    fs.writeFileSync(file, 'By another program.\n');
+    await (await reads())[0]!.end();
+    await later;
+    expect(doc.getText()).toBe('By another program.\n');
+  });
+
+  it('shows the text of another program when the save it was passed over for fails', async () => {
+    const { doc } = await opened();
+    fs.writeFileSync(file, 'Theirs.\n');
+    const reads = slowReads();
+    const reload = host.documents.reloadIfChanged(doc);
+    vi.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(new Error('No permission'));
+    const saving = host.documents.save(doc);
+    const failed = expect(saving).rejects.toThrow('No permission');
+    for (const read of await reads()) await read.end();
+    await Promise.all([reload, failed]);
+    expect(doc.getText()).toBe(SAVED);
+    // At once, not when the folder says something the next time.
+    const again = await reads();
+    expect(again).toHaveLength(1);
+    await again[0]!.end();
+    expect(doc.getText()).toBe('Theirs.\n');
+    expect(doc.isDirty).toBe(false);
+    expect(onDisk()).toBe('Theirs.\n');
   });
 
   it('keeps its text saved twice in a row, with giving it up waiting for the first', async () => {

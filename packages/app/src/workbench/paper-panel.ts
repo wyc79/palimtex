@@ -236,11 +236,19 @@ export class PaperPanel {
     } else this.markActive();
   }
 
-  /** A file was changed and not saved: its places move along until the paper is read again. */
-  edited(relPath: string, updates: readonly TextEditDto[][]): void {
+  /**
+   * A file was changed: its places move along until the paper is read again. `isSaved`: its text is
+   * the saved one again.
+   */
+  edited(relPath: string, updates: readonly TextEditDto[][], isSaved: boolean): void {
     for (const { contents, figures } of this.paper?.documents ?? []) {
-      for (const place of [...contents, ...figures])
-        if (place.file === relPath) movePlace(place, updates);
+      for (const place of [...contents, ...figures]) {
+        if (place.file !== relPath) continue;
+        const { saved } = place;
+        movePlace(place, updates);
+        // Undone or given up: they are back where the saved file has them.
+        if (isSaved && saved) Object.assign(place, saved);
+      }
     }
     for (const { dataset } of this.sections.querySelectorAll<HTMLElement>('.row[data-from]'))
       if (dataset.file === relPath)

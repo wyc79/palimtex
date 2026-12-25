@@ -32,7 +32,7 @@ export function connectLeftSide(deps: LeftSideDeps): void {
   rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
     // The paper's places first: the editors tell where their cursor is as they take it in.
     const relPath = relPathOf(p.uri);
-    if (relPath) panel.edited(relPath, p.edits);
+    if (relPath) panel.edited(relPath, p.edits, p.saved);
     // Undone, given up or reloaded: no change in the folder is sure to have the paper read after it.
     if (p.saved) readPaper();
     editors.receive(p);

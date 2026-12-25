@@ -1771,4 +1771,43 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     expect(choose('Section 25', 'pdf')).toBe(find('\\section{Section 25}') - LONG.length);
     expect(choose('Section 25', 'source')).toBe(find('\\section{Section 25}'));
   });
+
+  it('v39: changes undone, given up or reloaded, a section chosen is where the file has it before it is read again', async () => {
+    const { goTo, find, type, erase, remove, dispatch, exchange, registry, doc, ...rest } =
+      await atTheEndOf15();
+    // The paper is not read again meanwhile, as on a slow drive.
+    rest.page.readPaper = () => {};
+    const heading = SAVED.indexOf('\\section{Section 25}');
+    const chosen = () =>
+      (['pdf', 'source', 'document'] as const).map((view) => rest.choose('Section 25', view));
+    goTo(find('of part 3.', true));
+    type('Ten words.');
+    await exchange();
+    expect(chosen()).toEqual([heading, heading + 10, heading + 10]);
+    erase(10, true);
+    await exchange();
+    expect(rest.text()).toBe(SAVED);
+    expect(chosen()).toEqual([heading, heading, heading]);
+
+    const [from, to] = [find('\\section{Section 24}'), find('\\section{Section 27}')];
+    const cut = rest.text().slice(from, to);
+    remove(from, to);
+    await exchange();
+    dispatch({ changes: { from, insert: cut } });
+    await exchange();
+    expect(chosen()).toEqual([heading, heading, heading]);
+
+    type(LONG);
+    await exchange();
+    await registry.revert(doc);
+    await exchange();
+    expect(rest.text()).toBe(SAVED);
+    expect(chosen()).toEqual([heading, heading, heading]);
+
+    rest.onDisk(SAVED.replace('of part 3.', `of part 3. ${LONG}`));
+    await registry.reloadIfChanged(doc);
+    await exchange();
+    const now = heading + LONG.length + 1;
+    expect(chosen()).toEqual([now, now, now]);
+  });
 });

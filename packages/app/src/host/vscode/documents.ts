@@ -326,6 +326,8 @@ export class DocumentRegistry {
   private readonly reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The last thing asked for with each document's file (`inTurn`), over once done or failed. */
   private readonly turns = new WeakMap<TextDocumentImpl, Promise<void>>();
+  /** The reload of each document that waits for its turn. */
+  private readonly reloads = new WeakMap<TextDocumentImpl, Promise<void>>();
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
   readonly onDidChange = new EventEmitter<ChangeEvent>();
   readonly onDidSave = new EventEmitter<TextDocumentImpl>();
@@ -445,6 +447,7 @@ export class DocumentRegistry {
 
   private applyAuthorityChange(doc: TextDocumentImpl, changes: ChangeSet, clientID: string): void {
     const before = doc.collabVersion;
+    const wasDirty = doc.isDirty;
     const edits = this.applyAndAnnounce(doc, changes);
     doc.collabVersion++;
     this.clients?.updates({
@@ -454,13 +457,17 @@ export class DocumentRegistry {
       edits: [edits],
       saved: !doc.isDirty,
     });
+    this.tellDirty(doc, wasDirty);
+  }
+
+  /** Said after the change that made it so: the page's places are then those of the text saved. */
+  private tellDirty(doc: TextDocumentImpl, wasDirty: boolean): void {
+    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
   }
 
   private applyAndAnnounce(doc: TextDocumentImpl, changes: ChangeSet): TextEditDto[] {
-    const wasDirty = doc.isDirty;
     const contentChanges = doc.applyChanges(changes);
     this.onDidChange.fire({ document: doc, contentChanges, reason: undefined });
-    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
     return editsOf(contentChanges);
   }
 
@@ -468,6 +475,7 @@ export class DocumentRegistry {
   push(uri: Uri, version: number, updates: DocUpdateDto[]): boolean {
     const doc = this.get(uri);
     if (!doc || version !== doc.collabVersion) return false;
+    const wasDirty = doc.isDirty;
     const accepted: DocUpdateDto[] = [];
     const edits: TextEditDto[][] = [];
     let saved = false;
@@ -479,6 +487,7 @@ export class DocumentRegistry {
       accepted.push(update);
     }
     this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted, edits, saved });
+    this.tellDirty(doc, wasDirty);
     return true;
   }
 
@@ -506,7 +515,7 @@ export class DocumentRegistry {
     const wasDirty = doc.isDirty;
     doc.markSaved(text, text, version);
     // Changed while it was written, it is not saved.
-    if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
+    this.tellDirty(doc, wasDirty);
     this.onDidSave.fire(doc);
     return true;
   }
@@ -556,9 +565,19 @@ export class DocumentRegistry {
     this.reloadTimers.delete(key);
   }
 
-  /** The file changed on disk: reload a document without unsaved changes. */
+  /**
+   * The file changed on disk: reload a document without unsaved changes. One that waits for its
+   * turn will see this change too, so a save never waits behind more than that one.
+   */
   reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
-    return this.inTurn(doc, () => this.reload(doc));
+    const waiting = this.reloads.get(doc);
+    if (waiting) return waiting;
+    const reload = this.inTurn(doc, () => {
+      this.reloads.delete(doc);
+      return this.reload(doc);
+    });
+    this.reloads.set(doc, reload);
+    return reload;
   }
 
   private async reload(doc: TextDocumentImpl): Promise<void> {
@@ -577,7 +596,11 @@ export class DocumentRegistry {
       return;
     }
     // Another program may be halfway through writing it; the save would then write that back.
-    if (doc.saving > 0 && text.length < doc.getText().length) return;
+    // Looked at again after the save: if that fails, the file still has the other text.
+    if (doc.saving > 0 && text.length < doc.getText().length) {
+      void this.reloadIfChanged(doc);
+      return;
+    }
     doc.markSaved(text, raw);
     if (doc.getText() !== text) this.replaceChanged(doc, inLines(raw));
   }
