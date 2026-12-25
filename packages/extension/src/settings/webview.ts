@@ -4,6 +4,7 @@ import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
   PdfHistoryChoice,
+  SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
   SettingsState,
   SettingsWebviewToHostMessage,
@@ -193,11 +194,48 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
+  const countsText = (counts: SettingsArchiveCounts): string => {
+    const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
+    if (keptBuilds === undefined) {
+      if (countError) return `The stored PDFs could not be counted: ${countError}`;
+      return counting ? 'Counting stored PDFs…' : 'PalimTeX keeps the PDFs it builds.';
+    }
+    const stored = `${plural(keptBuilds, 'PDF')} · ${formatBytes(keptBytes)}`;
+    if (countError) return `${stored} · what can be removed could not be checked: ${countError}`;
+    if (counting) return `${stored} · checking what can be removed…`;
+    const { removableBuilds = 0, removableBytes = 0, removableOther } = counts;
+    return (
+      stored +
+      (removableBuilds > 0
+        ? ` · ${removableBuilds} removable (${formatBytes(removableBytes)})`
+        : ' · none removable') +
+      (removableOther ? ` · also ${removableOther}` : '')
+    );
+  };
+
+  /** Puts the counts into the page as it is shown, so nothing being typed is lost. */
+  let showCounts: (counts: SettingsArchiveCounts) => void = () => {};
+
   const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
+    const stats = el('span', { className: 'ptx-stats' });
+    stats.setAttribute('role', 'status');
+    const ask = el('button', { type: 'button' });
+    ask.addEventListener('click', () => {
+      showCounts({ counting: true });
+      send({ type: 'settings.countArchive' });
+    });
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
-    cleanUp.disabled = archive.removableBuilds === 0 && !archive.removableOther;
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
+    // One button at a time: asking for the numbers, then cleaning up what they found.
+    showCounts = (counts) => {
+      stats.textContent = countsText(counts);
+      ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
+      ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
+      cleanUp.hidden = !ask.hidden;
+      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther;
+    };
+    showCounts(archive);
     return el(
       'div',
       {},
@@ -220,20 +258,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         ),
         'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, PDFs of checkpoints, and PDFs linked to comments or suggestions.',
       ),
-      el(
-        'div',
-        { className: 'ptx-row' },
-        el('span', {
-          className: 'ptx-stats',
-          textContent:
-            `${plural(archive.keptBuilds, 'PDF')} · ${formatBytes(archive.keptBytes)}` +
-            (archive.removableBuilds > 0
-              ? ` · ${archive.removableBuilds} removable (${formatBytes(archive.removableBytes)})`
-              : ' · none removable') +
-            (archive.removableOther ? ` · also ${archive.removableOther}` : ''),
-        }),
-        cleanUp,
-      ),
+      el('div', { className: 'ptx-row' }, stats, ask, cleanUp),
     );
   };
 
@@ -630,6 +655,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   window.addEventListener('message', (event: MessageEvent) => {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
+    else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
   });
   mountEl.replaceChildren(el('p', { className: 'ptx-hint', textContent: 'Loading…' }));
   send({ type: 'settings.ready' });

@@ -66,7 +66,7 @@ import {
 } from './root-documents.js';
 import { startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
-import { openSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
+import { openSettingsPanel, recountSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
@@ -1299,6 +1299,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const updates = new ProjectUpdates({
     log: (line) => palimtexOutputChannel().appendLine(line),
     apply: async (update) => {
+      if (update.changes.builds) recountSettingsPanel(update.projectRoot, update.state);
       const views = [
         provider.applyUpdate(update),
         pdfManager.applyUpdate(update),
@@ -1337,6 +1338,7 @@ export function activate(context: vscode.ExtensionContext): void {
     saveBuildAsCheckpoint: (root, buildId) =>
       checkpoints.saveBuild(root, { kind: 'human', name: resolveAuthorName() }, buildId),
     onCheckpointsChanged: (root) => refreshSettingsPanel(root),
+    onArchiveCleaned: (root) => recountSettingsPanel(root),
   });
   provider.setPdfManager(pdfManager);
 

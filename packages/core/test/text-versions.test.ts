@@ -8,14 +8,21 @@ import {
   AsyncProjectFileReader,
   type Comment,
   TextVersionError,
+  acquireViewerLease,
+  addCheckpoint,
   buildTexGraph,
   canonicalJson,
+  captureSourceSnapshot,
   cleanupPdfArchive,
+  getPdfArchiveStats,
   getSourceSnapshot,
   initProject,
   listDailyTextVersions,
+  listPdfBuilds,
   listTextVersions,
   planPdfArchiveCleanup,
+  planPdfArchiveCleanupAsync,
+  publishPdfBuild,
   readCurrentState,
   readEvents,
   readPdfBuildPointer,
@@ -32,10 +39,16 @@ import {
   sha256,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
-import { blobsDir } from '../src/snapshots/blobs.js';
+import { blobListSteps, blobsDir } from '../src/snapshots/blobs.js';
 
 /** Every file read whole, so a test can tell whether a check read a file again. */
 const reads = vi.hoisted(() => [] as string[]);
+/** Files and folders looked at on the test's own thread, whatever for. */
+const syncLooks = vi.hoisted(() => [] as string[]);
+/** Holds a non-blocking read back until the promise it gives resolves. */
+const heldReads = vi.hoisted(() => ({
+  hold: undefined as ((file: string) => Promise<void> | undefined) | undefined,
+}));
 /** Files whose streamed reads never deliver data (a synced file that does not download). */
 const stallReads = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs', async (importOriginal) => {
@@ -52,7 +65,24 @@ vi.mock('node:fs', async (importOriginal) => {
           file,
           options as Parameters<typeof actual.createReadStream>[1],
         )) as typeof actual.createReadStream;
-  const patched = { readFileSync, createReadStream };
+  const looks = Object.fromEntries(
+    (['existsSync', 'statSync', 'lstatSync', 'readdirSync', 'realpathSync'] as const).map(
+      (name) => {
+        const look = actual[name] as (...args: unknown[]) => unknown;
+        const recorded = (...args: unknown[]) => {
+          syncLooks.push(String(args[0]));
+          return look(...args);
+        };
+        return [name, Object.assign(recorded, look)];
+      },
+    ),
+  );
+  const readFile = (async (file: string, options?: unknown) => {
+    await heldReads.hold?.(String(file));
+    return actual.promises.readFile(file, options as 'utf8');
+  }) as typeof actual.promises.readFile;
+  const promises = { ...actual.promises, readFile };
+  const patched = { ...looks, readFileSync, createReadStream, promises };
   return { ...actual, ...patched, default: { ...actual, ...patched } };
 });
 
@@ -320,6 +350,188 @@ describe('the cleanup plan names the stored versions and files cleanup removes (
       unusedBlobs: 0,
       unusedBlobBytes: 0,
     });
+  });
+});
+
+describe('the cleanup plan made without blocking (KF-D124)', () => {
+  let published = 0;
+  function publish(dir: string, rootTex: string, buildType: 'canonical' | 'proposed'): void {
+    published += 1;
+    const snapshot = captureSourceSnapshot(dir, { rootTex });
+    const pdfPath = path.join(dir, 'compiled', `build-${published}.pdf`);
+    const synctexPath = path.join(dir, 'compiled', `build-${published}.synctex.gz`);
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    fs.writeFileSync(pdfPath, `%PDF-1.4\n% build ${published}\ntrailer\n<<>>\n%%EOF\n`);
+    fs.writeFileSync(synctexPath, `synctex ${published}`);
+    publishPdfBuild(dir, ACTOR, {
+      rootTex: path.posix.basename(rootTex),
+      buildType,
+      compiledAt: new Date().toISOString(),
+      publishedAt: new Date(Date.now() + published * 1000).toISOString(),
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: 'src',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      pdfPath,
+      synctexPath,
+    });
+  }
+
+  /** Something of everything the plan looks at: PDFs, one gone; stored versions; what is left over. */
+  function usedProject(): string {
+    const dir = twoDocProject();
+    const approach = path.join(dir, 'src', 'sections', 'approach.tex');
+    for (const day of [2, 3, 20, 21]) {
+      fs.appendFileSync(approach, `\nText of day ${day}.\n`);
+      recordDailyTextVersions(dir, { now: onDay(day) });
+    }
+    fs.appendFileSync(approach, '\nReplaced the same day.\n');
+    recordDailyTextVersions(dir, { now: onDay(21, 15) });
+    addCheckpoint(dir, { kind: 'human', name: 'reviewer' }, { name: 'Sent out' });
+    for (let i = 0; i < 5; i += 1) publish(dir, MAIN, 'proposed');
+    publish(dir, MAIN, 'canonical');
+    publish(dir, SUPP, 'canonical');
+    cleanupPdfArchive(dir, ACTOR, { forceBuildIds: [listPdfBuilds(dir).at(-1)!.buildId] });
+    for (let i = 0; i < 3; i += 1) publish(dir, SUPP, 'proposed');
+    const [newest, older] = listPdfBuilds(dir, { rootTex: SUPP, buildType: 'proposed' });
+    acquireViewerLease(dir, older!.buildId, { ttlMs: 3 * 3_600_000 });
+    fs.rmSync(path.join(dir, ...newest!.artifacts.pdfRelPath!.split('/')));
+    fs.appendFileSync(approach, '\nOnly in a version replaced later.\n');
+    recordDailyTextVersions(dir, { now: onDay(22, 9) });
+    fs.appendFileSync(approach, '\nLater that day.\n');
+    recordDailyTextVersions(dir, { now: onDay(22, 15) });
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyTextVersionDays: 7 });
+    const left = path.join(
+      dir,
+      'palimtex/build/work/a1111111-1111-4111-8111-111111111111/canonical',
+    );
+    fs.mkdirSync(left, { recursive: true });
+    fs.writeFileSync(path.join(left, 'main.tex'), 'left behind');
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    fs.utimesSync(left, old, old);
+    fs.utimesSync(path.dirname(left), old, old);
+    return dir;
+  }
+
+  it('is the plan the archive commands make, with the number of PDFs and their size first', async () => {
+    const dir = usedProject();
+    const now = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const plan = planPdfArchiveCleanup(dir, { now });
+    // The project has something of each kind, so the comparison means something.
+    expect(plan.eligibleBuilds.length).toBeGreaterThan(0);
+    expect(plan.leftoverWorkFolders).toHaveLength(1);
+    expect(plan.unusedSnapshots).toBeGreaterThan(0);
+    expect(plan.expiredDailyVersions).toBeGreaterThan(0);
+    expect(plan.unusedBlobs).toBeGreaterThan(0);
+    expect(plan.builds.flatMap((b) => b.reasons.map((r) => r.kind))).toEqual(
+      expect.arrayContaining(['viewer_lease', 'current_pointer', 'latest_stream']),
+    );
+
+    const order: string[] = [];
+    const stats = getPdfArchiveStats(dir);
+    const made = planPdfArchiveCleanupAsync(dir, {
+      now,
+      stallMs: 10_000,
+      onStored: (stored) => {
+        order.push('stored');
+        expect(stored).toEqual({ builds: stats.retainedBuilds, bytes: stats.bytes });
+      },
+    }).then((result) => {
+      order.push('plan');
+      return result;
+    });
+    expect(await made).toEqual(plan);
+    expect(order).toEqual(['stored', 'plan']);
+  });
+
+  it('looks at no stored PDF, version or leftover folder on the calling thread', async () => {
+    const dir = usedProject();
+    syncLooks.length = 0;
+    reads.length = 0;
+    await planPdfArchiveCleanupAsync(dir, { stallMs: 10_000 });
+    const inStore = [...syncLooks, ...reads]
+      .filter((file) => file.startsWith(path.join(dir, 'palimtex')))
+      .map((file) => path.relative(dir, file).split(path.sep).slice(0, 2).join('/'));
+    expect([...new Set(inStore)].sort()).toEqual(['palimtex/config.json', 'palimtex/history']);
+  });
+
+  it('stops when told to, and fails where the plan would', async () => {
+    const dir = usedProject();
+    const stop = new AbortController();
+    const stopped = planPdfArchiveCleanupAsync(dir, {
+      stallMs: 10_000,
+      signal: stop.signal,
+      onStored: () => stop.abort(),
+    });
+    await expect(stopped).rejects.toThrow(/abort/i);
+
+    const daily = path.join(dir, 'palimtex', 'snapshots', 'daily');
+    fs.rmSync(daily, { recursive: true });
+    fs.writeFileSync(daily, 'a file where the folder should be');
+    expect(() => planPdfArchiveCleanup(dir)).toThrow(/ENOTDIR/);
+    await expect(planPdfArchiveCleanupAsync(dir, { stallMs: 10_000 })).rejects.toThrow(/ENOTDIR/);
+  });
+
+  it('ends naming a file that does not download, and asks for no more than three at once, however often it starts again', async () => {
+    const dir = usedProject();
+    const stalled = path.join(dir, 'palimtex', 'snapshots', 'SRC-');
+    const asked: string[] = [];
+    const answer: Array<() => void> = [];
+    heldReads.hold = (file) => {
+      if (!file.startsWith(stalled)) return undefined;
+      asked.push(file);
+      return new Promise((resolve) => answer.push(resolve));
+    };
+    const stored: unknown[] = [];
+    const attempt = () =>
+      planPdfArchiveCleanupAsync(dir, { stallMs: 60, onStored: (pdfs) => stored.push(pdfs) });
+    await expect(attempt()).rejects.toMatchObject({
+      name: 'ProjectFileUnavailableError',
+      message: expect.stringMatching(
+        /^palimtex\/snapshots\/SRC-[a-f0-9]{64}\/manifest\.json did not download within 0 s$/,
+      ),
+    });
+    expect(stored).toHaveLength(1);
+    expect(asked).toHaveLength(3);
+    // Those three have not come back: nothing more is asked for, and the wait has an end too.
+    await expect(attempt()).rejects.toThrow('manifest.json did not download');
+    const stop = new AbortController();
+    const stopped = planPdfArchiveCleanupAsync(dir, { stallMs: 10_000, signal: stop.signal });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stop.abort();
+    await expect(stopped).rejects.toThrow(/abort/i);
+    expect(asked).toHaveLength(3);
+    // They download at last: a new plan is the plan again.
+    heldReads.hold = undefined;
+    for (const resolve of answer) resolve();
+    const now = new Date().toISOString();
+    expect(await planPdfArchiveCleanupAsync(dir, { now, stallMs: 10_000 })).toEqual(
+      planPdfArchiveCleanup(dir, { now }),
+    );
+  });
+
+  it('reads which PDF is current once for each document and kind of PDF, not once for each PDF', () => {
+    const dir = usedProject();
+    reads.length = 0;
+    planPdfArchiveCleanup(dir);
+    const current = path.join(dir, 'palimtex', 'build', 'current');
+    const read = reads.filter((file) => file.startsWith(current));
+    expect(read).toHaveLength(new Set(read).size);
+    expect(read).toHaveLength(4);
+  });
+
+  it('leaves out a stored file a cleanup removes while they are being listed', () => {
+    const dir = usedProject();
+    const [gone, ...left] = fs.readdirSync(blobsDir(dir)).sort();
+    const steps = blobListSteps(dir);
+    let next = steps.next();
+    while (!next.done) {
+      const looks = next.value;
+      if (looks.length > 1) fs.rmSync(path.join(blobsDir(dir), gone!));
+      next = steps.next(looks.map((look) => ({ value: look.now() })));
+    }
+    expect(next.value.blobs.map((blob) => blob.name).sort()).toEqual(left);
   });
 });
 

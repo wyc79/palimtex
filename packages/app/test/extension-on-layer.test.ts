@@ -471,4 +471,35 @@ describe('the extension on the app layer', () => {
       process.env.PATH = before;
     }
   });
+
+  it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
+    await services.commands.execute('palimtex.openSettings');
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.settings',
+    );
+    const id = created.id as string;
+    const posted = (type: string) =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => n.params.message as { type: string; counts?: Record<string, unknown> })
+        .filter((message) => message.type === type);
+    const shown = posted('settings.state').length;
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'settings.ready' } });
+    await vi.waitFor(() => expect(posted('settings.state').length).toBeGreaterThan(shown));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(posted('settings.archiveCounts')).toEqual([]);
+
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'settings.countArchive' },
+    });
+    await vi.waitFor(() =>
+      expect(posted('settings.archiveCounts').map((message) => message.counts)).toEqual([
+        { counting: true },
+        { keptBuilds: 0, keptBytes: 0, counting: true },
+        expect.objectContaining({ keptBuilds: 0, keptBytes: 0, removableBuilds: 0 }),
+      ]),
+    );
+  });
 });
