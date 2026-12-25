@@ -1,11 +1,12 @@
 /**
  * Enough of a page to run the left side (`PaperPanel`) without a browser: elements, the few
- * selectors it asks for, and how its two lists scroll, as Chrome does it: a hidden list reads 0,
- * ignores what is written and keeps its place.
+ * selectors it asks for (any other throws), and how its two lists scroll, as Chrome does it: a
+ * hidden list reads 0, ignores what is written and keeps its place; a list grown shorter than its
+ * place is scrolled back, and stays there when it grows again.
  */
-export const ROW_HEIGHT = 20;
+const ROW_HEIGHT = 20;
 /** Rows of a list in sight at once. */
-export const ROWS_IN_SIGHT = 5;
+const ROWS_IN_SIGHT = 5;
 
 const LISTS = ['paper-sections', 'files-tree'];
 
@@ -27,6 +28,7 @@ export class FakeElement {
     toggle: (name: string, on = !this.classes.includes(name)) => {
       const others = this.classes.filter((other) => other !== name);
       this.className = (on ? [...others, name] : others).join(' ');
+      this.laidOut();
       return on;
     },
   };
@@ -63,6 +65,7 @@ export class FakeElement {
     for (const child of this.children) if (child instanceof FakeElement) child.parent = undefined;
     this.children = [];
     this.append(...children);
+    this.laidOut();
   }
 
   get textContent(): string {
@@ -81,17 +84,18 @@ export class FakeElement {
     );
   }
 
-  /** `.a.b[data-x]`, `[data-x="y"]`, and lists of them. */
+  /** `.a.b[data-x]`, `[data-x="y"]`, and lists of them; anything else is not known here. */
   private matches(selector: string): boolean {
-    return selector.split(',').some((part) =>
-      [...part.trim().matchAll(/\.([\w-]+)|\[data-([\w-]+)(?:="([^"]*)")?\]/g)].every(
-        ([, name, key, value]) => {
-          if (name) return this.classes.includes(name);
-          const held = this.dataset[key!];
-          return held !== undefined && (value === undefined || held === value);
-        },
-      ),
-    );
+    return selector.split(',').some((part) => {
+      const known = /\.([\w-]+)|\[data-([\w-]+)(?:="([^"]*)")?\]/g;
+      if (!part.trim() || part.trim().replace(known, '') !== '')
+        throw new Error(`The stand-in page does not know the selector ${selector}`);
+      return [...part.matchAll(known)].every(([, name, key, value]) => {
+        if (name) return this.classes.includes(name);
+        const held = this.dataset[key!];
+        return held !== undefined && (value === undefined || held === value);
+      });
+    });
   }
 
   querySelectorAll(selector: string): FakeElement[] {
@@ -121,8 +125,24 @@ export class FakeElement {
     return Math.max(0, (this.lines.length - ROWS_IN_SIGHT) * ROW_HEIGHT);
   }
 
+  private get isList(): boolean {
+    return LISTS.some((name) => this.classes.includes(name));
+  }
+
+  /** The scrolling list this is in, or is. */
+  private get list(): FakeElement | undefined {
+    return this.isList ? this : this.parent?.list;
+  }
+
+  /** What is shown changed: the lists it is in or holds are scrolled no further than they go. */
+  private laidOut(): void {
+    const { list } = this;
+    for (const changed of list ? [list] : this.elements.filter((inner) => inner.isList))
+      if (!changed.hidden) changed.kept = Math.min(changed.kept, changed.furthest);
+  }
+
   get scrollTop(): number {
-    return this.hidden ? 0 : Math.min(this.kept, this.furthest);
+    return this.hidden ? 0 : this.kept;
   }
 
   set scrollTop(top: number) {
@@ -131,10 +151,8 @@ export class FakeElement {
 
   /** As `{ block: 'nearest' }`: the list moves only as far as needed. */
   scrollIntoView(): void {
-    if (this.hidden) return;
-    let list = this.parent;
-    while (list && !LISTS.some((name) => list!.classList.contains(name))) list = list.parent;
-    if (!list) return;
+    const { list } = this;
+    if (this.hidden || !list) return;
     const top = list.lines.indexOf(this) * ROW_HEIGHT;
     const height = ROWS_IN_SIGHT * ROW_HEIGHT;
     if (top < list.scrollTop) list.scrollTop = top;
