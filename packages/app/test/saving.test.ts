@@ -1511,6 +1511,10 @@ describe('a window closed while a file is being saved: the page', () => {
     answer(true);
     await pass(0);
     expect([closed(), held.holds(), held.isGivenUp(MAIN)]).toEqual([1, false, true]);
+    // They may have stayed after all: the end of the save does not close it unasked.
+    files.mark(MAIN, false);
+    await pass(0);
+    expect([closed(), held.isGivenUp(MAIN)]).toEqual([1, false]);
   });
 
   it('closes once when the save is over while the person is still asked', async () => {

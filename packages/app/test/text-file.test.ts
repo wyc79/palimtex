@@ -244,6 +244,25 @@ describe('a file being saved', () => {
     }
   });
 
+  it('is replaced whole again after one time that could not be, as when it was held open', async () => {
+    const rename = vi.spyOn(fsModule, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('busy'), { code: 'EACCES' });
+    });
+    syncBuiltinESMExports();
+    try {
+      const { ino } = fs.statSync(file);
+      expect((await save('Held.\n'))?.raw).toBe('Held.\n');
+      expect([onDisk(), fs.statSync(file).ino]).toEqual(['Held.\n', ino]);
+      isAlone();
+      expect((await save())?.raw).toBe(NEXT);
+      expect([onDisk(), fs.statSync(file).ino === ino]).toEqual([NEXT, false]);
+      isAlone();
+    } finally {
+      rename.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it('finds the drafts a crash left cleared, and none of a save that is still going', async () => {
     const [old, young] = ['1', '2'].map((name) =>
       path.join(dir, `${SAVE_DRAFT_PREFIX}${name}.tmp`),

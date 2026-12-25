@@ -153,7 +153,7 @@ export const isMissing = (error: unknown) => codeOf(error) === 'ENOENT';
 /** A new file cannot be made there, or not put in the old one's place. */
 const isRefused = (error: unknown) => ['EACCES', 'EPERM', 'EBUSY', 'EROFS'].includes(codeOf(error));
 
-/** Folders that take a new file and then let nobody move or remove it. */
+/** Folders that take a new file and then let nobody remove it. */
 const withoutDrafts = new Set<string>();
 
 export interface Written {
@@ -320,9 +320,6 @@ function moveOver(
     const since =
       fs.statSync(target, { bigint: true }).ctimeNs - fs.fstatSync(old, { bigint: true }).ctimeNs;
     return since > 10_000n && since < 5_000_000n ? 'lost' : 'moved';
-  } catch (error) {
-    if (isRefused(error)) withoutDrafts.add(path.dirname(target));
-    throw error;
   } finally {
     if (old !== undefined) fs.closeSync(old);
   }
