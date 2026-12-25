@@ -48,21 +48,21 @@ function changesOf(parts: ReturnType<typeof diffWordsWithSpace>): TextChange[] {
   return changes;
 }
 
-/** The words that are once in each of two texts, in the order both have them. */
-function sharedWords(
+/** What `parts` finds that is once in each of two texts, in the order both have it. */
+function sharedParts(
   before: string,
   after: string,
+  parts: RegExp,
 ): Array<[from: number, to: number, length: number]> {
   const places = (text: string) => {
     const at = new Map<string, number>();
-    for (const { 0: word, index } of text.matchAll(/[\p{L}\p{N}]+/gu))
-      at.set(word, at.has(word) ? -1 : index);
+    for (const { 0: part, index } of text.matchAll(parts)) at.set(part, at.has(part) ? -1 : index);
     return at;
   };
   const [there, here] = [places(before), places(after)];
   const pairs = [...there]
-    .filter(([word, from]) => from >= 0 && (here.get(word) ?? -1) >= 0)
-    .map(([word, from]): [number, number, number] => [from, here.get(word)!, word.length])
+    .filter(([part, from]) => from >= 0 && (here.get(part) ?? -1) >= 0)
+    .map(([part, from]): [number, number, number] => [from, here.get(part)!, part.length])
     .sort((a, b) => a[0] - b[0]);
   // The longest run of them that is in order in `after` too.
   const ends: number[] = [];
@@ -82,17 +82,20 @@ function sharedWords(
   return run;
 }
 
-/** More words than this are compared around those both texts have once, which takes no longer. */
+/** More words than this are compared around the words, else lines, both texts have once. */
 const FEW_WORDS = 400;
+const WORDS = /[\p{L}\p{N}]+/gu;
+const LINES = /[^\r\n]+/g;
 
 /** The places that differ between two texts, however long they are. */
 function placesThatDiffer(before: string, after: string, at = 0): TextChange[] {
   if (before === after) return [];
   if (!before || !after) return [{ from: at, removed: before, inserted: after }];
   const isLong = (before.length + after.length) / 6 > FEW_WORDS;
-  const shared = isLong ? sharedWords(before, after) : [];
+  let shared = isLong ? sharedParts(before, after, WORDS) : [];
+  if (isLong && shared.length === 0) shared = sharedParts(before, after, LINES);
   if (shared.length === 0) {
-    // Long texts without one word in common but for repeated ones: other words altogether.
+    // Long texts without a line in common, nor a word but for repeated ones: other text altogether.
     const parts = isLong
       ? diffWordsWithSpace(before, after, { maxEditLength: 4 * FEW_WORDS })
       : diffWordsWithSpace(before, after);

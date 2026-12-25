@@ -9,6 +9,7 @@ import {
   makeOp,
   placeAfter,
   textChanges,
+  typedChange,
 } from '@palimtex/core/browser';
 
 /** A paper's text edited as Editing mode and Source do: every change recorded, undone, redone. */
@@ -192,12 +193,12 @@ describe('EditHistory (KF D133)', () => {
     history = history.record([{ from: 4, removed: 'slow', inserted: 'old' }], {
       typing: false,
       at: 0,
-      selection: { anchor: 4, head: 8 },
+      selection: [{ anchor: 4, head: 8 }],
     });
     history = history.follow([{ from: 0, removed: '', inserted: 'So ' }]);
     expect(history.undo()).toMatchObject({
       changes: [{ from: 7, removed: 'old', inserted: 'slow' }],
-      selection: { anchor: 7, head: 11 },
+      selection: [{ anchor: 7, head: 11 }],
     });
   });
 
@@ -239,6 +240,109 @@ describe('EditHistory (KF D133)', () => {
     expect(paper.undo()).toBe(false);
   });
 
+  it('gives back what was selected where it is after ⌘Z, a change made elsewhere and ⌘Y', () => {
+    const before = 'A first paragraph, rather long.\n\nThe last cup was cold.';
+    const cold = { anchor: before.indexOf('cold'), head: before.length - 1 };
+    const paper = new Paper(before);
+    const after = before.replace('cold', 'hot');
+    paper.history = paper.history.record(textChanges(before, after), {
+      typing: false,
+      at: 0,
+      selection: [cold],
+    });
+    paper.text = after;
+    paper.undo();
+    paper.elsewhere(before.replace('A first paragraph, rather long.', 'Short.'));
+    paper.redo();
+    const [{ anchor, head }] = paper.history.undo()!.selection as [typeof cold];
+    paper.undo();
+    expect(paper.text.slice(anchor, head)).toBe('cold');
+  });
+
+  it('keeps one’s own between two changes made elsewhere, however long they are', () => {
+    const words = (word: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${word}${i % 7 ? '' : ','} \\emph{${i}}`).join(' ');
+    for (const count of [900, 1100, 3000]) {
+      const paper = new Paper(`A tpyo here.\n\nThe cup was cold.\n\n${words('old', count)}`);
+      paper.change(paper.text.replace('cold', 'hot'));
+      const added = `\n\n\\section{New}\n${words('added', count)}\n`;
+      paper.elsewhere(`${paper.text.replace('tpyo', 'typo')}${added}`);
+      expect(paper.undo()).toBe(true);
+      expect(paper.text).toContain('A typo here.\n\nThe cup was cold.');
+      expect(paper.text.endsWith(added)).toBe(true);
+      // The paragraph after it written anew, and one before it.
+      const again = new Paper(`One line.\n\nThe cup was cold.\n\n${words('old', count)}\n\nEnd.`);
+      again.change(again.text.replace('cold', 'hot'));
+      again.elsewhere(
+        again.text.replace(words('old', count), words('new', count)).replace('One line', 'Two'),
+      );
+      expect(again.undo()).toBe(true);
+      expect(again.text).toBe(`Two.\n\nThe cup was cold.\n\n${words('new', count)}\n\nEnd.`);
+    }
+  });
+
+  it('keeps one’s own between long changes also where every word is there more than once', () => {
+    const words = (word: string) =>
+      Array.from({ length: 1500 }, (_, i) => `${word}${i % 50}`).join(' ');
+    const made = (a: string, b: string) => `${words(a)}\n\nold1 one new1\n\n${words(b)}`;
+    const paper = new Paper(made('old', 'was'));
+    paper.change(paper.text.replace('one', 'old2'));
+    paper.elsewhere(made('new', 'is').replace('one', 'old2'));
+    expect(paper.undo()).toBe(true);
+    expect(paper.text).toBe(made('new', 'is'));
+  });
+
+  it('takes back a paragraph of one’s own with another’s new one right before or after it', () => {
+    for (const [first, second] of [
+      ['Mine.', 'Theirs.'],
+      ['Theirs.', 'Mine.'],
+    ] as const) {
+      for (const end of ['\n\nLast.\n', '\n']) {
+        const paper = new Paper(`First.${end}`);
+        paper.change(`First.\n\nMine.${end}`);
+        paper.elsewhere(`First.\n\n${first}\n\n${second}${end}`);
+        expect(paper.undo()).toBe(true);
+        expect(paper.text).toBe(`First.\n\nTheirs.${end}`);
+        expect(paper.redo()).toBe(true);
+        expect(paper.text).toContain('Mine.');
+      }
+    }
+  });
+
+  it('does not bring back a format around words that are gone', () => {
+    const paper = new Paper('At noon it sang.');
+    paper.change('At \\emph{noon} it sang.');
+    paper.undo();
+    paper.elsewhere('At it sang.');
+    paper.redo();
+    expect(paper.text).toBe('At it sang.');
+  });
+
+  it('takes a word typed over another as one change, whatever letters they share', () => {
+    for (const [words, by] of [
+      ['slow', 'wide'],
+      ['kettle', 'eel'],
+      ['is a test', 'a trial'],
+      ['aaa', 'aa'],
+      ['slow', 'slower'],
+    ] as const) {
+      const before = `The ${words} one.`;
+      let [history, text] = [new EditHistory(), before];
+      [...by].forEach((letter, i) => {
+        const next = `The ${by.slice(0, i)}${letter} one.`;
+        history = history.record(typedChange(text, next, letter), {
+          typing: true,
+          at: i * 50,
+          before: text,
+        });
+        text = next;
+      });
+      const undone = history.undo()!;
+      expect([by, applyTextChanges(text, undone.changes)]).toEqual([by, before]);
+      expect(undone.history.undo()).toBeUndefined();
+    }
+  });
+
   it('leaves for good a change that cannot be taken back any more, and goes on to the one before', () => {
     const paper = new Paper('One kettle.');
     paper.change('One slow kettle.');
@@ -268,6 +372,18 @@ describe('EditHistory (KF D133)', () => {
     expect(paper.text).toBe('zero, one TWO three');
     paper.redo();
     expect(paper.text).toBe('zero, one TWO THREE');
+  });
+
+  it('brings back two changes around one made elsewhere behind both', () => {
+    const paper = new Paper('one two three');
+    paper.change('one, as long as the rest, two three');
+    paper.change('one, as long as the rest, 2 three');
+    paper.undo();
+    paper.undo();
+    paper.elsewhere('one two three or four');
+    paper.redo();
+    paper.redo();
+    expect(paper.text).toBe('one, as long as the rest, 2 three or four');
   });
 
   const text = fc.string({ maxLength: 12 });
@@ -316,6 +432,71 @@ describe('EditHistory (KF D133)', () => {
           expect(paper.text.split('#').length - 1).toBe(marks);
         },
       ),
+    );
+  });
+
+  it('is right after every step, ⌘Y too, whatever others change meanwhile (property)', () => {
+    const words = fc
+      .array(fc.constantFrom('kettle', 'a pan of slow soup', 'slow', 'x', ' '), { maxLength: 4 })
+      .map((parts) => parts.join(''));
+    const place = fc.record({ line: fc.nat(2), at: fc.nat(12), cut: fc.nat(5), put: words });
+    const times = fc.integer({ min: 1, max: 3 });
+    const turn = fc.oneof(
+      fc.record({ who: fc.constant('mine' as const), some: fc.tuple(place) }),
+      fc.record({
+        who: fc.constant('theirs' as const),
+        some: fc.array(place, { minLength: 1, maxLength: 3 }),
+      }),
+      fc.record({ who: fc.constant('undo' as const), times }),
+      fc.record({ who: fc.constant('redo' as const), times }),
+    );
+    fc.assert(
+      fc.property(fc.array(turn, { maxLength: 20 }), (turns) => {
+        // Every second paragraph is the person's, the others another's; each is kept by itself.
+        let [mine, theirs] = [
+          ['alpha one', 'gamma three', 'epsilon five'],
+          ['beta two', 'delta four', 'zeta six'],
+        ];
+        const text = () => mine.flatMap((line, i) => [line, theirs[i]!]).join('\n\n');
+        const put = (
+          lines: string[],
+          places: { line: number; at: number; cut: number; put: string }[],
+        ) => {
+          const next = [...lines];
+          for (const { line, at, cut, put: by } of places) {
+            const from = Math.min(at, next[line]!.length);
+            next[line] = next[line]!.slice(0, from) + by + next[line]!.slice(from + cut);
+          }
+          return next;
+        };
+        const paper = new Paper(text());
+        const [done, undone]: [string[][], string[][]] = [[], []];
+        for (const t of turns) {
+          if (t.who === 'mine') {
+            const next = put(mine, t.some);
+            if (next.join() === mine.join()) continue;
+            done.push(mine);
+            undone.length = 0;
+            mine = next;
+            paper.change(text());
+          } else if (t.who === 'theirs') {
+            theirs = put(theirs, t.some);
+            if (text() !== paper.text) paper.elsewhere(text());
+          } else {
+            const [from, to] = t.who === 'undo' ? [done, undone] : [undone, done];
+            for (let i = 0; i < t.times; i += 1) {
+              const next = from.pop();
+              expect(paper[t.who]()).toBe(next !== undefined);
+              if (!next) break;
+              to.push(mine);
+              mine = next;
+              expect(paper.text).toBe(text());
+            }
+          }
+          expect(paper.text).toBe(text());
+        }
+      }),
+      { numRuns: 6000 },
     );
   });
 
