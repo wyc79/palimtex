@@ -3,6 +3,7 @@ import {
   type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
+  historyDir,
   isProcessAlive,
   projectState,
   readEvents,
@@ -25,8 +26,8 @@ import {
   ensureProjectIdentity,
 } from '../project/index.js';
 import { whyUnread } from '../snapshots/daily.js';
-import {
 import { type StoredHere, storedHereSteps } from '../snapshots/stored-here.js';
+import {
   type FileSteps,
   type UnreadFile,
   answerLooks,
@@ -36,8 +37,8 @@ import { type StoredHere, storedHereSteps } from '../snapshots/stored-here.js';
   runFileSteps,
   tryLooks,
 } from '../util/file-steps.js';
-import { listed, plural } from '../util/format.js';
-import { fromProjectRel, toPosix } from '../util/paths.js';
+import { errorMessage, listed, plural } from '../util/format.js';
+import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
 /**
  * A record that says what is in use and could not be read, is damaged, or is not all there. It may
@@ -91,6 +92,13 @@ const NOT_CHECKED_WORDS: Record<CleanupNotChecked['what'], (count: number) => st
  * everything. The files are in `path`, for the log.
  */
 export function describeNotChecked(items: readonly CleanupNotChecked[] = []): string {
+  return items.length > 0
+    ? `Could not check ${nameNotChecked(items)}, so everything that may still be needed was kept.`
+    : '';
+}
+
+/** What could not be read, each with why, within a sentence: "the project's history (damaged)". */
+export function nameNotChecked(items: readonly CleanupNotChecked[]): string {
   const parts = (Object.keys(NOT_CHECKED_WORDS) as Array<CleanupNotChecked['what']>).flatMap(
     (what) => {
       const same = items.filter((item) => item.what === what);
@@ -98,9 +106,7 @@ export function describeNotChecked(items: readonly CleanupNotChecked[] = []): st
       return same.length > 0 ? [`${NOT_CHECKED_WORDS[what](same.length)} (${why})`] : [];
     },
   );
-  return parts.length > 0
-    ? `Could not check ${listed(parts)}, so everything that may still be needed was kept.`
-    : '';
+  return listed(parts);
 }
 
 /** What is kept only for another copy of the history, as a sentence; empty when nothing is. */
@@ -159,16 +165,16 @@ export interface CleanupBasis {
   others: Set<string>;
   /** Another copy of the history was seen here with entries this one lacks. */
   isBehind: boolean;
+  /** When this cleanup, or this look, began, by this computer's clock. */
+  startedAt: string;
+  /** The files of stored versions this computer wrote itself. */
+  storedHere: StoredHere;
   /** When an entry last named each version for keeping it (a PDF's, a checkpoint's). */
   lastNamed: () => Map<string, string>;
   /** Because of these nothing can be judged: every PDF and every version is kept. */
   held: CleanupNotChecked[];
 }
 
-  /** When this cleanup, or this look, began, by this computer's clock. */
-  startedAt: string;
-  /** The files of stored versions this computer wrote itself. */
-  storedHere: StoredHere;
 /** A build's folder in the archive: `BLD-000001`, or `BLD-<person>-000001`. */
 const BUILD_FOLDER = /^BLD-(?:[a-z0-9]+-)?\d+$/i;
 
@@ -182,13 +188,13 @@ export function* cleanupBasis(
     startedAt?: string;
   } = {},
 ): FileSteps<CleanupBasis> {
+  const startedAt = options.startedAt ?? new Date().toISOString();
   const config = ensureProjectIdentity(root);
   const log = options.log ?? readEvents(root);
   const state = options.state ?? projectState(log.events);
   const isPerPerson = config.historyMode === 'per-user';
   const check = checkHistory(root, log, { isPerPerson, verified: options.verified });
   const held: CleanupNotChecked[] = check.problems.map((problem) => ({
-  const startedAt = options.startedAt ?? new Date().toISOString();
     what: 'history',
     path: ['palimtex/history', problem.path].filter(Boolean).join('/'),
     why: problem.why,
@@ -214,14 +220,14 @@ export function* cleanupBasis(
     aside,
     others,
     isBehind: otherCopies.length > 0,
+    startedAt,
+    storedHere: yield* storedHereSteps(root),
     lastNamed: once(() =>
       lastNamedBy([...log.files.flatMap((file) => file.entries), ...check.aside]),
     ),
     held,
     ...(mainState ? { mainState } : {}),
     ...(memory ? { memory } : {}),
-    startedAt,
-    storedHere: yield* storedHereSteps(root),
   };
 }
 
@@ -367,22 +373,52 @@ export function isNews(root: string, said: SaidAfterRender): boolean {
   return !('memory' in recalled) || recalled.memory.said !== aboutOf(said);
 }
 
+/**
+ * Note something apart from the entry it is about, under the event log's lock. Never throws, also
+ * when another process holds the lock: a note that is missing only makes a cleanup keep more, or
+ * say something again.
+ */
+export function noteForCleanup(root: string, change: (memory: CleanupMemory) => void): void {
+  try {
+    withEventLock(root, () => rememberForCleanup(root, change));
+  } catch {
+    // Not noted.
+  }
+}
+
 /** A person was told. An agent's render from the command line tells nobody. */
 export function rememberTold(root: string, said: SaidAfterRender): void {
-  withEventLock(root, () =>
-    rememberForCleanup(root, (memory) => {
-      memory.said = aboutOf(said);
-    }),
-  );
+  noteForCleanup(root, (memory) => {
+    memory.said = aboutOf(said);
+  });
 }
 
 /** Nothing more to say: the next time there is, it is news. */
 export function forgetTold(root: string): void {
   const recalled = runFileSteps(recallCleanup(root));
   if (!('memory' in recalled) || recalled.memory.said === undefined) return;
-  withEventLock(root, () =>
-    rememberForCleanup(root, (memory) => {
-      delete memory.said;
-    }),
-  );
+  noteForCleanup(root, (memory) => {
+    delete memory.said;
+  });
+}
+
+/** Whether a cleanup has noted what the project keeps (or its notes are away just now). */
+export function hasCleanupNotes(root: string): boolean {
+  const recalled = runFileSteps(recallCleanup(root));
+  if ('memory' in recalled) return Boolean(recalled.memory.versions ?? recalled.memory.lostAt);
+  return recalled.missing === 'unread';
+}
+
+/** A cleanup that could not be done, in plain words; what the system said is for the log. */
+export function describeStopped(
+  root: string,
+  error: unknown,
+): { notChecked?: CleanupNotChecked[]; note?: string; problem: string } {
+  const problem = errorMessage(error);
+  const { path: file } = error as NodeJS.ErrnoException;
+  if (file) {
+    const what = isContained(historyDir(root), file) ? 'history' : 'folder';
+    return { ...saidNotChecked([notChecked(root, what, { file, error })]), problem };
+  }
+  return { note: 'Old versions were not cleaned up this time.', problem };
 }

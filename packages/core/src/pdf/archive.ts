@@ -86,6 +86,7 @@ import {
   type CleanupNotChecked,
   cleanupBasis,
   isMissed,
+  noteForCleanup,
   notChecked,
   saidNotChecked,
   seenRules,
@@ -1329,16 +1330,14 @@ export function updatePdfArchiveSettings(
       );
       // As set here: found lower later, they are an older copy or someone else's choice.
       const rules = seenRules(next);
-      withEventLock(absRoot, () =>
-        rememberForCleanup(absRoot, (memory) => {
-          if (byPerson) memory.rules = rules;
-          else {
-            for (const key of Object.keys(settings) as Array<keyof SeenRules>) {
-              if (memory.rules && key in rules) Object.assign(memory.rules, { [key]: rules[key] });
-            }
+      noteForCleanup(absRoot, (memory) => {
+        if (byPerson) memory.rules = rules;
+        else {
+          for (const key of Object.keys(settings) as Array<keyof SeenRules>) {
+            if (memory.rules && key in rules) Object.assign(memory.rules, { [key]: rules[key] });
           }
-        }),
-      );
+        }
+      });
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
@@ -2154,10 +2153,10 @@ function cleanOrphanedSnapshots(
       rememberForCleanup(root, (memory) => {
         delete memory.leaving;
         if (memory.loose) memory.loose = memory.loose.filter((digest) => !gone.has(digest));
+      });
       if (result.removedSnapshotIds.length > 0) {
         tidyStoredHere(root, (snapshotId) => fs.existsSync(path.join(snapshotsDir, snapshotId)));
       }
-      });
       result.removedSnapshotIds.sort();
       result.removedDailyVersions.sort(
         (a, b) => a.rootTex.localeCompare(b.rootTex) || a.date.localeCompare(b.date),
@@ -2233,9 +2232,9 @@ export function cleanupPdfArchive(
   actor: EventActor,
   options: PdfArchiveCleanupOptions = {},
 ): PdfArchiveCleanupResult {
+  const absRoot = path.resolve(root);
   // Whatever is stored from here on is left alone: its entry comes after.
   const startedAt = new Date().toISOString();
-  const absRoot = path.resolve(root);
   recoverRenderFolderMoveForCleanup(absRoot, actor);
   if (fs.existsSync(archiveRoot(absRoot))) assertManagedStorageRoot(absRoot, archiveRoot(absRoot));
   const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');

@@ -1620,6 +1620,47 @@ describe('what a cleanup could not check is said', () => {
 });
 
 /** With damage of every kind: `cleanup-sweep.test.ts`. */
+describe('while another process holds the history’s lock', () => {
+  /** As one that writes for long: this process's own number, so that it is not broken. */
+  function hold(dir: string): () => void {
+    const lock = storeFile(dir, 'state', 'events.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    return () => fs.rmSync(lock);
+  }
+
+  it('the text of a render is stored, and recorded once the lock is given back', () => {
+    const dir = paper();
+    write(dir, 'Rendered.');
+    const release = hold(dir);
+    const compileRoot = path.join(dir, 'src');
+    const { manifest } = captureSourceSnapshot(dir, { compileRoot, rootTex: 'article.tex' });
+    release();
+    expect(publish(dir).sourceSnapshotId).toBe(manifest.snapshotId);
+    expectRestorable(dir, manifest.snapshotId, 'Rendered.');
+  });
+
+  it('that a person was told is not noted, and neither that nor the cleanup throws', () => {
+    const dir = paper();
+    publish(dir);
+    const release = hold(dir);
+    const said = { note: 'Old versions were not cleaned up this time.' };
+    expect(() => rememberTold(dir, said)).not.toThrow();
+    // The cleanup after a render needs the lock too, and says so in plain words.
+    fs.rmSync(cleanupMemoryPath(dir));
+    const after = cleanUpArchiveAfterRender(dir, SYSTEM);
+    release();
+    expect(after?.note ?? '').not.toMatch(/lock|palimtex\//);
+  }, 60_000);
+
+  it('rules a person sets are set', () => {
+    const dir = paper();
+    const release = hold(dir);
+    updatePdfArchiveSettings(dir, { recentBuilds: 7 });
+    release();
+    expect(ensureProjectIdentity(dir).retention).toMatchObject({ recentBuilds: 7 });
+  });
+});
+
 describe('any project, all of its records readable (property)', () => {
   const ROOTS = ['one.tex', 'two.tex'];
   type Step =

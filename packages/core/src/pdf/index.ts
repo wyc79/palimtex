@@ -36,6 +36,8 @@ export {
   type CleanupNotChecked,
   describeNotChecked,
   describeOtherHistory,
+  describeStopped,
+  nameNotChecked,
   rememberTold,
   rulesInDoubt,
 } from './cleanup-checks.js';

@@ -19,10 +19,10 @@ import {
 } from '../pdf/archive.js';
 import {
   type CleanupNotChecked,
+  describeStopped,
   forgetTold,
+  hasCleanupNotes,
   isNews,
-  notChecked,
-  saidNotChecked,
 } from '../pdf/cleanup-checks.js';
 import {
   activeProposalRevisions,
@@ -2782,25 +2782,12 @@ export function cleanUpArchiveAfterRender(
   try {
     done = cleanUpWhatCanGo(projectRoot, actor);
   } catch (error) {
-    done = { removedBuildIds: [], removedBytes: 0, ...whyNotCleaned(projectRoot, error) };
+    done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
   }
   if (!done.note) forgetTold(projectRoot);
   const isEmpty = done.removedBuildIds.length === 0 && !done.removedWorkFolders && !done.note;
   if (isEmpty) return undefined;
   return { ...done, ...(isNews(projectRoot, done) ? { noteIsNew: true } : {}) };
-}
-
-/** A cleanup that could not be done, in plain words; what the system said is for the log. */
-function whyNotCleaned(
-  projectRoot: string,
-  error: unknown,
-): Pick<NonNullable<RenderPdfResult['archiveCleanup']>, 'notChecked' | 'note' | 'problem'> {
-  const problem = errorMessage(error);
-  const { path: file } = error as NodeJS.ErrnoException;
-  if (file) {
-    return { ...saidNotChecked([notChecked(projectRoot, 'folder', { file, error })]), problem };
-  }
-  return { note: 'Old versions were not cleaned up this time.', problem };
 }
 
 function cleanUpWhatCanGo(
@@ -2814,7 +2801,9 @@ function cleanUpWhatCanGo(
     !plan.unusedSnapshots &&
     !plan.expiredDailyVersions &&
     !plan.unusedBlobs &&
-    !plan.firstTime
+    !plan.firstTime &&
+    // The first look notes what there is, and the rules it is kept by.
+    hasCleanupNotes(projectRoot)
   ) {
     return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
   }
