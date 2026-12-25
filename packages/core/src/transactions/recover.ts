@@ -40,6 +40,7 @@ import {
   contentsOf,
   stampOf,
   journalPath,
+  noteLeftBehind,
   removeStagedCopies,
   withAcceptLock,
   writeJournal,
@@ -114,6 +115,13 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
   try {
     return withAcceptLock(root, () => recoverHoldingLock(root));
   } catch (error) {
+    // What goes wrong once a file was put back has its own words by now.
+    if ((error as NodeJS.ErrnoException | undefined)?.syscall !== undefined) {
+      throw new TransactionError(
+        'RECOVERY_NOT_FINISHED',
+        `The record of the accept could not be read or put aside: ${whyNotWritten(error)}. No file of the paper was changed. Run “palimtex recover” again once that is put right.`,
+      );
+    }
     if (!(error instanceof LockError)) throw error;
     throw new TransactionError(
       'ACCEPT_STILL_RUNNING',
@@ -185,18 +193,22 @@ function recoverHoldingLock(root: string): RecoveryResult {
   // Files the accept never came to, and those an earlier run left as before it, are the person's,
   // whatever they say.
   const { begun } = journal;
-  const untouched = begun ? targets.filter(({ relPath }) => !begun.includes(relPath)) : [];
-  const dealtWith = new Set([
-    ...untouched.map(({ relPath }) => relPath),
-    ...(undoing?.asBefore ?? []),
-    ...(undoing?.putBack ?? []),
-  ]);
-  const left = targets.filter(({ relPath }) => !dealtWith.has(relPath));
+  const putBack = undoing?.putBack ?? [];
+  const isLeft = ({ relPath }: Target) =>
+    !undoing?.asBefore.includes(relPath) && !putBack.includes(relPath);
+  const neverBegun = targets.filter(
+    (target) => begun && !begun.includes(target.relPath) && isLeft(target),
+  );
+  const left = targets.filter((target) => !neverBegun.includes(target) && isLeft(target));
   const toRestore = left.filter(({ now, before }) => now !== before);
   const changed = toRestore.filter(
     ({ now, before, after }) => before !== undefined && now !== after,
   );
   if (changed.length > 0) return setAside(root, journal, 'files-changed-since', changed);
+  const notByIt = neverBegun.filter(({ now, before }) => now !== before);
+  if (notByIt.length > 0 && toRestore.length + putBack.length === 0) {
+    return setAside(root, journal, 'files-changed-since', notByIt);
+  }
   const lost = toRestore.filter(
     ({ before, backup }) => before === undefined || (backup && contentsOf(backup) !== before),
   );
@@ -206,10 +218,10 @@ function recoverHoldingLock(root: string): RecoveryResult {
     toRestore.map(({ relPath }) => relPath),
   ).dirtyPaths;
   if (unsaved.length > 0) {
-    const [has, it] = unsaved.length === 1 ? ['has', 'it'] : ['have', 'them'];
+    const [has, it] = unsaved.length === 1 ? (['has', 'it'] as const) : (['have', 'them'] as const);
     throw new TransactionError(
       'BLOCKED_UNSAVED_BUFFER',
-      `By PalimTeX’s note, ${named(unsaved)} ${has} text in an open editor that is not saved yet. Nothing was changed. Save ${it} there, then run “palimtex recover” again. If no editor has ${it} open, the note was left behind by a program that was stopped: it goes when you type in any file of this paper in PalimTeX, or save one.`,
+      `By PalimTeX’s note, ${named(unsaved)} ${has} text in an open editor that is not saved yet. Nothing was changed. Save ${it} there, then run “palimtex recover” again. ${noteLeftBehind(it)}`,
     );
   }
   return undo(root, journal, left, toRestore);
@@ -311,15 +323,23 @@ function finishUndo(
 ): RecoveryResult {
   const { putBack } = journal.undo!;
   const earlier = putBack.filter((relPath) => !putBackNow.includes(relPath)).sort();
-  const was = [
-    `The ${acceptAt(journal)} had stopped half way`,
-    putBack.length > 0 ? ' and was undone.' : '. The files it was to change are as before it.',
-    putBackNow.length > 0 ? ` ${areAsBefore(putBackNow)} it.` : '',
-    earlier.length > 0
-      ? ` An earlier “palimtex recover” had put ${named(earlier)} back as before it; what was written there since is left as it is.`
-      : '',
-  ].join('');
   try {
+    const others = changedByOthers(root, journal);
+    const asBefore =
+      others.length > 0
+        ? ', and no file had to be put back.'
+        : '. The files it was to change are as before it.';
+    const was = [
+      `The ${acceptAt(journal)} had stopped half way`,
+      putBack.length > 0 ? ' and was undone.' : asBefore,
+      putBackNow.length > 0 ? ` ${areAsBefore(putBackNow)} it.` : '',
+      earlier.length > 0
+        ? ` An earlier “palimtex recover” had put ${named(earlier)} back as before it; what was written there since is left as it is.`
+        : '',
+      others.length > 0
+        ? ` ${named(others)} ${others.length === 1 ? 'was' : 'were'} changed since, not by it: what is there is left as it is.`
+        : '',
+    ].join('');
     letSuggestionsWait(root, journal);
     return putAway(root, journal, 'undone', {
       recovered: true,
@@ -339,6 +359,24 @@ function finishUndo(
       locked ? EXIT_CODES.LOCK : EXIT_CODES.VALIDATION,
     );
   }
+}
+
+/** Files that did not have to be put back and are not as before the accept now: others changed them. */
+function changedByOthers(root: string, journal: TxJournal): string[] {
+  const targets = [
+    ...journal.sourceTargets,
+    ...journal.assetTargets.map((target) => ({ ...target, relPath: target.targetRelPath })),
+  ];
+  return targets
+    .filter(
+      ({ relPath, existedBefore, beforeSha256 }) =>
+        !journal.undo?.putBack.includes(relPath) &&
+        // A record by 0.1 does not say what the file held.
+        !(existedBefore && beforeSha256 === undefined) &&
+        contentsOf(fromProjectRel(root, relPath)) !== (beforeSha256 ?? null),
+    )
+    .map(({ relPath }) => relPath)
+    .sort();
 }
 
 const areAsBefore = (files: readonly string[]): string =>

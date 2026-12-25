@@ -50,15 +50,15 @@ export function writeFileAtomicSync(
 ): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const fd = fs.openSync(tempPath, 'wx');
   try {
-    if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
-    else fs.writeSync(fd, data);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
+    const fd = fs.openSync(tempPath, 'wx');
+    try {
+      if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
+      else fs.writeSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     beforeRename?.();
     renameWithWindowsRetrySync(tempPath, targetPath);
   } catch (error) {

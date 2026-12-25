@@ -179,6 +179,31 @@ export type DelegatedDecisionRule = ReviewSettings['delegatedDecisions'] | Decis
 /** Every name PalimTeX knows inside `review`: another one there may be this rule, misspelt. */
 const REVIEW_NAMES = { delegatedDecisions: true } satisfies Record<keyof ReviewSettings, true>;
 
+/** Every name it knows at the top of the settings: "off" under another one may be this rule. */
+const SETTINGS_NAMES = {
+  schemaVersion: true,
+  rootTex: true,
+  gitPolicy: true,
+  compileMode: true,
+  historyMode: true,
+  projectId: true,
+  retention: true,
+  search: true,
+  context: true,
+  checkpoints: true,
+  review: true,
+  submission: true,
+  renderDir: true,
+  layout: true,
+  roots: true,
+} satisfies Record<keyof PalimtexConfig, true>;
+
+/** Whether a setting is "off", or says so anywhere inside it. */
+const saysOff = (value: unknown): boolean =>
+  typeof value === 'string'
+    ? value.trim().toLowerCase() === 'off'
+    : typeof value === 'object' && value !== null && Object.values(value).some(saysOff);
+
 /**
  * What stands in the settings where the rule on agents' decisions could have been meant, in a form
  * PalimTeX does not know: a person can turn agents off only by writing it in by hand.
@@ -195,7 +220,9 @@ function misunderstoodRule(config: Record<string, unknown>): string | undefined 
   const inside = Object.keys(review).find((name) => !Object.hasOwn(REVIEW_NAMES, name));
   if (inside !== undefined) return `${shown(inside, review[inside])} in "review"`;
   const beside = Object.keys(config).find(
-    (name) => name !== 'review' && /^(review|(review\.)?delegatedDecisions)$/i.test(name),
+    (name) =>
+      !Object.hasOwn(SETTINGS_NAMES, name) &&
+      (/^(review|(review\.)?delegatedDecisions)$/i.test(name) || saysOff(config[name])),
   );
   return beside === undefined ? undefined : shown(beside, config[beside]);
 }

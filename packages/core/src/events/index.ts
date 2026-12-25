@@ -116,6 +116,15 @@ export class LockError extends Error {
   }
 }
 
+/** The end of the history is still on its way to this computer: another try may find it whole. */
+export class HistoryArrivingError extends LockError {
+  constructor() {
+    super(
+      'The history of this paper is still arriving on this computer. Nothing was recorded. Try again in a minute.',
+    );
+  }
+}
+
 export class EventLogError extends Error {
   readonly code: string;
   readonly exitCode: ExitCode = EXIT_CODES.VALIDATION;
@@ -193,6 +202,11 @@ function eventsFilePath(root: string): string {
 
 function usersHistoryDir(root: string): string {
   return path.join(root, 'palimtex', 'history', 'users');
+}
+
+/** The file entries are added to: a person's own, or the one of all. */
+function historyFileOf(root: string, streamId: string | undefined): string {
+  return streamId ? path.join(usersHistoryDir(root), `${streamId}.jsonl`) : eventsFilePath(root);
 }
 
 export function sanitizeActorSlug(actor: EventActor): string {
@@ -307,7 +321,7 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
  * Execute `fn` while holding `palimtex/state/events.lock`.
  */
 export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = {}): T {
-  return withLockFile(lockFilePath(root, opts.lockName), fn, { ...opts, label: 'event log lock' });
+  return withLockFile(lockFilePath(root, opts.lockName), fn, opts);
 }
 
 /** The locks this process holds. Work under a lock is never awaited: who asks again has it. */
@@ -322,7 +336,8 @@ const HELD = new Set<string>();
 export function withLockFile<T>(
   lockPath: string,
   fn: () => T,
-  opts: { timeoutMs?: number; staleMs?: number; label?: string } = {},
+  /** `what` is being worked on while it is held, for the sentence of who waited in vain. */
+  opts: { timeoutMs?: number; staleMs?: number; what?: string } = {},
 ): T {
   const heldAs = path.resolve(lockPath);
   if (HELD.has(heldAs)) return fn();
@@ -336,9 +351,10 @@ export function withLockFile<T>(
 
   while (true) {
     try {
+      // Worked out first: what goes wrong here must not leave an empty lock in everybody's way.
+      const payload = JSON.stringify(thisProgram());
       const fd = fs.openSync(lockPath, 'wx');
       try {
-        const payload = JSON.stringify({ ...thisProgram(), at: new Date().toISOString() });
         fs.writeSync(fd, payload, undefined, 'utf8');
       } finally {
         fs.closeSync(fd);
@@ -357,7 +373,9 @@ export function withLockFile<T>(
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new LockError(`Timed out waiting for ${opts.label ?? 'lock'}: ${lockPath}`);
+        throw new LockError(
+          `Another program is working on ${opts.what ?? 'this paper'}, or was cut off while it did. Try again in a minute.`,
+        );
       }
       const waitMs = Math.min(backoffMs, remaining);
       sleepSync(waitMs);
@@ -1371,9 +1389,7 @@ export function transact(
           prevHash = hash;
         }
 
-        const filePath = streamId
-          ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
-          : eventsFilePath(root);
+        const filePath = historyFileOf(root, streamId);
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
         const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
         const fd = fs.openSync(filePath, 'a');
@@ -1394,10 +1410,7 @@ export function transact(
       lockOpts,
     );
   const mendThenRun = () => {
-    mendHistoryFile(
-      root,
-      streamId ? path.join(usersHistoryDir(root), `${streamId}.jsonl`) : eventsFilePath(root),
-    );
+    mendHistoryFile(root, historyFileOf(root, streamId));
     return runTransaction();
   };
   if (!streamId) return withEventLock(root, mendThenRun, lockOpts);
@@ -1409,13 +1422,20 @@ export function transact(
 }
 
 /**
- * Execute `fn` while holding every lock `transact` takes to write as `actor`: what `fn` changes
- * before it writes to the history cannot be left standing alone because a lock was not free.
+ * Execute `fn` while holding every lock `transact` takes to write as `actor`, their history file
+ * whole: what `fn` changes before it writes to the history cannot be left standing alone because a
+ * lock was not free, or the history is still arriving.
  */
 export function withHistoryHeld<T>(root: string, actor: EventActor, fn: () => T): T {
-  const own = () =>
-    resolveHistoryMode(root) === 'per-user'
-      ? withEventLock(root, fn, { lockName: `events-${sanitizeActorSlug(actor)}.lock` })
-      : fn();
+  const own = () => {
+    const streamId = resolveHistoryMode(root) === 'per-user' ? sanitizeActorSlug(actor) : undefined;
+    const mendThenRun = () => {
+      mendHistoryFile(root, historyFileOf(root, streamId));
+      return fn();
+    };
+    return streamId
+      ? withEventLock(root, mendThenRun, { lockName: `events-${streamId}.lock` })
+      : mendThenRun();
+  };
   return withEventLock(root, own);
 }

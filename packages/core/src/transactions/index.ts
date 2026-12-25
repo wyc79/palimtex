@@ -4,8 +4,10 @@ import * as path from 'node:path';
 import {
   type EventActor,
   type EventDraft,
+  type PalimtexEvent,
   type ProjectedState,
   readEvents,
+  HistoryArrivingError,
   LockError,
   transact,
   withEventLock,
@@ -160,6 +162,8 @@ export interface AcceptRevisionsResult {
   placedCommentIds?: string[];
   /** Such comments whose words are now in more than one place: the person chooses (KF D27). */
   ambiguousCommentIds?: string[];
+  /** All is accepted, but the accept's record could not be cleared away: what the person can do. */
+  recordLeft?: string;
 }
 
 export function journalPath(root: string): string {
@@ -171,10 +175,29 @@ export function acceptBackupsPath(root: string, txId = ''): string {
   return path.join(root, 'palimtex', 'state', 'tx-backups', txId);
 }
 
-/** The accept is done: its record goes first, as without it the copies mean nothing. */
-function removeAcceptRecord(root: string, txId: string): void {
-  fs.rmSync(journalPath(root), { force: true });
-  fs.rmSync(acceptBackupsPath(root, txId), { recursive: true, force: true });
+/**
+ * The history has the accept: clear up after it. Nothing that fails here takes the accept back; when
+ * its record stays, which is in the way of the next accept, that is returned for the person.
+ */
+function clearUp(root: string, journal: TxJournal): string | undefined {
+  try {
+    writeJournal(root, { ...journal, state: 'committed' });
+  } catch {
+    // Only for a program killed before the record is gone: the history says it as well.
+  }
+  try {
+    removeStagedCopies(root, journal.assetTargets);
+    // First, as without it the copies mean nothing.
+    fs.rmSync(journalPath(root), { force: true });
+  } catch (error) {
+    return `Everything was accepted. Only the record of the accept could not be cleared away (${whyNotWritten(error)}): once that is put right, run “palimtex recover” in a terminal, before you accept anything else.`;
+  }
+  try {
+    fs.rmSync(acceptBackupsPath(root, journal.txId), { recursive: true, force: true });
+  } catch {
+    // In nobody's way.
+  }
+  return undefined;
 }
 
 export function writeJournal(root: string, journal: TxJournal): void {
@@ -244,8 +267,9 @@ export function referenceExistingAsset(root: string, targetRelPath: string): Ass
 }
 
 /**
- * Check `palimtex/state/editor-buffers.json` for unsaved dirty VS Code buffers. A note left by a
- * program that has ended says nothing: there is no editor any more that holds the text.
+ * Check `palimtex/state/editor-buffers.json` for text in open editors that is not saved. A note
+ * signed by a program that has ended says nothing: only the desktop app signs its own, which holds
+ * no text any more then. VS Code keeps unsaved text when it is quit, and brings it back.
  */
 export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBufferCheckResult {
   const buffersFile = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
@@ -274,6 +298,10 @@ export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBu
     dirtyPaths: dirtyPaths.sort(),
   };
 }
+
+/** What truly clears a note of unsaved text whose editor is gone, for whoever it stops. */
+export const noteLeftBehind = (it: 'it' | 'them'): string =>
+  `If no editor has ${it} open, the note of that was left behind by a program that was stopped: it goes when you type in any file of this paper in PalimTeX, or save one.`;
 
 /** Ops applied to one file together, and the file's text after them. */
 type PatchStep = AppliedRevisionOps['steps'][number];
@@ -444,6 +472,36 @@ export function withAcceptLock<T>(root: string, fn: () => T): T {
 const BUSY =
   'Another program is accepting suggestions or writing to the history of this paper, or was cut off while it did. Nothing was changed. Try again in a minute.';
 
+/** `withAcceptLock` for an accept: what keeps it from beginning, in words. */
+function acceptAlone<T>(root: string, accept: () => T): T {
+  try {
+    return withAcceptLock(root, accept);
+  } catch (error) {
+    if (error instanceof HistoryArrivingError) throw error;
+    if (error instanceof LockError) throw new LockError(BUSY);
+    const { syscall, path: at } = (error ?? {}) as NodeJS.ErrnoException;
+    // Every failure after the first file was changed has its own words by now.
+    if (syscall === undefined) throw error;
+    const relPath = toPosix(path.relative(root, at ?? root));
+    const what =
+      relPath === '' || /^(\.\.|palimtex)(\/|$)/.test(relPath)
+        ? 'What PalimTeX keeps with the paper (the folder palimtex)'
+        : relPath;
+    throw new TransactionError(
+      'ACCEPT_NOT_BEGUN',
+      `${what} could not be read or written: ${whyNotWritten(error)}. Nothing was accepted or changed. Try again once that is put right.`,
+    );
+  }
+}
+
+/** How far an accept has got, told to who called it as it goes. */
+interface AcceptProgress {
+  /** Its record, once that is written down: nothing is changed before. */
+  journal?: TxJournal;
+  /** The files of the paper it has changed. */
+  written: Set<string>;
+}
+
 /**
  * Accept pending suggestions and what they depend on (`acceptHoldingLocks`). Nothing is changed
  * before every lock the accept needs is held; and when it fails after it began to change files,
@@ -456,26 +514,18 @@ export function acceptRevisions(
   opts: AcceptRevisionsOptions = {},
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
-  const accept = () => {
-    // The record of an earlier accept, which this one refuses to go on with.
-    const earlier = fs.existsSync(journalPath(root));
-    const written = new Set<string>();
+  return acceptAlone(root, () => {
+    const progress: AcceptProgress = { written: new Set() };
     try {
       return withHistoryHeld(root, actor, () =>
-        acceptHoldingLocks(root, actor, revisionIds, opts, written),
+        acceptHoldingLocks(root, actor, revisionIds, opts, progress),
       );
     } catch (error) {
       // A crash is simulated as one: nobody is there to put anything back.
-      if (error instanceof SimulatedCrashError) throw error;
-      if (earlier || !fs.existsSync(journalPath(root))) throw error;
-      return putBackAfter(root, error, written);
+      if (error instanceof SimulatedCrashError || !progress.journal) throw error;
+      return putBackAfter(root, error, progress.journal, progress.written);
     }
-  };
-  try {
-    return withAcceptLock(root, accept);
-  } catch (error) {
-    throw error instanceof LockError ? new LockError(BUSY) : error;
-  }
+  });
 }
 
 /** The contents of a file, by their hash; null when there is none. */
@@ -544,16 +594,17 @@ export function changePaperFile(
 function putBackAfter(
   root: string,
   error: unknown,
+  journal: TxJournal,
   written: ReadonlySet<string>,
 ): AcceptRevisionsResult {
-  const [code, why] =
-    error instanceof TransactionError
-      ? [error.code, error.message]
+  if (isInHistory(root, journal)) return acceptedAll(journal, [], clearUp(root, journal));
+  const [code, why, exitCode] =
+    error instanceof TransactionError || error instanceof LockError
+      ? [error.code, error.message, error.exitCode]
       : [
           'ACCEPT_NOT_FINISHED',
           `The accept could not be written to the history of the paper: ${whyNotWritten(error)}.`,
         ];
-  const journal = JSON.parse(fs.readFileSync(journalPath(root), 'utf8')) as TxJournal;
   const files = [
     ...journal.sourceTargets.map((target) => target.relPath),
     ...journal.assetTargets.map((target) => target.targetRelPath),
@@ -568,24 +619,48 @@ function putBackAfter(
     throw new TransactionError(
       code,
       `${why} What the accept had changed before could not be put back by itself. ${next} Nothing can be accepted until “palimtex recover” was run in a terminal.`,
+      exitCode,
     );
-  }
-  if (done.action === 'finalized_cleanup') {
-    // The history has it: only the clearing up had failed.
-    return {
-      txId: journal.txId,
-      acceptedRevisionIds: journal.revisionIds,
-      alreadyAppliedRevisionIds: [],
-      modifiedFiles: journal.sourceTargets.map((target) => target.relPath),
-      copiedAssets: journal.assetTargets.map((target) => target.targetRelPath),
-    };
   }
   throw new TransactionError(
     code,
     done.action === 'rolled_back'
       ? `${why} Nothing was accepted, and the accept has changed nothing in the paper.`
       : `${why} ${done.message}`,
+    exitCode,
   );
+}
+
+/** Whether the history has the whole accept: what failed then came after it. */
+function isInHistory(root: string, { txId, revisionIds }: TxJournal): boolean {
+  let events: PalimtexEvent[];
+  try {
+    ({ events } = readEvents(root));
+  } catch {
+    return false; // It cannot be told just now: nothing is said, and `recover` says why.
+  }
+  const recorded = new Set(
+    events
+      .filter(({ type, payload }) => type === 'revision.accepted' && payload.txId === txId)
+      .map(({ payload }) => payload.revisionId),
+  );
+  return revisionIds.every((id) => recorded.has(id));
+}
+
+/** The answer of an accept the history has. */
+function acceptedAll(
+  journal: TxJournal,
+  alreadyAppliedRevisionIds: string[],
+  recordLeft: string | undefined,
+): AcceptRevisionsResult {
+  return {
+    txId: journal.txId,
+    acceptedRevisionIds: journal.revisionIds,
+    alreadyAppliedRevisionIds,
+    modifiedFiles: journal.sourceTargets.map((target) => target.relPath),
+    copiedAssets: journal.assetTargets.map((target) => target.targetRelPath),
+    ...(recordLeft ? { recordLeft } : {}),
+  };
 }
 
 /**
@@ -598,8 +673,7 @@ function acceptHoldingLocks(
   actor: EventActor,
   revisionIds: string[],
   opts: AcceptRevisionsOptions,
-  /** The files of the paper it has changed so far, told to the caller as it goes. */
-  written: Set<string>,
+  progress: AcceptProgress,
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {
@@ -660,7 +734,7 @@ function acceptHoldingLocks(
   if (bufferCheck.blocked) {
     throw new TransactionError(
       'BLOCKED_UNSAVED_BUFFER',
-      `${bufferCheck.dirtyPaths.join(', ')} ${bufferCheck.dirtyPaths.length === 1 ? 'has' : 'have'} changes that are not saved yet. Nothing was changed; save, then accept again.`,
+      `${bufferCheck.dirtyPaths.join(', ')} ${bufferCheck.dirtyPaths.length === 1 ? 'has' : 'have'} changes that are not saved yet. Nothing was changed; save, then accept again. ${noteLeftBehind(bufferCheck.dirtyPaths.length === 1 ? 'it' : 'them')}`,
     );
   }
 
@@ -799,6 +873,7 @@ function acceptHoldingLocks(
 
   // Step 1: preparing
   writeJournal(root, journal);
+  progress.journal = journal;
   if (opts.failAfterStep === 'preparing') {
     throw new SimulatedCrashError('preparing');
   }
@@ -808,7 +883,7 @@ function acceptHoldingLocks(
     const bytes = fs.readFileSync(item.stagedAbs);
     begin(item.targetRelPath);
     changePaperFile(root, item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
-    written.add(item.targetRelPath);
+    progress.written.add(item.targetRelPath);
   }
   journal.state = 'assets_copied';
   writeJournal(root, journal);
@@ -817,15 +892,13 @@ function acceptHoldingLocks(
   }
 
   // Step 3: apply patched .tex / .bib files
-  const modifiedFiles: string[] = [];
   const textBefore = new Map<string, string>();
   for (const [relPath, nextText] of patchedByFile.entries()) {
     const target = resolveInsideRoot(root, relPath);
     textBefore.set(relPath, fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '');
     begin(relPath);
     changePaperFile(root, relPath, nextText, planned.get(relPath) ?? null);
-    written.add(relPath);
-    modifiedFiles.push(relPath);
+    progress.written.add(relPath);
   }
   journal.state = 'sources_applied';
   writeJournal(root, journal);
@@ -865,12 +938,8 @@ function acceptHoldingLocks(
     return [...accepted, ...[...carried, ...comments].map((draft) => ({ ...draft, at }))];
   });
 
-  journal.state = 'committed';
-  writeJournal(root, journal);
-
   // Step 5: cleanup staged copies, backups, and journal
-  removeStagedCopies(root, assetTargets);
-  removeAcceptRecord(root, txId);
+  const recordLeft = clearUp(root, journal);
 
   // Comments made on a Proposed PDF on the words just accepted go on them (KF D45). The
   // acceptance stands whatever happens here: a comment not placed stays as it was.
@@ -882,11 +951,11 @@ function acceptHoldingLocks(
   }
 
   return {
-    txId,
-    acceptedRevisionIds: expandedIds,
-    alreadyAppliedRevisionIds: alreadyApplied.map((rev) => rev.revisionId),
-    modifiedFiles,
-    copiedAssets: assetTargets.map((a) => a.targetRelPath),
+    ...acceptedAll(
+      journal,
+      alreadyApplied.map((rev) => rev.revisionId),
+      recordLeft,
+    ),
     ...(placed.placedCommentIds.length > 0 ? { placedCommentIds: placed.placedCommentIds } : {}),
     ...(placed.ambiguousCommentIds.length > 0
       ? { ambiguousCommentIds: placed.ambiguousCommentIds }
@@ -916,27 +985,30 @@ export function acceptBatch(
   opts: AcceptRevisionsOptions = {},
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
-  const state = readCurrentState(root);
-  const pending = batchPendingRevisions(state, batchId);
-  const applied = state.batches
-    .get(batchId)!
-    .revisionIds.filter((id) => isAlreadyApplied(state.revisions.get(id)));
-  if (pending.length === 0) {
-    throw new ReviewError(
-      'NO_PENDING_REVISIONS',
-      applied.length === 0
-        ? `Batch ${batchId} has no pending revisions.`
-        : `Batch ${batchId} has no pending revisions; ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'}.`,
+  // Its list is made once no other accept, or the undoing of one, is at work on it.
+  return acceptAlone(root, () => {
+    const state = readCurrentState(root);
+    const pending = batchPendingRevisions(state, batchId);
+    const applied = state.batches
+      .get(batchId)!
+      .revisionIds.filter((id) => isAlreadyApplied(state.revisions.get(id)));
+    if (pending.length === 0) {
+      throw new ReviewError(
+        'NO_PENDING_REVISIONS',
+        applied.length === 0
+          ? `Batch ${batchId} has no pending revisions.`
+          : `Batch ${batchId} has no pending revisions; ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'}.`,
+      );
+    }
+    const result = acceptRevisions(
+      root,
+      actor,
+      pending.map((revision) => revision.revisionId),
+      opts,
     );
-  }
-  const result = acceptRevisions(
-    root,
-    actor,
-    pending.map((revision) => revision.revisionId),
-    opts,
-  );
-  return {
-    ...result,
-    alreadyAppliedRevisionIds: [...new Set([...applied, ...result.alreadyAppliedRevisionIds])],
-  };
+    return {
+      ...result,
+      alreadyAppliedRevisionIds: [...new Set([...applied, ...result.alreadyAppliedRevisionIds])],
+    };
+  });
 }

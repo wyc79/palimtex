@@ -10,10 +10,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
   type HistoryMode,
+  LockError,
   type PalimtexConfig,
   type RecoveryResult,
   ReviewError,
@@ -23,6 +24,7 @@ import {
   acceptBatch,
   acceptRevisions,
   checkRevisionsAgainstDisk,
+  checkUnsavedBuffers,
   closeAppliedRevision,
   createComment,
   ensureProjectIdentity,
@@ -42,6 +44,7 @@ import {
 } from '@palimtex/core';
 import { stampOf } from '../src/transactions/index.js';
 
+const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PERSON: EventActor = { kind: 'human', name: 'alice' };
 const AGENT: EventActor = { kind: 'agent', name: 'claude' };
@@ -152,6 +155,23 @@ const readRecord = (dir: string) =>
   };
 const writeRecord = (dir: string, record: unknown) =>
   fs.writeFileSync(recordFile(dir), JSON.stringify(record, null, 2));
+
+/** Signed by this very program, but before this computer was started: by another one, that is. */
+const signedBeforeRestart = () => ({
+  ...thisProgram(),
+  at: new Date(Date.now() - os.uptime() * 1000 - 3_600_000).toISOString(),
+});
+
+/** `run` with the clock put ahead or back by so much. */
+function withClock<T>(movedMs: number, run: () => T): T {
+  const now = Date.now;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + movedMs);
+  try {
+    return run();
+  } finally {
+    clock.mockRestore();
+  }
+}
 
 /** What `run` refused with, or failed on. */
 function failure(run: () => unknown): TransactionError {
@@ -434,10 +454,47 @@ describe('an accept that stopped half way', () => {
       expect(recoverIncompleteTransaction(dir)).toMatchObject({
         action: 'rolled_back',
         restoredFiles: [NEW_PICTURE, OLD_PICTURE],
+        message: expect.stringContaining(
+          `${INTRO} was changed since, not by it: what is there is left as it is.`,
+        ) as string,
       });
       expect(read(dir, INTRO)).toBe(written);
       expect({ ...paperFiles(dir), [INTRO]: '' }).toEqual({ ...before, [INTRO]: '' });
     }
+  });
+
+  it('files it never came to that are not as before it are never said to be', () => {
+    // Its record is copied before it wrote a file; a newer accept then stops half way, and the
+    // copy is put back over the record of that one.
+    for (const [older, newer] of [
+      [[0, 1], [0]],
+      [[1], [0]],
+      [[0], [1]],
+      [[0, 1], [1]],
+      [[0], [0]],
+    ] as const) {
+      const { dir } = newPaper();
+      const two = [
+        suggest(dir, replaceOp(dir, METHODS, 'byte-exact', 'exact')),
+        suggest(dir, replaceOp(dir, METHODS, 'canonical', 'original')),
+      ];
+      const pick = (which: readonly number[]) => which.map((n) => two[n]!);
+      stopAccept(dir, pick(older), 'preparing');
+      const copy = copyState(dir);
+      expect(recoverIncompleteTransaction(dir).message).toContain('are as before it');
+      stopAccept(dir, pick(newer), 'sources_applied');
+      putStateBack(dir, copy);
+      const { message, changedFiles } = recoverLeavingAlone(dir, 'files-changed-since');
+      expect(changedFiles).toEqual([METHODS]);
+      expect(message).toContain(`but ${METHODS} was changed since. Nothing was undone`);
+      expect(message).not.toContain('as before');
+    }
+
+    // Typed into since, and nothing of it to put back.
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'preparing');
+    typeIn(dir, INTRO, 'Typed since.');
+    expect(recoverLeavingAlone(dir, 'files-changed-since').changedFiles).toEqual([INTRO]);
   });
 
   it('names the files it put back, and says so when there were none', () => {
@@ -720,12 +777,56 @@ describe('an accept that stopped half way', () => {
   it('a computer started again since: the lock it left names a number that runs, and is broken', () => {
     const { dir, ids } = newPaper();
     stopAccept(dir, ids, 'sources_applied');
-    const mark = { ...thisProgram(), at: new Date().toISOString() };
     fs.writeFileSync(
       path.join(stateDir(dir), 'accept.lock'),
-      JSON.stringify({ ...mark, computerStarted: mark.computerStarted - 3_600_000 }),
+      JSON.stringify(signedBeforeRestart()),
     );
     expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+  });
+
+  it('the clock changed while an accept is at work: its locks stay its own', () => {
+    for (const moved of [120_000, -120_000]) {
+      const { dir, ids } = newPaper();
+      stopAccept(dir, ids, 'sources_applied');
+      const stopped = paperFiles(dir);
+      const at = (name: string) => path.join(stateDir(dir), name);
+      for (const name of ['accept.lock', 'events.lock']) {
+        fs.writeFileSync(at(name), JSON.stringify(thisProgram()));
+      }
+      withClock(moved, () => {
+        expect(failure(() => recoverIncompleteTransaction(dir)).code).toBe('ACCEPT_STILL_RUNNING');
+        expect(() =>
+          transact(dir, PERSON, () => [{ type: 'round.started', payload: { roundId: 'R009' } }], {
+            timeoutMs: 60,
+          }),
+        ).toThrowError(LockError);
+      });
+      expect(paperFiles(dir)).toEqual(stopped);
+    }
+  });
+
+  it('a batch accepted while an accept is being undone: all of it, and none "already there"', async () => {
+    const { dir, batchId, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    // Looked at half way, so what is in the files counts as there already.
+    checkRevisionsAgainstDisk(dir);
+    expect(statusOf(dir, ids[0]!)).toBe('already_applied');
+    const undoing = spawn(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { recoverIncompleteTransaction, withEventLock } from ${JSON.stringify(CORE_DIST)};
+       withEventLock(process.argv[1], () => {
+         process.stdout.write('holds');
+         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+         recoverIncompleteTransaction(process.argv[1]);
+       }, { lockName: 'accept.lock' });`,
+      dir,
+    ]);
+    await new Promise((resolve) => undoing.stdout.once('data', resolve));
+    const ended = new Promise((resolve) => undoing.on('exit', resolve));
+    const result = acceptBatch(dir, PERSON, batchId);
+    await ended;
+    expect(result).toMatchObject({ acceptedRevisionIds: ids, alreadyAppliedRevisionIds: [] });
   });
 });
 
@@ -1170,10 +1271,7 @@ describe('recovery that did not come to its end, and what is written before it i
         JSON.stringify({ writtenBy, buffers: { [INTRO]: { isDirty: true } } }),
       );
     const here = thisProgram();
-    for (const writtenBy of [
-      { ...here, pid: 999_999 },
-      { ...here, computerStarted: here.computerStarted - 86_400_000 },
-    ]) {
+    for (const writtenBy of [{ ...here, pid: 999_999 }, signedBeforeRestart()]) {
       stopAccept(dir, ids, 'sources_applied');
       note(writtenBy);
       expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
@@ -1188,13 +1286,34 @@ describe('recovery that did not come to its end, and what is written before it i
         /Save it there.*If no editor has it open, .* type in any file of this paper in PalimTeX, or save one\.$/,
       );
     }
+    // Of a program that runs, whatever the clock was changed to since.
+    note(here);
+    for (const moved of [120_000, -120_000]) {
+      expect(withClock(moved, () => checkUnsavedBuffers(dir, [INTRO])).blocked).toBe(true);
+    }
+  });
+
+  it('and one VS Code wrote is never in nobody’s way: it keeps the text when it is quit', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    // As `EditorBufferRegistry` writes it there: nobody signs it.
+    fs.writeFileSync(
+      path.join(stateDir(dir), 'editor-buffers.json'),
+      JSON.stringify({ buffers: { [INTRO]: { isDirty: true } } }),
+    );
+    const refused = failure(() => acceptRevisions(dir, PERSON, ids));
+    expect(refused.code).toBe('BLOCKED_UNSAVED_BUFFER');
+    expect(refused.message).toMatch(
+      /has changes that are not saved yet\. Nothing was changed; save, then accept again\. If no editor has it open, .* type in any file of this paper in PalimTeX, or save one\.$/,
+    );
+    expect(paperFiles(dir)).toEqual(before);
   });
 });
 
 describe('an accept that cannot come to its end leaves the paper as it was', () => {
   /** Do `then` once, right after the first call of a function of `node:fs` that `isIt`. */
   function onCall(
-    name: 'renameSync' | 'fsyncSync',
+    name: 'renameSync' | 'fsyncSync' | 'linkSync',
     isIt: (...args: unknown[]) => boolean,
     then: () => void,
   ): () => void {
@@ -1284,6 +1403,148 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
       expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending', 'pending']);
     }
     expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+  });
+
+  it('the disk full from any moment on: whole, or accepted, and said in words', () => {
+    const NAMES = ['writeSync', 'copyFileSync', 'mkdirSync', 'appendFileSync'] as const;
+    const raw = nodeFs as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const real = Object.fromEntries(NAMES.map((name) => [name, raw[name]!]));
+    for (const mode of ['single', 'per-user'] as const) {
+      const paper = newPaper(undefined, mode);
+      const seen = new Set<string>();
+      for (let from = 1, reached = true; reached; from += 1) {
+        const dir = tempDir('palimtex-full-disk-');
+        fs.cpSync(paper.dir, dir, { recursive: true });
+        const before = paperFiles(dir);
+        let calls = 0;
+        for (const name of NAMES) {
+          raw[name] = (...args) => {
+            if (name === 'mkdirSync' && fs.existsSync(String(args[0]))) return undefined;
+            calls += 1;
+            if (calls < from) return real[name]!(...args);
+            throw Object.assign(new Error(`ENOSPC: no space left on device, '${dir}/x.tmp-1'`), {
+              code: 'ENOSPC',
+              syscall: 'write',
+              path: path.join(dir, 'palimtex', 'state', 'x.tmp-1'),
+            });
+          };
+        }
+        syncBuiltinESMExports();
+        let refused: TransactionError | undefined;
+        try {
+          expect(acceptBatch(dir, PERSON, paper.batchId).acceptedRevisionIds).toEqual(paper.ids);
+        } catch (error) {
+          refused = error as TransactionError;
+        } finally {
+          Object.assign(raw, real);
+          syncBuiltinESMExports();
+        }
+        reached = calls >= from;
+        if (refused) {
+          expect(refused).toMatchObject({ exitCode: 2 });
+          expect(refused.message).toContain('the disk is full');
+          expect(refused.message).not.toMatch(/ENOSPC|tmp-|palimtex-full-disk/);
+          seen.add(refused.code);
+          recoverIncompleteTransaction(dir);
+        } else seen.add('accepted');
+        const statuses = new Set(paper.ids.map((id) => statusOf(dir, id)));
+        expect([...statuses]).toEqual([refused ? 'pending' : 'accepted']);
+        if (refused) expect(paperFiles(dir)).toEqual(before);
+        else expect(read(dir, INTRO)).toContain('direct human approval');
+      }
+      expect([...seen]).toEqual(expect.arrayContaining(['ACCEPT_NOT_BEGUN', 'accepted']));
+    }
+  });
+
+  it('its own folder closed: nothing begins, and that is said without a path', () => {
+    const { dir, batchId, ids } = newPaper();
+    const before = paperFiles(dir);
+    fs.chmodSync(stateDir(dir), 0o555);
+    const refused = failure(() => acceptBatch(dir, PERSON, batchId));
+    fs.chmodSync(stateDir(dir), 0o755);
+    expect(refused).toMatchObject({
+      code: 'ACCEPT_NOT_BEGUN',
+      message:
+        'What PalimTeX keeps with the paper (the folder palimtex) could not be read or written: permission denied. Nothing was accepted or changed. Try again once that is put right.',
+    });
+    expect(paperFiles(dir)).toEqual(before);
+    stopAccept(dir, ids, 'preparing');
+    fs.chmodSync(stateDir(dir), 0o555);
+    const undoing = failure(() => recoverIncompleteTransaction(dir));
+    fs.chmodSync(stateDir(dir), 0o755);
+    expect(undoing.message).toMatch(/permission denied\. No file of the paper was changed\./);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+  });
+
+  it('only its clearing up fails: it is accepted, and what stays in the way is named', () => {
+    for (const stays of ['tx-backups', 'tx-journal.json']) {
+      const { dir, batchId, ids } = newPaper();
+      const { rmSync } = nodeFs;
+      nodeFs.rmSync = (at, options) => {
+        if (String(at).includes(stays)) {
+          throw Object.assign(new Error('made up'), { code: 'EACCES', syscall: 'rm' });
+        }
+        rmSync(at, options);
+      };
+      syncBuiltinESMExports();
+      let result;
+      try {
+        result = acceptBatch(dir, PERSON, batchId);
+      } finally {
+        nodeFs.rmSync = rmSync;
+        syncBuiltinESMExports();
+      }
+      expect(result.acceptedRevisionIds).toEqual(ids);
+      if (stays === 'tx-backups') {
+        expect(result).not.toHaveProperty('recordLeft');
+        expect(recoverIncompleteTransaction(dir)).toEqual({ recovered: false });
+      } else {
+        expect(result.recordLeft).toMatch(/^Everything was accepted\..*permission denied/);
+        expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
+      }
+    }
+  });
+
+  it('the end of the history cut off, or still arriving: that comes before any file is changed', () => {
+    for (const mode of ['single', 'per-user'] as const) {
+      const { dir, batchId, ids } = newPaper(undefined, mode);
+      const name = mode === 'single' ? 'events.jsonl' : 'users/human-alice.jsonl';
+      const history = path.join(dir, 'palimtex', 'history', name);
+      transact(dir, PERSON, () => [{ type: 'round.started', payload: { roundId: 'R001' } }]);
+      fs.appendFileSync(history, '{"half');
+      const before = paperFiles(dir);
+      // It grows each time it is looked at again, and time goes by.
+      let gone = 0;
+      const now = Date.now;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + gone);
+      const wait = vi.spyOn(Atomics, 'wait').mockImplementation(() => {
+        gone += 1_000;
+        fs.appendFileSync(history, ' ');
+        return 'timed-out';
+      });
+      const refused = failure(() => acceptBatch(dir, PERSON, batchId));
+      wait.mockRestore();
+      clock.mockRestore();
+      expect(refused).toMatchObject({ code: 'LOCK_TIMEOUT', exitCode: 3 });
+      expect(refused.message).toMatch(/^The history of this paper is still arriving/);
+      expect(paperFiles(dir)).toEqual(before);
+      expect(fs.existsSync(recordFile(dir))).toBe(false);
+
+      // Left alone since: put aside before the first file is touched.
+      fs.utimesSync(history, new Date(), new Date(Date.now() - 60_000));
+      let whenPutAside: Record<string, string> | undefined;
+      const undo = onCall(
+        'linkSync',
+        () => true,
+        () => (whenPutAside = paperFiles(dir)),
+      );
+      try {
+        expect(acceptBatch(dir, PERSON, batchId).acceptedRevisionIds).toEqual(ids);
+      } finally {
+        undo();
+      }
+      expect(whenPutAside).toEqual(before);
+    }
   });
 
   it('and what it had changed cannot be put back either: `recover` is named, and does it', () => {
@@ -1440,6 +1701,33 @@ describe('suggestions after an undo, with others at work on the paper', () => {
       expect(shown.decision?.actor.name).toBe('bob');
     }
   });
+
+  it('nor does it become conflicting or move by what was written about it here before that', () => {
+    for (const [change, looked] of [
+      [(text: string) => text.replace('explicit human approval', 'approval'), 'conflicting'],
+      [(text: string) => `% A new first line.\n${text}`, 'pending'],
+    ] as const) {
+      const { dir, ids } = newPaper(undefined, 'per-user');
+      const [first] = ids as [string];
+      const { sourceOps } = readCurrentState(dir).revisions.get(first)!;
+      const elsewhere = tempDir('palimtex-elsewhere-');
+      fs.cpSync(dir, elsewhere, { recursive: true });
+      transact(elsewhere, { kind: 'human', name: 'bob' }, () => [
+        { type: 'revision.rejected', payload: { revisionId: first } },
+      ]);
+      fs.writeFileSync(path.join(dir, INTRO), change(read(dir, INTRO)));
+      checkRevisionsAgainstDisk(dir);
+      const before = readCurrentState(dir).revisions.get(first)!;
+      expect(before.status).toBe(looked);
+      if (looked === 'pending') expect(before.sourceOps).not.toEqual(sourceOps);
+      const users = path.join('palimtex', 'history', 'users', 'human-bob.jsonl');
+      fs.copyFileSync(path.join(elsewhere, users), path.join(dir, users));
+      const shown = readCurrentState(dir).revisions.get(first)!;
+      expect(shown.status).toBe('rejected');
+      expect(shown.sourceOps).toEqual(sourceOps);
+      expect(shown).not.toHaveProperty('conflictReason');
+    }
+  });
 });
 
 describe('a record that is not one of this paper, or not whole', () => {
@@ -1592,6 +1880,11 @@ describe('recovery over any run of accepts, edits and records put back', () => {
     ...[{ do: 'type', where: 0 }, { do: 'put back', which: 0, as01: false }, { do: 'recover' }],
   ] as Action[];
 
+  const OVER_A_NEWER_ONE: Action[] = [
+    ...[{ ...stopped, stop: 'preparing' }, { do: 'copy' }, { do: 'recover' }],
+    ...[{ ...stopped, both: false }, { do: 'put back', which: 0, as01: false }, { do: 'recover' }],
+  ] as Action[];
+
   it('never takes away what was written after an accept, nor puts in what nobody accepted', async () => {
     // Another paper with the same names, whose accept stopped half way.
     const other = newPaper((copy) => {
@@ -1715,7 +2008,11 @@ describe('recovery over any run of accepts, edits and records put back', () => {
           for (const each of [dir, ...copies]) fs.rmSync(each, { recursive: true, force: true });
         }
       }),
-      { numRuns: 60, examples: [[UNDONE], [LEFT_ALONE]], endOnFailure: true },
+      {
+        numRuns: 60,
+        examples: [[UNDONE], [LEFT_ALONE], [OVER_A_NEWER_ONE]],
+        endOnFailure: true,
+      },
     );
     // Both ends were reached, by the first two runs at least.
     expect(undone).toBeGreaterThan(0);
@@ -1769,6 +2066,14 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
         'its place outside "review"': { delegatedDecisions: 'off' },
         'the name the messages use': { 'review.delegatedDecisions': 'off' },
         'a capital "Review"': { Review: { delegatedDecisions: 'off' } },
+        'a letter missing, outside "review"': { delegatedDecision: 'off' },
+        'a letter missing in the name the messages use': { 'review.delegatedDecision': 'off' },
+        'another spelling, outside "review"': { delegated_decisions: 'off' },
+        'another name outside "review"': { agents: 'off' },
+        '"reviews"': { reviews: { delegatedDecisions: 'off' } },
+        'its place two deep under another name': {
+          settings: { review: { delegatedDecisions: 'Off' } },
+        },
       }).map(([how, settings]) => [
         `off, written by hand with ${how}`,
         (file: string) => writtenByHand(file, settings),
@@ -1893,6 +2198,20 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
       expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'allowed' });
     }
     expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
+  });
+
+  it('"off" under a name it knows is about something else; so is another word under one it does not', () => {
+    const { dir } = newPaper();
+    for (const written of [
+      { layout: { tidy: 'off' } },
+      { checkpoints: { automatic: 'off' }, retention: { cleanup: 'off' }, search: 'off' },
+      { submission: { profiles: [{ name: 'off' }] }, roots: [{ path: 'off' }], context: 'off' },
+      { gitPolicy: 'off', compileMode: 'off', historyMode: 'off', renderDir: 'off' },
+      { theirs: { colour: 'office', on: true, off: 1 } },
+    ]) {
+      writtenByHand(settingsFile(dir), written);
+      expect([written, reviewSettings(dir).delegatedDecisions]).toEqual([written, 'allowed']);
+    }
   });
 
   it('off, then allowed by a person, then settings that say nothing: agents decide', () => {

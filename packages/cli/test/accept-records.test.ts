@@ -44,10 +44,13 @@ interface Answer {
   };
 }
 
-function cli(dir: string, ...args: string[]): Answer {
+const cli = (dir: string, ...args: string[]): Answer => cliAfter([], dir, ...args);
+
+/** The CLI, started with these options of Node's. */
+function cliAfter(nodeOptions: string[], dir: string, ...args: string[]): Answer {
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
-    [CLI_BIN, '--project', dir, ...args],
+    [...nodeOptions, CLI_BIN, '--project', dir, ...args],
     { encoding: 'utf8' },
   );
   if (!stdout.trim()) throw new Error(`No answer (exit ${status}): ${stderr}`);
@@ -455,5 +458,73 @@ describe("an agent's decision when the paper's settings cannot be read as they s
     expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');
     expect(refused.json.error?.message).toContain('made lost settings again');
     expect(paperFiles(dir)).toEqual(now);
+  });
+});
+
+describe('in an agent’s sandbox that does not let a program ask when the computer was started', () => {
+  const NOT_ALLOWED = `data:text/javascript,${encodeURIComponent(`
+    import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    os.uptime = () => {
+      throw Object.assign(new Error('A system error occurred: uv_uptime returned EPERM'), {
+        code: 'ERR_SYSTEM_ERROR',
+      });
+    };
+    syncBuiltinESMExports();
+  `)}`;
+
+  it('it comments, suggests, accepts and checks as elsewhere, and leaves no lock', () => {
+    const { dir, batchId, ids } = paper();
+    // The paper is open in the desktop app, which has signed its note.
+    const mark = { pid: process.pid, at: new Date().toISOString(), computer: 'another' };
+    fs.writeFileSync(
+      path.join(stateDir(dir), 'editor-buffers.json'),
+      JSON.stringify({ writtenBy: mark, buffers: { [INTRO]: { isDirty: false } } }),
+    );
+    const proposal = path.join(tempDir('palimtex-proposal-'), 'proposal.json');
+    const op = { relPath: INTRO, expectedOriginal: 'canonical source', replacement: 'source' };
+    fs.writeFileSync(
+      proposal,
+      JSON.stringify({ revisions: [{ sourceOps: [op], explanation: 'Shorter' }] }),
+    );
+    const inside = (...args: string[]) => {
+      const answer = data(cliAfter(['--import', NOT_ALLOWED], dir, ...args));
+      const locks = fs.readdirSync(stateDir(dir)).filter((name) => name.endsWith('.lock'));
+      expect([args[0], locks]).toEqual([args[0], []]);
+      return answer;
+    };
+    const about = ['--file', INTRO, '--line', '1', '--body', 'Why?', '--author', 'review-agent'];
+    inside('comments', 'add', ...about, '--actor-kind', 'agent');
+    inside('revisions', 'propose', '--file', proposal, '--author', 'review-agent');
+    expect(inside('batch', 'accept', batchId, '--human-confirm').acceptedRevisionIds).toEqual(ids);
+    expect(inside('status')).toMatchObject({ chainValid: true });
+    expect(inside('verify')).toHaveProperty('findings');
+  });
+});
+
+describe('an entry of the history that was cut off', () => {
+  it('is put aside: the command that did it says so and where, and `status` and `verify` do', () => {
+    const { dir } = paper();
+    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const about = ['--file', INTRO, '--line', '1', '--author', 'sam', '--body'];
+    data(cli(dir, 'comments', 'add', ...about, 'The one that is cut off'));
+    expect(data(cli(dir, 'status'))).not.toHaveProperty('historyProblem');
+    fs.truncateSync(history, fs.statSync(history).size - 40);
+    fs.utimesSync(history, new Date(), new Date(Date.now() - 60_000));
+    const added = data(cli(dir, 'comments', 'add', ...about, 'The next one'));
+    const where = /palimtex\/state\/unfinished-history\/[\d-]+-events\.jsonl/;
+    expect(added.historyProblem).toMatch(where);
+    expect(data(cli(dir, 'status')).historyProblem).toBe(added.historyProblem);
+    expect(data(cli(dir, 'verify')).findings).toContainEqual({
+      severity: 'warning',
+      code: 'TRUNCATED_EVENT_TAIL',
+      message: added.historyProblem,
+    });
+    const [kept] = where.exec(String(added.historyProblem))!;
+    expect(read(dir, kept)).toContain('The one that is cut off');
+    // Said once by the command that did it.
+    expect(data(cli(dir, 'comments', 'add', ...about, 'Another'))).not.toHaveProperty(
+      'historyProblem',
+    );
   });
 });

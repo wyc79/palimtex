@@ -70,6 +70,8 @@ import {
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
+  putAsideFromHistory,
+  putAsideJustNow,
   settingsNotMadeAgain,
   updateProjectRoot,
   discoverRootTex,
@@ -673,10 +675,18 @@ export function createProgram(): Command {
   };
 
   // Stored times stay UTC; each object with one also gets its local day (`localDates`).
+  const printData = (data: unknown): void => {
+    const historyProblem = putAsideJustNow();
+    const answer =
+      historyProblem && typeof data === 'object' && !Array.isArray(data)
+        ? { ...data, historyProblem }
+        : data;
+    printEnvelope(ok(withLocalDates(answer)));
+  };
+
   const runAction = <T>(fn: () => T): void => {
     try {
-      const data = fn();
-      printEnvelope(ok(withLocalDates(data)));
+      printData(fn());
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
@@ -687,8 +697,7 @@ export function createProgram(): Command {
 
   const runAsyncAction = async <T>(fn: () => Promise<T>): Promise<void> => {
     try {
-      const data = await fn();
-      printEnvelope(ok(withLocalDates(data)));
+      printData(await fn());
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
@@ -887,10 +896,12 @@ export function createProgram(): Command {
         }
 
         const settingsProblem = settingsNotMadeAgain(root);
+        const historyProblem = putAsideFromHistory(root);
 
         return {
           rootDir: root,
           ...(settingsProblem ? { settingsProblem } : {}),
+          ...(historyProblem ? { historyProblem } : {}),
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
           layout: layoutStatus(root),

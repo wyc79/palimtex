@@ -29,6 +29,7 @@ import {
   offsetToLineCol,
   placeComments,
   proposeRevisions,
+  putAsideJustNow,
   readCurrentState,
   checkRevisionsAgainstDisk,
   reanchorComment,
@@ -1196,7 +1197,9 @@ export function activate(context: vscode.ExtensionContext): void {
     const key = rootKey(resolved);
     let registry = bufferRegistries.get(key);
     if (!registry) {
-      registry = new EditorBufferRegistry(resolved);
+      // VS Code keeps unsaved text when it is quit; the desktop app does not.
+      const endsWithProgram = vscode.env.uriScheme === 'palimtex';
+      registry = new EditorBufferRegistry(resolved, { endsWithProgram });
       bufferRegistries.set(key, registry);
     }
     return registry;
@@ -1312,6 +1315,9 @@ export function activate(context: vscode.ExtensionContext): void {
           );
         }
       }
+      // What the person just wrote came after an entry that was cut off.
+      const putAside = putAsideJustNow();
+      if (putAside) void vscode.window.showWarningMessage(`PalimTeX: ${putAside}`);
     },
   });
   const provider = new PalimtexDocumentEditorProvider(

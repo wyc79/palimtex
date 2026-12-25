@@ -9,6 +9,7 @@ import {
   readEvents,
   verifyChain,
 } from '../events/index.js';
+import { putAsideFromHistory } from '../events/history-files.js';
 import {
   cleanupPdfArchive,
   keepFailedBuildLog,
@@ -1075,6 +1076,10 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       code: 'TRUNCATED_EVENT_TAIL',
       message: 'Event log has a truncated final line without trailing newline.',
     });
+  }
+  const putAside = putAsideFromHistory(absRoot);
+  if (putAside) {
+    findings.push({ severity: 'warning', code: 'TRUNCATED_EVENT_TAIL', message: putAside });
   }
   const chainCheck = verifyChain(events);
   if (!chainCheck.ok) {

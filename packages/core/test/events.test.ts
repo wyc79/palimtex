@@ -1,13 +1,14 @@
 import { execFileSync, spawn } from 'node:child_process';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
+import nodeFs, * as fs from 'node:fs';
+import nodeOs, * as os from 'node:os';
 import * as path from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import fc from 'fast-check';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LockError,
+  MACHINE_DIR_ENV,
   type HistoryMode,
   type PalimtexEvent,
   canonicalJson,
@@ -17,10 +18,12 @@ import {
   pdfBuildStreamKey,
   projectState,
   readEvents,
+  thisProgram,
   transact,
   verifyChain,
+  verifyProject,
 } from '@palimtex/core';
-import { mendHistoryFile } from '../src/events/history-files.js';
+import { mendHistoryFile, putAsideFromHistory } from '../src/events/history-files.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -451,6 +454,117 @@ describe('event log, locking, and state projector', () => {
   });
 });
 
+describe('whose lock it is, and whether that program has ended', () => {
+  const HOUR = 3_600_000;
+  const machineDir = process.env[MACHINE_DIR_ENV];
+  const uptime = nodeOs.uptime;
+  /** This computer was started so long ago; or that cannot be told, as in an agent's sandbox. */
+  const startedAgo = (ms: number | 'cannot be told') => {
+    nodeOs.uptime = () => {
+      if (typeof ms === 'number') return ms / 1000;
+      throw Object.assign(new Error('A system error occurred: uv_uptime returned EPERM'), {
+        code: 'ERR_SYSTEM_ERROR',
+      });
+    };
+    syncBuiltinESMExports();
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    nodeOs.uptime = uptime;
+    syncBuiltinESMExports();
+    process.env[MACHINE_DIR_ENV] = machineDir;
+  });
+
+  const lockOf = (root: string) => path.join(root, 'palimtex', 'state', 'events.lock');
+  const write = (root: string) =>
+    transact(
+      root,
+      { kind: 'human', name: 'ann' },
+      () => [{ type: 'round.started', payload: { roundId: 'R001' } }],
+      { timeoutMs: 60 },
+    );
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it('one left before the computer was started again is broken, though its number runs', () => {
+    startedAgo(HOUR);
+    const root = makeTempProject();
+    fs.writeFileSync(lockOf(root), JSON.stringify({ ...thisProgram(), at: ago(2 * HOUR) }));
+    expect(write(root)).toHaveLength(1);
+    expect(fs.existsSync(lockOf(root))).toBe(false);
+  });
+
+  it('a program that runs keeps its lock when the clock is changed, either way', () => {
+    startedAgo(HOUR);
+    const now = Date.now;
+    for (const moved of [120_000, -120_000]) {
+      const root = makeTempProject();
+      fs.writeFileSync(lockOf(root), JSON.stringify(thisProgram()));
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + moved);
+      expect(() => write(root), `${moved} ms`).toThrowError(LockError);
+      vi.restoreAllMocks();
+      expect(readEvents(root).events).toEqual([]);
+    }
+  });
+
+  it('one of another computer is never taken for one from before a restart here', () => {
+    startedAgo(48 * HOUR);
+    const root = makeTempProject();
+    // The same program number runs here; the other computer has the same name.
+    process.env[MACHINE_DIR_ENV] = path.join(root, 'the other computer');
+    const there = { ...thisProgram(), at: ago(2 * HOUR) };
+    process.env[MACHINE_DIR_ENV] = machineDir;
+    startedAgo(HOUR);
+    fs.writeFileSync(lockOf(root), JSON.stringify(there));
+    expect(() => write(root)).toThrowError(LockError);
+    // Nor where this computer, or that one, cannot keep a number of its own.
+    const closed = path.join(root, 'main.tex');
+    process.env[MACHINE_DIR_ENV] = closed;
+    const unnamed = { ...thisProgram(), at: ago(2 * HOUR) };
+    for (const [left, folder] of [
+      [there, closed],
+      [unnamed, closed],
+      [unnamed, machineDir],
+    ] as const) {
+      process.env[MACHINE_DIR_ENV] = folder;
+      fs.writeFileSync(lockOf(root), JSON.stringify(left));
+      expect(() => write(root)).toThrowError(LockError);
+    }
+    fs.rmSync(lockOf(root));
+    process.env[MACHINE_DIR_ENV] = closed;
+    expect(write(root)).toHaveLength(1);
+  });
+
+  it('where the start of the computer cannot be read, all works, and no lock is taken by it', () => {
+    startedAgo('cannot be told');
+    const root = makeTempProject();
+    expect(write(root)).toHaveLength(1);
+    expect(fs.existsSync(lockOf(root))).toBe(false);
+    fs.writeFileSync(lockOf(root), JSON.stringify({ ...thisProgram(), at: ago(48 * HOUR) }));
+    expect(() => write(root)).toThrowError(LockError);
+    // One whose program is gone is still broken.
+    fs.writeFileSync(lockOf(root), JSON.stringify({ ...thisProgram(), pid: 999_999 }));
+    expect(write(root)).toHaveLength(1);
+  });
+
+  it('what goes wrong before the lock is taken leaves no empty lock behind', () => {
+    const root = makeTempProject();
+    vi.spyOn(JSON, 'stringify').mockImplementation(() => {
+      throw new Error('made up');
+    });
+    expect(() => write(root)).toThrowError('made up');
+    vi.restoreAllMocks();
+    expect(fs.existsSync(lockOf(root))).toBe(false);
+  });
+
+  it('a lock that stays taken is told in a sentence, without the path of a file', () => {
+    const root = makeTempProject();
+    fs.writeFileSync(lockOf(root), JSON.stringify(thisProgram()));
+    expect(() => write(root)).toThrowError(
+      /^Another program is working on this paper, or was cut off while it did\. Try again in a minute\.$/,
+    );
+  });
+});
+
 describe('a history file cut short: its whole lines are read, and the next entry gets its own', () => {
   const WRITER = { kind: 'human', name: 'ann' } as const;
   const MODES = ['single', 'per-user'] as const;
@@ -592,6 +706,90 @@ describe('a history file cut short: its whole lines are read, and the next entry
     fs.closeSync(fd);
     expect(namesRead(root)).toEqual(['R1', 'R2', 'R4']);
     expect(keptFiles(root).map(String)).toEqual([bytes.toString()]);
+  });
+
+  it('what was put aside is told, by the write that did it too, until nothing of it is missing', () => {
+    for (const mode of MODES) {
+      const { root, file } = paper(mode);
+      for (const name of ['R1', 'R2', 'R3']) write(root, name);
+      const bytes = fs.readFileSync(file);
+      const told = () =>
+        verifyProject(root).findings.filter(({ code }) => code === 'TRUNCATED_EVENT_TAIL');
+      const before = putAsideFromHistory(root);
+      expect([before, told()]).toEqual([undefined, []]);
+      // Only its line end was missing: the entry is in the history, and nothing is.
+      cutTo(file, bytes, bytes.length - 1);
+      write(root, 'R4');
+      expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
+
+      const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
+      const earlier = fs.readdirSync(folder);
+      const whole = fs.readFileSync(file);
+      cutTo(file, whole, whole.length - 40);
+      write(root, 'R5');
+      const kept = fs.readdirSync(folder).find((name) => !earlier.includes(name))!;
+      const said = putAsideFromHistory(root)!;
+      expect(said).toContain(`palimtex/state/unfinished-history/${kept}`);
+      expect(said).toMatch(/^The last entry of the paper’s history was not whole/);
+      expect(told()).toMatchObject([{ severity: 'warning', message: said }]);
+      // Its rest arrives where it was put: its entry is still not in the history.
+      fs.writeFileSync(path.join(folder, kept), whole);
+      expect(putAsideFromHistory(root)).toBe(said);
+      fs.rmSync(path.join(folder, kept));
+      expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
+    }
+  });
+
+  it('on a drive that allows no second name for a file, its rest goes into the kept file too', () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    cutTo(file, bytes, bytes.length - 40);
+    const fd = fs.openSync(file, 'r+');
+    const { linkSync } = nodeFs;
+    nodeFs.linkSync = () => {
+      throw Object.assign(new Error('operation not supported'), { code: 'ENOTSUP' });
+    };
+    syncBuiltinESMExports();
+    try {
+      write(root, 'R4');
+    } finally {
+      nodeFs.linkSync = linkSync;
+      syncBuiltinESMExports();
+    }
+    fs.writeSync(fd, bytes, bytes.length - 40, 40, bytes.length - 40);
+    fs.closeSync(fd);
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R4']);
+    expect(keptFiles(root).map(String)).toEqual([bytes.toString()]);
+  });
+
+  it('on a drive whose clock is behind, it is waited for all the same', () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    // Written just now, by the drive's clock, which is a minute behind.
+    cutTo(file, bytes, bytes.length - 40);
+    const { statSync } = nodeFs;
+    nodeFs.statSync = ((at: fs.PathLike, ...rest: []) => {
+      const stat = statSync(at, ...rest);
+      if (stat && String(at).endsWith('events.lock')) stat.mtimeMs -= 60_000;
+      return stat;
+    }) as typeof statSync;
+    syncBuiltinESMExports();
+    // While it waits, the rest arrives.
+    const wait = vi.spyOn(Atomics, 'wait').mockImplementation(() => {
+      fs.writeFileSync(file, bytes);
+      return 'timed-out';
+    });
+    try {
+      write(root, 'R4');
+    } finally {
+      nodeFs.statSync = statSync;
+      syncBuiltinESMExports();
+      wait.mockRestore();
+    }
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R3', 'R4']);
+    expect(keptFiles(root)).toEqual([]);
   });
 
   it('one that never stops changing is not written to: that is said, and nothing is changed', () => {

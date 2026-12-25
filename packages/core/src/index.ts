@@ -98,6 +98,7 @@ export {
   type ProjectedState,
   type RoundRecord,
 } from './events/index.js';
+export { putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   AGENT_NOTES_DIR,
   AgentNotesError,
@@ -300,9 +301,7 @@ export {
   type PdfNotesErrorCode,
 } from './pdf/native-notes.js';
 export {
-  MACHINE_DIR_ENV,
   UNTRACKED_PDF_VERSIONS_KEPT,
-  machineDataDir,
   recordUntrackedPdfOpened,
   untrackedPdfRecordDir,
   untrackedPdfRecordOf,
@@ -495,6 +494,7 @@ export {
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
 export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
+export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
 export {
   recoverIncompleteTransaction,
   type RecoveryResult,
