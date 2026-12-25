@@ -14,6 +14,7 @@ import {
   proposeRevisions,
   readCurrentState,
   rejectRevision,
+  renderPdfAsync,
   requestAgent,
   updateReviewSettings,
 } from '@palimtex/core';
@@ -543,6 +544,150 @@ describe('T28: a command and the letters of the paper’s files', () => {
     expect(answered()).toMatch(/is not saved as UTF-8, so PalimTeX can show it/);
     expect(readCurrentState(paper).revisions.size).toBe(0);
     expect(read(RESULTS)).toEqual(before);
+  });
+
+  /** What a program saves that takes a file for UTF-8 when it is not. */
+  const misread = (now: Buffer) => Buffer.from(now.toString('utf8'));
+  const inReview = (file: string) =>
+    [...readCurrentState(paper).revisions.values()].filter(
+      ({ status, sourceOps, assetOps }) =>
+        status === 'pending' &&
+        (sourceOps.some((op) => op.relPath === file) ||
+          assetOps.some((op) => op.targetRelPath === file)),
+    );
+
+  it('a word with a letter that was lost is put back, with why; the other file’s change still waits', async () => {
+    save(RESULTS, words);
+    const lost = Buffer.from(words.replace('café', 'caf\uFFFD'));
+    const asked = await runOnce(
+      `${saves(RESULTS, lost)} && printf 'One more.\\n' >> sections/methods.tex`,
+    );
+    expect(asked.state).toBe('done');
+    expect(asked.result).toMatch(
+      /In Review: methods\.tex, REV-001\. What it did to results\.tex was taken back\. .*“caf\uFFFD”/,
+    );
+    expect(read(RESULTS).toString()).toBe(words);
+    expect(inReview(RESULTS)).toEqual([]);
+  });
+
+  it('a picture saved as text is put back, with why; another picture still waits', async () => {
+    const before = read('figures/results.png');
+    const asked = await runOnce(
+      `${saves('figures/results.png', misread(before))} && printf 'a third one' > figures/architecture.png`,
+    );
+    expect(asked.state).toBe('done');
+    expect(asked.result).toMatch(
+      /In Review: architecture\.png, REV-001\. What it did to results\.png was taken back\. .*parts replaced by “\uFFFD”/,
+    );
+    expect(read('figures/results.png')).toEqual(before);
+    expect(inReview('figures/results.png')).toEqual([]);
+  });
+
+  /** What the paper reads that is no LaTeX by its ending; it only names `analysis/other.csv`. */
+  const readToo = {
+    'figures/plot.tikz': '\\node at (0,0) {Le café fermé};\n',
+    'plots/table.csv': 'lieu;état\ncafé;fermé\n',
+    'plots/own.def': '\\def\\lieu{café fermé}\n',
+  };
+  function addFilesItReads(encoding: BufferEncoding = 'utf8'): void {
+    fs.mkdirSync(inPaper('plots'));
+    for (const [file, text] of Object.entries(readToo)) save(file, Buffer.from(text, encoding));
+    const main = read('main.tex').toString();
+    const lines =
+      '\\input{plots/own.def}\n\\input{figures/plot.tikz}\n\\addplot table {plots/table.csv};\n\\texttt{analysis/other.csv}\n';
+    save(
+      'main.tex',
+      main.replace('\\end{document}', () => `${lines}\\end{document}`),
+    );
+    save('analysis/other.csv', 'a;1\n');
+  }
+  const rewrites = (made: (file: string) => Buffer) =>
+    Object.keys(readToo)
+      .map((file, index) => {
+        save(`analysis/made-${index}`, made(file));
+        return `cp analysis/made-${index} ${file}`;
+      })
+      .join(' && ');
+
+  it('a drawing, a table and definitions the paper reads are suggested like its other files', async () => {
+    addFilesItReads();
+    const now = (file: string) =>
+      Buffer.from(readToo[file as keyof typeof readToo].replace('fermé', 'ouvert'));
+    const asked = await runOnce(`${rewrites(now)} && printf 'a;2\\n' > analysis/other.csv`);
+    expect(asked.result).toMatch(/In Review: .*\. It wrote other\.csv\./);
+    expect(answered()).not.toContain('Nothing in the paper’s own files changed');
+    expect(read('analysis/other.csv').toString()).toBe('a;2\n');
+    for (const [file, text] of Object.entries(readToo)) {
+      expect(asked.result).toContain(path.basename(file));
+      expect(read(file).toString(), file).toBe(text);
+      const [made] = inReview(file);
+      expect(made!.sourceOps.map((op) => op.replacement).join(), file).toContain('ouvert');
+      acceptRevisions(paper, ana, [made!.revisionId]);
+      expect(read(file), file).toEqual(now(file));
+    }
+  });
+
+  it('so is one that only a build of the paper shows it reads', async () => {
+    fs.mkdirSync(inPaper('plots'));
+    save('plots/own.def', '\\def\\lieu{closed}\n');
+    const main = read('main.tex').toString();
+    const lines = '\\newcommand{\\from}{plots/own}\n\\input{\\from.def}\n\\begin{document}';
+    save(
+      'main.tex',
+      main.replace('\\begin{document}', () => lines),
+    );
+    const build = await renderPdfAsync(paper);
+    expect(build.ok, build.logTail).toBe(true);
+    const asked = await runOnce("printf '\\\\def\\\\lieu{open}\\n' > plots/own.def");
+    expect(asked.result).toContain('In Review: own.def, REV-001.');
+    expect(read('plots/own.def').toString()).toBe('\\def\\lieu{closed}\n');
+  }, 60_000);
+
+  it('one of them that would lose letters is put back, with why', async () => {
+    addFilesItReads('latin1');
+    save('plots/table.csv', Buffer.from(readToo['plots/table.csv'], 'utf16le'));
+    const before = new Map(Object.keys(readToo).map((file) => [file, read(file)]));
+    const asked = await runOnce(rewrites((file) => misread(before.get(file)!)));
+    for (const [file, bytes] of before) {
+      expect(asked.result).toContain(`What it did to ${path.basename(file)} was taken back.`);
+      expect(read(file), file).toEqual(bytes);
+    }
+    expect(answered()).not.toContain('Nothing in the paper’s own files changed');
+    expect(readCurrentState(paper).revisions.size).toBe(0);
+  });
+
+  it('a long table the paper reads is suggested whole', async () => {
+    addFilesItReads();
+    const long = 'café;1\n'.repeat(30_000);
+    save('plots/table.csv', long);
+    await runOnce("printf 'fermé;2\\n' >> plots/table.csv");
+    expect(inReview('plots/table.csv')[0]!.assetOps).toHaveLength(1);
+    expect(read('plots/table.csv').toString()).toBe(long);
+  });
+
+  it('a table the person accepted for the run stays as accepted, though the paper reads it', async () => {
+    addFilesItReads();
+    pi.say(
+      call('suggest_edits', {
+        summary: 'State',
+        edits: [
+          {
+            file: 'plots/table.csv',
+            original: 'fermé',
+            replacement: 'ouvert',
+            reason: 'It is open.',
+          },
+        ],
+      }),
+      run('cat plots/table.csv', { with_suggestions: ['REV-001'] }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Correct the table and read it.');
+    service.answer((await question('asking')).id, true);
+    await settled(service);
+    expect(suggestion('REV-001')!.status).toBe('accepted');
+    expect(read('plots/table.csv').toString()).toBe('lieu;état\ncafé;ouvert\n');
+    expect(readCurrentState(paper).revisions.size).toBe(1);
   });
 });
 

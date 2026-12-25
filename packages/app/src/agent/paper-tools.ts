@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  decodePaperText,
   fromProjectRel,
   hasProjectConfig,
   isContained,
@@ -874,7 +875,7 @@ function readTextFile(root: string, file: string): string {
   if (size > MAX_FILE_BYTES) throw new TooLarge(`${relPath} is too large to read.`);
   const content = fs.readFileSync(absFile);
   if (content.includes(0)) throw new ToolProblem(`${relPath} is not a text file.`);
-  return content.toString('utf8');
+  return decodePaperText(content).text;
 }
 
 /** Text files for the overview: each by name, but a folder full of data in one line. */

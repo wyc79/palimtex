@@ -6,14 +6,14 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fromProjectRel } from '@palimtex/core';
+import { documentTexts, fromProjectRel, readCurrentState, readPaperText } from '@palimtex/core';
 import { isPicture } from '../shared/open-with.js';
 import { fileKind } from '../shared/project-files.js';
 import type { PaperDto } from '../shared/protocol.js';
 
 const { COPYFILE_FICLONE } = fs.constants;
 
-const isFigure = (file: string) => isPicture(file) || /\.(pdf|eps)$/i.test(file);
+export const isFigure = (file: string) => isPicture(file) || /\.(pdf|eps)$/i.test(file);
 
 const nameOf = (file: string): string =>
   path.posix.basename(file, path.posix.extname(file)).toLowerCase();
@@ -23,10 +23,15 @@ const shownPictures = (paper: PaperDto): Set<string> =>
 
 /**
  * Of the project's files, the paper's: its LaTeX, bibliographies and notes wherever they are, the
- * pictures it shows, and those beside them. Not its documents' own PDFs, which are made anew; nor
- * another format of a picture it shows, which the next step may make that picture from (KF D103).
+ * pictures it shows, and those beside them, and what else it reads, whatever its ending (`read`).
+ * Not its documents' own PDFs, which are made anew; nor another format of a picture it shows, which
+ * the next step may make that picture from (KF D103).
  */
-export function paperFiles(paper: PaperDto, files: readonly string[]): string[] {
+export function paperFiles(
+  paper: PaperDto,
+  files: readonly string[],
+  read: ReadonlySet<string> = new Set(),
+): string[] {
   const shown = shownPictures(paper);
   const folders = new Set([...shown].map((file) => path.posix.dirname(file)));
   folders.delete('.');
@@ -36,11 +41,55 @@ export function paperFiles(paper: PaperDto, files: readonly string[]): string[] 
     (file) =>
       fileKind(file) === 'paper' ||
       shown.has(file) ||
+      (read.has(file) && !own.has(file)) ||
       (isFigure(file) &&
         folders.has(path.posix.dirname(file)) &&
         !own.has(file) &&
         !names.has(nameOf(file))),
   );
+}
+
+/** Commands that only show a name: `\texttt{table.csv}` does not read the table. */
+const SHOWS_ONLY =
+  /^\\(?:text\w*|emph|url|path|href|nolinkurl|verb|file\w*|code|label|ref|cite\w*)$/;
+const NAMED_FILE_RE =
+  /(\\[A-Za-z@]+)?\*?\s*(?:\[[^\]]*\]\s*)*\{\s*([^{}\s,\\]+\.[A-Za-z0-9]{1,8})\s*\}/g;
+
+/**
+ * What the paper's documents read of the project's files, whatever its ending: what they put in
+ * (`\input{plot.tikz}`) and their own packages, what a command names in braces of its own
+ * (`table {data.csv}`, `\verbatiminput{log.txt}`), and what their last builds recorded.
+ */
+export function readByPaper(root: string, files: readonly string[]): Set<string> {
+  const there = new Set(files);
+  const read = new Set<string>();
+  const add = (file: string) => there.has(file) && read.add(file);
+  try {
+    for (const { rootTex, texts, styles } of documentTexts(root)) {
+      const folder = path.posix.dirname(rootTex);
+      for (const file of [...texts, ...styles]) {
+        add(file);
+        for (const [, command, name] of readPaperText(fromProjectRel(root, file)).matchAll(
+          NAMED_FILE_RE,
+        )) {
+          if (command && SHOWS_ONLY.test(command)) continue;
+          for (const from of [folder, path.posix.dirname(file)]) {
+            add(path.posix.normalize(path.posix.join(from, name!)));
+          }
+        }
+      }
+    }
+    const { pdfBuilds, pdfBuildStreams } = readCurrentState(root);
+    for (const { latestBuildId } of pdfBuildStreams.values()) {
+      const build = pdfBuilds.get(latestBuildId);
+      for (const { logicalPath } of build?.sourceInputs ?? []) {
+        add(path.posix.normalize(path.posix.join(build?.compileRootRelPath ?? '.', logicalPath)));
+      }
+    }
+  } catch {
+    // No document to look at, or none that can be read: what its files' endings say has to do.
+  }
+  return read;
 }
 
 /** The paper's pictures that still are the old ones though a file of the same name was written. */

@@ -10,12 +10,14 @@ import {
   acceptRevisions,
   assertLettersKept,
   assertUtf8Files,
+  assertWholeFilesKept,
   buildDiffSourceOps,
   decodePaperText,
   errorMessage,
   formatRevisionDiff,
   fromProjectRel,
   isContained,
+  paperTextTest,
   plural,
   proposeRevisions,
   readCurrentState,
@@ -38,9 +40,11 @@ import { CommandOutput } from './command-output.js';
 import { CLOSING, type Agreed, type ToolResult } from './engine.js';
 import {
   isSamePicture,
+  isFigure,
   KeptFiles,
   oldPictures,
   paperFiles,
+  readByPaper,
   writtenSince,
   type ChangedFile,
 } from './kept-files.js';
@@ -62,6 +66,8 @@ const SHOWN_CHARS = 8000;
 const TOLD_CHARS = 16_000;
 const SHOW_EVERY_MS = 150;
 const MAX_FILES_NAMED = 30;
+/** A table or a drawing the paper reads is suggested line by line up to this size, else whole. */
+const MAX_SHOWN_AS_TEXT = 200_000;
 /** Something it left running may hold its output open after it ended. */
 const WAIT_FOR_OUTPUT_MS = 1000;
 
@@ -98,7 +104,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     notable: true,
     asks: true,
     description:
-      'Run a command on the person’s computer, mainly a script of the project that makes a figure or works out a number. The person sees the exact command and your reason, and it runs only if they say yes; so ask for one run that does the job, not for many small looks. It runs in their own shell, with their programs, and nothing can be typed into it. What it changes in the paper’s own files (LaTeX, bibliography, notes, the figures) is put back and suggested to them instead; new files stay. Not for changing files, installing things nobody asked for, or palimtex.',
+      'Run a command on the person’s computer, mainly a script of the project that makes a figure or works out a number. The person sees the exact command and your reason, and it runs only if they say yes; so ask for one run that does the job, not for many small looks. It runs in their own shell, with their programs, and nothing can be typed into it. What it changes in the paper’s own files (LaTeX, bibliography, notes, the figures, tables and drawings it reads) is put back and suggested to them instead; new files stay. Not for changing files, installing things nobody asked for, or palimtex.',
     parameters: object(
       {
         command: text(
@@ -173,16 +179,18 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     }
     const filesBefore = await options.projectFiles();
     const paper = await options.readPaper();
-    const ofPaper = paperFiles(paper, filesBefore);
-    const kept = new KeptFiles(root, ofPaper);
+    const ofPaper = paperFiles(paper, filesBefore, readByPaper(root, filesBefore));
+    let kept: KeptFiles | undefined;
     const saved = new Set<string>();
     const stopListening = options.onSaved((absFile) =>
       saved.add(toPosix(path.relative(root, absFile))),
     );
     let changed: ChangedFile[] | undefined;
-    const putBack = () => (changed ??= kept.putBack(saved));
+    const putBack = () => kept && (changed ??= kept.putBack(saved));
     try {
       acceptChanges(changes, command, agreed.allowed);
+      // After that: what the person accepts for the run may be a file the paper reads, and stays.
+      kept = new KeptFiles(root, ofPaper);
       const acceptedBefore = acceptedFiles(root);
       const isWritten = writtenSince(root, filesBefore);
       const ended = await runInShell(command, folder, agreed, putBack);
@@ -299,7 +307,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     } finally {
       stopListening();
       putBack();
-      kept.dispose();
+      kept?.dispose();
     }
   }
 
@@ -460,17 +468,22 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
    * different. Throws, in words, when it would damage the file's letters.
    */
   function changeMade(file: string, before: string, now: string): MadeChange | undefined {
-    if (fileKind(file) !== 'paper') {
+    const bytes = fs.readFileSync(now);
+    const was = decodePaperText(fs.readFileSync(before));
+    const is = decodePaperText(bytes);
+    const isText = was.exact && is.exact && !isFigure(file) && bytes.length <= MAX_SHOWN_AS_TEXT;
+    if (fileKind(file) !== 'paper' && !isText) {
+      // Looked at before it is staged: a file refused leaves nothing behind, nor holds back others.
+      const whole = { file, before: fs.readFileSync(before), after: bytes };
+      assertWholeFilesKept([whole], paperTextTest(root));
       return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
     }
     assertUtf8Files(root, [file]);
-    const is = decodePaperText(fs.readFileSync(now));
     if (!is.exact) {
       throw new ToolProblem(
         `The command saved ${file} as something other than UTF-8, so its accented letters cannot be read. A command that writes a file of the paper has to write UTF-8.`,
       );
     }
-    const was = decodePaperText(fs.readFileSync(before));
     const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file) };
     assertLettersKept(root, [change]);
     return change.sourceOps.length > 0 ? change : undefined;
