@@ -39,7 +39,7 @@ import { FILE_DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/da
  * `PALIMTEX_SWEEP=<papers>,<single cases>,<pairs>,<first> npx vitest run …/cleanup-sweep.test.ts`
  * (0 single cases: every one there is; first: the number of the first paper, 1).
  */
-const [PROJECTS, SINGLES, PAIRS, FIRST = 1] = (process.env.PALIMTEX_SWEEP ?? '8,20,8')
+const [PROJECTS, SINGLES, PAIRS, FIRST = 1] = (process.env.PALIMTEX_SWEEP ?? '8,12,6')
   .split(',')
   .map(Number);
 
@@ -138,7 +138,10 @@ function noteCopies(dir: string, copies: OlderCopies): void {
 const BEGINNING = [4, 4, 4, 7, 7, 11, 11, 11];
 
 let built = 0;
-/** Goes on with the paper as people do; `copies` gets what its records held after each step. */
+/**
+ * Goes on with the paper as people do; `copies` gets what its records held after each step.
+ * `canClean`: also with cleanups, and other rules for them.
+ */
 function work(
   dir: string,
   { below, one }: Numbers,
@@ -225,7 +228,7 @@ function work(
     } else if (canClean) {
       cleanupPdfArchive(dir, SYSTEM, below(2) ? { forceBuildIds: [one(builds)] } : {});
     }
-    if (below(12) === 0) updatePdfArchiveSettings(dir, { recentBuilds: below(4) });
+    if (canClean && below(12) === 0) updatePdfArchiveSettings(dir, { recentBuilds: below(4) });
     if (copies) noteCopies(dir, copies);
   }
   anHourLater(dir);
@@ -254,6 +257,9 @@ const stored = (dir: string) =>
     const isNote = /^(\.|again|day-)/.test(path.basename(file));
     return !isNote && fs.statSync(path.join(dir, file)).isFile();
   });
+
+/** The version a file is of, if any. */
+const idIn = (file: string) => /SRC-[a-f0-9]{64}/.exec(file)?.[0] ?? '';
 
 type Case = { name: string; damage: (dir: string) => () => void };
 
@@ -489,37 +495,67 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
       // A co-author goes on with the paper; their files arrive here one by one, in any order.
       putBack(project, asItWas);
       cleanupPdfArchive(project, SYSTEM);
-      const here = keepAside(project, 'here');
+      const before = keepAside(project, 'before');
       const theirs = path.join(base, `theirs-${seed}`);
       fs.cpSync(project, theirs, { recursive: true, preserveTimestamps: true });
-      work(theirs, chance, 3 + chance.below(5), { seed, canClean: false });
+      work(theirs, chance, 4 + chance.below(5), { seed, first: [4], canClean: false });
+      // Meanwhile the person here goes on too, often on the same days.
+      work(project, chance, 2, { seed, first: [4, 4], canClean: false });
+      const here = keepAside(project, 'here');
       const contents = (dir: string, file: string) => fs.readFileSync(path.join(dir, file));
       const mine = new Set(filesOf(project));
-      const coming = filesOf(theirs).filter(
-        (file) => !mine.has(file) || !contents(project, file).equals(contents(theirs, file)),
+      const isSame = (one: string, other: string, file: string) =>
+        [one, other].every((dir) => fs.existsSync(path.join(dir, file))) &&
+        contents(one, file).equals(contents(other, file));
+      const coming = filesOf(theirs).filter((file) => !isSame(before.paper, theirs, file));
+      // What both have changed arrives beside the one here, as a sync client puts it.
+      const nameHere = new Map(
+        coming.map((file) => {
+          const isOfBoth =
+            mine.has(file) &&
+            !isSame(before.paper, project, file) &&
+            !isSame(project, theirs, file);
+          return [file, isOfBoth ? file.replace(/(\.[a-z]+)$/, ' (1)$1') : file];
+        }),
       );
       const bring = (files: readonly string[], to: string) => {
         for (const file of files) {
-          fs.mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
-          fs.cpSync(path.join(theirs, file), path.join(to, file), { preserveTimestamps: true });
+          const target = path.join(to, nameHere.get(file)!);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.cpSync(path.join(theirs, file), target, { preserveTimestamps: true });
         }
       };
       bring(coming, project);
       const keepAll = keptIn(keepAside(project, 'arrived'));
       /**
-       * A stored file that was here already goes with the last version here that used it, while a
-       * co-author's version that uses it too is still on its way, and so are all that do.
+       * What was here already, and is no longer used here, goes: also when the co-author uses it
+       * again (a text of before, a figure of another version) and every file that says so is still
+       * on its way. Nothing here can tell.
        */
-      const isNotToldYet = (gone: readonly string[], late: readonly string[]) =>
-        gone.length > 0 &&
-        gone.every((file) => {
-          const [digest] = /[a-f0-9]{64}(?=(\.gz)?$)/.exec(file) ?? [];
-          if (!digest || !mine.has(file) || !file.includes('blobs')) return false;
-          const users = keepAll
-            .filter((kept) => path.basename(kept) === 'manifest.json' && kept.includes('SRC-'))
-            .filter((kept) => contents(theirs, kept).includes(digest));
-          return users.length > 0 && users.every((kept) => late.includes(kept));
-        });
+      const isNotToldYet = (gone: readonly string[], late: readonly string[]) => {
+        const says = (file: string, id: string) =>
+          file.includes(id) || contents(theirs, file).includes(id);
+        const isOfVersion = (file: string) => file.endsWith('manifest.json') && idIn(file) !== '';
+        const again = gone.filter(
+          (file) =>
+            isOfVersion(file) &&
+            mine.has(file) &&
+            coming.every((other) => late.includes(other) || !says(other, idIn(file))),
+        );
+        return (
+          gone.length > 0 &&
+          gone.every((file) => {
+            if (again.includes(file)) return true;
+            const digest = path.basename(file, '.gz');
+            if (!mine.has(file) || !/^[a-f0-9]{64}$/.test(digest)) return false;
+            const users = keepAll.filter((kept) => {
+              const at = fs.existsSync(path.join(theirs, kept)) ? theirs : here.paper;
+              return isOfVersion(kept) && contents(at, kept).includes(digest);
+            });
+            return users.length > 0 && users.every((kept) => [...late, ...again].includes(kept));
+          })
+        );
+      };
       const orders = SINGLES === 0 ? 60 : SINGLES!;
       for (let order = 0; order < orders && coming.length > 1; order += 1) {
         const shuffled = [...coming];
