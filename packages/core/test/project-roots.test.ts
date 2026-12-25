@@ -21,7 +21,7 @@ import {
   texFileSuggestion,
   verifyProject,
 } from '@palimtex/core';
-import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
+import { SAVE_DRAFT_PREFIX, listShadowTreeSync } from '../src/verify/shadow-tree.js';
 
 const tempDirs: string[] = [];
 
@@ -122,6 +122,14 @@ describe('main and supplementary documents (M1, #9, P5)', () => {
     expect(listShadowTreeSync(root).skippedDirs).toEqual(
       expect.arrayContaining(['submission', 'submissions']),
     );
+  });
+
+  it('builds leave out a file the desktop app is just saving, which is gone before it is copied', () => {
+    const root = makeTwoDocProject();
+    write(root, `src/${SAVE_DRAFT_PREFIX}1a2b3c4d.tmp`, doc('Half a text'));
+    const { files } = listShadowTreeSync(root);
+    expect(files).toContain(path.join('src', 'article.tex'));
+    expect(files.filter((file) => file.includes(SAVE_DRAFT_PREFIX))).toEqual([]);
   });
 
   it('does not set a project up on a root file that does not exist (P5)', () => {
