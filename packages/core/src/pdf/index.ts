@@ -7,6 +7,7 @@ export {
   keepUnrecordedBuildOutput,
   listPdfBuildSummaries,
   planPdfArchiveCleanup,
+  planPdfArchiveCleanupAsync,
   publishPdfBuild,
   readPdfBuildPointer,
   releaseViewerLease,

@@ -715,6 +715,7 @@ export {
   pageCountFromSynctex,
   parseSynctexViewOutput,
   planPdfArchiveCleanup,
+  planPdfArchiveCleanupAsync,
   pdfBuildStreamKey,
   publishPdfBuild,
   readPdfBuildPointer,

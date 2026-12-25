@@ -3,6 +3,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isProcessAlive } from '../events/index.js';
+import {
+  type FileSteps,
+  allLooks,
+  lstatLook,
+  oneLook,
+  readDirLook,
+  readTextLook,
+  realpathLook,
+  runFileSteps,
+  statLook,
+  tryLooks,
+} from '../util/file-steps.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
 
@@ -91,9 +103,10 @@ export interface LeftoverBuildFolder {
   files: number;
 }
 
-function readMarker(dir: string): JobMarker | undefined {
+function* readMarker(dir: string): FileSteps<JobMarker | undefined> {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(dir, JOB_MARKER), 'utf8')) as JobMarker;
+    const text = yield* oneLook(readTextLook(path.join(dir, JOB_MARKER)));
+    const parsed = JSON.parse(text) as JobMarker;
     return typeof parsed.pid === 'number' && typeof parsed.host === 'string' ? parsed : undefined;
   } catch {
     return undefined;
@@ -101,57 +114,52 @@ function readMarker(dir: string): JobMarker | undefined {
 }
 
 /** Newest change time of a folder and the entries directly inside it. */
-function lastTouchedMs(dir: string): number {
-  let newest = fs.statSync(dir).mtimeMs;
-  for (const entry of fs.readdirSync(dir)) {
-    try {
-      newest = Math.max(newest, fs.lstatSync(path.join(dir, entry)).mtimeMs);
-    } catch {
-      // Removed meanwhile.
-    }
-  }
-  return newest;
+function* lastTouchedMs(dir: string): FileSteps<number> {
+  const own = yield* oneLook(statLook(dir));
+  const entries = yield* oneLook(readDirLook(dir));
+  // An entry with no answer was removed meanwhile.
+  const stats = yield* tryLooks(entries.map(({ name }) => lstatLook(path.join(dir, name))));
+  return stats.reduce((newest, stat) => Math.max(newest, stat?.mtimeMs ?? 0), own.mtimeMs);
 }
 
 /** Whether a running build may still use the folder. */
-function inUse(dir: string, nowMs: number): boolean {
-  const marker = readMarker(dir);
+function* inUse(dir: string, nowMs: number): FileSteps<boolean> {
+  const marker = yield* readMarker(dir);
   if (marker && marker.host === os.hostname()) {
     const started = Date.parse(marker.startedAt);
     return isProcessAlive(marker.pid) && nowMs - started < OWNER_MAX_AGE_MS;
   }
   // No marker (older PalimTeX versions) or another computer's build: judge by its age.
-  return nowMs - lastTouchedMs(dir) < UNOWNED_STALE_MS;
+  return nowMs - (yield* lastTouchedMs(dir)) < UNOWNED_STALE_MS;
 }
 
-function measure(dir: string): { bytes: number; files: number } {
+function* measure(dir: string): FileSteps<{ bytes: number; files: number }> {
   let bytes = 0;
   let files = 0;
-  const walk = (current: string): void => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else {
-        try {
-          bytes += fs.lstatSync(full).size;
-          files += 1;
-        } catch {
-          // Removed meanwhile.
-        }
-      }
+  const folders = [dir];
+  for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    const current = folder;
+    const entries = yield* oneLook(readDirLook(current));
+    const inside = (isFolder: boolean) =>
+      entries
+        .filter((entry) => entry.isDirectory() === isFolder)
+        .map(({ name }) => path.join(current, name));
+    folders.push(...inside(true));
+    for (const stat of yield* tryLooks(inside(false).map(lstatLook))) {
+      if (!stat) continue; // Removed meanwhile.
+      bytes += stat.size;
+      files += 1;
     }
-  };
-  walk(dir);
+  }
   return { bytes, files };
 }
 
 /** Child folders of `parent`, or none when it is missing or escapes `containedIn` through a link. */
-function childDirs(parent: string, containedIn: string, filter?: RegExp): string[] {
+function* childDirs(parent: string, containedIn: string, filter?: RegExp): FileSteps<string[]> {
   try {
-    if (!isContained(fs.realpathSync(containedIn), fs.realpathSync(parent))) return [];
-    return fs
-      .readdirSync(parent, { withFileTypes: true })
+    const [outer, inner] = yield* allLooks([realpathLook(containedIn), realpathLook(parent)]);
+    if (!isContained(outer!, inner!)) return [];
+    return (yield* oneLook(readDirLook(parent)))
       .filter((entry) => entry.isDirectory() && (!filter || filter.test(entry.name)))
       .map((entry) => path.join(parent, entry.name))
       .sort();
@@ -160,13 +168,21 @@ function childDirs(parent: string, containedIn: string, filter?: RegExp): string
   }
 }
 
-function leftoverCandidates(absRoot: string): Array<{ dir: string; inProject: boolean }> {
+function* leftoverCandidates(
+  absRoot: string,
+): FileSteps<Array<{ dir: string; inProject: boolean }>> {
   const buildDir = path.join(absRoot, 'palimtex', 'build');
   const tempRoot = tempScratchRoot(absRoot);
   return [
-    ...childDirs(inProjectScratchRoot(absRoot), absRoot).map((dir) => ({ dir, inProject: true })),
-    ...childDirs(buildDir, absRoot, LEGACY_VERIFY_DIR_RE).map((dir) => ({ dir, inProject: true })),
-    ...childDirs(tempRoot, tempRoot).map((dir) => ({ dir, inProject: false })),
+    ...(yield* childDirs(inProjectScratchRoot(absRoot), absRoot)).map((dir) => ({
+      dir,
+      inProject: true,
+    })),
+    ...(yield* childDirs(buildDir, absRoot, LEGACY_VERIFY_DIR_RE)).map((dir) => ({
+      dir,
+      inProject: true,
+    })),
+    ...(yield* childDirs(tempRoot, tempRoot)).map((dir) => ({ dir, inProject: false })),
   ];
 }
 
@@ -179,14 +195,22 @@ export function listLeftoverBuildFolders(
   projectRoot: string,
   now: number = Date.now(),
 ): LeftoverBuildFolder[] {
+  return runFileSteps(leftoverBuildFolderSteps(projectRoot, now));
+}
+
+/** {@link listLeftoverBuildFolders} as file steps (a caller that must not block runs them so). */
+export function* leftoverBuildFolderSteps(
+  projectRoot: string,
+  now: number = Date.now(),
+): FileSteps<LeftoverBuildFolder[]> {
   const absRoot = path.resolve(projectRoot);
   const leftovers: LeftoverBuildFolder[] = [];
-  for (const { dir, inProject } of leftoverCandidates(absRoot)) {
+  for (const { dir, inProject } of yield* leftoverCandidates(absRoot)) {
     try {
-      if (inUse(dir, now)) continue;
+      if (yield* inUse(dir, now)) continue;
       leftovers.push({
         path: inProject ? toPosix(path.relative(absRoot, dir)) : dir,
-        ...measure(dir),
+        ...(yield* measure(dir)),
       });
     } catch {
       // Removed meanwhile.

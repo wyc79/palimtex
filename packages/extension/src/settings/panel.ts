@@ -4,16 +4,20 @@ import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
   type EventActor,
+  type ProjectedState,
+  DEFAULT_COPY_STALL_MS,
+  ProjectFileUnavailableError,
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
-  getPdfArchiveStats,
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
   newSubmissionProfile,
-  planPdfArchiveCleanup,
+  planPdfArchiveCleanupAsync,
   projectRenderDir,
+  projectState,
+  readEvents,
   resolveHistoryMode,
   scanRootCandidates,
   setProjectRoots,
@@ -37,9 +41,13 @@ import {
   initialDocumentChoices,
   rootsFromChoices,
 } from '../root-documents.js';
+import { palimtexOutputChannel } from '../render-progress.js';
+import { timeHandler, timeStep } from '../slow-steps.js';
 import type {
   ArchiveSettingKey,
   PersonalSettingKey,
+  SettingsArchiveCounts,
+  SettingsHostToWebviewMessage,
   SettingsState,
   SettingsWebviewToHostMessage,
 } from './protocol.js';
@@ -51,6 +59,8 @@ export interface SettingsPanelDeps {
   authorFallback: () => string;
   /** Documents or the render folder changed: other views should refresh. */
   onProjectChanged?: (projectRoot: string, renderFolder?: string) => void;
+  /** A stored file that does not answer for this long ends counting (default: as for builds). */
+  stallMs?: number;
 }
 
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
@@ -77,19 +87,51 @@ async function texMissingInApp(): Promise<SettingsState['tex']> {
 const openPanels = new Map<string, vscode.WebviewPanel>();
 /** Shows an open Settings page's state again (e.g. a checkpoint's PDF was built meanwhile). */
 const refreshers = new Map<string, () => void>();
+/** Counts an open Settings page's stored PDFs again, if the person asked for them on it. */
+const recounters = new Map<string, (state?: ProjectedState) => void>();
 
 /** Show the Settings page of `projectRoot` again, if it is open. */
 export function refreshSettingsPanel(projectRoot: string): void {
   refreshers.get(projectRoot)?.();
 }
 
+/**
+ * Stored PDFs or versions changed: numbers the open Settings page of `projectRoot` shows are
+ * counted again, once it is in sight. With `state`, only if its PDFs are not those counted.
+ */
+export function recountSettingsPanel(projectRoot: string, state?: ProjectedState): void {
+  recounters.get(projectRoot)?.(state);
+}
+
+/** Which PDFs a project has: each recorded one, whether it is kept and whether it is pinned. */
+function storedPdfsOf(state: ProjectedState): string {
+  return [...state.pdfBuilds.values()]
+    .map((build) => [build.buildId, build.artifactLifecycle, Boolean(build.pinned)].join(' '))
+    .sort()
+    .join('\n');
+}
+
+/** The archive rules that decide which PDFs and stored versions can be removed. */
+const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+
+/** Why counting stopped, in the page's words; a file that did not download is named in the log. */
+function countProblem(err: unknown, stallMs: number): string {
+  if (!(err instanceof ProjectFileUnavailableError)) return errorMessage(err);
+  palimtexOutputChannel().appendLine(`Settings page counting stored PDFs: ${err.message}`);
+  const what = err.file.includes(`${path.sep}snapshots${path.sep}`)
+    ? 'a stored version'
+    : err.file.endsWith('.pdf')
+      ? 'a stored PDF'
+      : 'a stored file';
+  return `${what} did not download within ${Math.round(stallMs / 1000)} s`;
+}
+
+/** Everything the page shows but what the archive holds, which it shows only when asked. */
 function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
   const roots = listProjectRoots(projectRoot);
   const { choices } = initialDocumentChoices(scanRootCandidates(projectRoot), roots);
   const primary = roots.find((root) => root.role === 'main')?.path;
   const retention = syncArchiveSettings(projectRoot);
-  const stats = getPdfArchiveStats(projectRoot);
-  const plan = planPdfArchiveCleanup(projectRoot);
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
   return {
@@ -108,11 +150,6 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       dailyCanonicalDays: retention.dailyCanonicalDays,
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
-      keptBuilds: stats.retainedBuilds,
-      keptBytes: stats.bytes,
-      removableBuilds: plan.eligibleBuilds.length,
-      removableBytes: plan.eligibleBytes,
-      removableOther: describeOtherLeftovers(plan, retention),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -211,22 +248,111 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   let error: string | undefined;
   let notice: string | undefined;
   let tex: SettingsState['tex'];
-  const post = () => {
+  let closed = false;
+  const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
+
+  // What the archive holds is counted only when the person asks (KF D124), and again after a
+  // change to it or to what is kept; nothing stored is looked at before.
+  let asked = false;
+  let recount = false;
+  let counts: SettingsArchiveCounts = {};
+  let counting: AbortController | undefined;
+  /** The PDFs last counted. */
+  let countedPdfs: string | undefined;
+  /** The rules the page shows. */
+  let rules: ArchiveRetentionSettings | undefined;
+  const otherRules = (now: ArchiveRetentionSettings) =>
+    KEEP_RULES.some((key) => rules?.[key] !== now[key]);
+  const archiveChanged = () => {
+    recount = asked;
+  };
+
+  const show = async (): Promise<void> => {
+    if (closed) return;
     let state: SettingsState;
     try {
-      state = buildState(projectRoot, deps);
+      state = timeStep('Settings page', () => buildState(projectRoot, deps));
     } catch (err) {
       error = errorMessage(err);
+      // The row of a page already shown says why, rather than "Counting…" for good.
+      await countIfDue();
       return;
     }
-    void panel.webview.postMessage({
+    const { archive } = state;
+    if (otherRules(archive)) archiveChanged();
+    rules = archive;
+    if (recount) {
+      // Never old numbers beside a new rule.
+      counting?.abort();
+      counts = { counting: true };
+    }
+    await send({
       type: 'settings.state',
       state: {
         ...state,
+        archive: { ...archive, ...counts },
         ...(tex ? { tex } : {}),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
+    });
+    await countIfDue();
+  };
+
+  /** Nobody sees the numbers of a hidden page: they are counted once it is in sight again. */
+  const countIfDue = async (): Promise<void> => {
+    if (recount && !closed && panel.visible) await count();
+  };
+
+  /** The person asked, or what is stored changed: under the rules the project has now. */
+  const countNow = async (redraw = false): Promise<void> => {
+    recount = true;
+    let changed = redraw;
+    try {
+      changed ||= otherRules(syncArchiveSettings(projectRoot));
+    } catch {
+      // Counting fails for the same reason and says it.
+    }
+    await (changed ? show() : countIfDue());
+  };
+
+  /** Count what the archive holds and put it into the page as it comes, without redrawing it. */
+  const count = async (): Promise<void> => {
+    recount = false;
+    counting?.abort();
+    const run = new AbortController();
+    counting = run;
+    const put = async (next: SettingsArchiveCounts) => {
+      if (run.signal.aborted) return;
+      counts = next;
+      await send({ type: 'settings.archiveCounts', counts });
+    };
+    await put({ counting: true });
+    const stallMs = deps.stallMs ?? DEFAULT_COPY_STALL_MS;
+    await timeHandler('Settings page counting stored PDFs', async () => {
+      let stored: SettingsArchiveCounts = {};
+      try {
+        const { events } = readEvents(projectRoot);
+        const log = { events, state: projectState(events) };
+        countedPdfs = storedPdfsOf(log.state);
+        const plan = await planPdfArchiveCleanupAsync(projectRoot, {
+          log,
+          signal: run.signal,
+          stallMs,
+          onStored: ({ builds, bytes }) => {
+            stored = { keptBuilds: builds, keptBytes: bytes };
+            void put({ ...stored, counting: true });
+          },
+        });
+        await put({
+          ...stored,
+          removableBuilds: plan.eligibleBuilds.length,
+          removableBytes: plan.eligibleBytes,
+          removableOther: describeOtherLeftovers(plan, rules!),
+        });
+      } catch (err) {
+        await put({ ...stored, countError: countProblem(err, stallMs) });
+      }
     });
   };
 
@@ -311,6 +437,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         );
         if (answer !== 'Delete') return;
         deleteCheckpoint(projectRoot, deps.resolveAuthor(), checkpoint.checkpointId);
+        archiveChanged();
         notice = `Deleted the checkpoint “${checkpoint.name}”.`;
         return;
       }
@@ -329,9 +456,19 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
           msg.profile,
         );
         return;
-      case 'settings.cleanUpNow':
-        notice = (await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings'))?.notice;
+      case 'settings.cleanUpNow': {
+        let cancelled = false;
+        try {
+          const result = await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings');
+          cancelled = !result;
+          notice = result?.notice;
+        } finally {
+          // Also after "Nothing to remove." or a cleanup that stopped half-way: the numbers
+          // shown may not be true any more.
+          if (!cancelled) archiveChanged();
+        }
         return;
+      }
       case 'settings.changeRenderFolder': {
         const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
         if (chosen) {
@@ -364,26 +501,44 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   };
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
+    // What an earlier action said goes with the next one.
+    const said = error !== undefined || notice !== undefined;
     error = undefined;
     notice = undefined;
+    if (msg.type === 'settings.countArchive') {
+      asked = true;
+      return countNow(said);
+    }
     try {
       await handle(msg);
     } catch (err) {
       error = errorMessage(err);
     }
-    post();
+    await show();
   });
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('palimtex')) post();
+    if (event.affectsConfiguration('palimtex')) void show();
   });
-  refreshers.set(projectRoot, post);
+  refreshers.set(projectRoot, () => {
+    archiveChanged();
+    void show();
+  });
+  recounters.set(projectRoot, (state) => {
+    if (asked && !(state && storedPdfsOf(state) === countedPdfs)) void countNow();
+  });
+  panel.onDidChangeViewState(() => {
+    if (recount && panel.visible) void countNow();
+  });
   void texMissingInApp().then((missing) => {
     tex = missing;
-    if (missing && openPanels.get(projectRoot) === panel) post();
+    if (missing) void show();
   });
   panel.onDidDispose(() => {
+    closed = true;
+    counting?.abort();
     openPanels.delete(projectRoot);
     refreshers.delete(projectRoot);
+    recounters.delete(projectRoot);
     configSub.dispose();
   });
 }

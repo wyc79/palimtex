@@ -3,6 +3,15 @@ import * as path from 'node:path';
 import { FileNotReadYet, ensureProjectIdentity } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
+import {
+  type FileSteps,
+  existsLook,
+  oneLook,
+  readDirLook,
+  readTextLook,
+  runFileSteps,
+  tryLooks,
+} from '../util/file-steps.js';
 import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
@@ -77,9 +86,9 @@ function pointerPath(root: string, rootTex: string, date: string): string {
   return path.join(dailyVersionsDir(root), rootStorageKey(rootTex), `${date}.json`);
 }
 
-function parsePointer(file: string, date: string): DailyTextVersion | null {
+function parsePointer(text: string, date: string): DailyTextVersion | null {
   try {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8')) as DailyTextVersion;
+    const value = JSON.parse(text) as DailyTextVersion;
     return value.schemaVersion === POINTER_SCHEMA_VERSION &&
       value.date === date &&
       typeof value.rootTex === 'string' &&
@@ -95,23 +104,36 @@ function parsePointer(file: string, date: string): DailyTextVersion | null {
 
 /** Stored daily versions, newest day first; only `rootTex`'s when given. */
 export function listDailyTextVersions(root: string, rootTex?: string): DailyTextVersion[] {
+  return runFileSteps(dailyTextVersionSteps(root, rootTex));
+}
+
+/** {@link listDailyTextVersions} as file steps (a caller that must not block runs them so). */
+export function* dailyTextVersionSteps(
+  root: string,
+  rootTex?: string,
+): FileSteps<DailyTextVersion[]> {
   const dir = dailyVersionsDir(root);
-  if (!fs.existsSync(dir)) return [];
+  if (!(yield* oneLook(existsLook(dir)))) return [];
   const wanted = rootTex === undefined ? undefined : normalizeRootTex(rootTex);
   const folders = wanted
     ? [rootStorageKey(wanted)]
-    : fs
-        .readdirSync(dir, { withFileTypes: true })
+    : (yield* oneLook(readDirLook(dir)))
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name);
   const versions: DailyTextVersion[] = [];
   for (const folder of folders) {
     const folderPath = path.join(dir, folder);
-    if (!fs.existsSync(folderPath)) continue;
-    for (const name of fs.readdirSync(folderPath)) {
-      const date = name.replace(/\.json$/, '');
-      if (!name.endsWith('.json') || !DATE_KEY.test(date)) continue;
-      const pointer = parsePointer(path.join(folderPath, name), date);
+    if (!(yield* oneLook(existsLook(folderPath)))) continue;
+    const dates = (yield* oneLook(readDirLook(folderPath)))
+      .filter(({ name }) => name.endsWith('.json'))
+      .map(({ name }) => name.replace(/\.json$/, ''))
+      .filter((date) => DATE_KEY.test(date));
+    const texts = yield* tryLooks(
+      dates.map((date) => readTextLook(path.join(folderPath, `${date}.json`))),
+    );
+    for (const [index, date] of dates.entries()) {
+      const text = texts[index];
+      const pointer = text === undefined ? null : parsePointer(text, date);
       if (pointer && (wanted === undefined || pointer.rootTex === wanted)) versions.push(pointer);
     }
   }
@@ -240,6 +262,18 @@ export class ProjectFileUnavailableError extends Error {
   }
 }
 
+/** `file` (absolute) sent no data for `stallMs`, named from the project's folder. */
+export function stalledFileError(
+  root: string,
+  file: string,
+  stallMs: number,
+): ProjectFileUnavailableError {
+  return new ProjectFileUnavailableError(
+    file,
+    `${toPosix(path.relative(root, file))} did not download within ${Math.round(stallMs / 1000)} s`,
+  );
+}
+
 /** What a reader does with a file that stalled or is cloud-only. */
 export interface AsyncProjectFileReaderOptions {
   /**
@@ -311,15 +345,12 @@ export class AsyncProjectFileReader {
   private async load(file: string): Promise<void> {
     const key = this.key(file);
     const name = toPosix(path.relative(this.root, file));
-    const seconds = Math.round(this.stallMs / 1000);
     let stamp: string | undefined;
     try {
       // The file's state before reading: a hash of what was read is only reused for that state.
       stamp = fileStamp(await fs.promises.stat(file));
-      const data = await readFileWatched(
-        file,
-        this.stallMs,
-        () => new ProjectFileUnavailableError(file, `${name} did not download within ${seconds} s`),
+      const data = await readFileWatched(file, this.stallMs, () =>
+        stalledFileError(this.root, file, this.stallMs),
       );
       this.data.set(key, { data, stamp });
     } catch (error) {
