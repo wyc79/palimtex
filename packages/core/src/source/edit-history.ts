@@ -272,6 +272,14 @@ export class EditHistory {
     };
   }
 
+  /** The change `step` would be made of stays as it is: it cannot be taken (or brought) back. */
+  forget(step: 'undo' | 'redo'): EditHistory {
+    const last = this.done.at(-1);
+    if (step === 'redo' || !last) return new EditHistory(this.done);
+    const { done } = new EditHistory(this.done.slice(0, -1)).follow(last.changes);
+    return new EditHistory(done, this.undone);
+  }
+
   /**
    * Someone else changed the text: the person's changes move along with their words, and one
    * whose words were changed is forgotten.

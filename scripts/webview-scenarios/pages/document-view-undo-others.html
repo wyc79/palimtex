@@ -1,0 +1,221 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        activeOn,
+        backspace,
+        caretIn,
+        changeText,
+        drawn,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        store,
+        suggestedByAgent,
+        text,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Suggesting while others change the paper and suggest in it, and with whole paragraphs put
+      // in (KF D133). Real keys. Invented content only.
+      await wait(300);
+      const PLAIN =
+        'The first layout cut the wait in half. / Each station was timed over one week.';
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const words = (rev) => rev.sourceOps.map((op) => op.replacement).join(' | ');
+      const stored = (relPath) => activeOn(relPath).map(words);
+
+      scenario(
+        'KF-D133 v56: a pull that changes the paper around one’s suggestions leaves them, typed a moment ago too, and ⌘Z takes back only them',
+        async () => {
+          await loadDoc('d133-v56.tex', text);
+          await select('layout');
+          await type('design');
+          await settleHost();
+          await select('timed');
+          await type('watched');
+          await changeText((all) =>
+            all
+              .replace('The first', 'One first')
+              .replace('Each', 'Every')
+              .replace('one week', 'two weeks'),
+          );
+          const plain =
+            'One first layout cut the wait in half. / Every station was timed over two weeks.';
+          const one = plain.replace('layout', '[-layout-]{+design+}');
+          const both = one.replace('timed', '[-timed-]{+watched+}');
+          isDrawn(both, 'after the pull');
+          await settleHost();
+          isDrawn(both, 'once the host knows');
+          await press('z');
+          isDrawn(one, '⌘Z');
+          await press('z');
+          isDrawn(plain, '⌘Z again');
+          await press('y');
+          isDrawn(one, '⌘Y');
+          await settleHost();
+          check(stored('d133-v56.tex').join() === 'design', `stored: ${stored('d133-v56.tex')}`);
+        },
+      );
+
+      scenario('KF-D133 v66: ⌘Z in Suggesting goes back through saves', async () => {
+        await loadDoc('d133-v66.tex', text);
+        // The text is sent again as it is each time the file is saved.
+        const save = () => changeText((all) => all);
+        await select('layout');
+        await type('design');
+        await save();
+        await settleHost();
+        await save();
+        await select('timed');
+        await type('watched');
+        await save();
+        const one = PLAIN.replace('layout', '[-layout-]{+design+}');
+        const both = one.replace('timed', '[-timed-]{+watched+}');
+        isDrawn(both, 'saved with the last word just typed');
+        await press('z');
+        isDrawn(one, '⌘Z');
+        await save();
+        await press('z');
+        isDrawn(PLAIN, '⌘Z after another save');
+        await save();
+        await press('y');
+        await press('y');
+        isDrawn(both, '⌘Y twice');
+        await settleHost();
+        check(stored('d133-v66.tex').join() === 'design,watched', stored('d133-v66.tex').join());
+      });
+
+      scenario(
+        'KF-D133 v57: ⌘Z after one of one’s suggestions was accepted takes back the other, never the accepted one',
+        async () => {
+          await loadDoc('d133-v57.tex', text);
+          await select('layout');
+          await type('design');
+          await settleHost();
+          await select('timed');
+          await type('watched');
+          await settleHost();
+          await accept(activeOn('d133-v57.tex')[0]);
+          const accepted = PLAIN.replace('layout', 'design');
+          isDrawn(accepted.replace('timed', '[-timed-]{+watched+}'), 'accepted');
+          await press('z');
+          isDrawn(accepted, '⌘Z');
+          await press('z');
+          isDrawn(accepted, 'a ⌘Z too many');
+        },
+      );
+
+      scenario(
+        'KF-D133 v58: a paragraph put in after others’ and one’s own suggestions is stored by itself, stays in the text, and ⌘Z takes it back',
+        async () => {
+          await loadDoc('d133-v58.tex', text);
+          const agents = await suggestedByAgent(['one week', 'two weeks']);
+          await caretIn('cut the', 'cut'.length);
+          await type(' nearly');
+          await settleHost();
+          await caretIn('in half.', 'in half.'.length);
+          await pressKey('Enter');
+          await type('Then it held.');
+          await settleHost();
+          const paragraph = PLAIN.replace('one week', '[-one week-]{+two weeks+}').replace(
+            'cut',
+            'cut{+ nearly+}',
+          );
+          const withIt = (put) => paragraph.replace('half.', `half. / {+${put}+}`);
+          isDrawn(withIt('Then it held.'), 'once stored');
+          check(agents.status === 'pending', `the agent’s suggestion is ${agents.status}`);
+          const expected = ['two weeks', ' nearly', '\n\nThen it held.'];
+          check(
+            visible(stored('d133-v58.tex')) === visible(expected),
+            `stored: ${visible(stored('d133-v58.tex'))}`,
+          );
+          // Typing goes on in it, also after something else came in.
+          await suggestedByAgent(['Each', 'Every']);
+          await type(' Mostly.');
+          await settleHost();
+          isDrawn(
+            withIt('Then it held. Mostly.').replace('Each', '[-Each-]{+Every+}'),
+            'typed on, once stored',
+          );
+          const agentsToo = paragraph.replace('Each', '[-Each-]{+Every+}');
+          for (let i = 0; i < 3 && drawn() !== agentsToo; i++) await press('z');
+          isDrawn(agentsToo, '⌘Z until the paragraph is gone');
+          await settleHost();
+          isDrawn(agentsToo, 'once the host knows');
+          await press('z');
+          await settleHost();
+          check(stored('d133-v58.tex').join() === 'two weeks,Every', stored('d133-v58.tex').join());
+          check(agents.status === 'pending', `the agent’s suggestion is ${agents.status}`);
+        },
+      );
+
+      scenario(
+        'KF-D133 v59: the host hears that ⌘Z took a suggestion back, not of one deleted by hand',
+        async () => {
+          await loadDoc('d133-v59.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('now ');
+          await settleHost();
+          const [undone] = activeOn('d133-v59.tex');
+          await press('z');
+          await settleHost();
+          check(undone.status === 'rejected' && undone.takenBack, `undone: ${undone.takenBack}`);
+          await caretIn('layout cut', 'layout '.length);
+          await type('so');
+          await settleHost();
+          const [deleted] = activeOn('d133-v59.tex');
+          await backspace(2);
+          await settleHost();
+          check(deleted.status === 'rejected' && !deleted.takenBack, 'deleted, said to be undone');
+          isDrawn(PLAIN, 'at the end');
+        },
+      );
+
+      scenario(
+        'KF-D133 v61: a paragraph cut in two is one suggestion, its words with others’ suggestions as they were, and ⌘Z joins it',
+        async () => {
+          await loadDoc('d133-v61.tex', text);
+          await suggestedByAgent(['wait', 'queue']);
+          await caretIn('layout cut', 'layout'.length);
+          await pressKey('Enter');
+          await settleHost();
+          const cut = 'The first layout /  cut the [-wait-]{+queue+} in half.';
+          check(drawn().startsWith(cut), drawn());
+          await suggestedByAgent(['in half', 'by half']);
+          check(drawn().startsWith(cut.replace('in half', '[-in half-]{+by half+}')), drawn());
+          await press('z');
+          await settleHost();
+          isDrawn(
+            PLAIN.replace('wait in half', '[-wait-]{+queue+} [-in half-]{+by half+}'),
+            'after ⌘Z',
+          );
+          const open = [...store.values()].filter((rev) => rev.status === 'pending');
+          check(open.map(words).join() === 'queue,by half', open.map(words).join());
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

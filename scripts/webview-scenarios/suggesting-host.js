@@ -4,7 +4,9 @@
  * order or at once), and the text typed, selected and read as a person does. Load
  * suggesting-host-inbox.js before the bundle: it keeps what the view sends.
  */
-const { check, clearPosted, wait } = window;
+import { rebaseOp } from '/core/source/ops.js';
+
+const { check, clearPosted, pressKey, typeKeys, wait } = window;
 
 export const NBSP = '\u00a0';
 
@@ -45,6 +47,7 @@ export const applySync = (msg) => {
   for (const item of msg.ops) {
     if (item.action === 'reject') {
       settle(item.revisionId, 'rejected');
+      store.get(item.revisionId).takenBack = item.takenBack === true;
       continue;
     }
     if (item.action === 'supersede') {
@@ -61,6 +64,61 @@ export const stateUpdate = (revisions = snapshot()) => ({
   revisions,
 });
 export const deliver = (msg) => window.postMessage(msg, '*');
+let shown = { relPath: '', text: '' };
+const loadMessage = () => ({
+  type: 'document.load',
+  ...shown,
+  baseSha256: 'x',
+  mode: 'suggesting',
+  viewMode: 'redline',
+  outline: [],
+  comments: [],
+  revisions: snapshot(),
+});
+/** The file is another text now: open suggestions on it follow their words, as core moves them. */
+export const changeText = async (change) => {
+  shown = { ...shown, text: change(shown.text) };
+  for (const rev of store.values()) {
+    if (!isActive(rev) || rev.sourceOps[0]?.relPath !== shown.relPath) continue;
+    const ops = rev.sourceOps.map((op) => rebaseOp(shown.text, op).op);
+    if (ops.every(Boolean)) rev.sourceOps = ops;
+    else rev.status = 'conflicting';
+  }
+  deliver(loadMessage());
+  await wait(200);
+};
+/** Accepted in the review list: its words are the file's. */
+export const accept = async (rev) => {
+  rev.status = 'accepted';
+  await changeText((text) =>
+    [...rev.sourceOps]
+      .sort((a, b) => b.from - a.from)
+      .reduce((all, op) => all.slice(0, op.from) + op.replacement + all.slice(op.to), text),
+  );
+};
+/** An agent's suggestion comes in: each `words` of the file to be the other. */
+export const suggestedByAgent = async (...changes) => {
+  const sourceOps = changes.map(([words, replacement], i) => {
+    const from = shown.text.indexOf(words);
+    const to = from + words.length;
+    return {
+      opId: `OP-agent-${revSeq}-${i}`,
+      kind: 'replace',
+      relPath: shown.relPath,
+      from,
+      to,
+      expectedOriginal: words,
+      replacement,
+      baseSha256: 'x',
+      contextPrefix: shown.text.slice(Math.max(0, from - 40), from),
+      contextSuffix: shown.text.slice(to, to + 40),
+    };
+  });
+  const [rev] = propose([{ sourceOps }], 'agent');
+  deliver(stateUpdate());
+  await wait(300);
+  return rev;
+};
 /** Take the syncs Document View sent and the host has not read yet. */
 export const takeSyncs = () => {
   const syncs = window.__hostInbox.filter((m) => m.type === 'suggest.sync');
@@ -92,6 +150,16 @@ export const settleHost = async () => {
     for (const sync of syncs) for (const msg of answer(sync)) deliver(msg);
   }
 };
+/** A host that answers each sync `delay` ms after it came, until the function given back is called. */
+export const answerAfter = (delay) => {
+  const timer = setInterval(() => {
+    for (const sync of takeSyncs())
+      setTimeout(() => {
+        for (const msg of answer(sync)) deliver(msg);
+      }, delay);
+  }, 10);
+  return () => clearInterval(timer);
+};
 /** Show U+00A0 in failure messages (it prints like a space). */
 export const visible = (value) => JSON.stringify(value).replace(/\u00a0/g, '<U+00A0>');
 export const allSent = [];
@@ -107,18 +175,28 @@ export const loadDoc = async (relPath, text, revisions = []) => {
   recordSent();
   clearPosted();
   window.__hostInbox.length = 0;
-  deliver({
-    type: 'document.load',
-    relPath,
-    text,
-    baseSha256: 'x',
-    mode: 'suggesting',
-    viewMode: 'redline',
-    outline: [],
-    comments: [],
-    revisions: snapshot(),
-  });
+  shown = { relPath, text };
+  deliver(loadMessage());
   await wait(400);
+};
+/** Select words of one paragraph, as a drag over them does. */
+export const select = async (words) => {
+  await caretIn(words, 0);
+  for (let i = 0; i < words.length; i++) getSelection().modify('extend', 'forward', 'character');
+  await wait(60);
+  check(getSelection().toString() === words, `selected ${getSelection()}`);
+};
+/** The text with what is struck in [-…-], what is put in in {+…+}, and paragraphs apart by /. */
+export const drawn = () => {
+  const copy = editor().cloneNode(true);
+  for (const el of copy.querySelectorAll('.palimtex-rev-del')) {
+    if (el.textContent) el.textContent = `[-${el.textContent}-]`;
+  }
+  for (const el of copy.querySelectorAll('.palimtex-rev-ins'))
+    el.textContent = `{+${el.textContent}+}`;
+  return [...copy.children]
+    .map((el) => el.textContent.replace(/\+\}\{\+/g, '').replace(/-\]\[-/g, ''))
+    .join(' / ');
 };
 /** Put the caret in the text node holding `find`, `at` characters into it. */
 export const caretIn = async (find, at, root = editor()) => {
@@ -139,18 +217,19 @@ export const caretIn = async (find, at, root = editor()) => {
   }
   throw new Error(`text not found: ${find}`);
 };
-/** Type as a keyboard does: one character at a time through the browser's editing. */
-export const type = async (text) => {
-  for (const ch of text) {
-    document.execCommand('insertText', false, ch);
+/** Type with the keys of a keyboard. */
+export const type = (text) => typeKeys(text, 40);
+export const backspace = async (count = 1) => {
+  for (let i = 0; i < count; i++) {
+    await pressKey('Backspace');
     await wait(40);
   }
 };
-export const backspace = async (count) => {
-  for (let i = 0; i < count; i++) {
-    document.execCommand('delete');
-    await wait(40);
-  }
+/** Press a key with ⌘ in the text; false when it was left to the window. */
+export const press = async (key, shift = false) => {
+  const taken = await pressKey(key, { mod: true, shift });
+  await wait(40);
+  return taken;
 };
 export const activeOn = (relPath) =>
   [...store.values()].filter(

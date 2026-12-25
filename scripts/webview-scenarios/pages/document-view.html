@@ -72,11 +72,11 @@
           kind: 'replace',
           from,
           to,
-          expected: 'details',
+          expectedOriginal: 'details',
           replacement: 'more',
           baseSha256: 'x',
-          contextBefore: '',
-          contextAfter: '',
+          contextPrefix: '',
+          contextSuffix: '',
         };
       })();
       const revision = {
@@ -114,7 +114,7 @@
             kind: 'insert',
             from: citeAt,
             to: citeAt,
-            expected: '',
+            expectedOriginal: '',
             replacement: ' \\cite{alpha2019}',
           },
         ],
@@ -126,7 +126,7 @@
           ...revision,
           revisionId: id,
           status,
-          sourceOps: [{ ...op, opId: `op-${id}`, from, to, expected: find, replacement }],
+          sourceOps: [{ ...op, opId: `op-${id}`, from, to, expectedOriginal: find, replacement }],
         };
       };
       const settledRevisions = [

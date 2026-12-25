@@ -236,6 +236,40 @@
       );
 
       scenario(
+        'KF-D133 v65: words copied in a paper keep their math and citations in an Edit box, rich or Raw LaTeX',
+        async () => {
+          button(revisionCard('REV-002'), 'Edit').click();
+          await wait(30);
+          const box = amendIn(revisionCard('REV-002'));
+          const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
+          const clipboard = (kind, clipboardData, at = rich) => {
+            const event = { clipboardData, bubbles: true, cancelable: true };
+            at.dispatchEvent(new ClipboardEvent(kind, event));
+            return clipboardData;
+          };
+          rich.focus();
+          getSelection().selectAllChildren(rich.querySelector('p'));
+          await wait(60);
+          const data = clipboard('copy', new DataTransfer());
+          check(data.getData('text/plain') === 'a $t^2$ term', data.getData('text/plain'));
+          getSelection().collapseToEnd();
+          await wait(60);
+          clipboard('paste', data);
+          await wait(60);
+          button(box, 'Raw LaTeX').click();
+          const raw = box.querySelector('textarea.ptx-doc-snippet-raw');
+          check(raw.value === 'a $t^2$ terma $t^2$ term', `pasted: ${raw.value}`);
+          raw.focus();
+          raw.setSelectionRange(0, raw.value.length);
+          data.setData('text/plain', 'the words alone');
+          clipboard('paste', data, raw);
+          check(raw.value === 'a $t^2$ term', `pasted in Raw LaTeX: ${raw.value}`);
+          button(revisionCard('REV-002'), 'Close Edit').click();
+          await wait(30);
+        },
+      );
+
+      scenario(
         'D6 v8: an Edit box keeps its unsaved text and focus through a state update; Escape closes it, and so does the suggestion being settled',
         async () => {
           clearPosted();

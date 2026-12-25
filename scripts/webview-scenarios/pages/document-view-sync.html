@@ -38,8 +38,8 @@
       } from './suggesting-host.js';
       // Document View Suggesting while the extension host answers slowly (known failure D9 in
       // docs/known-failures.md): one typed word gives one suggestion with the word once, and
-      // spaces typed in the browser are stored as spaces, not U+00A0. Typing goes through the
-      // browser's own editing (execCommand), as a keyboard does. Invented content only.
+      // spaces typed in the browser are stored as spaces, not U+00A0. Typing is a keyboard's.
+      // Invented content only.
       await wait(300);
       scenario(
         'D9 (original): a word typed mid-sentence while the host is frozen is stored once',

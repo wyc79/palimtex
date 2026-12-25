@@ -26,51 +26,24 @@
         editor,
         loadDoc,
         caretIn,
+        select,
         type,
+        backspace,
+        press,
+        drawn,
+        suggestedByAgent,
         activeOn,
         text,
       } from './suggesting-host.js';
 
       await wait(300);
-      // The basic keys in Suggesting (KF D133): a change is taken back also once the host has
-      // stored it, which gives its words the suggestion's number.
-      const select = async (words) => {
-        await caretIn(words, 0);
-        getSelection().modify('extend', 'forward', 'character');
-        for (let i = 1; i < words.length; i++)
-          getSelection().modify('extend', 'forward', 'character');
-        await wait(60);
-        check(getSelection().toString() === words, `selected ${getSelection()}`);
+      // The basic keys in Suggesting (KF D133), pressed as a keyboard does: a change is taken
+      // back also once the host has stored it.
+      /** The first paragraph as drawn. */
+      const isDrawn = (expected, when) => {
+        const [first] = drawn().split(' / ');
+        check(first === expected, `${when}: ${visible(first)}, not ${visible(expected)}`);
       };
-      /** Press a key with ⌘ (Ctrl elsewhere) in the text; false when it was left to the window. */
-      const press = async (key, shift = false) => {
-        const mac = /Mac/.test(navigator.platform);
-        const event = new KeyboardEvent('keydown', {
-          key,
-          code: `Key${key.toUpperCase()}`,
-          keyCode: key.toUpperCase().charCodeAt(0),
-          metaKey: mac,
-          ctrlKey: !mac,
-          shiftKey: shift,
-          bubbles: true,
-          cancelable: true,
-        });
-        editor().dispatchEvent(event);
-        await wait(40);
-        return event.defaultPrevented;
-      };
-      /** The first paragraph with what is struck in [-…-] and what is put in in {+…+}. */
-      const drawn = () => {
-        const copy = editor().querySelector('p').cloneNode(true);
-        for (const el of copy.querySelectorAll('.palimtex-rev-del')) {
-          if (el.textContent) el.textContent = `[-${el.textContent}-]`;
-        }
-        for (const el of copy.querySelectorAll('.palimtex-rev-ins'))
-          el.textContent = `{+${el.textContent}+}`;
-        return copy.textContent.replace(/\+\}\{\+/g, '').replace(/-\]\[-/g, '');
-      };
-      const isDrawn = (expected, when) =>
-        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
       const FIRST = 'The first layout cut the wait in half.';
 
       scenario(
@@ -78,7 +51,7 @@
         async () => {
           await loadDoc('d133-v11.tex', text);
           await select('first ');
-          document.execCommand('delete');
+          await backspace();
           await settleHost();
           isDrawn('The [-first -]layout cut the wait in half.', 'struck and stored');
           check(await press('z'), '⌘Z was left to the menu');
@@ -116,30 +89,7 @@
           await caretIn('layout cut', 'layout '.length);
           await type('here ');
           await settleHost();
-          const at = text.indexOf('in half');
-          propose(
-            [
-              {
-                sourceOps: [
-                  {
-                    opId: 'OP-agent',
-                    kind: 'replace',
-                    relPath: 'd133-v13.tex',
-                    from: at,
-                    to: at + 7,
-                    expectedOriginal: 'in half',
-                    replacement: 'by half',
-                    baseSha256: 'x',
-                    contextPrefix: '',
-                    contextSuffix: '',
-                  },
-                ],
-              },
-            ],
-            'agent',
-          );
-          deliver(stateUpdate());
-          await wait(300);
+          await suggestedByAgent(['in half', 'by half']);
           const both = 'The first layout {+here +}cut the wait [-in half-]{+by half+}.';
           const agents = 'The first layout cut the wait [-in half-]{+by half+}.';
           isDrawn(both, 'the agent’s suggestion came in');
@@ -203,6 +153,37 @@
       );
 
       scenario(
+        'KF-D133 v64: words copied from a passage leave out what is struck in it',
+        async () => {
+          await loadDoc('d133-v64.tex', text);
+          await select('first');
+          await type('last');
+          await settleHost();
+          const clipboard = (kind, clipboardData) => {
+            const event = { clipboardData, bubbles: true, cancelable: true };
+            editor().dispatchEvent(new ClipboardEvent(kind, event));
+            return clipboardData;
+          };
+          await caretIn('The ', 0);
+          for (let i = 0; i < 'The firstlast layout'.length; i++)
+            getSelection().modify('extend', 'forward', 'character');
+          await wait(60);
+          const data = clipboard('copy', new DataTransfer());
+          check(data.getData('text/plain') === 'The last layout', data.getData('text/plain'));
+          await caretIn('one week.', 'one week.'.length);
+          clipboard('paste', data);
+          await settleHost();
+          const [, second] = drawn().split(' / ');
+          const expected = 'Each station was timed over one week.{+The last layout+}';
+          check(second === expected, `pasted: ${visible(second)}`);
+          await press('z');
+          await press('z');
+          isDrawn(FIRST, 'after ⌘Z twice');
+          await settleHost();
+        },
+      );
+
+      scenario(
         'KF-D133 v35: ⌘Z takes back a citation chosen in the picker, before what was typed earlier',
         async () => {
           await loadDoc('d133-v35.tex', text);
@@ -237,9 +218,7 @@
           await caretIn('wait in', 'wait '.length);
           await type('\\');
           for (const key of ['c', 'i', 't', 'e', 'Enter']) {
-            document.activeElement.dispatchEvent(
-              new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
-            );
+            await pressKey(key);
             await wait(60);
           }
           document.querySelector('.palimtex-picker-item-title').click();

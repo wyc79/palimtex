@@ -78,7 +78,7 @@ export function makeOp(
   return {
     opId: `OP-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     relPath,
-    baseSha256: sha256Pure(text),
+    baseSha256: textHash(text),
     from,
     to,
     expectedOriginal: text.slice(from, to),

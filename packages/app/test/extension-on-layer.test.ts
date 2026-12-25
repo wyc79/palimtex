@@ -240,6 +240,21 @@ describe('the extension on the app layer', () => {
         });
         return applyOps(text, ops);
       },
+      /** Send what is suggested, as the view does, and wait for the answer. */
+      async sync(...ops: object[]) {
+        editId += 1;
+        const syncId = `sync-${editId}`;
+        send({ type: 'suggest.sync', syncId, ops });
+        type Reply = { type: string; syncId?: string } & Record<
+          'created' | 'settled',
+          { revisionId: string }[]
+        >;
+        const reply = await waitForNote(WorkbenchMethods.webviewPost, (p) => {
+          const message = p.message as Reply;
+          return p.id === id && message.type === 'suggest.synced' && message.syncId === syncId;
+        });
+        return reply.message as Reply;
+      },
     };
   }
 
@@ -638,4 +653,25 @@ describe('the extension on the app layer', () => {
       ]),
     );
   });
+
+  it('KF-D133 v67: a suggestion ⌘Z took back is as if never made; one rejected is in the record', async () => {
+    const start = 'The slow kettle boiled.\n';
+    const { sync } = await editingView('suggested.tex', start);
+    const suggest = (words: string, now: string) => {
+      const from = start.indexOf(words);
+      const op = makeOp(start, 'suggested.tex', from, from + words.length, now, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Suggested' }];
+      return { action: 'propose', batchName: 'Suggesting edit', revisions };
+    };
+    const { created } = await sync(suggest('slow', 'old'), suggest('boiled', 'sang'));
+    const [undone, deleted] = created.map(({ revisionId }) => revisionId);
+    const { settled } = await sync(
+      { action: 'reject', revisionId: undone, reason: 'Reverted', takenBack: true },
+      { action: 'reject', revisionId: deleted, reason: 'Reverted' },
+    );
+    expect(settled.map(({ revisionId }) => revisionId)).toEqual([undone, deleted]);
+    const { revisions } = readCurrentState(folder);
+    expect(revisions.has(undone!)).toBe(false);
+    expect(revisions.get(deleted!)?.status).toBe('rejected');
+  }, 60_000);
 });

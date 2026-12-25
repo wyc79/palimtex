@@ -25,7 +25,6 @@ import {
   findIncludeGraphics,
   formatCitationDisplay,
   isActionableComment,
-  isActiveRevision,
   isProposedRevision,
   joinInsertions,
   makeOp,
@@ -102,6 +101,7 @@ import {
 import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
+  placesOf,
   projectLatexToDoc,
 } from './projection.js';
 import type {
@@ -118,21 +118,13 @@ import {
   buildSuggestionDecorations,
   isDrawnRevision,
 } from './structural-decorations.js';
+import { type HostText, SuggestedText } from './suggested-text.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
-  applyPendingInsertRange,
-  extractTrackedRuns,
-  hasStaleTrackChangesInDoc,
-  hydrateInlineRevisionsIntoDoc,
-  isHydratableInlineRevision,
   patchRevisionIdsOnMarks,
-  planSuggestingSync,
-  redrawKeepingHistory,
   rewriteSuggestingTransaction,
-  runHistory,
   trackChangesMetaKey,
-  trackChangesPatchMetaKey,
 } from './track-changes.js';
 
 /** Letters typed or deleted: undone together with those just before (KF D133). */
@@ -1524,21 +1516,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   }
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  let hydratedRevisionIds = new Set<string>();
   /** One suggestion sync with the host at a time, ended only by its own reply (D9). */
   const syncTracker = new SuggestSyncTracker();
 
-  const getActiveRelPathRevIds = (): Set<string> => {
-    const ids = new Set<string>();
-    if (!currentRelPath) return ids;
-    for (const r of currentRevisions) {
-      if (isActiveRevision(r) && r.sourceOps.some((op) => op.relPath === currentRelPath)) {
-        ids.add(r.revisionId);
-      }
-    }
-    return ids;
-  };
-  let imeCompStartPos: number | null = null;
+  /** The text words from an input method began in, until they are marked and sent. */
+  let composedIn: EditorState | null = null;
   const ime = createImeCompositionGuard();
   const cmdController = new CommandCompositionController({
     mode: currentMode,
@@ -1633,11 +1615,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
   /** ⌘Z and ⌘Y in the text: one change taken back, or brought back. */
   const changeBack = (step: 'undo' | 'redo') => {
     if (currentMode === 'suggesting') {
-      runHistory(
-        step,
-        () => view.state,
-        (tr) => view.dispatch(tr),
-      );
+      const before = view.state.doc;
+      const doc = suggested.changeBack(step);
+      if (!doc) return;
+      currentProj = suggested.proj;
+      showDoc(doc, before.content.findDiffEnd(doc.content)?.b);
+      view.dispatch(view.state.tr.scrollIntoView());
+      suggestSoon();
     } else if (currentMode === 'editing') {
       const done = editHistory[step]();
       if (!done) return;
@@ -1681,8 +1665,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
     }
   };
-  /** Edits suggested from here beside the text (a citation picked): drawn once the host has them. */
-  const suggestedHere = new Set<string>();
 
   const openCommandParameterEditor = (
     cmd: LatexCommandDef,
@@ -2340,7 +2322,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         init(_cfg, state) {
           return buildSuggestionDecorations(
             state.doc,
-            currentRevisions,
+            shownRevisions(),
             currentViewMode,
             currentProj,
             currentRelPath || undefined,
@@ -2349,7 +2331,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             previewCommentRange,
             currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
             renderSuggestionContent,
-            hydratedRevisionIds,
+            idsInText(),
             resolveFigureImage,
             currentCorrections,
           ).decorationSet;
@@ -2358,7 +2340,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           if (tr.docChanged || tr.getMeta(suggestionPluginKey)) {
             return buildSuggestionDecorations(
               newState.doc,
-              currentRevisions,
+              shownRevisions(),
               currentViewMode,
               currentProj,
               currentRelPath || undefined,
@@ -2367,7 +2349,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               previewCommentRange,
               currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
               renderSuggestionContent,
-              hydratedRevisionIds,
+              idsInText(),
               resolveFigureImage,
               currentCorrections,
             ).decorationSet;
@@ -2383,97 +2365,70 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }),
   ];
 
-  const showsSameWords = (a: PMNode, b: PMNode): boolean => {
-    const words = (doc: PMNode) => doc.textBetween(0, doc.content.size, '\n', '\ufffc');
-    return a.content.size === b.content.size && words(a) === words(b);
-  };
-
-  /** The text the view shows its suggestions in, while undo can go back in it. */
-  let suggestingIn: { relPath: string; source: string } | null = null;
-
-  /** Where the cursor is in the text the page was drawn from. */
-  const cursorInSource = (): number | undefined => {
-    if (!currentRelPath) return undefined;
-    const { from, to } = view.state.selection;
-    const { doc } = view.state;
-    return resolveSelectionToSourceRange(currentProj, currentSource, currentRelPath, from, to, doc)
-      ?.to;
-  };
-
-  const rebuildEditorView = (targetSourceOffset?: number) => {
+  /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
+  const showDoc = (doc: PMNode, cursor?: number) => {
     const prevScrollTop = editorPane.scrollTop;
     const hadFocus = view.hasFocus();
-    let desiredSourceOffset = targetSourceOffset ?? cursorInSource();
-
-    currentProj = projectLatexToDoc(currentSource);
-    let initialDoc = currentProj.doc;
-    const drawnBefore = hydratedRevisionIds;
-    if (currentMode === 'suggesting' && currentRelPath && !currentProj.isEmptyPlaceholder) {
-      const hydrated = hydrateInlineRevisionsIntoDoc(
-        currentSource,
-        currentRelPath,
-        currentProj,
-        currentRevisions,
-      );
-      initialDoc = hydrated.doc;
-      hydratedRevisionIds = hydrated.hydratedRevisionIds;
-    } else {
-      hydratedRevisionIds = new Set<string>();
-    }
-
-    // The same text drawn with other suggestions keeps what ⌘Z can take back, and the cursor.
-    const sameText =
-      currentMode === 'suggesting' &&
-      suggestingIn?.source === currentSource &&
-      suggestingIn.relPath === currentRelPath;
-    suggestingIn =
-      currentMode === 'suggesting' ? { relPath: currentRelPath, source: currentSource } : null;
-    const redrawn = sameText ? redrawKeepingHistory(view.state, initialDoc) : null;
-    // Only the person's own citation came in: a change of theirs like any other, for ⌘Z too.
-    const added = [...hydratedRevisionIds].filter((id) => !drawnBefore.has(id));
-    const own =
-      added.length === 1 &&
-      [...drawnBefore].every((id) => hydratedRevisionIds.has(id)) &&
-      currentRevisions
-        .find((rev) => rev.revisionId === added[0])
-        ?.sourceOps.every((op) => suggestedHere.delete(op.opId));
-    if (own) redrawn?.setMeta('addToHistory', true);
-    let nextState = redrawn
-      ? view.state.apply(redrawn)
-      : EditorState.create({
-          schema: palimtexSchema,
-          doc: initialDoc,
-          plugins: createPlugins(),
-        });
-    if (redrawn) desiredSourceOffset = targetSourceOffset;
-    else if (targetSourceOffset === undefined && showsSameWords(view.state.doc, nextState.doc)) {
-      // An edit back from the host: what was selected stays selected, wherever that is.
-      const { anchor, head } = view.state.selection;
-      const { doc } = nextState;
-      const selection = TextSelection.between(doc.resolve(anchor), doc.resolve(head));
-      nextState = nextState.apply(nextState.tr.setSelection(selection));
-      desiredSourceOffset = undefined;
-    }
-
-    if (desiredSourceOffset !== undefined && !currentProj.isEmptyPlaceholder) {
-      const pmTarget = resolveSourceRangeToPmRange(
-        currentProj,
-        desiredSourceOffset,
-        desiredSourceOffset,
-        nextState.doc,
-      );
-      if (pmTarget) {
-        const clamped = Math.max(0, Math.min(pmTarget.from, nextState.doc.content.size));
-        nextState = nextState.apply(
-          nextState.tr.setSelection(TextSelection.near(nextState.doc.resolve(clamped))),
-        );
-      }
-    }
-
-    view.updateState(nextState);
+    const { selection } = view.state;
+    const changes = textChanges(placesOf(view.state.doc), placesOf(doc));
+    const place = (at: number) => {
+      const now = cursor ?? placeAfter(at, changes);
+      return doc.resolve(Math.max(0, Math.min(now, doc.content.size)));
+    };
+    const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
+    view.updateState(
+      plain.apply(
+        plain.tr.setSelection(
+          TextSelection.between(place(selection.anchor), place(selection.head)),
+        ),
+      ),
+    );
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     if (hadFocus) view.focus();
+  };
+
+  /** Draw the file's text anew, with its suggestions in Suggesting; the cursor at `offset`. */
+  const rebuildEditorView = (offset?: number) => {
+    let doc: PMNode;
+    if (currentMode === 'suggesting') {
+      doc = suggested.read(hostText())!;
+      currentProj = suggested.proj;
+    } else {
+      currentProj = projectLatexToDoc(currentSource);
+      ({ doc } = currentProj);
+    }
+    const at =
+      offset === undefined ? null : resolveSourceRangeToPmRange(currentProj, offset, offset, doc);
+    showDoc(doc, at?.from);
+  };
+
+  const suggested = new SuggestedText();
+  const shownRevisions = () =>
+    currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions;
+  const idsInText = (): ReadonlySet<string> =>
+    currentMode === 'suggesting' ? suggested.inText : new Set();
+  /** Edits suggested from here beside the text (a citation picked), until the host has them. */
+  const suggestedHere = new Set<string>();
+  const hostText = (): HostText => ({
+    relPath: currentRelPath,
+    source: currentSource,
+    revisions: currentRevisions,
+    isOwn: (op) => suggestedHere.has(op.opId),
+  });
+
+  /** The host's text or suggestions changed: draw what is not shown yet, and keep what is typed. */
+  const readSuggested = (created?: ReadonlySet<string>) => {
+    const doc = suggested.read({ ...hostText(), ...(created ? { created } : {}) }, view.state.doc);
+    currentProj = suggested.proj;
+    if (doc) showDoc(doc);
+    const patch = patchRevisionIdsOnMarks(
+      view.state,
+      currentProj,
+      currentRelPath,
+      suggested.toDraw(),
+    );
+    if (patch) view.updateState(view.state.apply(patch));
   };
 
   const initSuggestingController = () => {
@@ -2483,38 +2438,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   };
 
-  const computeMatchingHydratedIds = (doc: PMNode): Set<string> => {
-    if (!currentRelPath || currentProj.isEmptyPlaceholder) return new Set<string>();
-    const runs = extractTrackedRuns(currentSource, currentRelPath, currentProj, doc);
-    const nextHydrated = new Set<string>();
-    const occupied: Array<{ from: number; to: number }> = [];
-    for (const rev of currentRevisions) {
-      if (!isHydratableInlineRevision(rev, currentRelPath, currentProj, occupied)) continue;
-      const matchesRun = runs.some((run) =>
-        rev.sourceOps.some(
-          (op) =>
-            op.relPath === currentRelPath &&
-            (op.from === op.to && run.op.from === run.op.to
-              ? op.from === run.op.from
-              : op.from <= run.op.to && run.op.from <= op.to),
-        ),
-      );
-      if (matchesRun) {
-        nextHydrated.add(rev.revisionId);
-        for (const op of rev.sourceOps) {
-          occupied.push({ from: op.from, to: op.to });
-        }
-      }
-    }
-    return nextHydrated;
-  };
-
   /** What was suggested in the text is stored once nothing was typed for a second. */
   const suggestSoon = () => {
     draftBadge.textContent = 'Suggesting draft...';
     draftBadge.style.display = 'inline-block';
     if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
     suggestFlushTimer = setTimeout(flushSuggestingNow, 1000);
+  };
+
+  /** Words an input method put in `before`: suggested as if they had been typed there. */
+  const suggestComposed = (before: EditorState) => {
+    const { from, to } = before.selection;
+    const words = view.state.doc.slice(from, Math.max(from, view.state.selection.to)).content;
+    const typed = rewriteSuggestingTransaction(before, before.tr.replaceWith(from, to, words));
+    showDoc(typed.doc, typed.selection.head);
+    suggested.edited(typed.doc, { typing: true, at: Date.now() });
+    suggestSoon();
   };
 
   const flushSuggestingNow = () => {
@@ -2534,48 +2473,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return;
     }
 
-    const plan = planSuggestingSync(
-      currentSource,
-      currentRelPath,
-      currentProj,
-      view.state.doc,
-      currentRevisions,
-      hydratedRevisionIds,
-      syncTracker.sessionTrackedIds,
-    );
-    if (plan.syncOps.length === 0) {
+    const ops = suggested.plan(view.state.doc);
+    if (ops.length === 0) {
       draftBadge.style.display = 'none';
       return;
     }
 
     draftBadge.textContent = 'Syncing suggestion...';
     draftBadge.style.display = 'inline-block';
-    vscode.postMessage({ type: 'suggest.sync', syncId: syncTracker.begin(), ops: plan.syncOps });
-  };
-
-  /**
-   * After a state the editor did not make itself: rebuild the text when it no longer shows the
-   * stored suggestions (one added, settled or reverted elsewhere; `trackedSettled`: one typed in
-   * this session was settled elsewhere).
-   */
-  const rebuildIfStale = (trackedSettled = false) => {
-    if (currentMode !== 'suggesting' || suggestFlushTimer || !currentRelPath) return;
-    const expectedIds = hydrateInlineRevisionsIntoDoc(
-      currentSource,
-      currentRelPath,
-      currentProj,
-      currentRevisions,
-    ).hydratedRevisionIds;
-    const setsDiffer =
-      expectedIds.size !== hydratedRevisionIds.size ||
-      [...expectedIds].some((id) => !hydratedRevisionIds.has(id));
-    if (
-      setsDiffer ||
-      trackedSettled ||
-      hasStaleTrackChangesInDoc(view.state.doc, currentProj, getActiveRelPathRevIds())
-    ) {
-      rebuildEditorView();
-    }
+    vscode.postMessage({ type: 'suggest.sync', syncId: syncTracker.begin(), ops });
   };
 
   const refreshTableCommentHighlights = () => {
@@ -2963,30 +2869,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
     },
     handleDOMEvents: {
       compositionstart: () => {
-        imeCompStartPos = view.state.selection.from;
+        composedIn ??= view.state;
         ime.start();
         return false;
       },
       compositionend: () => {
         ime.end();
-        if (currentMode === 'suggesting' && imeCompStartPos !== null) {
-          const endPos = view.state.selection.to;
-          const startPos = Math.min(imeCompStartPos, endPos);
-          imeCompStartPos = null;
-          if (endPos > startPos) {
-            const markTr = applyPendingInsertRange(view.state, startPos, endPos);
-            if (markTr) {
-              view.dispatch(markTr);
-            }
-          }
-        } else {
-          imeCompStartPos = null;
-        }
         // Once the word is in the text: it is sent, and what the host said meanwhile is read.
         setTimeout(() => {
           // The next word has begun: both are sent when that one is done.
-          if (ime.composing) return;
-          if (currentMode === 'suggesting') suggestSoon();
+          if (ime.composing || composedIn === null) return;
+          const before = composedIn;
+          composedIn = null;
+          if (currentMode === 'suggesting') suggestComposed(before);
           for (const msg of heldWhileComposing.splice(0)) receive(msg);
           if (currentMode === 'editing') sendTypedEdits(true);
         });
@@ -2994,24 +2889,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
       },
     },
     dispatchTransaction(tr) {
+      const composing = ime.composing || composedIn !== null;
       const effectiveTr =
         currentMode === 'suggesting' &&
         tr.docChanged &&
-        !ime.composing &&
-        !view.composing &&
-        !tr.getMeta(trackChangesMetaKey) &&
-        !tr.getMeta('history$')
+        !composing &&
+        !tr.getMeta(trackChangesMetaKey)
           ? rewriteSuggestingTransaction(view.state, tr)
           : tr;
 
       const nextState = view.state.apply(effectiveTr);
       view.updateState(nextState);
 
-      if (effectiveTr.docChanged && !ime.composing && !view.composing) {
+      if (effectiveTr.docChanged && !composing) {
         if (currentMode === 'editing') {
           // What came while a word was composed is read first: this is sent after it.
           if (heldWhileComposing.length === 0) sendTypedEdits(isTyping(effectiveTr));
-        } else if (currentMode === 'suggesting' && !effectiveTr.getMeta(trackChangesPatchMetaKey)) {
+        } else if (currentMode === 'suggesting') {
+          suggested.edited(nextState.doc, { typing: isTyping(tr), at: Date.now() });
           suggestSoon();
         }
       }
@@ -3465,22 +3360,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           sendTypedEdits(true);
           return;
         }
-        let cursor: number | undefined;
         if (!sameFile) editHistory = new EditHistory();
-        else if (theirs.length > 0) {
-          editHistory = editHistory.follow(theirs);
-          if (sentText !== null && typed.length === 0) {
-            // Drawn with what was typed since, which the cursor's place is counted in.
-            currentSource = sentText;
-            rebuildEditorView();
-          }
-          const at = cursorInSource();
-          if (at !== undefined) cursor = placeAfter(at, theirs);
-        }
+        else if (theirs.length > 0) editHistory = editHistory.follow(theirs);
         sentText = null;
         const openBefore =
           keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
+        const wasSuggesting = currentMode === 'suggesting';
         currentRelPath = msg.relPath;
         currentSource = msg.text;
         currentBaseSha256 = msg.baseSha256;
@@ -3516,14 +3402,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
           fileSelect.appendChild(opt);
         }
 
-        syncTracker.documentReloaded();
-        if (suggestFlushTimer) {
-          clearTimeout(suggestFlushTimer);
-          suggestFlushTimer = null;
-        }
-        draftBadge.style.display = 'none';
+        if (!sameFile) syncTracker.documentReloaded();
         initSuggestingController();
-        rebuildEditorView(cursor);
+        if (currentMode === 'suggesting' && wasSuggesting && sameFile) {
+          readSuggested();
+          view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        } else rebuildEditorView(sameFile ? undefined : 0);
         if (typedAfter.length > 0) {
           makeEdit(typedAfter, true);
           drawSentText(typedAfter);
@@ -3553,9 +3437,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
           cmdController.updateContext({ packages: currentLatexIndex.packages });
           parameterPicker.updateIndex(currentLatexIndex);
         }
-        const trackedSettled = syncTracker.pruneTracked(currentRevisions);
-        // While a sync waits for its reply, the text keeps what was typed: the reply settles it.
-        if (!syncTracker.busy) rebuildIfStale(trackedSettled);
+        // While a sync waits for its reply, what is typed is as it was: the reply settles it.
+        if (currentMode === 'suggesting' && !syncTracker.busy) readSuggested();
 
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
@@ -3563,26 +3446,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
         // The host stored the sync in flight: only now may the next one be planned (D9).
         if (!syncTracker.acknowledge(msg)) return;
         currentRevisions = syncTracker.overlay(currentRevisions);
-        syncTracker.pruneTracked(currentRevisions);
         if (currentMode === 'suggesting') {
-          hydratedRevisionIds = computeMatchingHydratedIds(view.state.doc);
-          const patchTr = patchRevisionIdsOnMarks(
-            view.state,
-            currentProj,
-            currentRelPath,
-            currentRevisions,
-          );
-          if (patchTr) {
-            view.updateState(view.state.apply(patchTr));
-          }
-          if (syncTracker.takeResync()) {
-            flushSuggestingNow();
-          } else {
-            if (!suggestFlushTimer) {
-              draftBadge.style.display = 'none';
-            }
-            rebuildIfStale();
-          }
+          readSuggested(new Set(msg.created.map((rev) => rev.revisionId)));
+          if (syncTracker.takeResync()) flushSuggestingNow();
+          else if (!suggestFlushTimer) draftBadge.style.display = 'none';
         } else {
           syncTracker.takeResync();
           draftBadge.style.display = 'none';
@@ -3595,7 +3462,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
         parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
         flushSuggestingNow();
-        syncTracker.forgetTracked();
         currentMode = msg.mode;
         cmdController.updateContext({ mode: currentMode });
         if (currentMode === 'reviewing') {

@@ -232,6 +232,26 @@
       );
 
       scenario(
+        'KF-D133 v63: copied words go along as LaTeX too, for the boxes that take LaTeX',
+        async () => {
+          await open(START.replace('slow kettle', '\\textbf{slow} kettle \\cite{amber2020kettle}'));
+          const copied = async (words, by = words.length) => {
+            await select(words);
+            for (let i = words.length; i < by; i++)
+              getSelection().modify('extend', 'forward', 'character');
+            await wait(60);
+            return clipboard('copy').getData('application/x-palimtex-latex');
+          };
+          const some = await copied('slow', 'slow kettle '.length + 1);
+          check(some === '\\textbf{slow} kettle \\cite{amber2020kettle}', `some words: ${some}`);
+          await select('noon');
+          await press('a');
+          const all = clipboard('copy').getData('application/x-palimtex-latex');
+          check(all === host.text.trim(), `all of it: ${visible(all)}`);
+        },
+      );
+
+      scenario(
         'KF-D133 v31: a key the text takes does not reach the window, where VS Code would answer it with its own command too',
         async () => {
           await open();

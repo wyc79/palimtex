@@ -4,8 +4,10 @@ import {
   EditHistory,
   applyOps,
   applyTextChanges,
+  changesAfter,
   joinInsertions,
   makeOp,
+  placeAfter,
   textChanges,
 } from '@palimtex/core/browser';
 
@@ -84,6 +86,26 @@ describe('textChanges', () => {
           expect(from + removed.length).toBeLessThanOrEqual(changes[i + 1]?.from ?? before.length);
       }),
     );
+  });
+});
+
+describe('an edit and a place in a text that others changed', () => {
+  const before = 'The slow kettle boiled over at noon.';
+  const theirs = textChanges(before, 'One very slow kettle sang at noon.');
+
+  it('stay with their words', () => {
+    const mine = textChanges(before, 'The slow pan boiled over at dusk.');
+    const after = changesAfter(mine, theirs)!;
+    expect(applyTextChanges('One very slow kettle sang at noon.', after)).toBe(
+      'One very slow pan sang at dusk.',
+    );
+    const kettle = placeAfter(before.indexOf('kettle'), theirs);
+    expect('One very slow kettle sang at noon.'.slice(kettle)).toBe('kettle sang at noon.');
+  });
+
+  it('are not made on words that are gone', () => {
+    const mine = textChanges(before, before.replace('boiled over', 'boiled'));
+    expect(changesAfter(mine, theirs)).toBeUndefined();
   });
 });
 
@@ -215,6 +237,24 @@ describe('EditHistory (KF D133)', () => {
     paper.undo();
     expect(paper.text).toBe('one 2 three');
     expect(paper.undo()).toBe(false);
+  });
+
+  it('leaves for good a change that cannot be taken back any more, and goes on to the one before', () => {
+    const paper = new Paper('One kettle.');
+    paper.change('One slow kettle.');
+    paper.change('One very slow kettle, or two.');
+    paper.change('One very slow kettle, or two pans.');
+    paper.undo();
+    paper.history = paper.history.forget('undo');
+    expect(paper.undo()).toBe(true);
+    expect(paper.text).toBe('One very kettle, or two.');
+    paper.redo();
+    paper.redo();
+    expect(paper.text).toBe('One very slow kettle, or two pans.');
+    paper.undo();
+    paper.history = paper.history.forget('redo');
+    expect(paper.redo()).toBe(false);
+    expect(paper.undo()).toBe(true);
   });
 
   it('still brings back what was taken back, after a change made elsewhere', () => {

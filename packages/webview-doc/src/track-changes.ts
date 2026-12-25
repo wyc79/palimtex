@@ -1,23 +1,26 @@
-import { redo, undo } from 'prosemirror-history';
-import type { Mark, Node as PMNode } from 'prosemirror-model';
+import { Fragment, type Mark, type Node as PMNode, Slice } from 'prosemirror-model';
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
-import { RemoveMarkStep, ReplaceStep, Step } from 'prosemirror-transform';
+import { ReplaceStep } from 'prosemirror-transform';
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
 import {
   isChangingRevision,
   isProposedRevision,
   makeOp,
+  partition,
   rangesOverlap,
 } from '@palimtex/core/browser';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import {
+  type LiveBlock,
   type ProjectedBlockEntry,
   type ProjectionResult,
   afterItemCommand,
+  blockRuns,
   diffProjectedBlocksToSourceOps,
   givesBlock,
   inlineRuns,
   inlineTokensToPMNodes,
+  liveBlocks,
   serIdxToOrigOffset,
   serializeBlockNode,
 } from './projection.js';
@@ -26,12 +29,16 @@ import { palimtexSchema } from './schema.js';
 import { isDisplayEquationLatex } from './structural-decorations.js';
 
 export const trackChangesMetaKey = 'palimtex-track-changes-internal';
-export const trackChangesPatchMetaKey = 'palimtex-track-changes-patch';
 
 export interface ExtractedTrackedRun {
   op: SourceOp;
   touchedRevisionIds: string[];
+  /** The words in the editable text that make it. */
+  drawnAt: Array<{ from: number; to: number }>;
 }
+
+/** How a stored suggestion came to be not wanted any more: by ⌘Z, or by other edits. */
+export type SettledHow = 'undone' | 'edited';
 
 export interface SuggestingSyncPlan {
   syncOps: SuggestSyncAction[];
@@ -50,6 +57,18 @@ function getFormatMarks(marks: readonly Mark[]): Mark[] {
     (m) => m.type.name === 'bold' || m.type.name === 'italic' || m.type.name === 'underline',
   );
 }
+
+const isPendingMark = (mark: Mark): boolean =>
+  mark.type.name === 'pending_insert' || mark.type.name === 'pending_delete';
+
+/** One edit of the file's text, as a suggestion makes it. */
+export type SuggestedEdit = Pick<SourceOp, 'from' | 'to' | 'replacement'>;
+
+export const isSameEdit = (a: SuggestedEdit, b: SuggestedEdit): boolean =>
+  a.from === b.from && a.to === b.to && a.replacement === b.replacement;
+
+/** Between two paragraphs, as the editor writes them. */
+const PARAGRAPH_END = '\n\n';
 
 function getPendingInsertMark(node: PMNode): Mark | undefined {
   return node.marks.find((m) => m.type.name === 'pending_insert');
@@ -97,6 +116,20 @@ function rangesTouchOrOverlap(aFrom: number, aTo: number, bFrom: number, bTo: nu
   return aFrom <= bTo && bFrom <= aTo;
 }
 
+/** The paragraphs a suggestion puts in or cuts, when that is all it does; undefined otherwise. */
+function suggestedParagraphs(op: SourceOp, proj: ProjectionResult): string[] | undefined {
+  const parts = op.replacement.split(PARAGRAPH_END);
+  if (parts.length === 1) return undefined;
+  const isWords = (part: string) =>
+    part.length === 0 ||
+    (!/[\r\n]/.test(part) &&
+      partition(part).every(({ kind }) => kind === 'paragraph') &&
+      !inlineTokensToPMNodes(part, 0, [], []).hasComment);
+  const at = proj.entries.findIndex((e) => op.from >= e.contentFrom && op.to <= e.contentTo);
+  const block = at < 0 ? undefined : proj.doc.child(at);
+  return block?.type.name === 'paragraph' && parts.every(isWords) ? parts : undefined;
+}
+
 export function isHydratableInlineRevision(
   rev: Revision,
   relPath: string,
@@ -109,9 +142,11 @@ export function isHydratableInlineRevision(
   const inlineRanges = collectCanonicalInlineRanges(canonicalProj);
   for (const op of rev.sourceOps) {
     if (op.relPath !== relPath) return false;
-    if (!SIMPLE_INLINE_KINDS.has(op.kind)) return false;
-    if (isDisplayEquationLatex(op.replacement)) return false;
-    if (/[\r\n]/.test(op.replacement)) return false;
+    if (!suggestedParagraphs(op, canonicalProj)) {
+      if (!SIMPLE_INLINE_KINDS.has(op.kind)) return false;
+      if (isDisplayEquationLatex(op.replacement)) return false;
+      if (/[\r\n]/.test(op.replacement)) return false;
+    }
 
     const fitsRange = inlineRanges.some((range) => op.from >= range.from && op.to <= range.to);
     if (!fitsRange) return false;
@@ -199,18 +234,27 @@ export function hydrateInlineRevisionsIntoDoc(
       tr = tr.addMark(mapped.from, mapped.to, delMark);
     }
 
-    if (op.replacement.length > 0) {
-      const baseFmt = collectCommonEnclosingFormatMarks(tr.doc, mapped.to);
-      const parsed = inlineTokensToPMNodes(op.replacement, 0, baseFmt, []);
-      if (parsed.nodes.length > 0) {
-        const insMark = palimtexSchema.marks.pending_insert.create({
-          revisionId: rev.revisionId,
-          kind: 'insert',
-        });
-        const markedNodes = parsed.nodes.map((n) => n.mark(insMark.addToSet(n.marks)));
-        tr = tr.insert(mapped.to, markedNodes);
+    const baseFmt = collectCommonEnclosingFormatMarks(tr.doc, mapped.to);
+    const insMark = palimtexSchema.marks.pending_insert.create({
+      revisionId: rev.revisionId,
+      kind: 'insert',
+    });
+    let at = mapped.to;
+    const paragraphs = suggestedParagraphs(op, canonicalProj) ?? [op.replacement];
+    paragraphs.forEach((words, i) => {
+      if (i > 0) {
+        tr = tr.split(at);
+        at += 2;
       }
-    }
+      const { nodes } = inlineTokensToPMNodes(words, 0, baseFmt, []);
+      if (nodes.length === 0) return;
+      const before = tr.doc.content.size;
+      tr = tr.insert(
+        at,
+        nodes.map((n) => n.mark(insMark.addToSet(n.marks))),
+      );
+      at += tr.doc.content.size - before;
+    });
 
     if (tr.docChanged) {
       state = state.apply(tr);
@@ -329,31 +373,36 @@ function normalizeContiguousPendingInsertMarks(
   }
 }
 
-/**
- * Mark `[from, to]` as a live `pending_insert` range (e.g. after IME/dictation compositionend),
- * inheriting the adjacent `revisionId` and unifying contiguous `pending_insert` marks so
- * ProseMirror coalesces them into a single text span.
- */
-export function applyPendingInsertRange(
-  state: EditorState,
-  from: number,
-  to: number,
-): Transaction | null {
-  if (to <= from) return null;
-  const revId = findAdjacentRevisionId(state.doc, from, to);
-  const insMark = palimtexSchema.marks.pending_insert.create({
-    revisionId: revId,
-    kind: 'insert',
-  });
-  const tr = state.tr.addMark(from, to, insMark).setMeta(trackChangesMetaKey, true);
-  normalizeContiguousPendingInsertMarks(tr, from, to, revId);
-  tr.setSelection(TextSelection.create(tr.doc, to));
-  return tr;
-}
-
 function stripPendingDelete(node: PMNode): PMNode {
   const delMark = getPendingDeleteMark(node);
   return delMark ? node.mark(delMark.removeFromSet(node.marks)) : node;
+}
+
+/** Paragraphs pasted: put in after the words they replace, which are struck. */
+function suggestPastedParagraphs(state: EditorState, tr: Transaction): Transaction | null {
+  const [step] = tr.steps;
+  if (tr.steps.length !== 1 || !(step instanceof ReplaceStep)) return null;
+  const { from, to, slice } = step;
+  const $from = state.doc.resolve(from);
+  if ($from.depth !== 1 || !$from.sameParent(state.doc.resolve(to))) return null;
+  const { paragraph } = palimtexSchema.nodes;
+  if ($from.parent.type !== paragraph || slice.content.childCount === 0) return null;
+  const mark = palimtexSchema.marks.pending_insert.create({ revisionId: '', kind: 'insert' });
+  const pasted: PMNode[] = [];
+  slice.content.forEach((node) => {
+    if (node.type !== paragraph) return;
+    const words = wordsOf(node, 0).map((word) => word.node.mark(mark.addToSet(word.node.marks)));
+    pasted.push(paragraph.create(null, words));
+  });
+  if (pasted.length < slice.content.childCount) return null;
+  const struck =
+    to > from ? rewriteSuggestingTransaction(state, state.tr.delete(from, to)) : state.tr;
+  const at = struck.mapping.map(to);
+  struck.replace(at, at, new Slice(Fragment.from(pasted), slice.openStart, slice.openEnd));
+  const end = struck.mapping.slice(struck.steps.length - 1).map(at);
+  return struck
+    .setMeta(trackChangesMetaKey, true)
+    .setSelection(TextSelection.near(struck.doc.resolve(end), -1));
 }
 
 /**
@@ -367,6 +416,9 @@ export function rewriteSuggestingTransaction(oldState: EditorState, tr: Transact
   if (!tr.docChanged || tr.getMeta(trackChangesMetaKey) || tr.getMeta('history$')) {
     return tr;
   }
+
+  const pasted = suggestPastedParagraphs(oldState, tr);
+  if (pasted) return pasted;
 
   const replaceSteps: ReplaceStep[] = [];
   for (const step of tr.steps) {
@@ -624,11 +676,17 @@ function inlineNodeRawLength(child: PMNode): number {
   return child.isText ? (child.text?.length ?? 0) : String(child.attrs.raw ?? '').length;
 }
 
+/** Words of the editable text and where they are; none for a paragraph's end. */
+interface LiveWords {
+  node: PMNode;
+  at?: number;
+}
+
 function extractInlineRuns(
   source: string,
   relPath: string,
   entry: ProjectedBlockEntry,
-  liveNode: PMNode,
+  words: readonly LiveWords[],
   serFrom: number,
 ): ExtractedTrackedRun[] {
   const runs: ExtractedTrackedRun[] = [];
@@ -642,6 +700,7 @@ function extractInlineRuns(
   let minPreservedDepth = 0;
   let insertedChildren: PMNode[] = [];
   let touchedIds = new Set<string>();
+  let drawnAt: ExtractedTrackedRun['drawnAt'] = [];
 
   const flushRun = (nextUnchangedFmt: Mark[]) => {
     if (!inRun) return;
@@ -681,10 +740,17 @@ function extractInlineRuns(
     const origSlice = source.slice(origFrom, origTo);
     if (origSlice !== replacement) {
       const kind: SourceOpKind =
-        origFrom === origTo ? 'insert' : replacement.length === 0 ? 'delete' : 'replace';
+        origFrom !== origTo
+          ? replacement.length === 0
+            ? 'delete'
+            : 'replace'
+          : replacement.replaceAll(PARAGRAPH_END, '').length === 0
+            ? 'paragraph_split'
+            : 'insert';
       runs.push({
         op: makeOp(source, relPath, origFrom, origTo, replacement, kind),
         touchedRevisionIds: [...touchedIds],
+        drawnAt,
       });
     }
 
@@ -697,9 +763,10 @@ function extractInlineRuns(
     inRun = false;
     insertedChildren = [];
     touchedIds = new Set<string>();
+    drawnAt = [];
   };
 
-  liveNode.forEach((child) => {
+  for (const { node: child, at } of words) {
     const insMark = getPendingInsertMark(child);
     const delMark = getPendingDeleteMark(child);
 
@@ -714,7 +781,8 @@ function extractInlineRuns(
       const rid = insMark.attrs.revisionId;
       if (typeof rid === 'string' && rid) touchedIds.add(rid);
       insertedChildren.push(child);
-      return;
+      if (at !== undefined) drawnAt.push({ from: at, to: at + child.nodeSize });
+      continue;
     }
 
     if (delMark) {
@@ -752,7 +820,8 @@ function extractInlineRuns(
       if (typeof rid === 'string' && rid) touchedIds.add(rid);
       canonSerIdx += inlineNodeRawLength(child);
       runSerTo = canonSerIdx;
-      return;
+      if (at !== undefined) drawnAt.push({ from: at, to: at + child.nodeSize });
+      continue;
     }
 
     // Unchanged canonical child
@@ -773,12 +842,90 @@ function extractInlineRuns(
       canonSerIdx += openTagForFormatMark(m).length;
     }
     canonSerIdx += inlineNodeRawLength(child);
-  });
+  }
 
   if (inRun) {
     flushRun([]);
   }
 
+  return runs;
+}
+
+const wordsOf = (node: PMNode, at: number): LiveWords[] => {
+  const words: LiveWords[] = [];
+  node.forEach((child, offset) => words.push({ node: child, at: at + offset }));
+  return words;
+};
+
+const isAllInserted = (node: PMNode): boolean =>
+  wordsOf(node, 0).every((words) => getPendingInsertMark(words.node));
+
+/**
+ * The changes in one block of the file, each by itself: its words, the place where a paragraph
+ * was cut in two, and paragraphs put in after it. Null when it was changed in another way (its
+ * formatting, two paragraphs made one).
+ */
+function changesInBlock(
+  source: string,
+  relPath: string,
+  parts: readonly LiveBlock[],
+): ExtractedTrackedRun[] | null {
+  const [first, ...more] = parts as [LiveBlock, ...LiveBlock[]];
+  const entry = first.entry!;
+  const isWhole = (node: PMNode) =>
+    JSON.stringify(stripTrackChangesToCanonicalBlock(node).toJSON()) === entry.initialJson;
+  const given = (runs: ExtractedTrackedRun[], shown: string) =>
+    entry.exact ||
+    givesBlock(
+      source,
+      entry,
+      runs.map((run) => run.op),
+      shown,
+    );
+
+  if (more.length > 0 && first.node.type.name === 'paragraph') {
+    const end = palimtexSchema.text(PARAGRAPH_END, [
+      palimtexSchema.marks.pending_insert.create({ revisionId: '', kind: 'insert' }),
+    ]);
+    const words = parts.flatMap(({ node, pos }, i) => [
+      ...(i > 0 ? [{ node: end }] : []),
+      ...wordsOf(node, pos + 1),
+    ]);
+    const { attrs, marks, type } = first.node;
+    const joined = type.create(
+      attrs,
+      words.map(({ node }) => node),
+      marks,
+    );
+    if (!isWhole(joined)) return null;
+    const runs = extractInlineRuns(source, relPath, entry, words, 0);
+    const shown = parts.map(({ node }) => serializeBlockNode(stripDeletedForProposedDoc(node)));
+    return given(runs, shown.join(PARAGRAPH_END)) ? runs : null;
+  }
+
+  if (!more.every(({ node }) => isAllInserted(node)) || !isWhole(first.node)) return null;
+  const words = blockRuns(first);
+  // Not a block of words, and the same as in the file: only what was put in after it.
+  if (words.length === 0 && JSON.stringify(first.node.toJSON()) !== entry.initialJson) return null;
+  const runs = words.flatMap((run) =>
+    extractInlineRuns(source, relPath, entry, wordsOf(run.node, first.pos + run.at), run.serFrom),
+  );
+  if (!given(runs, serializeBlockNode(stripDeletedForProposedDoc(first.node)))) return null;
+  if (more.length === 0) return runs;
+  const added = more.map(({ node }) => PARAGRAPH_END + serializeBlockNode(node)).join('');
+  const kind = added.trim().length > 0 ? 'insert' : 'paragraph_split';
+  const ids = new Set<string>();
+  more.forEach(({ node }) => collectTouchedRevisionIdsFromNode(node, ids));
+  runs.push({
+    op: makeOp(source, relPath, entry.contentTo, entry.contentTo, added, kind),
+    touchedRevisionIds: [...ids],
+    drawnAt: more.flatMap(({ node, pos }) =>
+      wordsOf(node, pos + 1).map(({ node: child, at }) => ({
+        from: at!,
+        to: at! + child.nodeSize,
+      })),
+    ),
+  });
   return runs;
 }
 
@@ -797,59 +944,56 @@ export function extractTrackedRuns(
     const ops = diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, proposed);
     const ids = new Set<string>();
     collectTouchedRevisionIdsFromNode(liveDoc, ids);
-    return ops.map((op) => ({ op, touchedRevisionIds: [...ids] }));
+    return ops.map((op) => ({ op, touchedRevisionIds: [...ids], drawnAt: [] }));
   }
 
-  const liveBlocks: PMNode[] = [];
-  liveDoc.forEach((child) => liveBlocks.push(child));
-
-  const structureMatches =
-    liveBlocks.length === canonicalProj.entries.length &&
-    liveBlocks.every(
-      (b, idx) => String(b.attrs.blockId ?? '') === canonicalProj.entries[idx]!.blockId,
-    );
-
-  if (!structureMatches) {
-    const proposed = stripDeletedForProposedDoc(liveDoc);
-    const ops = diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, proposed);
-    const ids = new Set<string>();
-    collectTouchedRevisionIdsFromNode(liveDoc, ids);
-    return ops.map((op) => ({ op, touchedRevisionIds: [...ids] }));
-  }
-
+  const live = liveBlocks(canonicalProj, liveDoc);
   const runs: ExtractedTrackedRun[] = [];
-  for (let i = 0; i < canonicalProj.entries.length; i++) {
-    const entry = canonicalProj.entries[i]!;
-    const liveNode = liveBlocks[i]!;
-    if (JSON.stringify(liveNode.toJSON()) === entry.initialJson) {
+  /** The blocks as they are in the file, but for those changed in ways the words do not tell. */
+  const others: PMNode[] = [];
+  const idsAt: Array<{ from: number; to: number; ids: Set<string> }> = [];
+  let isAll = live.every(({ entry }) => entry);
+  const inFile = new Map(canonicalProj.entries.map((entry, i) => [entry, i]));
+  let next = 0;
+  for (let i = 0; i < live.length; i++) {
+    const { entry, node } = live[i]!;
+    let end = i + 1;
+    while (live[end]?.entry === entry && live[end]!.part > 0) end += 1;
+    const parts = live.slice(i, end);
+    i = end - 1;
+    if (!entry) {
+      others.push(...parts.map((part) => part.node));
       continue;
     }
-
-    const words = inlineRuns(liveNode);
-    if (words.length > 0) {
-      const strippedCanon = stripTrackChangesToCanonicalBlock(liveNode);
-      if (JSON.stringify(strippedCanon.toJSON()) === entry.initialJson) {
-        const made = words.flatMap((run) =>
-          extractInlineRuns(source, relPath, entry, run.node, run.serFrom),
-        );
-        const ops = made.map((run) => run.op);
-        const shown = () => serializeBlockNode(stripDeletedForProposedDoc(liveNode));
-        if (entry.exact || givesBlock(source, entry, ops, shown())) {
-          runs.push(...made);
-          continue;
-        }
-      }
+    const index = inFile.get(entry)!;
+    if (index !== next) isAll = false;
+    next = index + 1;
+    const original = canonicalProj.doc.child(index);
+    if (parts.length === 1 && node.eq(original)) {
+      others.push(original);
+      continue;
     }
-
-    // Fallback: block had structural/formatting mark change (e.g., Mod-b) or raw edit
-    const proposedDoc = stripDeletedForProposedDoc(liveDoc);
-    const ops = diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, proposedDoc);
+    const made = changesInBlock(source, relPath, parts);
+    if (made) {
+      runs.push(...made);
+      others.push(original);
+      continue;
+    }
+    isAll = false;
+    others.push(...parts.map((part) => part.node));
     const ids = new Set<string>();
-    collectTouchedRevisionIdsFromNode(liveNode, ids);
-    return ops.map((op) => ({ op, touchedRevisionIds: [...ids] }));
+    for (const part of parts) collectTouchedRevisionIdsFromNode(part.node, ids);
+    idsAt.push({ from: entry.contentFrom, to: entry.contentTo, ids });
   }
+  if (isAll && next === canonicalProj.entries.length) return runs;
 
-  return runs;
+  const rest = stripDeletedForProposedDoc(liveDoc.type.create(liveDoc.attrs, others));
+  for (const op of diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest)) {
+    const ids = idsAt.filter((at) => at.from <= op.to && op.from <= at.to);
+    const touchedRevisionIds = [...new Set(ids.flatMap((at) => [...at.ids]))];
+    runs.push({ op, touchedRevisionIds, drawnAt: [] });
+  }
+  return runs.sort((a, b) => a.op.from - b.op.from);
 }
 
 /**
@@ -865,14 +1009,22 @@ export function planSuggestingSync(
   currentRevisions: Revision[],
   hydratedRevisionIds: ReadonlySet<string>,
   sessionTrackedRevisionIds?: ReadonlySet<string>,
+  /** Not in the text: what is suggested beside it, and stored suggestions not wanted any more. */
+  beside: { suggested?: readonly SourceOp[]; dropped?: ReadonlyMap<string, SettledHow> } = {},
 ): SuggestingSyncPlan {
-  const extractedRuns = extractTrackedRuns(source, relPath, canonicalProj, liveDoc);
+  const extractedRuns = [
+    ...extractTrackedRuns(source, relPath, canonicalProj, liveDoc),
+    ...(beside.suggested ?? []).map((op) => ({ op, touchedRevisionIds: [], drawnAt: [] })),
+  ];
+  const ownedIds = new Set([
+    ...hydratedRevisionIds,
+    ...(sessionTrackedRevisionIds ?? []),
+    ...(beside.dropped?.keys() ?? []),
+  ]);
   // Already in the file (KF D25): no mark to match, and not rejected for having none.
   const candidateRevs = currentRevisions.filter((r) => {
     if (!isChangingRevision(r)) return false;
-    if (hydratedRevisionIds.has(r.revisionId) || sessionTrackedRevisionIds?.has(r.revisionId)) {
-      return true;
-    }
+    if (ownedIds.has(r.revisionId)) return true;
     if (r.sourceOps.length !== 1 || r.sourceOps[0]!.relPath !== relPath) {
       return false;
     }
@@ -889,10 +1041,20 @@ export function planSuggestingSync(
   const matchedRevIds = new Set<string>();
   let editCounter = 0;
 
+  const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
+  // A stored suggestion whose edits all stand is as it was: no other edit takes its place.
+  for (const rev of candidateRevs) {
+    const stands = (op: SourceOp) => extractedRuns.some((run) => isSameEdit(run.op, op));
+    if (opsOf(rev).length > 0 && opsOf(rev).every(stands)) matchedRevIds.add(rev.revisionId);
+  }
+  const stored = candidateRevs.filter((rev) => matchedRevIds.has(rev.revisionId)).flatMap(opsOf);
+
   for (const run of extractedRuns) {
-    const matches = candidateRevs.filter((rev) => {
-      if (run.touchedRevisionIds.includes(rev.revisionId)) return true;
-      return rev.sourceOps.some(
+    if (stored.some((op) => isSameEdit(op, run.op))) continue;
+    const matches = candidateRevs.filter(({ revisionId, sourceOps }) => {
+      if (matchedRevIds.has(revisionId)) return false;
+      if (run.touchedRevisionIds.includes(revisionId)) return true;
+      return sourceOps.some(
         (opA) =>
           opA.relPath === relPath && rangesTouchOrOverlap(opA.from, opA.to, run.op.from, run.op.to),
       );
@@ -900,18 +1062,6 @@ export function planSuggestingSync(
 
     for (const m of matches) {
       matchedRevIds.add(m.revisionId);
-    }
-
-    if (matches.length === 1 && matches[0]!.sourceOps.length === 1) {
-      const prevOp = matches[0]!.sourceOps[0]!;
-      if (
-        prevOp.from === run.op.from &&
-        prevOp.to === run.op.to &&
-        prevOp.replacement === run.op.replacement &&
-        prevOp.kind === run.op.kind
-      ) {
-        continue;
-      }
     }
 
     editCounter += 1;
@@ -942,11 +1092,7 @@ export function planSuggestingSync(
     }
   }
 
-  const revertableIds = new Set<string>([
-    ...hydratedRevisionIds,
-    ...(sessionTrackedRevisionIds ?? []),
-  ]);
-  for (const revId of revertableIds) {
+  for (const revId of ownedIds) {
     if (matchedRevIds.has(revId)) continue;
     const rev = currentRevisions.find((r) => r.revisionId === revId);
     if (rev && isChangingRevision(rev)) {
@@ -954,48 +1100,12 @@ export function planSuggestingSync(
         action: 'reject',
         revisionId: revId,
         reason: 'Reverted in Suggesting mode',
+        ...(beside.dropped?.get(revId) === 'undone' ? { takenBack: true } : {}),
       });
     }
   }
 
   return { syncOps, extractedRuns };
-}
-
-/**
- * Detect whether the live ProseMirror document still contains stale `pending_insert` /
- * `pending_delete` marks or leftover structural edits whose backend revisions are no longer active.
- */
-export function hasStaleTrackChangesInDoc(
-  liveDoc: PMNode,
-  canonicalProj: ProjectionResult,
-  activeRelPathRevisionIds: ReadonlySet<string>,
-): boolean {
-  let hasStaleMark = false;
-  liveDoc.descendants((node) => {
-    if (hasStaleMark) return false;
-    if (!node.isInline) return undefined;
-    for (const mark of node.marks) {
-      if (mark.type.name !== 'pending_insert' && mark.type.name !== 'pending_delete') {
-        continue;
-      }
-      const rid = String(mark.attrs.revisionId ?? '');
-      if (rid && !rid.startsWith('DRAFT-') && !activeRelPathRevisionIds.has(rid)) {
-        hasStaleMark = true;
-        return false;
-      }
-      if ((!rid || rid.startsWith('DRAFT-')) && activeRelPathRevisionIds.size === 0) {
-        hasStaleMark = true;
-        return false;
-      }
-    }
-    return undefined;
-  });
-  if (hasStaleMark) return true;
-
-  if (activeRelPathRevisionIds.size === 0 && !canonicalProj.isEmptyPlaceholder) {
-    return JSON.stringify(liveDoc.toJSON()) !== JSON.stringify(canonicalProj.doc.toJSON());
-  }
-  return false;
 }
 
 /**
@@ -1008,98 +1118,31 @@ export function patchRevisionIdsOnMarks(
   relPath: string,
   revisions: Revision[],
 ): Transaction | null {
-  const activeRevs = revisions.filter(
-    (r) => isChangingRevision(r) && r.sourceOps.some((op) => op.relPath === relPath),
-  );
-  if (activeRevs.length === 0) return null;
-
-  const findRevForPos = (pmPos: number): string | null => {
-    const $pos = state.doc.resolve(pmPos);
-    if ($pos.depth === 0) return null;
-    const topBlock = $pos.node(1);
-    const blockId = String(topBlock.attrs.blockId ?? '');
-    const entry = blockId ? canonicalProj.entryById.get(blockId) : undefined;
-    const run = inlineRuns(topBlock).find((r) => r.node === $pos.parent);
-    if (!entry || !run) return null;
-
-    // Map position inside block using run-aware canonical scan: count canonical chars before `parentOffset`.
-    const block = run.node;
-    const relTarget = $pos.parentOffset;
-    let curRel = 0;
-    let canonSerIdx = run.serFrom;
-    const openCanonFmt: Mark[] = [];
-
-    for (let i = 0; i < block.childCount; i++) {
-      const child = block.child(i)!;
-      const endRel = curRel + child.nodeSize;
-      const inChild = relTarget >= curRel && relTarget < endRel;
-      if (getPendingInsertMark(child)) {
-        if (inChild) break;
-        curRel = endRel;
-        continue;
-      }
-      const childFmt = getFormatMarks(child.marks);
-      const common = commonMarkPrefixLength(openCanonFmt, childFmt);
-      while (openCanonFmt.length > common) {
-        openCanonFmt.pop();
-        canonSerIdx += 1;
-      }
-      while (openCanonFmt.length < childFmt.length) {
-        const m = childFmt[openCanonFmt.length]!;
-        openCanonFmt.push(m);
-        canonSerIdx += openTagForFormatMark(m).length;
-      }
-      if (inChild) {
-        if (child.isText) {
-          canonSerIdx += relTarget - curRel;
-        }
-        break;
-      }
-      canonSerIdx += inlineNodeRawLength(child);
-      curRel = endRel;
-    }
-
-    const origOffset = serIdxToOrigOffset(entry, canonSerIdx);
-    const matching = activeRevs.find((rev) =>
-      rev.sourceOps.some(
-        (op) => op.relPath === relPath && origOffset >= op.from && origOffset <= op.to,
-      ),
-    );
-    return matching?.revisionId ?? null;
-  };
-
+  const open = revisions.filter(isChangingRevision);
+  const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
+  const source = canonicalProj.blocks.map((block) => block.raw).join('');
   const updates: Array<{ from: number; to: number; nextMarks: Mark[] }> = [];
-  state.doc.descendants((node, pos) => {
-    if (!node.isInline) return undefined;
-    const ins = getPendingInsertMark(node);
-    const del = getPendingDeleteMark(node);
-    if (!ins && !del) return undefined;
-
-    const resolvedRevId = findRevForPos(pos);
-    if (!resolvedRevId) return undefined;
-
-    let changed = false;
-    const nextMarks = node.marks.map((m) => {
-      if (m.type.name === 'pending_insert' || m.type.name === 'pending_delete') {
-        const expectedKind = m.type.name === 'pending_insert' ? 'insert' : 'delete';
-        if (m.attrs.revisionId !== resolvedRevId || m.attrs.kind !== expectedKind) {
-          changed = true;
-          return m.type.create({ revisionId: resolvedRevId, kind: expectedKind });
-        }
-      }
-      return m;
-    });
-    if (changed) {
-      updates.push({ from: pos, to: pos + node.nodeSize, nextMarks });
+  for (const { op, drawnAt } of extractTrackedRuns(source, relPath, canonicalProj, state.doc)) {
+    const revision =
+      open.find((rev) => opsOf(rev).some((stored) => isSameEdit(stored, op))) ??
+      open.find((rev) =>
+        opsOf(rev).some((stored) => rangesTouchOrOverlap(stored.from, stored.to, op.from, op.to)),
+      );
+    if (!revision) continue;
+    for (const { from, to } of drawnAt) {
+      const { marks } = state.doc.nodeAt(from)!;
+      let changed = false;
+      const nextMarks = marks.map((m) => {
+        if (!isPendingMark(m) || m.attrs.revisionId === revision.revisionId) return m;
+        changed = true;
+        return m.type.create({ ...m.attrs, revisionId: revision.revisionId });
+      });
+      if (changed) updates.push({ from, to, nextMarks });
     }
-    return undefined;
-  });
+  }
 
   if (updates.length === 0) return null;
-  let tr = state.tr
-    .setMeta(trackChangesMetaKey, true)
-    .setMeta(trackChangesPatchMetaKey, true)
-    .setMeta('addToHistory', false);
+  let tr = state.tr.setMeta(trackChangesMetaKey, true).setMeta('addToHistory', false);
   for (let i = updates.length - 1; i >= 0; i--) {
     const u = updates[i]!;
     for (const oldM of tr.doc.nodeAt(u.from)?.marks ?? []) {
@@ -1114,116 +1157,4 @@ export function patchRevisionIdsOnMarks(
     }
   }
   return tr;
-}
-
-const isPendingMark = (mark: Mark): boolean =>
-  mark.type.name === 'pending_insert' || mark.type.name === 'pending_delete';
-
-/** A step's own steps: ProseMirror keeps the inverse of some mark changes as a set of them. */
-function singleSteps(step: Step): Step[] {
-  const { steps } = step.toJSON() as { steps?: unknown[] };
-  return steps ? steps.map((one) => Step.fromJSON(palimtexSchema, one)) : [step];
-}
-
-/**
- * Marks an undo or redo was to take off and did not know any more: words struck (or put in) get
- * their suggestion's number once it is stored, which the recorded step does not have.
- */
-function marksLeft(recorded: Transaction): Array<{ from: number; to: number; mark: Mark }> {
-  const left: Array<{ from: number; to: number; mark: Mark }> = [];
-  recorded.steps.forEach((recordedStep, i) => {
-    const after = recorded.mapping.slice(i + 1);
-    for (const step of singleSteps(recordedStep)) {
-      if (!(step instanceof RemoveMarkStep) || !isPendingMark(step.mark)) continue;
-      recorded.docs[i]!.nodesBetween(step.from, step.to, (node, pos) => {
-        const mark = node.isInline ? step.mark.type.isInSet(node.marks) : undefined;
-        if (!mark || mark.eq(step.mark)) return;
-        const from = after.map(Math.max(step.from, pos), 1);
-        const to = after.map(Math.min(step.to, pos + node.nodeSize), -1);
-        if (from < to) left.push({ from, to, mark });
-      });
-    }
-  });
-  return left;
-}
-
-/**
- * Undo or redo in Suggesting (KF D133): one change that shows. One that is gone already (its
- * suggestion was settled elsewhere) is passed over.
- */
-export function runHistory(
-  step: 'undo' | 'redo',
-  getState: () => EditorState,
-  dispatch: (tr: Transaction) => void,
-): void {
-  const command = step === 'undo' ? undo : redo;
-  for (;;) {
-    const { doc } = getState();
-    const done = command(getState(), (recorded) => {
-      dispatch(recorded);
-      const left = marksLeft(recorded);
-      if (left.length === 0) return;
-      // Part of the same undo, for the history too.
-      const { tr } = getState();
-      for (const { from, to, mark } of left) tr.removeMark(from, to, mark);
-      dispatch(tr.setMeta('appendedTransaction', recorded).setMeta(trackChangesMetaKey, true));
-    });
-    if (!done || !getState().doc.eq(doc)) return;
-  }
-}
-
-/**
- * The step from the text as it stands to `doc`, the same file drawn again (a suggestion came in,
- * or was settled in the review list), outside undo's history and without losing it: only what
- * differs is replaced, so changes made elsewhere in the text can still be taken back. Null when
- * that cannot give exactly `doc`.
- */
-export function redrawKeepingHistory(state: EditorState, doc: PMNode): Transaction | null {
-  const old = state.doc;
-  const tr = state.tr.setMeta('addToHistory', false).setMeta(trackChangesMetaKey, true);
-  const shorter = Math.min(old.childCount, doc.childCount);
-  let start = 0;
-  while (start < shorter && old.child(start).eq(doc.child(start))) start += 1;
-  let end = 0;
-  while (
-    end < shorter - start &&
-    old.child(old.childCount - 1 - end).eq(doc.child(doc.childCount - 1 - end))
-  )
-    end += 1;
-  const from = blockStart(old, start);
-  const paired = old.childCount === doc.childCount;
-  if (!paired) {
-    const blocks: PMNode[] = [];
-    for (let i = start; i < doc.childCount - end; i++) blocks.push(doc.child(i));
-    tr.replaceWith(from, blockStart(old, old.childCount - end), blocks);
-  } else {
-    // From the last block back, so the places before stay as they are.
-    for (let i = old.childCount - end - 1, pos = blockStart(old, i); i >= start; i--) {
-      redrawBlock(tr, pos, old.child(i), doc.child(i));
-      if (i > start) pos -= old.child(i - 1).nodeSize;
-    }
-  }
-  return tr.doc.eq(doc) ? tr : null;
-}
-
-const blockStart = (doc: PMNode, index: number): number => {
-  let pos = 0;
-  for (let i = 0; i < index; i++) pos += doc.child(i).nodeSize;
-  return pos;
-};
-
-function redrawBlock(tr: Transaction, pos: number, old: PMNode, next: PMNode): void {
-  if (old.eq(next)) return;
-  const from =
-    old.sameMarkup(next) && old.isTextblock ? old.content.findDiffStart(next.content) : null;
-  if (from === null) {
-    tr.replaceWith(pos, pos + old.nodeSize, next);
-    return;
-  }
-  const ends = old.content.findDiffEnd(next.content)!;
-  // Words repeated at the change can make the ends pass its start.
-  const past = Math.max(0, from - Math.min(ends.a, ends.b));
-  // Taken out, then put in: what was typed there and is drawn otherwise now is not undone.
-  tr.delete(pos + 1 + from, pos + 1 + ends.a + past);
-  tr.insert(pos + 1 + from, next.content.cut(from, ends.b + past));
 }

@@ -1,16 +1,21 @@
 /**
  * What copying from Document View gives (KF D133): plain text for any other program, as the page
  * reads, with the math as LaTeX. Pasted back into a paper it is what it was: the same words with
- * their formatting go along in a kind of data only PalimTeX reads.
+ * their formatting go along in kinds of data only PalimTeX reads, which the box a suggestion's
+ * words are edited in reads too (snippet-editor.ts).
  */
-import type { Fragment, Node as PMNode } from 'prosemirror-model';
+import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
 import { Plugin } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { createInlineAtomNodeView } from './inline-views.js';
 import { inlineImage, isGap, isLayoutCommand } from './layout.js';
 import { tableInBlock } from './preview.js';
+import { serializeBlockNode } from './projection.js';
+import { palimtexSchema } from './schema.js';
 
 const OWN_KIND = 'application/x-palimtex-html';
+/** The same as LaTeX, for a box that holds LaTeX. */
+const LATEX_KIND = 'application/x-palimtex-latex';
 
 type CitationLabel = (keys: string[], raw: string) => string;
 
@@ -47,12 +52,44 @@ function blockText(node: PMNode): string {
 
 const isStruck = (node: PMNode) => node.marks.some((mark) => mark.type.name === 'pending_delete');
 
+/**
+ * `content` as words of a paper and no suggestion: without those a suggestion strikes, unless
+ * there are no others.
+ */
+function wordsAlone(content: Fragment): Fragment {
+  let allStruck = true;
+  content.descendants((node) => {
+    if (node.isInline && !isStruck(node)) allStruck = false;
+  });
+  const clean = (fragment: Fragment): Fragment => {
+    const nodes: PMNode[] = [];
+    fragment.forEach((node) => {
+      if (node.isInline && isStruck(node) && !allStruck) return;
+      const marks = node.marks.filter(({ type }) => !type.name.startsWith('pending_'));
+      nodes.push(node.isLeaf ? node.mark(marks) : node.copy(clean(node.content)));
+    });
+    return Fragment.from(nodes);
+  };
+  return clean(content);
+}
+
+/** The LaTeX of what is copied: some words of one block as they are, else whole blocks. */
+function copiedLatex({ content, openStart, openEnd }: Slice): string {
+  const first = content.firstChild;
+  if (!first) return '';
+  if (first.isInline)
+    return serializeBlockNode(palimtexSchema.nodes.paragraph.create(null, content));
+  if (content.childCount === 1 && openStart > 0 && openEnd > 0 && first.childCount > 0) {
+    const inside = new Slice(first.content, openStart - 1, openEnd - 1);
+    if (first.isTextblock || first.childCount === 1) return copiedLatex(inside);
+  }
+  const blocks: string[] = [];
+  content.forEach((node) => blocks.push(serializeBlockNode(node)));
+  return blocks.join('\n\n');
+}
+
 /** The words of `content`; those a suggestion strikes only when there are no others. */
 export function copiedText(content: Fragment, citationLabel: CitationLabel): string {
-  let struck = true;
-  content.descendants((node) => {
-    if (node.isInline && !isStruck(node)) struck = false;
-  });
   let text = '';
   const add = (words: string, between: string) => {
     if (words) text += (text ? between : '') + words;
@@ -61,7 +98,6 @@ export function copiedText(content: Fragment, citationLabel: CitationLabel): str
     if (node.isTextblock) {
       let words = '';
       node.forEach((child) => {
-        if (isStruck(child) && !struck) return;
         words += child.isText
           ? child.text!.replace(/\s*\n\s*/g, ' ')
           : chipText(child, citationLabel);
@@ -74,7 +110,7 @@ export function copiedText(content: Fragment, citationLabel: CitationLabel): str
       );
     }
   };
-  content.forEach((node) => read(node, '\n\n'));
+  wordsAlone(content).forEach((node) => read(node, '\n\n'));
   return text;
 }
 
@@ -82,12 +118,23 @@ export function copiedText(content: Fragment, citationLabel: CitationLabel): str
 function take(view: EditorView, event: ClipboardEvent): boolean {
   const { selection } = view.state;
   if (selection.empty || !event.clipboardData) return false;
-  const { dom, text } = view.serializeForClipboard(selection.content());
+  const { content, openStart, openEnd } = selection.content();
+  const slice = new Slice(wordsAlone(content), openStart, openEnd);
+  const { dom, text } = view.serializeForClipboard(slice);
   event.preventDefault();
   event.clipboardData.clearData();
   event.clipboardData.setData('text/plain', text);
   event.clipboardData.setData(OWN_KIND, dom.innerHTML);
+  event.clipboardData.setData(LATEX_KIND, copiedLatex(slice));
   return true;
+}
+
+/** Paste into a box that holds LaTeX: words copied in a paper come as their LaTeX. */
+export function pasteLatex(event: ClipboardEvent): void {
+  const latex = event.clipboardData?.getData(LATEX_KIND);
+  if (!latex) return;
+  event.preventDefault();
+  document.execCommand('insertText', false, latex);
 }
 
 export function createClipboardPlugin(citationLabel: CitationLabel): Plugin {

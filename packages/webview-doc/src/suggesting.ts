@@ -309,30 +309,13 @@ export class SuggestSyncTracker {
     return out;
   }
 
-  /** Forget tracked suggestions no longer open (settled elsewhere); true when one was. */
-  pruneTracked(revisions: readonly Revision[]): boolean {
-    let pruned = false;
-    for (const id of [...this.sessionTrackedIds]) {
-      if (!revisions.some((rev) => rev.revisionId === id && isActiveRevision(rev))) {
-        this.sessionTrackedIds.delete(id);
-        pruned = true;
-      }
-    }
-    return pruned;
-  }
-
   /**
-   * The document was loaded again (its text changed): typing not yet synced is gone, and what
-   * a sync in flight creates is shown from the store, not as typed here.
+   * Another file was loaded: typing not yet synced is gone, and what a sync in flight creates is
+   * shown from the store, not as typed here.
    */
   documentReloaded(): void {
     this.sessionTrackedIds.clear();
     this.resyncWanted = false;
     if (this.inFlightId) this.inFlightOrphaned = true;
-  }
-
-  /** Switching mode: nothing typed in this session is tracked any more. */
-  forgetTracked(): void {
-    this.sessionTrackedIds.clear();
   }
 }

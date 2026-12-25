@@ -2,6 +2,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { EditorState, type Plugin, TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { applyOps } from '@palimtex/core/browser';
+import { createClipboardPlugin, pasteLatex } from './copied-text.js';
 import { createNativeEditingPlugins } from './editing.js';
 import { type InlineAtomNodeViewOptions, createInlineAtomNodeViews } from './inline-views.js';
 import {
@@ -153,7 +154,11 @@ export function createDocSnippetEditor(
       state: EditorState.create({
         schema: palimtexSchema,
         doc: baseProj.doc,
-        plugins: [...(opts.extraPlugins ?? []), ...createNativeEditingPlugins()],
+        plugins: [
+          ...(opts.extraPlugins ?? []),
+          createClipboardPlugin(opts.getCitationLabel ?? ((_keys, raw) => raw)),
+          ...createNativeEditingPlugins(),
+        ],
       }),
       nodeViews: createInlineAtomNodeViews({
         getCitationLabel: opts.getCitationLabel,
@@ -194,6 +199,7 @@ export function createDocSnippetEditor(
       currentLatex = ta.value;
       opts.onChange(currentLatex, currentLatex !== originalLatex);
     });
+    ta.addEventListener('paste', pasteLatex);
     ta.addEventListener('keydown', (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault();
