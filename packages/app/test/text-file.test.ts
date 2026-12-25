@@ -14,6 +14,7 @@ import {
   isWrittenLate,
   readTextFile,
   writeTextFile,
+  type Landed,
 } from '../src/host/vscode/text-file.js';
 
 const TEXT = 'Invented words of a paper.\n'.repeat(8000);
@@ -334,7 +335,23 @@ describe('a file being saved', () => {
     const SHORT = 'Short.\n';
     const LONG = `${TEXT}And more.\n`;
     fs.chmodSync(dir, 0o555);
-    for (const { late, ours = SHORT, theirs, has, told, cuts = 0 } of [
+    interface Case {
+      late: string;
+      ours?: string;
+      /** Written by another program meanwhile, into the file, as one in its place, or at the cut. */
+      theirs?: string;
+      replaced?: string;
+      atTheCut?: string;
+      /** The file is deleted meanwhile. */
+      isGone?: boolean;
+      /** The write fails once so much of it has landed. */
+      failsAt?: number;
+      has?: string;
+      told?: Landed;
+      cuts?: number;
+    }
+    const HALF = LONG.length >> 1;
+    const cases: Case[] = [
       { late: 'opening', has: TEXT },
       { late: 'opening', theirs: LATER, has: LATER },
       // A half that has landed is taken back, but not from under somebody else’s text.
@@ -349,8 +366,38 @@ describe('a file being saved', () => {
       { late: 'landing', theirs: LATER, has: `${SHORT}${LATER.slice(7)}`, told: 'mixed' },
       { late: 'landing', ours: LONG, theirs: LATER, has: LONG, told: 'whole' },
       { late: 'the cut', theirs: LATER, has: LATER.slice(0, 7), told: 'mixed', cuts: 1 },
-    ]) {
+      { late: 'after all of it', atTheCut: LATER, has: LATER.slice(0, 7), told: 'mixed', cuts: 1 },
+      // Only the last step hangs: the text is in the file.
+      { late: 'the date', ours: LONG, has: LONG, told: 'whole' },
+      { late: 'closing', ours: LONG, has: LONG, told: 'whole' },
+      { late: 'closing', ours: LONG, theirs: LATER, has: LATER },
+      // Another file has its name by now, or none: what lands in the old one is in no file.
+      { late: 'opening', replaced: LATER, has: LATER },
+      { late: 'landing', replaced: LATER, has: LATER, told: 'elsewhere', cuts: 1 },
+      { late: 'landing', ours: LONG, replaced: LATER, has: LATER, told: 'elsewhere' },
+      { late: 'after all of it', replaced: LATER, has: LATER, told: 'elsewhere', cuts: 1 },
+      { late: 'closing', ours: LONG, replaced: LATER, has: LATER, told: 'elsewhere' },
+      { late: 'landing', ours: LONG, replaced: LONG, has: LONG, told: 'whole' },
+      { late: 'landing', ours: LONG, isGone: true, told: 'elsewhere' },
+      // As a lost drive may well end: a part lands, and then an error.
+      { late: 'landing', failsAt: 0, has: TEXT },
+      { late: 'landing', failsAt: 3, has: TEXT, cuts: 1 },
+      { late: 'landing', failsAt: 3, theirs: LATER, has: `Sho${LATER.slice(3)}`, told: 'mixed' },
+      {
+        late: 'landing',
+        ours: LONG,
+        failsAt: HALF,
+        theirs: LATER,
+        has: LONG.slice(0, HALF),
+        told: 'mixed',
+      },
+      { late: 'landing', ours: LONG, failsAt: HALF, replaced: LATER, has: LATER },
+    ];
+    for (const one of cases) {
+      const { late, ours = SHORT, has, told, cuts = 0 } = one;
+      fs.chmodSync(dir, 0o755);
       fs.writeFileSync(file, TEXT);
+      fs.chmodSync(dir, 0o555);
       const seen = await readTextFile(file);
       let answer = () => {};
       const answered = new Promise<void>((resolve) => (answer = resolve));
@@ -362,16 +409,28 @@ describe('a file being saved', () => {
         if (late === 'opening') await held();
         vi.spyOn(handle, 'write').mockImplementationOnce((async (all: Buffer) => {
           if (late === 'landing') await held();
-          const part = late === 'after half of it' ? all.length >> 1 : all.length;
+          const part = one.failsAt ?? (late === 'after half of it' ? all.length >> 1 : all.length);
           fs.writeSync(handle.fd, all, 0, part, 0);
+          if (one.failsAt !== undefined) throw new Error('EIO: i/o error, write');
           if (late.startsWith('after')) await held();
           return { bytesWritten: part, buffer: all };
         }) as never);
         vi.spyOn(handle, 'truncate').mockImplementation(async (length) => {
           cut++;
           if (late === 'the cut') await held();
+          if (one.atTheCut) fs.writeFileSync(file, one.atTheCut);
           fs.ftruncateSync(handle.fd, length);
         });
+        for (const [name, when] of [
+          ['stat', 'the date'],
+          ['close', 'closing'],
+        ] as const) {
+          const act = handle[name].bind(handle) as () => Promise<never>;
+          vi.spyOn(handle, name).mockImplementationOnce(async () => {
+            if (late === when) await held();
+            return act();
+          });
+        }
         return handle;
       });
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -384,19 +443,26 @@ describe('a file being saved', () => {
       await refused;
       vi.useRealTimers();
       expect(over).not.toHaveBeenCalled();
-      if (theirs) fs.writeFileSync(file, theirs);
+      if (one.theirs) fs.writeFileSync(file, one.theirs);
+      if (one.replaced || one.isGone) {
+        fs.chmodSync(dir, 0o755);
+        fs.rmSync(file);
+        if (one.replaced) fs.writeFileSync(file, one.replaced);
+        fs.chmodSync(dir, 0o555);
+      }
       const isOver = isWrittenLate(file);
       answer();
       await isOver;
-      expect([late, theirs, onDisk(), over.mock.calls, cut]).toEqual([
-        late,
-        theirs,
+      const now = fs.existsSync(file) ? onDisk() : undefined;
+      expect({ ...one, has: now, told: over.mock.calls, cuts: cut }).toEqual({
+        ...one,
         has,
-        [[told]],
+        told: [[told]],
         cuts,
-      ]);
+      });
       expect(isWrittenLate(file)).toBeUndefined();
-      if (late === 'opening' && !theirs) expect(fs.statSync(file).mtimeMs).toBe(seen.mark.mtimeMs);
+      if (late === 'opening' && !one.theirs && !one.replaced)
+        expect(fs.statSync(file).mtimeMs).toBe(seen.mark.mtimeMs);
       vi.restoreAllMocks();
       vi.spyOn(console, 'log').mockReturnValue();
     }

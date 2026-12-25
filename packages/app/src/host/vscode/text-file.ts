@@ -166,10 +166,11 @@ export interface Written {
 }
 
 /**
- * What a write is in the file after all that was said to have failed: all of the text, or a part of
- * it, over what another program wrote meanwhile. Undefined: nothing of it.
+ * What came of a write that was said to have failed: the file has the text whole after all, or parts
+ * of it over what another program wrote meanwhile, or it is in no file, as another one took the
+ * file's place or none did (`elsewhere`). Undefined: nothing of it is anywhere.
  */
-export type Landed = 'whole' | 'mixed' | undefined;
+export type Landed = 'whole' | 'mixed' | 'elsewhere' | undefined;
 
 /**
  * Write a file whole, if it is still as it was `seen` (undefined: not there). A symbolic link stays
@@ -458,8 +459,10 @@ async function putInPlace(
   } catch (error) {
     if (error instanceof DriveSilentError && writing) {
       const over = writing
-        .catch((): { landed?: Landed } => ({}))
-        .then(({ landed }) => {
+        .then(({ written, landed }) => (written ? 'whole' : landed))
+        .then((landed) => landed && asItIsThere(target, bytes, seen, landed))
+        .catch(() => undefined)
+        .then((landed) => {
           writtenLate.delete(file);
           onLate(landed);
         });
@@ -468,6 +471,27 @@ async function putInPlace(
     throw error;
   }
 }
+
+/** Once a text has landed late: what the file of that name has now, read before anything is said. */
+async function asItIsThere(
+  target: string,
+  bytes: Buffer,
+  seen: FileText,
+  landed: Landed,
+): Promise<Landed> {
+  try {
+    const now = await fs.promises.readFile(target);
+    if (now.equals(bytes)) return 'whole';
+    if ((await fs.promises.stat(target)).ino !== seen.mark.ino) return 'elsewhere';
+    // All of it had landed: another program has written since, and its text was cut, or is whole.
+    return landed === 'mixed' || now.length === bytes.length ? 'mixed' : undefined;
+  } catch (error) {
+    return isMissing(error) ? 'elsewhere' : undefined;
+  }
+}
+
+/** Once every write is over that was said to have failed. */
+export const onceAllWritten = (): Promise<unknown> => Promise.all(writtenLate.values());
 
 /**
  * Where the file cannot be replaced: never emptied first, and put back when the write fails. Once
@@ -488,6 +512,8 @@ async function writeInPlace(
   };
   /** What the drive has done: how much it says it wrote, cut to its length, and flushed. */
   let [at, isCut, isFlushed] = [0, false, false];
+  /** It answered with an error, which does not say how much landed. */
+  let isUnsure = false;
   const goOn = () => {
     if (isLate()) throw new DriveSilentError(target);
   };
@@ -510,13 +536,16 @@ async function writeInPlace(
       }
       await file.sync();
       isFlushed = true;
+      const mark = markOf(await file.stat());
       goOn();
-      return { written: fileText(bytes, markOf(await file.stat()), true) };
+      // Another program wrote into it too, longer than this text: a change like any other.
+      return mark.size === bytes.length ? { written: fileText(bytes, mark, true) } : {};
     } catch (error) {
       if (!isLate()) {
         await putBack();
         throw error;
       }
+      isUnsure = !(error instanceof DriveSilentError);
     }
     const now = await file.readFile();
     if (now.equals(seen.bytes)) return {};
@@ -534,7 +563,8 @@ async function writeInPlace(
       await putBack();
       return {};
     }
-    return isCut || (at > 0 && ours >= at) ? { landed: 'mixed' } : {};
+    const isOverTheirs = isUnsure ? ours > 0 : at > 0 && ours >= at;
+    return isCut || isOverTheirs ? { landed: 'mixed' } : {};
   } finally {
     await file.close();
   }

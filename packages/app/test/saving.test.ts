@@ -1004,6 +1004,274 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
     }
   }, 30_000);
 
+  /**
+   * A save in place that takes longer than it may: held at one step of the write (`at`), and
+   * refused in words. `goOn`: the drive answers.
+   */
+  async function refusedAt(at: 'open' | 'write' | 'half', doc: TextDocumentImpl) {
+    const { open } = fs.promises;
+    let goOn = () => {};
+    let isHeld = false;
+    const held = () => ((isHeld = true), new Promise<void>((resolve) => (goOn = resolve)));
+    const opens = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[1] !== 'r+' || isHeld) return handle;
+      if (at === 'open') await held();
+      vi.spyOn(handle, 'write').mockImplementationOnce((async (all: Buffer) => {
+        const part = at === 'half' ? all.length >> 1 : all.length;
+        if (at === 'write') await held();
+        fs.writeSync(handle.fd, all, 0, part, 0);
+        if (at === 'half') await held();
+        return { bytesWritten: part, buffer: all };
+      }) as never);
+      return handle;
+    });
+    const realTimeout = setTimeout;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const refused = expect(host.documents.save(doc)).rejects.toThrow('does not answer');
+    while (!isHeld) await new Promise((next) => realTimeout(next, 1));
+    vi.advanceTimersByTime(31_000);
+    await refused;
+    vi.useRealTimers();
+    return { goOn: () => goOn(), opens, open };
+  }
+  const messagesTold = () => {
+    const messages: string[] = [];
+    rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void messages.push(p.message));
+    return messages;
+  };
+
+  for (const [what, act] of [
+    ['replaced by git or a sync client', () => fs.writeFileSync(file, 'Theirs.\n')],
+    ['deleted', () => {}],
+  ] as const)
+    it(`said not to be saved, and ${what} before the drive takes it: it is said that the text is not in the file`, async () => {
+      const messages = messagesTold();
+      const { doc, insert } = await opened();
+      await insert('Mine. ');
+      fs.chmodSync(folder, 0o555);
+      const { goOn } = await refusedAt('write', doc);
+      fs.chmodSync(folder, 0o755);
+      fs.rmSync(file);
+      act();
+      goOn();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      expect(messages).toEqual([
+        'Another program replaced or deleted main.tex while its drive did not answer, so the text you tried to save is not in it. Your text is still here, unsaved. Save again when you are ready.',
+      ]);
+      expect([doc.getText(), doc.isDirty]).toEqual([`Mine. ${SAVED}`, true]);
+      const asked = answering('mine');
+      expect(await host.documents.save(doc)).toBe(true);
+      expect([onDisk(), asked.length]).toEqual([`Mine. ${SAVED}`, what === 'deleted' ? 0 : 1]);
+    });
+
+  it('waited for a late save, and changed once by another program: that is asked about, not said to go on', async () => {
+    fs.chmodSync(folder, 0o555);
+    try {
+      const { doc, insert } = await opened();
+      await insert('Mine. ');
+      const { goOn, opens, open } = await refusedAt('open', doc);
+      const asked = answering('later');
+      const saving = host.documents.save(doc);
+      await settled();
+      // It waits for longer than another program may keep changing the file.
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now + 7_000);
+      opens.mockImplementation(async (...args) => {
+        // Between the look at the file and the write.
+        if (args[1] === 'r+' && onDisk() === SAVED) fs.writeFileSync(file, 'Theirs.\n');
+        return open(...args);
+      });
+      goOn();
+      expect(await saving).toBe(false);
+      expect([asked.length, onDisk(), doc.isDirty]).toEqual([1, 'Theirs.\n', true]);
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+  });
+
+  it('given up while half of a late save is in the file: the half is not taken for the saved text', async () => {
+    fs.chmodSync(folder, 0o555);
+    try {
+      const { doc, insert } = await opened();
+      await insert('Mine. ');
+      const { goOn } = await refusedAt('half', doc);
+      expect(onDisk()).not.toBe(SAVED);
+      await rpc.request(HostMethods.docRevert, { uri: uriToDto(doc.uri) });
+      expect(doc.getText()).toBe(SAVED);
+      await insert('More. ');
+      const asked = answering('mine');
+      const saving = host.documents.save(doc);
+      goOn();
+      expect(await saving).toBe(true);
+      expect([onDisk(), doc.getText(), asked]).toEqual([`More. ${SAVED}`, `More. ${SAVED}`, []]);
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+  });
+
+  it('taken late by the drive, as the window closes: its host ends once the file is whole', async () => {
+    fs.chmodSync(folder, 0o555);
+    try {
+      const { doc, remove } = await opened();
+      await remove('Invented '.length);
+      const { goOn } = await refusedAt('half', doc);
+      let isOver = false;
+      const finished = host.documents.finish().then(() => (isOver = true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(isOver).toBe(false);
+      goOn();
+      await finished;
+      expect(onDisk()).toBe(SAVED);
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+  });
+
+  for (const kind of ['in a folder that takes no new file', 'with a second name'])
+    it(`${kind}, written by another program between the last look and the write: never called saved with a part of its text`, async () => {
+      const OLD = '@misc{one, title={Invented}}\n';
+      const theirs = `${OLD}@misc{three, title={Theirs, a longer title}}\n@misc{four, title={Theirs too}}\n`;
+      fs.writeFileSync(file, OLD);
+      if (kind === 'with a second name') fs.linkSync(file, path.join(folder, 'second.bib'));
+      else fs.chmodSync(folder, 0o555);
+      try {
+        const { doc, insert } = await opened();
+        await insert('@misc{two, title={Mine}}\n');
+        const mine = doc.getText();
+        const { open } = fs.promises;
+        let isFirst = true;
+        vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          if (args[1] !== 'r+' || !isFirst) return handle;
+          isFirst = false;
+          const write = handle.write.bind(handle) as (...all: unknown[]) => Promise<never>;
+          vi.spyOn(handle, 'write').mockImplementationOnce(((...all: unknown[]) => {
+            fs.writeFileSync(file, theirs);
+            return write(...all);
+          }) as never);
+          return handle;
+        });
+        const asked = answering('later', 'mine');
+        expect(await host.documents.save(doc)).toBe(false);
+        expect([doc.getText(), doc.isDirty, asked.length]).toEqual([mine, true, 1]);
+        expect(await host.documents.save(doc)).toBe(true);
+        expect([onDisk(), doc.isDirty, asked.length]).toEqual([mine, false, 2]);
+      } finally {
+        fs.chmodSync(folder, 0o755);
+      }
+    });
+
+  it('in place, with another program writing at any one moment, heard of by nobody: no mix is called saved, but for what the size of the file cannot tell', async () => {
+    const line = 'Invented words of a paper.\n';
+    const old = line.repeat(20);
+    const { documents } = host;
+    documents.pause = async () => {};
+    fs.writeFileSync(file, old);
+    fs.chmodSync(folder, 0o555);
+    const mixes: string[] = [];
+    const unnoticed: string[] = [];
+    let tried = 0;
+    try {
+      const { doc } = await opened();
+      for (const [mineIs, mineHas] of [
+        ['longer', 30],
+        ['shorter', 10],
+      ] as const)
+        for (const [theirsIs, theirsHas] of [
+          ['longer than both', 40],
+          ['shorter than both', 5],
+          ['as long as mine', mineHas],
+        ] as const)
+          for (let moment = 0, isOver = false; !isOver; moment++) {
+            fs.writeFileSync(file, old);
+            await documents.reloadIfChanged(doc);
+            await documents.revert(doc);
+            expect([doc.getText(), doc.isDirty]).toEqual([old, false]);
+            const mine = `Mine. ${line.repeat(mineHas)}`;
+            const theirs = `Them. ${line.repeat(theirsHas)}`;
+            const edit = new WorkspaceEdit();
+            edit.replace(doc.uri, new Range(new Position(0, 0), doc.positionAt(old.length)), mine);
+            await documents.applyEdit(edit);
+            let steps = 0;
+            let at: string | undefined;
+            const step = (name: string) => {
+              if (steps++ !== moment) return;
+              fs.writeFileSync(file, theirs);
+              at = name;
+            };
+            const real = { ...fs.promises };
+            const around = <T extends object>(from: T, names: readonly (keyof T & string)[]) => {
+              for (const name of names) {
+                const act = (from[name] as (...args: unknown[]) => Promise<unknown>).bind(from);
+                vi.spyOn(from as Record<string, () => unknown>, name).mockImplementation((async (
+                  ...args: unknown[]
+                ) => {
+                  step(`before ${name}`);
+                  const result = await act(...args);
+                  if (name === 'open' && args[1] === 'r+')
+                    around(result as Record<string, unknown>, [
+                      'write',
+                      'truncate',
+                      'sync',
+                      'stat',
+                      'close',
+                    ]);
+                  step(`after ${name}`);
+                  return result;
+                }) as never);
+              }
+            };
+            around(fs.promises as unknown as Record<string, unknown>, [
+              'stat',
+              'readFile',
+              'realpath',
+              'access',
+              'open',
+            ]);
+            let asked = answering();
+            const isSaved = await documents.save(doc);
+            Object.assign(fs.promises, real);
+            vi.restoreAllMocks();
+            isOver = at === undefined;
+            if (isOver) break;
+            tried++;
+            const has = onDisk();
+            const which = `mine ${mineIs}, theirs ${theirsIs}: ${at}`;
+            if (!isSaved) {
+              expect([doc.getText(), doc.isDirty, asked.length]).toEqual([mine, true, 1]);
+              continue;
+            }
+            if (has !== mine && has !== theirs) mixes.push(which);
+            if (has === mine) continue;
+            // Written after mine, it is found by the next save.
+            const more = new WorkspaceEdit();
+            more.insert(doc.uri, new Position(0, 0), 'More. ');
+            await documents.applyEdit(more);
+            asked = answering();
+            await documents.save(doc);
+            if (asked.length === 0) unnoticed.push(which);
+          }
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+    // Between the write of a shorter text and the cut, theirs is cut to the length of mine; and one
+    // as long as mine looks like it. Only reading the file again after each save would tell.
+    const cut = ['longer than both', 'shorter than both'].flatMap((theirs) =>
+      ['after write', 'before truncate'].map((at) => `mine shorter, theirs ${theirs}: ${at}`),
+    );
+    const after = ['after write', 'before sync', 'after sync', 'before stat'];
+    const asLong = [
+      ...after.map((at) => `mine longer, theirs as long as mine: ${at}`),
+      ...['after write', 'before truncate', 'after truncate', ...after.slice(1)].map(
+        (at) => `mine shorter, theirs as long as mine: ${at}`,
+      ),
+    ];
+    expect(tried).toBeGreaterThan(100);
+    expect(mixes).toEqual(cut);
+    expect(unnoticed.sort()).toEqual([...cut, ...asLong].sort());
+  }, 60_000);
+
   it('is saved behind a read that never ends, as nobody else changed it', async () => {
     const { doc, insert } = await opened();
     await insert('Mine. ');
@@ -2045,7 +2313,7 @@ describe('text changed while its file is being saved: the page', () => {
     // Each choice is told, and what becomes of the other text.
     for (const button of box!.buttons) expect(box!.detail).toContain(button);
     expect(box!.detail).toContain(
-      'The text you don’t choose is kept as an earlier version of the paper, listed under Compare with.',
+      'The text you don’t choose is kept as an earlier version of the paper, listed under Compare with. It goes to co-authors with the paper.',
     );
     await askWhoseText('main.tex', false, async ({ detail }) => {
       expect(detail).toContain('is not kept.');
@@ -2396,10 +2664,11 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         async truncate(length: number) {
           await step('the app cuts what is left over');
           fs.ftruncateSync(file, length);
+        },
+        async sync() {
           fs.futimesSync(file, ++clock, clock + 0.0005);
           now.inPlace = false;
         },
-        sync: async () => {},
         stat: async () => fs.fstatSync(file),
         close: async () => fs.closeSync(file),
       };

@@ -215,7 +215,7 @@ export async function askWhoseText(
       'Use the File’s Text drops what you changed since you last saved. ' +
       'Decide Later leaves both as they are, and your text stays unsaved. ' +
       (kept
-        ? 'The text you don’t choose is kept as an earlier version of the paper, listed under Compare with.'
+        ? 'The text you don’t choose is kept as an earlier version of the paper, listed under Compare with. It goes to co-authors with the paper.'
         : 'The text you don’t choose is not kept.'),
     buttons: ['Save My Text', 'Use the File’s Text', 'Decide Later'],
     cancelId: 2,

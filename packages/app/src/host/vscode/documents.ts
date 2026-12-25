@@ -30,6 +30,7 @@ import {
   isMissing,
   isStill,
   isWrittenLate,
+  onceAllWritten,
   onceAnswered,
   onceWrittenLate,
   quietFor,
@@ -749,14 +750,16 @@ export class DocumentRegistry {
   async finish(): Promise<void> {
     this.leave();
     await Promise.all(this.saves);
+    // One the drive takes late may be half in its file; the window waits only so long.
+    await onceAllWritten();
   }
 
   private async write(doc: TextDocumentImpl, nth: number, unasked: boolean): Promise<boolean> {
-    let until = Date.now() + CHANGING_MS;
-    let mayKeep = true;
     // Of a save the drive takes late, the file can have anything until that is over.
     const late = isWrittenLate(doc.fileName);
     if (late) await onceWrittenLate(doc.fileName, late);
+    let until = Date.now() + CHANGING_MS;
+    let mayKeep = true;
     while (!doc.isClosed) {
       // The text as it is now: what is typed from here on is for the next save.
       const text = doc.getText();
@@ -817,12 +820,21 @@ export class DocumentRegistry {
   /** A write that was said to have failed is over. */
   private wasWrittenLate(doc: TextDocumentImpl, landed: Landed): void {
     const name = path.basename(doc.fileName);
-    if (landed)
+    if (landed === 'whole')
       this.clients?.tell?.(
         doc.uri,
-        landed === 'whole'
-          ? `${name} was saved after all: the drive took it late, and the file now has the text you tried to save. If another program changed the file in between, that change may be gone.`
-          : `The drive took what you tried to save in ${name} late, after another program had changed the file. It may now have parts of both texts, or end too early. Look at it before you go on.`,
+        `${name} was saved after all: the drive took it late, and the file now has the text you tried to save. If another program changed the file in between, that change may be gone.`,
+      );
+    else if (landed === 'mixed')
+      this.clients?.tell?.(
+        doc.uri,
+        `The drive took what you tried to save in ${name} late, after another program had changed the file. It may now have parts of both texts, or end too early. Look at it before you go on.`,
+      );
+    // Given up meanwhile, it is not missed.
+    else if (landed === 'elsewhere' && doc.hasOwnChanges)
+      this.clients?.tell?.(
+        doc.uri,
+        `Another program replaced or deleted ${name} while its drive did not answer, so the text you tried to save is not in it. Your text is still here, unsaved. Save again when you are ready.`,
       );
     // Closed and opened again meanwhile, it is another document that shows the file.
     void this.reloadIfChanged(this.get(doc.uri) ?? doc);
@@ -885,7 +897,9 @@ export class DocumentRegistry {
   /** Throw away unsaved changes: the text on disk again. */
   revert(doc: TextDocumentImpl): Promise<void> {
     return this.inTurn(doc.uri.toString(), async () => {
-      const file = await this.look(doc, true).catch(() => undefined);
+      // While a late save is still landing, the file may have half of it.
+      const isLanding = isWrittenLate(doc.fileName) !== undefined;
+      const file = isLanding ? undefined : await this.look(doc, true).catch(() => undefined);
       if (file) this.followEol(doc, file);
       // Of a file that is gone, or cannot be read, the last whole text: what was seen of it since
       // may be half of what another program was writing.
