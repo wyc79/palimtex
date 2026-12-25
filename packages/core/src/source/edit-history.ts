@@ -82,18 +82,21 @@ function sharedParts(
   return run;
 }
 
-/** More words than this are compared around the words, else lines, both texts have once. */
+/** More words than this are compared around the words both texts have once. */
 const FEW_WORDS = 400;
 const WORDS = /[\p{L}\p{N}]+/gu;
 const LINES = /[^\r\n]+/g;
 
-/** The places that differ between two texts, however long they are. */
+/**
+ * The places that differ between two texts: around the lines both have once, which no chance word
+ * in prose written anew outweighs, then around such words.
+ */
 function placesThatDiffer(before: string, after: string, at = 0): TextChange[] {
   if (before === after) return [];
   if (!before || !after) return [{ from: at, removed: before, inserted: after }];
   const isLong = (before.length + after.length) / 6 > FEW_WORDS;
-  let shared = isLong ? sharedParts(before, after, WORDS) : [];
-  if (isLong && shared.length === 0) shared = sharedParts(before, after, LINES);
+  let shared = sharedParts(before, after, LINES);
+  if (isLong && shared.length === 0) shared = sharedParts(before, after, WORDS);
   if (shared.length === 0) {
     // Long texts without a line in common, nor a word but for repeated ones: other text altogether.
     const parts = isLong
@@ -128,11 +131,25 @@ function stretchThatDiffers(before: string, after: string): TextChange {
   };
 }
 
+/** `change` of `before`, over the whole of the lines it begins and ends in. */
+function wholeLines(before: string, { from, removed, inserted }: TextChange): TextChange {
+  const to = from + removed.length;
+  const start = before.slice(before.slice(0, from).lastIndexOf('\n') + 1, from);
+  const end = /^[^\n]*/.exec(before.slice(to))![0];
+  return {
+    from: from - start.length,
+    removed: start + removed + end,
+    inserted: start + inserted + end,
+  };
+}
+
 /** What makes `before` into `after`, in order: each place that differs on its own. */
 export function textChanges(before: string, after: string): TextChange[] {
   if (before === after) return [];
-  const { from, removed, inserted } = stretchThatDiffers(before, after);
-  if (!removed || !inserted) return [atLineEnd(before, { from, removed, inserted })];
+  const stretch = stretchThatDiffers(before, after);
+  if (!stretch.removed || !stretch.inserted) return [atLineEnd(before, stretch)];
+  const isInLine = !/\n/.test(stretch.removed + stretch.inserted);
+  const { from, removed, inserted } = isInLine ? stretch : wholeLines(before, stretch);
   const changes: TextChange[] = [];
   for (const place of placesThatDiffer(removed, inserted, from)) {
     const last = () => changes.at(-1);
@@ -379,9 +396,11 @@ function joinedAll(
   if (first.length !== next.length) return undefined;
   const all: TextChange[] = [];
   let shift = 0;
+  let free = 0;
   for (const [i, one] of first.entries()) {
     const was = { ...one, from: one.from + shift };
     const end = was.from + was.inserted.length;
+    const others = first[i + 1] ? first[i + 1]!.from + shift + grown(one) : Infinity;
     let now = next[i]!;
     while (!now.removed && now.from > end && before[now.from - 1] === now.inserted.at(-1))
       now = {
@@ -389,7 +408,10 @@ function joinedAll(
         from: now.from - 1,
         inserted: now.inserted.at(-1)! + now.inserted.slice(0, -1),
       };
-    if (now.from + now.removed.length < was.from || now.from > end) return undefined;
+    if (endOf(now) < was.from || now.from > end) return undefined;
+    // Not when it goes into what was typed with the cursor before or after it.
+    if (now.from < free || endOf(now) > others) return undefined;
+    free = end;
     const both = joined(was, now);
     all.push({ ...both, from: both.from - shift });
     shift += grown(one);
@@ -400,6 +422,15 @@ function joinedAll(
 /** What was put in on both sides of words that are gone now: a format's command and its end. */
 const isAroundNothing = (changes: readonly TextChange[]): boolean =>
   changes.some(({ from, removed }, i) => i > 0 && !removed && endOf(changes[i - 1]!) === from);
+
+/** `steps` up to the last that changed something: a letter typed and struck at once did not. */
+function withoutNothing(steps: readonly Step[]): readonly Step[] {
+  const isNothing = ({ changes }: Step) =>
+    changes.every(({ removed, inserted }) => removed === inserted);
+  let { length } = steps;
+  while (length > 0 && isNothing(steps[length - 1]!)) length -= 1;
+  return length === steps.length ? steps : steps.slice(0, length);
+}
 
 const stepOf = (
   changes: readonly TextChange[],
@@ -439,12 +470,13 @@ export class EditHistory {
         history: EditHistory;
       }
     | undefined {
-    const step = this.done.at(-1);
+    const done = withoutNothing(this.done);
+    const step = done.at(-1);
     if (!step) return undefined;
     return {
       changes: inverse(step.changes),
       ...(step.selection ? { selection: step.selection } : {}),
-      history: new EditHistory(this.done.slice(0, -1), [...this.undone, step]),
+      history: new EditHistory(done.slice(0, -1), [...this.undone, step]),
     };
   }
 
@@ -464,9 +496,10 @@ export class EditHistory {
 
   /** The change `step` would be made of stays as it is: it cannot be taken (or brought) back. */
   forget(step: 'undo' | 'redo'): EditHistory {
-    const last = this.done.at(-1);
+    const steps = withoutNothing(this.done);
+    const last = steps.at(-1);
     if (step === 'redo' || !last) return new EditHistory(this.done);
-    const { done } = new EditHistory(this.done.slice(0, -1)).follow(last.changes);
+    const { done } = new EditHistory(steps.slice(0, -1)).follow(last.changes);
     return new EditHistory(done, this.undone);
   }
 

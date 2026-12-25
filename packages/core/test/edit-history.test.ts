@@ -311,7 +311,7 @@ describe('EditHistory (KF D133)', () => {
     expect(paper.text.slice(anchor, head)).toBe('cold');
   });
 
-  it('keeps one’s own between two changes made elsewhere, however long they are', () => {
+  it('keeps one’s own between two changes made elsewhere of up to 3,000 words', () => {
     const words = (word: string, count: number) =>
       Array.from({ length: count }, (_, i) => `${word}${i % 7 ? '' : ','} \\emph{${i}}`).join(' ');
     for (const count of [900, 1100, 3000]) {
@@ -331,6 +331,86 @@ describe('EditHistory (KF D133)', () => {
       expect(again.undo()).toBe(true);
       expect(again.text).toBe(`Two.\n\nThe cup was cold.\n\n${words('new', count)}\n\nEnd.`);
     }
+  });
+
+  it('keeps one’s own in a paragraph between prose written anew, 100 to 1,000 words on each side', () => {
+    const vocabulary = (
+      'the of and to in a is it that was for as with on at by from this which but not we they ' +
+      'when first then however while after before because each every most some other two three ' +
+      'time table result rate cup kettle station steam water morning shift week person measure ' +
+      'change small large early late slow quick again further second last next model error value ' +
+      'line count record report room wall light sound paper note reason answer question part half'
+    ).split(' ');
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 48271) % 2147483647;
+      return seed / 2147483647;
+    };
+    // Common words come often, as in any prose, and each stretch has a few that are there once.
+    const sentence = () => {
+      const words = Array.from(
+        { length: 8 + Math.floor(random() * 14) },
+        () => vocabulary[Math.floor(random() ** 1.5 * vocabulary.length)]!,
+      );
+      return `${words.join(' ')}.`;
+    };
+    const prose = (count: number) => {
+      const paragraphs: string[] = [];
+      for (let words = 0; words < count;) {
+        const paragraph = Array.from({ length: 3 + Math.floor(random() * 4) }, sentence).join(' ');
+        paragraphs.push(paragraph);
+        words += paragraph.split(' ').length;
+      }
+      return paragraphs.join('\n\n');
+    };
+    for (const count of [100, 200, 300, 500, 1000]) {
+      for (let i = 0; i < 25; i++) {
+        const own = prose(60);
+        const paper = new Paper([prose(count), own, prose(count)].join('\n\n'));
+        const place = paper.text.indexOf(own) + own.indexOf(' ', own.length / 2);
+        paper.change(`${paper.text.slice(0, place)} rather${paper.text.slice(place)}`);
+        const mine = paper.text
+          .slice(paper.text.indexOf(own.slice(0, 40)))
+          .slice(0, own.length + 7);
+        const [before, after] = [prose(count), prose(count)];
+        paper.elsewhere([before, mine, after].join('\n\n'));
+        expect([count, i, paper.undo()]).toEqual([count, i, true]);
+        expect(paper.text).toBe([before, own, after].join('\n\n'));
+      }
+    }
+  });
+
+  it('drops a step that came to nothing: a letter typed and struck, a word typed over itself', () => {
+    const paper = new Paper('One slow kettle.');
+    paper.change('One old kettle.');
+    paper.change('One old kettle. x', { typing: true, pause: 900 });
+    paper.change('One old kettle.', { typing: true });
+    expect(paper.undo()).toBe(true);
+    expect(paper.text).toBe('One slow kettle.');
+    expect(paper.undo()).toBe(false);
+    paper.redo();
+    expect(paper.text).toBe('One old kettle.');
+    expect(paper.redo()).toBe(false);
+  });
+
+  it('does not join what one cursor deletes to words typed with another', () => {
+    const before = 'One cup, two cups.';
+    let history = new EditHistory().record(
+      [
+        { from: 4, removed: 'cup', inserted: 'pot' },
+        { from: 13, removed: 'cups', inserted: 'pots' },
+      ],
+      { typing: true, at: 0 },
+    );
+    const typed = 'One pot, two pots.';
+    const next = [
+      { from: 4, removed: 'pot, two po', inserted: '' },
+      { from: 15, removed: '', inserted: 'x' },
+    ];
+    history = history.record(next, { typing: true, at: 100 });
+    const undone = history.undo()!;
+    expect(applyTextChanges(applyTextChanges(typed, next), undone.changes)).toBe(typed);
+    expect(applyTextChanges(typed, undone.history.undo()!.changes)).toBe(before);
   });
 
   it('keeps one’s own between long changes also where every word is there more than once', () => {
