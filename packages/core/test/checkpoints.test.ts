@@ -735,8 +735,10 @@ describe('a text of one file that is about to be written over or dropped is kept
           compileRoot: path.join(dir, folder),
           rootTex: path.posix.basename(rootTex),
         });
-        for (const { logicalPath } of inventory.inputs)
-          holding.get(path.posix.join(folder, logicalPath))?.push(rootTex);
+        // A figure is no text anybody changes here; all others are.
+        for (const { logicalPath, kind } of inventory.inputs)
+          if (kind === 'navigable')
+            holding.get(path.posix.join(folder, logicalPath))?.push(rootTex);
       }
       expect([...holding.values()].flat().length).toBeGreaterThan(5);
       const looks = vi.spyOn(fs.promises, 'stat');
@@ -748,13 +750,39 @@ describe('a text of one file that is about to be written over or dropped is kept
     }
   });
 
+  it('without a look at a figure, however large or slow they are; nothing is said of them', async () => {
+    const dir = twoDocProject();
+    const { stat, readFile } = fs.promises;
+    const never = (real: (file: string) => unknown) => (file: string) =>
+      String(file).endsWith('.png') ? new Promise(() => {}) : real(file);
+    const silent = [
+      vi.spyOn(fs.promises, 'stat').mockImplementation(never(stat as never) as never),
+      vi.spyOn(fs.promises, 'readFile').mockImplementation(never(readFile as never) as never),
+    ];
+    const kept = await keepFileText(dir, SYSTEM, {
+      file: introduction(dir),
+      data: OTHER,
+      name: NAME,
+      limitMs: 3000,
+    });
+    for (const spy of silent) spy.mockRestore();
+    const { snapshotId } = kept!.documents[0]!;
+    expect(readSnapshotFile(dir, snapshotId, 'sections/introduction.tex')).toEqual(OTHER);
+    addCheckpoint(dir, PERSON, { name: 'With figures' });
+    const [main] = listTextVersions(dir, { rootTex: MAIN }).documents;
+    expect(main!.checkpoints.map((row) => [row.name, row.figuresChanged])).toEqual([
+      ['With figures', null],
+      [NAME, null],
+    ]);
+  });
+
   it('or it fails in the time given, and stores nothing after that', async () => {
     const dir = twoDocProject();
     const { stat } = fs.promises;
     let answer = () => {};
     const answered = new Promise<void>((resolve) => (answer = resolve));
     const silent = vi.spyOn(fs.promises, 'stat').mockImplementation((async (file: string) => {
-      if (String(file).endsWith('.png')) await answered;
+      if (String(file).endsWith('.bib')) await answered;
       return stat(file);
     }) as typeof stat);
     const keeping = keepFileText(dir, SYSTEM, {

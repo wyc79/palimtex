@@ -182,7 +182,7 @@ function contentOf(
       files: manifest.files.length,
       // Schema-1 snapshots stored no figures: unknown unless a build recorded them.
       figures:
-        manifest.schemaVersion >= 2
+        manifest.schemaVersion >= 2 && !manifest.withoutFigures
           ? new Map(binaries.map((file) => [file.relPath, file.sha256]))
           : null,
     };

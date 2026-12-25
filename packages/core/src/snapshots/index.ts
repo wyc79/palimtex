@@ -89,6 +89,8 @@ export interface SourceSnapshotManifest {
   files: SourceSnapshotFile[];
   /** Schema 2: figures and other binary inputs inside the compile root (absent when none). */
   binaryFiles?: SourceSnapshotFile[];
+  /** Its figures were left out, so nothing is known of them. */
+  withoutFigures?: boolean;
   externalInputs: ExternalSnapshotInput[];
   contentHash: string;
 }
@@ -136,6 +138,11 @@ export interface CaptureSourceSnapshotOptions {
    * for the file as it is.
    */
   overlay?: (realPath: string) => Buffer | undefined;
+  /**
+   * Leave the figures out, without looking at them, as they can be large or slow to read: compiled
+   * or compared with, the version is written over a copy of the project and so uses its figures.
+   */
+  withoutFigures?: boolean;
   /** How long to wait while another process stores or cleans up versions (default 30 s). */
   lockTimeoutMs?: number | undefined;
 }
@@ -332,13 +339,14 @@ function fallbackInputs(
   compileRoot: string,
   rootTex: string,
   readFile: ProjectFileReader,
+  withFigures = true,
 ): string[] {
   const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
   const paths = new Set<string>([
     ...texPaths,
     ...bibFiles,
     ...walkLocalSupportFiles(compileRoot),
-    ...discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile),
+    ...(withFigures ? discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile) : []),
   ]);
   return [...paths];
 }
@@ -366,8 +374,8 @@ function locateInput(
 }
 
 /**
- * Whether the versions of a document (`captureSourceSnapshot` from its files) hold this file, found
- * without looking at any other than its .tex files.
+ * Whether the versions of a document (`captureSourceSnapshot` from its files) hold the text of this
+ * file, told by its .tex files alone: no figure is looked at.
  */
 export function isInVersionsOf(
   file: string,
@@ -375,11 +383,9 @@ export function isInVersionsOf(
 ): boolean {
   const { compileRoot, rootTex, readFile } = document;
   const extension = path.extname(file).toLowerCase();
-  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
+  const { texPaths, bibFiles } = texInputs(compileRoot, rootTex, readFile);
   const paths = [...texPaths, ...bibFiles];
   if (LOCAL_SUPPORT_EXTENSIONS.has(extension)) paths.push(...walkLocalSupportFiles(compileRoot));
-  if (GRAPHIC_EXTENSIONS.includes(extension))
-    paths.push(...discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile));
   const wanted = toPosix(path.relative(compileRoot, file));
   const realCompileRoot = fs.realpathSync(compileRoot);
   return paths.some((rawPath) => {
@@ -657,7 +663,7 @@ function prepareSnapshotInputs(
         rootTex,
       ]
     : [
-        ...fallbackInputs(compileRoot, rootTex, readThrough(options)),
+        ...fallbackInputs(compileRoot, rootTex, readThrough(options), !options.withoutFigures),
         ...(options.synctexInputPaths ?? []),
       ];
 
@@ -879,6 +885,7 @@ export function captureSourceSnapshotLocked(
     createdAt: new Date().toISOString(),
     files,
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
+    ...(options.withoutFigures ? { withoutFigures: true } : {}),
     externalInputs,
     contentHash,
   };

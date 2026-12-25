@@ -18,6 +18,7 @@ import {
   getPdfBuildStatus,
   getSourceSnapshot,
   initProject,
+  keepFileText,
   listDailyTextVersions,
   makeOp,
   applyProjectLayout,
@@ -191,6 +192,27 @@ describe('Redline against a checkpoint (follow-up to A2)', () => {
     expect(resolveRedlineAgainst(dir, SUPP, checkpoint.checkpointId)).toEqual(expected);
     expect(() => resolveRedlineAgainst(dir, SUPP, 'CKP-999')).toThrow(/No checkpoint CKP-999/);
   });
+
+  it('marks the changes since a text that was only kept, which holds no figures', async () => {
+    const dir = twoDocProject();
+    const kept = await keepFileText(dir, ACTOR, {
+      file: path.join(dir, ...SUPP.split('/')),
+      data: fs.readFileSync(path.join(dir, ...SUPP.split('/'))),
+      name: 'supplement.tex as another program wrote it, 2026-11-20 09:15',
+    });
+    expect(getSourceSnapshot(dir, kept!.documents[0]!.snapshotId)!.binaryFiles).toBeUndefined();
+    reviseBothDocuments(dir);
+    const against = resolveRedlineAgainst(dir, SUPP, kept!.checkpointId);
+    const { build, diff } = recorded(
+      dir,
+      await renderPdfAsync(dir, { mode: 'redline', rootTex: SUPP, against }),
+    );
+    expect(diff).toMatch(/\\DIFadd(FL)?\{and line/);
+    // The figures are the project's, as in every Redline.
+    expect(build.sourceInputs!.map((input) => input.logicalPath)).toContain(
+      'figures/supp/curve_b.png',
+    );
+  }, 240_000);
 
   it('marks the changes since a checkpoint, as <base>_redline_vs_<its name>.pdf', async () => {
     const dir = twoDocProject();

@@ -431,8 +431,7 @@ function compiledAt(root: string, rootTex: string): { compileRoot: string; rootT
 
 /**
  * The documents a file is in (project-relative root files): the stored versions of each hold its
- * text. Told by their .tex files, read without blocking; no figure is looked at, so this is quick
- * also where keeping a version is not.
+ * text. Told by their .tex files alone, read without blocking.
  */
 export async function documentsOfFile(
   root: string,
@@ -458,9 +457,10 @@ export async function documentsOfFile(
 /**
  * Keep a text of one file that is about to be written over or dropped, as a checkpoint: the desktop
  * app asks which of two texts a file gets, and the other one stays here. It is a version of every
- * document the file is in (`documentsOfFile`), with this text in its place, and no PDF is built for
- * it. Undefined: the file is in none, so there is no version the text could be found in. It fails
- * once it takes longer than `limitMs`, and stores nothing after that.
+ * document the file is in (`documentsOfFile`), with this text in its place. The figures are not in
+ * question and can take long, so they are left out, and no PDF is built for it. Undefined: the file
+ * is in no document, so there is no version the text could be found in. It fails once it takes
+ * longer than `limitMs`, and stores nothing after that.
  */
 export async function keepFileText(
   root: string,
@@ -489,6 +489,7 @@ export async function keepFileText(
           ...compiledAt(absRoot, rootTex),
           reuseHashes: true,
           readFile,
+          withoutFigures: true,
           overlay: (realPath) => (realPath === real ? input.data : undefined),
           lockTimeoutMs: timeLeft(),
         }).manifest.snapshotId,
