@@ -1163,6 +1163,29 @@ describe('the first cleanup of a paper an earlier PalimTeX made', () => {
     undo();
     expect(fs.existsSync(path.join(dir, ...first.artifacts.pdfRelPath!.split('/')))).toBe(true);
   });
+
+  // Without a PDF nothing else tells that a history was there.
+  it.each(['not there', 'emptied', 'a dead link'] as const)(
+    'the same without any PDF: the version of a checkpoint outlasts more than one cleanup (%s)',
+    (damage) => {
+      const dir = paper();
+      write(dir, 'Sent out.');
+      const { documents } = addCheckpoint(dir, PERSON, { name: 'Sent out' });
+      write(dir, 'Newer text.');
+      recordDailyTextVersions(dir);
+      asMadeEarlier(dir);
+      const undo = FOLDER_DAMAGE[damage](storeFile(dir, 'history'));
+      for (let time = 0; time < 2; time += 1) {
+        try {
+          cleanupPdfArchive(dir, SYSTEM, { now: later() });
+        } catch (error) {
+          expect((error as NodeJS.ErrnoException).code).toMatch(/^(EACCES|ENOTDIR|ENOENT)$/);
+        }
+      }
+      undo();
+      expectRestorable(dir, documents[0]!.snapshotId, 'Sent out.');
+    },
+  );
 });
 
 describe('the notes a cleanup goes by', () => {

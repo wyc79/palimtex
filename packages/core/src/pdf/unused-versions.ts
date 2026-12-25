@@ -381,7 +381,7 @@ export function* unusedVersions(
  * from before.
  */
 function wasNamed(
-  { memory, isBehind, lastNamed }: CleanupBasis,
+  { log, memory, isBehind, lastNamed }: CleanupBasis,
   snapshotId: string,
   { manifest, storedAt, isPastDays }: AskedVersion,
   nowMs: number,
@@ -390,8 +390,9 @@ function wasNamed(
   const leftAt = leaving?.[snapshotId];
   if (leftAt && (storedAt ?? '') <= leftAt) return true;
   const isMadeHere = made?.[snapshotId]?.on === thisComputer();
-  // The first cleanup only notes what there is.
-  const isKnown = !versions || versions.includes(snapshotId) || isMadeHere;
+  // The first cleanup takes what is there as named, unless there is no history to have named it:
+  // nothing tells then whether there was one.
+  const isKnown = (versions?.includes(snapshotId) ?? log.events.length > 0) || isMadeHere;
   if (storedAt === undefined) return isKnown || Boolean(manifest?.day && isPastDays);
   if (storedAt <= (lastNamed().get(snapshotId) ?? '')) return isKnown;
   // Stored here: the record would be here too, but for a render that is writing it just now, or a
