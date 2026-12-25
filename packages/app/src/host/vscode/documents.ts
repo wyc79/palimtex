@@ -211,6 +211,8 @@ export class TextDocumentImpl {
   /** The file as last read or written, and its text as this document would have it. */
   file: FileText;
   private onDisk: string;
+  /** The text came from a file that is not UTF-8: letters of it are missing here. */
+  isLossy: boolean;
   /** Text of another program the person said to write over. */
   private givenUp: string | undefined;
   /** The other text the person left as it is for now, and the last save asked for by then. */
@@ -242,6 +244,7 @@ export class TextDocumentImpl {
     this.savedText = this.getText();
     this.onDisk = this.savedText;
     this.file = file;
+    this.isLossy = !isExact(file);
     this.toldReadOnly = this.whyReadOnly !== undefined;
   }
 
@@ -259,7 +262,7 @@ export class TextDocumentImpl {
    * from here could give it back.
    */
   get whyReadOnly(): string | undefined {
-    return isExact(this.file) || this.hasOwnChanges ? undefined : onlyShown(this.fileName);
+    return this.isLossy && !this.hasOwnChanges ? onlyShown(this.fileName) : undefined;
   }
 
   isOnDisk(text: string): boolean {
@@ -407,6 +410,7 @@ export class TextDocumentImpl {
   /** `version`: the one `text` is of; typing goes on while it is written. */
   markSaved(text: string, file: FileText, version = this.version): void {
     this.file = file;
+    this.isLossy = !isExact(file);
     this.savedText = this.onDisk = text;
     this.givenUp = this.leftAsIs = undefined;
     this.savedVersion = this.isDirty ? version : this.version;
@@ -739,7 +743,8 @@ export class DocumentRegistry {
       const { version, savedContent } = doc;
       const isThere = await this.lookAgain(doc);
       if (doc.savedContent !== savedContent) continue; // another program's text was taken instead
-      if (isThere && !isExact(doc.file) && doc.hasOwnChanges) throw new NotUtf8Error(doc.fileName);
+      const mustNot = doc.isLossy || (isThere && !isExact(doc.file));
+      if (mustNot && doc.hasOwnChanges) throw new NotUtf8Error(doc.fileName);
       if (isThere && doc.changedElsewhere) {
         const left = doc.leftAsIs;
         if (left?.bytes.equals(doc.file.bytes) && (unasked || nth <= left.upTo)) return false;
@@ -759,7 +764,8 @@ export class DocumentRegistry {
       if (!isThere || !doc.isOnDisk(text)) {
         const { file, lost } = await writeTextFile(
           doc.fileName,
-          bytesOf(text, hasMark(doc.file)),
+          // One that can only be read and is gone is put back as it was.
+          doc.isLossy ? doc.file.bytes : bytesOf(text, hasMark(doc.file)),
           isThere ? doc.file : undefined,
           this.pause,
         );

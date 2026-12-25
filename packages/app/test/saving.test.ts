@@ -922,6 +922,15 @@ describe('a file that is not plain UTF-8: the host', () => {
     expect(attached.whyReadOnly).toBe(messages[0]);
   });
 
+  it('in Latin-1 and deleted, is put back by the person’s save as it was', async () => {
+    fs.writeFileSync(file, latin1(ACCENTS));
+    const { doc } = await opened();
+    fs.rmSync(file);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(bytes()).toEqual(latin1(ACCENTS));
+    expect([doc.isDirty, doc.whyReadOnly === undefined]).toEqual([false, false]);
+  });
+
   it('in Latin-1, changed to other letters that read the same: noticed, and not written over', async () => {
     fs.writeFileSync(file, latin1(ACCENTS));
     const { doc } = await opened();
@@ -962,6 +971,10 @@ describe('a file that is not plain UTF-8: the host', () => {
     expect(messages).toEqual([
       'main.tex was not saved: another program has saved it with letters that are not UTF-8, and saving your text over it would damage them. Your text is still here. Save the file as UTF-8 in the other program, then save again here.',
     ]);
+    // That file gone, nothing is left to damage.
+    fs.rmSync(file);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(onDisk()).toBe(`Mine. ${SAVED}`);
   });
 
   it('with a byte-order mark: it is no part of the text, and stays first in the file', async () => {

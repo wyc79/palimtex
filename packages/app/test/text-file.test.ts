@@ -203,6 +203,14 @@ describe('a file being saved', () => {
     for (let i = 0; i < 50; i++) expect((await write(`${i}\n`)).lost).toBeUndefined();
   });
 
+  it('that is not UTF-8 is not written at all, whoever asks', async () => {
+    const latin1 = Buffer.from('caf\u00e9\n', 'latin1');
+    fs.writeFileSync(file, latin1);
+    await expect(save()).rejects.toThrow('main.tex is not saved as UTF-8.');
+    expect(fs.readFileSync(file)).toEqual(latin1);
+    isAlone();
+  });
+
   it('is private from the start, and on a Mac keeps the day it was made', async () => {
     fs.chmodSync(file, 0o600);
     const modes: number[] = [];
