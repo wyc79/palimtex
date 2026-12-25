@@ -58,7 +58,7 @@ function proposal(edits: Array<[file: string, from: string, to: string]>): strin
 }
 
 const SENTENCE =
-  'results.tex is not saved as UTF-8, so PalimTeX can show it, build it and keep comments on it, but not change it: that would damage its accented letters. Nothing was changed. To make changes, first save the paper’s files as UTF-8 in a text editor that can, such as VS Code; if the paper has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1.';
+  'results.tex is not saved as UTF-8, so PalimTeX can show it, build it and keep comments on it, but not change it: that would damage its accented letters. Nothing was changed. To make changes, the paper’s files have to be saved as UTF-8 first, in a text editor that can, such as VS Code; if the paper has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1. An agent asks the person to do this and does not convert the paper itself.';
 
 describe('the CLI on a paper that is not UTF-8', () => {
   it('refuses a proposal at once, also one quoting an accented word, with the whole sentence', () => {

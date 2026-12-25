@@ -25,6 +25,7 @@ import {
   NotUtf8Error,
   OpError,
   assertUtf8Files,
+  decodePaperText,
   notUtf8Notice,
   readPaperText,
   ProjectError,
@@ -614,9 +615,12 @@ function normalizeProposalFile(
     parsed.revisions.flatMap((item) => (item.sourceOps ?? []).map((op) => op.relPath)),
   );
   const revisions: ProposeRevisionItemInput[] = parsed.revisions.map((item) => {
-    const sourceOps = (item.sourceOps ?? []).map((rawOp) =>
-      placeProposalOp(readProjectText(root, rawOp.relPath), rawOp),
-    );
+    const sourceOps = (item.sourceOps ?? []).map((rawOp) => {
+      const abs = path.resolve(root, rawOp.relPath);
+      if (!fs.existsSync(abs)) return placeProposalOp(undefined, rawOp);
+      const { text, marked } = decodePaperText(fs.readFileSync(abs));
+      return placeProposalOp(text, rawOp, { marked });
+    });
 
     return {
       commentIds: item.commentIds,

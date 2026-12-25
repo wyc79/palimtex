@@ -130,11 +130,13 @@ function nearContextMatches(
 export function withoutMarkInOp(op: SourceOp): SourceOp {
   const contextPrefix = withoutMark(op.contextPrefix);
   const expectedOriginal = withoutMark(op.expectedOriginal);
-  if (expectedOriginal !== op.expectedOriginal) {
-    const replacement = withoutMark(op.replacement);
-    return { ...op, contextPrefix, expectedOriginal, replacement, to: op.to - 1 };
-  }
-  return contextPrefix === op.contextPrefix ? op : { ...op, contextPrefix };
+  const counted = op.expectedOriginal.length - expectedOriginal.length;
+  // At the start of a file that is there, its own mark comes first: a second one would be text.
+  const atStart = op.from === 0 && (op.to > 0 || contextPrefix + op.contextSuffix !== '');
+  const replacement = counted > 0 || atStart ? withoutMark(op.replacement) : op.replacement;
+  return contextPrefix === op.contextPrefix && counted === 0 && replacement === op.replacement
+    ? op
+    : { ...op, contextPrefix, expectedOriginal, replacement, to: op.to - counted };
 }
 
 /** The op moved to [from, to) of `text`, with its context and base hash taken from there. */

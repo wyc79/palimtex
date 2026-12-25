@@ -11,7 +11,7 @@ export function withoutMark(text: string): string {
 }
 
 /** What each letter that cannot be read is shown as. */
-const UNREAD = '\uFFFD';
+export const UNREAD = '\uFFFD';
 
 /**
  * How to look for `words` in a `text` when the letters of one of them could not be read, as when

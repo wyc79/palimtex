@@ -9,6 +9,7 @@ import { documentReadsFile, selectCommentsForPdf } from '../pdf/documents.js';
 import { activeProposalRevisions, compileRelPath } from '../pdf/proposed-changes.js';
 import { pruneStaleRenderedCopies, writeLatestRenderedCopy } from '../pdf/render-folder.js';
 import { ReviewError, readCurrentState } from '../revisions/index.js';
+import { assertLettersKept } from '../revisions/letters.js';
 import type { Revision } from '../revisions/types.js';
 import { type ProjectFileReader, computeSourceStateHashForInputs } from '../snapshots/index.js';
 import { acceptRevisions } from '../transactions/index.js';
@@ -120,7 +121,8 @@ function filesChangedSince(root: string, build: PdfBuildRecord): string[] {
 /**
  * The suggestions Make Original would accept from a recorded Proposed PDF, or a ReviewError saying
  * why it cannot be made the Original: not a Proposed PDF, its PDF gone, no longer matching the
- * files and suggestions (it would not show what is accepted), or no suggestion in it. Reads the
+ * files and suggestions (it would not show what is accepted), no suggestion in it, or one that
+ * would damage the letters of a file (`NotUtf8Error`, T28). Reads the
  * files through `readFile` when given, which may throw `FileNotReadYet` (nothing done yet).
  */
 export function checkMakeOriginal(
@@ -155,6 +157,7 @@ export function checkMakeOriginal(
       `${buildId} shows no suggestion: it is the same as the Original.`,
     );
   }
+  assertLettersKept(absRoot, suggestions, opts.readFile);
   return suggestions;
 }
 

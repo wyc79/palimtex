@@ -881,6 +881,9 @@ export interface ProposalOpInput {
 /** At most this many matches are named when a text is found more than once. */
 const LISTED_MATCHES = 10;
 
+/** Said where a place in a file with a byte-order mark does not fit: the likely reason. */
+const MARK_NOT_COUNTED = 'without the byte-order mark this file begins with';
+
 const quoted = (text: string) =>
   JSON.stringify(text.length > 60 ? `${text.slice(0, 57)}...` : text);
 
@@ -889,9 +892,14 @@ const quoted = (text: string) =>
  * file does not exist, which only an insertion creating it may target). Without offsets the op is
  * found by `contextPrefix + expectedOriginal + contextSuffix`, which must occur exactly once; an
  * insertion needs a context to be found by. Errors say what to add: each match's line when the
- * text is there more than once, the text found at the offsets when it is not the original.
+ * text is there more than once, the text found at the offsets when it is not the original (and, for
+ * a file that is `marked`, that its byte-order mark does not count).
  */
-export function placeProposalOp(text: string | undefined, input: ProposalOpInput): SourceOp {
+export function placeProposalOp(
+  text: string | undefined,
+  input: ProposalOpInput,
+  opts: { marked?: boolean } = {},
+): SourceOp {
   const { relPath } = input;
   // An agent that read the file as it is may quote its byte-order mark, which is no text.
   const expectedOriginal = withoutMark(input.expectedOriginal);
@@ -923,7 +931,7 @@ export function placeProposalOp(text: string | undefined, input: ProposalOpInput
     if (op.expectedOriginal !== expectedOriginal) {
       throw new ReviewError(
         'INVALID_SOURCE_OP',
-        `expectedOriginal is not the text at from ${input.from} to ${input.to} in ${relPath} (line ${lineOf(input.from)}), which is ${quoted(op.expectedOriginal)}. Offsets count UTF-16 code units of the file's text; leave out from and to to place the op by its text.`,
+        `expectedOriginal is not the text at from ${input.from} to ${input.to} in ${relPath} (line ${lineOf(input.from)}), which is ${quoted(op.expectedOriginal)}. Offsets count UTF-16 code units of the file's text${opts.marked ? `, ${MARK_NOT_COUNTED}` : ''}; leave out from and to to place the op by its text.`,
       );
     }
     return op;
@@ -1005,13 +1013,13 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
       continue;
     }
 
-    const liveText = readPaperText(absPath);
+    const { text: liveText, marked } = decodePaperText(fs.readFileSync(absPath));
     for (const op of ops) {
       const check = validateOp(liveText, op);
       if (!check.ok) {
         throw new ReviewError(
           'INVALID_SOURCE_OP',
-          `SourceOp ${op.opId} on ${relPath} failed validation: ${check.code}`,
+          `SourceOp ${op.opId} on ${relPath} failed validation: ${check.code}${marked ? ` (places in it are counted ${MARK_NOT_COUNTED})` : ''}`,
         );
       }
     }
@@ -1421,7 +1429,7 @@ function buildProposedDrafts(
       }
     }
 
-    const sourceOps = item.sourceOps ?? [];
+    const sourceOps = (item.sourceOps ?? []).map(withoutMarkInOp);
     const assetOps = item.assetOps ?? [];
     const retainedBuildIds = [...new Set(item.retainedBuildIds ?? [])];
     for (const buildId of retainedBuildIds) {

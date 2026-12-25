@@ -45,9 +45,12 @@ export function notUtf8Reason(files: readonly string[]): string {
   return `${listed(files)} ${are} not saved as UTF-8, so PalimTeX can show ${them}, build ${them} and keep comments on ${them}, but not change ${them}: that would damage ${their} accented letters.`;
 }
 
-/** What the person can do about it. PalimTeX does not convert files by itself. */
+/**
+ * What can be done about it, for people and agents alike. Whether a paper is converted is the
+ * person's to say: PalimTeX does not do it, and an agent that reads this must not either.
+ */
 export const SAVE_AS_UTF8 =
-  'To make changes, first save the paper’s files as UTF-8 in a text editor that can, such as VS Code; if the paper has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1.';
+  'To make changes, the paper’s files have to be saved as UTF-8 first, in a text editor that can, such as VS Code; if the paper has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1. An agent asks the person to do this and does not convert the paper itself.';
 
 /** Both, for the places that name such files before anyone asks for a change. */
 export function notUtf8Notice(files: readonly string[]): string {

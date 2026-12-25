@@ -416,17 +416,29 @@ function cleanupCommittedStagedAssets(
   fs.rmSync(journalPath(root), { force: true });
 }
 
+/** An acceptance worked out and found possible: what it takes, and what each file becomes. */
+interface AcceptancePlan extends ReturnType<typeof computePatchedSources> {
+  expandedRevisions: Revision[];
+  alreadyApplied: Revision[];
+  assetOpsToCopy: Array<{
+    kind: 'import_new' | 'replace_asset';
+    stagedRelPath: string;
+    targetRelPath: string;
+    stagedAbs: string;
+    targetAbs: string;
+    existedBefore: boolean;
+  }>;
+}
+
 /**
- * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
- * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
- * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
+ * Refuse, as {@link acceptRevisions} would, before any file is changed: for a decision made in
+ * several steps, which is taken whole or not at all.
  */
-export function acceptRevisions(
-  root: string,
-  actor: EventActor,
-  revisionIds: string[],
-  opts: AcceptRevisionsOptions = {},
-): AcceptRevisionsResult {
+export function assertAcceptable(root: string, actor: EventActor, revisionIds: string[]): void {
+  planAcceptance(root, actor, revisionIds);
+}
+
+function planAcceptance(root: string, actor: EventActor, revisionIds: string[]): AcceptancePlan {
   assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {
     throw new TransactionError('EMPTY_ACCEPT_LIST', 'At least one revisionId is required.');
@@ -485,19 +497,9 @@ export function acceptRevisions(
     );
   }
 
-  const { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile } = computePatchedSources(
-    root,
-    expandedRevisions,
-  );
+  const patched = computePatchedSources(root, expandedRevisions);
 
-  const assetOpsToCopy: Array<{
-    kind: 'import_new' | 'replace_asset';
-    stagedRelPath: string;
-    targetRelPath: string;
-    stagedAbs: string;
-    targetAbs: string;
-    existedBefore: boolean;
-  }> = [];
+  const assetOpsToCopy: AcceptancePlan['assetOpsToCopy'] = [];
   const plannedTargetAssets = new Set<string>();
 
   for (const rev of expandedRevisions) {
@@ -553,6 +555,24 @@ export function acceptRevisions(
       });
     }
   }
+
+  return { ...patched, expandedRevisions, alreadyApplied, assetOpsToCopy };
+}
+
+/**
+ * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
+ * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
+ * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
+ */
+export function acceptRevisions(
+  root: string,
+  actor: EventActor,
+  revisionIds: string[],
+  opts: AcceptRevisionsOptions = {},
+): AcceptRevisionsResult {
+  const plan = planAcceptance(root, actor, revisionIds);
+  const { expandedRevisions, alreadyApplied, assetOpsToCopy } = plan;
+  const { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile } = plan;
 
   const txId = `TX-${randomUUID().slice(0, 8)}`;
   const backupRoot = path.join(root, 'palimtex', 'state', 'tx-backups', txId);

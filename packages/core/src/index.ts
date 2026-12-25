@@ -491,6 +491,7 @@ export {
   TransactionError,
   acceptBatch,
   acceptRevisions,
+  assertAcceptable,
   batchPendingRevisions,
   checkUnsavedBuffers,
   recoverIncompleteTransaction,

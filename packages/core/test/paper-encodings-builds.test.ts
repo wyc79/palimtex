@@ -7,7 +7,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
 import {
+  checkMakeOriginal,
+  comparePdfText,
   exportSubmission,
   getPdfBuildStatus,
   initProject,
@@ -215,6 +218,46 @@ describe('a stored version', () => {
       for (const [file, bytes] of Object.entries(files)) expect(kept(into, file)).toEqual(bytes);
     });
   }
+});
+
+describe('a Proposed PDF without a suggestion of such a file', () => {
+  it('is not made the Original as if it had it: refused before anybody is asked', () => {
+    const { dir } = paper('latin1', { onOdd: true });
+    const { buildId } = renderPdf(dir, {
+      mode: 'proposed',
+      customCommand: keepingCompiler(tempDir()),
+    });
+    expect(() => checkMakeOriginal(dir, buildId!)).toThrow(/results\.tex is not saved as UTF-8/);
+  });
+});
+
+describe('two PDFs compared', () => {
+  it('a letter pdftotext’s output is cut in the middle of is the same letter', async () => {
+    const pdf = path.join(tempDir(), 'paper.pdf');
+    const made = await PDFDocument.create();
+    for (let page = 0; page < 3; page++) made.addPage();
+    fs.writeFileSync(pdf, await made.save());
+    // Long accented pages, in pieces that end anywhere: another place in each run.
+    const slow = path.join(tempDir(), 'pdftotext');
+    fs.writeFileSync(
+      slow,
+      `#!${process.execPath}
+const text = Buffer.from(['un', 'deux', 'trois'].map((n) => n + ' déjà vu, à l’été'.repeat(4000)).join('\\f'));
+const size = 60001 + (process.pid % 2);
+let at = 0;
+const next = () => {
+  process.stdout.write(text.subarray(at, (at += size)));
+  if (at < text.length) setTimeout(next, 5);
+};
+next();
+`,
+      { mode: 0o755 },
+    );
+    for (let run = 0; run < 4; run++) {
+      const compared = await comparePdfText(pdf, pdf, { pdftotextBin: slow });
+      expect(compared).toMatchObject({ status: 'same', differingPages: [] });
+    }
+  });
 });
 
 describe('a submission copy', () => {

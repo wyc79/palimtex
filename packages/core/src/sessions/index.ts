@@ -17,7 +17,12 @@ import {
   readCurrentState,
   refuseAddedNoteMarkers,
 } from '../revisions/index.js';
-import { isPictureFile, paperTextTest } from '../revisions/letters.js';
+import {
+  assertNoBrokenWords,
+  isPictureFile,
+  paperTextTest,
+  textChange,
+} from '../revisions/letters.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
@@ -644,6 +649,8 @@ export function captureSession(
     const oldText = textBefore(rel);
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
+
+  assertNoBrokenWords([...opsByFile.values()].flat().map(textChange), 'Nothing was captured.');
 
   // Notes for the author go on anchored comments, never into the manuscript.
   if (actor.kind === 'agent') refuseAddedNoteMarkers([...opsByFile.values()].flat());

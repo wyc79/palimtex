@@ -433,6 +433,71 @@ describe('a file of the paper that is no .tex or .bib', () => {
   });
 });
 
+describe('a word with a letter nobody could read', () => {
+  const LOST = 'tr\uFFFDs bon';
+  const refusedWord = (dir: string, step: () => unknown): void => {
+    const before = everyFile(dir);
+    expect(step).toThrow(
+      expect.objectContaining({
+        code: 'LETTER_NOT_READABLE',
+        message: expect.stringMatching(/“tr\uFFFDs”.*broken word\. Nothing was c.*its own letters/),
+      }),
+    );
+    expect(everyFile(dir)).toEqual(before);
+  };
+  const start = () => {
+    const dir = tempDir();
+    writePaper(dir, 'utf8');
+    initProject(dir);
+    return dir;
+  };
+
+  it('is not suggested, by an agent, a person or a session', () => {
+    const dir = start();
+    const input = {
+      revisions: [
+        { sourceOps: [opOn(dir, 'plain.tex', 'plain words', LOST)], explanation: 'better' },
+      ],
+    };
+    refusedWord(dir, () => proposeRevisions(dir, agent, input));
+    refusedWord(dir, () => proposeRevisions(dir, person, input));
+    refusedWord(dir, () => validateProposalInputs(dir, agent, input));
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    fs.appendFileSync(path.join(stagingDir, 'plain.tex'), `${LOST}\n`);
+    refusedWord(dir, () => captureSession(dir, agent, session.sessionId));
+  });
+
+  it('is not accepted, where 0.1 took it from a Latin-1 copy and the paper was converted since', () => {
+    const dir = start();
+    const [rev] = propose(dir, [opOn(dir, 'plain.tex', 'plain words', 'few words')]).revisions;
+    const [op] = rev!.sourceOps;
+    transact(dir, agent, () => [
+      {
+        type: 'revision.rebased',
+        payload: { revisionId: rev!.revisionId, sourceOps: [{ ...op!, replacement: LOST }] },
+      },
+    ]);
+    refusedWord(dir, () => acceptRevisions(dir, person, [rev!.revisionId]));
+    refusedWord(dir, () => acceptBatch(dir, asked, rev!.batchId));
+    expect(readCurrentState(dir).revisions.get(rev!.revisionId)?.status).toBe('pending');
+  });
+
+  it('one the paper already has stays, moves or is put right', () => {
+    const dir = start();
+    const old = `Un mot ${LOST} ici.\nUne autre ligne.\n`;
+    fs.writeFileSync(path.join(dir, 'plain.tex'), old);
+    for (const [from, to] of [
+      ['Une autre', 'Une seule'],
+      [old, `Une seule ligne.\nUn mot ${LOST} là.\n`],
+      ['tr\uFFFDs', 'très'],
+    ] as const) {
+      const { revisions } = propose(dir, [opOn(dir, 'plain.tex', from, to)]);
+      acceptRevisions(dir, person, [revisions[0]!.revisionId]);
+    }
+    expect(textOf(dir, 'plain.tex')).toBe('Une seule ligne.\nUn mot très bon là.\n');
+  });
+});
+
 describe('such files are named, and still read', () => {
   for (const encoding of [...WRITABLE, ...READ_ONLY]) {
     it(`${encoding}: verify names each such file once, in one finding`, () => {
@@ -600,6 +665,43 @@ describe('a byte-order mark at the start of a file', () => {
         replacement: '\\documentclass{report}',
       });
     }
+  });
+
+  it('is not written twice, however the new first words are given', () => {
+    const { dir, files } = start();
+    const text = textOf(dir, 'main.tex');
+    const first = '\\documentclass{article}';
+    const given = [
+      { expectedOriginal: first, replacement: '\uFEFF\\documentclass{report}' },
+      { from: 0, to: 0, expectedOriginal: '', replacement: '\uFEFF% A note\n' },
+    ];
+    const ids = given.map((op) => {
+      const placed = placeProposalOp(text, { relPath: 'main.tex', ...op });
+      return propose(dir, [placed]).revisions[0]!.revisionId;
+    });
+    for (const id of ids) acceptRevisions(dir, person, [id]);
+    const now = bytes(dir, 'main.tex');
+    expect(now.lastIndexOf(MARK)).toBe(0);
+    expect(now).toEqual(
+      Buffer.concat([
+        MARK,
+        Buffer.from('% A note\n'),
+        spliced(files['main.tex']!, '{article}', '{report}').subarray(MARK.length),
+      ]),
+    );
+  });
+
+  it('is named when places counted with it do not fit', () => {
+    const { dir } = start();
+    const text = textOf(dir, 'main.tex');
+    const from = text.indexOf(PASSAGE) + 1;
+    const op = { relPath: 'main.tex', from, to: from + PASSAGE.length };
+    const words = { expectedOriginal: PASSAGE, replacement: 'A passage' };
+    expect(() => placeProposalOp(text, { ...op, ...words }, { marked: true })).toThrow(
+      /without the byte-order mark this file begins with/,
+    );
+    const counted = { ...opOn(dir, 'main.tex', PASSAGE, 'A passage'), ...op };
+    expect(() => propose(dir, [counted])).toThrow(/without the byte-order mark/);
   });
 
   it('comes back with the file when an accept was cut off', () => {
