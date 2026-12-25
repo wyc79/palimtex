@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { type ProjectedState, projectState, readEvents } from '../events/index.js';
+import { type MergedFrom, type ProjectedState, projectState, readEvents } from '../events/index.js';
 import type { BuildInputEntry } from '../snapshots/index.js';
 import { toPosix } from '../util/paths.js';
 
@@ -13,6 +13,8 @@ export interface PdfBuildArtifacts {
 
 export interface PdfBuildRecord {
   buildId: string;
+  /** Built in an inner PalimTeX folder merged since, and its number there. */
+  mergedFrom?: MergedFrom;
   projectId: string;
   rootTex: string;
   /** Project-relative root identity; `rootTex` remains relative to the compiler working directory. */
@@ -101,6 +103,7 @@ export function newestStreamBuild<T extends Pick<PdfBuildRecord, 'rebuiltFrom' |
 
 export interface PdfBuildReservation {
   buildId: string;
+  mergedFrom?: MergedFrom;
   projectId: string;
   rootTex: string;
   projectRootTex?: string;

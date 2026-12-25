@@ -57,6 +57,8 @@ interface VersionContent {
 export interface DailyTextVersionRow extends VersionContent {
   date: string;
   savedAt: string;
+  /** Taken in this inner PalimTeX folder, merged since. */
+  mergedFrom?: string;
 }
 
 export interface BuildSnapshotRow extends VersionContent {
@@ -124,7 +126,8 @@ export function resolveTextVersion(
     }
     return { rootTex: rel, snapshotId: match.snapshotId, date: match.date };
   }
-  const checkpoint = findCheckpoint(projectState(readEvents(root).events), value);
+  const state = projectState(readEvents(root).events);
+  const checkpoint = findCheckpoint(state, value, rel);
   if (checkpoint) {
     const document = checkpoint.documents.find((item) => item.rootTex === rel);
     if (!document) {
@@ -282,7 +285,12 @@ export function listTextVersions(
           snapshotId: item.snapshotId,
           manifest: getSourceSnapshot(absRoot, item.snapshotId),
         }),
-      ).map(({ item, content }) => ({ date: item.date, savedAt: item.savedAt, ...content })),
+      ).map(({ item, content }) => ({
+        date: item.date,
+        savedAt: item.savedAt,
+        ...(item.mergedFrom ? { mergedFrom: item.mergedFrom } : {}),
+        ...content,
+      })),
       builds: withFigureChanges(
         keptBuilds(absRoot, rootTex),
         (build) => ({

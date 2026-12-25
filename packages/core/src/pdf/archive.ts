@@ -6,6 +6,7 @@ import {
   type EventActor,
   type PalimtexEvent,
   type ProjectedState,
+  firstMadeIn,
   nextId,
   projectState,
   readEvents,
@@ -354,7 +355,8 @@ function pointerForBuild(root: string, build: PdfBuildRecord): PdfBuildPointer {
   };
 }
 
-function writePointer(root: string, build: PdfBuildRecord): PdfBuildPointer {
+/** Record `build` as its document's current PDF of its type. */
+export function writePointer(root: string, build: PdfBuildRecord): PdfBuildPointer {
   const pointer = pointerForBuild(root, build);
   writeFileAtomicSync(
     fromProjectRel(root, pointer.pointerRelPath),
@@ -1457,11 +1459,12 @@ function* buildCleanupPlanSteps(
   // Builds of exactly the same sources in one stream are one version: the keep rules protect
   // the newest of them (its representative), and older copies only when protected otherwise.
   const representative = new Map<string, PdfBuildRecord>();
-  for (const stream of state.pdfBuildStreams.values()) {
+  // Those a merged inner folder brought are counted by themselves, so merging lets none go.
+  const lineOf = (build: PdfBuildRecord) =>
+    `${build.streamKey}\0${firstMadeIn(build.mergedFrom) ?? ''}`;
+  for (const line of new Set(builds.map(lineOf))) {
     const streamBuilds = builds
-      .filter(
-        (build) => build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
-      )
+      .filter((build) => lineOf(build) === line && build.artifactLifecycle === 'retained')
       .sort(
         (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
       );
@@ -1508,7 +1511,7 @@ function* buildCleanupPlanSteps(
       ) {
         continue;
       }
-      const key = `${build.projectRootTex ?? build.rootTex}::${build.publishedAt.slice(0, 10)}`;
+      const key = `${lineOf(build)}::${build.publishedAt.slice(0, 10)}`;
       const previous = daily.get(key);
       if (!previous || build.publishedAt > previous.publishedAt) daily.set(key, build);
     }

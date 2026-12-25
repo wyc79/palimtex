@@ -22,10 +22,11 @@ import type {
 import { isActiveRevision, isClosedComment } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
-import { sleepSync } from '../util/atomic-file.js';
+import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
 
 export type EventType =
   | 'project.initialized'
+  | 'project.consolidated'
   | 'round.started'
   | 'round.completed'
   | 'comment.created'
@@ -83,6 +84,37 @@ export interface EventActor {
 
 export type HistoryMode = 'single' | 'per-user';
 
+/** The inner PalimTeX folder an entry was merged from, and the entry there. */
+export interface EventOrigin {
+  /** The inner project's folder, project-relative (POSIX). */
+  folder: string;
+  eventId: string;
+  hash: string;
+}
+
+/** The inner PalimTeX folder a comment, suggestion, PDF … was made in, and its number there. */
+export interface MergedFrom {
+  folder: string;
+  id: string;
+  /** Where that folder had it from, when it had taken in another one itself. */
+  earlier?: MergedFrom;
+}
+
+/** The folder a thing was first made in: undefined for one of the project's own. */
+export function firstMadeIn(mergedFrom: MergedFrom | undefined): string | undefined {
+  return mergedFrom?.earlier ? firstMadeIn(mergedFrom.earlier) : mergedFrom?.folder;
+}
+
+/** An inner PalimTeX folder merged into this project (`project.consolidated`). */
+export interface MergedFolderRecord {
+  folder: string;
+  mergedAt: string;
+  /** Where the old folder was put, project-relative. */
+  setAside: string;
+  /** Every number of the folder, and the one it has here (the same when it was free). */
+  numbers: Record<string, string>;
+}
+
 export interface PalimtexEvent {
   schemaVersion: number;
   seq: number;
@@ -92,6 +124,7 @@ export interface PalimtexEvent {
   at: string;
   actor: EventActor;
   payload: Record<string, unknown>;
+  origin?: EventOrigin;
   prevHash: string;
   hash: string;
 }
@@ -100,6 +133,9 @@ export interface EventDraft {
   type: EventType | string;
   payload: Record<string, unknown>;
   at?: string;
+  /** An entry merged from an inner folder: who made it there, and which it was. */
+  actor?: EventActor;
+  origin?: EventOrigin;
 }
 
 export class LockError extends Error {
@@ -130,8 +166,18 @@ export interface LockOptions {
   historyMode?: HistoryMode;
 }
 
+export interface TransactOptions extends LockOptions {
+  /**
+   * Write the entries to a new history file of their own (`users/<id>.jsonl`), whole or not at
+   * all: what an inner folder's merge adds. `check` gets the history as it would be, and stops the
+   * write by throwing.
+   */
+  ownFile?: { id: string; check?: (events: PalimtexEvent[]) => void };
+}
+
 export interface RoundRecord {
   roundId: string;
+  mergedFrom?: MergedFrom;
   name?: string;
   status: 'active' | 'completed';
   startedAt: string;
@@ -180,6 +226,8 @@ export interface ProjectedState {
   checkpoints: Map<string, CheckpointRecord>;
   /** Send to Agent requests (`SEND-001`), answered ones included. */
   agentRequests: Map<string, AgentRequestRecord>;
+  /** Inner PalimTeX folders merged into this project, oldest first. */
+  mergedFolders: MergedFolderRecord[];
   counters: ProjectedCounters;
 }
 
@@ -218,7 +266,8 @@ export function sanitizeActorSlug(actor: EventActor): string {
   return cleanName ? `${cleanKind}-${cleanName}` : cleanKind;
 }
 
-function shortNamespaceForActor(actor: EventActor): string {
+/** What a person's or agent's numbers carry in a history kept per person (`C-ann-001`). */
+export function idNamespaceOf(actor: EventActor): string {
   const clean = actor.name
     .trim()
     .toLowerCase()
@@ -469,16 +518,28 @@ export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTa
     addAll(res.events);
   }
 
-  const merged = [...dedup.values()].sort((a, b) => {
-    const atCmp = a.at.localeCompare(b.at);
-    if (atCmp !== 0) return atCmp;
-    const sCmp = (a.streamId ?? '').localeCompare(b.streamId ?? '');
-    if (sCmp !== 0) return sCmp;
-    if (a.seq !== b.seq) return a.seq - b.seq;
-    return a.eventId.localeCompare(b.eventId);
-  });
+  return { events: inOrder([...dedup.values()]), truncatedTail };
+}
 
-  return { events: merged, truncatedTail };
+/**
+ * Entries of several files in one order: by time, but never before an earlier entry of their own
+ * file (`events` has each file's in its order). A clock that went back so moves nothing before
+ * what it is about once there is a second file.
+ */
+function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
+  const latest = new Map<string, string>();
+  const placed = events.map((event, index) => {
+    const stream = event.streamId ?? '';
+    const before = latest.get(stream);
+    const at = before !== undefined && before > event.at ? before : event.at;
+    latest.set(stream, at);
+    return { event, stream, at, index };
+  });
+  return placed
+    .sort(
+      (a, b) => a.at.localeCompare(b.at) || a.stream.localeCompare(b.stream) || a.index - b.index,
+    )
+    .map(({ event }) => event);
 }
 
 /**
@@ -526,6 +587,9 @@ function parseNumericSuffix(id: unknown, prefix: string): number {
   const num = Number.parseInt(m[1], 10);
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
+
+const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
+  mergedFrom ? { mergedFrom: mergedFrom as MergedFrom } : {};
 
 function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   const batch = state.batches.get(batchId);
@@ -592,6 +656,21 @@ const REDUCERS: Record<string, Reducer> = {
     state.initialized = true;
     if (typeof event.payload.rootTex === 'string') {
       state.rootTex = event.payload.rootTex;
+    }
+  },
+  // An inner PalimTeX folder was merged into this one (its entries are in the same file).
+  'project.consolidated': (state, event) => {
+    const { folder, setAside, numbers, activeRoundId } = event.payload;
+    if (typeof folder !== 'string' || typeof setAside !== 'string') return;
+    state.mergedFolders.push({
+      folder,
+      mergedAt: event.at,
+      setAside,
+      numbers: { ...(numbers as Record<string, string>) },
+    });
+    // The round new comments join stays the one it was before the merge.
+    if (activeRoundId !== undefined) {
+      state.activeRoundId = typeof activeRoundId === 'string' ? activeRoundId : undefined;
     }
   },
   'pdf.build_reserved': (state, event) => {
@@ -710,6 +789,7 @@ const REDUCERS: Record<string, Reducer> = {
       requestedAt: event.at,
       requestedBy: event.actor,
       ...(checks.length > 0 ? { checks } : {}),
+      ...mergedFromOf(event.payload),
     });
   },
   // The person took comments of a request back before the agent answered them (KF D106), and
@@ -804,6 +884,7 @@ const REDUCERS: Record<string, Reducer> = {
       name: typeof event.payload.name === 'string' ? event.payload.name : undefined,
       status: 'active',
       startedAt: event.at,
+      ...mergedFromOf(event.payload),
     };
     state.rounds.set(roundId, record);
     state.activeRoundId = roundId;
@@ -1189,6 +1270,7 @@ export function createInitialState(): ProjectedState {
     pdfBuildStreams: new Map(),
     checkpoints: new Map(),
     agentRequests: new Map(),
+    mergedFolders: [],
     counters: {
       round: 0,
       comment: 0,
@@ -1229,6 +1311,27 @@ const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
   checkpoint: { prefix: 'CKP-', width: 3 },
   request: { prefix: 'SEND-', width: 3 },
 };
+
+const ID_SHAPES = (Object.keys(ID_CONFIG) as IdKind[]).map(
+  (kind) => [kind, new RegExp(`^${ID_CONFIG[kind].prefix}(?:-?[a-z0-9]+-)?\\d+$`)] as const,
+);
+
+/** What an ID names (`C-ann-004`: a comment), undefined for any other text. */
+export function idKindOf(id: string): IdKind | undefined {
+  // Nearly every text is not one: only a short one is looked at.
+  return id.length > 40 ? undefined : ID_SHAPES.find(([, shape]) => shape.test(id))?.[0];
+}
+
+/** An ID's number, without its kind and name (`C-ann-004`: 4). */
+export function idNumberOf(id: string): number {
+  return parseNumericSuffix(id, '');
+}
+
+/** Whether this version knows an entry's type; a newer one may write others. */
+export function knowsEventType(type: string): boolean {
+  // `review.*` are entries of an older kind, kept as evidence.
+  return type in REDUCERS || type.startsWith('review.');
+}
 
 /**
  * Allocate the next deterministic ID from projected state.
@@ -1324,10 +1427,10 @@ export function transact(
   root: string,
   actor: EventActor,
   fn: (state: ProjectedState, events: PalimtexEvent[]) => EventDraft[],
-  opts: LockOptions = {},
+  opts: TransactOptions = {},
 ): PalimtexEvent[] {
   const mode = resolveHistoryMode(root, opts.historyMode);
-  const streamId = mode === 'per-user' ? sanitizeActorSlug(actor) : undefined;
+  const streamId = opts.ownFile?.id ?? (mode === 'per-user' ? sanitizeActorSlug(actor) : undefined);
   const lockOpts: LockOptions = streamId
     ? { ...opts, lockName: opts.lockName ?? `events-${streamId}.lock` }
     : opts;
@@ -1339,7 +1442,7 @@ export function transact(
         const { events } = readEvents(root);
         const state = projectState(events);
         if (streamId) {
-          state.idNamespace = shortNamespaceForActor(actor);
+          state.idNamespace = idNamespaceOf(actor);
         }
         const drafts = fn(state, events);
         if (drafts.length === 0) {
@@ -1362,8 +1465,9 @@ export function transact(
             ...(streamId ? { streamId } : {}),
             type: draft.type,
             at: draft.at ?? new Date().toISOString(),
-            actor,
+            actor: draft.actor ?? actor,
             payload: draft.payload,
+            ...(draft.origin ? { origin: draft.origin } : {}),
             prevHash,
           };
           const hash = computeEventHash(withoutHash);
@@ -1375,14 +1479,22 @@ export function transact(
         const filePath = streamId
           ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
           : eventsFilePath(root);
-        fs.mkdirSync(path.dirname(filePath), { recursive: true });
         const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
-        const fd = fs.openSync(filePath, 'a');
-        try {
-          fs.writeSync(fd, chunk, undefined, 'utf8');
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
+        if (opts.ownFile) {
+          if (streamEvents.length > 0 || fs.existsSync(filePath)) {
+            throw new EventLogError('HISTORY_FILE_EXISTS', `${filePath} is there already.`);
+          }
+          opts.ownFile.check?.(inOrder([...events, ...created]));
+          writeFileAtomicSync(filePath, chunk);
+        } else {
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          const fd = fs.openSync(filePath, 'a');
+          try {
+            fs.writeSync(fd, chunk, undefined, 'utf8');
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
         }
 
         if (streamId) {

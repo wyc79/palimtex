@@ -62,6 +62,7 @@ export { canonicalJson } from './util/canonical-json.js';
 export {
   errorMessage,
   formatBytes,
+  listed,
   localClock,
   localDateKey,
   localTimeZone,
@@ -93,6 +94,8 @@ export {
   type HistoryMode,
   type IdKind,
   type LockOptions,
+  type MergedFolderRecord,
+  type MergedFrom,
   type PalimtexEvent,
   type ProjectedCounters,
   type ProjectedState,
@@ -137,7 +140,6 @@ export {
   blankCommentsInText,
   buildTexGraph,
   FileNotReadYet,
-  consolidateNestedPalimtex,
   discoverRootTex,
   ensureProjectIdentity,
   findNestedPalimtexDirs,
@@ -152,7 +154,6 @@ export {
   updateReviewSettings,
   type ArchiveRetentionSettings,
   type CheckpointSettings,
-  type ConsolidateResult,
   type HistorySearchSettings,
   type InitProjectOptions,
   type InitProjectResult,
@@ -164,6 +165,23 @@ export {
   type TexGraph,
   type TexGraphFile,
 } from './project/index.js';
+export {
+  consolidateNestedPalimtex,
+  planInnerFolders,
+  type ConsolidateOptions,
+  type ConsolidateResult,
+  type InnerFolderCounts,
+  type InnerFolderPlan,
+  type MergedInnerFolder,
+  type NumberChange,
+} from './consolidate/index.js';
+export {
+  describeInnerFolder,
+  describeMergedFolder,
+  describeNotMerged,
+  describeNumber,
+  summarizeInnerFolder,
+} from './consolidate/describe.js';
 export {
   OpError,
   applyOps,

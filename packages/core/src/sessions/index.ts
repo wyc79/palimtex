@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,6 +21,7 @@ import {
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { stageAsset } from '../transactions/index.js';
 import { sha256 } from '../util/hash.js';
+import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { toPosix } from '../util/paths.js';
 
 export class SessionError extends Error {
@@ -185,7 +187,7 @@ function sessionScope(absRoot: string): NonNullable<SessionRecord['scope']> {
 }
 
 /** The only temp folder a session of this project may stage in. */
-function tempStagingDir(absRoot: string, sessionId: string): string {
+export function tempStagingDir(absRoot: string, sessionId: string): string {
   return path.join(os.tmpdir(), 'palimtex-sessions', sha256(absRoot).slice(0, 16), sessionId);
 }
 
@@ -445,6 +447,66 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     addedBinary: addedBinary.sort(),
     deletedBinary: deletedBinary.sort(),
   };
+}
+
+/**
+ * An inner project's session as the session `to` of the project around it: its editable copy and
+ * what that is compared with, their files under `folder`. Put in place whole; one that is there
+ * already is left. Returns whether the session has a copy here (one without it had none before).
+ */
+export function carrySession(
+  from: { root: string; session: SessionRecord },
+  to: { root: string; session: SessionRecord },
+  folder: string,
+): boolean {
+  const source = sessionPaths(path.resolve(from.root), from.session.sessionId, from.session);
+  const target = sessionPaths(path.resolve(to.root), to.session.sessionId, to.session);
+  // Written last, so with it the copy is whole.
+  if (fs.existsSync(target.baselinePath)) return true;
+  if (!fs.existsSync(source.baselinePath) || !fs.existsSync(source.stagingDir)) return false;
+  const baseline = JSON.parse(fs.readFileSync(source.baselinePath, 'utf8')) as SessionBaseline;
+  const inFolder = <T>(files: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(files).map(([rel, file]) => [`${folder}/${rel}`, file]));
+  const temp = `${target.stagingDir}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  try {
+    fs.cpSync(source.stagingDir, path.join(temp, ...folder.split('/')), { recursive: true });
+    fs.rmSync(target.stagingDir, { recursive: true, force: true });
+    renameWithWindowsRetrySync(temp, target.stagingDir);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  writeFileAtomicSync(
+    target.baselinePath,
+    JSON.stringify({
+      manifest: inFolder(baseline.manifest),
+      textSnapshots: inFolder(baseline.textSnapshots),
+    } satisfies SessionBaseline),
+  );
+  return true;
+}
+
+/** Whether a session of an inner project has, as `to`, the same files (none had it no copy). */
+export function sessionCarried(
+  from: { root: string; session: SessionRecord },
+  to: { root: string; session: SessionRecord },
+  folder: string,
+): boolean {
+  const source = sessionPaths(path.resolve(from.root), from.session.sessionId, from.session);
+  const target = sessionPaths(path.resolve(to.root), to.session.sessionId, to.session);
+  if (!fs.existsSync(source.baselinePath) || !fs.existsSync(source.stagingDir)) return true;
+  if (!fs.existsSync(target.baselinePath)) return false;
+  const files = (dir: string) => {
+    const rels = collectFiles(dir, []);
+    return JSON.stringify(rels.map((rel) => [rel, sha256(fs.readFileSync(path.join(dir, rel)))]));
+  };
+  return files(source.stagingDir) === files(path.join(target.stagingDir, ...folder.split('/')));
+}
+
+/** Remove a session's editable copy and what it is compared with; nothing is recorded. */
+export function discardSessionCopy(root: string, session: SessionRecord): void {
+  const { stagingDir, baselinePath } = sessionPaths(path.resolve(root), session.sessionId, session);
+  fs.rmSync(baselinePath, { force: true });
+  fs.rmSync(stagingDir, { recursive: true, force: true });
 }
 
 /** A file's whole new text as edits to the lines that differ. */
@@ -792,7 +854,7 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
   // Check where the copy lives before recording anything (an untrusted location refuses).
   const known = readCurrentState(absRoot).sessions.get(sessionId);
   if (!known) throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
-  const { stagingDir, baselinePath } = sessionPaths(absRoot, sessionId, known);
+  sessionPaths(absRoot, sessionId, known);
   transact(absRoot, actor, (state) => {
     if (!state.sessions.get(sessionId)) {
       throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
@@ -805,8 +867,7 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
     ];
   });
 
-  fs.rmSync(stagingDir, { recursive: true, force: true });
-  fs.rmSync(baselinePath, { force: true });
+  discardSessionCopy(absRoot, known);
 
   return readCurrentState(absRoot).sessions.get(sessionId)!;
 }
