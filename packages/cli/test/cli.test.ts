@@ -1201,6 +1201,145 @@ describe('pdf archive cleanup while a kept version cannot be read', () => {
   });
 });
 
+describe('the cleanup after a render, with git branches and co-authors', () => {
+  /** A paper; each command's result, its project named. */
+  function paper(...init: string[]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-after-render-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const run = async (...args: string[]) => (await runCliAsync(['--project', dir, ...args])).json;
+    const git = (...args: string[]) => {
+      const res = spawnSync(
+        'git',
+        ['-c', 'user.name=Test Writer', '-c', 'user.email=writer@example.invalid', ...args],
+        { cwd: dir, encoding: 'utf8' },
+      );
+      expect(res.status, res.stderr).toBe(0);
+    };
+    const main = path.join(dir, 'main.tex');
+    const whole = fs.readFileSync(main, 'utf8');
+    /** The paper ending with `text`. */
+    const write = (text: string) =>
+      fs.writeFileSync(main, whole.replace('\\end{document}', `${text}\n\\end{document}`));
+    const start = async () => {
+      expect(await run('init', ...init)).toMatchObject({ ok: true });
+      // One PDF of each document is enough, so an old one is removed when it may be.
+      await run('pdf', 'archive', 'configure', '--recent', '1', '--daily-days', '0');
+      await run('checkpoint', 'configure', '--automatic-after-days', '0');
+    };
+    return { dir, run, git, write, start };
+  }
+  const checkpointOf = (made: Record<string, unknown>) =>
+    (
+      made.data as {
+        checkpoint: { documents: Array<{ snapshotId: string; buildId?: string }> };
+      }
+    ).checkpoint.documents[0]!;
+  /** Its text can be put back, and its PDF is there. */
+  function expectKept(
+    dir: string,
+    version: { snapshotId: string; buildId?: string },
+    text: string,
+  ) {
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-restored-cli-'));
+    tempDirs.push(target);
+    expect(restoreSnapshotFiles(dir, version.snapshotId, target).unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(target, 'main.tex'), 'utf8')).toContain(text);
+    expect(version.buildId).toBeTruthy();
+    const pdfs = fs
+      .readdirSync(path.join(dir, 'palimtex', 'build', 'archive'), { recursive: true })
+      .map(String);
+    expect(pdfs.some((file) => file.endsWith(path.join(version.buildId!, 'manuscript.pdf')))).toBe(
+      true,
+    );
+  }
+  /** Stored files are left alone for an hour: they are older now. */
+  function anHourLater(dir: string) {
+    const blobs = path.join(dir, 'palimtex', 'snapshots', 'blobs');
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    for (const name of fs.readdirSync(blobs)) fs.utimesSync(path.join(blobs, name), old, old);
+  }
+
+  it('renders on another git branch leave the checkpoint of the first one', async () => {
+    const { dir, run, git, write, start } = paper();
+    await start();
+    await run('render');
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Start');
+    git('switch', '-q', '-c', 'submission');
+    write('Text as submitted.');
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out'));
+    git('commit', '-q', '-a', '-m', 'Submitted');
+
+    git('switch', '-q', 'main');
+    for (const text of ['Work goes on.', 'And on.', 'And further.']) {
+      write(text);
+      anHourLater(dir);
+      await run('render');
+    }
+    git('stash', '-q');
+    git('switch', '-q', 'submission');
+    expectKept(dir, sent, 'Text as submitted.');
+    // The cleanup went on meanwhile: of the PDFs made on main only the newest is left (the first
+    // of the three had a number that was taken).
+    const pdfs = fs
+      .readdirSync(path.join(dir, 'palimtex', 'build', 'archive'), { recursive: true })
+      .map((file) => path.basename(String(file)))
+      .filter((name) => name.startsWith('BLD-'));
+    expect(pdfs.sort()).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000004']);
+  }, 180_000);
+
+  it("a co-author's part of the history away for one render leaves their checkpoint", async () => {
+    const { dir, run, write, start } = paper('--history-mode', 'per-user');
+    await start();
+    write("Ben's text.");
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
+    const theirs = path.join(dir, 'palimtex', 'history', 'users', 'human-ben.jsonl');
+    write('Newer text.');
+    await run('render');
+    fs.renameSync(theirs, path.join(os.tmpdir(), `${path.basename(dir)}.away`));
+    write('Newest text.');
+    anHourLater(dir);
+    const rendered = await run('render');
+    fs.renameSync(path.join(os.tmpdir(), `${path.basename(dir)}.away`), theirs);
+    expect(rendered).toMatchObject({ ok: true });
+    expectKept(dir, sent, "Ben's text.");
+  }, 180_000);
+
+  it('two branches merged keeping the lines of both leave the checkpoint of each', async () => {
+    const { dir, run, git, write, start } = paper();
+    await start();
+    await run('render');
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Start');
+    const events = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const common = fs.readFileSync(events, 'utf8');
+    git('switch', '-q', '-c', 'submission');
+    write('Text as submitted.');
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out'));
+    git('commit', '-q', '-a', '-m', 'Submitted');
+    const theirs = fs.readFileSync(events, 'utf8').slice(common.length);
+
+    git('switch', '-q', 'main');
+    write('Text for the talk.');
+    await run('render'); // Its number is taken by the other branch's PDF.
+    const talk = checkpointOf(await run('checkpoint', 'add', 'For the talk'));
+    git('commit', '-q', '-a', '-m', 'Talk');
+    const ours = fs.readFileSync(events, 'utf8').slice(common.length);
+    // Merged by hand, the lines of both sides kept.
+    fs.writeFileSync(events, common + theirs + ours);
+    for (const text of ['Work goes on.', 'And on.']) {
+      write(text);
+      anHourLater(dir);
+      await run('render');
+    }
+    expectKept(dir, sent, 'Text as submitted.');
+    expectKept(dir, talk, 'Text for the talk.');
+  }, 180_000);
+});
+
 describe('checkpoints (text versions A2)', () => {
   const MAIN = 'src/article.tex';
   const SUPP = 'src/supplement.tex';

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { withEventLock } from '../events/index.js';
 import { PROJECT_SKIP_DIRS, buildTexGraph, discoverRootTex } from '../project/index.js';
 import { findIncludeGraphics } from '../latex/commands.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
@@ -91,7 +92,28 @@ export interface SourceSnapshotManifest {
   binaryFiles?: SourceSnapshotFile[];
   externalInputs: ExternalSnapshotInput[];
   contentHash: string;
+  /** Stored for this day's text version; for others that name it later, see {@link VersionDay}. */
+  day?: VersionDay;
 }
+
+/**
+ * A day's text version that names a snapshot: the document (its folder's name in `daily/`) and the
+ * day. Kept with the snapshot, so that a day's record that is gone is not taken for one replaced:
+ * in the manifest of the day it was stored for, else in a file beside it.
+ */
+export interface VersionDay {
+  document: string;
+  date: string;
+}
+
+const DAY_FILE = /^day-(.+)-(\d{4}-\d{2}-\d{2})\.json$/;
+
+/** The days noted in files beside a manifest, by the names in its folder; each file says when. */
+export const daysBeside = (names: readonly string[]): Array<VersionDay & { file: string }> =>
+  names.flatMap((file) => {
+    const [, document, date] = DAY_FILE.exec(file) ?? [];
+    return document && date ? [{ document, date, file }] : [];
+  });
 
 export interface BuildInputEntry {
   logicalPath: string;
@@ -131,6 +153,8 @@ export interface CaptureSourceSnapshotOptions {
    * pass a reader that serves files already read without blocking (and throws for one not read yet).
    */
   readFile?: ProjectFileReader;
+  /** The day's text version it is stored for. */
+  day?: VersionDay;
 }
 
 /**
@@ -799,6 +823,12 @@ export function captureSourceSnapshot(
   );
 }
 
+/** A version stored earlier is a day's again. */
+function noteDay(snapshotDir: string, { document, date }: VersionDay): void {
+  const file = path.join(snapshotDir, `day-${document}-${date}.json`);
+  writeFileAtomicSync(file, `${JSON.stringify({ at: new Date().toISOString() })}\n`);
+}
+
 /** `captureSourceSnapshot` for a caller that already holds the snapshots lock. */
 export function captureSourceSnapshotLocked(
   projectRoot: string,
@@ -815,6 +845,7 @@ export function captureSourceSnapshotLocked(
     if (existing.schemaVersion === SNAPSHOT_SCHEMA_VERSION) {
       storeInputBlobs(absProjectRoot, bufferedInputs);
     }
+    if (options.day) noteDay(snapshotDir, options.day);
     return { manifest: existing, snapshotDir, deduplicated: true, inventory };
   }
   if (fs.existsSync(snapshotDir)) {
@@ -830,6 +861,7 @@ export function captureSourceSnapshotLocked(
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
     externalInputs,
     contentHash,
+    ...(options.day ? { day: options.day } : {}),
   };
   storeInputBlobs(absProjectRoot, bufferedInputs);
   fs.mkdirSync(snapshotsRoot, { recursive: true });

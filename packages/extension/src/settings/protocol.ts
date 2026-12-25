@@ -52,8 +52,8 @@ export interface SettingsArchiveCounts {
    * uses), in words; empty when nothing.
    */
   removableOther?: string;
-  /** What could not be read and is therefore kept, as a sentence; absent when nothing. */
-  notChecked?: string;
+  /** What is kept for a reason of its own (could not be checked, another git branch), in words. */
+  keptFor?: string;
 }
 
 export interface SettingsState {
@@ -68,6 +68,8 @@ export interface SettingsState {
     /** Days each document keeps its daily text versions. */
     dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
+    /** The rules were lost and these are the usual ones: nothing is removed until a person says. */
+    rulesLost?: true;
   } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {

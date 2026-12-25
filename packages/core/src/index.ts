@@ -698,6 +698,7 @@ export {
   buildTexProcessEnv,
   cleanupPdfArchive,
   describeNotChecked,
+  describeOtherHistory,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,

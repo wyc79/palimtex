@@ -1,7 +1,6 @@
 export {
   acquireViewerLease,
   cleanupPdfArchive,
-  describeNotChecked,
   getPdfArchiveStats,
   getPdfBuildStatus,
   keepFailedBuildLog,
@@ -18,7 +17,6 @@ export {
   setPdfBuildPinned,
   updatePdfArchiveSettings,
   type PdfArchiveManifest,
-  type CleanupNotChecked,
   type PdfArchiveCleanupItem,
   type PdfArchiveCleanupOptions,
   type PdfArchiveCleanupPlan,
@@ -34,6 +32,11 @@ export {
   type ViewerLease,
   type ViewerLeaseOptions,
 } from './archive.js';
+export {
+  type CleanupNotChecked,
+  describeNotChecked,
+  describeOtherHistory,
+} from './cleanup-checks.js';
 export {
   chooseCommentAnchorCandidate,
   listCommentAnchorCandidates,

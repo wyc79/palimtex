@@ -535,7 +535,7 @@ describe('PalimTeX Settings page', () => {
     await count();
     const said =
       'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
-    expect(state().archive).toMatchObject({ removableBuilds: 1, notChecked: said });
+    expect(state().archive).toMatchObject({ removableBuilds: 1, keptFor: said });
     // The page names no file; the log does.
     const logged = `Cleanup could not check palimtex/snapshots/${kept!.snapshotId}/manifest.json: no permission`;
     expect(ui.output.filter((line) => line === logged)).toHaveLength(1);
@@ -551,8 +551,57 @@ describe('PalimTeX Settings page', () => {
     fs.chmodSync(manifest, 0o644);
     await send({ type: 'settings.cleanUpNow' });
     expect(state().notice).toBe('Nothing to remove.');
-    expect(state().archive).not.toHaveProperty('notChecked');
+    expect(state().archive).not.toHaveProperty('keptFor');
     expect(getSourceSnapshot(dir, kept!.snapshotId)).not.toBeNull();
+  });
+
+  it('with the rules for what to keep lost, Clean Up Now asks for them before anything else', async () => {
+    const dir = project();
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 12; i += 1) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${i}\n`);
+      publishCopy(dir);
+    }
+    const config = path.join(dir, 'palimtex', 'config.json');
+    const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(config, JSON.stringify({ ...settings, retention: undefined }));
+    // VS Code's own setting is copied into the project before every render and cleanup.
+    ui.config.set('pdfArchiveCleanup', 'automatic');
+    const kept = () => planPdfArchiveCleanup(dir).builds.length;
+
+    const { state, send, count } = await open(dir);
+    expect(state().archive).toMatchObject({ recentBuilds: 10, rulesLost: true });
+    await count();
+    expect(state().archive).toMatchObject({
+      removableBuilds: 0,
+      keptFor: expect.stringMatching(
+        /^Could not check the rules for what to keep \(they were lost/,
+      ),
+    });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['The rules for what to keep were lost. Use the usual ones?']);
+    expect(state().archive).toMatchObject({ rulesLost: true });
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+
+    ui.warningAnswers.push('Use These Rules', undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings.at(-1)).toMatch(/^Remove 2 PDFs from the archive/);
+    expect(kept()).toBe(12);
+    expect(state().archive).not.toHaveProperty('rulesLost');
+  });
+
+  it('a rule the person sets on the page is the project’s again', async () => {
+    const dir = project();
+    publishCopy(dir);
+    fs.writeFileSync(path.join(dir, 'palimtex', 'config.json'), '{}');
+    fs.rmSync(path.join(dir, 'palimtex', 'config.json'));
+    initProject(dir, { rootTex: MAIN });
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ rulesLost: true });
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 50 });
+    expect(state().archive).toMatchObject({ recentBuilds: 50 });
+    expect(state().archive).not.toHaveProperty('rulesLost');
   });
 
   it('your own settings go to VS Code settings for you, not into the project', async () => {

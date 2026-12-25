@@ -23,6 +23,7 @@ import { isActiveRevision, isClosedComment } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync } from '../util/atomic-file.js';
+import { noteHistory, rememberForCleanup } from './memory.js';
 
 export type EventType =
   | 'project.initialized'
@@ -384,7 +385,7 @@ export function withLockFile<T>(
   }
 }
 
-function parseJsonlEventsFile(filePath: string): {
+export function parseJsonlEventsFile(filePath: string): {
   events: PalimtexEvent[];
   truncatedTail: boolean;
 } {
@@ -424,66 +425,40 @@ function parseJsonlEventsFile(filePath: string): {
   return { events, truncatedTail };
 }
 
-/** `read()`, or `none` when there is no such file or folder; any other failure fails. */
-function ifThere<T>(read: () => T, none: T): T {
+/**
+ * `read()`, or `none` when there is no such file or folder; any other failure fails, as does a
+ * link to something that is not there.
+ */
+function ifThere<T>(target: string, read: () => T, none: T): T {
   try {
     return read();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return none;
+    const gone =
+      (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+      !fs.lstatSync(target, { throwIfNoEntry: false });
+    if (gone) return none;
     throw error;
   }
 }
 
+/** One file of the event log, its entries as they stand in it. */
+export interface HistoryFile {
+  /** Its path in `palimtex/history`. */
+  name: string;
+  entries: PalimtexEvent[];
+}
+
 export interface EventLogRead {
+  /** Every entry; of several with one ID, the first (a conflict copy: the others are in `files`). */
   events: PalimtexEvent[];
   /** A file of the log is cut short: entries may be missing. */
   truncatedTail: boolean;
-  /** Entries left out of `events` because another one has their ID (a conflict copy). */
-  leftOut: boolean;
+  files: HistoryFile[];
 }
 
-/**
- * Read `palimtex/history/events.jsonl` plus all per-user stream files in
- * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies). Fails when one that is
- * there cannot be read: what it holds is never left out as if nothing had happened.
- */
-export function readEvents(root: string): EventLogRead {
-  const legacyRes = ifThere(() => parseJsonlEventsFile(eventsFilePath(root)), {
-    events: [],
-    truncatedTail: false,
-  });
-  const uDir = usersHistoryDir(root);
-  const userFiles = ifThere(() => fs.readdirSync(uDir), [])
-    .filter((f) => f.endsWith('.jsonl'))
-    .sort();
-
-  if (userFiles.length === 0) {
-    return { ...legacyRes, leftOut: false };
-  }
-
-  let truncatedTail = legacyRes.truncatedTail;
-  let leftOut = false;
-  const dedup = new Map<string, PalimtexEvent>();
-  const addAll = (items: PalimtexEvent[]) => {
-    for (const ev of items) {
-      const key = ev.eventId || ev.hash;
-      const same = dedup.get(key);
-      if (!same) {
-        dedup.set(key, ev);
-      } else if (same.hash !== ev.hash) {
-        leftOut = true;
-      }
-    }
-  };
-
-  addAll(legacyRes.events);
-  for (const file of userFiles) {
-    const res = parseJsonlEventsFile(path.join(uDir, file));
-    truncatedTail = truncatedTail || res.truncatedTail;
-    addAll(res.events);
-  }
-
-  const merged = [...dedup.values()].sort((a, b) => {
+/** Entries of several files in one order: by time, then file and number. */
+export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
+  return [...events].sort((a, b) => {
     const atCmp = a.at.localeCompare(b.at);
     if (atCmp !== 0) return atCmp;
     const sCmp = (a.streamId ?? '').localeCompare(b.streamId ?? '');
@@ -491,8 +466,50 @@ export function readEvents(root: string): EventLogRead {
     if (a.seq !== b.seq) return a.seq - b.seq;
     return a.eventId.localeCompare(b.eventId);
   });
+}
 
-  return { events: merged, truncatedTail, leftOut };
+export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
+
+/**
+ * Read `palimtex/history/events.jsonl` plus all per-user stream files in
+ * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies). Fails when one that is
+ * there cannot be read: what it holds is never left out as if nothing had happened.
+ */
+export function readEvents(root: string): EventLogRead {
+  const legacyPath = eventsFilePath(root);
+  const legacyRes = ifThere(legacyPath, () => parseJsonlEventsFile(legacyPath), undefined);
+  const uDir = usersHistoryDir(root);
+  const userFiles = ifThere(uDir, () => fs.readdirSync(uDir), [])
+    .filter((f) => f.endsWith('.jsonl'))
+    .sort();
+  const files: HistoryFile[] = legacyRes
+    ? [{ name: 'events.jsonl', entries: legacyRes.events }]
+    : [];
+
+  let truncatedTail = legacyRes?.truncatedTail ?? false;
+  if (userFiles.length === 0) {
+    return { events: legacyRes?.events ?? [], truncatedTail, files };
+  }
+
+  const dedup = new Map<string, PalimtexEvent>();
+  const addAll = (items: PalimtexEvent[]) => {
+    for (const ev of items) {
+      const key = ev.eventId || ev.hash;
+      if (!dedup.has(key)) {
+        dedup.set(key, ev);
+      }
+    }
+  };
+
+  addAll(legacyRes?.events ?? []);
+  for (const file of userFiles) {
+    const res = parseJsonlEventsFile(path.join(uDir, file));
+    truncatedTail = truncatedTail || res.truncatedTail;
+    addAll(res.events);
+    files.push({ name: `users/${file}`, entries: res.events });
+  }
+
+  return { events: inOrder([...dedup.values()]), truncatedTail, files };
 }
 
 /**
@@ -1350,7 +1367,7 @@ export function transact(
     withEventLock(
       root,
       () => {
-        const { events } = readEvents(root);
+        const { events, files } = readEvents(root);
         const state = projectState(events);
         if (streamId) {
           state.idNamespace = shortNamespaceForActor(actor);
@@ -1404,6 +1421,13 @@ export function transact(
           fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
         }
 
+        const written = streamId ? `users/${streamId}.jsonl` : 'events.jsonl';
+        const before = files.find((file) => file.name === written)?.entries ?? [];
+        const now = files.filter((file) => file.name !== written);
+        now.push({ name: written, entries: [...before, ...created] });
+        const isStored = (snapshotId: string) =>
+          fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId));
+        rememberForCleanup(root, (memory) => noteHistory(memory, now, isStored));
         return created;
       },
       lockOpts,

@@ -10,14 +10,13 @@ import {
   verifyChain,
 } from '../events/index.js';
 import {
-  type CleanupNotChecked,
   cleanupPdfArchive,
-  describeNotChecked,
   keepFailedBuildLog,
   keepUnrecordedBuildOutput,
   planPdfArchiveCleanup,
   publishPdfBuild,
 } from '../pdf/archive.js';
+import { type CleanupNotChecked, isNews, saidNotChecked } from '../pdf/cleanup-checks.js';
 import {
   activeProposalRevisions,
   applyRevisionOps,
@@ -371,6 +370,10 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
     removedWorkBytes?: number;
     /** What could not be read, when anything: what it may name was kept. */
     notChecked?: CleanupNotChecked[];
+    /** `notChecked` as a sentence, or why nothing was cleaned up. */
+    note?: string;
+    /** People have not been told this yet: the last cleanup after a render had nothing like it. */
+    noteIsNew?: true;
   };
   /**
    * Folders the build left out because they look like backups or older output folders (the
@@ -2462,6 +2465,8 @@ function finalizeRenderResult(
     let archiveCleanup: RenderPdfResult['archiveCleanup'];
     if (job.publishArchive && exitCode === 0) {
       try {
+        // The rules for what to keep come before the first version: without them, they were lost.
+        ensureProjectIdentity(job.projectRoot);
         const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
         const sourceSnapshot = captureSourceSnapshot(job.projectRoot, {
           compileRoot: job.shadowDir,
@@ -2543,8 +2548,6 @@ function finalizeRenderResult(
       if (archiveRecord) {
         try {
           archiveCleanup = cleanUpArchiveAfterRender(job.projectRoot, job.actor);
-          const note = archiveCleanupNote(archiveCleanup);
-          if (note) warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
         } catch (error) {
           const note = `Archive cleanup skipped: ${errorMessage(error)}`;
           warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
@@ -2759,13 +2762,32 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
 /**
  * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
  * identical copies) and scratch folders builds left behind. Returns what was removed and what
- * could not be checked, if anything.
+ * could not be checked, if anything. Never throws: a cleanup that fails is no fault of the render.
  */
 export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
   if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
+  let done: NonNullable<RenderPdfResult['archiveCleanup']>;
+  try {
+    done = cleanUpWhatCanGo(projectRoot, actor);
+  } catch (error) {
+    const note = `Old versions were not cleaned up: ${errorMessage(error)}`;
+    done = { removedBuildIds: [], removedBytes: 0, note };
+  }
+  const about = done.notChecked
+    ? [...new Set(done.notChecked.map(({ what, why }) => `${what}: ${why}`))].sort().join('; ')
+    : (done.note ?? '');
+  const news = isNews(projectRoot, about);
+  const isEmpty = done.removedBuildIds.length === 0 && !done.removedWorkFolders && !done.note;
+  return isEmpty ? undefined : { ...done, ...(news ? { noteIsNew: true } : {}) };
+}
+
+function cleanUpWhatCanGo(
+  projectRoot: string,
+  actor: EventActor,
+): NonNullable<RenderPdfResult['archiveCleanup']> {
   const plan = planPdfArchiveCleanup(projectRoot);
   if (
     plan.eligibleBuilds.length === 0 &&
@@ -2774,27 +2796,17 @@ export function cleanUpArchiveAfterRender(
     !plan.expiredDailyVersions &&
     !plan.unusedBlobs
   ) {
-    return plan.notChecked
-      ? { removedBuildIds: [], removedBytes: 0, notChecked: plan.notChecked }
-      : undefined;
+    return { removedBuildIds: [], removedBytes: 0, ...saidNotChecked(plan.notChecked ?? []) };
   }
   const result = cleanupPdfArchive(projectRoot, actor);
-  const removedWork = result.removedWorkFolders.length > 0;
-  if (result.removedBuildIds.length === 0 && !removedWork && !result.notChecked) return undefined;
   return {
     removedBuildIds: result.removedBuildIds,
     removedBytes: result.removedBytes,
-    ...(removedWork
+    ...(result.removedWorkFolders.length > 0
       ? { removedWorkFolders: result.removedWorkFolders, removedWorkBytes: result.removedWorkBytes }
       : {}),
-    ...(result.notChecked ? { notChecked: result.notChecked } : {}),
+    ...saidNotChecked(result.notChecked ?? []),
   };
-}
-
-/** What the cleanup after a render could not check, for the render's notes (no warning of its own). */
-export function archiveCleanupNote(cleanup: RenderPdfResult['archiveCleanup']): string | undefined {
-  const kept = describeNotChecked(cleanup?.notChecked);
-  return kept ? `Cleanup of old versions: ${kept}` : undefined;
 }
 
 /**

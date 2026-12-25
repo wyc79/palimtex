@@ -21,8 +21,10 @@ import {
   publishPdfBuild,
   readCurrentState,
   readPdfBuildPointer,
+  recordCheckpointPdf,
   recordDailyTextVersions,
   recoverPdfPublications,
+  releaseViewerLease,
   renderPdf,
   restoreSnapshotFiles,
   setPdfBuildPinned,
@@ -34,6 +36,7 @@ import {
   type PdfBuildType,
 } from '@palimtex/core';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
+import { FILE_DAMAGE as DAMAGE, FOLDER_DAMAGE, rewrite } from './support/damage.js';
 
 /**
  * A cleanup removes a stored file only when it has made sure that nothing kept names it. A record
@@ -94,7 +97,7 @@ function publish(
     rootTex: path.basename(rootTex),
     buildType,
     compiledAt: new Date().toISOString(),
-    publishedAt: new Date(Date.now() + published).toISOString(),
+    publishedAt: new Date().toISOString(),
     sourceSnapshotId: snapshot.manifest.snapshotId,
     sourceStateHash: snapshot.inventory.sourceStateHash,
     compileRootRelPath: path.dirname(rootTex),
@@ -104,38 +107,18 @@ function publish(
   });
 }
 
-/** Ways a file cannot be read for a moment; each gives back what undoes it. */
-const DAMAGE = {
-  'not there': (file: string) => {
-    fs.renameSync(file, `${file}.away`);
-    return () => fs.renameSync(`${file}.away`, file);
-  },
-  'without permission': (file: string) => {
-    fs.chmodSync(file, 0o000);
-    return () => fs.chmodSync(file, 0o644);
-  },
-  'with a read error': (file: string) => {
-    fs.renameSync(file, `${file}.away`);
-    fs.mkdirSync(file);
-    return () => {
-      fs.rmdirSync(file);
-      fs.renameSync(`${file}.away`, file);
-    };
-  },
-  'cut short': (file: string) => rewrite(file, (data) => data.subarray(0, data.length >> 1)),
-  empty: (file: string) => rewrite(file, () => Buffer.alloc(0)),
-  'of something else': (file: string) => rewrite(file, () => Buffer.from('{"files":[]}\n')),
-} satisfies Record<string, (file: string) => () => void>;
 type Damage = keyof typeof DAMAGE;
 const DAMAGES = Object.keys(DAMAGE) as Damage[];
 
-function rewrite(file: string, change: (data: Buffer) => Buffer): () => void {
-  const data = fs.readFileSync(file);
-  fs.writeFileSync(file, change(data));
-  return () => fs.writeFileSync(file, data);
-}
-
 const storeFile = (dir: string, ...rel: string[]) => path.join(dir, 'palimtex', ...rel);
+/** As in a project no version with a memory of its own has been in. */
+function forget(dir: string): void {
+  for (const file of ['cleanup-memory.json', 'open-pdfs.json'])
+    fs.rmSync(storeFile(dir, 'state', file), { force: true });
+  for (const folder of ['snapshots', 'build']) {
+    fs.rmSync(storeFile(dir, folder, '.cleanup-memory'), { force: true });
+  }
+}
 const manifestOf = (dir: string, snapshotId: string) =>
   storeFile(dir, 'snapshots', snapshotId, 'manifest.json');
 
@@ -234,28 +217,89 @@ describe('a cleanup never removes the text of a version it keeps', () => {
     const { dir, snapshotId } = keptVersion('daily text version');
     const [folder] = fs.readdirSync(storeFile(dir, 'snapshots', 'daily'));
     const day = storeFile(dir, 'snapshots', 'daily', folder!, `${localDateKey(daysAgo(3))}.json`);
-    const undo =
-      damage === 'not there'
-        ? // Listed, but gone when it is read (a link whose target is away).
-          (() => {
-            fs.renameSync(day, `${day}.away`);
-            fs.symlinkSync(`${day}.nowhere`, day);
-            return () => {
-              fs.rmSync(day);
-              fs.renameSync(`${day}.away`, day);
-            };
-          })()
-        : DAMAGE[damage](day);
+    const undo = DAMAGE[damage](day);
     const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     undo();
     expect(listDailyTextVersions(dir, MAIN).map((version) => version.snapshotId)).toContain(
       snapshotId,
     );
     expectRestorable(dir, snapshotId, OLD);
-    expect(result).toMatchObject({
-      removedSnapshotIds: [],
-      removedBlobs: 0,
-      notChecked: [{ what: 'daily_version' }],
+    expect(result).toMatchObject({ removedSnapshotIds: [], removedBlobs: 0 });
+    // Also one that is only gone: the version itself says which day it was stored for.
+    expect(result.notChecked).toMatchObject([{ what: 'daily_version' }]);
+  });
+
+  describe('the days as a whole', () => {
+    const folders = {
+      'the folder of all days': (dir: string) => storeFile(dir, 'snapshots', 'daily'),
+      "a document's folder": (dir: string) => {
+        const [document] = fs.readdirSync(storeFile(dir, 'snapshots', 'daily'));
+        return storeFile(dir, 'snapshots', 'daily', document!);
+      },
+    };
+    const every = Object.keys(folders).flatMap((folder) =>
+      Object.keys(FOLDER_DAMAGE).map((damage) => [folder, damage] as const),
+    );
+    it.each(every)('%s: %s', (folder, damage) => {
+      const { dir, snapshotId } = keptVersion('daily text version');
+      const target = folders[folder as keyof typeof folders](dir);
+      const undo = FOLDER_DAMAGE[damage as keyof typeof FOLDER_DAMAGE](target);
+      try {
+        cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      } catch (error) {
+        // One that cannot be listed at all ends the cleanup, with nothing removed.
+        expect((error as NodeJS.ErrnoException).code).toMatch(/^(EACCES|ENOTDIR|ENOENT)$/);
+      }
+      undo();
+      expectRestorable(dir, snapshotId, OLD);
+    });
+
+    it('a record not downloaded (its placeholder has another name), and a conflict copy of a day', () => {
+      const { dir, snapshotId } = keptVersion('daily text version');
+      const folder = folders["a document's folder"](dir);
+      const day = `${localDateKey(daysAgo(3))}.json`;
+      const whole = fs.readFileSync(path.join(folder, day));
+      fs.renameSync(path.join(folder, day), path.join(folder, `.${day}.icloud`));
+      fs.writeFileSync(path.join(folder, `.${day}.icloud`), 'bplist00');
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).notChecked).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: expect.stringContaining('.icloud') }),
+        ]),
+      );
+      expectRestorable(dir, snapshotId, OLD);
+      // The day's record names another version; the copy, this one.
+      fs.rmSync(path.join(folder, `.${day}.icloud`));
+      const [newer] = fs.readdirSync(folder);
+      const other = fs.readFileSync(path.join(folder, newer!), 'utf8');
+      fs.writeFileSync(
+        path.join(folder, day),
+        other.replaceAll(newer!.slice(0, 10), day.slice(0, 10)),
+      );
+      fs.writeFileSync(path.join(folder, day.replace('.json', ' (1).json')), whole);
+      // What the system leaves in any folder is no record.
+      fs.writeFileSync(path.join(folder, '.DS_Store'), 'x');
+      const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      expect(result).not.toHaveProperty('notChecked');
+      expectRestorable(dir, snapshotId, OLD);
+    });
+
+    it('a version that is a later day’s again, that day’s record gone', () => {
+      const dir = paper();
+      write(dir, OLD);
+      recordDailyTextVersions(dir, { now: daysAgo(5) });
+      const { snapshotId } = listDailyTextVersions(dir, MAIN)[0]!;
+      write(dir, 'Something else.');
+      recordDailyTextVersions(dir, { now: daysAgo(5) });
+      write(dir, OLD);
+      recordDailyTextVersions(dir, { now: daysAgo(3) });
+      const again = listDailyTextVersions(dir, MAIN)[0]!;
+      expect(again.snapshotId).toBe(snapshotId);
+      const undo = DAMAGE['not there'](
+        path.join(folders["a document's folder"](dir), `${again.date}.json`),
+      );
+      cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      undo();
+      expectRestorable(dir, snapshotId, OLD);
     });
   });
 
@@ -274,19 +318,29 @@ describe('a cleanup never removes the text of a version it keeps', () => {
         ],
       },
     );
-    const blobs = storeFile(dir, 'snapshots', 'blobs');
-    fs.writeFileSync(path.join(blobs, 'c'.repeat(64)), 'nothing names this');
+    // A version replaced the same day since, and a stored file whose version is not here (yet).
+    write(dir, 'Newer text, once more.');
+    recordDailyTextVersions(dir);
+    write(dir, 'Newer text, a third time.');
+    recordDailyTextVersions(dir);
+    const early = storeFile(dir, 'snapshots', 'blobs', 'c'.repeat(64));
+    fs.writeFileSync(early, 'of a version still on its way');
     const second = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     expect(second).not.toHaveProperty('notChecked');
     expect(second.removedBlobs).toBe(1);
+    expect(fs.existsSync(early)).toBe(true);
   });
 
-  it('a version kept although a person removed its PDF by name is kept', () => {
+  it.each([
+    ['its folder away', true],
+    ['its folder away, and nothing remembered (removed by an earlier PalimTeX)', false],
+  ])('a version kept although a person removed its PDF by name: %s', (_, remembered) => {
     const { dir, snapshotId } = keptVersion('stored build');
     const [build] = [...readCurrentState(dir).pdfBuilds.values()];
     setPdfBuildPinned(dir, PERSON, build!.buildId, true);
     cleanupPdfArchive(dir, SYSTEM, { now: later(), forceBuildIds: [build!.buildId] });
-    const undo = DAMAGE['not there'](manifestOf(dir, snapshotId));
+    if (!remembered) forget(dir);
+    const undo = DAMAGE['not there'](path.dirname(manifestOf(dir, snapshotId)));
     const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     undo();
     expect(result.notChecked).toMatchObject([{ what: 'stored_version' }]);
@@ -343,25 +397,52 @@ describe('a cleanup never removes a PDF whose use it could not check', () => {
   const kept = (dir: string, build: PdfBuildRecord) =>
     fs.existsSync(pdfOf(dir, build)) && getSourceSnapshot(dir, build.sourceSnapshotId) !== null;
 
-  it.each(DAMAGES.filter((damage) => damage !== 'not there'))(
-    'open in a viewer, and the record of that is %s',
-    async (damage) => {
-      const { dir, older } = twoBuilds();
-      const lease = acquireViewerLease(dir, older.buildId, { ttlMs: 5 * HOUR });
-      const record = storeFile(dir, 'state', 'viewers', `${lease.leaseId}.json`);
-      const undo = DAMAGE[damage](record);
-      const now = later();
-      const plan = planPdfArchiveCleanup(dir, { now });
-      expect(await planPdfArchiveCleanupAsync(dir, { now, stallMs: 10_000 })).toEqual(plan);
-      const result = cleanupPdfArchive(dir, SYSTEM, { now });
-      undo();
-      expect(result.removedBuildIds).toEqual([]);
+  it.each(DAMAGES)('open in a viewer, and the record of that is %s', async (damage) => {
+    const { dir, older } = twoBuilds();
+    const lease = acquireViewerLease(dir, older.buildId, { ttlMs: 5 * HOUR });
+    const record = storeFile(dir, 'state', 'viewers', `${lease.leaseId}.json`);
+    const undo = DAMAGE[damage](record);
+    const now = later();
+    const plan = planPdfArchiveCleanup(dir, { now });
+    expect(await planPdfArchiveCleanupAsync(dir, { now, stallMs: 10_000 })).toEqual(plan);
+    const result = cleanupPdfArchive(dir, SYSTEM, { now });
+    undo();
+    expect(result.removedBuildIds).toEqual([]);
+    if (damage === 'not there') expect(result).not.toHaveProperty('notChecked');
+    else {
       expect(result.notChecked).toMatchObject([
         { what: 'open_pdf', path: `palimtex/state/viewers/${lease.leaseId}.json` },
       ]);
-      expect(kept(dir, older)).toBe(true);
-    },
-  );
+    }
+    expect(kept(dir, older)).toBe(true);
+  });
+
+  it.each(
+    ['state/viewers', 'state'].flatMap((folder) =>
+      Object.keys(FOLDER_DAMAGE).map((damage) => [folder, damage] as const),
+    ),
+  )('open in a viewer, and palimtex/%s is %s', (folder, damage) => {
+    const { dir, older } = twoBuilds();
+    acquireViewerLease(dir, older.buildId, { ttlMs: 5 * HOUR });
+    const target = storeFile(dir, ...folder.split('/'));
+    const undo = FOLDER_DAMAGE[damage as keyof typeof FOLDER_DAMAGE](target);
+    try {
+      cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    } catch (error) {
+      expect((error as NodeJS.ErrnoException).code).toMatch(/^(EACCES|ENOTDIR|ENOENT|EEXIST)$/);
+    }
+    undo();
+    expect(kept(dir, older)).toBe(true);
+  });
+
+  it('one a viewer gave back is not held on to', () => {
+    const { dir, older } = twoBuilds();
+    const lease = acquireViewerLease(dir, older.buildId, { ttlMs: 5 * HOUR });
+    releaseViewerLease(dir, lease.leaseId);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedBuildIds).toEqual([
+      older.buildId,
+    ]);
+  });
 
   it.each(DAMAGES)(
     'the current one (the newest is gone), and the record of that is %s',
@@ -443,43 +524,129 @@ describe('a cleanup removes nothing the history might name while the history is 
     };
   }
 
-  const HISTORY: Record<string, (dir: string) => () => void> = {
-    'not there': (dir) => DAMAGE['not there'](eventsFile(dir)),
-    'of an earlier day (another git branch)': (dir) =>
-      rewrite(eventsFile(dir), (data) => {
-        const lines = data.toString('utf8').split('\n');
-        const at = lines.findIndex((line) => line.includes('"checkpoint.created"'));
-        return Buffer.from(`${lines.slice(0, at).join('\n')}\n`);
-      }),
-    'cut short in its last line': (dir) =>
-      rewrite(eventsFile(dir), (data) => data.subarray(0, data.length - 20)),
-    'cut short at the end of a line': (dir) =>
-      rewrite(eventsFile(dir), (data) => data.subarray(0, data.lastIndexOf('\n', data.length - 2))),
+  const linesOf = (data: Buffer) => data.toString('utf8').trimEnd().split('\n');
+  const joined = (lines: string[]) => Buffer.from(lines.map((line) => `${line}\n`).join(''));
+  const toCheckpoint = (lines: string[]) =>
+    lines.findIndex((line) => line.includes('"checkpoint.created"'));
+  /** `held`: the cleanup says so; else it goes on, and keeps what it knows to be kept. */
+  const HISTORY: Record<string, { damage: (dir: string) => () => void; held: boolean }> = {
+    'not there': { damage: (dir) => DAMAGE['not there'](eventsFile(dir)), held: false },
+    'an older copy (another git branch)': {
+      damage: (dir) =>
+        rewrite(eventsFile(dir), (data) => {
+          const lines = linesOf(data);
+          return joined(lines.slice(0, toCheckpoint(lines)));
+        }),
+      held: false,
+    },
+    'without the entry of the checkpoint': {
+      damage: (dir) =>
+        rewrite(eventsFile(dir), (data) => {
+          const lines = linesOf(data);
+          return joined(lines.filter((_, at) => at !== toCheckpoint(lines)));
+        }),
+      held: true,
+    },
+    'with a damaged entry': {
+      damage: (dir) =>
+        rewrite(eventsFile(dir), (data) =>
+          Buffer.from(data.toString('utf8').replace(/("snapshotId":"SRC-)./, '$10')),
+        ),
+      held: true,
+    },
+    'cut short in its last line': {
+      damage: (dir) => rewrite(eventsFile(dir), (data) => data.subarray(0, data.length - 20)),
+      held: true,
+    },
+    'cut short at the end of a line': {
+      damage: (dir) =>
+        rewrite(eventsFile(dir), (data) =>
+          data.subarray(0, data.lastIndexOf('\n', data.length - 2)),
+        ),
+      held: true,
+    },
   };
+  const everyHistory = Object.keys(HISTORY).flatMap((damage) =>
+    [true, false].map((remembered) => ({ damage, remembered })),
+  );
 
-  it.each(Object.keys(HISTORY))('%s', async (damage) => {
+  it.each(everyHistory)('$damage (what was kept last time known: $remembered)', async (given) => {
     const { dir, snapshotIds, builds } = withHistory();
-    const undo = HISTORY[damage]!(dir);
+    if (!given.remembered) forget(dir);
+    const { damage, held } = HISTORY[given.damage]!;
+    const undo = damage(dir);
     const now = later();
     const plan = planPdfArchiveCleanup(dir, { now });
     expect(await planPdfArchiveCleanupAsync(dir, { now, stallMs: 10_000 })).toEqual(plan);
     // Not even by name: a checkpoint nobody can see now may hold it.
     const result = cleanupPdfArchive(dir, SYSTEM, { now, forceBuildIds: [builds[0]!.buildId] });
     undo();
-    expect(result).toMatchObject({
-      removedBuildIds: [],
-      removedSnapshotIds: [],
-      removedBlobs: 0,
-      notChecked: [{ what: 'history' }],
-    });
+    expect(result).toMatchObject({ removedBuildIds: [], removedSnapshotIds: [], removedBlobs: 0 });
+    // Without that knowledge, the PDFs in the archive tell that entries are missing.
+    if (held || !given.remembered) {
+      expect(result.notChecked).toEqual(
+        expect.arrayContaining([expect.objectContaining({ what: 'history' })]),
+      );
+    } else expect(result).not.toHaveProperty('notChecked');
     for (const snapshotId of snapshotIds) {
       expect(restoreSnapshotFiles(dir, snapshotId, tempDir()).unreadable).toEqual([]);
     }
     expect(readPdfBuildPointer(dir, MAIN, 'canonical')?.buildId).toBe(builds[1]!.buildId);
     const after = cleanupPdfArchive(dir, SYSTEM, { now });
-    expect(after).not.toHaveProperty('notChecked');
     expect(after.removedBuildIds).toEqual([]);
+    expect(after).not.toHaveProperty('notChecked');
   });
+
+  it('an entry after the archive’s last PDF missing (another git branch), said once by the PDF', () => {
+    const { dir, snapshotIds } = withHistory();
+    // An older PalimTeX remembered nothing; on this branch the next PDF has a number taken.
+    forget(dir);
+    const events = eventsFile(dir);
+    const whole = fs.readFileSync(events);
+    const lines = linesOf(whole);
+    const second = lines.findIndex((line) => line.includes('"BLD-000002"'));
+    fs.writeFileSync(events, joined(lines.slice(0, second)));
+    write(dir, 'Text of the other branch.');
+    expect(() => publish(dir)).toThrow(/already exists/);
+    const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    expect(result).toMatchObject({ removedSnapshotIds: [], notChecked: [{ what: 'history' }] });
+    fs.writeFileSync(events, whole);
+    for (const snapshotId of snapshotIds) {
+      expect(restoreSnapshotFiles(dir, snapshotId, tempDir()).unreadable).toEqual([]);
+    }
+  });
+
+  it.each([true, false])(
+    'the lines of two git branches in one file, or a conflict copy beside it: the cleanup goes on, and keeps what either keeps (merged: %s)',
+    (merged) => {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+      write(dir, 'First text.');
+      const first = publish(dir);
+      const events = eventsFile(dir);
+      const common = fs.readFileSync(events, 'utf8');
+      write(dir, 'Text sent out.');
+      const sent = addCheckpoint(dir, PERSON, { name: 'Sent out' });
+      const theirs = fs.readFileSync(events, 'utf8').slice(common.length);
+      fs.writeFileSync(events, common);
+      write(dir, 'Text for the talk.');
+      const talk = addCheckpoint(dir, PERSON, { name: 'For the talk' });
+      expect(talk.checkpointId).toBe(sent.checkpointId);
+      const ours = fs.readFileSync(events, 'utf8').slice(common.length);
+      if (merged) fs.writeFileSync(events, common + theirs + ours);
+      else fs.writeFileSync(events.replace('.jsonl', ' (1).jsonl'), common + theirs);
+      forget(dir);
+
+      write(dir, 'Newest text.');
+      publish(dir);
+      const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      expect(result).not.toHaveProperty('notChecked');
+      // Not off: the first PDF is no longer one of the newest.
+      expect(result.removedBuildIds).toEqual([first.buildId]);
+      expectRestorable(dir, sent.documents[0]!.snapshotId, 'Text sent out.');
+      expectRestorable(dir, talk.documents[0]!.snapshotId, 'Text for the talk.');
+    },
+  );
 
   /** A paper whose history has a file for each person. */
   function perPerson(): string {
@@ -508,7 +675,8 @@ describe('a cleanup removes nothing the history might name while the history is 
 
     expect(readCurrentState(dir).checkpoints.size).toBe(0);
     const result = cleanupPdfArchive(dir, PERSON, { now: later() });
-    expect(result).toMatchObject({ removedSnapshotIds: [], notChecked: [{ what: 'history' }] });
+    expect(result).toMatchObject({ removedSnapshotIds: [] });
+    expect(result).not.toHaveProperty('notChecked');
     expectRestorable(
       dir,
       checkpoint.documents[0]!.snapshotId,
@@ -516,18 +684,43 @@ describe('a cleanup removes nothing the history might name while the history is 
     );
   });
 
-  it("a co-author's part of it not there", () => {
+  /** Ben's checkpoint, with its PDF recorded by the system's own part of the history. */
+  function withBen() {
     const dir = perPerson();
-    write(dir, 'Text of the co-author.');
-    const theirs = publish(dir);
-    write(dir, 'My text.');
-    transact(dir, PERSON, () => [{ type: 'project.initialized', payload: { rootTex: MAIN } }]);
+    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    const ben: EventActor = { kind: 'human', name: 'Ben' };
+    write(dir, "Ben's text.");
+    const checkpoint = addCheckpoint(dir, ben, { name: 'Sent out' });
+    const build = publish(dir);
+    recordCheckpointPdf(dir, SYSTEM, {
+      checkpointId: checkpoint.checkpointId,
+      rootTex: MAIN,
+      buildId: build.buildId,
+    });
+    write(dir, 'Newer text.');
+    publish(dir);
     const users = storeFile(dir, 'history', 'users');
-    const undo = DAMAGE['not there'](path.join(users, 'system-cleanup-test.jsonl'));
-    const result = cleanupPdfArchive(dir, PERSON, { now: later() });
-    undo();
-    expect(result.notChecked).toMatchObject([{ what: 'history' }]);
-    expect(restoreSnapshotFiles(dir, theirs.sourceSnapshotId, tempDir()).unreadable).toEqual([]);
+    return { dir, snapshotId: checkpoint.documents[0]!.snapshotId, build, users };
+  }
+
+  it.each([
+    // The changes written beside it for people are still there.
+    ['its file not there', ['human-ben.jsonl'], true],
+    ['its file not there, nothing remembered', ['human-ben.jsonl'], false],
+    // Another part of the history tells of a checkpoint nobody made.
+    ['both its files not there', ['human-ben.jsonl', 'human-ben.diff.md'], true],
+    ['both not there, nothing remembered', ['human-ben.jsonl', 'human-ben.diff.md'], false],
+    ["PalimTeX's own part not there", ['system-cleanup-test.jsonl'], true],
+    ["PalimTeX's own part not there, nothing remembered", ['system-cleanup-test.jsonl'], false],
+  ] as const)("a co-author's part of it: %s", (_, files, remembered) => {
+    const { dir, snapshotId, build, users } = withBen();
+    if (!remembered) forget(dir);
+    const undo = files.map((file) => DAMAGE['not there'](path.join(users, file)));
+    const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    for (const back of undo) back();
+    expect(result.notChecked).toMatchObject(result.notChecked!.map(() => ({ what: 'history' })));
+    expectRestorable(dir, snapshotId, "Ben's text.");
+    expect(fs.existsSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')))).toBe(true);
   });
 
   it('in a folder that cannot be opened, it fails and removes nothing', () => {
@@ -568,46 +761,77 @@ describe('a cleanup does not go by default rules when the rules of the project c
   it.each(['not there', 'cut short', 'without permission'] as const)('%s', (damage) => {
     const dir = twentyVersions();
     const undo = DAMAGE[damage](storeFile(dir, 'config.json'));
-    expect(() => cleanupPdfArchive(dir, SYSTEM, { now: later() })).toThrow(/config/);
+    // Two documents: which is the main one is not known either.
+    expect(() => cleanupPdfArchive(dir, SYSTEM, { now: later() })).toThrow(/config|documents/);
     undo();
     expect(stored(dir)).toEqual({ builds: 12, days: 2 });
   });
 
-  it.each([null, -1, 'ten'])('a rule that is no number of days or versions (%j)', (value) => {
-    const dir = twentyVersions();
-    const undo = rewrite(storeFile(dir, 'config.json'), (data) => {
-      const config = JSON.parse(data.toString('utf8')) as { retention: object };
-      return Buffer.from(
-        JSON.stringify({
+  const LOST: Record<string, (config: Record<string, unknown>) => unknown> = {
+    '{}': () => ({}),
+    'no rules in it': (config) => ({ ...config, retention: undefined }),
+    'rules of null': (config) => ({ ...config, retention: null }),
+    ...Object.fromEntries(
+      [undefined, null, -1, 'ten'].map((value) => [
+        `rules that are ${JSON.stringify(value) ?? 'missing'}`,
+        (config: Record<string, unknown>) => ({
           ...config,
-          retention: { ...config.retention, dailyTextVersionDays: value, recentBuilds: value },
+          retention: { ...(config.retention as object), recentBuilds: value },
         }),
-      );
+      ]),
+    ),
+    'no days in it': (config) => ({
+      ...config,
+      retention: { ...(config.retention as object), dailyTextVersionDays: undefined },
+    }),
+  };
+
+  it.each(Object.keys(LOST))('%s: nothing goes until a person sets them', (lost) => {
+    const dir = twentyVersions();
+    const config = storeFile(dir, 'config.json');
+    const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(config, JSON.stringify(LOST[lost]!(settings)));
+    // Another command first, which fills in the usual rules.
+    ensureProjectIdentity(dir);
+    const now = later();
+    const held = cleanupPdfArchive(dir, SYSTEM, {
+      now,
+      forceBuildIds: [[...readCurrentState(dir).pdfBuilds.keys()][0]!],
     });
-    expect(() => cleanupPdfArchive(dir, SYSTEM, { now: later() })).toThrow(/config/);
-    undo();
+    expect(held.notChecked).toMatchObject([{ what: 'rules', path: 'palimtex/config.json' }]);
+    expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toMatchObject({
+      removedBuildIds: [],
+      noteIsNew: true,
+    });
+    // VS Code's own settings, copied before each render, are no answer.
+    updatePdfArchiveSettings(dir, { cleanup: 'automatic' }, { byPerson: false });
+    expect(cleanupPdfArchive(dir, SYSTEM, { now }).removedBuildIds).toEqual([]);
     expect(stored(dir)).toEqual({ builds: 12, days: 2 });
+
+    updatePdfArchiveSettings(dir, { recentBuilds: 5, dailyTextVersionDays: 1000 });
+    expect(cleanupPdfArchive(dir, SYSTEM, { now }).removedBuildIds).toHaveLength(7);
+    expect(ensureProjectIdentity(dir).retention).not.toHaveProperty('madeAnew');
   });
 
-  it('settings made anew in a project that has stored versions do not clean up by themselves', () => {
+  it('settings made anew by a render keep everything too', () => {
     const dir = tempDir();
     const main = path.join(dir, 'main.tex');
-    fs.writeFileSync(main, '\\documentclass{article}\nText 0.\n');
-    initProject(dir, { rootTex: 'main.tex' });
-    updatePdfArchiveSettings(dir, { recentBuilds: 20 });
+    initWith(dir, main);
+    updatePdfArchiveSettings(dir, { recentBuilds: 20, dailyCanonicalDays: 0 });
     for (let i = 1; i <= 12; i += 1) {
       fs.writeFileSync(main, `\\documentclass{article}\nText ${i}.\n`);
       publish(dir, 'main.tex');
     }
     fs.rmSync(storeFile(dir, 'config.json'));
+    fs.writeFileSync(main, '\\documentclass{article}\nText 13.\n');
     publish(dir, 'main.tex');
-    expect(ensureProjectIdentity(dir).retention).toMatchObject({
-      recentBuilds: 10,
-      cleanup: 'manual',
-    });
-    expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toBeUndefined();
+    expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toMatchObject({ removedBuildIds: [] });
     expect(stored(dir).builds).toBe(13);
   });
+  const initWith = (dir: string, main: string) => {
+    fs.writeFileSync(main, '\\documentclass{article}\nText 0.\n');
+    initProject(dir, { rootTex: 'main.tex' });
+  };
 
   it('a new project still cleans up by itself', () => {
     const dir = paper();
@@ -625,23 +849,63 @@ describe('what a cleanup could not check is said', () => {
     const undo = DAMAGE['without permission'](manifestOf(dir, version!.snapshotId));
     const result = renderPdf(dir, { mode: 'canonical', rootTex: MAIN });
     undo();
+    const note =
+      'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
     expect(result).toMatchObject({
       ok: true,
       hasWarnings: false,
       archiveCleanup: {
         removedBuildIds: [],
         notChecked: [{ what: 'stored_version', why: 'no permission' }],
+        note,
+        noteIsNew: true,
       },
     });
-    expect(result.warningsSummary).toBe(
-      'Cleanup of old versions: Could not check 1 stored version (no permission), so everything that may still be needed was kept.',
-    );
+    // It is no warning of the build.
+    expect(result.warningsSummary ?? '').not.toContain('Could not check');
   }, 120_000);
+
+  it('once, and again when something else could not be checked', () => {
+    const dir = paper();
+    write(dir, 'Kept text.');
+    recordDailyTextVersions(dir, { now: daysAgo(2) });
+    const [version] = listDailyTextVersions(dir, MAIN);
+    write(dir, 'Newer text.');
+    publish(dir);
+    const after = () => cleanUpArchiveAfterRender(dir, SYSTEM);
+    expect(after()).toBeUndefined();
+    const undo = DAMAGE['not there'](manifestOf(dir, version!.snapshotId));
+    expect(after()).toMatchObject({ noteIsNew: true });
+    for (let render = 0; render < 3; render += 1) {
+      expect(after()).toHaveProperty('note');
+      expect(after()).not.toHaveProperty('noteIsNew');
+    }
+    undo();
+    const undoOther = DAMAGE['without permission'](manifestOf(dir, version!.snapshotId));
+    expect(after()).toMatchObject({ noteIsNew: true });
+    expect(after()).not.toHaveProperty('noteIsNew');
+    undoOther();
+    expect(after()).toBeUndefined();
+  });
+
+  it('one that fails says so once too, and does not fail the render', () => {
+    const dir = paper();
+    publish(dir);
+    const undo = FOLDER_DAMAGE['a file in its place'](
+      storeFile(dir, 'snapshots', 'daily-none', '..', 'blobs'),
+    );
+    const first = cleanUpArchiveAfterRender(dir, SYSTEM);
+    undo();
+    expect(first).toMatchObject({
+      removedBuildIds: [],
+      note: expect.stringMatching(/^Old versions were not cleaned up/),
+    });
+  });
 
   it('in plain words, without record numbers or paths', () => {
     expect(
       describeNotChecked([
-        { what: 'history', path: 'palimtex/history', why: 'cut short' },
+        { what: 'history', path: 'palimtex/history', why: 'its end is missing' },
         { what: 'stored_version', path: 'palimtex/snapshots/SRC-1/manifest.json', why: 'damaged' },
         {
           what: 'stored_version',
@@ -651,12 +915,13 @@ describe('what a cleanup could not check is said', () => {
         { what: 'open_pdf', path: 'palimtex/state/viewers/1.json', why: 'damaged' },
       ]),
     ).toBe(
-      "Could not check the project's history (cut short), which PDFs are open (damaged) and 2 stored versions (damaged, no permission), so everything that may still be needed was kept.",
+      "Could not check the project's history (its end is missing), which PDFs are open (damaged) and 2 stored versions (damaged, no permission), so everything that may still be needed was kept.",
     );
   });
 });
 
-describe('any project, any of its records unreadable (property)', () => {
+/** With damage of every kind: `cleanup-sweep.test.ts`. */
+describe('any project, all of its records readable (property)', () => {
   const ROOTS = ['one.tex', 'two.tex'];
   type Step =
     | { do: 'write'; root: number; text: number }
@@ -688,11 +953,6 @@ describe('any project, any of its records unreadable (property)', () => {
     recentBuilds: fc.nat(2),
     dailyTextVersionDays: fc.constantFrom(0, 1, 3, 365),
   });
-  const damages = fc.array(fc.tuple(fc.nat(1000), fc.constantFrom(...DAMAGES)), {
-    minLength: 1,
-    maxLength: 4,
-  });
-
   function build(plan: { steps: Step[]; recentBuilds: number; dailyTextVersionDays: number }) {
     const dir = tempDir();
     for (const name of ROOTS) {
@@ -736,7 +996,7 @@ describe('any project, any of its records unreadable (property)', () => {
     if (!fs.existsSync(at)) return [];
     return fs
       .readdirSync(at, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
+      .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
       .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
       .sort();
   };
@@ -801,7 +1061,7 @@ describe('any project, any of its records unreadable (property)', () => {
     });
   }
 
-  it('with everything readable, exactly what the rules no longer keep is planned and removed', async () => {
+  it('exactly what the rules no longer keep is planned and removed', async () => {
     await fc.assert(
       fc.asyncProperty(project, async (made) => {
         const dir = build(made);
@@ -819,53 +1079,6 @@ describe('any project, any of its records unreadable (property)', () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }),
       { numRuns: 25 },
-    );
-  }, 120_000);
-
-  it('no file of a kept version or PDF is removed, whichever records cannot be read', async () => {
-    await fc.assert(
-      fc.asyncProperty(project, damages, fc.nat(3), async (made, chosen, history) => {
-        const dir = build(made);
-        const now = later();
-        const keep = filesToKeep(dir, now);
-        const records = [
-          ...filesIn(dir, 'snapshots').filter((file) => file.endsWith('.json')),
-          ...filesIn(dir, 'build', 'current'),
-          ...filesIn(dir, 'build', 'archive').filter((file) => file.endsWith('.json')),
-          ...filesIn(dir, 'state', 'viewers'),
-        ];
-        const undo: Array<() => void> = [];
-        const hit = new Set<string>();
-        for (const [at, damage] of chosen) {
-          const file = records[at % Math.max(1, records.length)];
-          if (!file || hit.has(file)) continue;
-          // A day or an open PDF that is not even listed says nothing at all to go by.
-          const unlisted = damage === 'not there' && /snapshots.daily|state.viewers/.test(file);
-          hit.add(file);
-          undo.push(DAMAGE[unlisted ? 'with a read error' : damage](path.join(dir, file)));
-        }
-        const events = storeFile(dir, 'history', 'events.jsonl');
-        if (history === 0 && fs.existsSync(events)) {
-          undo.push(rewrite(events, (data) => data.subarray(0, data.length - 5)));
-        } else if (history === 1 && filesIn(dir, 'build', 'archive').length > 0) {
-          undo.push(DAMAGE['not there'](events));
-        }
-
-        const plan = planPdfArchiveCleanup(dir, { now });
-        expect(await planPdfArchiveCleanupAsync(dir, { now, stallMs: 10_000 })).toEqual(plan);
-        cleanupPdfArchive(dir, SYSTEM, { now });
-        for (const back of undo.reverse()) {
-          // What nothing keeps may be gone, its record with it.
-          try {
-            back();
-          } catch (error) {
-            expect((error as NodeJS.ErrnoException).code).toBe('ENOENT');
-          }
-        }
-        expect(storedFiles(dir)).toEqual(expect.arrayContaining(keep));
-        fs.rmSync(dir, { recursive: true, force: true });
-      }),
-      { numRuns: 60 },
     );
   }, 120_000);
 });

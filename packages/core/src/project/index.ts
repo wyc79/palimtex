@@ -119,6 +119,11 @@ export interface ArchiveRetentionSettings {
    * are removed. `manual`: only when Clean Up Archive (or `pdf archive cleanup`) runs.
    */
   cleanup: 'automatic' | 'manual';
+  /**
+   * The rules were lost (no config, or none in it) in a project that holds stored versions, and
+   * these are the usual ones: cleanup removes nothing until a person sets them.
+   */
+  madeAnew?: true;
 }
 
 /** Automatic return checkpoints (see `takeAutomaticCheckpoint`). */
@@ -737,13 +742,43 @@ export function hasProjectConfig(root: string): boolean {
 }
 
 /**
- * Whether the project keeps PDFs or daily text versions. It had a config then: neither is ever
- * stored without one.
+ * Whether the project keeps PDFs or text versions, now or when last seen. It had a config with
+ * every rule then: nothing is ever stored without one.
  */
-export function holdsStoredVersions(root: string): boolean {
-  return ['build/archive', 'snapshots/daily'].some((dir) =>
-    fs.existsSync(path.join(path.resolve(root), 'palimtex', dir)),
+function holdsStoredVersions(absRoot: string): boolean {
+  return ['build/archive', 'build/current', 'snapshots'].some((dir) =>
+    fs.existsSync(path.join(absRoot, 'palimtex', dir)),
   );
+}
+
+const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+
+const isCount = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0;
+
+/**
+ * The rules for what to keep, the missing ones filled in. In a project that holds stored versions
+ * a missing or damaged one was lost, not never set: `madeAnew` then, and cleanup removes nothing
+ * until a person has set them again ({@link ArchiveRetentionSettings.madeAnew}).
+ */
+function withKeepRules(
+  absRoot: string,
+  existing: Partial<ArchiveRetentionSettings> | null | undefined,
+): ArchiveRetentionSettings {
+  const complete =
+    KEEP_RULES.every((rule) => isCount(existing?.[rule])) &&
+    (existing?.cleanup === 'automatic' || existing?.cleanup === 'manual');
+  const filled = {
+    ...DEFAULT_RETENTION,
+    ...existing,
+    // PDFs published before now keep the old one-per-day rule until they age out.
+    dailyCanonicalBefore: existing?.dailyCanonicalBefore ?? new Date().toISOString(),
+  };
+  if (complete || !holdsStoredVersions(absRoot)) return filled;
+  for (const rule of KEEP_RULES) {
+    if (!isCount(filled[rule])) filled[rule] = DEFAULT_RETENTION[rule];
+  }
+  if (filled.cleanup !== 'manual') filled.cleanup = 'automatic';
+  return { ...filled, madeAnew: true };
 }
 
 /** The project's palimtex/config.json, or undefined when the project has none. */
@@ -780,12 +815,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
     ...existing,
     schemaVersion: SCHEMA_VERSION,
     projectId: existing.projectId ?? randomUUID(),
-    retention: {
-      ...DEFAULT_RETENTION,
-      ...existing.retention,
-      // PDFs published before now keep the old one-per-day rule until they age out.
-      dailyCanonicalBefore: existing.retention?.dailyCanonicalBefore ?? new Date().toISOString(),
-    },
+    retention: withKeepRules(absRoot, existing.retention),
     search: { ...DEFAULT_SEARCH, ...existing.search },
     context: { ...DEFAULT_CONTEXT, ...existing.context },
     checkpoints: { ...DEFAULT_CHECKPOINTS, ...existing.checkpoints },
@@ -887,17 +917,13 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     compileMode: 'latexmk',
     ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
     renderDir: DEFAULT_RENDER_DIR,
-    // The rules it had for what to keep are lost: nothing is removed by itself under the default
-    // ones until the person turns that on again.
-    ...(holdsStoredVersions(absDir)
-      ? { retention: { ...DEFAULT_RETENTION, cleanup: 'manual' as const } }
-      : {}),
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
   return {
     rootDir: absDir,
-    config,
+    // With every rule from the start: one missing later was lost.
+    config: ensureProjectIdentity(absDir),
     createdConfig: true,
   };
 }

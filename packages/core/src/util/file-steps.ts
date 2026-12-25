@@ -71,23 +71,28 @@ export const readDirLook = (dir: string): FileLook<fs.Dirent[]> => ({
   later: () => fs.promises.readdir(dir, { withFileTypes: true }),
 });
 
-/** The same, nothing for a folder that is not there (any other failure still fails). */
+/**
+ * The same, nothing for a folder that is not there. Any other failure still fails, as does a link
+ * to a folder that is not there.
+ */
 export const readDirIfThereLook = (dir: string): FileLook<fs.Dirent[]> => {
   const { now, later } = readDirLook(dir);
-  const none = (error: unknown): fs.Dirent[] => {
-    if (isNotThere(error)) return [];
-    throw error;
-  };
   return {
     file: dir,
     now: () => {
       try {
         return now();
       } catch (error) {
-        return none(error);
+        if (isNotThere(error) && !fs.lstatSync(dir, { throwIfNoEntry: false })) return [];
+        throw error;
       }
     },
-    later: () => later().catch(none),
+    later: () =>
+      later().catch(async (error: unknown) => {
+        const link = isNotThere(error) && (await fs.promises.lstat(dir).catch(() => undefined));
+        if (isNotThere(error) && !link) return [];
+        throw error;
+      }),
   };
 };
 

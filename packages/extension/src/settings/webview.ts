@@ -203,14 +203,14 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const stored = `${plural(keptBuilds, 'PDF')} · ${formatBytes(keptBytes)}`;
     if (countError) return `${stored} · what can be removed could not be checked: ${countError}`;
     if (counting) return `${stored} · checking what can be removed…`;
-    const { removableBuilds = 0, removableBytes = 0, removableOther, notChecked } = counts;
+    const { removableBuilds = 0, removableBytes = 0, removableOther, keptFor } = counts;
     return (
       stored +
       (removableBuilds > 0
         ? ` · ${removableBuilds} removable (${formatBytes(removableBytes)})`
         : ' · none removable') +
       (removableOther ? ` · also ${removableOther}` : '') +
-      (notChecked ? `. ${notChecked}` : '')
+      (keptFor ? `. ${keptFor}` : '')
     );
   };
 
@@ -233,14 +233,23 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       stats.textContent = countsText(counts);
       ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
       ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
-      cleanUp.hidden = !ask.hidden;
-      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther;
+      cleanUp.hidden = !ask.hidden && !archive.rulesLost;
+      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther && !archive.rulesLost;
     };
     showCounts(archive);
     return el(
       'div',
       {},
       el('h3', { textContent: 'PDF Archive' }),
+      ...(archive.rulesLost
+        ? [
+            el('p', {
+              className: 'ptx-hint',
+              textContent:
+                'The rules for what to keep were lost, and these are the usual ones. Nothing is removed until you change one of them or press Clean Up Now.',
+            }),
+          ]
+        : []),
       field(
         'Versions to keep',
         number('recentBuilds', archive.recentBuilds),

@@ -5,7 +5,9 @@ import {
   type EventActor,
   type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
+  type RenderPdfResult,
   describeNotChecked,
+  describeOtherHistory,
   ensureProjectIdentity,
   formatBytes,
   listed,
@@ -47,7 +49,8 @@ export function syncArchiveSettings(projectRoot: string): ArchiveRetentionSettin
   const differs = (Object.keys(changes) as Array<keyof ArchiveRetentionSettings>).some(
     (key) => changes[key] !== current[key],
   );
-  return differs ? updatePdfArchiveSettings(projectRoot, changes) : current;
+  // Copied, not set for this project now: rules made anew in place of lost ones stay that.
+  return differs ? updatePdfArchiveSettings(projectRoot, changes, { byPerson: false }) : current;
 }
 
 /** Where Clean Up Now was chosen: PDF View's history list or the Settings page. */
@@ -179,6 +182,36 @@ function notCheckedNotice(items: readonly CleanupNotChecked[] | undefined): stri
 }
 
 /**
+ * Tells what the cleanup after a render could not check: once, when there is something new to say
+ * (a lasting state, such as a co-author's versions that git does not share, is not said again).
+ */
+export function tellAfterRender({ archiveCleanup }: Pick<RenderPdfResult, 'archiveCleanup'>): void {
+  if (!archiveCleanup?.noteIsNew) return;
+  const notice = notCheckedNotice(archiveCleanup.notChecked) || archiveCleanup.note;
+  void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
+}
+
+const USE_THESE = 'Use These Rules';
+
+/** The rules for what to keep were lost, and the usual ones filled in: only a person can say so. */
+async function confirmRules(projectRoot: string): Promise<boolean> {
+  const { recentBuilds, dailyTextVersionDays, madeAnew } =
+    ensureProjectIdentity(projectRoot).retention!;
+  if (!madeAnew) return true;
+  const choice = await vscode.window.showWarningMessage(
+    'The rules for what to keep were lost. Use the usual ones?',
+    {
+      modal: true,
+      detail: `They keep the ${recentBuilds} newest versions of each document and its daily text versions for ${dailyTextVersionDays} days. If yours kept more, set them in Settings first. Nothing is removed until then.`,
+    },
+    USE_THESE,
+  );
+  if (choice !== USE_THESE) return false;
+  updatePdfArchiveSettings(projectRoot, {});
+  return true;
+}
+
+/**
  * Clean Up Now: copy explicit VS Code archive settings into the project, ask once (modal) when
  * there is something to remove, then clean up. Returns the notice to show, and whether any
  * build was removed; undefined when the person cancelled.
@@ -189,11 +222,16 @@ export async function cleanUpArchiveNow(
   surface: ArchiveCleanupSurface,
 ): Promise<{ notice: string; cleaned: boolean } | undefined> {
   const words = CLEANUP_WORDS[surface];
+  if (!(await confirmRules(projectRoot))) return undefined;
   const retention = syncArchiveSettings(projectRoot);
   const plan = planPdfArchiveCleanup(projectRoot);
   const others = otherLeftovers(plan, retention);
   if (plan.eligibleBuilds.length === 0 && others.length === 0) {
-    const notice = [words.nothing(plan.builds.length), notCheckedNotice(plan.notChecked)];
+    const notice = [
+      words.nothing(plan.builds.length),
+      notCheckedNotice(plan.notChecked),
+      describeOtherHistory(plan.otherHistory),
+    ];
     return { notice: notice.filter(Boolean).join(' '), cleaned: false };
   }
   const also = others.map(({ what, why }) => `Also removes ${what}: ${why}`).join(' ');
@@ -245,6 +283,7 @@ export async function cleanUpArchiveNow(
   const notice = [
     ...(removed.length > 0 ? removed : [words.nothing(plan.builds.length)]),
     notCheckedNotice(result.notChecked),
+    describeOtherHistory(plan.otherHistory),
   ];
   return { notice: notice.filter(Boolean).join(' '), cleaned: true };
 }

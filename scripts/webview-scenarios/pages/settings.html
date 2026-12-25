@@ -577,17 +577,32 @@
         },
       );
 
+      scenario('What is kept for a reason of its own is said after the numbers', async () => {
+        show(unasked());
+        const keptFor =
+          'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
+        count({ ...stored, ...removable, keptFor });
+        check(stats() === `6 PDFs · 8.2 MB · 2 removable (2.7 MB). ${keptFor}`, stats());
+        check(shownButtons() === 'Clean Up Now', shownButtons());
+        count({ ...stored, ...removable, keptFor: '' });
+        check(stats() === '6 PDFs · 8.2 MB · 2 removable (2.7 MB)', stats());
+      });
+
       scenario(
-        'What could not be read when the stored PDFs were counted is said after the numbers',
+        'With the rules for what to keep lost, the page says so, and Clean Up Now can be pressed at once',
         async () => {
+          clearPosted();
+          const state = unasked();
+          state.archive.rulesLost = true;
+          show(state);
+          const group = statsRow().parentElement;
+          check(/rules for what to keep were lost/.test(group.textContent), group.textContent);
+          check(shownButtons() === `${ASK}|Clean Up Now`, shownButtons());
+          button(statsRow(), 'Clean Up Now').click();
+          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
           show(unasked());
-          const notChecked =
-            'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
-          count({ ...stored, ...removable, notChecked });
-          check(stats() === `6 PDFs · 8.2 MB · 2 removable (2.7 MB). ${notChecked}`, stats());
-          check(shownButtons() === 'Clean Up Now', shownButtons());
-          count({ ...stored, ...removable });
-          check(stats() === '6 PDFs · 8.2 MB · 2 removable (2.7 MB)', stats());
+          check(!/were lost/.test(statsRow().parentElement.textContent), 'still said');
+          check(shownButtons() === ASK, shownButtons());
         },
       );
 

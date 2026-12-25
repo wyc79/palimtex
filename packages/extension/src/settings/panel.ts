@@ -10,7 +10,7 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
-  describeNotChecked,
+  describeOtherHistory,
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
@@ -114,7 +114,12 @@ function storedPdfsOf(state: ProjectedState): string {
 }
 
 /** The archive rules that decide which PDFs and stored versions can be removed. */
-const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+const KEEP_RULES = [
+  'recentBuilds',
+  'dailyCanonicalDays',
+  'dailyTextVersionDays',
+  'madeAnew',
+] as const;
 
 /** Why counting stopped, in the page's words; a file that did not download is named in the log. */
 function countProblem(err: unknown, stallMs: number): string {
@@ -152,6 +157,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       dailyCanonicalDays: retention.dailyCanonicalDays,
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
+      ...(retention.madeAnew ? { rulesLost: true } : {}),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -346,12 +352,13 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
             void put({ ...stored, counting: true });
           },
         });
+        const keptFor = [plan.note, describeOtherHistory(plan.otherHistory)].filter(Boolean);
         await put({
           ...stored,
           removableBuilds: plan.eligibleBuilds.length,
           removableBytes: plan.eligibleBytes,
           removableOther: describeOtherLeftovers(plan, rules!),
-          ...(plan.notChecked ? { notChecked: describeNotChecked(plan.notChecked) } : {}),
+          ...(keptFor.length > 0 ? { keptFor: keptFor.join(' ') } : {}),
         });
         if (!run.signal.aborted) logNotChecked(plan.notChecked);
       } catch (err) {
