@@ -469,6 +469,7 @@ describe('the order of a history kept in several files, when a clock was wrong',
     const put = (type: string, payload: Record<string, unknown>) =>
       void transact(root, actor, () => [{ type, payload }], { historyMode: 'per-user' });
     return {
+      put,
       comment: () => {
         let commentId = '';
         const at = new Date().toISOString();
@@ -582,6 +583,44 @@ describe('the order of a history kept in several files, when a clock was wrong',
     writes(root, 6, ben).resolve(comment);
     const state = projectState(readEvents(root).events);
     expect(state.comments.get(comment)).toMatchObject({ replies: [{}, {}], status: 'resolved' });
+  });
+
+  it('shows a PDF where it was moved to, though the clock of who moved it was an hour behind', () => {
+    const root = makeTempProject();
+    const [buildId, was, now] = ['BLD-000001', 'rendered_pdfs/archive/main.pdf', 'palimtex/a.pdf'];
+    const { put } = writes(root, 60, ben);
+    const build = { buildId, rootTex: 'main.tex', buildType: 'canonical', streamKey: 'x' };
+    put('pdf.build_reserved', { reservation: build });
+    writes(root, 61, ben).put('pdf.build_published', {
+      build: { ...build, artifacts: { pdfRelPath: was } },
+    });
+    // By Ann's clock before the PDF was made, or even before its number was given.
+    for (const clock of [2, 60.5]) {
+      const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-evt-'));
+      tempDirs.push(copy);
+      fs.cpSync(root, copy, { recursive: true });
+      const builds = [{ buildId, pdfRelPath: now }];
+      writes(copy, clock, ann).put('pdf.artifacts_relocated', { moveId: 'm', builds });
+      const { pdfBuilds } = projectState(readEvents(copy).events);
+      expect(pdfBuilds.get(buildId)!.artifacts.pdfRelPath).toBe(now);
+    }
+  });
+
+  it('two people’s entries of one moment are in the same order on every computer', () => {
+    const root = makeTempProject();
+    const comment = writes(root, 0, cara).comment();
+    // In Danish “aa” is sorted after “z”.
+    writes(root, 1, person('aaron')).resolve(comment);
+    writes(root, 1, ben).reopen(comment);
+    const script = `import { projectState, readEvents } from ${JSON.stringify(CORE_DIST)};
+      console.log(projectState(readEvents(process.argv[1]).events).comments.get('${comment}').status);`;
+    for (const language of ['en_US.UTF-8', 'da_DK.UTF-8']) {
+      const said = execFileSync(process.execPath, ['--input-type=module', '-e', script, root], {
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: language, LANG: language },
+      });
+      expect([language, said.trim()]).toEqual([language, 'reopened']);
+    }
   });
 
   for (const [name, wrong] of [

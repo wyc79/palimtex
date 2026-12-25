@@ -369,6 +369,9 @@ function mergeOne(
             : {}),
           activeRoundId: activeRoundId ?? null,
           entries: importedEvents,
+          // From here on everyone has a history file of their own; what the one had until now was
+          // all written before this (`events/order.ts`).
+          ...(events.every((event) => !event.streamId) ? { ownEntries: events.at(-1)?.seq ?? 0 } : {}),
         },
       };
       return {

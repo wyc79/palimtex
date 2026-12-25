@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  type Comment,
   type ConsolidateResult,
   type HistoryMode,
   acceptRevisions,
@@ -41,7 +42,9 @@ import {
   readSnapshotFile,
   recordDailyTextVersion,
   rejectRevision,
+  reopenComment,
   replyComment,
+  resolveComment,
   resolveTextVersion,
   restoreSnapshotFiles,
   sha256,
@@ -1214,7 +1217,145 @@ describe('what the merge does that shows only later', () => {
       new Set(['rejected']),
     );
   });
+
+  describe('entries dated ahead at the end of a history that nobody writes on after the merge', () => {
+    const START = Date.parse('2026-11-20T09:00:00.000Z');
+    const DAY = 24 * 60;
+    const at = (minutes: number) => vi.setSystemTime(START + minutes * 60_000);
+
+    for (const [whose, ahead] of [
+      ['inner', DAY],
+      ['outer', DAY],
+      ['inner', 365 * DAY],
+      ['outer', 365 * DAY],
+    ] as const) {
+      for (const entries of [2, 3, 5]) {
+        it(`${entries} of the ${whose} folder, ${ahead / DAY} days ahead: what is decided afterwards is shown`, () => {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          at(0);
+          const pair = twoFolders();
+          at(1);
+          fill(pair.outer, ['comment']);
+          at(2);
+          fill(pair.inner, ['comment']);
+          const { root } = pair[whose];
+          const [{ commentId }] = [...readCurrentState(root).comments.values()] as [Comment];
+          for (let n = entries; n > 0; n -= 1) {
+            at(10 - n + ahead);
+            if (n === 1) reopenComment(root, person('mira'), commentId);
+            else if (n % 2 === 0) resolveComment(root, person('mira'), commentId);
+            else replyComment(root, person('mira'), commentId, `Once more, ${n}`);
+          }
+          at(20);
+          merged(consolidateNestedPalimtex(pair.outer.root));
+          const state = () => readCurrentState(pair.outer.root).comments;
+          const wanted = [...state().values()].find(
+            (comment) => (comment.mergedFrom ? 'inner' : 'outer') === whose,
+          )!;
+          expect(wanted.status).toBe('reopened');
+          at(30);
+          resolveComment(pair.outer.root, person('ada'), wanted.commentId);
+          expect(state().get(wanted.commentId)!.status).toBe('resolved');
+          at(40);
+          reopenComment(pair.outer.root, person('mira'), wanted.commentId);
+          expect(state().get(wanted.commentId)!.status).toBe('reopened');
+        });
+      }
+    }
+
+    it('what is written in the project’s one history file later still counts as later', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      at(0);
+      const { outer, inner } = twoFolders();
+      fill(outer, ['comment']);
+      fill(inner, ['comment']);
+      at(20);
+      merged(consolidateNestedPalimtex(outer.root));
+      at(30);
+      resolveComment(outer.root, person('ada'), 'C001');
+      // `palimtex init` run again sets the project back to one file.
+      initProject(outer.root, { rootTex: 'main.tex', historyMode: 'single' });
+      at(40);
+      reopenComment(outer.root, person('mira'), 'C001');
+      const { comments } = readCurrentState(outer.root);
+      expect(comments.get('C001')!.status).toBe('reopened');
+    });
+
+    /** The pairs of the second review (its seeds) in which a decision made afterwards was not shown. */
+    it.each([3, 131, 155])(
+      'random projects with wrong clocks, used after the merge (seed %i)',
+      (seed) => {
+        const random = randomNumbers(seed * 131);
+        const [from, minute, day] = [Date.now() - 5 * 86_400_000, 60_000, 86_400_000];
+        vi.useFakeTimers({ toFake: ['Date'] });
+        let now = 0;
+        const clock = (off = 0) => vi.setSystemTime(from + now + off);
+        clock();
+        const root = tempDir();
+        copyFixture('basic-paper', root);
+        const innerRoot = copyFixture('basic-paper', path.join(root, ...INNER.split('/')));
+        const samePaper = random() < 0.4;
+        const setUp = (dir: string, label: string, folder: string) =>
+          setUpProject(dir, {
+            label,
+            doc: `${folder}main.tex`,
+            section: `${folder}sections/introduction.tex`,
+            historyMode: random() < 0.6 ? 'per-user' : 'single',
+          });
+        const inner = setUp(innerRoot, 'harbour', '');
+        const outer = setUp(root, 'top', samePaper ? `${INNER}/` : '');
+        const names = Object.keys(STEPS);
+        const goOn = (project: Seeded, not: string[]) => {
+          const count = 8 + Math.floor(random() * 26);
+          const some = Array.from(
+            { length: count },
+            () => names[Math.floor(random() * names.length)]!,
+          );
+          for (const step of ['comment', 'suggestion', ...some]) {
+            if (not.includes(step)) continue;
+            now += minute + random() * 60 * minute;
+            clock(random() > 0.2 ? 0 : 365 * day);
+            try {
+              STEPS[step]!(project);
+            } catch {
+              // This step has nothing to work on.
+            }
+            clock();
+          }
+        };
+        goOn(inner, []);
+        goOn(outer, samePaper ? ['changeText', 'accept'] : []);
+        now += minute;
+        clock();
+        merged(consolidateNestedPalimtex(root));
+        const state = () => readCurrentState(root);
+        const wrong: string[] = [];
+        const { comments } = state();
+        for (const { commentId, status } of comments.values()) {
+          if (status === 'deleted') continue;
+          const resolved = status === 'resolved';
+          now += minute;
+          clock();
+          (resolved ? reopenComment : resolveComment)(root, person('ben'), commentId);
+          const shown = state().comments.get(commentId)!.status;
+          if (shown !== (resolved ? 'reopened' : 'resolved')) wrong.push(`${commentId} ${shown}`);
+        }
+        expect(wrong).toEqual([]);
+      },
+    );
+  });
 });
+
+/** The second review's own source of random numbers, so that its seeds give its projects. */
+function randomNumbers(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 describe('folders as people have them', () => {
   /** A project around a paper in `folder`. */

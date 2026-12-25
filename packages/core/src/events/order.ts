@@ -7,6 +7,7 @@ import type { PalimtexEvent } from './index.js';
  * - a file keeps its own order: it was written so;
  * - a time that does not fit the times around it in its file is a wrong clock's, and that entry
  *   takes the time of its neighbour, so nothing written after it waits for it;
+ * - what was there when an inner PalimTeX folder was merged is no later than the merge;
  * - files are joined by time, and an entry waits until what it is about has been made.
  *
  * With every clock right this is the order by time.
@@ -48,21 +49,48 @@ const OF_RECORD = ['batchId', 'commentIds', 'dependsOnRevisionIds', 'conflictsWi
 function isAbout(event: PalimtexEvent): string[] {
   const { payload } = event;
   const record = madeRecord(event);
-  const items = Array.isArray(payload.items) ? (payload.items as Fields[]) : [];
+  // The comments sent to an agent, and the PDFs that were moved.
+  const items = [payload.items, payload.builds].flatMap((list) =>
+    Array.isArray(list) ? (list as Fields[]) : [],
+  );
   return [
     ...[...ABOUT, 'buildId', 'roundId'].map((key) => payload[key]),
     ...(MAKES[event.type]?.record ? [...OF_RECORD, 'roundId'].flatMap((key) => record[key]) : []),
-    ...items.flatMap((item) => [item?.commentId, item?.replyId]),
+    ...items.flatMap((item) => [item?.commentId, item?.replyId, item?.buildId]),
   ].filter((id): id is string => typeof id === 'string' && id !== madeBy(event));
+}
+
+/** Entries that a merge found written: up to `seq`, none is later than `at`. */
+interface Limit {
+  seq: number;
+  at: string;
+}
+
+/**
+ * What a merge says of files that are not written on after it, where no later entry can show that a
+ * clock was ahead: its own (it is the last entry there), and the project's one history file, from
+ * when everyone has one of their own.
+ */
+function limitsOf(byStream: ReadonlyMap<string, readonly PalimtexEvent[]>): Map<string, Limit> {
+  const limits = new Map<string, Limit>();
+  for (const [stream, entries] of byStream) {
+    const last = entries.at(-1)!;
+    if (last.type !== 'project.consolidated' || last.origin) continue;
+    const { seq, at, payload } = last;
+    limits.set(stream, { seq, at });
+    if (typeof payload.ownEntries === 'number') limits.set('', { seq: payload.ownEntries, at });
+  }
+  return limits;
 }
 
 /**
  * The times a file's entries are placed by. The longest run of times in order is taken as right
  * (several entries of one write count once); any other is the time next to it.
  */
-function fittingTimes(entries: readonly PalimtexEvent[]): string[] {
+function fittingTimes(entries: readonly PalimtexEvent[], limit?: Limit): string[] {
   const writes: string[] = [];
-  const writeOf = entries.map(({ at }) => {
+  const writeOf = entries.map((entry) => {
+    const at = limit && entry.seq <= limit.seq && entry.at > limit.at ? limit.at : entry.at;
     if (writes.at(-1) !== at) writes.push(at);
     return writes.length - 1;
   });
@@ -121,19 +149,26 @@ export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
   }
   if (byStream.size < 2) return [...events];
 
+  const limits = limitsOf(byStream);
+  // The same on every computer, whatever its language.
   const lines: Line[] = [...byStream]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([, entries]) => ({
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([stream, entries]) => ({
       entries,
-      times: fittingTimes(entries),
+      times: fittingTimes(entries, limits.get(stream)),
       at: 0,
       about: isAbout(entries[0]!),
     }));
+  // A PDF whose number was reserved is there once it is published.
+  const isPublished = (event: PalimtexEvent) => event.type === 'pdf.build_published';
+  const published = new Set(events.filter(isPublished).map(madeBy));
+  const makes = (event: PalimtexEvent) =>
+    event.type === 'pdf.build_reserved' && published.has(madeBy(event)) ? undefined : madeBy(event);
   /** Which file makes what; its first entry about it counts. */
   const maker = new Map<string, Line>();
   for (const line of lines) {
     for (const event of line.entries) {
-      const id = madeBy(event);
+      const id = makes(event);
       if (id !== undefined && !maker.has(id)) maker.set(id, line);
     }
   }
@@ -158,7 +193,7 @@ export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
     // Two files that wait for each other (put together by hand): by time, as if none did.
     const line = next ?? earliest;
     const event = line.entries[line.at]!;
-    const id = madeBy(event);
+    const id = makes(event);
     if (id !== undefined) made.add(id);
     ordered.push(event);
     line.at += 1;
