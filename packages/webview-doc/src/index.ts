@@ -1,5 +1,4 @@
 export {
-  TAKEN_OUT_REASON,
   type DocDraftsToHostMessage,
   type DocDraftsToWebviewMessage,
   type EditorCommandName,

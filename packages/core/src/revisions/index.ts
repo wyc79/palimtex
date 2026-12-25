@@ -1526,14 +1526,42 @@ export function assertMayDecide(root: string, actor: EventActor, action: Decisio
   }
 }
 
+/**
+ * Whether a suggestion is `name`'s own from the start: theirs, and nothing of another's was
+ * replaced on the way to it (typing in a suggestion replaces it with a longer one).
+ */
+function ownFromTheStart(state: ProjectedState, revisionId: string, name: string): boolean {
+  const all = [...state.revisions.values()];
+  const chain = [revisionId];
+  for (const id of chain) {
+    const batch = state.batches.get(state.revisions.get(id)!.batchId);
+    if (batch?.provenance.author !== name || batch.origin.startsWith('agent_')) return false;
+    chain.push(
+      ...all
+        .filter(
+          (rev) => rev.decision?.supersededBy?.includes(id) && !chain.includes(rev.revisionId),
+        )
+        .map((rev) => rev.revisionId),
+    );
+  }
+  return true;
+}
+
+/**
+ * Reject a suggestion. `takenBack`: its author took it back with undo, which is no decision on
+ * it: recorded as such (only for one that is their own from the start), it is as if never made
+ * for every reader of the review (KF D133).
+ */
 export function rejectRevision(
   root: string,
   actor: EventActor,
   revisionId: string,
   reason?: string,
+  opts: { takenBack?: boolean } = {},
 ): Revision {
   assertMayDecide(root, actor, 'reject');
   const candidateStagedPaths: string[] = [];
+  let takenBack: Revision | undefined;
 
   transact(root, actor, (state) => {
     const rev = state.revisions.get(revisionId);
@@ -1545,6 +1573,14 @@ export function rejectRevision(
         'INVALID_REVISION_STATE',
         `Cannot reject revision ${revisionId} in status ${rev.status}`,
       );
+    }
+
+    if (
+      opts.takenBack &&
+      actor.kind === 'human' &&
+      ownFromTheStart(state, revisionId, actor.name)
+    ) {
+      takenBack = { ...rev, status: 'rejected' };
     }
 
     const stillReferencedElsewhere = new Set<string>();
@@ -1573,6 +1609,7 @@ export function rejectRevision(
         payload: {
           revisionId,
           ...(reason ? { reason } : {}),
+          ...(takenBack ? { takenBack: true } : {}),
         },
       },
     ];
@@ -1585,7 +1622,7 @@ export function rejectRevision(
     }
   }
 
-  return readCurrentState(root).revisions.get(revisionId)!;
+  return takenBack ?? readCurrentState(root).revisions.get(revisionId)!;
 }
 
 /**

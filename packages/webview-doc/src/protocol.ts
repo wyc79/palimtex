@@ -14,9 +14,6 @@ export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
 export type EditorCommandName = 'toggleBold' | 'toggleItalic' | 'toggleUnderline' | 'undo' | 'redo';
 
-/** Why a suggestion is rejected when its words are taken out of the text where it was typed. */
-export const TAKEN_OUT_REASON = 'Reverted in Suggesting mode';
-
 export type SuggestSyncAction =
   | {
       action: 'propose';
@@ -34,6 +31,8 @@ export type SuggestSyncAction =
       action: 'reject';
       revisionId: string;
       reason?: string;
+      /** Taken back with undo: as if it had never been made (KF D133). */
+      takenBack?: boolean;
     };
 
 /** What the host did with one `suggest.sync` (its `suggest.synced` reply, D9). */

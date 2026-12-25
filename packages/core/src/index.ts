@@ -165,8 +165,11 @@ export {
   type TexGraphFile,
 } from './project/index.js';
 export {
+  EditHistory,
   OpError,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   findAllOccurrences,
   invertOp,
   locateTextAnchor,
@@ -176,6 +179,7 @@ export {
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,
+  textChanges,
   transformOp,
   tokenizeInline,
   validateOp,
@@ -191,6 +195,7 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type TextChange,
   type ValidateOpResult,
 } from './source/index.js';
 export {

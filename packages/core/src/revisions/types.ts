@@ -138,6 +138,8 @@ export interface RevisionDecision {
   actor: EventActor;
   reason?: string;
   at: string;
+  /** Superseded: the suggestions that took its place. */
+  supersededBy?: string[];
 }
 
 export interface Revision {

@@ -21,7 +21,7 @@ import {
   serIdxToOrigOffset,
   serializeBlockNode,
 } from './projection.js';
-import { TAKEN_OUT_REASON, type SuggestSyncAction } from './protocol.js';
+import type { SuggestSyncAction } from './protocol.js';
 import { palimtexSchema } from './schema.js';
 import { isDisplayEquationLatex } from './structural-decorations.js';
 
@@ -953,7 +953,7 @@ export function planSuggestingSync(
       syncOps.push({
         action: 'reject',
         revisionId: revId,
-        reason: TAKEN_OUT_REASON,
+        reason: 'Reverted in Suggesting mode',
       });
     }
   }

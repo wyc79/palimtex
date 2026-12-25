@@ -5777,12 +5777,13 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     return { page, list, send: (msg: unknown) => page.send(msg as never) };
   }
 
-  it('KF-D133 v19: a suggestion of one’s own taken back in the text is in no list, one turned down is', async () => {
+  it('KF-D133 v19: a suggestion taken back with ⌘Z is in no list; one turned down, or deleted by hand, is', async () => {
     appAgent(true);
     const { dir, sidebar } = sendable();
     const reverted = 'Reverted in Suggesting mode';
     // Typed and taken back with ⌘Z once it was stored; then again, with more typed in between.
-    rejectRevision(dir, HUMAN, typed(dir, 'Error rates by shift', 'Error rates'), reverted);
+    const back = { takenBack: true };
+    rejectRevision(dir, HUMAN, typed(dir, 'Error rates by shift', 'Error'), reverted, back);
     const more = (id: string, find: string, replacement: string) => {
       const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
       const from = text.indexOf(find);
@@ -5801,10 +5802,11 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
       return revisions[0]!.revisionId;
     };
     const longer = more(typed(dir, 'by shift', 'by shifts'), 'by shift', 'by all shifts');
-    rejectRevision(dir, HUMAN, longer, reverted);
-    // Turned down: the person's own with Reject, the agent's with Reject, and the agent's by
-    // taking its words out of the text, changed first or not.
+    rejectRevision(dir, HUMAN, longer, reverted, back);
+    // Turned down: the person's own with Reject or its words deleted by hand, the agent's with
+    // Reject, and the agent's by taking its words out of the text, changed first or not.
     const down = [
+      [typed(dir, 'Error rates by shift', 'Error rates'), reverted],
       [typed(dir, 'second layout', 'last layout'), undefined],
       [typed(dir, 'second layout', 'new layout', agent), undefined],
       [typed(dir, 'second layout', 'next layout', agent), reverted],

@@ -552,6 +552,38 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   }
 }
 
+/**
+ * A suggestion its author took back with undo (`takenBack`, KF D133): as if it had never been
+ * made. Neither it nor what it replaced (typing goes on by replacing the suggestion so far) is in
+ * the state any more, so no reader of the review lists, counts or searches it. Only the log
+ * keeps it, and its number, which is not given again.
+ */
+function forgetTakenBack(state: ProjectedState, takenBack: Revision, at: string): void {
+  const gone = [takenBack];
+  for (const rev of gone) {
+    state.revisions.delete(rev.revisionId);
+    const batch = state.batches.get(rev.batchId);
+    if (batch) {
+      batch.revisionIds = batch.revisionIds.filter((id) => id !== rev.revisionId);
+      if (batch.revisionIds.length === 0) state.batches.delete(batch.batchId);
+      else recomputeBatchStatus(state, batch.batchId);
+    }
+    for (const id of rev.commentIds) {
+      const comment = state.comments.get(id);
+      if (!comment) continue;
+      comment.linkedRevisionIds = comment.linkedRevisionIds.filter((of) => of !== rev.revisionId);
+      syncCommentStatusFromRevisions(state, comment, at);
+    }
+    for (const request of state.agentRequests.values())
+      request.checks &&= request.checks.filter((id) => id !== rev.revisionId);
+    gone.push(
+      ...[...state.revisions.values()].filter(({ decision }) =>
+        decision?.supersededBy?.every((id) => !state.revisions.has(id)),
+      ),
+    );
+  }
+}
+
 function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment, at: string): void {
   // One deleted stays deleted, whatever is decided on the suggestions answering it (KF D123).
   if (isClosedComment(comment) || comment.status === 'deleted') {
@@ -1041,6 +1073,10 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev) return;
+    if (event.payload.takenBack === true) {
+      forgetTakenBack(state, rev, event.at);
+      return;
+    }
     rev.status = 'rejected';
     rev.updatedAt = event.at;
     rev.decision = {
@@ -1064,11 +1100,13 @@ const REDUCERS: Record<string, Reducer> = {
     if (!rev) return;
     rev.status = 'superseded';
     rev.updatedAt = event.at;
+    const supersededBy = stringsOf(event.payload.supersededByRevisionIds);
     rev.decision = {
       outcome: 'superseded',
       actor: event.actor,
       reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
       at: event.at,
+      ...(supersededBy.length > 0 ? { supersededBy } : {}),
     };
     recomputeBatchStatus(state, rev.batchId);
     for (const cid of rev.commentIds) {

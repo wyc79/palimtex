@@ -26,14 +26,20 @@ export {
   type QuoteSpan,
 } from './pdf/text-utils.js';
 export {
+  EditHistory,
   OpError,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   invertOp,
+  joinInsertions,
   locateTextAnchor,
   makeOp,
+  placeAfter,
   partition,
   rangesOverlap,
   rebaseOp,
+  textChanges,
   transformOp,
   tokenizeInline,
   validateOp,
@@ -49,6 +55,8 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type TextChange,
+  type TextSelectionRange,
   type ValidateOpResult,
 } from './source/index.js';
 export type { CommentAnnotationKind } from './revisions/types.js';

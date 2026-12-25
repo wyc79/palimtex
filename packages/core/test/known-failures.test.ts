@@ -9,12 +9,15 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  type EventActor,
   type PdfArchiveManifest,
   type PdfBuildRecord,
   type RenderProgress,
   buildCompilerInvocation,
+  buildContextBundle,
   captureSourceSnapshot,
   cleanupPdfArchive,
+  createComment,
   ensureProjectIdentity,
   listDailyTextVersions,
   localDateKey,
@@ -23,9 +26,15 @@ import {
   partitionDailyTextVersions,
   pdfBuildStreamKey,
   publishPdfBuild,
+  readCurrentState,
+  readEvents,
   recordDailyTextVersion,
   recoverPdfPublications,
+  rejectRevision,
+  requestAgent,
+  searchHistory,
   sha256,
+  supersedeRevisions,
   systemTimeZone,
   transact,
   withLocalDates,
@@ -850,5 +859,77 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     expect(result.removedBuildIds).toContain(old.buildId);
     expect(result.removedBuildIds).not.toContain(newer.buildId);
     expect(fs.existsSync(archiveDir)).toBe(false);
+  });
+});
+
+describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for every reader', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const ana: EventActor = { kind: 'human', name: 'ana' };
+  const agent: EventActor = { kind: 'agent', name: 'review-agent' };
+  const words = (dir: string, find: string, replacement: string) => {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return {
+      batchName: 'Typing',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          explanation: 'Typed',
+        },
+      ],
+    };
+  };
+  const typed = (dir: string, find: string, replacement: string, by = ana) =>
+    proposeRevisions(dir, by, words(dir, find, replacement)).revisions[0]!.revisionId;
+  const typedOn = (dir: string, id: string, find: string, replacement: string) =>
+    supersedeRevisions(dir, ana, [id], words(dir, find, replacement)).revisions[0]!.revisionId;
+  const ids = (dir: string) => [...readCurrentState(dir).revisions.keys()];
+
+  it('v36: it is in no list, search, count or context, nor is what was typed on the way to it', () => {
+    const dir = project();
+    const { commentId } = createComment(dir, ana, {
+      body: 'Which stations?',
+      anchor: { relPath: FINDINGS, from: 0, to: 20 },
+    });
+    const kept = typed(dir, 'second layout', 'new layout');
+    const first = typed(dir, 'Error rates by shift', 'Zircon rates');
+    const last = typedOn(dir, first, 'Error rates by shift', 'Zircon rates by weekday');
+    requestAgent(dir, ana, { items: [{ commentId }], checks: [kept, last] });
+    const batches = readCurrentState(dir).batches.size;
+    expect(rejectRevision(dir, ana, last, 'Taken back', { takenBack: true }).status).toBe(
+      'rejected',
+    );
+
+    const state = readCurrentState(dir);
+    expect(ids(dir)).toEqual([kept]);
+    expect(state.batches.size).toBe(batches - 2);
+    expect(state.agentRequests.get('SEND-001')!.checks).toEqual([kept]);
+    expect(searchHistory(dir, 'Zircon')).toEqual([]);
+    expect(searchHistory(dir, '', { relPath: FINDINGS }).map((hit) => hit.id)).not.toContain(last);
+    expect(buildContextBundle(dir, { commentId }).rejectedRevisions).toEqual([]);
+    expect(buildContextBundle(dir, { relPath: FINDINGS }).rejectedRevisions).toEqual([]);
+    // The log still has it, saying so, and its number is never given to another.
+    expect(readEvents(dir).events.at(-1)).toMatchObject({
+      type: 'revision.rejected',
+      payload: { revisionId: last, takenBack: true },
+    });
+    expect(typed(dir, 'Error rates by shift', 'Error rates')).toBe('REV-004');
+  });
+
+  it('v37: a press of Reject is never taken for it, nor is taking out what began as another’s', () => {
+    const dir = project();
+    const own = typed(dir, 'Error rates by shift', 'Zircon rates');
+    rejectRevision(dir, ana, own, 'Not like this');
+    const agents = typed(dir, 'second layout', 'zircon layout', agent);
+    rejectRevision(dir, ana, agents, 'Taken back', { takenBack: true });
+    const begun = typed(dir, 'second layout', 'zircon plan', agent);
+    const mine = typedOn(dir, begun, 'second layout', 'zircon plans');
+    rejectRevision(dir, ana, mine, 'Taken back', { takenBack: true });
+    const colleagues = typed(dir, 'second layout', 'zircon map', { kind: 'human', name: 'bo' });
+    rejectRevision(dir, ana, colleagues, 'Taken back', { takenBack: true });
+    expect(ids(dir)).toEqual([own, agents, begun, mine, colleagues]);
+    const { rejectedRevisions } = buildContextBundle(dir, { relPath: FINDINGS });
+    expect(rejectedRevisions.map((rev) => rev.revisionId)).toEqual([own, agents, mine, colleagues]);
+    for (const { payload } of readEvents(dir).events) expect(payload.takenBack).toBeUndefined();
   });
 });

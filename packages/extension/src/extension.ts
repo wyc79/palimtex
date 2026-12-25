@@ -769,7 +769,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 } else if (item.action === 'reject') {
                   const state = readCurrentState(projectRoot);
                   if (isActiveRevision(state.revisions.get(item.revisionId))) {
-                    rejectRevision(projectRoot, actor, item.revisionId, item.reason);
+                    rejectRevision(projectRoot, actor, item.revisionId, item.reason, {
+                      takenBack: item.takenBack,
+                    });
                     reply.settled.push({ revisionId: item.revisionId, status: 'rejected' });
                   }
                 }

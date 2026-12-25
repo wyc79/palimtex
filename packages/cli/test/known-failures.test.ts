@@ -30,6 +30,7 @@ import {
   readEvents,
   recordPdfCommentDocuments,
   rejectAndInstruct,
+  rejectRevision,
   renderPdfAsync,
   replyComment,
   requestAgent,
@@ -5306,6 +5307,50 @@ describe('KF-D118 "a history tab that can bring back changes … if it’s a sim
       cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human').json.error
         ?.code,
     ).toBe('ALREADY_RESTORING');
+  });
+});
+
+describe('KF-D133 a suggestion taken back with ⌘Z, as an agent sees it (CLI)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const person = { kind: 'human' as const, name: 'author' };
+
+  it('v38: no command lists, counts or finds it, while one turned down with Reject is found', () => {
+    const dir = project({ init: true });
+    const typed = (find: string, replacement: string) => {
+      const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+      const at = text.indexOf(find);
+      return proposeRevisions(dir, person, {
+        revisions: [
+          {
+            sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+            explanation: 'Typed',
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    };
+    const turnedDown = typed('second layout', 'zircon layout');
+    rejectRevision(dir, person, turnedDown);
+    // All the status says but the length of the log, which keeps the record, and whether today's
+    // text version is a new one.
+    const status = () =>
+      JSON.parse(
+        JSON.stringify(data(cli(dir, 'status')), (key, value: unknown) =>
+          key === 'events' || key === 'outcome' ? undefined : value,
+        ),
+      ) as unknown;
+    const before = status();
+    const tried = typed('Error rates by shift', 'zircon rates');
+    rejectRevision(dir, person, tried, 'Taken back', { takenBack: true });
+
+    expect(status()).toEqual(before);
+    const searched = data(cli(dir, 'history', 'search', 'zircon'));
+    expect(JSON.stringify(searched)).toContain(turnedDown);
+    expect(JSON.stringify(searched)).not.toContain(tried);
+    const context = JSON.stringify(data(cli(dir, 'context', '--file', FINDINGS)));
+    expect(context).toContain('zircon layout');
+    expect(context).not.toContain('zircon rates');
+    expect(JSON.stringify(data(cli(dir, 'revisions', 'list')))).not.toContain(tried);
+    expect(cli(dir, 'revisions', 'show', tried).json.error?.code).toBe('REVISION_NOT_FOUND');
   });
 });
 

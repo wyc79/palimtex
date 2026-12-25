@@ -61,11 +61,7 @@ import {
   whereChangeIs,
   whereNow,
 } from '@palimtex/core';
-import {
-  type RevisionCardModel,
-  TAKEN_OUT_REASON,
-  buildRevisionCards,
-} from '@palimtex/webview-doc';
+import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
 import type {
   SidebarBatchItem,
   SidebarCheck,
@@ -553,32 +549,6 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
  * them, with what the person had written (KF D116). Only the person's own sends count.
  */
 /**
- * A suggestion the person typed and took back in the text itself (⌘Z, or its words deleted): as
- * if it had never been made (KF D133). Its record stays; no list shows it. One that began as
- * another's, or on another's words, was turned down.
- */
-function takenBack(state: ProjectedState, rev: Revision): boolean {
-  const authorOf = (one: Revision) => state.batches.get(one.batchId)?.provenance.author;
-  const me = rev.decision?.actor.name;
-  if (rev.status !== 'rejected' || rev.decision?.reason !== TAKEN_OUT_REASON) return false;
-  // Typing on replaces the suggestion so far with a longer one, made at the same moment.
-  const all = [...state.revisions.values()];
-  const began = [rev];
-  for (const one of began) {
-    if (authorOf(one) !== me) return false;
-    began.push(
-      ...all.filter(
-        (earlier) =>
-          earlier.status === 'superseded' &&
-          earlier.decision?.at === one.createdAt &&
-          !began.includes(earlier),
-      ),
-    );
-  }
-  return true;
-}
-
-/**
  * What the paper took and turned down, newest first (the History page, KF D118): each change with
  * who suggested and decided it, where it is now, whether bringing it back is as simple as typing
  * it, and how far that has got once asked for.
@@ -592,7 +562,7 @@ export function historyOf(projectRoot: string, state: ProjectedState): SidebarHi
         : rev.status === 'accepted' || rev.status === 'closed_as_applied'
           ? 'accepted'
           : undefined;
-    if (!outcome || !rev.decision || takenBack(state, rev)) continue;
+    if (!outcome || !rev.decision) continue;
     const batch = state.batches.get(rev.batchId);
     const restored = restoreOf(state, rev.revisionId);
     const place = whereChangeIs(projectRoot, rev);
@@ -793,7 +763,7 @@ export function buildSidebarSnapshot(
 
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
-    .filter((r) => isSettledRevision(r) && !takenBack(state, r))
+    .filter(isSettledRevision)
     .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
     .reverse();
 

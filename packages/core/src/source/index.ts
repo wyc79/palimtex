@@ -1,5 +1,15 @@
 export { partition, type Block, type BlockKind, type BlockMeta } from './partition.js';
 export {
+  EditHistory,
+  applyTextChanges,
+  changesAfter,
+  joinInsertions,
+  placeAfter,
+  textChanges,
+  type TextChange,
+  type TextSelectionRange,
+} from './edit-history.js';
+export {
   tokenizeInline,
   type InlineToken,
   type InlineTokenKind,
