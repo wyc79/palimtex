@@ -156,7 +156,11 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     [
       'typed over across its start',
       (v) => v.across('was', 'tim').type('is'),
-      { gets: [' > is'], once: ['was \\emph{tim > is\\emph{'], plain: [' > is'] },
+      {
+        gets: [' > is'],
+        once: ['was \\emph{tim > is\\emph{'],
+        plain: [' > is'],
+      },
     ],
     [
       'struck across its end',
@@ -175,7 +179,11 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     [
       'plain words typed in it',
       (v) => v.after('timed').plain().type(' and'),
-      { gets: [' > } and\\emph{'], once: [' > } and\\emph{'], plain: [' >  and'] },
+      {
+        gets: [' > } and\\emph{'],
+        once: [' > } and\\emph{'],
+        plain: [' >  and'],
+      },
     ],
   ])('%s keeps no half of the format when others change it there', (_name, act, stored) => {
     const paper = 'The slow kettle boiled.\n\nEvery station was \\emph{timed twice} by one.\n';
@@ -224,6 +232,60 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
           else view.plain().type('q');
         }
         check(view);
+      }),
+      { numRuns: 400 },
+    );
+  });
+
+  it('stores no half of a format either when others change words and formats meanwhile (property)', () => {
+    const pulls: [string, string][] = [
+      ['was', 'gets'],
+      ['twice', 'once'],
+      ['\\emph{timed', 'timed \\emph{all'],
+      ['\\textbf{kettle}', 'kettle'],
+      ['at noon', 'at dusk'],
+      ['\\textbf{very} loudly', 'loudly'],
+    ];
+    const acts = fc.record({
+      act: fc.constantFrom(
+        'type',
+        'cut',
+        'bold',
+        'plain',
+        'enter',
+        'undo',
+        'store',
+        'pull',
+        'pull',
+      ),
+      at: fc.nat(),
+      to: fc.nat(12),
+    });
+    fc.assert(
+      fc.property(fc.array(acts, { minLength: 2, maxLength: 7 }), (steps) => {
+        const view = new Suggesting(FORMATTED);
+        for (const { act, at, to } of steps) {
+          const [words, by] = pulls[at % pulls.length]!;
+          if (act === 'undo') view.undo();
+          else if (act === 'store') view.stored();
+          else if (act === 'pull') {
+            if (view.saved.includes(words)) view.others([words, by]);
+          } else {
+            view.anywhere(at, act === 'plain' ? 0 : to);
+            if (act === 'type') view.type('x y');
+            else if (act === 'cut') view.cut();
+            else if (act === 'bold') view.bold();
+            else if (act === 'enter') view.enter();
+            else view.plain().type('q');
+          }
+        }
+        view.stored();
+        for (const { status, sourceOps } of view.revisions)
+          if (status === 'pending')
+            expect([sourceOps, openBraces(applyOps(view.source, sourceOps))]).toEqual([
+              sourceOps,
+              0,
+            ]);
       }),
       { numRuns: 400 },
     );
