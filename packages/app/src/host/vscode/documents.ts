@@ -422,26 +422,17 @@ export class DocumentRegistry {
     this.applyAuthorityChange(doc, ChangeSet.of({ from: 0, to: length, insert }, length), 'disk');
   }
 
-  /** Give a document the file's text where it differs, so a cursor elsewhere stays there. */
+  /**
+   * Give a document the file's text where it differs, so a cursor elsewhere stays there; lines put
+   * in or taken out go with the line break before them, so one on the next line stays with it.
+   */
   private replaceChanged(doc: TextDocumentImpl, after: string): void {
     const before = doc.cmText.toString();
-    let end = 0;
-    const changes = textChanges(before, after).map(({ from, removed, inserted }) => {
-      // Lines only put in or only taken out begin at the end of the line before them, so a cursor
-      // at the start of the next line (on a heading) stays with that line.
-      const lineBreak = before.lastIndexOf('\n', from - 1);
-      const shared = before.slice(lineBreak, from);
-      const byLine = (lines: string) => shared + lines.slice(0, lines.length - shared.length);
-      const isLines =
-        lineBreak >= end && !(removed && inserted) && (removed + inserted).endsWith(shared);
-      const at = isLines ? lineBreak : from;
-      end = from + removed.length;
-      return {
-        from: at,
-        to: at + removed.length,
-        insert: Text.of((isLines && inserted ? byLine(inserted) : inserted).split('\n')),
-      };
-    });
+    const changes = textChanges(before, after).map(({ from, removed, inserted }) => ({
+      from,
+      to: from + removed.length,
+      insert: Text.of(inserted.split('\n')),
+    }));
     this.applyAuthorityChange(doc, ChangeSet.of(changes, before.length), 'disk');
   }
 

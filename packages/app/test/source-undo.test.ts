@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
-import { ChangeSet, EditorState, type Transaction } from '@codemirror/state';
+import { ChangeSet, EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { acceptRevisions, initProject, makeOp, proposeRevisions } from '@palimtex/core';
@@ -53,7 +53,11 @@ async function source(name: string, text = PAPER) {
   host.documents.retain(doc);
   let state = EditorState.create({
     doc: doc.cmText,
-    extensions: [collab({ startVersion: doc.collabVersion }), sourceHistory],
+    extensions: [
+      collab({ startVersion: doc.collabVersion }),
+      sourceHistory,
+      EditorState.allowMultipleSelections.of(true),
+    ],
   });
   /** The unsaved mark, each time the window is told. */
   const marks: boolean[] = [];
@@ -71,6 +75,8 @@ async function source(name: string, text = PAPER) {
     },
     dispatch: (tr: Transaction) => void (state = tr.state),
   };
+  /** Later than anything typed so far, for words that take a while. */
+  let clock = Date.now();
   const places = (words: string) => {
     const from = state.doc.toString().indexOf(words);
     if (from < 0) throw new Error(`not in the text: ${words}`);
@@ -90,11 +96,48 @@ async function source(name: string, text = PAPER) {
       }).state;
       self.goOn(typed);
     },
+    /** The cursor put before some words. */
+    place(words: string) {
+      state = state.update({ selection: { anchor: places(words).from } }).state;
+    },
     goOn(typed: string) {
       for (const key of typed) {
         const edit = state.replaceSelection(key);
         view.dispatch(state.update(edit, { userEvent: 'input.type' }));
       }
+    },
+    /** The same words chosen in every place given, with a cursor in each. */
+    selectAll(...words: string[]) {
+      const ranges = words.map((one) => EditorSelection.range(places(one).from, places(one).to));
+      state = state.update({ selection: EditorSelection.create(ranges) }).state;
+    },
+    allSelected: () => state.selection.ranges.map(({ from, to }) => state.sliceDoc(from, to)),
+    /**
+     * A word from an input method: its letters one by one, then the word chosen for them, as the
+     * editor hears of it (`ms` between the letters, and before the choice).
+     */
+    compose(letters: string, word: string, [ms, choice]: [number, number]) {
+      const { from } = state.selection.main;
+      const put = (insert: string, to: number, event: string, at: number) =>
+        view.dispatch(
+          state.update({
+            changes: { from, to, insert },
+            selection: { anchor: from + insert.length },
+            annotations: Transaction.time.of(at),
+            userEvent: event,
+          }),
+        );
+      const start = (clock += 10_000);
+      [...letters].forEach((_, i) =>
+        put(
+          letters.slice(0, i + 1),
+          from + i,
+          i === 0 ? 'input.type.compose.start' : 'input.type.compose',
+          start + i * ms,
+        ),
+      );
+      const end = start + letters.length * ms + choice;
+      put(word, from + letters.length, 'input.type.compose', end);
     },
     /** Undo and redo are the editor's own always: with nothing to do the key goes no further. */
     press(chord: 'Mod-z' | 'Mod-y' | 'Mod-Shift-z') {
@@ -208,6 +251,45 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     expect(paper.text()).toBe(second);
   });
 
+  it('v73: a word typed over another is one step, also when they share a letter', async () => {
+    const paper = await source(name);
+    for (const [words, by] of [
+      ['slow', 'wide'],
+      ['kettle', 'eel'],
+      ['at noon', 'an'],
+    ] as const) {
+      paper.type(words, by);
+      expect(paper.text()).toBe(PAPER.replace(words, by));
+      paper.press('Mod-z');
+      expect([paper.text(), paper.selected()]).toEqual([PAPER, words]);
+    }
+  });
+
+  it('v74: a word from an input method is one step, however long choosing it takes', async () => {
+    const paper = await source(name);
+    paper.place('kettle');
+    paper.compose('nihao', '\u4f60\u597d', [700, 900]);
+    paper.compose('shu', '\u4e66', [80, 2000]);
+    const first = PAPER.replace('kettle', '\u4f60\u597dkettle');
+    expect(paper.text()).toBe(first.replace('\u597d', '\u597d\u4e66'));
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(first);
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(PAPER);
+    paper.press('Mod-y');
+    expect(paper.text()).toBe(first);
+  });
+
+  it('v75: ⌘Z after typing with several cursors gives every one back', async () => {
+    const paper = await source(name);
+    paper.selectAll('slow', 'cold');
+    paper.goOn('new');
+    expect(paper.text()).toBe(PAPER.replace('slow', 'new').replace('cold', 'new'));
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(PAPER);
+    expect(paper.allSelected()).toEqual(['slow', 'cold']);
+  });
+
   it('v51: what is typed after ⌘Z is one change, with nothing to bring back', async () => {
     const paper = await source(name);
     paper.type('slow', 'old');
@@ -262,6 +344,40 @@ describe('KF-D133 undo in Source around a review', () => {
     paper.press('Mod-y');
     paper.press('Mod-y');
     expect(paper.text()).toBe(accepted(PAPER.replace('timed', 'clocked').replace('cold', 'hot')));
+  });
+
+  it('v72: ⌘Z works on after ⌘Z, an accept that shortens the paper, ⌘Y and ⌘Z', async () => {
+    const paper = await source('main.tex');
+    initProject(folder);
+    paper.type('timed', 'clocked');
+    paper.type('cold', 'hot');
+    await paper.save();
+    paper.press('Mod-z');
+    await paper.save();
+    await paper.others(() => {
+      const text = paper.onDisk();
+      const words = 'The slow kettle boiled over at noon.';
+      const from = text.indexOf(words);
+      const op = makeOp(text, 'main.tex', from, from + words.length, 'It sang.', 'replace');
+      const { revisions } = proposeRevisions(
+        folder,
+        { kind: 'agent', name: 'helper' },
+        {
+          batchName: 'Shorter',
+          revisions: [{ sourceOps: [op], explanation: 'Shorter' }],
+        },
+      );
+      acceptRevisions(folder, { kind: 'human', name: 'Ada' }, [revisions[0]!.revisionId]);
+    });
+    const accepted = PAPER.replace('The slow kettle boiled over at noon.', 'It sang.');
+    paper.press('Mod-y');
+    paper.press('Mod-z');
+    expect([paper.text(), paper.selected()]).toEqual([
+      accepted.replace('timed', 'clocked'),
+      'cold',
+    ]);
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(accepted);
   });
 
   it('v53: typing goes on where the cursor is after a pull changed places before and after it', async () => {

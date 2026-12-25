@@ -4,8 +4,10 @@ export {
   applyTextChanges,
   changesAfter,
   joinInsertions,
+  opsAfter,
   placeAfter,
   textChanges,
+  typedChange,
   type TextChange,
   type TextSelectionRange,
 } from './edit-history.js';

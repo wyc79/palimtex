@@ -6,7 +6,7 @@
  * another wrote is ever taken back.
  */
 import { diffWordsWithSpace } from 'diff';
-import type { SourceOp } from './ops.js';
+import { makeOp, type SourceOp } from './ops.js';
 
 /** One stretch of a text replaced by another. Several of one change: all in the text before it. */
 export interface TextChange {
@@ -22,13 +22,12 @@ const splitsPair = (text: string, at: number): boolean => {
   return /[\uD800-\uDBFF]/.test(text[at - 1]!) && /[\uDC00-\uDFFF]/.test(text[at]!);
 };
 
-/** Words told apart in two texts that differ more than this are taken as one stretch. */
-const MOST_WORDS_DIFFERENT = 2000;
-
-/** `before` as the words that differ in `after`; one stretch when hardly any are the same. */
+/** `before` as the words that differ in `after`. */
 export function wordChanges(before: string, after: string): TextChange[] {
-  const parts = diffWordsWithSpace(before, after, { maxEditLength: MOST_WORDS_DIFFERENT });
-  if (!parts) return [{ from: 0, removed: before, inserted: after }];
+  return changesOf(diffWordsWithSpace(before, after));
+}
+
+function changesOf(parts: ReturnType<typeof diffWordsWithSpace>): TextChange[] {
   const changes: TextChange[] = [];
   let at = 0;
   let open = false;
@@ -49,9 +48,68 @@ export function wordChanges(before: string, after: string): TextChange[] {
   return changes;
 }
 
-/** What makes `before` into `after`, in order: each place that differs on its own. */
-export function textChanges(before: string, after: string): TextChange[] {
+/** The words that are once in each of two texts, in the order both have them. */
+function sharedWords(
+  before: string,
+  after: string,
+): Array<[from: number, to: number, length: number]> {
+  const places = (text: string) => {
+    const at = new Map<string, number>();
+    for (const { 0: word, index } of text.matchAll(/[\p{L}\p{N}]+/gu))
+      at.set(word, at.has(word) ? -1 : index);
+    return at;
+  };
+  const [there, here] = [places(before), places(after)];
+  const pairs = [...there]
+    .filter(([word, from]) => from >= 0 && (here.get(word) ?? -1) >= 0)
+    .map(([word, from]): [number, number, number] => [from, here.get(word)!, word.length])
+    .sort((a, b) => a[0] - b[0]);
+  // The longest run of them that is in order in `after` too.
+  const ends: number[] = [];
+  const previous = new Map<number, number>();
+  pairs.forEach(([, to], i) => {
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (pairs[ends[middle]!]![1] < to) low = middle + 1;
+      else high = middle;
+    }
+    if (low > 0) previous.set(i, ends[low - 1]!);
+    ends[low] = i;
+  });
+  const run: Array<[number, number, number]> = [];
+  for (let i = ends.at(-1); i !== undefined; i = previous.get(i)) run.unshift(pairs[i]!);
+  return run;
+}
+
+/** More words than this are compared around those both texts have once, which takes no longer. */
+const FEW_WORDS = 400;
+
+/** The places that differ between two texts, however long they are. */
+function placesThatDiffer(before: string, after: string, at = 0): TextChange[] {
   if (before === after) return [];
+  if (!before || !after) return [{ from: at, removed: before, inserted: after }];
+  const isLong = (before.length + after.length) / 6 > FEW_WORDS;
+  const shared = isLong ? sharedWords(before, after) : [];
+  if (shared.length === 0) {
+    // Long texts without one word in common but for repeated ones: other words altogether.
+    const parts = isLong
+      ? diffWordsWithSpace(before, after, { maxEditLength: 4 * FEW_WORDS })
+      : diffWordsWithSpace(before, after);
+    if (!parts) return [{ from: at, removed: before, inserted: after }];
+    return changesOf(parts).map((change) => ({ ...change, from: at + change.from }));
+  }
+  const changes: TextChange[] = [];
+  let [from, to] = [0, 0];
+  for (const [there, here, length] of [...shared, [before.length, after.length, 0]] as const) {
+    changes.push(...placesThatDiffer(before.slice(from, there), after.slice(to, here), at + from));
+    [from, to] = [there + length, here + length];
+  }
+  return changes;
+}
+
+/** What makes `before` into `after`, as the one stretch between what they begin and end with. */
+function stretchThatDiffers(before: string, after: string): TextChange {
   const shorter = Math.min(before.length, after.length);
   let from = 0;
   while (from < shorter && before[from] === after[from]) from += 1;
@@ -60,10 +118,52 @@ export function textChanges(before: string, after: string): TextChange[] {
   const cut = (text: string) => text.length - same;
   while (same < shorter - from && before[cut(before) - 1] === after[cut(after) - 1]) same += 1;
   while (splitsPair(before, cut(before)) || splitsPair(after, cut(after))) same -= 1;
-  const removed = before.slice(from, cut(before));
-  const inserted = after.slice(from, cut(after));
-  if (!removed || !inserted) return [{ from, removed, inserted }];
-  return wordChanges(removed, inserted).map((change) => ({ ...change, from: from + change.from }));
+  return {
+    from,
+    removed: before.slice(from, cut(before)),
+    inserted: after.slice(from, cut(after)),
+  };
+}
+
+/** What makes `before` into `after`, in order: each place that differs on its own. */
+export function textChanges(before: string, after: string): TextChange[] {
+  if (before === after) return [];
+  const { from, removed, inserted } = stretchThatDiffers(before, after);
+  if (!removed || !inserted) return [atLineEnd(before, { from, removed, inserted })];
+  return placesThatDiffer(removed, inserted, from).map((change) => atLineEnd(before, change));
+}
+
+/**
+ * Lines only put in or only taken out, with the line break before them and not the one after: so
+ * they are beside the lines around them, and not inside (one's own new paragraph and another's).
+ */
+function atLineEnd(before: string, change: TextChange): TextChange {
+  if (change.removed && change.inserted) return change;
+  let { from } = change;
+  let lines = change.removed || change.inserted;
+  const slide = (length: number) => {
+    lines = lines.slice(lines.length - length) + lines.slice(0, lines.length - length);
+    from -= length;
+  };
+  // From inside a line that begins as the one before it, to where that line ends.
+  const line = before.slice(Math.max(0, before.lastIndexOf('\n', from - 1)), from);
+  if (line.startsWith('\n') && lines.endsWith(line)) slide(line.length);
+  while (/[\r\n]/.test(before[from - 1] ?? '') && lines.endsWith(before[from - 1]!)) slide(1);
+  if (splitsPair(before, from)) return change;
+  return { from, removed: change.removed && lines, inserted: change.inserted && lines };
+}
+
+/**
+ * The one change by which `typed` made `before` into `after`. A letter typed over words that end
+ * in it is no difference between the two, and yet it was typed.
+ */
+export function typedChange(before: string, after: string, typed = ''): TextChange[] {
+  if (before === after) return [];
+  const { from, removed, inserted } = stretchThatDiffers(before, after);
+  const same = typed.slice(inserted.length);
+  if (!removed || !after.startsWith(same, from + inserted.length))
+    return [{ from, removed, inserted }];
+  return [{ from, removed: removed + same, inserted: inserted + same }];
 }
 
 export function applyTextChanges(text: string, changes: readonly TextChange[]): string {
@@ -168,6 +268,28 @@ export interface TextSelectionRange {
   head: number;
 }
 
+/**
+ * `ops` made on the text `made`, in the text `live` that others made of it since. Undefined when
+ * their words are not in `made`, or were changed.
+ */
+export function opsAfter(
+  ops: readonly SourceOp[],
+  made: string,
+  live: string,
+): SourceOp[] | undefined {
+  if (ops.some((op) => made.slice(op.from, op.to) !== op.expectedOriginal)) return undefined;
+  if (made === live) return [...ops];
+  const theirs = textChanges(made, live);
+  const moved = ops.map((op) => {
+    const change = { from: op.from, removed: op.expectedOriginal, inserted: op.replacement };
+    const [after] = changesAfter([change], theirs) ?? [];
+    if (!after) return undefined;
+    const to = after.from + after.removed.length;
+    return { ...makeOp(live, op.relPath, after.from, to, op.replacement, op.kind), opId: op.opId };
+  });
+  return moved.every((op) => op !== undefined) ? moved : undefined;
+}
+
 /** Where a place in a text is once `changes` are made in it. */
 export function placeAfter(at: number, changes: readonly TextChange[]): number {
   return changes.reduce((now, change) => {
@@ -187,11 +309,21 @@ const movedSelection = (
 /** Typing goes on as one change until a pause this long, as the editors' own histories do. */
 const PAUSE_MS = 500;
 
+/** How a change was made. */
+export interface InputKind {
+  /** By keys, which goes on with the typing just before it. */
+  typing: boolean;
+  /** Part of a word an input method is still composing, however long that takes. */
+  composing?: boolean;
+  /** The text it was typed in: a letter typed beside the same letter is right at the last one. */
+  before?: string;
+}
+
 interface Step {
   /** In the text before it. */
   changes: readonly TextChange[];
-  /** What was selected then. */
-  selection?: TextSelectionRange;
+  /** What was selected then: the main cursor first. */
+  selection?: readonly TextSelectionRange[];
   typing: boolean;
   at: number;
 }
@@ -215,6 +347,42 @@ function joined(first: TextChange, next: TextChange): TextChange {
   };
 }
 
+/** The same in as many places (several cursors); undefined when one is not right at its words. */
+function joinedAll(
+  first: readonly TextChange[],
+  next: readonly TextChange[],
+  before = '',
+): TextChange[] | undefined {
+  if (first.length !== next.length) return undefined;
+  const all: TextChange[] = [];
+  let shift = 0;
+  for (const [i, one] of first.entries()) {
+    const was = { ...one, from: one.from + shift };
+    const end = was.from + was.inserted.length;
+    let now = next[i]!;
+    while (!now.removed && now.from > end && before[now.from - 1] === now.inserted.at(-1))
+      now = {
+        ...now,
+        from: now.from - 1,
+        inserted: now.inserted.at(-1)! + now.inserted.slice(0, -1),
+      };
+    if (now.from + now.removed.length < was.from || now.from > end) return undefined;
+    const both = joined(was, now);
+    all.push({ ...both, from: both.from - shift });
+    shift += grown(one);
+  }
+  return all;
+}
+
+/** What was put in on both sides of words that are gone now: a format's command and its end. */
+const isAroundNothing = (changes: readonly TextChange[]): boolean =>
+  changes.some(({ from, removed }, i) => i > 0 && !removed && endOf(changes[i - 1]!) === from);
+
+const stepOf = (
+  changes: readonly TextChange[],
+  { typing, at, selection }: InputKind & Pick<Step, 'at' | 'selection'>,
+): Step => ({ changes, typing, at, ...(selection ? { selection } : {}) });
+
 /** The changes a person made in a text, newest last, and those taken back. Never changed itself. */
 export class EditHistory {
   constructor(
@@ -225,29 +393,28 @@ export class EditHistory {
   /** A change made here; `typing` goes on with the typing just before it. */
   record(
     changes: readonly TextChange[],
-    how: { typing: boolean; at: number; selection?: TextSelectionRange },
+    how: InputKind & { at: number; selection?: readonly TextSelectionRange[] },
   ): EditHistory {
     if (changes.length === 0) return this;
     const last = this.done.at(-1);
-    const [was, now] = [last?.changes[0], changes[0]!];
     const goesOn =
-      how.typing &&
-      last?.typing === true &&
-      how.at - last.at < PAUSE_MS &&
-      changes.length === 1 &&
-      last.changes.length === 1 &&
-      now.from + now.removed.length >= was!.from &&
-      now.from <= was!.from + was!.inserted.length;
+      last !== undefined &&
+      (how.composing || (how.typing && last.typing && how.at - last.at < PAUSE_MS));
+    const both = goesOn ? joinedAll(last.changes, changes, how.before) : undefined;
     return new EditHistory(
-      goesOn
-        ? [...this.done.slice(0, -1), { ...last, changes: [joined(was!, now)], at: how.at }]
-        : [...this.done, { changes, ...how }],
+      last && both
+        ? [...this.done.slice(0, -1), { ...last, changes: both, at: how.at }]
+        : [...this.done, stepOf(changes, how)],
     );
   }
 
   /** What takes the newest change back, what was selected before it, and the history after. */
   undo():
-    | { changes: readonly TextChange[]; selection?: TextSelectionRange; history: EditHistory }
+    | {
+        changes: readonly TextChange[];
+        selection?: readonly TextSelectionRange[];
+        history: EditHistory;
+      }
     | undefined {
     const step = this.done.at(-1);
     if (!step) return undefined;
@@ -297,7 +464,7 @@ export class EditHistory {
         const swapped = otherOrder(mine, others);
         if (!swapped) return false;
         mine = swapped.first;
-        selection &&= movedSelection(selection, swapped.then);
+        selection &&= selection.map((range) => movedSelection(range, swapped.then));
         before.push(swapped.then);
         return true;
       });
@@ -316,8 +483,9 @@ export class EditHistory {
     for (const step of [...this.undone].reverse()) {
       const both = bothMade(step.changes, theirs);
       // What was undone before it was made after it, in a text there will not be again.
-      if (!both) break;
-      undone.unshift({ ...step, changes: both.mine });
+      if (!both || isAroundNothing(both.mine)) break;
+      const selection = step.selection?.map((range) => movedSelection(range, theirs));
+      undone.unshift({ ...step, changes: both.mine, ...(selection ? { selection } : {}) });
       theirs = both.theirs;
     }
     return new EditHistory(done, undone);
