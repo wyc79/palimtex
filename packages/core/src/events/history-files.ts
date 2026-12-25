@@ -2,15 +2,19 @@
  * The files of a paper's history as they lie on disk. `readEvents` gives the history they make
  * together, one entry for each number; here are the files themselves, for a question that no entry
  * may be missed for: whether there is a history at all, and whether any file of it holds an entry.
+ * And one whose last line is unfinished is made whole here before the next entry is added.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { PalimtexEvent } from './index.js';
+import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { localClock } from '../util/format.js';
+// Called only at run time, so this import cycle with index.ts is safe.
+import { LockError, type PalimtexEvent } from './index.js';
 
 /** A file of a synced folder that is not on this computer yet stands there as `.<name>.icloud`. */
 const NOT_HERE_YET = /^\..*\.jsonl\.icloud$/;
 
-/** Every file of the history that holds something, conflict copies too. Throws when unreadable. */
+/** Every file of the history, conflict copies and empty ones too. Throws when unreadable. */
 function historyFiles(root: string): string[] {
   const folder = path.join(path.resolve(root), 'palimtex', 'history');
   return [folder, path.join(folder, 'users')].flatMap((dir) => {
@@ -23,12 +27,14 @@ function historyFiles(root: string): string[] {
     }
     return names
       .filter((name) => name.endsWith('.jsonl') || NOT_HERE_YET.test(name))
-      .map((name) => path.join(dir, name))
-      .filter((file) => fs.statSync(file).size > 0);
+      .map((name) => path.join(dir, name));
   });
 }
 
-/** Whether a paper has a history, or that this cannot be told as its folder cannot be read. */
+/**
+ * Whether a paper has a history, or that this cannot be told as its folder cannot be read. An empty
+ * file says that there is one: PalimTeX makes the file with its first entry.
+ */
 export function historyPresence(root: string): 'there' | 'none' | 'unreadable' {
   let files: string[];
   try {
@@ -61,4 +67,96 @@ export function readEveryHistoryEntry(root: string): PalimtexEvent[] {
         }
       });
   });
+}
+
+/** Unfinished and left alone this long, a file was cut short; changed since, it may be arriving. */
+const WAITS = { leftAloneMs: 5_000, stillArrivingMs: 15_000 };
+
+/** Whether the file's last line has no end: a program was stopped in the middle of writing it. */
+function isUnfinished(file: string): boolean {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  try {
+    const { size } = fs.fstatSync(fd);
+    const last = Buffer.alloc(1);
+    return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Wait until an unfinished file has been left alone for a while: its end may be on its way (a sync
+ * or a copy that writes into the file itself). Returns whether it is unfinished still.
+ */
+function isCutShort(file: string, { leftAloneMs, stillArrivingMs }: typeof WAITS): boolean {
+  const look = () => {
+    const { size, mtimeMs } = fs.statSync(file);
+    return `${size} ${mtimeMs}`;
+  };
+  if (!isUnfinished(file)) return false;
+  if (Date.now() - fs.statSync(file).mtimeMs >= leftAloneMs) return true;
+  const began = Date.now();
+  let since = began;
+  let seen = look();
+  while (Date.now() - since < leftAloneMs) {
+    if (Date.now() - began > stillArrivingMs) {
+      throw new LockError(
+        'The history of this paper is still arriving on this computer. Nothing was recorded. Try again in a minute.',
+      );
+    }
+    sleepSync(100);
+    const now = look();
+    if (now === seen) continue;
+    if (!isUnfinished(file)) return false;
+    seen = now;
+    since = Date.now();
+  }
+  return true;
+}
+
+/**
+ * Make a file of the history that was cut short end with a whole line, so that the next entry gets
+ * a line of its own. The caller holds the history's lock. The cut file itself, unfinished bytes and
+ * all, is kept in `palimtex/state/unfinished-history/`: a program still writing into it goes on
+ * there, and neither its bytes nor the history here are damaged. Its place is taken in one step.
+ */
+export function mendHistoryFile(root: string, file: string, waits = WAITS): void {
+  if (!isCutShort(file, waits)) return;
+  const bytes = fs.readFileSync(file);
+  const end = bytes.lastIndexOf(0x0a) + 1;
+  // Only the end of the line may be missing: the entry is whole then.
+  const whole = isEntry(bytes.subarray(end).toString('utf8'))
+    ? Buffer.concat([bytes, Buffer.from('\n')])
+    : bytes.subarray(0, end);
+  keepCutFile(root, file);
+  writeFileAtomicSync(file, whole);
+}
+
+function isEntry(line: string): boolean {
+  try {
+    return typeof (JSON.parse(line) as PalimtexEvent | null)?.seq === 'number';
+  } catch {
+    return false;
+  }
+}
+
+function keepCutFile(root: string, file: string): void {
+  const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
+  fs.mkdirSync(folder, { recursive: true });
+  const { date, hours, minutes, seconds } = localClock(new Date());
+  const name = `${date}-${hours}${minutes}${seconds}-${path.basename(file, '.jsonl')}`;
+  let kept = path.join(folder, `${name}.jsonl`);
+  for (let n = 2; fs.existsSync(kept); n += 1) kept = path.join(folder, `${name}-${n}.jsonl`);
+  try {
+    // The file itself, not a copy: what is written into it from now on is kept too.
+    fs.linkSync(file, kept);
+  } catch {
+    fs.copyFileSync(file, kept);
+  }
 }

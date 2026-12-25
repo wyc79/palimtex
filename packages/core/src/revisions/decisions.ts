@@ -80,8 +80,8 @@ const RULE_PROBLEMS = {
     'Agents may again once the file is back, if it allows them.',
   ],
   'not-understood': [
-    'its settings say neither "allowed" nor "off" about it (review.delegatedDecisions in palimtex/config.json)',
-    TURN_ON,
+    'its settings (palimtex/config.json) say it in a form PalimTeX does not know',
+    `The form is "review": { "delegatedDecisions": "off" }, and agents decide nothing. ${TURN_ON}`,
   ],
   older: [
     'its settings said "off" before and now say nothing, as an older copy does (palimtex/config.json)',
@@ -94,7 +94,7 @@ const RULE_PROBLEMS = {
  * when it may.
  */
 export function decisionRuleProblem(
-  rule: DelegatedDecisionRule,
+  { rule, found }: { rule: DelegatedDecisionRule; found?: string },
   person: string,
 ): { code: string; message: string } | undefined {
   if (rule === 'allowed') return undefined;
@@ -108,7 +108,7 @@ export function decisionRuleProblem(
   const [wrong, next] = RULE_PROBLEMS[rule];
   return {
     code: 'DELEGATED_DECISIONS_UNKNOWN',
-    message: `It cannot be told whether agents may decide in this paper: ${wrong}. Nothing was changed: ${decides} ${next}`,
+    message: `It cannot be told whether agents may decide in this paper: ${wrong}${found ? ` (${found})` : ''}. Nothing was changed: ${decides} ${next}`,
   };
 }
 

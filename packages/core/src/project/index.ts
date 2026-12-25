@@ -176,15 +176,45 @@ const DEFAULT_REVIEW: ReviewSettings = { delegatedDecisions: 'allowed' };
 export type DecisionRuleProblem = 'unreadable' | 'damaged' | 'gone' | 'not-understood' | 'older';
 export type DelegatedDecisionRule = ReviewSettings['delegatedDecisions'] | DecisionRuleProblem;
 
+/** Every name PalimTeX knows inside `review`: another one there may be this rule, misspelt. */
+const REVIEW_NAMES = { delegatedDecisions: true } satisfies Record<keyof ReviewSettings, true>;
+
+/**
+ * What stands in the settings where the rule on agents' decisions could have been meant, in a form
+ * PalimTeX does not know: a person can turn agents off only by writing it in by hand.
+ */
+function misunderstoodRule(config: Record<string, unknown>): string | undefined {
+  const shown = (name: string, value: unknown) =>
+    `${JSON.stringify(name)}: ${JSON.stringify(value)}`;
+  const { review = {} } = config;
+  if (!isObject(review)) return shown('review', review);
+  const rule = review.delegatedDecisions;
+  if (rule !== undefined && rule !== 'allowed' && rule !== 'off') {
+    return `${shown('delegatedDecisions', rule)} in "review"`;
+  }
+  const inside = Object.keys(review).find((name) => !Object.hasOwn(REVIEW_NAMES, name));
+  if (inside !== undefined) return `${shown(inside, review[inside])} in "review"`;
+  const beside = Object.keys(config).find(
+    (name) => name !== 'review' && /^(review|(review\.)?delegatedDecisions)$/i.test(name),
+  );
+  return beside === undefined ? undefined : shown(beside, config[beside]);
+}
+
 /**
  * Whether agents may decide when the person asks them to, as the paper's settings state it now,
  * or why that cannot be told. A paper without a history has nothing to decide: the default. Notes
  * what they say, to know an older copy of them later.
  */
 export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
+  return readDecisionRule(root).rule;
+}
+
+/** The rule, and for one that is `not-understood` what stands in the settings instead. */
+export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; found?: string } {
   const absRoot = path.resolve(root);
-  const inHistory = (problem: DecisionRuleProblem) =>
-    historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem;
+  const inHistory = (problem: DecisionRuleProblem) => ({
+    rule: historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem,
+  });
   let text: string;
   try {
     text = fs.readFileSync(path.join(absRoot, 'palimtex', 'config.json'), 'utf8');
@@ -198,16 +228,14 @@ export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
     return inHistory('damaged');
   }
   if (!isObject(config)) return inHistory('damaged');
-  const { review = {} } = config;
-  // Written by hand (`"review": "off"`, say): a person meant something by it.
-  if (!isObject(review)) return inHistory('not-understood');
-  const rule = review.delegatedDecisions;
+  const rule = isObject(config.review) ? config.review.delegatedDecisions : undefined;
+  const found = rule === 'off' ? undefined : misunderstoodRule(config);
+  if (found !== undefined) return { ...inHistory('not-understood'), found };
   if (rule === 'allowed' || rule === 'off') {
     noteDecisionRule(absRoot, rule);
-    return rule;
+    return { rule };
   }
-  if (rule !== undefined) return inHistory('not-understood');
-  return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : 'allowed';
+  return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : { rule: 'allowed' };
 }
 
 /** A project's review settings; `off` too while the paper's rule cannot be told. */
@@ -799,6 +827,16 @@ export function hasProjectConfig(root: string): boolean {
   return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
 }
 
+/**
+ * Why lost settings are not made again, in the words a person is shown; undefined when they are
+ * there, or can be made.
+ */
+export function settingsNotMadeAgain(root: string): string | undefined {
+  return !hasProjectConfig(root) && historyPresence(root) === 'unreadable'
+    ? 'The settings of this paper (palimtex/config.json) are gone and its history cannot be read just now, so new settings were not made. Try again when palimtex/history can be read.'
+    : undefined;
+}
+
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');
@@ -934,14 +972,8 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   }
 
   const history = historyPresence(absDir);
-  if (history === 'unreadable') {
-    throw new ProjectError(
-      'invalid_config',
-      'The settings of this paper are gone and its history cannot be read just now, so new settings were not made. Try again when palimtex/history can be read.',
-      [],
-      EXIT_CODES.VALIDATION,
-    );
-  }
+  const lost = settingsNotMadeAgain(absDir);
+  if (lost) throw new ProjectError('invalid_config', lost, [], EXIT_CODES.VALIDATION);
   const rootTex = newRootTex!;
   const config: PalimtexConfig = {
     schemaVersion: SCHEMA_VERSION,

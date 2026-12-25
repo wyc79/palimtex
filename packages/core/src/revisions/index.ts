@@ -39,7 +39,7 @@ import {
   decisionRuleProblem,
   isDelegatedActor,
 } from './decisions.js';
-import { delegatedDecisionRule } from '../project/index.js';
+import { readDecisionRule } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
   findAddedNoteMarkers,
@@ -1525,7 +1525,7 @@ export function assertMayDecide(root: string, actor: EventActor, action: Decisio
   const problem =
     decisionActorProblem(actor, action) ??
     (isDelegatedActor(actor)
-      ? decisionRuleProblem(delegatedDecisionRule(root), actor.onBehalfOf!.trim())
+      ? decisionRuleProblem(readDecisionRule(root), actor.onBehalfOf!.trim())
       : undefined);
   if (problem) throw new ReviewError(problem.code, problem.message);
 }

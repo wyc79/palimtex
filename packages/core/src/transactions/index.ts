@@ -6,7 +6,10 @@ import {
   type EventDraft,
   type ProjectedState,
   readEvents,
+  LockError,
   transact,
+  withEventLock,
+  withHistoryHeld,
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
@@ -29,7 +32,10 @@ import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-chang
 import { type SourceOp, transformOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
+import { hasEnded } from '../util/program.js';
+// Called only at run time, so this import cycle with recover.ts is safe.
+import { recoverIncompleteTransaction } from './recover.js';
 
 const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new TransactionError('PATH_OUTSIDE_ROOT', message));
@@ -112,8 +118,23 @@ export interface TxJournal {
   historyEnd?: string;
   /** The process accepting. */
   pid?: number;
-  /** Processes that began to undo it: one that was stopped meanwhile leaves unfinished files too. */
-  undoing?: number[];
+  /** How far undoing it has got, once it began. */
+  undo?: TxUndo;
+}
+
+/**
+ * Undoing an accept, as far as it is done: what is written into a file of the paper after the file
+ * is as before the accept again is the person's, whatever it says.
+ */
+export interface TxUndo {
+  /** The processes that worked on it: one that was stopped leaves unfinished files, as an accept does. */
+  by: number[];
+  /** Files that were as before the accept when undoing it began. */
+  asBefore: string[];
+  /** Files put back since. */
+  putBack: string[];
+  /** Every file is as before the accept; only the suggestions and this record were left to do. */
+  done?: true;
 }
 
 export interface AcceptRevisionsOptions {
@@ -219,7 +240,8 @@ export function referenceExistingAsset(root: string, targetRelPath: string): Ass
 }
 
 /**
- * Check `palimtex/state/editor-buffers.json` for unsaved dirty VS Code buffers.
+ * Check `palimtex/state/editor-buffers.json` for unsaved dirty VS Code buffers. A note left by a
+ * program that has ended says nothing: there is no editor any more that holds the text.
  */
 export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBufferCheckResult {
   const buffersFile = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
@@ -227,14 +249,13 @@ export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBu
     return { blocked: false, dirtyPaths: [] };
   }
 
-  let parsed: { buffers?: Record<string, { isDirty?: boolean }> };
+  let parsed: { buffers?: Record<string, { isDirty?: boolean }>; writtenBy?: unknown };
   try {
-    parsed = JSON.parse(fs.readFileSync(buffersFile, 'utf8')) as {
-      buffers?: Record<string, { isDirty?: boolean }>;
-    };
+    parsed = JSON.parse(fs.readFileSync(buffersFile, 'utf8')) as typeof parsed;
   } catch {
     return { blocked: false, dirtyPaths: [] };
   }
+  if (hasEnded(parsed.writtenBy)) return { blocked: false, dirtyPaths: [] };
 
   const normalizedSet = new Set(relPaths.map((p) => toPosix(p)));
   const dirtyPaths: string[] = [];
@@ -411,16 +432,168 @@ export function removeStagedCopies(root: string, assetTargets: TxAssetTarget[]):
   }
 }
 
+/** One accept, or the undoing of one, in a paper at a time: neither works on the other's files. */
+export function withAcceptLock<T>(root: string, fn: () => T): T {
+  return withEventLock(root, fn, { lockName: 'accept.lock' });
+}
+
+const BUSY =
+  'Another program is accepting suggestions or writing to the history of this paper, or was cut off while it did. Nothing was changed. Try again in a minute.';
+
 /**
- * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
- * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
- * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
+ * Accept pending suggestions and what they depend on (`acceptHoldingLocks`). Nothing is changed
+ * before every lock the accept needs is held; and when it fails after it began to change files,
+ * what it changed is put back, so that the paper is never left half accepted while this runs.
  */
 export function acceptRevisions(
   root: string,
   actor: EventActor,
   revisionIds: string[],
   opts: AcceptRevisionsOptions = {},
+): AcceptRevisionsResult {
+  assertMayDecide(root, actor, 'accept');
+  const accept = () => {
+    // The record of an earlier accept, which this one refuses to go on with.
+    const earlier = fs.existsSync(journalPath(root));
+    const written = new Set<string>();
+    try {
+      return withHistoryHeld(root, actor, () =>
+        acceptHoldingLocks(root, actor, revisionIds, opts, written),
+      );
+    } catch (error) {
+      // A crash is simulated as one: nobody is there to put anything back.
+      if (error instanceof SimulatedCrashError) throw error;
+      if (earlier || !fs.existsSync(journalPath(root))) throw error;
+      return putBackAfter(root, error, written);
+    }
+  };
+  try {
+    return withAcceptLock(root, accept);
+  } catch (error) {
+    throw error instanceof LockError ? new LockError(BUSY) : error;
+  }
+}
+
+/** The contents of a file, by their hash; null when there is none. */
+export type Contents = string | null;
+
+export function contentsOf(file: string): Contents {
+  try {
+    return sha256(fs.readFileSync(file));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/**
+ * Whether a file holds `expected`, as the last thing before it is replaced or removed: nothing but
+ * one look at its size and times lies between the answer and what is done then.
+ */
+function stillHolds(file: string, expected: Contents): boolean {
+  const look = () => {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}` : '';
+  };
+  const seen = look();
+  return contentsOf(file) === expected && look() === seen;
+}
+
+/**
+ * Change a file of the paper that holds `expected`: new contents, or none. Refuses when another
+ * program has changed it meanwhile, or when it cannot be written, naming the file.
+ */
+export function changePaperFile(
+  root: string,
+  relPath: string,
+  data: string | Uint8Array | null,
+  expected: Contents,
+): void {
+  const file = resolveInsideRoot(root, relPath);
+  const assertUnchanged = () => {
+    if (stillHolds(file, expected)) return;
+    throw new TransactionError(
+      'FILE_CHANGED_MEANWHILE',
+      `${relPath} was changed by another program meanwhile.`,
+    );
+  };
+  try {
+    assertUnchanged();
+    if (data === null) fs.rmSync(file, { force: true });
+    else writeFileAtomicSync(file, data, assertUnchanged);
+  } catch (error) {
+    if (error instanceof TransactionError) throw error;
+    throw new TransactionError(
+      'FILE_NOT_WRITTEN',
+      `${relPath} could not be written: ${whyNotWritten(error)}.`,
+    );
+  }
+}
+
+/**
+ * An accept failed after it began to change files (one of them cannot be written, or was changed by
+ * another program): undo it as `recover` does, but for the files it had not `written`, which are not
+ * its own. Or finish it, when the history has it already.
+ */
+function putBackAfter(
+  root: string,
+  error: unknown,
+  written: ReadonlySet<string>,
+): AcceptRevisionsResult {
+  const [code, why] =
+    error instanceof TransactionError
+      ? [error.code, error.message]
+      : [
+          'ACCEPT_NOT_FINISHED',
+          `The accept could not be written to the history of the paper: ${whyNotWritten(error)}.`,
+        ];
+  const journal = JSON.parse(fs.readFileSync(journalPath(root), 'utf8')) as TxJournal;
+  const files = [
+    ...journal.sourceTargets.map((target) => target.relPath),
+    ...journal.assetTargets.map((target) => target.targetRelPath),
+  ];
+  let done;
+  try {
+    const asBefore = files.filter((relPath) => !written.has(relPath));
+    writeJournal(root, { ...journal, undo: { by: [], asBefore, putBack: [] } });
+    done = recoverIncompleteTransaction(root);
+  } catch (second) {
+    const next = second instanceof TransactionError ? second.message : `${whyNotWritten(second)}.`;
+    throw new TransactionError(
+      code,
+      `${why} What the accept had changed before could not be put back by itself. ${next} Nothing can be accepted until “palimtex recover” was run in a terminal.`,
+    );
+  }
+  if (done.action === 'finalized_cleanup') {
+    // The history has it: only the clearing up had failed.
+    return {
+      txId: journal.txId,
+      acceptedRevisionIds: journal.revisionIds,
+      alreadyAppliedRevisionIds: [],
+      modifiedFiles: journal.sourceTargets.map((target) => target.relPath),
+      copiedAssets: journal.assetTargets.map((target) => target.targetRelPath),
+    };
+  }
+  throw new TransactionError(
+    code,
+    done.action === 'rolled_back'
+      ? `${why} Nothing was accepted, and the accept has changed nothing in the paper.`
+      : `${why} ${done.message}`,
+  );
+}
+
+/**
+ * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
+ * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
+ * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
+ */
+function acceptHoldingLocks(
+  root: string,
+  actor: EventActor,
+  revisionIds: string[],
+  opts: AcceptRevisionsOptions,
+  /** The files of the paper it has changed so far, told to the caller as it goes. */
+  written: Set<string>,
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {
@@ -469,6 +642,13 @@ export function acceptRevisions(
     for (const op of rev.sourceOps) touchedFiles.add(toPosix(op.relPath));
     for (const aop of rev.assetOps) touchedFiles.add(toPosix(aop.targetRelPath));
   }
+
+  // Taken before the plan reads them: what a file is compared with before it is written.
+  const planned = new Map<string, Contents>(
+    expandedRevisions
+      .flatMap((rev) => rev.sourceOps.map((op) => toPosix(op.relPath)))
+      .map((relPath) => [relPath, contentsOf(resolveInsideRoot(root, relPath))]),
+  );
 
   const bufferCheck = checkUnsavedBuffers(root, [...touchedFiles]);
   if (bufferCheck.blocked) {
@@ -613,9 +793,10 @@ export function acceptRevisions(
   }
 
   // Step 2: copy staged assets to canonical targets
-  for (const item of assetOpsToCopy) {
+  for (const [n, item] of assetOpsToCopy.entries()) {
     const bytes = fs.readFileSync(item.stagedAbs);
-    writeFileAtomicSync(item.targetAbs, bytes);
+    changePaperFile(root, item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
+    written.add(item.targetRelPath);
   }
   journal.state = 'assets_copied';
   writeJournal(root, journal);
@@ -629,7 +810,8 @@ export function acceptRevisions(
   for (const [relPath, nextText] of patchedByFile.entries()) {
     const target = resolveInsideRoot(root, relPath);
     textBefore.set(relPath, fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '');
-    writeFileAtomicSync(target, nextText);
+    changePaperFile(root, relPath, nextText, planned.get(relPath) ?? null);
+    written.add(relPath);
     modifiedFiles.push(relPath);
   }
   journal.state = 'sources_applied';

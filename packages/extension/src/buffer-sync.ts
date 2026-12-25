@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sha256, toPosix } from '@palimtex/core';
+import { type ProgramMark, sha256, thisProgram, toPosix } from '@palimtex/core';
 
 export interface EditorBufferEntry {
   isDirty: boolean;
@@ -10,6 +10,8 @@ export interface EditorBufferEntry {
 }
 
 export interface EditorBuffersFile {
+  /** Who keeps the note: once that program has ended, no editor holds the text any more. */
+  writtenBy: ProgramMark;
   buffers: Record<string, EditorBufferEntry>;
 }
 
@@ -35,6 +37,7 @@ export class EditorBufferRegistry {
   private flush(): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const data: EditorBuffersFile = {
+      writtenBy: thisProgram(),
       buffers: Object.fromEntries(this.buffers.entries()),
     };
     const tmp = `${this.filePath}.tmp-${process.pid}-${randomUUID().slice(0, 6)}`;

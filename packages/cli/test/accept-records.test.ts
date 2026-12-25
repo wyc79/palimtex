@@ -60,7 +60,10 @@ function data(answer: Answer): Record<string, unknown> {
 }
 
 /** A paper with one batch of two suggestions, in two files. */
-function paper(prepare: (dir: string) => void = () => {}): {
+function paper(
+  prepare: (dir: string) => void = () => {},
+  second = METHODS,
+): {
   dir: string;
   batchId: string;
   ids: string[];
@@ -79,7 +82,7 @@ function paper(prepare: (dir: string) => void = () => {}): {
     JSON.stringify({
       revisions: [
         change(INTRO, 'explicit human approval', 'direct human approval'),
-        change(METHODS, 'byte-exact concatenation', 'exact concatenation'),
+        change(second, 'byte-exact concatenation', 'exact concatenation'),
       ],
     }),
   );
@@ -207,7 +210,7 @@ describe('palimtex recover', () => {
       expect(undone).toMatchObject({ recovered: true, action: 'rolled_back' });
       expect(undone.message).toMatch(
         step === 'sources_applied'
-          ? /had stopped half way and was undone: sections\/introduction\.tex and sections\/methods\.tex are as before it\. Its suggestions were not accepted/
+          ? /had stopped half way and was undone\. sections\/introduction\.tex and sections\/methods\.tex are as before it\. Its suggestions were not accepted.* What was in the files just before undoing it is kept in palimtex\/state\/unused-accept-records\/[\d-]+-undone\/just-before-undoing\.$/
           : /had stopped half way\. The files it was to change are as before it\. Its suggestions were not accepted/,
       );
       expect(paperFiles(dir)).toEqual(before);
@@ -259,6 +262,50 @@ describe('palimtex recover', () => {
       restoredFiles: [INTRO, METHODS],
     });
     expect(paperFiles(dir)).toEqual(before);
+  });
+
+  it('tells what it did about the accept also while a PDF is being built', () => {
+    const { dir, ids } = paper();
+    const before = paperFiles(dir);
+    dieAccepting(dir, ids, 'sources_applied');
+    const lock = path.join(stateDir(dir), 'build-publish.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    const answer = data(cli(dir, 'recover'));
+    expect(answer).toMatchObject({ recovered: true, action: 'rolled_back' });
+    expect(answer.message).toMatch(
+      /was undone\. .* \(a PDF is being built\): run “palimtex recover” again/,
+    );
+    expect(paperFiles(dir)).toEqual(before);
+    fs.rmSync(lock);
+    expect(data(cli(dir, 'recover'))).toEqual({ recovered: false });
+  });
+
+  it('with nothing to tell about an accept, says that a PDF is being built', () => {
+    const { dir } = paper();
+    const lock = path.join(stateDir(dir), 'build-publish.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    expect(cli(dir, 'recover').json.error?.code).toBe('LOCK_TIMEOUT');
+  });
+
+  it('is not needed after an accept that could not write a file: the next one goes through', () => {
+    const { dir, batchId, ids } = paper((copy) => {
+      // The second document in a folder of its own.
+      fs.mkdirSync(path.join(copy, 'closed'));
+      fs.renameSync(path.join(copy, METHODS), path.join(copy, 'closed', 'methods.tex'));
+    }, 'closed/methods.tex');
+    const before = paperFiles(dir);
+    fs.chmodSync(path.join(dir, 'closed'), 0o555);
+    const refused = cli(dir, 'batch', 'accept', batchId, '--human-confirm', '--author', 'sam');
+    fs.chmodSync(path.join(dir, 'closed'), 0o755);
+    expect(refused.json.error).toEqual({
+      code: 'FILE_NOT_WRITTEN',
+      message:
+        'closed/methods.tex could not be written: permission denied. Nothing was accepted, and the accept has changed nothing in the paper.',
+      exitCode: 2,
+    });
+    expect(paperFiles(dir)).toEqual(before);
+    const accepted = data(cli(dir, 'batch', 'accept', batchId, '--human-confirm'));
+    expect(accepted).toMatchObject({ acceptedRevisionIds: ids, alreadyAppliedRevisionIds: [] });
   });
 
   it('after a program that ended half way, with text written since: nothing is taken away', () => {
@@ -380,6 +427,20 @@ describe("an agent's decision when the paper's settings cannot be read as they s
     write({ delegatedDecisions: 'allowed' });
     data(cli(dir, 'batch', 'accept', batchId, ...AS_AGENT));
     expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('settings lost and the history closed: `status` says so, and makes none', () => {
+    const { dir } = paper();
+    expect(data(cli(dir, 'status'))).not.toHaveProperty('settingsProblem');
+    const history = path.join(dir, 'palimtex', 'history');
+    fs.rmSync(settingsFile(dir));
+    fs.chmodSync(history, 0o000);
+    const answer = data(cli(dir, 'status'));
+    fs.chmodSync(history, 0o755);
+    expect(answer.settingsProblem).toMatch(
+      /^The settings of this paper .* are gone and its history cannot be read just now/,
+    );
+    expect(fs.existsSync(settingsFile(dir))).toBe(false);
   });
 
   it('is refused after another command has made the lost settings again', () => {

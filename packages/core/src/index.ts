@@ -147,6 +147,8 @@ export {
   readProjectConfig,
   updateLayoutSettings,
   delegatedDecisionRule,
+  readDecisionRule,
+  settingsNotMadeAgain,
   reviewSettings,
   stripComments,
   stripCommentsFromText,
@@ -492,6 +494,7 @@ export {
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
+export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
 export {
   recoverIncompleteTransaction,
   type RecoveryResult,

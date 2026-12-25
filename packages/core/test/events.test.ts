@@ -4,9 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LockError,
+  type HistoryMode,
   type PalimtexEvent,
   canonicalJson,
   createComment,
@@ -18,6 +20,7 @@ import {
   transact,
   verifyChain,
 } from '@palimtex/core';
+import { mendHistoryFile } from '../src/events/history-files.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -445,5 +448,160 @@ describe('event log, locking, and state projector', () => {
     expect(verifyChain(events)).toEqual({ ok: true });
     const projected = projectState(events);
     expect(projected.comments.size).toBe(2);
+  });
+});
+
+describe('a history file cut short: its whole lines are read, and the next entry gets its own', () => {
+  const WRITER = { kind: 'human', name: 'ann' } as const;
+  const MODES = ['single', 'per-user'] as const;
+  function paper(mode: HistoryMode): { root: string; file: string } {
+    const root = makeTempProject();
+    initProject(root, { historyMode: mode });
+    const history = path.join(root, 'palimtex', 'history');
+    return {
+      root,
+      file: path.join(history, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl'),
+    };
+  }
+  const write = (root: string, name: string) =>
+    transact(root, WRITER, () => [{ type: 'round.started', payload: { roundId: name } }]);
+  const namesRead = (root: string) => {
+    const { events, truncatedTail } = readEvents(root);
+    expect(verifyChain(events)).toEqual({ ok: true });
+    expect(truncatedTail).toBe(false);
+    return events.map(({ payload }) => payload.roundId);
+  };
+  /** Cut to `length` bytes, by a program stopped a while ago. */
+  const cutTo = (file: string, bytes: Buffer, length: number) => {
+    fs.writeFileSync(file, bytes.subarray(0, length));
+    fs.utimesSync(file, new Date(), new Date(Date.now() - 60_000));
+  };
+  const keptFiles = (root: string) => {
+    const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
+    return fs.existsSync(folder)
+      ? fs.readdirSync(folder).map((name) => fs.readFileSync(path.join(folder, name)))
+      : [];
+  };
+
+  for (const mode of MODES) {
+    it(`at every byte of the last line, then written to, then read (${mode})`, () => {
+      const { root, file } = paper(mode);
+      for (const name of ['R1', 'R2', 'R3']) write(root, name);
+      const bytes = fs.readFileSync(file);
+      const last = bytes.lastIndexOf(0x0a, bytes.length - 2) + 1;
+      for (let length = last; length < bytes.length; length += 1) {
+        fs.rmSync(path.join(root, 'palimtex', 'state', 'unfinished-history'), {
+          recursive: true,
+          force: true,
+        });
+        cutTo(file, bytes, length);
+        // Read as it is, without what is unfinished; whole but for its line end, it counts.
+        const whole = length === bytes.length - 1 ? ['R1', 'R2', 'R3'] : ['R1', 'R2'];
+        expect(readEvents(root).events.map(({ payload }) => payload.roundId)).toEqual(whole);
+        write(root, 'R4');
+        expect(namesRead(root), `cut at ${length - last}`).toEqual([...whole, 'R4']);
+        // As every version reads it: one whole entry on each line.
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        expect(lines.pop()).toBe('');
+        for (const line of lines) expect(JSON.parse(line)).toHaveProperty('seq');
+        // The unfinished bytes are kept.
+        const kept = keptFiles(root);
+        expect(kept).toHaveLength(length === last ? 0 : 1);
+        if (length > last) expect(kept[0]!.equals(bytes.subarray(0, length))).toBe(true);
+      }
+    });
+  }
+
+  it('whole entries before a cut are always read back, whatever is written and cut after', () => {
+    const step = fc.oneof(
+      fc.record({ write: fc.integer({ min: 1, max: 3 }) }),
+      fc.record({ cutOff: fc.integer({ min: 1, max: 900 }) }),
+    );
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...MODES),
+        fc.array(step, { minLength: 2, maxLength: 8 }),
+        (mode, steps) => {
+          const { root, file } = paper(mode);
+          let count = 0;
+          let expected: string[] = [];
+          for (const each of steps) {
+            if ('write' in each) {
+              for (let n = 0; n < each.write; n += 1) {
+                const name = `R${(count += 1)} ü ${'x'.repeat(count % 7)}`;
+                write(root, name);
+                expected.push(name);
+              }
+              expect(namesRead(root)).toEqual(expected);
+            } else if (fs.existsSync(file)) {
+              const bytes = fs.readFileSync(file);
+              const length = Math.max(0, bytes.length - each.cutOff);
+              cutTo(file, bytes, length);
+              const left = bytes.subarray(0, length);
+              const ends = left.filter((byte) => byte === 0x0a).length;
+              // Only its line end is gone: that one is whole as well.
+              const alsoWhole = length > 0 && left.at(-1) !== 0x0a && bytes[length] === 0x0a;
+              expected = expected.slice(0, ends + (alsoWhole ? 1 : 0));
+              expect(readEvents(root).events.map(({ payload }) => payload.roundId)).toEqual(
+                expected,
+              );
+            }
+          }
+          write(root, 'the last');
+          expect(namesRead(root)).toEqual([...expected, 'the last']);
+        },
+      ),
+      { numRuns: 40, endOnFailure: true },
+    );
+  });
+
+  it('its end still on its way into the same file: waited for, and nothing of it is lost', async () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3', 'R4']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    const half = bytes.length - 330;
+    fs.writeFileSync(file, bytes.subarray(0, half));
+    const rest = path.join(root, 'rest');
+    fs.writeFileSync(rest, bytes.subarray(half));
+    // Another program goes on writing it in place, in two pieces.
+    const arriving = spawn(process.execPath, [
+      '-e',
+      `const fs = require('fs'); const [file, rest, at] = process.argv.slice(1);
+       const fd = fs.openSync(file, 'r+'); const bytes = fs.readFileSync(rest);
+       setTimeout(() => fs.writeSync(fd, bytes, 0, 100, Number(at)), 600);
+       setTimeout(() => fs.writeSync(fd, bytes, 100, bytes.length - 100, Number(at) + 100), 1800);`,
+      file,
+      rest,
+      String(half),
+    ]);
+    const ended = new Promise((resolve) => arriving.on('exit', resolve));
+    write(root, 'R5');
+    await ended;
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R3', 'R4', 'R5']);
+    expect(keptFiles(root)).toEqual([]);
+  });
+
+  it('its end arriving after all, later than anybody waits: it goes into the kept file', () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    cutTo(file, bytes, bytes.length - 40);
+    const fd = fs.openSync(file, 'r+');
+    write(root, 'R4');
+    fs.writeSync(fd, bytes, bytes.length - 40, 40, bytes.length - 40);
+    fs.closeSync(fd);
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R4']);
+    expect(keptFiles(root).map(String)).toEqual([bytes.toString()]);
+  });
+
+  it('one that never stops changing is not written to: that is said, and nothing is changed', () => {
+    const { root, file } = paper('single');
+    write(root, 'R1');
+    fs.appendFileSync(file, '{"half');
+    const now = fs.readFileSync(file, 'utf8');
+    expect(() =>
+      mendHistoryFile(root, file, { leftAloneMs: 5_000, stillArrivingMs: 300 }),
+    ).toThrowError(/still arriving on this computer\. Nothing was recorded\. Try again/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(now);
   });
 });

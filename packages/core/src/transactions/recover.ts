@@ -11,7 +11,6 @@ import {
   LockError,
   type PalimtexEvent,
   type ProjectedState,
-  isProcessAlive,
   projectState,
   readEvents,
   transact,
@@ -19,24 +18,24 @@ import {
 import { readEveryHistoryEntry } from '../events/history-files.js';
 import { EXIT_CODES } from '../index.js';
 import { applyRevisionOps } from '../pdf/proposed-changes.js';
-import {
-  type Revision,
-  checkRevisionsAgainstDisk,
-  isActiveRevision,
-  readCurrentState,
-} from '../revisions/index.js';
-import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { type Revision, checkRevisionsAgainstDisk, isActiveRevision } from '../revisions/index.js';
+import { renameWithWindowsRetrySync, whyNotWritten } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, resolveInsideRoot, toPosix } from '../util/paths.js';
 import {
+  type Contents,
   type TxJournal,
+  type TxUndo,
   TransactionError,
   acceptBackupsPath,
+  changePaperFile,
   checkUnsavedBuffers,
+  contentsOf,
   journalPath,
   removeStagedCopies,
+  withAcceptLock,
   writeJournal,
 } from './index.js';
 
@@ -46,6 +45,8 @@ export type UnusedAcceptRecord =
   | 'already-accepted'
   /** The history says so of some of its suggestions. */
   | 'accepted-in-part'
+  /** Only a file of the history, or an entry of it, that the history leaves out says so. */
+  | 'accepted-in-another-copy'
   /** This very accept was undone once: a second time would take away what was written since. */
   | 'undone-before'
   /** Since then another suggestion on its files was accepted, or closed as in the file. */
@@ -62,7 +63,7 @@ export interface RecoveryResult {
   txId?: string;
   /** What was found and done, and what the person can do, in the words they are shown. */
   message?: string;
-  /** Undone: the paper's files put back as they were before the accept. */
+  /** Undone: the paper's files put back as they were before the accept, by an earlier run too. */
   restoredFiles?: string[];
   /** Set aside: why, */
   reason?: UnusedAcceptRecord;
@@ -74,16 +75,13 @@ export interface RecoveryResult {
   removedTemporaryFiles?: string[];
 }
 
-/** An accept takes a moment: a record this young may be one another program is still writing. */
-const MAY_STILL_RUN_MS = 60_000;
-
 /** Where records go once they are dealt with, each in a folder that says when and why. */
 const KEPT_IN = 'palimtex/state/unused-accept-records';
+const RECORD = 'tx-journal.json';
+/** In it, and before that beside the files from before the accept: the files as they were found. */
+const AS_FOUND = 'just-before-undoing';
 /** So many are kept without a word; nothing removes them. */
 const A_FEW = 3;
-
-/** The contents of a file, by their hash; null when there is none. */
-type Contents = string | null;
 
 /** One file an accept changes: what it held before and after, and holds now. */
 interface Target {
@@ -99,13 +97,28 @@ interface Target {
  * Undo an accept that stopped half way, or clear up after one that had finished. Changes files of
  * the paper only when no file of the history holds the accept, it was not undone before, nothing was
  * accepted on its files since, and each file it touched is exactly as before the accept or as the
- * accept left it. The record is put aside in every case, never deleted. Refuses, changing nothing,
- * while that cannot be told (`RECOVERY_CANNOT_TELL`), the accept may still be running
- * (`ACCEPT_STILL_RUNNING`), or a file to put back has unsaved text (`BLOCKED_UNSAVED_BUFFER`).
- * Stopped itself, or kept from the history by a lock (`RECOVERY_NOT_FINISHED`), it goes on when run
- * again.
+ * accept left it; a copy of each as it was just before is kept. The record is put aside in every
+ * case, never deleted. Refuses, changing nothing, while that cannot be told
+ * (`RECOVERY_CANNOT_TELL`), another accept or recovery is at work (`ACCEPT_STILL_RUNNING`), or a
+ * file to put back has unsaved text (`BLOCKED_UNSAVED_BUFFER`). Stopped itself, or kept from
+ * finishing (`RECOVERY_NOT_FINISHED`), it goes on from there when run again.
  */
 export function recoverIncompleteTransaction(root: string): RecoveryResult {
+  if (!fs.existsSync(journalPath(root))) return { recovered: false };
+  try {
+    return withAcceptLock(root, () => recoverHoldingLock(root));
+  } catch (error) {
+    if (!(error instanceof LockError)) throw error;
+    throw new TransactionError(
+      'ACCEPT_STILL_RUNNING',
+      'Another program is accepting suggestions in this paper, or undoing an accept, right now. Nothing was changed. Try again in a minute.',
+      EXIT_CODES.LOCK,
+    );
+  }
+}
+
+function recoverHoldingLock(root: string): RecoveryResult {
+  // Dealt with by the program this one has waited for.
   if (!fs.existsSync(journalPath(root))) return { recovered: false };
   const journal = parseJournal(
     root,
@@ -114,12 +127,8 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     ),
   );
   if (!journal) return setAside(root, undefined, 'record-damaged');
-  if (mayStillRun(journal)) {
-    throw new TransactionError(
-      'ACCEPT_STILL_RUNNING',
-      'Another program is accepting suggestions in this paper right now. Nothing was changed. Try again in a minute.',
-    );
-  }
+  // The files are as before it already. What is in them now was written since.
+  if (journal.undo?.done) return finishUndo(root, journal, []);
 
   const { events, state } = readHistory(root);
   const revisions = journal.revisionIds.flatMap((id) => state.revisions.get(id) ?? []);
@@ -149,15 +158,12 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     }
     return setAside(root, journal, 'already-accepted');
   }
+  if (inTheFile.length > 0) return setAside(root, journal, 'accepted-in-part');
   // An entry the history leaves out still says that the change belongs in the paper.
-  const anywhere = cannotTellUnlessRead('The history of the paper', () =>
-    decidedAnywhere(root, new Set(journal.revisionIds)),
+  const inAnotherCopy = cannotTellUnlessRead('The history of the paper', () =>
+    isDecidedAnywhere(root, new Set(journal.revisionIds)),
   );
-  const decided = new Set([...inTheFile.map(({ revisionId }) => revisionId), ...anywhere]);
-  if (decided.size > 0) {
-    const all = decided.size === revisions.length;
-    return setAside(root, journal, all ? 'already-accepted' : 'accepted-in-part');
-  }
+  if (inAnotherCopy) return setAside(root, journal, 'accepted-in-another-copy');
   // It says it finished, and the history does not know of it.
   if (journal.state === 'committed') return setAside(root, journal, 'not-of-this-paper');
   const undoneBefore = cannotTellUnlessRead('What was undone before', () =>
@@ -168,7 +174,10 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     return setAside(root, journal, 'others-accepted-since');
   }
 
-  const toRestore = targets.filter(({ now, before }) => now !== before);
+  // Files an earlier run left as before the accept are the person's again, whatever they say.
+  const dealtWith = new Set([...(journal.undo?.asBefore ?? []), ...(journal.undo?.putBack ?? [])]);
+  const left = targets.filter(({ relPath }) => !dealtWith.has(relPath));
+  const toRestore = left.filter(({ now, before }) => now !== before);
   const changed = toRestore.filter(
     ({ now, before, after }) => before !== undefined && now !== after,
   );
@@ -177,49 +186,105 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     ({ before, backup }) => before === undefined || (backup && contentsOf(backup) !== before),
   );
   if (lost.length > 0) return setAside(root, journal, 'text-before-gone', lost);
-
-  const restoredFiles = toRestore.map(({ relPath }) => relPath).sort();
-  const unsaved = checkUnsavedBuffers(root, restoredFiles).dirtyPaths;
+  const unsaved = checkUnsavedBuffers(
+    root,
+    toRestore.map(({ relPath }) => relPath),
+  ).dirtyPaths;
   if (unsaved.length > 0) {
-    const one = unsaved.length === 1;
+    const [has, it] = unsaved.length === 1 ? ['has', 'it'] : ['have', 'them'];
     throw new TransactionError(
       'BLOCKED_UNSAVED_BUFFER',
-      `${named(unsaved)} ${one ? 'has' : 'have'} changes in an open editor that are not saved yet. Nothing was changed; save ${one ? 'it' : 'them'}, or close ${one ? 'it' : 'them'} without saving, then run “palimtex recover” again.`,
+      `By PalimTeX’s note, ${named(unsaved)} ${has} text in an open editor that is not saved yet. Nothing was changed. Save ${it} there, then run “palimtex recover” again. If no editor has ${it} open, the note was left behind by a program that was stopped: it goes when you type in any file of this paper in PalimTeX, or save one.`,
     );
   }
+  return undo(root, journal, left, toRestore);
+}
 
-  const undoing = [...begunBy(journal), process.pid];
-  if (toRestore.length > 0) writeJournal(root, { ...journal, undoing });
-  for (const { relPath, backup } of toRestore) {
-    const file = fromProjectRel(root, relPath);
-    if (backup) writeFileAtomicSync(file, fs.readFileSync(backup));
-    else fs.rmSync(file, { force: true });
-  }
-  // The record goes last: stopped before that, the same is done again.
-  // A record by 0.1 does not say where in the history the accept began: the clock does.
-  const until = ({ at }: PalimtexEvent, index: number) =>
-    start < 0 ? at <= journal.startedAt : index <= start;
+/**
+ * Put the files back, and write down after each how far it has got: stopped in between, the next
+ * run goes on with the rest and leaves alone what is the person's again.
+ */
+function undo(
+  root: string,
+  accept: TxJournal,
+  left: readonly Target[],
+  toRestore: readonly Target[],
+): RecoveryResult {
+  const names = toRestore.map(({ relPath }) => relPath).sort();
   try {
-    letSuggestionsWait(root, filesOf(journal), projectState(events.filter(until)));
+    for (const relPath of names) keepAsFound(root, accept.txId, relPath);
   } catch (error) {
-    if (!(error instanceof LockError)) throw error;
+    throw new TransactionError(
+      'RECOVERY_CANNOT_TELL',
+      `No copy could be kept of ${named(names)} as ${names.length === 1 ? 'it is' : 'they are'} now (${whyNotWritten(error)}), so the ${acceptAt(accept)} was not undone. Nothing was changed. Try again once a copy can be written.`,
+    );
+  }
+  const already = left.filter((target) => !toRestore.includes(target));
+  const progress: TxUndo = {
+    by: [...(accept.undo?.by ?? []), process.pid],
+    asBefore: [...(accept.undo?.asBefore ?? []), ...already.map(({ relPath }) => relPath)],
+    putBack: [...(accept.undo?.putBack ?? [])],
+    ...(toRestore.length === 0 ? { done: true } : {}),
+  };
+  const journal: TxJournal = { ...accept, undo: progress };
+  try {
+    writeJournal(root, journal);
+    for (const { relPath, backup, now } of toRestore) {
+      changePaperFile(root, relPath, backup ? fs.readFileSync(backup) : null, now);
+      progress.putBack.push(relPath);
+      if (relPath === toRestore.at(-1)!.relPath) progress.done = true;
+      writeJournal(root, journal);
+    }
+  } catch (error) {
+    const back = progress.putBack.length > 0 ? `${areAsBefore(progress.putBack)} again. ` : '';
     throw new TransactionError(
       'RECOVERY_NOT_FINISHED',
-      `The files the ${acceptAt(journal)} had changed are as before it again. Its suggestions could not be set to wait yet: another program is writing to the history, or was cut off while it did. Run “palimtex recover” again in a minute.`,
-      EXIT_CODES.LOCK,
+      `The ${acceptAt(journal)} could not be undone to the end. ${back}${error instanceof TransactionError ? error.message : `Its record could not be written: ${whyNotWritten(error)}.`} Run “palimtex recover” again once that is put right.`,
     );
   }
-  return putAway(root, { ...journal, undoing }, 'undone', {
-    recovered: true,
-    action: 'rolled_back',
-    message: `The ${acceptAt(journal)} had stopped half way${
-      restoredFiles.length > 0
-        ? ` and was undone: ${named(restoredFiles)} ${restoredFiles.length === 1 ? 'is' : 'are'} as before it.`
-        : '. The files it was to change are as before it.'
-    } Its suggestions were not accepted: accept them again if you still want them.`,
-    restoredFiles,
-  });
+  return finishUndo(root, journal, names);
 }
+
+/** The files are as before the accept: let its suggestions wait again, and put the record away. */
+function finishUndo(
+  root: string,
+  journal: TxJournal,
+  putBackNow: readonly string[],
+): RecoveryResult {
+  const { putBack } = journal.undo!;
+  const earlier = putBack.filter((relPath) => !putBackNow.includes(relPath)).sort();
+  const was = [
+    `The ${acceptAt(journal)} had stopped half way`,
+    putBack.length > 0 ? ' and was undone.' : '. The files it was to change are as before it.',
+    putBackNow.length > 0 ? ` ${areAsBefore(putBackNow)} it.` : '',
+    earlier.length > 0
+      ? ` An earlier “palimtex recover” had put ${named(earlier)} back as before it; what was written there since is left as it is.`
+      : '',
+  ].join('');
+  try {
+    letSuggestionsWait(root, journal);
+    return putAway(root, journal, 'undone', {
+      recovered: true,
+      action: 'rolled_back',
+      message: `${was} Its suggestions were not accepted: accept them again if you still want them.`,
+      restoredFiles: [...putBack].sort(),
+    });
+  } catch (error) {
+    const locked = error instanceof LockError;
+    throw new TransactionError(
+      'RECOVERY_NOT_FINISHED',
+      `The files the ${acceptAt(journal)} had changed are as before it again, and what is written into them from now on stays. Its suggestions could not be set to wait yet: ${
+        locked
+          ? 'another program is writing to the history, or was cut off while it did. Run “palimtex recover” again in a minute.'
+          : `the history or a file of the paper cannot be read or written (${whyNotWritten(error)}). Run “palimtex recover” again once that is put right.`
+      }`,
+      locked ? EXIT_CODES.LOCK : EXIT_CODES.VALIDATION,
+    );
+  }
+}
+
+const areAsBefore = (files: readonly string[]): string =>
+  `${named([...files].sort())} ${files.length === 1 ? 'is' : 'are'} as before`;
 
 const STATES: readonly unknown[] = [
   'preparing',
@@ -240,7 +305,7 @@ function parseJournal(root: string, text: string): TxJournal | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { txId, state, revisionIds, sourceTargets, assetTargets } = value;
+  const { txId, state, revisionIds, sourceTargets, assetTargets, undo } = value;
   if (typeof txId !== 'string' || !/^TX-[\w-]+$/.test(txId)) return undefined;
   const backups = `${toPosix(path.relative(root, acceptBackupsPath(root, txId)))}/`;
   const isInside = (relPath: unknown): relPath is string => {
@@ -267,18 +332,12 @@ function parseJournal(root: string, text: string): TxJournal | undefined {
     STATES.includes(state) &&
     Array.isArray(revisionIds) &&
     revisionIds.length > 0 &&
+    (undo === undefined ||
+      (isObject(undo) &&
+        [undo.by, undo.asBefore, undo.putBack].every((list) => Array.isArray(list)))) &&
     areTargets(sourceTargets, ['relPath']) &&
     areTargets(assetTargets, ['targetRelPath', 'stagedRelPath']);
   return whole ? (value as unknown as TxJournal) : undefined;
-}
-
-function mayStillRun({ pid, startedAt }: TxJournal): boolean {
-  return (
-    pid !== undefined &&
-    pid !== process.pid &&
-    Math.abs(Date.now() - Date.parse(startedAt)) < MAY_STILL_RUN_MS &&
-    isProcessAlive(pid)
-  );
 }
 
 /** What `read` gives; not readable just now is no answer, so nothing is decided on it. */
@@ -302,14 +361,13 @@ function readHistory(root: string): { events: PalimtexEvent[]; state: ProjectedS
   });
 }
 
-/** Which of the suggestions any file of the history says are accepted, or closed as in the file. */
-function decidedAnywhere(root: string, revisionIds: ReadonlySet<string>): string[] {
-  return readEveryHistoryEntry(root).flatMap(({ type, payload: { revisionId } }) =>
-    (type === 'revision.accepted' || type === 'revision.closed') &&
-    typeof revisionId === 'string' &&
-    revisionIds.has(revisionId)
-      ? [revisionId]
-      : [],
+/** Whether any file of the history says one of the suggestions is accepted, or closed as in the file. */
+function isDecidedAnywhere(root: string, revisionIds: ReadonlySet<string>): boolean {
+  return readEveryHistoryEntry(root).some(
+    ({ type, payload: { revisionId } }) =>
+      (type === 'revision.accepted' || type === 'revision.closed') &&
+      typeof revisionId === 'string' &&
+      revisionIds.has(revisionId),
   );
 }
 
@@ -324,14 +382,29 @@ const changesOneOf = (files: ReadonlySet<string>, { sourceOps, assetOps }: Revis
   sourceOps.some((op) => files.has(toPosix(op.relPath))) ||
   assetOps.some((op) => files.has(toPosix(op.targetRelPath)));
 
+/** What looking at the files writes about a suggestion; an accept writes them too, as its actor. */
+const isFromLooking = ({ type, actor }: PalimtexEvent): boolean =>
+  actor.kind === 'system' &&
+  [
+    'revision.rebased',
+    'revision.conflicted',
+    'revision.already_applied',
+    'revision.reactivated',
+  ].includes(type);
+
 /**
- * The files are as before the accept again, and so are the suggestions on them (`then`): looked at
- * half way, as `status` does, they were marked as in the file already, in conflict with it, or moved.
+ * The files are as before the accept again, and so are the suggestions on them: as the history has
+ * them without what looking at the files wrote since the accept began (`status` does, say). Half
+ * accepted, they were marked as in the file already, in conflict with it, or moved.
  */
-function letSuggestionsWait(root: string, files: Set<string>, then: ProjectedState): void {
-  const waitingAgain = ({ revisions }: ProjectedState) =>
-    [...revisions.values()].flatMap((now) => {
-      const was = then.revisions.get(now.revisionId);
+function letSuggestionsWait(root: string, journal: TxJournal): void {
+  const files = filesOf(journal);
+  const waitingAgain = ({ revisions }: ProjectedState, events: PalimtexEvent[]) => {
+    const unlooked = projectState(
+      events.filter((event) => !(isFromLooking(event) && event.at > journal.startedAt)),
+    );
+    return [...revisions.values()].flatMap((now) => {
+      const was = unlooked.revisions.get(now.revisionId);
       if (was?.status !== 'pending' || !isActiveRevision(now) || !changesOneOf(files, was)) {
         return [];
       }
@@ -341,11 +414,13 @@ function letSuggestionsWait(root: string, files: Set<string>, then: ProjectedSta
       }
       return [{ type: 'revision.reactivated', payload: { revisionId, sourceOps } }];
     });
+  };
   // Nothing to write, no lock to wait for.
-  if (waitingAgain(readCurrentState(root)).length > 0) {
+  const { events } = readEvents(root);
+  if (waitingAgain(projectState(events), events).length > 0) {
     transact(root, { kind: 'system', name: 'palimtex' }, waitingAgain);
   }
-  // Those made since, and the comments on these files.
+  // Those made since on other text, and the comments on these files.
   checkRevisionsAgainstDisk(root, { relPaths: [...files] });
 }
 
@@ -365,15 +440,6 @@ function othersAcceptedSince(
     const other = revisions.get(String(payload.revisionId));
     return other !== undefined && changesOneOf(files, other);
   });
-}
-
-function contentsOf(file: string): Contents {
-  try {
-    return sha256(fs.readFileSync(file));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
 }
 
 function targetsOf(root: string, journal: TxJournal, revisions: Revision[]): Target[] {
@@ -451,14 +517,25 @@ function whyUnused(
   }
   const accept = acceptAt(journal);
   const record = `The record of the ${accept}`;
+  // Said true also when an earlier run had begun: some files are as before the accept then.
+  const back = [...(journal.undo?.putBack ?? [])].sort();
+  const nothing =
+    back.length > 0
+      ? `An earlier “palimtex recover” had put ${named(back)} back as before the accept, and was stopped. Nothing more was undone`
+      : 'Nothing was undone';
   switch (reason) {
     case 'already-accepted':
       return [
-        `${record} was still there, as an older copy put back by a sync or a backup is, but the history says it was finished. Nothing was undone.`,
+        `${record} was still there, as an older copy put back by a sync or a backup is, but the history says it was finished. ${nothing}.`,
       ];
     case 'accepted-in-part':
       return [
-        `By the history, only some of the suggestions of the ${accept} were accepted. Nothing was undone, so that those stay in the paper.`,
+        `By the history, only some of the suggestions of the ${accept} were accepted. ${nothing}, so that those stay in the paper.`,
+        LOOK_AT_SUGGESTIONS,
+      ];
+    case 'accepted-in-another-copy':
+      return [
+        `The history here does not say that the ${accept} was finished, but a second copy of it does, as a sync leaves one when two computers write at the same time. ${nothing}, so that what was accepted stays in the paper.`,
         LOOK_AT_SUGGESTIONS,
       ];
     case 'undone-before':
@@ -468,17 +545,17 @@ function whyUnused(
       ];
     case 'others-accepted-since':
       return [
-        `Since the ${accept} another suggestion on the same files was accepted, or closed as in the file. Nothing was undone, so that it stays in the paper.`,
+        `Since the ${accept} another suggestion on the same files was accepted, or closed as in the file. ${nothing}, so that it stays in the paper.`,
         LOOK_AT_SUGGESTIONS,
       ];
     case 'files-changed-since':
       return [
-        `The ${accept} had stopped half way, but ${named(files)} ${files.length === 1 ? 'was' : 'were'} changed since. Nothing was undone, as that would take away the newer text.`,
+        `The ${accept} had stopped half way, but ${named(files)} ${files.length === 1 ? 'was' : 'were'} changed since. ${nothing}, as that would take away the newer text${back.length > 0 ? `; what the accept wrote into ${named(files)} is still there` : ''}.`,
         LOOK_AT_SUGGESTIONS,
       ];
     case 'not-of-this-paper':
       return [
-        `${record} does not fit the history of this paper: it is another paper’s, or one of the two is an older copy. Nothing was undone.`,
+        `${record} does not fit the history of this paper: it is another paper’s, or one of the two is an older copy. ${nothing}.`,
         LOOK_AT_SUGGESTIONS,
       ];
     case 'text-before-gone':
@@ -489,23 +566,33 @@ function whyUnused(
   }
 }
 
-/** Whether this very accept was undone before: its record is kept since. */
+/** Whether this very accept was undone before, or in part: its record is kept since. */
 function wasUndone(root: string, txId: string): boolean {
-  return keptRecords(root)
-    .filter((name) => /-undone(-\d+)?$/.test(name))
-    .some((name) => {
-      const record = path.join(fromProjectRel(root, KEPT_IN), name, 'tx-journal.json');
-      return fs.existsSync(record) && fs.readFileSync(record, 'utf8').includes(`"${txId}"`);
-    });
+  return keptRecords(root).some((name) => {
+    const kept = fs.readFileSync(path.join(fromProjectRel(root, KEPT_IN), name, RECORD), 'utf8');
+    if (!kept.includes(`"${txId}"`)) return false;
+    return (
+      /-undone(-\d+)?$/.test(name) || (parseJournal(root, kept)?.undo?.putBack.length ?? 0) > 0
+    );
+  });
 }
 
 function keptRecords(root: string): string[] {
   try {
-    return fs.readdirSync(fromProjectRel(root, KEPT_IN)).filter((name) => !name.startsWith('.'));
+    const folder = fromProjectRel(root, KEPT_IN);
+    return fs.readdirSync(folder).filter((name) => fs.existsSync(path.join(folder, name, RECORD)));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
+}
+
+/** A copy of a file as it is now, before it is put back. One an earlier run kept stays. */
+function keepAsFound(root: string, txId: string, relPath: string): void {
+  const kept = path.join(acceptBackupsPath(root, txId), AS_FOUND, ...relPath.split('/'));
+  if (fs.existsSync(kept)) return;
+  fs.mkdirSync(path.dirname(kept), { recursive: true });
+  fs.copyFileSync(fromProjectRel(root, relPath), kept);
 }
 
 function setAside(
@@ -520,7 +607,15 @@ function setAside(
     recovered: false,
     action: 'set_aside',
     reason,
-    message: [found, 'No file of the paper was changed.', next].filter(Boolean).join(' '),
+    message: [
+      found,
+      journal?.undo?.putBack.length
+        ? 'This time no file of the paper was changed.'
+        : 'No file of the paper was changed.',
+      next,
+    ]
+      .filter(Boolean)
+      .join(' '),
     ...(files.length > 0 ? { changedFiles: files } : {}),
   });
 }
@@ -543,9 +638,14 @@ function putAway(
   for (let n = 2; fs.existsSync(fromProjectRel(root, keptIn)); n += 1) keptIn = `${name}-${n}`;
   const folder = fromProjectRel(root, keptIn);
   fs.mkdirSync(folder, { recursive: true });
-  renameWithWindowsRetrySync(journalPath(root), path.join(folder, 'tx-journal.json'));
   // A record that names none leaves all of them without one.
   const backups = journal ? acceptBackupsPath(root, journal.txId) : acceptBackupsPath(root);
+  const asFound = Boolean(journal) && fs.existsSync(path.join(backups, AS_FOUND));
+  // Before the record: when this fails, the next run finds the record and does it again.
+  if (asFound) {
+    renameWithWindowsRetrySync(path.join(backups, AS_FOUND), path.join(folder, AS_FOUND));
+  }
+  renameWithWindowsRetrySync(journalPath(root), path.join(folder, RECORD));
   try {
     const kept = path.join(folder, path.relative(path.dirname(journalPath(root)), backups));
     fs.mkdirSync(path.dirname(kept), { recursive: true });
@@ -557,23 +657,28 @@ function putAway(
   return {
     ...answer,
     ...(journal ? { txId: journal.txId } : {}),
-    message:
-      count > A_FEW
-        ? `${answer.message} There are ${count} records of accepts in ${KEPT_IN} by now; they are kept until a person removes them.`
-        : answer.message,
+    message: [
+      answer.message,
+      ...(asFound
+        ? [`What was in the files just before undoing it is kept in ${keptIn}/${AS_FOUND}.`]
+        : []),
+      ...(count > A_FEW
+        ? [
+            `There are ${count} records of accepts in ${KEPT_IN} by now; they are kept until a person removes them.`,
+          ]
+        : []),
+    ].join(' '),
     keptIn,
     ...(removed.length > 0 ? { removedTemporaryFiles: removed } : {}),
   };
 }
-
-const begunBy = ({ undoing }: TxJournal): number[] => (Array.isArray(undoing) ? undoing : []);
 
 /**
  * A program stopped while it wrote a file leaves the unfinished copy beside it, named after the
  * file and the program (`writeFileAtomicSync`). Remove those of this accept, and of undoing it.
  */
 function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
-  const writers = [journal.pid, ...begunBy(journal)].filter((pid) => pid !== undefined);
+  const writers = [journal.pid, ...(journal.undo?.by ?? [])].filter((pid) => pid !== undefined);
   return [...filesOf(journal)].sort().flatMap((relPath) => {
     const isLeft = (name: string) =>
       writers.some((pid) => {

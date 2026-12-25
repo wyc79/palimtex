@@ -17,7 +17,7 @@ import {
   startSession,
   transact,
 } from '@palimtex/core';
-import { EditorBufferRegistry } from '../src/buffer-sync.js';
+import { type EditorBuffersFile, EditorBufferRegistry } from '../src/buffer-sync.js';
 import { buildOsDictationCommand } from '../src/dictation.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
@@ -52,6 +52,14 @@ describe('extension host pure core helpers (T2.1)', () => {
       blocked: true,
       dirtyPaths: [introRel],
     });
+
+    // Left by a program that has ended (it crashed), the note says nothing any more.
+    const note = path.join(dir, 'palimtex', 'state', 'editor-buffers.json');
+    const written = JSON.parse(fs.readFileSync(note, 'utf8')) as EditorBuffersFile;
+    expect(written.writtenBy).toMatchObject({ pid: process.pid });
+    const left = { ...written, writtenBy: { ...written.writtenBy, pid: 999_999 } };
+    fs.writeFileSync(note, JSON.stringify(left));
+    expect(checkUnsavedBuffers(dir, [introRel])).toEqual({ blocked: false, dirtyPaths: [] });
 
     registry.markClean(introRel, 'saved content');
     expect(checkUnsavedBuffers(dir, [introRel])).toEqual({

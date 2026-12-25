@@ -70,6 +70,7 @@ import {
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
+  settingsNotMadeAgain,
   updateProjectRoot,
   discoverRootTex,
   createComment,
@@ -885,8 +886,11 @@ export function createProgram(): Command {
           // Keep the recorded root when discovery cannot decide.
         }
 
+        const settingsProblem = settingsNotMadeAgain(root);
+
         return {
           rootDir: root,
+          ...(settingsProblem ? { settingsProblem } : {}),
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
           layout: layoutStatus(root),
@@ -2182,16 +2186,29 @@ export function createProgram(): Command {
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const transaction = recoverIncompleteTransaction(root);
-        const renderFolderMove = recoverRenderFolderMove(root, {
-          kind: 'system',
-          name: 'palimtex-recover',
-        });
-        const pendingRenderFolderMove = getPendingRenderFolderMove(root);
-        return {
-          ...transaction,
-          ...(renderFolderMove ? { renderFolderMove } : {}),
-          ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
-        };
+        try {
+          const renderFolderMove = recoverRenderFolderMove(root, {
+            kind: 'system',
+            name: 'palimtex-recover',
+          });
+          const pendingRenderFolderMove = getPendingRenderFolderMove(root);
+          return {
+            ...transaction,
+            ...(renderFolderMove ? { renderFolderMove } : {}),
+            ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
+          };
+        } catch (error) {
+          if (!transaction.action) throw error;
+          // What was done about the accept is told all the same.
+          const why =
+            error instanceof LockError
+              ? 'a PDF is being built'
+              : errorMessage(error).replace(/\.$/, '');
+          return {
+            ...transaction,
+            message: `${transaction.message} Whether a move of the PDF folder was left unfinished could not be looked at (${why}): run “palimtex recover” again later for that.`,
+          };
+        }
       }),
     );
 
