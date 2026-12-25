@@ -287,6 +287,29 @@ describe('a file being saved', () => {
     }
   });
 
+  it('in place, is cut only when it got shorter: a cut that comes late could end somebody else’s text', async () => {
+    fs.chmodSync(dir, 0o555);
+    const { open } = fs.promises;
+    const cuts: number[] = [];
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const cut = handle.truncate.bind(handle);
+      vi.spyOn(handle, 'truncate').mockImplementation(async (length) => {
+        cuts.push(length!);
+        await cut(length);
+      });
+      return handle;
+    });
+    for (const [text, cut] of [
+      [`${TEXT}And more.\n`, []],
+      [`${TEXT}And less.\n`, []],
+      ['Short.\n', [7]],
+    ] as const) {
+      expect((await save(text))?.raw).toBe(text);
+      expect([onDisk(), cuts.splice(0)]).toEqual([text, cut]);
+    }
+  });
+
   it('in place, when a part is in the file and the drive then fails, has the old text again', async () => {
     fs.chmodSync(dir, 0o555);
     const { open } = fs.promises;

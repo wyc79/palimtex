@@ -7,7 +7,6 @@ import * as path from 'node:path';
 import {
   documentsOfFile,
   hasProjectConfig,
-  isContained,
   keepFileText,
   localClock,
   toPosix,
@@ -40,12 +39,15 @@ function shortened(name: string): string {
   return `${start}…${end}`;
 }
 
-/** The project whose versions hold this file, when the window's left side lists one of them. */
+/**
+ * The project whose versions hold this file, when the window's left side lists one of them: never
+ * for a file outside the window's folder, whose documents it does not show.
+ */
 async function projectListing(
   file: string,
   folder: string | undefined,
 ): Promise<string | undefined> {
-  if (!folder || !isContained(folder, file)) return undefined;
+  if (!folder) return undefined;
   const root = projectRootIn(folder, file);
   if (!hasProjectConfig(root)) return undefined;
   const files = folderReader(folder);
