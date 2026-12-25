@@ -172,7 +172,7 @@
       });
 
       scenario(
-        'KF-D133 v9: with the view in front and nothing in it clicked, ⌘Z and ⌘A act on the text',
+        'KF-D133 v9: with the view in front and nothing in it clicked, ⌘Z, ⌘Y and ⌘A act on the text',
         async () => {
           await open();
           await select('kettle', { after: true });
@@ -180,8 +180,18 @@
           await settled();
           document.activeElement.blur();
           check(document.activeElement === document.body, 'something still has the focus');
-          check(await press('z'), '⌘Z was left to the menu');
-          await isText(START, 'after ⌘Z');
+          for (const [key, shift, expected] of [
+            ['z', false, START],
+            ['y', false, typed],
+            ['z', false, START],
+            ['z', true, typed],
+            ['z', false, START],
+          ]) {
+            document.activeElement.blur();
+            const name = `${shift ? '⇧' : ''}⌘${key.toUpperCase()}`;
+            check(await press(key, shift), `${name} was left to the menu`);
+            await isText(expected, `after ${name}`);
+          }
           document.activeElement.blur();
           check(await press('a'), '⌘A was left to the menu');
           const { anchorNode, focusNode } = getSelection();
