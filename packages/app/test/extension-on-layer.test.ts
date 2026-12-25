@@ -10,7 +10,7 @@ import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
-import { Position, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
+import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
 import {
   HostMethods,
@@ -205,6 +205,99 @@ describe('the extension on the app layer', () => {
     send({ type: 'edit.applyOps', ops: [lost], editId: 4 });
     expect(await edited(4)).toBe('The slow redkettle boiled.\n');
     expect(messages.at(-1)).toMatchObject({ severity: 'error' });
+  }, 60_000);
+
+  /** A paper open in Document View, Editing, and what its view sends for a change. */
+  async function editingView(name: string, start: string) {
+    const at = path.join(folder, name);
+    fs.writeFileSync(at, start);
+    const uri = Uri.file(at);
+    await workbench.request(HostMethods.openEditor, { uri: uriToDto(uri) });
+    const { id } = (await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) =>
+        (p.placement as { customEditorUri?: { path: string } }).customEditorUri?.path === uri.path,
+    )) as { id: string };
+    const send = (message: unknown) =>
+      workbench.notify(HostMethods.webviewMessage, { id, message });
+    send({ type: 'ready' });
+    await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === id);
+    let editId = 0;
+    return {
+      uri,
+      doc: await services.documents.open(uri),
+      /** Send `changes` made on `text` and wait for the answer; the text as the view has it then. */
+      async edit(text: string, ...changes: [string, string][]) {
+        editId += 1;
+        const ops = changes.map(([words, now]) => {
+          const from = text.indexOf(words);
+          return makeOp(text, name, from, from + words.length, now, 'replace');
+        });
+        send({ type: 'edit.applyOps', ops, editId });
+        await waitForNote(WorkbenchMethods.webviewPost, (p) => {
+          const message = p.message as { type: string; editId?: number };
+          return p.id === id && message.type === 'document.load' && message.editId === editId;
+        });
+        return applyOps(text, ops);
+      },
+    };
+  }
+
+  it('KF-D133 v46: an edit made before a change by others was heard of lands around that change', async () => {
+    const start = 'The slow kettle boiled.\r\n\r\nThe timer was red.\r\n';
+    const { uri, doc, edit } = await editingView('shared.tex', start);
+    const byOthers = async (words: string, now: string) => {
+      const from = doc.getText().indexOf(words);
+      const change = new WorkspaceEdit();
+      change.replace(
+        uri,
+        new Range(doc.positionAt(from), doc.positionAt(from + words.length)),
+        now,
+      );
+      await services.documents.applyEdit(change);
+    };
+
+    // The words right beside it, and a paragraph before it, are other ones by the time it comes.
+    let shown = await edit(start, ['kettle', 'pot']);
+    expect(doc.getText()).toBe(shown);
+    await byOthers('slow', 'very slow');
+    await byOthers('The', 'New.\r\n\r\nThe');
+    shown = await edit(shown, ['pot', 'kettle'], ['red', 'green']);
+    expect(doc.getText()).toBe(
+      'New.\r\n\r\nThe very slow kettle boiled.\r\n\r\nThe timer was green.\r\n',
+    );
+    // And the next, made on what the view shows, which is no text the file ever had.
+    shown = await edit(shown, ['boiled', 'sang']);
+    expect(doc.getText()).toContain('The very slow kettle sang.');
+    // The same words changed by both: refused, and the file is as the others left it.
+    await byOthers('sang', 'rang');
+    const before = doc.getText();
+    await edit(shown, ['sang', 'hummed']);
+    expect(doc.getText()).toBe(before);
+    expect(messages.at(-1)).toMatchObject({ severity: 'error' });
+  }, 60_000);
+
+  it('KF-D133 v55: the unsaved mark while ⌘Z and ⌘Y in Editing go through saves', async () => {
+    const start = 'The slow kettle boiled.\n';
+    const { doc, edit } = await editingView('saved.tex', start);
+    const once = await edit(start, ['slow', 'old']);
+    await services.documents.save(doc);
+    const twice = await edit(once, ['boiled', 'sang']);
+    expect(doc.isDirty).toBe(true);
+    await services.documents.save(doc);
+    expect(doc.isDirty).toBe(false);
+    // As the view sends them for ⌘Z, ⌘Z, ⌘Y and ⌘Y.
+    const steps: [string, string, boolean][] = [
+      ['sang', 'boiled', true],
+      ['old', 'slow', true],
+      ['slow', 'old', true],
+      ['boiled', 'sang', false],
+    ];
+    let shown = twice;
+    for (const [words, now, unsaved] of steps) {
+      shown = await edit(shown, [words, now]);
+      expect([doc.getText(), doc.isDirty]).toEqual([shown, unsaved]);
+    }
   }, 60_000);
 
   it('opens the source as a text editor on the same document', async () => {

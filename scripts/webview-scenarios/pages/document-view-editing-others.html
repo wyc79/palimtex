@@ -1,0 +1,231 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        compose,
+        editor,
+        host,
+        isText,
+        load,
+        open,
+        others,
+        press,
+        save,
+        select,
+        settled,
+        shownText,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // Editing mode while the file is saved, changed by others and written in with an input
+      // method (KF D133): ⌘Z goes back through saves and takes back only the person's own
+      // changes. Real keys; a host that answers late. Invented content only.
+      await wait(300);
+      const typed = START.replace('kettle', 'kettle in the corner');
+      const [FIRST] = START.split('\n');
+
+      scenario('KF-D133 v39: ⌘Z goes back through saves, and ⌘Y forward again', async () => {
+        await open();
+        await select('kettle', { after: true });
+        await type(' in the corner');
+        await save();
+        await select('noon');
+        await press('b');
+        await save();
+        const both = typed.replace('noon', '\\textbf{noon}');
+        await isText(both, 'typed, saved, bold, saved');
+        await press('z');
+        await isText(typed, 'back through the second save');
+        await save();
+        await press('z');
+        await isText(START, 'back through all of them');
+        await press('y');
+        await isText(typed, '⌘Y');
+        await save();
+        await press('y');
+        await isText(both, '⌘Y again, after a save');
+      });
+
+      scenario(
+        'KF-D133 v40: changes by others in several places at once leave one’s own undoable around them',
+        async () => {
+          await open();
+          await select('slow');
+          await type('old');
+          await settled();
+          await select('timed');
+          await press('i');
+          await settled();
+          await press('z');
+          await settled();
+          // A pull: the words before and after both changes are other ones now.
+          await others((text) =>
+            text.replace('The', 'One').replace('noon', 'midnight').replace('person', 'two people'),
+          );
+          const mine = START.replace('slow', 'old');
+          const theirs = (text) =>
+            text.replace('The', 'One').replace('noon', 'midnight').replace('person', 'two people');
+          await isText(theirs(mine), 'the pull is shown');
+          await press('y');
+          await isText(theirs(mine).replace('timed', '\\emph{timed}'), '⌘Y after the pull');
+          await press('z');
+          await press('z');
+          await isText(theirs(START), '⌘Z twice');
+          await press('z');
+          await isText(theirs(START), 'a ⌘Z too many');
+        },
+      );
+
+      scenario(
+        'KF-D133 v41: ⌘Z pressed after an accept, before its text has come, is kept',
+        async () => {
+          await open();
+          await select('noon', { after: true });
+          await type(' sharp');
+          await settled();
+          // Accepted in the review list: the file has it, this view has not heard yet.
+          const accepted = (text) => text.replace('The slow', 'The very slow');
+          host.text = accepted(host.text);
+          await press('z');
+          load();
+          await isText(accepted(START), 'both are in');
+          await press('y');
+          await isText(accepted(START.replace('noon', 'noon sharp')), '⌘Y');
+        },
+      );
+
+      scenario(
+        'KF-D133 v42: words from an input method one after the other, with a slow host, arrive whole and in order',
+        async () => {
+          for (const delay of [20, 150, 300]) {
+            await open();
+            host.delay = delay;
+            await select('kettle', { after: true });
+            await compose(
+              [
+                ['shu', '\u4e66'],
+                ['ben', '\u672c'],
+                ['hao', '\u597d'],
+                ['kan', '\u770b'],
+              ],
+              35,
+            );
+            const all = START.replace('kettle', 'kettle\u4e66\u672c\u597d\u770b');
+            await isText(all, `a host ${delay} ms late`);
+            host.delay = 20;
+            for (let i = 0; i < 4 && host.text !== START; i++) {
+              await press('z');
+              await settled();
+            }
+            await isText(START, '⌘Z until nothing is left of it');
+          }
+        },
+      );
+
+      scenario(
+        'KF-D133 v43: the text sent again while the first edit is on its way takes no letter',
+        async () => {
+          await open();
+          host.delay = 120;
+          await select('kettle', { after: true });
+          await type('a');
+          load(); // A suggestion was settled: the text as it was, from before the first edit.
+          await type('b', 20);
+          await wait(150);
+          await type('c');
+          await isText(START.replace('kettle', 'kettleabc'), 'typed');
+        },
+      );
+
+      scenario('KF-D133 v44: Enter and typing in a file with Windows line endings', async () => {
+        const windows = START.replace(/\n/g, '\r\n');
+        await open(windows);
+        host.delay = 120;
+        await select('noon.', { after: true });
+        await pressKey('Enter');
+        await type('Then it was quiet.');
+        await settled();
+        const expected = windows.replace('noon.', 'noon.\r\n\r\nThen it was quiet.');
+        check(host.text === expected, `the file has ${visible(host.text)}`);
+        check(host.refused === 0, `${host.refused} edits refused`);
+        for (let i = 0; i < 3 && host.text !== windows; i++) {
+          await press('z');
+          await settled();
+        }
+        check(host.text === windows, `after ⌘Z: ${visible(host.text)}`);
+        check(shownText().startsWith(FIRST), shownText());
+      });
+
+      scenario(
+        'KF-D133 v45: what others write while a word is being composed does not cut into it',
+        async () => {
+          await open();
+          await select('kettle', { after: true });
+          const composing = compose([['shuben', '\u4e66\u672c']], 60);
+          await wait(150);
+          await others((text) => text.replace('The', 'One'));
+          await composing;
+          await isText(START.replace('kettle', 'kettle\u4e66\u672c').replace('The', 'One'), 'both');
+          await press('z');
+          await isText(START.replace('The', 'One'), 'after ⌘Z');
+          check(editor().querySelectorAll('p').length === 2, 'the page has other paragraphs');
+        },
+      );
+
+      scenario(
+        'KF-D133 v47: the cursor and what is selected stay where they are when the text comes back',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          await type(' Then it sang.', 12);
+          await isText(START.replace('noon.', 'noon. Then it sang.'), 'typed at a paragraph’s end');
+          await open();
+          await select('noon');
+          await press('b');
+          await settled();
+          await press('i');
+          await isText(
+            START.replace('noon', '\\textbf{\\emph{noon}}'),
+            '⌘B, then ⌘I for the same words',
+          );
+          await press('z');
+          await press('z');
+          await isText(START, '⌘Z twice');
+          await open();
+          await select('timed', { after: true });
+          await type(' and');
+          await others((text) => `A first paragraph by a co-author.\n\n${text}`);
+          await type(' noted');
+          await settled();
+          const expected = `A first paragraph by a co-author.\n\n${START}`.replace(
+            'timed',
+            'timed and noted',
+          );
+          check(host.text === expected, `after a pull above the cursor: ${visible(host.text)}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

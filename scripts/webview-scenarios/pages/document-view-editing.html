@@ -16,168 +16,30 @@
     <script src="scenario-kit.js"></script>
     <script>
       Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
-      // Presses the view left alone reach here: in the app the window and then the menu get them.
-      window.__left = [];
-      window.addEventListener('keydown', (ev) => {
-        if (ev.metaKey && !ev.defaultPrevented)
-          window.__left.push((ev.shiftKey ? 'shift+' : '') + ev.key.toLowerCase());
-      });
     </script>
     <script type="module" src="webview-doc.js"></script>
     <script type="module">
+      import {
+        START,
+        host,
+        load,
+        settled,
+        editor,
+        shownText,
+        open,
+        select,
+        type,
+        press,
+        compose,
+        clipboard,
+        visible,
+        isText,
+      } from './editing-host.js';
+
       // Document View in Editing mode with a host that applies each edit to its own copy of the
       // file and sends the text back, as the extension does, a little later: the basic keys
       // (KF D133). A key is pressed on whatever has the focus. Invented content only.
       await wait(300);
-      const FILE = 'kettle.tex';
-      const host = { text: '', delay: 20, refuse: false, refused: 0, editId: undefined };
-      const load = () => {
-        window.postMessage(
-          {
-            type: 'document.load',
-            relPath: FILE,
-            text: host.text,
-            baseSha256: String(host.text.length),
-            mode: 'editing',
-            viewMode: 'redline',
-            outline: [],
-            comments: [],
-            revisions: [],
-            latexIndex: {
-              bibEntries: [
-                {
-                  key: 'amber2020kettle',
-                  entryType: 'article',
-                  title: 'Kettles and their corners',
-                  author: 'Amber, A.',
-                  shortAuthor: 'Amber',
-                  year: '2020',
-                  venue: 'Invented Letters',
-                  bibFile: 'refs.bib',
-                  registered: true,
-                  hasDuplicateKey: false,
-                  duplicateFiles: [],
-                },
-              ],
-              registeredBibFiles: ['refs.bib'],
-              unregisteredBibFiles: [],
-              duplicateKeys: {},
-              labels: [],
-              packages: { packages: [], citationPackage: 'standard', citationStyle: 'numeric' },
-            },
-            ...(host.editId === undefined ? {} : { editId: host.editId }),
-          },
-          '*',
-        );
-      };
-      let read = 0;
-      let queue = Promise.resolve();
-      /** The host reads each edit in turn; one that does not fit its text is refused. */
-      const serve = () => {
-        const edits = posted('edit.applyOps');
-        for (; read < edits.length; read += 1) {
-          const { ops, editId } = edits[read];
-          queue = queue.then(async () => {
-            await wait(host.delay);
-            const fits = ops.every(
-              (op) =>
-                host.text.slice(op.from, op.to) === op.expectedOriginal &&
-                host.text.slice(0, op.from).endsWith(op.contextPrefix) &&
-                host.text.slice(op.to).startsWith(op.contextSuffix),
-            );
-            if (fits && !host.refuse) {
-              for (const op of [...ops].sort((a, b) => b.from - a.from))
-                host.text = host.text.slice(0, op.from) + op.replacement + host.text.slice(op.to);
-            } else host.refused += 1;
-            host.editId = editId;
-            load();
-          });
-        }
-      };
-      setInterval(serve, 5);
-      const settled = async () => {
-        await wait(30);
-        await queue;
-        await wait(host.delay + 80);
-        await queue;
-      };
-
-      const editor = () => document.querySelector('.ProseMirror');
-      const shownText = () => editor().textContent;
-      const START = [
-        'The slow kettle boiled over at noon.',
-        '',
-        'Every station was timed \\emph{twice} by the same person.',
-        '',
-      ].join('\n');
-      const open = async (text = START) => {
-        await settled();
-        clearPosted();
-        read = 0;
-        host.editId = undefined;
-        host.refuse = false;
-        host.refused = 0;
-        host.delay = 20;
-        // Another file first: what was done to the last one is not this one's.
-        host.text = 'Nothing yet.\n';
-        load();
-        await wait(60);
-        host.text = text;
-        load();
-        await wait(250);
-      };
-      const select = async (words, how = {}) => {
-        editor().focus();
-        const walker = document.createTreeWalker(editor(), NodeFilter.SHOW_TEXT);
-        for (let node; (node = walker.nextNode());) {
-          const at = node.data.indexOf(words);
-          if (at < 0) continue;
-          const sel = getSelection();
-          if (how.after) sel.collapse(node, at + words.length);
-          else sel.setBaseAndExtent(node, at, node, at + words.length);
-          await wait(60);
-          return;
-        }
-        throw new Error(`not in the text: ${words}`);
-      };
-      const type = async (words, gap = 15) => {
-        for (const letter of words) {
-          document.execCommand('insertText', false, letter);
-          if (gap) await wait(gap);
-        }
-      };
-      /** Press a key with ⌘ where the focus is; false when the view left it to the window. */
-      const press = async (key, shift = false) => {
-        const event = new KeyboardEvent('keydown', {
-          key,
-          code: `Key${key.toUpperCase()}`,
-          keyCode: key.toUpperCase().charCodeAt(0),
-          metaKey: true,
-          shiftKey: shift,
-          bubbles: true,
-          cancelable: true,
-        });
-        document.activeElement.dispatchEvent(event);
-        await wait(20);
-        return event.defaultPrevented;
-      };
-      const clipboard = (kind, words) => {
-        const data = new DataTransfer();
-        if (words !== undefined) data.setData('text/plain', words);
-        editor().dispatchEvent(
-          new ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true }),
-        );
-        return data;
-      };
-      const visible = (text) => JSON.stringify(text);
-      /** The file (once the host has answered) and the page both say so. */
-      const isText = async (expected, when) => {
-        await settled();
-        check(host.text === expected, `${when}: the file has ${visible(host.text)}`);
-        const words = expected.split('\n')[0].replace(/\\(textbf|emph|underline)\{(.*?)\}/g, '$2');
-        check(shownText().startsWith(words), `${when}: the page shows ${visible(shownText())}`);
-        check(host.refused === 0, `${when}: ${host.refused} edits refused`);
-      };
       const typed = START.replace('kettle', 'kettle in the corner');
 
       scenario('KF-D133 v1: ⌘Z takes back what was typed, ⌘Y and ⇧⌘Z bring it back', async () => {
@@ -370,51 +232,43 @@
       );
 
       scenario(
-        'KF-D133 v31: VS Code’s own command for a key pressed here, however late, takes back nothing more',
+        'KF-D133 v31: a key the text takes does not reach the window, where VS Code would answer it with its own command too',
         async () => {
-          const command = async (name) => {
-            window.postMessage({ type: 'editor.command', command: name }, '*');
-            await wait(30);
-          };
           await open();
           await select('kettle', { after: true });
           await type(' in the corner');
           await select('noon');
-          await press('b');
-          await settled();
+          window.__reachedWindow.length = 0;
+          for (const key of ['b', 'i', 'u', 'z', 'z', 'y', 'z']) {
+            await press(key);
+            await settled();
+          }
+          await press('z', true);
           await press('z');
-          await wait(300);
-          await command('undo');
-          await isText(typed, '⌘Z once');
-          await press('y');
-          await wait(300);
-          await command('redo');
-          await press('z');
-          await press('z');
-          await wait(300);
-          await command('undo');
-          await command('undo');
-          await isText(START, '⌘Z twice');
-          await wait(1100);
-          await press('y');
-          await press('y');
-          await wait(1100);
-          // One nobody pressed here (Undo in the toolbar’s place, a command run by name).
-          await command('undo');
-          await isText(typed, 'the command alone');
+          const reached = window.__reachedWindow.map(({ key }) => key).join(' ');
+          check(reached === '', `the window heard ${reached}`);
+          await isText(typed.replace('noon', '\\textbf{noon}'), 'one step for each key');
+          // One nobody pressed here (a command run by name in VS Code): one step.
+          for (const [command, after] of [
+            ['undo', typed],
+            ['undo', START],
+            ['redo', typed],
+          ]) {
+            window.postMessage({ type: 'editor.command', command }, '*');
+            await isText(after, `the command ${command}`);
+          }
+          // A key the text has no use for goes on to the window.
+          await press('j');
+          check(window.__reachedWindow.length === 1, 'the window did not hear ⌘J');
         },
       );
 
       scenario(
-        'KF-D133 v16: words from an input method are saved at once and taken back',
+        'KF-D133 v16: a word from an input method is saved at once and taken back',
         async () => {
           await open();
           await select('kettle', { after: true });
-          const compose = (kind) =>
-            editor().dispatchEvent(new CompositionEvent(kind, { bubbles: true, data: '' }));
-          compose('compositionstart');
-          await type('\u4e66');
-          compose('compositionend');
+          await compose([['shu', '\u4e66']], 30);
           await isText(START.replace('kettle', 'kettle\u4e66'), 'put in');
           await press('z');
           await isText(START, 'after ⌘Z');
@@ -428,9 +282,7 @@
         await settled();
         await type('\\');
         for (const key of ['c', 'i', 't', 'e', 'Enter']) {
-          document.activeElement.dispatchEvent(
-            new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
-          );
+          await pressKey(key);
           await wait(60);
         }
         document.querySelector('.palimtex-picker-item-title').click();
@@ -471,7 +323,7 @@
           const raw = editor().querySelector('.palimtex-math-raw-editor');
           raw.focus();
           raw.setSelectionRange(raw.value.indexOf('4') + 1, raw.value.indexOf('4') + 1);
-          document.execCommand('insertText', false, '2');
+          await type('2');
           button(editor(), 'Show Preview').click();
           await settled();
           const equation = text.replace('t = 4', 't = 42');
@@ -487,7 +339,7 @@
           );
           label.focus();
           label.setSelectionRange(label.value.length, label.value.length);
-          document.execCommand('insertText', false, '-old');
+          await type('-old');
           await wait(30);
           button(editor(), 'Apply Figure').click();
           await settled();

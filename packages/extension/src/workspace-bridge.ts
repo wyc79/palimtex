@@ -1,8 +1,13 @@
 import {
   OpError,
   type SourceOp,
+  applyTextChanges,
+  changesAfter,
   checkRevisionsAgainstDisk,
+  makeOp,
   offsetToLineCol,
+  sha256,
+  textChanges,
   validateOp,
 } from '@palimtex/core';
 
@@ -45,6 +50,41 @@ export function sourceOpsToLineColEdits(text: string, ops: SourceOp[]): LineColE
       newText: op.replacement,
     };
   });
+}
+
+/** As many as can be on their way at once: each text sent and each edit made adds one. */
+const TEXTS_KEPT = 20;
+
+/**
+ * The texts a view had lately. An edit says which one it was made on; others may have changed the
+ * file since (a suggestion accepted, a pull), and it is placed around what they did (KF D133).
+ */
+export class ViewTexts {
+  private readonly byHash = new Map<string, string>();
+
+  add(text: string): void {
+    this.byHash.set(sha256(text), text);
+    if (this.byHash.size > TEXTS_KEPT) this.byHash.delete(this.byHash.keys().next().value!);
+  }
+
+  /** `ops` in the text as it is now. */
+  placed(ops: SourceOp[], live: string): SourceOp[] {
+    const made = this.byHash.get(ops[0]?.baseSha256 ?? '');
+    if (made === undefined) return ops;
+    const mine = ops
+      .map((op) => ({ from: op.from, removed: op.expectedOriginal, inserted: op.replacement }))
+      .sort((a, b) => a.from - b.from);
+    this.add(applyTextChanges(made, mine));
+    if (made === live) return ops;
+    const now = changesAfter(mine, textChanges(made, live));
+    if (!now) {
+      const words = 'The words this changes were edited meanwhile. Nothing was changed.';
+      throw new OpError('expected_mismatch', words);
+    }
+    return now.map(({ from, removed, inserted }) =>
+      makeOp(live, ops[0]!.relPath, from, from + removed.length, inserted, 'replace'),
+    );
+  }
 }
 
 /**

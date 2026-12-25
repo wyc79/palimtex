@@ -97,7 +97,11 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { launchAgentForRequest } from './agent-launch.js';
-import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
+import {
+  ViewTexts,
+  reconcileExternalTextChange,
+  sourceOpsToLineColEdits,
+} from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
@@ -324,6 +328,8 @@ interface DocumentViewEntry {
   loaded?: boolean;
   /** The view's last `edit.applyOps` that the text was changed by, or that was refused. */
   editId?: number;
+  /** What its edits are made on. */
+  texts: ViewTexts;
 }
 
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
@@ -460,6 +466,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const { projectRoot, document, mode, viewMode, editId } = entry;
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
+    entry.texts.add(text);
     let state: ProjectedState;
     try {
       state = knownState ?? readCurrentState(projectRoot);
@@ -598,6 +605,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       mode,
       viewMode,
       posting: Promise.resolve(),
+      texts: new ViewTexts(),
     };
     this.webviews.add(record);
 
@@ -613,7 +621,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       applying = editId;
       try {
         const wsEdit = new vscode.WorkspaceEdit();
-        for (const edit of sourceOpsToLineColEdits(document.getText(), ops)) {
+        const live = document.getText();
+        for (const edit of sourceOpsToLineColEdits(live, record.texts.placed(ops, live))) {
           wsEdit.replace(
             document.uri,
             new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),

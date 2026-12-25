@@ -1,0 +1,161 @@
+/**
+ * A stand-in for the extension host beside Document View in Editing mode, for the pages that need
+ * one: it applies each edit to its own copy of the file, in turn, and sends the text back a little
+ * later (`host.delay`), saves, and has the file changed by others, as the extension does. Typing,
+ * keys and words from an input method are real ones (scenario-kit.js). Load after the kit.
+ */
+import { rebaseOp } from '/core/source/ops.js';
+
+const { check, clearPosted, composeWord, posted, pressKey, typeKeys, wait } = window;
+
+export const FILE = 'kettle.tex';
+export const START = [
+  'The slow kettle boiled over at noon.',
+  '',
+  'Every station was timed \\emph{twice} by the same person.',
+  '',
+].join('\n');
+export const host = { text: '', delay: 20, refuse: false, refused: 0, editId: undefined };
+
+export const load = () => {
+  window.postMessage(
+    {
+      type: 'document.load',
+      relPath: FILE,
+      text: host.text,
+      baseSha256: String(host.text.length),
+      mode: 'editing',
+      viewMode: 'redline',
+      outline: [],
+      comments: [],
+      revisions: [],
+      latexIndex: {
+        bibEntries: [
+          {
+            key: 'amber2020kettle',
+            entryType: 'article',
+            title: 'Kettles and their corners',
+            author: 'Amber, A.',
+            shortAuthor: 'Amber',
+            year: '2020',
+            venue: 'Invented Letters',
+            bibFile: 'refs.bib',
+            registered: true,
+            hasDuplicateKey: false,
+            duplicateFiles: [],
+          },
+        ],
+        registeredBibFiles: ['refs.bib'],
+        unregisteredBibFiles: [],
+        duplicateKeys: {},
+        labels: [],
+        packages: { packages: [], citationPackage: 'standard', citationStyle: 'numeric' },
+      },
+      ...(host.editId === undefined ? {} : { editId: host.editId }),
+    },
+    '*',
+  );
+};
+let read = 0;
+let queue = Promise.resolve();
+/** The host reads each edit in turn; one that does not fit its text is refused. */
+const serve = () => {
+  const edits = posted('edit.applyOps');
+  for (; read < edits.length; read += 1) {
+    const { ops, editId } = edits[read];
+    queue = queue.then(async () => {
+      await wait(host.delay);
+      const now = host.refuse ? [undefined] : ops.map((op) => rebaseOp(host.text, op).op);
+      if (now.every(Boolean)) {
+        // A file has one kind of line ending: what is put in gets it too.
+        const eol = host.text.includes('\r\n') ? '\r\n' : '\n';
+        for (const op of now.sort((a, b) => b.from - a.from))
+          host.text =
+            host.text.slice(0, op.from) +
+            op.replacement.replace(/\r?\n/g, eol) +
+            host.text.slice(op.to);
+      } else host.refused += 1;
+      host.editId = editId;
+      load();
+    });
+  }
+};
+setInterval(serve, 5);
+export const settled = async () => {
+  await wait(30);
+  await queue;
+  await wait(host.delay + 80);
+  await queue;
+};
+/** Saved: the text is the same, and VS Code says it changed all the same (its unsaved mark). */
+export const save = async () => {
+  await settled();
+  load();
+  await wait(40);
+};
+/** A co-author's change, or an accepted suggestion: the file is another text now. */
+export const others = async (change) => {
+  host.text = change(host.text);
+  load();
+  await wait(80);
+};
+
+export const editor = () => document.querySelector('.ProseMirror');
+export const shownText = () => editor().textContent;
+export const open = async (text = START) => {
+  await settled();
+  clearPosted();
+  read = 0;
+  host.refuse = false;
+  host.refused = 0;
+  host.delay = 20;
+  // Another file first: what was done to the last one is not this one's.
+  host.text = 'Nothing yet.\n';
+  load();
+  await wait(60);
+  host.text = text;
+  load();
+  await wait(250);
+};
+export const select = async (words, how = {}) => {
+  editor().focus();
+  const walker = document.createTreeWalker(editor(), NodeFilter.SHOW_TEXT);
+  for (let node; (node = walker.nextNode());) {
+    const at = node.data.indexOf(words);
+    if (at < 0) continue;
+    const sel = getSelection();
+    if (how.after) sel.collapse(node, at + words.length);
+    else sel.setBaseAndExtent(node, at, node, at + words.length);
+    await wait(60);
+    return;
+  }
+  throw new Error(`not in the text: ${words}`);
+};
+export const type = typeKeys;
+/** Press a key with ⌘ where the focus is; false when the view left it to the window. */
+export const press = async (key, shift = false) => {
+  const taken = await pressKey(key, { mod: true, shift });
+  await wait(20);
+  return taken;
+};
+/** Words from an input method, one after the other at speed: `[letters, word]` each. */
+export const compose = async (words, gap = 0) => {
+  for (const [letters, word] of words) await composeWord(letters, word, gap);
+};
+export const clipboard = (kind, words) => {
+  const data = new DataTransfer();
+  if (words !== undefined) data.setData('text/plain', words);
+  editor().dispatchEvent(
+    new ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true }),
+  );
+  return data;
+};
+export const visible = (text) => JSON.stringify(text);
+/** The file (once the host has answered) and the page both say so. */
+export const isText = async (expected, when) => {
+  await settled();
+  check(host.text === expected, `${when}: the file has ${visible(host.text)}`);
+  const words = expected.split('\n')[0].replace(/\\(textbf|emph|underline)\{|\}/g, '');
+  check(shownText().startsWith(words), `${when}: the page shows ${visible(shownText())}`);
+  check(host.refused === 0, `${when}: ${host.refused} edits refused`);
+};

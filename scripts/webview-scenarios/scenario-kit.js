@@ -25,6 +25,76 @@ window.button = (root, text) =>
 window.check = (condition, detail) => {
   if (!condition) throw new Error(detail);
 };
+// --- Real input, through DevTools (the runner answers): what the browser does with it included.
+
+const answered = new Map();
+let asked = 0;
+window.__devtoolsDone = (id) => {
+  answered.get(id)?.();
+  answered.delete(id);
+};
+const devtools = (method, params) =>
+  new Promise((resolve) => {
+    asked += 1;
+    answered.set(asked, resolve);
+    window.__devtools(JSON.stringify({ id: asked, method, params }));
+  });
+let lastKey;
+window.addEventListener('keydown', (ev) => (lastKey = ev), true);
+/** Shortcuts the page let through to its window: VS Code and the app take them from there. */
+window.__reachedWindow = [];
+window.addEventListener('keydown', (ev) => {
+  if (ev.metaKey || ev.ctrlKey) window.__reachedWindow.push(ev.key.toLowerCase());
+});
+/** What the Edit menu does with a shortcut the page leaves (copying is left out: it would use this computer's clipboard). */
+const MENU = { z: 'undo', 'shift+z': 'redo', a: 'selectAll' };
+const VIRTUAL = { Enter: 13, Escape: 27, Backspace: 8, End: 35, ' ': 32 };
+/**
+ * Press a key as a person does, on whatever has the focus; `mods`: `mod` (⌘, or Ctrl elsewhere),
+ * `shift`. True when the page took it (nothing else gets it then).
+ */
+window.pressKey = async (key, mods = {}) => {
+  const mac = /Mac/.test(navigator.platform);
+  const shift = Boolean(mods.shift);
+  const params = {
+    key: shift && key.length === 1 ? key.toUpperCase() : key,
+    code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key,
+    windowsVirtualKeyCode:
+      VIRTUAL[key] ?? (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0),
+    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0),
+  };
+  const text = mods.mod ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
+  const command = mods.mod && MENU[(shift ? 'shift+' : '') + key.toLowerCase()];
+  await devtools('Input.dispatchKeyEvent', {
+    ...params,
+    type: text ? 'keyDown' : 'rawKeyDown',
+    ...(text ? { text } : {}),
+    ...(command ? { commands: [command] } : {}),
+  });
+  const taken = lastKey.defaultPrevented;
+  await devtools('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
+  return taken;
+};
+/** Type words key by key, `gap` ms apart. */
+window.typeKeys = async (words, gap = 0) => {
+  for (const key of words) {
+    await window.pressKey(key);
+    if (gap) await window.wait(gap);
+  }
+};
+/**
+ * One word from an input method (Chinese, Japanese): its letters shown in the text while it is
+ * composed, then the word put in for them.
+ */
+window.composeWord = async (letters, word, gap = 0) => {
+  for (let i = 1; i <= letters.length; i++) {
+    const text = letters.slice(0, i);
+    await devtools('Input.imeSetComposition', { text, selectionStart: i, selectionEnd: i });
+    if (gap) await window.wait(gap);
+  }
+  await devtools('Input.insertText', { text: word });
+};
+
 window.finish = async () => {
   for (const { name, fn } of queue) {
     try {

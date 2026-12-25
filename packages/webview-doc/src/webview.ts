@@ -15,19 +15,26 @@ import { ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
 import type { Comment, LatexProjectIndex, Revision, SourceOp } from '@palimtex/core';
 import {
+  EditHistory,
+  type TextChange,
   anchorSpan,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   errorMessage,
   findIncludeGraphics,
   formatCitationDisplay,
   isActionableComment,
   isActiveRevision,
   isProposedRevision,
+  joinInsertions,
   makeOp,
+  placeAfter,
   parseCitationCommand,
   parseReferenceCommand,
   rebaseOp,
   sha256Pure,
+  textChanges,
   tokenizeInline,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
@@ -64,13 +71,6 @@ import {
   toggleUnderlineCommand,
 } from './editing.js';
 import { createClipboardPlugin } from './copied-text.js';
-import {
-  EditHistory,
-  applyChange,
-  changeBetween,
-  joinInsertions,
-  type TextChange,
-} from './direct-edits.js';
 import { makeUpdateFigureOp } from './figures.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
 import { chosenAfter, litDecorations } from './lit.js';
@@ -138,6 +138,16 @@ import {
 /** Letters typed or deleted: undone together with those just before (KF D133). */
 const isTyping = (tr: Transaction): boolean =>
   !tr.getMeta('uiEvent') && tr.steps.every((step) => step instanceof ReplaceStep);
+
+/** Where the last of `changes` ends in the text they make: the cursor is put there. */
+const endOfChanges = (changes: readonly TextChange[]): number =>
+  changes.reduce(
+    ({ grown }, { from, removed, inserted }) => ({
+      end: from + grown + inserted.length,
+      grown: grown + inserted.length - removed.length,
+    }),
+    { end: 0, grown: 0 },
+  ).end;
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
@@ -1552,33 +1562,42 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   // Editing mode (KF D133). `currentSource` is the text the page was drawn from; `sentText` the
   // same with the person's edits since, all sent to the host and not all back from it yet.
-  const editHistory = new EditHistory();
+  let editHistory = new EditHistory();
   let sentText: string | null = null;
   let lastEditId = 0;
 
-  const sendEdit = (change: TextChange, asOps?: SourceOp[]) => {
+  const sendEdit = (changes: readonly TextChange[]) => {
     const text = sentText ?? currentSource;
-    const { from, removed, inserted } = change;
-    const kind = !removed ? 'insert' : !inserted ? 'delete' : 'replace';
-    const op = () => makeOp(text, currentRelPath, from, from + removed.length, inserted, kind);
-    // The page was drawn from the text these were made on, or else they are one change on what
-    // the edits before them leave.
-    const ops = sentText === null && asOps ? asOps : [op()];
-    sentText = applyChange(text, change);
+    const ops = changes.map(({ from, removed, inserted }) => {
+      const kind = !removed ? 'insert' : !inserted ? 'delete' : 'replace';
+      return makeOp(text, currentRelPath, from, from + removed.length, inserted, kind);
+    });
+    sentText = applyTextChanges(text, changes);
     lastEditId += 1;
     vscode?.postMessage({ type: 'edit.applyOps', ops, editId: lastEditId });
   };
 
+  /** Line breaks as the file has them: the editor makes its own, whatever the file's are. */
+  const asInFile = (latex: string): string =>
+    currentSource.includes('\r\n') ? latex.replace(/\r?\n/g, '\r\n') : latex;
+
   /** What was typed (or formatted, pasted, cut) in the text since the last edit was sent. */
+  const unsentChanges = (): TextChange[] => {
+    const ops = joinInsertions(
+      diffProjectedBlocksToSourceOps(currentSource, currentRelPath, currentProj, view.state.doc),
+    ).map((op) => ({ ...op, replacement: asInFile(op.replacement) }));
+    return textChanges(sentText ?? currentSource, applyOps(currentSource, ops));
+  };
+
+  const makeEdit = (changes: readonly TextChange[], typing: boolean) => {
+    if (changes.length === 0) return;
+    editHistory = editHistory.record(changes, { typing, at: Date.now() });
+    sendEdit(changes);
+  };
+
   const sendTypedEdits = (typing: boolean) => {
     try {
-      const ops = joinInsertions(
-        diffProjectedBlocksToSourceOps(currentSource, currentRelPath, currentProj, view.state.doc),
-      );
-      const change = changeBetween(sentText ?? currentSource, applyOps(currentSource, ops));
-      if (!change) return;
-      editHistory.record(change, { typing, at: Date.now() });
-      sendEdit(change, ops);
+      makeEdit(unsentChanges(), typing);
     } catch (error) {
       // Not to be left on the page as if it were in the file.
       showErrorBanner(error);
@@ -1588,11 +1607,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   /** Show the text as the edits sent leave it, before it is back from the host. */
-  const drawSentText = (cursor: number) => {
+  const drawSentText = (changes: readonly TextChange[]) => {
     if (sentText === null) return;
     currentSource = sentText;
     currentBaseSha256 = sha256Pure(currentSource);
-    rebuildEditorView(cursor);
+    rebuildEditorView(endOfChanges(changes));
     view.dispatch(view.state.tr.scrollIntoView());
   };
 
@@ -1603,12 +1622,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
       showErrorBanner('The words this changes were edited meanwhile. Nothing was changed.');
       return;
     }
-    const { from, expectedOriginal: removed, replacement: inserted } = placed;
+    const { from, expectedOriginal: removed } = placed;
+    const inserted = asInFile(placed.replacement);
     if (removed === inserted) return;
-    const change = { from, removed, inserted };
-    editHistory.record(change, { typing: false, at: Date.now() });
-    sendEdit(change);
-    drawSentText(from + inserted.length);
+    const changes = [{ from, removed, inserted }];
+    makeEdit(changes, false);
+    drawSentText(changes);
   };
 
   /** ⌘Z and ⌘Y in the text: one change taken back, or brought back. */
@@ -1620,10 +1639,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
         (tr) => view.dispatch(tr),
       );
     } else if (currentMode === 'editing') {
-      const change = editHistory[step]();
-      if (!change) return;
-      sendEdit(change);
-      drawSentText(change.from + change.inserted.length);
+      const done = editHistory[step]();
+      if (!done) return;
+      editHistory = done.history;
+      sendEdit(done.changes);
+      drawSentText(done.changes);
     }
   };
 
@@ -2363,25 +2383,27 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }),
   ];
 
+  const showsSameWords = (a: PMNode, b: PMNode): boolean => {
+    const words = (doc: PMNode) => doc.textBetween(0, doc.content.size, '\n', '\ufffc');
+    return a.content.size === b.content.size && words(a) === words(b);
+  };
+
   /** The text the view shows its suggestions in, while undo can go back in it. */
   let suggestingIn: { relPath: string; source: string } | null = null;
+
+  /** Where the cursor is in the text the page was drawn from. */
+  const cursorInSource = (): number | undefined => {
+    if (!currentRelPath) return undefined;
+    const { from, to } = view.state.selection;
+    const { doc } = view.state;
+    return resolveSelectionToSourceRange(currentProj, currentSource, currentRelPath, from, to, doc)
+      ?.to;
+  };
 
   const rebuildEditorView = (targetSourceOffset?: number) => {
     const prevScrollTop = editorPane.scrollTop;
     const hadFocus = view.hasFocus();
-    let desiredSourceOffset = targetSourceOffset;
-    if (desiredSourceOffset === undefined && currentRelPath && !currentProj.isEmptyPlaceholder) {
-      const sel = view.state.selection;
-      const mapped = resolveSelectionToSourceRange(
-        currentProj,
-        currentSource,
-        currentRelPath,
-        sel.from,
-        sel.to,
-        view.state.doc,
-      );
-      if (mapped) desiredSourceOffset = mapped.to;
-    }
+    let desiredSourceOffset = targetSourceOffset ?? cursorInSource();
 
     currentProj = projectLatexToDoc(currentSource);
     let initialDoc = currentProj.doc;
@@ -2424,6 +2446,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
           plugins: createPlugins(),
         });
     if (redrawn) desiredSourceOffset = targetSourceOffset;
+    else if (targetSourceOffset === undefined && showsSameWords(view.state.doc, nextState.doc)) {
+      // An edit back from the host: what was selected stays selected, wherever that is.
+      const { anchor, head } = view.state.selection;
+      const { doc } = nextState;
+      const selection = TextSelection.between(doc.resolve(anchor), doc.resolve(head));
+      nextState = nextState.apply(nextState.tr.setSelection(selection));
+      desiredSourceOffset = undefined;
+    }
 
     if (desiredSourceOffset !== undefined && !currentProj.isEmptyPlaceholder) {
       const pmTarget = resolveSourceRangeToPmRange(
@@ -2479,7 +2509,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
     return nextHydrated;
   };
 
+  /** What was suggested in the text is stored once nothing was typed for a second. */
+  const suggestSoon = () => {
+    draftBadge.textContent = 'Suggesting draft...';
+    draftBadge.style.display = 'inline-block';
+    if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
+    suggestFlushTimer = setTimeout(flushSuggestingNow, 1000);
+  };
+
   const flushSuggestingNow = () => {
+    // Half a word is no suggestion: it is stored after it is done.
+    if (ime.composing) return;
     if (suggestFlushTimer) {
       clearTimeout(suggestFlushTimer);
       suggestFlushTimer = null;
@@ -2942,12 +2982,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
         } else {
           imeCompStartPos = null;
         }
-        // Words put in by an input method change nothing more when they are done: sent now.
-        if (currentMode === 'editing') {
-          setTimeout(() => {
-            if (currentMode === 'editing' && !ime.composing) sendTypedEdits(true);
-          }, 30);
-        }
+        // Once the word is in the text: it is sent, and what the host said meanwhile is read.
+        setTimeout(() => {
+          // The next word has begun: both are sent when that one is done.
+          if (ime.composing) return;
+          if (currentMode === 'suggesting') suggestSoon();
+          for (const msg of heldWhileComposing.splice(0)) receive(msg);
+          if (currentMode === 'editing') sendTypedEdits(true);
+        });
         return false;
       },
     },
@@ -2967,14 +3009,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
       if (effectiveTr.docChanged && !ime.composing && !view.composing) {
         if (currentMode === 'editing') {
-          sendTypedEdits(isTyping(effectiveTr));
+          // What came while a word was composed is read first: this is sent after it.
+          if (heldWhileComposing.length === 0) sendTypedEdits(isTyping(effectiveTr));
         } else if (currentMode === 'suggesting' && !effectiveTr.getMeta(trackChangesPatchMetaKey)) {
-          draftBadge.textContent = 'Suggesting draft...';
-          draftBadge.style.display = 'inline-block';
-          if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
-          suggestFlushTimer = setTimeout(() => {
-            flushSuggestingNow();
-          }, 1000);
+          suggestSoon();
         }
       }
 
@@ -3336,49 +3374,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
     return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
   };
 
-  /**
-   * Keys the text took here, by when. VS Code sends its own command for each of them as well,
-   * later when it is busy: one command for each press is not run again (KF D133).
-   */
-  const pressedHere: Partial<Record<EditorCommandName, number[]>> = {};
-  const commandOf = (e: KeyboardEvent): EditorCommandName | null => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey) return null;
+  const isEditorCommandKey = (e: KeyboardEvent): boolean => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
     const key = e.key.toLowerCase();
-    if (key === 'z') return e.shiftKey ? 'redo' : 'undo';
-    if (e.shiftKey) return null;
-    if (key === 'b') return 'toggleBold';
-    if (key === 'i') return 'toggleItalic';
-    if (key === 'u') return 'toggleUnderline';
-    return key === 'y' ? 'redo' : null;
+    return key === 'z' || (!e.shiftKey && ['b', 'i', 'u', 'y'].includes(key));
   };
-  const notePress = (e: KeyboardEvent) => {
-    const cmd = commandOf(e);
-    if (cmd) (pressedHere[cmd] ??= []).push(Date.now());
-  };
-  const isForPress = (cmd: EditorCommandName): boolean => {
-    const recent = (pressedHere[cmd] ?? []).filter((at) => Date.now() - at < 1000);
-    pressedHere[cmd] = recent.slice(1);
-    return recent.length > 0;
-  };
-
-  editorHost.addEventListener(
-    'keydown',
-    (e: KeyboardEvent) => {
-      if (!isTextInputFocused()) notePress(e);
-    },
-    true,
-  );
 
   // The view is in front and the cursor is in no text (a section was just chosen in the
   // Contents, or a button pressed): these keys are for the paper's (KF D133).
   const textKeys = keydownHandler({ ...historyKeys, 'Mod-a': selectAll });
   document.addEventListener('keydown', (ev) => {
     const at = ev.target instanceof HTMLElement ? ev.target : null;
-    if (ev.defaultPrevented || at?.isContentEditable || at?.closest('input, textarea')) return;
-    if (!textKeys(view, ev)) return;
-    if (!at || !editorHost.contains(at)) notePress(ev);
-    ev.preventDefault();
-    view.focus();
+    const inText = at?.isContentEditable || at?.closest('input, textarea');
+    if (!ev.defaultPrevented && !inText && textKeys(view, ev)) {
+      ev.preventDefault();
+      view.focus();
+    }
+    // Done here: VS Code hears the keys that reach the window and would send its own command
+    // for this one as well, which would take back a second change.
+    if (ev.defaultPrevented && isEditorCommandKey(ev)) ev.stopPropagation();
   });
 
   const runEditorCommand = (cmd: EditorCommandName, fromHost: boolean) => {
@@ -3393,7 +3407,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         return;
       }
-      if (isForPress(cmd)) return;
     }
 
     switch (cmd) {
@@ -3430,21 +3443,41 @@ export function mountDocumentWebview(container: HTMLElement): void {
     runEditorCommand('redo', false);
   });
 
+  /** Drawing the text anew would cut a word being composed in two: read when it is done. */
+  const heldWhileComposing: HostToWebviewMessage[] = [];
   window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
+    if (ime.composing || heldWhileComposing.length > 0) heldWhileComposing.push(event.data);
+    else receive(event.data);
+  });
+
+  const receive = (msg: HostToWebviewMessage) => {
     try {
-      const msg = event.data;
       if (!msg) return;
       if (msg.type === 'document.load') {
+        const sameFile = msg.relPath === currentRelPath;
         // A text from before the last edit sent from here: the one after it is on its way.
-        if (msg.relPath === currentRelPath && msg.editId !== undefined && msg.editId < lastEditId)
+        if (sameFile && (msg.editId ?? 0) < lastEditId) return;
+        const theirs = sameFile ? textChanges(sentText ?? currentSource, msg.text) : [];
+        // A word that was being composed when the text changed: in its place in the new one.
+        const typed = sameFile && currentMode === 'editing' ? unsentChanges() : [];
+        const typedAfter = changesAfter(typed, theirs);
+        if (!typedAfter) {
+          sendTypedEdits(true);
           return;
-        const edited = sentText ?? currentSource;
-        sentText = null;
-        if (msg.relPath !== currentRelPath) editHistory.clear();
-        else {
-          const elsewhere = changeBetween(edited, msg.text);
-          if (elsewhere) editHistory.follow(elsewhere);
         }
+        let cursor: number | undefined;
+        if (!sameFile) editHistory = new EditHistory();
+        else if (theirs.length > 0) {
+          editHistory = editHistory.follow(theirs);
+          if (sentText !== null && typed.length === 0) {
+            // Drawn with what was typed since, which the cursor's place is counted in.
+            currentSource = sentText;
+            rebuildEditorView();
+          }
+          const at = cursorInSource();
+          if (at !== undefined) cursor = placeAfter(at, theirs);
+        }
+        sentText = null;
         const openBefore =
           keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
@@ -3490,7 +3523,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         draftBadge.style.display = 'none';
         initSuggestingController();
-        rebuildEditorView();
+        rebuildEditorView(cursor);
+        if (typedAfter.length > 0) {
+          makeEdit(typedAfter, true);
+          drawSentText(typedAfter);
+        }
         hidePopover();
         placeDocDrafts(openBefore);
       } else if (msg.type === 'drafts.load') {
@@ -3665,7 +3702,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     } catch (err) {
       showErrorBanner(err);
     }
-  });
+  };
 
   vscode?.postMessage({ type: 'ready' });
 }
