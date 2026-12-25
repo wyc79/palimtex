@@ -4,9 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import * as fc from 'fast-check';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LockError,
+  type EventActor,
   type PalimtexEvent,
   canonicalJson,
   createComment,
@@ -34,6 +36,7 @@ function makeTempProject(): string {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   while (tempDirs.length > 0) {
     const d = tempDirs.pop()!;
     fs.rmSync(d, { recursive: true, force: true });
@@ -446,4 +449,199 @@ describe('event log, locking, and state projector', () => {
     const projected = projectState(events);
     expect(projected.comments.size).toBe(2);
   });
+});
+
+describe('the order of a history kept in several files, when a clock was wrong', () => {
+  const START = Date.parse('2026-06-01T10:00:00.000Z');
+  const MINUTE = 60_000;
+  const YEAR = 365 * 24 * 60 * MINUTE;
+  const person = (name: string): EventActor => ({ kind: 'human', name });
+  const [ann, ben, cara] = ['ann', 'ben', 'cara'].map(person) as [
+    EventActor,
+    EventActor,
+    EventActor,
+  ];
+
+  /** An entry written when the writer's clock says `clock` minutes past ten. */
+  function writes(root: string, clock: number, actor: EventActor) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START + clock * MINUTE);
+    const put = (type: string, payload: Record<string, unknown>) =>
+      void transact(root, actor, () => [{ type, payload }], { historyMode: 'per-user' });
+    return {
+      comment: () => {
+        let commentId = '';
+        const at = new Date().toISOString();
+        transact(
+          root,
+          actor,
+          (state) => {
+            commentId = nextId(state, 'comment');
+            const comment = {
+              ...{ commentId, body: `Comment ${commentId}`, author: actor, status: 'open' },
+              ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
+              anchor: { anchorId: nextId(state, 'anchor'), historical: {}, current: {} },
+              ...{ createdAt: at, updatedAt: at },
+            };
+            return [{ type: 'comment.created', payload: { comment } }];
+          },
+          { historyMode: 'per-user' },
+        );
+        return commentId;
+      },
+      suggestion: (commentIds: string[] = []) => {
+        let revisionId = '';
+        const at = new Date().toISOString();
+        transact(
+          root,
+          actor,
+          (state) => {
+            const batchId = nextId(state, 'batch');
+            revisionId = nextId(state, 'revision');
+            const batch = { batchId, name: batchId, status: 'open', revisionIds: [revisionId] };
+            const revision = {
+              ...{ revisionId, batchId, commentIds, status: 'pending', explanation: revisionId },
+              ...{ createdAt: at, updatedAt: at },
+            };
+            return [
+              { type: 'batch.created', payload: { batch } },
+              { type: 'revision.proposed', payload: { revision } },
+            ];
+          },
+          { historyMode: 'per-user' },
+        );
+        return revisionId;
+      },
+      reply: (commentId: string) =>
+        put('comment.replied', { commentId, reply: { replyId: `REP-${commentId}-${clock}` } }),
+      resolve: (commentId: string) =>
+        put('comment.status_changed', { commentId, status: 'resolved' }),
+      reopen: (commentId: string) => put('comment.reopened', { commentId }),
+      accept: (revisionId: string) => put('revision.accepted', { revisionId }),
+      conflict: (revisionId: string) => put('revision.conflicted', { revisionId }),
+    };
+  }
+
+  /** The order by each entry's time alone, as versions before this one read. */
+  const byTime = (events: readonly PalimtexEvent[]) =>
+    [...events].sort(
+      (a, b) =>
+        a.at.localeCompare(b.at) ||
+        (a.streamId ?? '').localeCompare(b.streamId ?? '') ||
+        a.seq - b.seq ||
+        a.eventId.localeCompare(b.eventId),
+    );
+
+  /** Entries about a thing that is not there yet when they are read: nobody sees them. */
+  function notShown(events: readonly PalimtexEvent[]): string[] {
+    const there = new Set<unknown>();
+    return events.flatMap(({ eventId, payload }) => {
+      const { comment, batch, revision } = payload as Record<string, Record<string, unknown>>;
+      const about = [payload.commentId, payload.revisionId, revision?.batchId].concat(
+        (revision?.commentIds as string[]) ?? [],
+      );
+      const missing = about.some((id) => id !== undefined && !there.has(id));
+      there.add(comment?.commentId).add(batch?.batchId).add(revision?.revisionId);
+      return missing ? [eventId] : [];
+    });
+  }
+
+  it('shows a reply to what somebody wrote after an entry of theirs that was dated too late', () => {
+    const root = makeTempProject();
+    writes(root, 5, ann).comment(); // On a laptop whose clock is five minutes ahead.
+    const second = writes(root, 1, ann).comment();
+    writes(root, 3, ben).reply(second);
+    writes(root, 4, ben).resolve(second);
+    const state = projectState(readEvents(root).events);
+    expect(state.comments.get(second)).toMatchObject({ status: 'resolved', replies: [{}] });
+  });
+
+  it('shows what is decided after an entry dated a year ahead, on things from before it and after it', () => {
+    const root = makeTempProject();
+    const earlier = writes(root, 0, ann).comment();
+    const before = writes(root, 1, ann).suggestion();
+    writes(root, 2 + YEAR / MINUTE, ann).comment();
+    const after = writes(root, 3, ann).suggestion();
+    writes(root, 4, ann).conflict(before);
+    writes(root, 5, ann).resolve(earlier);
+    // Others, and later than all of that: theirs is the last word.
+    writes(root, 6, ben).accept(before);
+    writes(root, 7, ben).accept(after);
+    writes(root, 8, cara).reopen(earlier);
+    const state = projectState(readEvents(root).events);
+    expect(state.revisions.get(before)!.status).toBe('accepted');
+    expect(state.revisions.get(after)!.status).toBe('accepted');
+    expect(state.comments.get(earlier)!.status).toBe('reopened');
+  });
+
+  it('shows a reply to a comment by somebody whose clock is ahead all the time', () => {
+    const root = makeTempProject();
+    const comment = writes(root, 20, ann).comment();
+    writes(root, 4, ben).reply(comment);
+    writes(root, 24, ann).reply(comment);
+    writes(root, 6, ben).resolve(comment);
+    const state = projectState(readEvents(root).events);
+    expect(state.comments.get(comment)).toMatchObject({ replies: [{}, {}], status: 'resolved' });
+  });
+
+  for (const [name, wrong] of [
+    ['right', fc.constant(0)],
+    [
+      'sometimes behind',
+      fc.oneof(
+        { weight: 5, arbitrary: fc.constant(0) },
+        fc.nat(20).map((m) => -m),
+      ),
+    ],
+    ['sometimes ahead', fc.oneof({ weight: 5, arbitrary: fc.constant(0) }, fc.nat(20))],
+    [
+      'far off now and then',
+      fc.oneof(
+        { weight: 12, arbitrary: fc.constant(0) },
+        fc.constantFrom(-1, 1).map((n) => (n * YEAR) / MINUTE),
+      ),
+    ],
+  ] as const) {
+    it(`with clocks ${name}: every entry is shown, and the history stays whole`, () => {
+      const step = fc.record({
+        who: fc.constantFrom(ann, ben, cara),
+        what: fc.constantFrom(
+          'comment',
+          'suggestion',
+          'reply',
+          'resolve',
+          'reopen',
+          'accept',
+          'conflict',
+        ),
+        which: fc.nat(100),
+        wrong,
+      });
+      fc.assert(
+        fc.property(fc.array(step, { minLength: 5, maxLength: 30 }), (steps) => {
+          const root = makeTempProject();
+          const comments: string[] = [];
+          const suggestions: string[] = [];
+          steps.forEach(({ who, what, which, wrong: off }, index) => {
+            const write = writes(root, index + off, who);
+            const comment = comments[which % Math.max(1, comments.length)];
+            const suggestion = suggestions[which % Math.max(1, suggestions.length)];
+            if (what === 'comment' || !comment) comments.push(write.comment());
+            else if (what === 'suggestion') suggestions.push(write.suggestion([comment]));
+            else if (what === 'accept' || what === 'conflict') {
+              if (suggestion) write[what](suggestion);
+            } else write[what](comment);
+          });
+          const { events } = readEvents(root);
+          const old = byTime(events);
+          expect(notShown(events)).toEqual([]);
+          // Each file's entries are in the order they were written.
+          expect(verifyChain(events)).toEqual({ ok: true });
+          if (name === 'right') expect(events.map((e) => e.hash)).toEqual(old.map((e) => e.hash));
+          fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        }),
+        { numRuns: 40, seed: 31 },
+      );
+    });
+  }
 });

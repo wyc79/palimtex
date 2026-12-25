@@ -23,6 +23,7 @@ import { isActiveRevision, isClosedComment } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { inOrder } from './order.js';
 
 export type EventType =
   | 'project.initialized'
@@ -519,27 +520,6 @@ export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTa
   }
 
   return { events: inOrder([...dedup.values()]), truncatedTail };
-}
-
-/**
- * Entries of several files in one order: by time, but never before an earlier entry of their own
- * file (`events` has each file's in its order). A clock that went back so moves nothing before
- * what it is about once there is a second file.
- */
-function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
-  const latest = new Map<string, string>();
-  const placed = events.map((event, index) => {
-    const stream = event.streamId ?? '';
-    const before = latest.get(stream);
-    const at = before !== undefined && before > event.at ? before : event.at;
-    latest.set(stream, at);
-    return { event, stream, at, index };
-  });
-  return placed
-    .sort(
-      (a, b) => a.at.localeCompare(b.at) || a.stream.localeCompare(b.stream) || a.index - b.index,
-    )
-    .map(({ event }) => event);
 }
 
 /**
