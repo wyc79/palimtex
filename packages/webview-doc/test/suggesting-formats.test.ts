@@ -114,27 +114,33 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     }
   });
 
-  it.each<[string, (view: Suggesting) => Suggesting]>([
-    ['Enter over some words', (v) => v.selectFrom('imed twice', 6).enter()],
+  it.each<[string, (view: Suggesting) => Suggesting, string]>([
+    ['Enter over some words', (v) => v.selectFrom('imed twice', 6).enter(), 'Every st'],
     [
-      'Enter over words after pasted paragraphs',
-      (v) => v.before('The slow').paste('One', 'two').selectFrom(' loudly', 7).enter(),
+      'Enter over the last words after pasted paragraphs',
+      (v) => v.before('The slow').paste('One', 'two').across('ery', '.').enter(),
+      'One',
     ],
-    ['Enter twice in one paragraph', (v) => v.selectFrom(' loudly', 7).enter().after('T').enter()],
+    [
+      'Enter over the last words and at the start',
+      (v) => v.across('oudly', '.').enter().after('T').enter(),
+      'T',
+    ],
     [
       'two paragraphs joined, and cut there again over some words',
       (v) => v.before('Every').backspace().selectFrom('oudly', 6).enter(),
+      'The slow',
     ],
     [
       'two paragraphs joined, and Enter before them',
       (v) => v.before('Every').backspace().before('The slow').enter(),
+      'The slow',
     ],
-  ])('⌘Z of what was typed after %s leaves that in the text', (_name, act) => {
+  ])('⌘Z of what was typed after %s leaves that in the text', (_name, act, where) => {
     const view = act(new Suggesting(FORMATTED));
     const { paragraphs } = view;
-    view.before(paragraphs.find((words) => words)!.slice(0, 8)).type('x y');
-    expect(view.undo().over).toBe('');
-    expect(view.paragraphs.filter(Boolean)).toEqual(paragraphs.filter(Boolean));
+    expect(view.before(where).type('x y').undo().over).toBe('');
+    expect(view.paragraphs).toEqual(paragraphs);
     check(view);
   });
 
