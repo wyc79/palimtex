@@ -87,6 +87,7 @@ type ReadText = (absFile: string) => string;
 
 /** The pictures a webview can draw; a figure that is a PDF is named instead. */
 const DRAWN_PICTURE = /\.(png|jpe?g|gif|svg|webp)$/i;
+const PICTURE = /\.(png|jpe?g|gif|svg|webp|pdf|e?ps|tiff?|bmp|ico)$/i;
 
 function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
   if (comment.externalPdfProvenance) return 'external_pdf';
@@ -369,7 +370,15 @@ function toSidebarRevision(
     diffPreview,
     changes: revisionChanges(rev),
     ...(rev.assetOps.length > 0
-      ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
+      ? {
+          assetFiles: rev.assetOps.map((aop) => ({
+            relPath: aop.targetRelPath,
+            kind: aop.kind,
+            ...(waits && aop.kind === 'replace_asset' && !PICTURE.test(aop.targetRelPath)
+              ? { whole: true as const }
+              : {}),
+          })),
+        }
       : {}),
     ...(newPictures.length > 0 ? { newPictures } : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),

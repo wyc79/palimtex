@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   type AcceptBeforeSending,
@@ -15,6 +16,7 @@ import {
   commentsAnsweredBy,
   errorMessage,
   finishAnsweredComments,
+  isContained,
   planAcceptBeforeSending,
   plural,
   readCurrentState,
@@ -151,10 +153,11 @@ function acceptAll(
   try {
     return acceptRevisions(projectRoot, actor, revisionIds, { reason: REASON });
   } catch (error) {
-    const { syscall, code } = error as NodeJS.ErrnoException;
+    const { syscall, code, path: file = '' } = error as NodeJS.ErrnoException;
     if (syscall === undefined) throw error;
+    const inHistory = isContained(path.join(projectRoot, 'palimtex'), file);
     throw new Error(
-      `The suggestions could not be accepted: a file of the paper, or the folder it is in, cannot be written (${code}). Nothing was sent to the agent. Make it writable, then accept again.`,
+      `The suggestions could not be accepted: ${inHistory ? 'the history of the paper, in its palimtex folder,' : 'a file of the paper, or the folder it is in,'} cannot be written (${code}). Nothing was sent to the agent. Make it writable, then accept again.`,
       { cause: error },
     );
   }

@@ -25,6 +25,7 @@ import {
 } from './calm-list.js';
 import {
   type CardAction,
+  WHOLE_FILE,
   actionButton,
   drawCalmComment,
   drawCalmRevision,
@@ -1594,6 +1595,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         .map((file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`)
         .join(', ')}${rev.groupId ? ' · accepted together with its group' : ''}`;
       rBox.appendChild(files);
+      if (rev.assetFiles.some((file) => file.whole)) {
+        const note = document.createElement('div');
+        note.className = 'ptx-sb-meta';
+        note.textContent = WHOLE_FILE;
+        rBox.appendChild(note);
+      }
     }
     if (rev.diffPreview) {
       const pre = document.createElement('pre');

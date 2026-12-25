@@ -260,6 +260,48 @@
         },
       );
 
+      scenario(
+        'T28: a table that waits as a whole file says what accepting does, a picture does not',
+        async () => {
+          const revision = (id, file) => ({
+            revisionId: id,
+            batchId: 'BATCH-001',
+            status: 'pending',
+            explanation: 'Made anew.',
+            commentIds: [],
+            citedHistoryIds: [],
+            verificationFindings: [],
+            diffPreview: '',
+            changes: [],
+            assetFiles: [{ kind: 'replace_asset', ...file }],
+            updatedAt: '2026-12-01T00:00:00Z',
+            documents: ['src/article.tex'],
+          });
+          const batch = {
+            batchId: 'BATCH-001',
+            name: 'Tables',
+            origin: 'agent_structured',
+            provenance: { author: 'agent', createdAt: '2026-12-01T00:00:00Z' },
+            status: 'open',
+          };
+          const words =
+            'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+          for (const [file, says] of [
+            [{ relPath: 'plots/table.csv', whole: true }, true],
+            [{ relPath: 'figures/results.png' }, false],
+          ]) {
+            const pendingBatches = [{ ...batch, revisions: [revision('REV-001', file)] }];
+            window.postMessage(
+              { type: 'sidebar.snapshot', snapshot: { ...snapshot, pendingBatches } },
+              '*',
+            );
+            await wait(50);
+            check(body.textContent.includes(file.relPath), `${file.relPath} is not named`);
+            check(body.textContent.includes(words) === says, body.textContent);
+          }
+        },
+      );
+
       await finish();
     </script>
   </body>

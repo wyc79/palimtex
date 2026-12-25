@@ -353,6 +353,10 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
   });
 }
 
+/** On the card of a table or a text that waits as a whole file (T28). */
+export const WHOLE_FILE =
+  'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+
 /** Fills a suggestion's card, pending or settled: its change in the paper's words, then why. */
 export function drawCalmRevision(
   card: HTMLElement,
@@ -401,6 +405,7 @@ export function drawCalmRevision(
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
+    if (file.whole) line('ptx-sb-notice', WHOLE_FILE);
   }
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
   if (corrected) {

@@ -19,6 +19,7 @@ import {
   rejectRevision,
   renderPdfAsync,
   setProjectRoots,
+  stageAsset,
   transact,
 } from '@palimtex/core';
 import {
@@ -35,6 +36,7 @@ import { runBulkReview } from '../src/bulk-review.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { acceptBeforeSending } from '../src/send-accept.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
+import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 import type { SidebarSnapshot } from '../src/sidebar/protocol.js';
 import { openSidebar } from './support/sidebar-view.js';
 import { type RecordingPanel, resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
@@ -279,6 +281,33 @@ describe('the review list on a paper that is not UTF-8', () => {
     expect(save).not.toHaveBeenCalled();
     expect(everyFile(dir)).toEqual(before);
     expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
+  });
+});
+
+describe('a table that waits as a whole file', () => {
+  it('is marked for its card, a picture is not, and neither once it is decided', () => {
+    const { dir } = paper('utf8');
+    const waits = (file: string, now: string) => {
+      const made = path.join(dir, `made-${path.basename(file)}`);
+      fs.writeFileSync(path.join(dir, file), 'old');
+      fs.writeFileSync(made, now);
+      const assetOps = [stageAsset(dir, made, file, 'replace_asset')];
+      return proposeRevisions(dir, agent, { revisions: [{ assetOps, explanation: 'made anew' }] })
+        .revisions[0]!.revisionId;
+    };
+    const ids = [waits('data.csv', 'a;1\n'), waits('photo.png', 'another')];
+    const files = () =>
+      ids.map((id) => {
+        const { pendingBatches, historicalRevisions } = buildSidebarSnapshot(dir);
+        const all = [...pendingBatches.flatMap((batch) => batch.revisions), ...historicalRevisions];
+        return all.find((rev) => rev.revisionId === id)?.assetFiles;
+      });
+    expect(files()).toEqual([
+      [{ relPath: 'data.csv', kind: 'replace_asset', whole: true }],
+      [{ relPath: 'photo.png', kind: 'replace_asset' }],
+    ]);
+    rejectRevision(dir, { kind: 'human', name: 'Pat' }, ids[0]!);
+    expect(files()[0]?.[0]).not.toHaveProperty('whole');
   });
 });
 
@@ -597,6 +626,21 @@ describe('Accept and Send with suggestions on two documents', () => {
     expect(await accepted.send()).toBe(true);
     expect(accepted.words()).toEqual(['The first text.', 'The second text.']);
     expect(accepted.compiled).toEqual(['main.tex', 'supp/second.tex']);
+  });
+
+  it('a history that cannot be written: that is said, and not that a file of the paper cannot', async () => {
+    const { dir, send, compiled } = twoDocuments();
+    const folder = path.join(dir, 'palimtex');
+    const closed = fs
+      .readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
+      .map((entry) => path.join(entry.parentPath, entry.name));
+    for (const file of closed) fs.chmodSync(file, 0o444);
+    const sent = send().then(String, (error: Error) => error.message);
+    const said = await sent.finally(() => closed.forEach((file) => fs.chmodSync(file, 0o644)));
+    expect(said).toMatch(/history of the paper/);
+    expect(said).not.toMatch(/a file of the paper|EACCES:|permission denied, open/);
+    expect(compiled).toEqual([]);
   });
 
   it('a file that cannot be written: why is said in words, and nothing is sent or compiled', async () => {

@@ -180,8 +180,11 @@ export interface SidebarRevisionItem {
   diffPreview: string;
   /** Its change in each place: the text it takes out and the text it puts in. */
   changes: Array<{ relPath: string; removed: string; inserted: string }>;
-  /** Figure/binary files this revision adds or replaces (shown on the card, P3). */
-  assetFiles?: Array<{ relPath: string; kind: string }>;
+  /**
+   * Figure/binary files this revision adds or replaces (shown on the card, P3). `whole`: a table or
+   * a text that waits as a file, so that accepting writes over what was changed in it since (T28).
+   */
+  assetFiles?: Array<{ relPath: string; kind: string; whole?: true }>;
   /**
    * The pictures a waiting one puts in, to draw on its card: where each would go, the stored copy
    * of it (both from the project's folder), and whether a picture is there now (KF D81).
