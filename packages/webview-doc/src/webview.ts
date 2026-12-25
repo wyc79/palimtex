@@ -53,7 +53,7 @@ import {
   undo,
 } from './editing.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
-import { chosenAfter } from './lit.js';
+import { chosenAfter, litDecorations } from './lit.js';
 import { createParameterPicker } from './parameter-picker.js';
 import {
   IMAGES_CHANGED_EVENT,
@@ -76,6 +76,7 @@ import {
   extractBalancedCommandArg,
   extractBalancedCommandArgSpan,
   parseLatexTable,
+  tableInBlock,
 } from './preview.js';
 import {
   type ProjectionResult,
@@ -95,7 +96,6 @@ import {
   type PreviewCommentRange,
   buildSuggestionDecorations,
   isDrawnRevision,
-  litDecorations,
 } from './structural-decorations.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
@@ -340,12 +340,7 @@ function createRawBlockNodeView(
   // 5. Equations, Tables, Multi-image Figures, or generic raw LaTeX
   dom.className = 'palimtex-raw-block';
   const previewKind = String(node.attrs.previewKind ?? 'raw');
-  const isTableCandidate =
-    previewKind === 'table' ||
-    envName.startsWith('table') ||
-    /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/.test(rawLatex);
-
-  let parsedTable: ParsedLatexTable | null = isTableCandidate ? parseLatexTable(rawLatex) : null;
+  let parsedTable: ParsedLatexTable | null = tableInBlock(previewKind, envName, rawLatex);
   let includedRelPath: string | null = null;
   let tableTargetRelPath = extras.getCurrentRelPath();
   let tableBaseOffset = sourceFrom;
@@ -2402,9 +2397,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const cellTo = st > sf ? st : rt;
         let hasAny = false;
         let hasActive = false;
-        const isLit = lit.some(
-          (span) => span.relPath === cellRel && span.to > cellFrom && span.from < cellTo,
-        );
 
         if (Number.isFinite(cellFrom) && Number.isFinite(cellTo) && cellTo > cellFrom) {
           for (const cmt of openComments) {
@@ -2433,7 +2425,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           isMath ? 'palimtex-math-block-commented-active' : 'palimtex-table-cell-commented-active',
           hasActive,
         );
-        cell.classList.toggle('palimtex-lit', isLit);
+        // An equation is lit as a block (`litDecorations`), a table's cells one by one here.
+        if (!isMath) {
+          const isLit = lit.some(
+            (span) => span.relPath === cellRel && span.to > cellFrom && span.from < cellTo,
+          );
+          cell.classList.toggle('palimtex-lit', isLit);
+        }
       });
   };
 

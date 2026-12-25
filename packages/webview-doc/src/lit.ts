@@ -1,4 +1,110 @@
+import type { Node as PMNode } from 'prosemirror-model';
+import { Decoration } from 'prosemirror-view';
+import { blankCommentsInText } from '@palimtex/core/browser';
+import { resolveSourceRangeToPmRange } from './popover.js';
+import { tableInBlock } from './preview.js';
+import {
+  type ProjectedBlockEntry,
+  type ProjectionResult,
+  captionBlockId,
+  inlineRuns,
+} from './projection.js';
 import type { LitPlace } from './protocol.js';
+
+interface Span {
+  from: number;
+  to: number;
+}
+
+const LIT = { class: 'palimtex-lit' };
+const blank = (text: string) => ' '.repeat(text.length);
+
+/** The part of a span in a block's words; undefined when the span is on none of them. */
+function wordsLit(
+  doc: PMNode,
+  proj: ProjectionResult,
+  entry: ProjectedBlockEntry,
+  span: Span,
+): Decoration | undefined {
+  const within = (at: number) => Math.min(Math.max(at, entry.contentFrom), entry.contentTo);
+  const mapped = resolveSourceRangeToPmRange(proj, within(span.from), within(span.to), doc);
+  if (!mapped) return undefined;
+  let shown = false;
+  doc.nodesBetween(mapped.from, mapped.to, (node) => {
+    shown ||= node.isInline;
+  });
+  if (shown) return Decoration.inline(mapped.from, mapped.to, LIT);
+  // Only on a command that is not drawn (`\emph{`, `\item`, `\section{`): the words beside it.
+  const { pos: to, nodeAfter } = doc.resolve(mapped.to);
+  if (nodeAfter) return Decoration.inline(to, to + nodeAfter.nodeSize, LIT);
+  const { pos: from, nodeBefore } = doc.resolve(mapped.from);
+  return nodeBefore ? Decoration.inline(from - nodeBefore.nodeSize, from, LIT) : undefined;
+}
+
+/**
+ * The source of a block without words of its own, blank where nothing of it is drawn from there:
+ * comments, labels, and the caption that has a block of its own.
+ */
+function drawnSource(node: PMNode, entry: ProjectedBlockEntry, caption: Span | undefined): string {
+  const { raw } = entry.block;
+  if (node.attrs.blockKind === 'comment') return raw;
+  const source = blankCommentsInText(raw).replace(/\\label\s*\{[^}]*\}/g, blank);
+  if (!caption) return source;
+  const [from, to] = [caption.from - entry.contentFrom, caption.to - entry.contentFrom];
+  return source.slice(0, from) + blank(source.slice(from, to)) + source.slice(to);
+}
+
+/** Whether a span (counted from the block) is on a cell of the table the block draws. */
+function isOnCell(node: PMNode, { from, to }: Span): boolean {
+  const { previewKind, envName, rawLatex } = node.attrs;
+  const table = tableInBlock(String(previewKind ?? ''), String(envName ?? ''), String(rawLatex));
+  return [...(table?.headerRows ?? []), ...(table?.bodyRows ?? [])].flat().some((cell) => {
+    const hasWords = cell.contentTo > cell.contentFrom;
+    return hasWords
+      ? to > cell.contentFrom && from < cell.contentTo
+      : to > cell.rawFrom && from < cell.rawTo;
+  });
+}
+
+/**
+ * Lights spans of the source (KF D127), block by block: the words of theirs in a block that has
+ * words, else the block, and its caption and the rest of a figure or table each for itself. The
+ * cells of a table are the view's to light, so a span on some of them lights no block. What is not
+ * drawn (a comment, a label) lights its block only when the span is on nothing else, so every span
+ * of a block lights something.
+ */
+export function litDecorations(
+  doc: PMNode,
+  proj: ProjectionResult,
+  spans: readonly Span[],
+): Decoration[] {
+  return spans.flatMap((span) => {
+    const lit: Decoration[] = [];
+    const undrawn: Decoration[] = [];
+    let cells = false;
+    doc.forEach((node, pos) => {
+      const id = String(node.attrs.blockId ?? '');
+      const entry = proj.entryById.get(id);
+      if (!entry) return;
+      const { from, to } = entry.command ?? { from: entry.contentFrom, to: entry.contentTo };
+      if (to <= span.from || from >= span.to) return;
+      const whole = Decoration.node(pos, pos + node.nodeSize, LIT);
+      const allOfIt = from >= span.from - 1 && to <= span.to + 2;
+      if (inlineRuns(node).length > 0) {
+        const onWords = span.from < entry.contentTo && span.to > entry.contentFrom;
+        const asBlock = entry.command && (allOfIt || !onWords);
+        lit.push((asBlock ? undefined : wordsLit(doc, proj, entry, span)) ?? whole);
+        return;
+      }
+      const inBlock = { from: Math.max(0, span.from - from), to: span.to - from };
+      const drawn = drawnSource(node, entry, proj.entryById.get(captionBlockId(id))?.command);
+      if (!drawn.slice(inBlock.from, inBlock.to).trim()) undrawn.push(whole);
+      else if (!allOfIt && isOnCell(node, inBlock)) cells = true;
+      else lit.push(whole);
+    });
+    return cells || lit.length > 0 ? lit : undrawn;
+  });
+}
 
 /**
  * The item a view had chosen (its strong mark, a comment's handles) once other places are lit

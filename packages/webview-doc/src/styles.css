@@ -1296,20 +1296,24 @@ html,
   --palimtex-lit: 0 0 0 2px var(--palimtex-lit-ink);
 }
 
-.palimtex-editor-pane .palimtex-lit {
-  border-radius: 2px;
+/* Named through the editor to win over the app's own shadows on blocks of LaTeX. */
+.palimtex-editor-pane .ProseMirror .palimtex-lit {
   box-shadow: var(--palimtex-lit);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
 
-.palimtex-editor-pane .palimtex-lit .palimtex-lit {
-  box-shadow: none;
+.palimtex-editor-pane span.palimtex-lit {
+  border-radius: 2px;
+}
+
+/* All of a table is meant: one ring around it, none on its cells. */
+.palimtex-editor-pane .palimtex-lit .palimtex-table-cell {
+  --palimtex-lit-ink: transparent;
 }
 
 /* Inside a cell, whose neighbours would cover it; a comment's line under it stays. */
 .palimtex-editor-pane .palimtex-table-cell.palimtex-lit {
-  border-radius: 0;
   box-shadow: inset 0 0 0 2px var(--palimtex-lit-ink);
 }
 
@@ -1320,7 +1324,6 @@ html,
 }
 
 .palimtex-editor-pane .palimtex-math-block-commented.palimtex-lit {
-  border-radius: 6px;
   box-shadow:
     inset 0 -2px 0 rgba(234, 179, 8, 0.72),
     var(--palimtex-lit);

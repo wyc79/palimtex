@@ -395,6 +395,19 @@ function parseTableCell(
   };
 }
 
+/** The table a raw block draws as cells, from its own source; null when it draws none. */
+export function tableInBlock(
+  previewKind: string,
+  envName: string,
+  rawLatex: string,
+): ParsedLatexTable | null {
+  const mayHaveOne =
+    previewKind === 'table' ||
+    envName.startsWith('table') ||
+    /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/.test(rawLatex);
+  return mayHaveOne && previewKind !== 'math' ? parseLatexTable(rawLatex) : null;
+}
+
 /**
  * Parse a LaTeX `table` / `tabular` / `tabularx` / `longtable` block into a structured
  * HTML-renderable grid with optional caption, labels, header rows, and cell spans.

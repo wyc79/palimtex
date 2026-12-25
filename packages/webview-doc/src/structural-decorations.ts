@@ -10,9 +10,9 @@ import {
   isTodoComment,
   todoTypeLabel,
 } from '@palimtex/core/browser';
-import { extractBalancedCommandArg, extractBalancedCommandArgSpan } from './preview.js';
+import { extractBalancedCommandArg } from './preview.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
-import { type ProjectionResult, inlineRuns } from './projection.js';
+import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
 
 export interface StructuralBadgeSpec {
@@ -265,56 +265,6 @@ function todoMarker(pos: number, commentId: string, title: string): Decoration {
 /** Whether a suggestion's change is drawn in a view: the clean one shows what the Proposed PDF has. */
 export const isDrawnRevision = (revision: { status: string }, viewMode: ViewMode): boolean =>
   viewMode === 'clean_proposed' ? isProposedRevision(revision) : isChangingRevision(revision);
-
-/**
- * Whether a span of a figure or table is on its caption and nothing else shown of it: the
- * `\caption` command or part of it, with the `\label` and space on its line.
- */
-function isOnCaptionOnly(source: string, from: number, to: number): boolean {
-  const caption = extractBalancedCommandArgSpan(source, 'caption');
-  if (!caption || from >= caption.end || to <= caption.start) return false;
-  const rest = source.slice(from, caption.start) + source.slice(caption.end, to);
-  return rest.replace(/\\label\s*\{[^}]*\}/g, '').trim() === '';
-}
-
-/**
- * Lights spans of the source (KF D127): their words, a caption all of which is meant, and the
- * blocks with no words of their own in them (a figure, but not when only its caption is meant). A
- * table's or an equation's cells are the block's own to light, unless all of it is meant.
- */
-export function litDecorations(
-  doc: PMNode,
-  proj: ProjectionResult,
-  spans: ReadonlyArray<{ from: number; to: number }>,
-): Decoration[] {
-  const lit = { class: 'palimtex-lit' };
-  return spans.flatMap(({ from, to }) => {
-    const decorations: Decoration[] = [];
-    const mapped = resolveSourceRangeToPmRange(proj, from, to, doc);
-    if (mapped && mapped.to > mapped.from) {
-      decorations.push(Decoration.inline(mapped.from, mapped.to, lit));
-      if (mapped.inline) return decorations;
-    }
-    doc.forEach((node, pos) => {
-      const start = Number(node.attrs.sourceFrom ?? -1);
-      const end = Number(node.attrs.sourceTo ?? -1);
-      if (start < 0 || end <= from || start >= to) return;
-      const light = () => decorations.push(Decoration.node(pos, pos + node.nodeSize, lit));
-      if (inlineRuns(node).length > 0) {
-        // The span began in the caption's figure or table: its words were not mapped above.
-        if (node.type.name === 'caption_block' && start >= from && end <= to) light();
-        return;
-      }
-      const block = proj.entryById.get(String(node.attrs.blockId))?.block;
-      const at = Math.max(0, from - start);
-      if (block && isOnCaptionOnly(block.raw, at, to - start)) return;
-      const whole = start >= from - 1 && end <= to + 2;
-      const hasCells = node.attrs.previewKind === 'table' || node.attrs.previewKind === 'math';
-      if (whole || !hasCells) light();
-    });
-    return decorations;
-  });
-}
 
 /**
  * Pure helper creating Word/Docs-style inline Track Changes decorations (`palimtex-rev-del`,

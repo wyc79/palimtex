@@ -314,6 +314,37 @@
       );
 
       scenario(
+        'KF-D127 v30: a whole table has one ring, its cells none of their own; so has table code that is in no cell',
+        async () => {
+          const table = editor.querySelector('.palimtex-raw-block:has(.palimtex-table)');
+          const rings = () =>
+            [table, ...table.querySelectorAll('.palimtex-table-cell')].map((el) => {
+              const seen = getComputedStyle(el).boxShadow.replace(
+                /(, )?rgba\(0, 0, 0, 0\)[^,]*/g,
+                '',
+              );
+              return seen !== 'none' && seen !== '';
+            });
+          const all = '\\begin{table}\n\\begin{tabular}{ll}\nStation & Minutes';
+          await foldAll();
+          const rest = rings().join();
+          for (const [find, over] of [
+            ['\\begin{tabular}{ll}', {}],
+            [all, { to: text.indexOf('\\end{table}') + '\\end{table}'.length }],
+          ]) {
+            await light({ ...change('REV-009', find), ...over });
+            check(table.classList.contains('palimtex-lit'), `${find}: the table is not lit`);
+            check(
+              rings().slice(1).join() === rest.split(',').slice(1).join(),
+              `${find}: rings on ${rings()}, at rest ${rest}`,
+            );
+          }
+          await foldAll();
+          check(rings().join() === rest, 'folded: still lit');
+        },
+      );
+
+      scenario(
         'KF-D127 v28: a settled change is lit in every place it was made, not only the first',
         async () => {
           await light(change('REV-009', 'slowest station'), change('REV-009', 'the fewest stops'));
@@ -340,7 +371,8 @@
         },
       );
 
-      scenario('KF-D127 v8: lit in the desktop app’s look as well', async () => {
+      /** Runs `check` with the desktop app's stylesheet under the page's own. */
+      const inAppLook = async (run) => {
         const theme = document.createElement('link');
         theme.rel = 'stylesheet';
         theme.href = 'app-theme.css';
@@ -348,16 +380,72 @@
           theme.addEventListener('load', resolve);
           document.head.prepend(theme);
         });
-        const rest = ['fewer walks', 'the fewest stops', 'Press'].map((words) => look(words));
-        await light(walks(), stops(), comment('C002', 'Press'));
-        const now = ['fewer walks', 'the fewest stops', 'Press'].map((words) => look(words));
-        check(
-          rest.every((was, i) => was !== now[i]),
-          `not lit: ${rest.map((was, i) => was !== now[i])}`,
-        );
-        await foldAll();
-        theme.remove();
-      });
+        try {
+          await run();
+        } finally {
+          theme.remove();
+        }
+      };
+      scenario('KF-D127 v8: lit in the desktop app’s look as well', () =>
+        inAppLook(async () => {
+          const rest = ['fewer walks', 'the fewest stops', 'Press'].map((words) => look(words));
+          await light(walks(), stops(), comment('C002', 'Press'));
+          const now = ['fewer walks', 'the fewest stops', 'Press'].map((words) => look(words));
+          check(
+            rest.every((was, i) => was !== now[i]),
+            `not lit: ${rest.map((was, i) => was !== now[i])}`,
+          );
+          await foldAll();
+        }),
+      );
+
+      scenario(
+        'KF-D127 v31: a ring is seen on every kind of block a paper has, in VS Code’s look and the app’s',
+        async () => {
+          const before = text;
+          const blocks = {
+            heading: '\\section{Timing the layouts}',
+            paragraph: 'Night shifts saw the fewest stops.',
+            list: '\\begin{itemize}\n\\item Walks were shorter.\n\\end{itemize}',
+            figure:
+              '\\begin{figure}\n\\includegraphics{figures/one}\n\\caption{Timing setup.}\n\\end{figure}',
+            'two pictures':
+              '\\begin{figure}\n\\includegraphics{figures/a}\n\\includegraphics{figures/b}\n\\end{figure}',
+            table: '\\begin{tabular}{ll}\nPress & Forty \\\\\n\\end{tabular}',
+            equation: '\\begin{equation}\nt = a + b\n\\end{equation}',
+            algorithm: '\\begin{algorithm}\n\\caption{Balance the line}\n\\end{algorithm}',
+            listing: '\\begin{lstlisting}\nmove(task, next)\n\\end{lstlisting}',
+            command: '\\clearpage',
+            'another file': '\\input{sections/more}',
+            comment: '% A note on its own line.',
+          };
+          const preamble = '\\documentclass{article}\n\\begin{document}';
+          text = `${preamble}\n\n${Object.values(blocks).join('\n\n')}\n\n${before}`;
+          await load({ comments: [], revisions: [] });
+          const shown = (el) => {
+            const seen = getComputedStyle(el).boxShadow.replace(
+              /(, )?rgba\(0, 0, 0, 0\)[^,]*/g,
+              '',
+            );
+            return seen !== 'none' && seen !== '' && el.getClientRects().length > 0;
+          };
+          const unlit = async (look) => {
+            const missing = [];
+            for (const [kind, code] of [...Object.entries(blocks), ['preamble', preamble]]) {
+              await light(change('REV-009', code));
+              const lit = [...editor.querySelectorAll('.palimtex-lit')];
+              if (!lit.some(shown)) missing.push(`${kind} (${look})`);
+            }
+            await foldAll();
+            return missing;
+          };
+          const missing = await unlit('VS Code');
+          await inAppLook(async () => missing.push(...(await unlit('app'))));
+          text = before;
+          await load();
+          check(missing.length === 0, `no ring is seen on: ${missing.join(', ')}`);
+        },
+      );
 
       await finish();
     </script>

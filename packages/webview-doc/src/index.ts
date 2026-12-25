@@ -12,7 +12,7 @@ export {
   type ViewMode,
   type WebviewToHostMessage,
 } from './protocol.js';
-export { chosenAfter } from './lit.js';
+export { chosenAfter, litDecorations } from './lit.js';
 export { palimtexSchema } from './schema.js';
 export {
   environmentLabel,
@@ -48,7 +48,6 @@ export {
 export {
   buildSuggestionDecorations,
   isDisplayEquationLatex,
-  litDecorations,
   type StructuralBadgeSpec,
   type SuggestionContentRenderer,
 } from './structural-decorations.js';
