@@ -50,10 +50,14 @@ const placed = (revisions) => {
   });
   return inFile.every(Boolean) ? inFile : undefined;
 };
+/** While it is on, nothing can be stored: PalimTeX's folder beside the paper cannot be written to. */
+export const records = { isReadOnly: false };
 export const applySync = (msg) => {
   const created = [];
   const settled = [];
   const refused = [];
+  if (records.isReadOnly)
+    return { created, settled, refused: msg.ops.map((_op, i) => i), isFailed: true };
   const settle = (id, status) => {
     const rev = store.get(id);
     if (!rev || !isActive(rev)) return;

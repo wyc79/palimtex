@@ -213,11 +213,8 @@ export class Suggesting {
     );
   }
   /** The view is told what the host has now. */
-  private told(created?: ReadonlySet<string>): this {
-    const doc = this.shown.read(
-      { ...this.host(), ...(created ? { created } : {}) },
-      this.state.doc,
-    );
+  private told(reply: { created?: ReadonlySet<string>; refused?: readonly number[] } = {}): this {
+    const doc = this.shown.read({ ...this.host(), ...reply }, this.state.doc);
     if (doc) this.state = this.newState(doc);
     const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.toDraw());
     if (patch) this.state = this.state.apply(patch);
@@ -228,7 +225,8 @@ export class Suggesting {
     const ops = this.shown.plan(this.state.doc);
     meanwhile();
     const created = new Set<string>();
-    for (const item of ops) {
+    const refused: number[] = [];
+    for (const [i, item] of ops.entries()) {
       if (item.action === 'reject') {
         const rev = this.revisions.find((one) => one.revisionId === item.revisionId)!;
         if (!isChangingRevision(rev)) continue;
@@ -242,14 +240,15 @@ export class Suggesting {
         return opsAfter(sourceOps as SourceOp[], made, this.saved);
       });
       if (placed.some((one) => !one)) {
-        this.refused += 1;
+        refused.push(i);
         continue;
       }
       if (item.action === 'supersede')
         item.oldRevisionIds.forEach((id) => this.settle(id, 'superseded'));
       for (const sourceOps of placed) created.add(this.store(sourceOps!).revisionId);
     }
-    return this.told(created);
+    this.refused += refused.length;
+    return this.told({ created, refused });
   }
   /** How many suggestions could not be stored as the text was then. */
   refused = 0;
@@ -285,13 +284,15 @@ export class Suggesting {
     return this.reloaded();
   }
   /** Someone else changes the file; core moves the open suggestions to their words. */
-  others(...changes: [string, string][]): this {
+  others = (...changes: [string, string][]): this => this.changed(...changes).reloaded();
+  /** The same, and the view has not heard of it yet. */
+  changed(...changes: [string, string][]): this {
     this.saved = changes.reduce((text, [words, by]) => {
       expect(text).toContain(words);
       return text.replace(words, by);
     }, this.saved);
     this.move((op) => rebaseOp(this.saved, op).op);
-    return this.reloaded();
+    return this;
   }
   private move(place: (op: SourceOp) => SourceOp | undefined): void {
     this.revisions = this.revisions.map((rev) => {
@@ -302,7 +303,8 @@ export class Suggesting {
         : { ...rev, status: 'conflicting' };
     });
   }
-  private reloaded(): this {
+  /** The view is told the file as it is saved. */
+  reloaded(): this {
     this.source = this.saved;
     this.texts.set(sha256Pure(this.source), this.source);
     return this.told();

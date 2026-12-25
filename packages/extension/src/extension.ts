@@ -774,8 +774,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               created: [],
               settled: [],
             };
+            let next = 0;
             try {
               for (const [i, item] of msg.ops.entries()) {
+                next = i;
                 const revisions = item.action === 'reject' ? [] : inSavedFile(item.revisions);
                 // The view sends it again once it has the text as it is now.
                 if (!revisions) {
@@ -828,12 +830,16 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                   }
                 }
               }
-            } finally {
-              // After its views' update (one per change, coalesced with others: KF D8), also
-              // after a failure, so Document View does not wait for it forever.
-              await this.requestUpdate(projectRoot);
-              void webviewPanel.webview.postMessage(reply);
+            } catch (error) {
+              // Said in Document View in plain words; it sends them again until they are stored.
+              reply.isFailed = true;
+              for (let i = next; i < msg.ops.length; i++) (reply.refused ??= []).push(i);
+              palimtexOutputChannel().appendLine(`Not stored: ${errorMessage(error)}`);
             }
+            // After its views' update (one per change, coalesced with others: KF D8), also after a
+            // failure, so Document View does not wait for it forever.
+            await this.requestUpdate(projectRoot);
+            void webviewPanel.webview.postMessage(reply);
             break;
           }
           case 'comment.create': {

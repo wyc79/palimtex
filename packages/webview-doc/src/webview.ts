@@ -111,6 +111,7 @@ import type {
   EditorMode,
   HostToWebviewMessage,
   LitPlace,
+  SuggestSyncReply,
   ViewMode,
   WebviewToHostMessage,
 } from './protocol.js';
@@ -146,6 +147,9 @@ const UNREADABLE =
   'The last change could not be made a suggestion. It is on this page only: undo it, or copy it before you close the paper.';
 const NOT_SAVED =
   'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
+const NOT_WRITTEN =
+  'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
+const STAYS = ' Until then this stays in Suggesting.';
 
 /** Where the last of `changes` ends in the text they make: the cursor is put there. */
 const endOfChanges = (changes: readonly TextChange[]): number =>
@@ -2441,8 +2445,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   /** The host's text or suggestions changed: draw what is not shown yet, and keep what is typed. */
-  const readSuggested = (created?: ReadonlySet<string>) => {
-    const now = { ...hostText(), ...(created ? { created } : {}) };
+  const readSuggested = (reply?: SuggestSyncReply) => {
+    const created = reply && new Set(reply.created.map((rev) => rev.revisionId));
+    const now = { ...hostText(), ...(created ? { created, refused: reply.refused } : {}) };
     readable(() => {
       const doc = suggested.read(now, view.state.doc);
       currentProj = suggested.proj;
@@ -2471,9 +2476,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
   /** Said while something suggested is on this page alone; null when nothing is. */
   let notStored: string | null = null;
   const sayNotStored = (why: string | null) => {
-    if (why === notStored) return;
+    // A mode chosen since waits for what is on this page alone: said with why it cannot be had.
+    const stays = why !== null && modeToCome !== null;
+    if (stays) {
+      modeToCome = null;
+      modeSelect.value = currentMode;
+    }
+    if (why === notStored && !stays) return;
     notStored = why;
-    conflictBannerMsg.textContent = why ?? '';
+    conflictBannerMsg.textContent = `${why ?? ''}${stays ? STAYS : ''}`;
     conflictBanner.style.display = why ? 'flex' : 'none';
   };
   /** Reads the text's suggestions; the person is told when that cannot be done. */
@@ -2489,8 +2500,52 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
-  /** How often in a row the host could not store what was sent: its words are not in the file. */
+  /** How often in a row the host could not store what was sent. */
   let refusals = 0;
+
+  /** The mode chosen while something suggested was not stored: switched to once it is. */
+  let modeToCome: EditorMode | null = null;
+
+  const setMode = (mode: EditorMode) => {
+    modeToCome = null;
+    currentMode = mode;
+    modeSelect.value = mode;
+    cmdController.updateContext({ mode });
+    if (mode === 'reviewing') {
+      cancelCommandComposition();
+      parameterPicker.close();
+    }
+    suggestingController?.setMode(mode);
+    vscode?.postMessage({ type: 'mode.changed', mode });
+    rebuildEditorView();
+    if (currentSelection) updatePopoverFromSelection(view);
+  };
+
+  /** Nothing suggested is on this page alone any more, but for what cannot be read. */
+  const allStored = () => {
+    refusals = 0;
+    draftBadge.style.display = 'none';
+    if (notStored === UNREADABLE) return;
+    sayNotStored(null);
+    if (modeToCome) setMode(modeToCome);
+  };
+
+  /** What is only on the page is gone from it in another mode: the switch waits until it is stored. */
+  const chooseMode = (mode: EditorMode) => {
+    modeToCome = null;
+    modeSelect.value = mode;
+    if (mode === currentMode) return;
+    flushSuggestingNow();
+    if (currentMode !== 'suggesting' || !vscode) {
+      setMode(mode);
+      return;
+    }
+    modeToCome = mode;
+    if (notStored) sayNotStored(notStored);
+    else if (ime.composing || syncTracker.busy)
+      draftBadge.textContent = 'Storing your last suggestion, then switching...';
+    else setMode(mode);
+  };
 
   /** Words an input method put in `before`: suggested as if they had been typed there. */
   const suggestComposed = (before: EditorState) => {
@@ -2521,7 +2576,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
     const ops = readable(() => suggested.plan(view.state.doc)) ?? [];
     if (ops.length === 0) {
-      draftBadge.style.display = 'none';
+      allStored();
       return;
     }
 
@@ -3227,19 +3282,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   // Toolbar handlers
-  modeSelect.addEventListener('change', () => {
-    flushSuggestingNow();
-    currentMode = modeSelect.value as EditorMode;
-    cmdController.updateContext({ mode: currentMode });
-    if (currentMode === 'reviewing') {
-      cancelCommandComposition();
-      parameterPicker.close();
-    }
-    suggestingController?.setMode(currentMode);
-    vscode?.postMessage({ type: 'mode.changed', mode: currentMode });
-    rebuildEditorView();
-    if (currentSelection) updatePopoverFromSelection(view);
-  });
+  modeSelect.addEventListener('change', () => chooseMode(modeSelect.value as EditorMode));
 
   viewModeBtn.addEventListener('click', () => {
     currentViewMode = currentViewMode === 'redline' ? 'clean_proposed' : 'redline';
@@ -3434,7 +3477,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }
 
-        modeSelect.value = msg.mode;
+        modeSelect.value = modeToCome ?? msg.mode;
         viewModeBtn.textContent =
           currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
         syncViewModeClass();
@@ -3493,15 +3536,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
         if (!syncTracker.acknowledge(msg)) return;
         currentRevisions = syncTracker.overlay(currentRevisions);
         if (currentMode === 'suggesting') {
-          readSuggested(new Set(msg.created.map((rev) => rev.revisionId)));
-          refusals = msg.refused?.length ? refusals + 1 : 0;
-          if (refusals === 0 && notStored === NOT_SAVED) sayNotStored(null);
-          if (syncTracker.takeResync()) flushSuggestingNow();
-          else if (refusals > 0) {
+          readSuggested(msg);
+          const isWanted = syncTracker.takeResync() || (modeToCome && suggestFlushTimer);
+          if (msg.refused?.length) {
+            refusals += 1;
             // The text it was made on is changing: sent again with the one that comes.
-            if (refusals > 3) sayNotStored(NOT_SAVED);
-            if (!suggestFlushTimer) suggestSoon(refusals > 3 ? 5000 : 1000);
-          } else if (!suggestFlushTimer) draftBadge.style.display = 'none';
+            if (msg.isFailed) sayNotStored(NOT_WRITTEN);
+            else if (refusals > 3) sayNotStored(NOT_SAVED);
+            if (!suggestFlushTimer) suggestSoon(notStored ? 5000 : 1000);
+          } else if (isWanted) flushSuggestingNow();
+          else if (!suggestFlushTimer) allStored();
         } else {
           syncTracker.takeResync();
           draftBadge.style.display = 'none';
@@ -3513,16 +3557,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         cmdController.updateContext({ packages: msg.index.packages });
         parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
-        flushSuggestingNow();
-        currentMode = msg.mode;
-        cmdController.updateContext({ mode: currentMode });
-        if (currentMode === 'reviewing') {
-          cancelCommandComposition();
-          parameterPicker.close();
-        }
-        modeSelect.value = msg.mode;
-        suggestingController?.setMode(currentMode);
-        rebuildEditorView();
+        chooseMode(msg.mode);
       } else if (msg.type === 'viewMode.set') {
         currentViewMode = msg.viewMode;
         viewModeBtn.textContent =

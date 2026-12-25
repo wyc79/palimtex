@@ -701,6 +701,33 @@ describe('the extension on the app layer', () => {
     await services.documents.revert(doc);
   }, 60_000);
 
+  it('KF-D133 v92: when nothing can be written beside the paper the view is told what is not stored', async () => {
+    const start = 'The slow kettle boiled.\n';
+    const { sync } = await editingView('kept.tex', start);
+    const suggest = (words: string, now: string) => {
+      const from = start.indexOf(words);
+      const op = makeOp(start, 'kept.tex', from, from + words.length, now, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Suggested' }];
+      return { action: 'propose', batchName: 'Suggesting edit', revisions };
+    };
+    const errors = () => messages.filter(({ severity }) => severity === 'error').length;
+    const before = errors();
+    const records = path.join(folder, 'palimtex');
+    const folders = [records, path.join(records, 'state'), path.join(records, 'history')];
+    folders.forEach((one) => fs.chmodSync(one, 0o555));
+    try {
+      const reply = await sync(suggest('slow', 'old'), suggest('boiled', 'sang'));
+      expect(reply).toMatchObject({ created: [], settled: [], refused: [0, 1], isFailed: true });
+    } finally {
+      folders.forEach((one) => fs.chmodSync(one, 0o755));
+    }
+    // The view says it in plain words (v91): no error with a path in it.
+    expect(errors()).toBe(before);
+    const { created, ...rest } = await sync(suggest('slow', 'old'), suggest('boiled', 'sang'));
+    expect(created).toHaveLength(2);
+    expect(rest).not.toHaveProperty('isFailed');
+  }, 60_000);
+
   it('KF-D133 v67: a suggestion ⌘Z took back is as if never made; one rejected is in the record', async () => {
     const start = 'The slow kettle boiled.\n';
     const { sync } = await editingView('suggested.tex', start);

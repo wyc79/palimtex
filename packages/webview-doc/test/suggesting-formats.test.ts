@@ -95,6 +95,102 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     }
   });
 
+  it('⌘Z of what was typed after a format was changed stores the format once, no command cut in two', () => {
+    for (const [words, stored] of [
+      ['very', '\\textbf{very} > very'],
+      ['timed', '\\emph{timed > \\textbf{\\emph{timed}}\\emph{'],
+    ] as const) {
+      const view = new Suggesting(FORMATTED).select(words).bold();
+      expect(
+        view
+          .after(words === 'very' ? 'slow' : 'station')
+          .type(' x')
+          .undo()
+          .stored()
+          .open(),
+      ).toEqual([stored]);
+      check(view);
+      expect(view.over).toBe('');
+    }
+  });
+
+  it.each<[string, (view: Suggesting) => Suggesting]>([
+    ['Enter over some words', (v) => v.selectFrom('imed twice', 6).enter()],
+    [
+      'Enter over words after pasted paragraphs',
+      (v) => v.before('The slow').paste('One', 'two').selectFrom(' loudly', 7).enter(),
+    ],
+    ['Enter twice in one paragraph', (v) => v.selectFrom(' loudly', 7).enter().after('T').enter()],
+    [
+      'two paragraphs joined, and cut there again over some words',
+      (v) => v.before('Every').backspace().selectFrom('oudly', 6).enter(),
+    ],
+    [
+      'two paragraphs joined, and Enter before them',
+      (v) => v.before('Every').backspace().before('The slow').enter(),
+    ],
+  ])('⌘Z of what was typed after %s leaves that in the text', (_name, act) => {
+    const view = act(new Suggesting(FORMATTED));
+    const { paragraphs } = view;
+    view.before(paragraphs.find((words) => words)!.slice(0, 8)).type('x y');
+    expect(view.undo().over).toBe('');
+    expect(view.paragraphs.filter(Boolean)).toEqual(paragraphs.filter(Boolean));
+    check(view);
+  });
+
+  it('a space typed over a letter is stored once, with ⌘Z of what was typed after it', () => {
+    const list = '\\begin{itemize}\n  \\item One pot\n  \\item Two\n\\end{itemize}\n';
+    const view = new Suggesting(list).selectFrom('One pot', 1).type(' ').after('Two').type(' more');
+    expect(view.undo().stored().open()).toEqual(['O >  ']);
+    expect(view.over).toBe('');
+  });
+
+  it('is stored as the page shows it also where a line of the file ends', () => {
+    const view = new Suggesting('The slow kettle\nboiled over.\n').after('kettle').enter();
+    expect(view.paragraphs).toEqual(['The slow kettle', ' boiled over.']);
+    expect(view.stored().open()).toEqual([' > \n ']);
+    expect(applyOps(view.source, view.pending())).toBe('The slow kettle\n\n boiled over.\n');
+  });
+
+  it.each<[string, (view: Suggesting) => Suggesting, Record<string, string[]>]>([
+    [
+      'typed over across its start',
+      (v) => v.across('was', 'tim').type('is'),
+      { gets: [' > is'], once: ['was \\emph{tim > is\\emph{'], plain: [' > is'] },
+    ],
+    [
+      'struck across its end',
+      (v) => v.across('wice', ' by').cut(),
+      { gets: ['wice} by > }'], once: [], plain: [] },
+    ],
+    [
+      'bold across its start',
+      (v) => v.across('was', 'timed').bold(),
+      {
+        gets: [],
+        once: ['was \\emph{timed > \\textbf{was \\emph{timed}}\\emph{'],
+        plain: [],
+      },
+    ],
+    [
+      'plain words typed in it',
+      (v) => v.after('timed').plain().type(' and'),
+      { gets: [' > } and\\emph{'], once: [' > } and\\emph{'], plain: [' >  and'] },
+    ],
+  ])('%s keeps no half of the format when others change it there', (_name, act, stored) => {
+    const paper = 'The slow kettle boiled.\n\nEvery station was \\emph{timed twice} by one.\n';
+    const pulls: Record<string, [string, string]> = {
+      gets: ['was', 'gets'],
+      once: ['twice', 'once'],
+      plain: ['\\emph{timed twice}', 'timed twice'],
+    };
+    for (const [name, change] of Object.entries(pulls)) {
+      const view = act(new Suggesting(paper)).others(change);
+      check(view);
+      expect([name, view.open()]).toEqual([name, stored[name]]);
+    }
+  });
+
   it('never leaves a brace open or a word stored that is not shown, whatever is done (property)', () => {
     const acts = fc.oneof(
       fc.record({

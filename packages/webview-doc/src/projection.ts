@@ -997,7 +997,7 @@ export function givesBlock(
 }
 
 /** Whether two LaTeX snippets show the same words in the same formatting. */
-function sameWords(a: string, b: string): boolean {
+export function sameWords(a: string, b: string): boolean {
   const written = (latex: string) =>
     projectLatexToDoc(latex)
       .entries.map((entry) => entry.initialSerialized)

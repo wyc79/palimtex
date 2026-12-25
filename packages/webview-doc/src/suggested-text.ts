@@ -26,7 +26,9 @@ import type { Node as PMNode } from 'prosemirror-model';
 import {
   type ProjectedBlockEntry,
   type ProjectionResult,
+  liveBlocks,
   projectLatexToDoc,
+  sameWords,
   withBlocksOf,
 } from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
@@ -39,6 +41,8 @@ import {
   isSameEdit,
   planSuggestingSync,
   withEditedBlocks,
+  withPairs,
+  withoutFormats,
 } from './track-changes.js';
 
 // Unicode keeps these for a program's own use: no text has them.
@@ -95,6 +99,18 @@ const clash = (a: SuggestedEdit, b: SuggestedEdit): boolean => {
   return Math.max(a.from, b.from) < Math.min(a.to, b.to);
 };
 
+/** Whether the paragraph `change` is made in has both halves of each brace after it as before. */
+function keepsPairs(text: string, { from, removed, inserted }: TextChange): boolean {
+  if (!/[{}]/.test(removed + inserted)) return true;
+  const blank = /\n[ \t]*\r?\n/;
+  const before = text.slice(0, from).split(blank).at(-1)!;
+  const after = text.slice(from + removed.length).split(blank)[0]!;
+  const isPaired = (words: string) => withPairs(words) === words;
+  return isPaired(before + inserted + after) || !isPaired(before + removed + after);
+}
+
+const keyOf = ({ from, to, replacement }: SuggestedEdit): string => `${from} ${to} ${replacement}`;
+
 /** Those that can stand together, the first ones first, in the text's order. */
 function together(edits: readonly SuggestedEdit[]): SuggestedEdit[] {
   const kept: SuggestedEdit[] = [];
@@ -109,8 +125,9 @@ export interface HostText {
   relPath: string;
   source: string;
   revisions: readonly Revision[];
-  /** Suggestions stored for what was typed in this text. */
+  /** Suggestions stored for what was typed in this text, and which of those sent were not. */
   created?: ReadonlySet<string>;
+  refused?: readonly number[];
   /** Whether an edit was suggested here beside the text (a citation picked): for ⌘Z too. */
   isOwn?: (op: SourceOp) => boolean;
 }
@@ -136,8 +153,8 @@ export class SuggestedText {
   private undoneSince = false;
   /** Suggestions this view had stored: only these does ⌘Z take back (KF D133). */
   private readonly own = new Set<string>();
-  /** The edits of the sync under way, in the text shown. */
-  private sent: SourceOp[] = [];
+  /** What each action of the sync under way suggests, in the text shown. */
+  private sent: (readonly SourceOp[])[] = [];
   /** The newest change could not be read as suggestions: it is on the page alone. */
   private unread = false;
 
@@ -163,8 +180,44 @@ export class SuggestedText {
     return [...this.revisions.filter((rev) => !this.dropped.has(rev.revisionId)), ...this.drafts];
   }
 
+  /**
+   * Edits as the page gives them, by those suggested that say the same in other LaTeX (which side
+   * of a brace a word stands on, a word cut or whole): the page is of the suggested one.
+   */
+  private readonly suggestedAs = new Map<string, SourceOp>();
+
+  private readonly asSuggested = (op: SourceOp): SourceOp => this.suggestedAs.get(keyOf(op)) ?? op;
+
   private editsIn(doc: PMNode): SourceOp[] {
-    return extractTrackedRuns(this.source, this.relPath, this.proj, doc).map((run) => run.op);
+    return extractTrackedRuns(this.source, this.relPath, this.proj, doc).map((run) =>
+      this.asSuggested(run.op),
+    );
+  }
+
+  /** The edits of `doc`, drawn for `wanted`: each of those the page gives in other LaTeX as it is. */
+  private editsOfDrawn(doc: PMNode, wanted: readonly SourceOp[]): SourceOp[] {
+    const given = this.editsIn(doc);
+    const without = (some: readonly SourceOp[], others: readonly SourceOp[]) =>
+      some.filter((op) => !others.some((other) => isSameEdit(op, other)));
+    const others = without(given, wanted);
+    for (const op of others.length > 0 ? without(wanted, given) : []) {
+      const as = others.find((other) => this.saysTheSame(other, op));
+      if (as) this.suggestedAs.set(keyOf(as), op);
+    }
+    return given.map(this.asSuggested);
+  }
+
+  /** Whether two edits that touch leave the same words and formats in the blocks they are in. */
+  private saysTheSame(a: SourceOp, b: SourceOp): boolean {
+    if (a.to < b.from || b.to < a.from) return false;
+    const [from, to] = [Math.min(a.from, b.from), Math.max(a.to, b.to)];
+    const [first, last] = this.blocksOf({ from, to }).map((i) => this.proj.entries[i]);
+    if (!first || !last) return false;
+    const after = (op: SourceOp) =>
+      this.source.slice(first.contentFrom, op.from) +
+      op.replacement +
+      this.source.slice(op.to, Math.max(to, last.contentTo));
+    return sameWords(after(a), after(b));
   }
 
   private editsOf(revisions: readonly Revision[]): SourceOp[] {
@@ -180,48 +233,57 @@ export class SuggestedText {
     return redlineOf(this.source, together(edits));
   }
 
+  /** The first and the last of the file's blocks an edit is in, or right after. */
+  private blocksOf({ from, to }: Pick<SuggestedEdit, 'from' | 'to'>): [number, number] {
+    const { entries } = this.proj;
+    const at = (place: number) => {
+      let [low, high] = [0, entries.length];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (entries[middle]!.contentFrom <= place) low = middle + 1;
+        else high = middle;
+      }
+      return Math.max(0, low - 1);
+    };
+    const first = at(from);
+    // A caption is a block of its own, inside its figure.
+    return [entries[first]?.command ? first - 1 : first, at(to)];
+  }
+
   /**
-   * The file's blocks that `edits` make others than `before` did, and with each what the page has
-   * together with it: the block before it (what is put in between them is drawn with that one),
-   * and all blocks one edit goes over (two paragraphs joined are one on the page).
+   * The file's blocks that `edits` make others than they are in `shown`, and with each what the
+   * page has together with it: the block before it (what is put in between them is drawn with that
+   * one), all blocks one edit goes over, and one whose words are in the block before it (two
+   * paragraphs joined, also when the same words are cut in two again).
    */
   private changedBlocks(
-    before: readonly SuggestedEdit[],
+    shown: PMNode,
     edits: readonly SuggestedEdit[],
   ): ReadonlySet<ProjectedBlockEntry> {
     const { entries } = this.proj;
-    /** The first and the last block an edit is in, or right after. */
-    const blocksOf = ({ from, to }: SuggestedEdit): [number, number] => {
-      const at = (place: number) => {
-        let [low, high] = [0, entries.length];
-        while (low < high) {
-          const middle = (low + high) >> 1;
-          if (entries[middle]!.contentFrom <= place) low = middle + 1;
-          else high = middle;
-        }
-        return Math.max(0, low - 1);
-      };
-      const first = at(from);
-      // A caption is a block of its own, inside its figure.
-      return [entries[first]?.command ? first - 1 : first, at(to)];
-    };
+    const before = this.editsIn(shown);
     const changed = new Set<number>();
     const mark = (first: number, last: number) => {
       for (let i = Math.max(0, first); i <= last; i++) changed.add(i);
     };
-    const keyOf = ({ from, to, replacement }: SuggestedEdit) => `${from} ${to} ${replacement}`;
     for (const [some, others] of [
       [before, edits],
       [edits, before],
     ] as const) {
-      const there = new Set(others.map(keyOf));
+      const same = new Set(others.map(keyOf));
       for (const edit of some) {
-        if (there.has(keyOf(edit))) continue;
-        const [first, last] = blocksOf(edit);
+        if (same.has(keyOf(edit))) continue;
+        const [first, last] = this.blocksOf(edit);
         mark(first - 1, last);
       }
     }
-    const over = [...before, ...edits].map(blocksOf).filter(([first, last]) => first < last);
+    const over = [...before, ...edits]
+      .map((edit) => this.blocksOf(edit))
+      .filter(([first, last]) => first < last);
+    const there = new Set(liveBlocks(this.proj, shown).map(({ entry }) => entry));
+    entries.forEach((entry, i) => {
+      if (i > 0 && !there.has(entry)) over.push([i - 1, i]);
+    });
     for (let size = -1; size !== changed.size;) {
       size = changed.size;
       for (const [first, last] of over) {
@@ -238,8 +300,11 @@ export class SuggestedText {
    * Blocks of `shown` (of the same file text) with the same edits as before stay as they are.
    */
   private draw(edits: readonly SuggestedEdit[], shown?: PMNode): PMNode {
-    if (!shown) this.proj = projectLatexToDoc(this.source);
-    const anewOnly = shown ? this.changedBlocks(this.editsIn(shown), edits) : new Set();
+    if (!shown) {
+      this.proj = projectLatexToDoc(this.source);
+      this.suggestedAs.clear();
+    }
+    const anewOnly = shown ? this.changedBlocks(shown, edits) : new Set();
     const kept = this.open().filter((rev) => this.isIn(rev, edits));
     const keptOps = kept.flatMap((rev) => this.opsOf(rev));
     const drafts = edits
@@ -258,7 +323,11 @@ export class SuggestedText {
       let doc = shown
         ? withBlocksOf(shown, anew, this.proj, (entry) => !anewOnly.has(entry))
         : anew;
-      let given = this.editsIn(doc);
+      const inIt = [...kept, ...drafts].filter((rev) => hydratedRevisionIds.has(rev.revisionId));
+      let given = this.editsOfDrawn(
+        doc,
+        inIt.flatMap((rev) => this.opsOf(rev)),
+      );
       // What is only typed yet stays in the text rather than what is stored.
       const isChanged = (rev: Revision) =>
         hydratedRevisionIds.has(rev.revisionId) && !this.isIn(rev, given);
@@ -268,14 +337,16 @@ export class SuggestedText {
         continue;
       }
       // Typed in the text, and not to be read back from its words: drawn as the blocks it makes.
-      const typed = [...drafts, ...kept.filter((rev) => this.inText.has(rev.revisionId))];
+      const isTyped = ({ revisionId }: Revision) =>
+        this.inText.has(revisionId) || this.own.has(revisionId);
+      const typed = [...drafts, ...kept.filter(isTyped)];
       for (const rev of typed) {
         const [op] = this.opsOf(rev);
         if (!op || !isProposedRevision(rev) || this.isIn(rev, given)) continue;
         // Words only taken out are struck.
         if (!op.replacement && op.expectedOriginal.trim()) continue;
         const made = withEditedBlocks(this.source, this.proj, doc, op, rev.revisionId);
-        const now = made ? this.editsIn(made) : [];
+        const now = made ? this.editsOfDrawn(made, [op, ...given]) : [];
         if (!made || ![op, ...given].every((edit) => now.some((other) => isSameEdit(edit, other))))
           continue;
         doc = made;
@@ -358,31 +429,39 @@ export class SuggestedText {
   }
 
   /** What was sent to be stored as `ops`, in the text the host has now. */
-  private takeSent(ops: readonly SourceOp[]): SourceOp[] | undefined {
+  private takeSent(ops: readonly SourceOp[]): readonly SourceOp[] | undefined {
     const i = this.sent.findIndex(
       (sent) =>
-        sent.expectedOriginal === ops[0]!.expectedOriginal &&
-        sent.replacement === ops[0]!.replacement,
+        sent.length === ops.length &&
+        sent.every(
+          ({ expectedOriginal, replacement }, k) =>
+            expectedOriginal === ops[k]!.expectedOriginal && replacement === ops[k]!.replacement,
+        ),
     );
-    return i < 0 ? undefined : this.sent.splice(i, 1);
+    return i < 0 ? undefined : this.sent.splice(i, 1)[0];
   }
 
   /**
-   * An edit in the text `theirs` makes; in words others changed, only what it puts in is left
-   * (`renewed`: a change of its own then, for ⌘Z too).
+   * An edit in the text `next` that `theirs` makes; in words or formats others changed, only what
+   * it puts in is left (`renewed`: a change of its own then, for ⌘Z too), without the half of a
+   * format whose other half was theirs to change.
    */
   private moved(
     edit: SuggestedEdit,
     theirs: readonly TextChange[],
+    next: string,
     renewed: SuggestedEdit[],
   ): SuggestedEdit[] {
     const { from, to, replacement } = edit;
     const change = { from, removed: this.source.slice(from, to), inserted: replacement };
     const [after] = changesAfter([change], theirs) ?? [];
-    if (after) return [{ from: after.from, to: after.from + after.removed.length, replacement }];
-    const at = placeAfter(to, theirs);
-    if (!replacement) return [];
-    renewed.push({ from: at, to: at, replacement });
+    const end = after && after.from + after.removed.length;
+    if (after && keepsPairs(next, after)) return [{ from: after.from, to: end!, replacement }];
+    const words = withPairs(replacement);
+    // Nothing was put in but other formats of the same words.
+    if (withoutFormats(words) === withoutFormats(change.removed) || !words) return [];
+    const at = end ?? placeAfter(to, theirs);
+    renewed.push({ from: at, to: at, replacement: words });
     return renewed.slice(-1);
   }
 
@@ -417,11 +496,11 @@ export class SuggestedText {
     const before = new Set(this.revisions.map((rev) => rev.revisionId));
     const renewed: SuggestedEdit[] = [];
     const inNewText = (edits: SuggestedEdit[], again: SuggestedEdit[]) =>
-      isNewText ? edits.flatMap((edit) => this.moved(edit, theirs, again)) : edits;
+      isNewText ? edits.flatMap((edit) => this.moved(edit, theirs, now.source, again)) : edits;
     const mine = inNewText(unstored, renewed);
     const typed = inNewText(inDoc, []);
-    if (isNewText)
-      this.sent = this.sent.flatMap((op) => opsAfter([op], this.source, now.source) ?? []);
+    if (now.refused) this.sent = this.sent.filter((_ops, i) => !now.refused!.includes(i));
+    if (isNewText) this.sent = this.sent.map((ops) => opsAfter(ops, this.source, now.source) ?? []);
     const placed = this.placed(now, theirs);
     if (now.created) this.sent = [];
     this.source = now.source;
@@ -546,10 +625,14 @@ export class SuggestedText {
       this.stored(),
       this.inText,
       undefined,
-      { suggested: this.drafts.flatMap((rev) => this.opsOf(rev)), dropped: this.dropped },
+      {
+        suggested: this.drafts.flatMap((rev) => this.opsOf(rev)),
+        dropped: this.dropped,
+        asSuggested: this.asSuggested,
+      },
     );
     this.undoneSince = false;
-    this.sent = syncOps.flatMap((item) =>
+    this.sent = syncOps.map((item) =>
       item.action === 'reject'
         ? []
         : item.revisions.flatMap((rev) => (rev.sourceOps ?? []) as SourceOp[]),

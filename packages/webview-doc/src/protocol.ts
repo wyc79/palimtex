@@ -44,6 +44,8 @@ export interface SuggestSyncReply {
   settled: Array<{ revisionId: string; status: 'superseded' | 'rejected' }>;
   /** Which of its ops were not stored: the words they change are not in the saved file as it is. */
   refused?: number[];
+  /** They were not because PalimTeX's records could not be written. */
+  isFailed?: boolean;
 }
 
 export type { OutlineFile, OutlineHeading };

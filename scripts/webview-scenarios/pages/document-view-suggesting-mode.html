@@ -1,0 +1,156 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        answer,
+        answerAfter,
+        caretIn,
+        changeSaved,
+        deliver,
+        editor,
+        loadDoc,
+        press,
+        records,
+        reload,
+        select,
+        settleHost,
+        takeSyncs,
+        text,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // What is suggested and not stored yet when another mode is chosen, and while the host cannot
+      // store it (KF D133): never gone without a word. Real keys. Invented content only.
+      await wait(300);
+      const modes = document.querySelector('[data-action="mode"]');
+      const choose = (mode) => {
+        modes.value = mode;
+        modes.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      /** The mode the extension was told of last. */
+      const told = () => window.__posted.filter((m) => m.type === 'mode.changed').at(-1)?.mode;
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const said = () => (getComputedStyle(banner).display === 'none' ? '' : banner.textContent);
+      const words = (relPath) =>
+        activeOn(relPath)
+          .map((rev) => rev.sourceOps[0].replacement)
+          .join();
+      const typeAt = async (find, more) => {
+        await caretIn(find, find.length);
+        await type(more);
+      };
+
+      scenario(
+        'KF-D133 v89: words typed while others are being stored are stored before the mode is another',
+        async () => {
+          for (const mode of ['editing', 'reviewing']) {
+            const relPath = `d133-v89-${mode}.tex`;
+            await loadDoc(relPath, text);
+            await typeAt('first layout', ' now');
+            await wait(1100);
+            await typeAt('one week', ' too');
+            // The host reads the first only now, and answers slowly.
+            choose(mode);
+            await wait(100);
+            check(told() !== mode, `${mode} before anything was stored`);
+            check(editor().textContent.includes('one week too'), 'gone from the page');
+            const stop = answerAfter(300);
+            await wait(1200);
+            stop();
+            check(words(relPath) === ' now, too', `stored: ${visible(words(relPath))}`);
+            check(told() === mode && modes.value === mode, `the mode is ${told()}`);
+            check(!said(), `said: ${said()}`);
+            choose('suggesting');
+            await wait(100);
+          }
+          // There and straight back: nothing was switched, and nothing is lost.
+          await loadDoc('d133-v89-back.tex', text);
+          await typeAt('first layout', ' now');
+          await wait(1100);
+          choose('reviewing');
+          choose('suggesting');
+          await typeAt('one week', ' too');
+          await settleHost();
+          check(words('d133-v89-back.tex') === ' now, too', words('d133-v89-back.tex'));
+          check(told() === undefined, `the extension was told of ${told()}`);
+        },
+      );
+
+      scenario(
+        'KF-D133 v90: words the file has no place for yet are said to be on the page alone, and keep the mode',
+        async () => {
+          await loadDoc('d133-v90.tex', text);
+          await select('layout');
+          await type('design');
+          // Another text is in the file, and the view hears of it late.
+          changeSaved((all) => all.replace('layout', 'plan'));
+          const stop = answerAfter(20);
+          await wait(5200);
+          check(/not stored yet.*once the paper is saved/.test(said()), `said: ${said()}`);
+          choose('editing');
+          await wait(100);
+          check(/this stays in Suggesting/.test(said()), `with another mode chosen: ${said()}`);
+          check(modes.value === 'suggesting', `the mode shown is ${modes.value}`);
+          check(editor().textContent.includes('design'), 'gone from the page');
+          await reload();
+          await wait(5400);
+          stop();
+          check(words('d133-v90.tex') === 'design', `stored: ${visible(words('d133-v90.tex'))}`);
+          check(!said(), `still said: ${said()}`);
+          choose('editing');
+          await wait(100);
+          check(told() === 'editing', `the mode is ${told()}`);
+          choose('suggesting');
+        },
+      );
+
+      scenario(
+        'KF-D133 v91: when nothing can be written beside the paper it is said plainly, and stored once it can',
+        async () => {
+          await loadDoc('d133-v91.tex', text);
+          records.isReadOnly = true;
+          await typeAt('first layout', ' now');
+          const stop = answerAfter(20);
+          await wait(1300);
+          check(/could not write to its folder beside the paper/.test(said()), `said: ${said()}`);
+          check(editor().textContent.includes('layout now'), 'gone from the page');
+          records.isReadOnly = false;
+          await wait(5200);
+          check(words('d133-v91.tex') === ' now', `stored: ${visible(words('d133-v91.tex'))}`);
+          check(!said(), `still said: ${said()}`);
+          // Taken back while it cannot be stored: nothing is left to say.
+          records.isReadOnly = true;
+          await typeAt('one week', ' too');
+          await wait(1300);
+          check(said(), 'not said the second time');
+          await press('z');
+          await wait(1300);
+          check(!said(), `said after ⌘Z: ${said()}`);
+          records.isReadOnly = false;
+          stop();
+          for (const sync of takeSyncs()) for (const msg of answer(sync)) deliver(msg);
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

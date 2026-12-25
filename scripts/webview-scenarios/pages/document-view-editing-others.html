@@ -21,6 +21,7 @@
     <script type="module">
       import {
         START,
+        clipboard,
         compose,
         editor,
         host,
@@ -110,6 +111,19 @@
           await isText(theirs(START), '⌘Z twice');
           await press('z');
           await isText(theirs(START), 'a ⌘Z too many');
+        },
+      );
+
+      scenario(
+        'KF-D133 v93: two words taken out at once come back in order when the one between them is gone',
+        async () => {
+          await open();
+          await select('slow kettle boiled');
+          clipboard('paste', 'kettle');
+          await isText(START.replace('slow kettle boiled', 'kettle'), 'pasted');
+          await others((text) => text.replace('kettle', ''));
+          await press('z');
+          await isText(START.replace('kettle', ''), '⌘Z');
         },
       );
 

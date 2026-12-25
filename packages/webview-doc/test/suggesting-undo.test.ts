@@ -151,6 +151,29 @@ describe('KF-D133 undo and redo in Suggesting', () => {
     expect(view.settled).toEqual(['taken back: watched']);
   });
 
+  it('keeps the place of what is stored in a file that changed before the view heard of it', () => {
+    const view = new Suggesting('A cup and a pot.\n\nA cup and a lid.\n')
+      .after('a lid')
+      .type(' or');
+    view.selectFrom('cup and a lid', 3).type('mug');
+    // The same words are there twice: only what was sent tells which of them it was.
+    view.stored(() => view.changed(['A cup and a pot.', 'So.']));
+    expect(view.text).toBe('A cup and a pot.A [-cup-]{+mug+} and a lid{+ or+}.');
+    expect(view.stored().reloaded().text).toBe('So.A [-cup-]{+mug+} and a lid{+ or+}.');
+    expect(view.stored().open()).toEqual(['cup > mug', ' >  or']);
+    expect(view.undo().text).toBe('So.A cup and a lid{+ or+}.');
+  });
+
+  it('two of the same words at once, the first refused: each is stored in its own place', () => {
+    const view = new Suggesting('A slow kettle.\n\nA slow pot.\n').select('slow').type('old');
+    view.selectFrom('slow pot', 4).type('old');
+    view.stored(() => view.changed(['A slow kettle', 'A quick kettle']));
+    expect([view.refused, view.open()]).toEqual([1, ['slow > old']]);
+    expect(view.text).toBe('A [-slow-]{+old+} kettle.A [-slow-]{+old+} pot.');
+    expect(view.reloaded().stored().text).toBe('A quick{+old+} kettle.A [-slow-]{+old+} pot.');
+    expect(applyOps(view.source, view.pending())).toBe('A quickold kettle.\n\nA old pot.\n');
+  });
+
   it('never takes back an agent’s suggestion, also when it is the same as one’s own (I3)', () => {
     const view = new Suggesting().select('slow').type('old').stored().arrives(['slow', 'old']);
     expect(view.text).toBe(PLAIN.replace('slow', '[-slow-]{+old+}'));
