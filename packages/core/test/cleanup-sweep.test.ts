@@ -86,6 +86,36 @@ function setUp(seed: number, { below, one }: Numbers): string {
   return dir;
 }
 
+/** What this computer notes of the versions it stored itself, in its user's folder. */
+const ownNotes = () => path.join(process.env.PALIMTEX_MACHINE_DIR!, 'stored-versions');
+
+/** A paper at one time, with what this computer had noted then. */
+interface Kept {
+  paper: string;
+  own: string;
+}
+
+/**
+ * Each case happens in the paper's own folder (`dir`), as on a person's computer: a copy in another
+ * folder is as on someone else's, which waits with what it did not store.
+ */
+function keepAside(dir: string, name: string): Kept {
+  const kept = { paper: `${dir}-${name}`, own: `${dir}-${name}-own` };
+  fs.cpSync(dir, kept.paper, { recursive: true, preserveTimestamps: true });
+  fs.cpSync(ownNotes(), kept.own, { recursive: true });
+  return kept;
+}
+
+function putBack(dir: string, { paper, own }: Kept): void {
+  for (const [from, to] of [
+    [paper, dir],
+    [own, ownNotes()],
+  ] as const) {
+    fs.rmSync(to, { recursive: true, force: true });
+    fs.cpSync(from, to, { recursive: true, preserveTimestamps: true });
+  }
+}
+
 /** What each record held before, oldest first. */
 type OlderCopies = Map<string, Buffer[]>;
 
@@ -400,18 +430,12 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
       const copies: OlderCopies = new Map();
       const steps = BEGINNING.length + 10 + chance.below(14);
       work(project, chance, steps, { seed, first: BEGINNING, copies });
-      const copyOf = (from: string, name: string) => {
-        const copy = path.join(base, `${name}-${seed}`);
-        fs.cpSync(from, copy, { recursive: true, preserveTimestamps: true });
-        return copy;
-      };
-      const keptIn = (dir: string, name: string) => {
-        const healthy = copyOf(dir, name);
-        const result = cleanupPdfArchive(healthy, SYSTEM);
+      const asItWas = keepAside(project, 'as-it-was');
+      const keptIn = (kept: Kept) => {
+        putBack(project, kept);
+        const result = cleanupPdfArchive(project, SYSTEM);
         expect(result).not.toHaveProperty('notChecked');
-        const keep = stored(healthy);
-        fs.rmSync(healthy, { recursive: true, force: true });
-        return keep;
+        return stored(project);
       };
       const lost: string[] = [];
       /** `apart`: known to happen, for a reason nothing here can tell (see below), and counted. */
@@ -423,44 +447,51 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         lost.push(`${row}: ${name}: ${gone.join(', ')}`);
       };
 
-      const keep = keptIn(project, 'healthy');
-      const earlier = copyOf(project, 'earlier');
-      asMadeEarlier(earlier);
+      const keep = keptIn(asItWas);
+      putBack(project, asItWas);
+      asMadeEarlier(project);
+      const earlier = keepAside(project, 'earlier');
       const { one, below } = numbers(seed * 7919);
       for (const [paper, single, pair] of [
-        [project, ROWS[0], ROWS[1]],
+        [asItWas, ROWS[0], ROWS[1]],
         [earlier, ROWS[2], ROWS[3]],
       ] as const) {
-        const all = casesOf(paper, copies);
-        const singles = SINGLES === 0 ? all : Array.from({ length: SINGLES! }, () => one(all));
+        putBack(project, paper);
+        const all = casesOf(project, copies);
+        // Always the records that say which text or PDF is in use, as they were before.
+        const inUse = all.filter(({ name }) => /(daily|viewers).*: older copy/.test(name));
+        const singles =
+          SINGLES === 0 ? all : [...inUse, ...Array.from({ length: SINGLES! }, () => one(all))];
         const pairs = Array.from({ length: PAIRS! }, () => [one(all), one(all)]);
-        for (const [at, chosen] of [...singles.map((item) => [item]), ...pairs].entries()) {
-          const copy = copyOf(paper, `case-${at}`);
+        for (const chosen of [...singles.map((item) => [item]), ...pairs]) {
+          putBack(project, paper);
           const undo: Array<() => void> = [];
           for (const { damage } of chosen) {
             try {
-              undo.push(damage(copy));
+              undo.push(damage(project));
             } catch {
               // The first one took it away, or its folder.
             }
           }
           const name = chosen.map((item) => item.name).join(' + ');
-          const notChecked = await cleanUp(copy, name, below(2) === 0);
+          const notChecked = await cleanUp(project, name, below(2) === 0);
           const held = notChecked.some(
             ({ what }) =>
               HOLDS_PDFS.includes(what) || (chosen.length === 1 && what === 'current_pdf'),
           );
           for (const back of undo.reverse()) back();
           const row = chosen.length === 1 ? single : pair;
-          const gone = lostOf(copy, keep);
+          const gone = lostOf(project, keep);
           found(row, name, gone, paper === earlier && !held && isByTheRules(gone));
-          fs.rmSync(copy, { recursive: true, force: true });
         }
       }
 
       // A co-author goes on with the paper; their files arrive here one by one, in any order.
+      putBack(project, asItWas);
       cleanupPdfArchive(project, SYSTEM);
-      const theirs = copyOf(project, 'theirs');
+      const here = keepAside(project, 'here');
+      const theirs = path.join(base, `theirs-${seed}`);
+      fs.cpSync(project, theirs, { recursive: true, preserveTimestamps: true });
       work(theirs, chance, 3 + chance.below(5), { seed, canClean: false });
       const contents = (dir: string, file: string) => fs.readFileSync(path.join(dir, file));
       const mine = new Set(filesOf(project));
@@ -473,7 +504,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           fs.cpSync(path.join(theirs, file), path.join(to, file), { preserveTimestamps: true });
         }
       };
-      const keepAll = keptIn(theirs, 'arrived');
+      bring(coming, project);
+      const keepAll = keptIn(keepAside(project, 'arrived'));
       /**
        * A stored file that was here already goes with the last version here that used it, while a
        * co-author's version that uses it too is still on its way, and so are all that do.
@@ -495,21 +527,21 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           const other = below(at + 1);
           [shuffled[at], shuffled[other]] = [shuffled[other]!, shuffled[at]!];
         }
-        const here = 1 + below(coming.length - 1);
-        const copy = copyOf(project, `part-${order}`);
-        bring(shuffled.slice(0, here), copy);
-        const name = `not here yet: ${shuffled.slice(here).join(' ')}`;
-        await cleanUp(copy, name, below(2) === 0);
+        const first = 1 + below(coming.length - 1);
+        const late = shuffled.slice(first);
+        putBack(project, here);
+        bring(shuffled.slice(0, first), project);
+        const name = `not here yet: ${late.join(' ')}`;
+        await cleanUp(project, name, below(2) === 0);
         // The rest arrives; the other computer's notes and settings come over what is here.
-        bring(shuffled.slice(here), copy);
-        const gone = lostOf(copy, keepAll);
-        found(ROWS[4], name, gone, isNotToldYet(gone, shuffled.slice(here)));
-        fs.rmSync(copy, { recursive: true, force: true });
+        bring(late, project);
+        const gone = lostOf(project, keepAll);
+        found(ROWS[4], name, gone, isNotToldYet(gone, late));
       }
 
       expect(lost).toEqual([]);
-      for (const dir of [project, earlier, theirs]) {
-        fs.rmSync(dir, { recursive: true, force: true });
+      for (const name of fs.readdirSync(base).filter((name) => name.includes(`-${seed}`))) {
+        fs.rmSync(path.join(base, name), { recursive: true, force: true });
       }
     },
     900_000,
