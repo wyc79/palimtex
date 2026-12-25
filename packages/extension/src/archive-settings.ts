@@ -191,8 +191,9 @@ function logStopped(problem: string | undefined): void {
 }
 
 /**
- * What stopped a cleanup a person asked for, in plain words when it is the system's (a file that
- * cannot be opened, a lock that is not given back): its own words and the file go to the log.
+ * What stopped a cleanup asked for on the Settings page, in plain words when it is the system's
+ * (a file that cannot be opened, a lock that is not given back): its own words and the file go to
+ * the log.
  */
 function stoppedBy(projectRoot: string, error: unknown): unknown {
   const { path } = error as NodeJS.ErrnoException;
@@ -261,7 +262,8 @@ export async function cleanUpArchiveNow(
   try {
     return await askAndCleanUp(projectRoot, actor, surface);
   } catch (error) {
-    throw stoppedBy(projectRoot, error);
+    // PDF View says what the system said (KF-D124 v26).
+    throw surface === 'settings' ? stoppedBy(projectRoot, error) : error;
   }
 }
 
