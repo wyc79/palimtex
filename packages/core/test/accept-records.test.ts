@@ -40,6 +40,7 @@ import {
   transact,
   updateReviewSettings,
 } from '@palimtex/core';
+import { stampOf } from '../src/transactions/index.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PERSON: EventActor = { kind: 'human', name: 'alice' };
@@ -209,6 +210,7 @@ function asWrittenBy01(dir: string): void {
   }
   delete record.historyEnd;
   delete record.pid;
+  delete record.begun;
   writeRecord(dir, record);
 }
 
@@ -410,8 +412,31 @@ describe('an accept that stopped half way', () => {
     ] as const) {
       stopAccept(dir, ids, step);
       fs.writeFileSync(path.join(dir, rel), bytes);
+      const record = readRecord(dir);
+      writeRecord(dir, { ...record, begun: [...(record.begun as string[]), rel] });
       expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
       expect(paperFiles(dir)).toEqual(before);
+    }
+  });
+
+  it('what is written into a file it never came to is not its doing: it stays, the rest is undone', () => {
+    for (const words of ['A paragraph.', 'the very words suggested']) {
+      const { dir, ids } = newPaper();
+      const before = paperFiles(dir);
+      const intro = read(dir, INTRO);
+      const written =
+        words === 'A paragraph.'
+          ? `${intro}\n${words}\n`
+          : intro.replace('explicit human approval', 'direct human approval');
+      // The pictures are in, no text is.
+      stopAccept(dir, ids, 'assets_copied');
+      fs.writeFileSync(path.join(dir, INTRO), written);
+      expect(recoverIncompleteTransaction(dir)).toMatchObject({
+        action: 'rolled_back',
+        restoredFiles: [NEW_PICTURE, OLD_PICTURE],
+      });
+      expect(read(dir, INTRO)).toBe(written);
+      expect({ ...paperFiles(dir), [INTRO]: '' }).toEqual({ ...before, [INTRO]: '' });
     }
   });
 
@@ -439,8 +464,13 @@ describe('an accept that stopped half way', () => {
     it(`a file it changed was changed since (recorded by ${from}): nothing is undone`, () => {
       for (const [step, rel] of [
         ['sources_applied', INTRO],
-        ['assets_copied', INTRO],
-        ['preparing', RESULTS],
+        ...(from === '0.1'
+          ? ([
+              ['assets_copied', INTRO],
+              ['preparing', RESULTS],
+            ] as const)
+          : []),
+        ['sources_applied', RESULTS],
         ['sources_applied', NEW_PICTURE],
         ['sources_applied', OLD_PICTURE],
       ] as const) {
@@ -707,6 +737,7 @@ describe('after a half-done accept was undone, "accept them again" accepts all o
     recoverIncompleteTransaction(dir);
     stopAccept(dir, ids, 'preparing');
     for (const [rel, bytes] of after) fs.writeFileSync(path.join(dir, rel), bytes);
+    writeRecord(dir, { ...readRecord(dir), begun: written });
   }
   const twoFiles = (dir: string) =>
     proposeRevisions(dir, AGENT, {
@@ -971,6 +1002,50 @@ describe('recovery that did not come to its end, and what is written before it i
       expect(result).toMatchObject({ action: 'rolled_back', restoredFiles: ['main.tex', INTRO] });
       expect(paperFiles(dir)['main.tex']).toBe(before['main.tex']);
       expect(result.message).toMatch(/undone\. main\.tex is as before it\. An earlier/);
+    }
+  });
+
+  it('stopped while it put a file back, before that was written down: it can still be told', () => {
+    for (const [what, isBack, write] of [
+      ['not back yet', false, () => {}],
+      ['back', true, () => {}],
+      ['back, and a paragraph written', true, (dir: string) => typeIn(dir, INTRO, 'Since.')],
+      [
+        'back, and the very words suggested',
+        true,
+        (dir: string, accepted: string) => fs.writeFileSync(path.join(dir, INTRO), accepted),
+      ],
+      ['not back, and a paragraph written', false, (dir: string) => typeIn(dir, INTRO, 'Since.')],
+    ] as const) {
+      const { dir, ids } = newPaper();
+      const before = paperFiles(dir);
+      stopAccept(dir, ids, 'sources_applied');
+      const accepted = read(dir, INTRO);
+      const record = readRecord(dir);
+      const file = path.join(dir, INTRO);
+      const putting = { relPath: INTRO, stamp: stampOf(file) };
+      writeRecord(dir, { ...record, undo: { by: [1], asBefore: [], putBack: [], putting } });
+      if (isBack) {
+        const backup = path.join(stateDir(dir), 'tx-backups', record.txId, 'src', INTRO);
+        fs.rmSync(file);
+        fs.copyFileSync(backup, file);
+      }
+      write(dir, accepted);
+      const intro = read(dir, INTRO);
+      const result = recoverIncompleteTransaction(dir);
+      if (what === 'not back, and a paragraph written') {
+        expect(result, what).toMatchObject({
+          reason: 'files-changed-since',
+          changedFiles: [INTRO],
+        });
+        expect(read(dir, INTRO)).toBe(intro);
+        continue;
+      }
+      expect(result, what).toMatchObject({ action: 'rolled_back' });
+      expect(result.restoredFiles).toContain(INTRO);
+      if (isBack) expect(read(dir, INTRO), what).toBe(intro);
+      expect({ ...paperFiles(dir), [INTRO]: '' }, what).toEqual({ ...before, [INTRO]: '' });
+      if (!isBack) expect(paperFiles(dir)).toEqual(before);
     }
   });
 

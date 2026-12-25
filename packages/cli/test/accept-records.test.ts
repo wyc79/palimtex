@@ -231,6 +231,8 @@ describe('palimtex recover', () => {
       dieAccepting(dir, [...asked], 'assets_copied');
       const intro = read(dir, INTRO).replace('explicit human approval', 'direct human approval');
       fs.writeFileSync(path.join(dir, INTRO), intro);
+      const record = JSON.parse(fs.readFileSync(recordFile(dir), 'utf8')) as object;
+      fs.writeFileSync(recordFile(dir), JSON.stringify({ ...record, begun: [INTRO] }));
       data(cli(dir, 'status'));
       expect(data(cli(dir, 'recover'))).toMatchObject({
         action: 'rolled_back',

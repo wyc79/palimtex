@@ -118,6 +118,8 @@ export interface TxJournal {
   historyEnd?: string;
   /** The process accepting. */
   pid?: number;
+  /** Files it has begun to write: what is in the others is not its doing (0.1 does not say). */
+  begun?: string[];
   /** How far undoing it has got, once it began. */
   undo?: TxUndo;
 }
@@ -133,6 +135,8 @@ export interface TxUndo {
   asBefore: string[];
   /** Files put back since. */
   putBack: string[];
+  /** The one being put back, and what the file was like before that (`stampOf`). */
+  putting?: { relPath: string; stamp: string };
   /** Every file is as before the accept; only the suggestions and this record were left to do. */
   done?: true;
 }
@@ -491,12 +495,14 @@ export function contentsOf(file: string): Contents {
  * one look at its size and times lies between the answer and what is done then.
  */
 function stillHolds(file: string, expected: Contents): boolean {
-  const look = () => {
-    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-    return stat ? `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}` : '';
-  };
-  const seen = look();
-  return contentsOf(file) === expected && look() === seen;
+  const seen = stampOf(file);
+  return contentsOf(file) === expected && stampOf(file) === seen;
+}
+
+/** What a file is known by without reading it: another one, or another text in it, has another. */
+export function stampOf(file: string): string {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}` : '';
 }
 
 /**
@@ -784,6 +790,11 @@ function acceptHoldingLocks(
     startedAt: new Date().toISOString(),
     historyEnd: readEvents(root).events.at(-1)?.hash,
     pid: process.pid,
+    begun: [],
+  };
+  const begin = (relPath: string) => {
+    journal.begun!.push(relPath);
+    writeJournal(root, journal);
   };
 
   // Step 1: preparing
@@ -795,6 +806,7 @@ function acceptHoldingLocks(
   // Step 2: copy staged assets to canonical targets
   for (const [n, item] of assetOpsToCopy.entries()) {
     const bytes = fs.readFileSync(item.stagedAbs);
+    begin(item.targetRelPath);
     changePaperFile(root, item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
     written.add(item.targetRelPath);
   }
@@ -810,6 +822,7 @@ function acceptHoldingLocks(
   for (const [relPath, nextText] of patchedByFile.entries()) {
     const target = resolveInsideRoot(root, relPath);
     textBefore.set(relPath, fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '');
+    begin(relPath);
     changePaperFile(root, relPath, nextText, planned.get(relPath) ?? null);
     written.add(relPath);
     modifiedFiles.push(relPath);

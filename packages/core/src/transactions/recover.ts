@@ -18,7 +18,12 @@ import {
 import { readEveryHistoryEntry } from '../events/history-files.js';
 import { EXIT_CODES } from '../index.js';
 import { applyRevisionOps } from '../pdf/proposed-changes.js';
-import { type Revision, checkRevisionsAgainstDisk, isActiveRevision } from '../revisions/index.js';
+import {
+  type Revision,
+  checkRevisionsAgainstDisk,
+  fitRevisionOps,
+  isActiveRevision,
+} from '../revisions/index.js';
 import { renameWithWindowsRetrySync, whyNotWritten } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { localClock } from '../util/format.js';
@@ -33,6 +38,7 @@ import {
   changePaperFile,
   checkUnsavedBuffers,
   contentsOf,
+  stampOf,
   journalPath,
   removeStagedCopies,
   withAcceptLock,
@@ -120,29 +126,31 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
 function recoverHoldingLock(root: string): RecoveryResult {
   // Dealt with by the program this one has waited for.
   if (!fs.existsSync(journalPath(root))) return { recovered: false };
-  const journal = parseJournal(
+  const found = parseJournal(
     root,
     cannotTellUnlessRead('The record of the accept that was cut off', () =>
       fs.readFileSync(journalPath(root), 'utf8'),
     ),
   );
-  if (!journal) return setAside(root, undefined, 'record-damaged');
+  if (!found) return setAside(root, undefined, 'record-damaged');
   // The files are as before it already. What is in them now was written since.
-  if (journal.undo?.done) return finishUndo(root, journal, []);
+  if (found.undo?.done) return finishUndo(root, found, []);
 
   const { events, state } = readHistory(root);
-  const revisions = journal.revisionIds.flatMap((id) => state.revisions.get(id) ?? []);
-  const start = events.findIndex((event) => event.hash === journal.historyEnd);
+  const revisions = found.revisionIds.flatMap((id) => state.revisions.get(id) ?? []);
+  const start = events.findIndex((event) => event.hash === found.historyEnd);
   if (
-    revisions.length < journal.revisionIds.length ||
-    (journal.historyEnd !== undefined && start < 0)
+    revisions.length < found.revisionIds.length ||
+    (found.historyEnd !== undefined && start < 0)
   ) {
-    return setAside(root, journal, 'not-of-this-paper');
+    return setAside(root, found, 'not-of-this-paper');
   }
 
-  const targets = cannotTellUnlessRead('A file of the paper', () =>
-    targetsOf(root, journal, revisions),
-  );
+  const [targets, undoing] = cannotTellUnlessRead('A file of the paper', () => {
+    const each = targetsOf(root, found, revisions);
+    return [each, undoSoFar(root, found, each, revisions)] as const;
+  });
+  const journal: TxJournal = { ...found, ...(undoing ? { undo: undoing } : {}) };
   const inTheFile = revisions.filter(
     ({ status }) => status === 'accepted' || status === 'closed_as_applied',
   );
@@ -174,8 +182,15 @@ function recoverHoldingLock(root: string): RecoveryResult {
     return setAside(root, journal, 'others-accepted-since');
   }
 
-  // Files an earlier run left as before the accept are the person's again, whatever they say.
-  const dealtWith = new Set([...(journal.undo?.asBefore ?? []), ...(journal.undo?.putBack ?? [])]);
+  // Files the accept never came to, and those an earlier run left as before it, are the person's,
+  // whatever they say.
+  const { begun } = journal;
+  const untouched = begun ? targets.filter(({ relPath }) => !begun.includes(relPath)) : [];
+  const dealtWith = new Set([
+    ...untouched.map(({ relPath }) => relPath),
+    ...(undoing?.asBefore ?? []),
+    ...(undoing?.putBack ?? []),
+  ]);
   const left = targets.filter(({ relPath }) => !dealtWith.has(relPath));
   const toRestore = left.filter(({ now, before }) => now !== before);
   const changed = toRestore.filter(
@@ -198,6 +213,42 @@ function recoverHoldingLock(root: string): RecoveryResult {
     );
   }
   return undo(root, journal, left, toRestore);
+}
+
+/**
+ * How far an earlier run had got, with the file it was putting back when it was stopped: that one is
+ * back already when it is another file than it was then, and holds the text from before the accept,
+ * the accept's typed again, or one written on the text from before.
+ */
+function undoSoFar(
+  root: string,
+  { undo }: TxJournal,
+  targets: readonly Target[],
+  revisions: readonly Revision[],
+): TxUndo | undefined {
+  const target = targets.find(({ relPath }) => relPath === undo?.putting?.relPath);
+  if (!undo?.putting || !target) return undo;
+  const { relPath, before, after, now } = target;
+  const file = fromProjectRel(root, relPath);
+  if (stampOf(file) === undo.putting.stamp) return undo;
+  const isOnTextBefore = () => {
+    const text = now === null ? undefined : fs.readFileSync(file, 'utf8');
+    const ops = revisions.flatMap((rev) =>
+      rev.sourceOps.filter((op) => toPosix(op.relPath) === relPath),
+    );
+    // Each change is still to be made, and is not there: at a file's end one always still fits.
+    return (
+      ops.length > 0 &&
+      ops.every(
+        (op) =>
+          'ops' in fitRevisionOps([op], () => text) &&
+          !(op.replacement && text?.includes(op.contextPrefix + op.replacement)),
+      )
+    );
+  };
+  return now === before || now === after || isOnTextBefore()
+    ? { ...undo, putBack: [...undo.putBack, relPath] }
+    : undo;
 }
 
 /**
@@ -224,16 +275,23 @@ function undo(
     by: [...(accept.undo?.by ?? []), process.pid],
     asBefore: [...(accept.undo?.asBefore ?? []), ...already.map(({ relPath }) => relPath)],
     putBack: [...(accept.undo?.putBack ?? [])],
-    ...(toRestore.length === 0 ? { done: true } : {}),
   };
   const journal: TxJournal = { ...accept, undo: progress };
-  try {
+  /** Write down what comes next: this file, or that no file is left. */
+  const next = (target: Target | undefined) => {
+    delete progress.putting;
+    if (target) {
+      const { relPath } = target;
+      progress.putting = { relPath, stamp: stampOf(fromProjectRel(root, relPath)) };
+    } else progress.done = true;
     writeJournal(root, journal);
-    for (const { relPath, backup, now } of toRestore) {
+  };
+  try {
+    next(toRestore[0]);
+    for (const [n, { relPath, backup, now }] of toRestore.entries()) {
       changePaperFile(root, relPath, backup ? fs.readFileSync(backup) : null, now);
       progress.putBack.push(relPath);
-      if (relPath === toRestore.at(-1)!.relPath) progress.done = true;
-      writeJournal(root, journal);
+      next(toRestore[n + 1]);
     }
   } catch (error) {
     const back = progress.putBack.length > 0 ? `${areAsBefore(progress.putBack)} again. ` : '';
@@ -305,7 +363,7 @@ function parseJournal(root: string, text: string): TxJournal | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { txId, state, revisionIds, sourceTargets, assetTargets, undo } = value;
+  const { txId, state, revisionIds, sourceTargets, assetTargets, begun, undo } = value;
   if (typeof txId !== 'string' || !/^TX-[\w-]+$/.test(txId)) return undefined;
   const backups = `${toPosix(path.relative(root, acceptBackupsPath(root, txId)))}/`;
   const isInside = (relPath: unknown): relPath is string => {
@@ -334,7 +392,9 @@ function parseJournal(root: string, text: string): TxJournal | undefined {
     revisionIds.length > 0 &&
     (undo === undefined ||
       (isObject(undo) &&
+        (undo.putting === undefined || isObject(undo.putting)) &&
         [undo.by, undo.asBefore, undo.putBack].every((list) => Array.isArray(list)))) &&
+    (begun === undefined || Array.isArray(begun)) &&
     areTargets(sourceTargets, ['relPath']) &&
     areTargets(assetTargets, ['targetRelPath', 'stagedRelPath']);
   return whole ? (value as unknown as TxJournal) : undefined;
