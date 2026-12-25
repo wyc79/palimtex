@@ -741,10 +741,10 @@ export class DocumentRegistry {
       // The text as it is now: what is typed from here on is for the next save.
       const text = doc.getText();
       const { version, savedContent } = doc;
+      const isOnlyShown = doc.whyReadOnly !== undefined;
       const isThere = await this.lookAgain(doc);
       if (doc.savedContent !== savedContent) continue; // another program's text was taken instead
-      const mustNot = doc.isLossy || (isThere && !isExact(doc.file));
-      if (mustNot && doc.hasOwnChanges) throw new NotUtf8Error(doc.fileName);
+      if (isThere && !isExact(doc.file) && doc.hasOwnChanges) throw new NotUtf8Error(doc.fileName);
       if (isThere && doc.changedElsewhere) {
         const left = doc.leftAsIs;
         if (left?.bytes.equals(doc.file.bytes) && (unasked || nth <= left.upTo)) return false;
@@ -762,10 +762,12 @@ export class DocumentRegistry {
       }
       if (!isThere && unasked) return false;
       if (!isThere || !doc.isOnDisk(text)) {
+        // Letters that are in no file any more, and not in this text either.
+        if (!isThere && doc.isLossy && !isOnlyShown) await this.keepOther(doc, 'mine');
         const { file, lost } = await writeTextFile(
           doc.fileName,
           // One that can only be read and is gone is put back as it was.
-          doc.isLossy ? doc.file.bytes : bytesOf(text, hasMark(doc.file)),
+          isOnlyShown ? doc.file.bytes : bytesOf(text, hasMark(doc.file)),
           isThere ? doc.file : undefined,
           this.pause,
         );

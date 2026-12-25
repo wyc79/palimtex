@@ -13,6 +13,7 @@ import {
   SAVE_DRAFT_PREFIX,
   initProject,
   listCheckpoints,
+  readSnapshotFile,
   readSnapshotSource,
   resolveTextVersion,
 } from '@palimtex/core';
@@ -931,6 +932,21 @@ describe('a file that is not plain UTF-8: the host', () => {
     expect([doc.isDirty, doc.whyReadOnly === undefined]).toEqual([false, false]);
   });
 
+  it('in Latin-1, with words typed as it came in: not saved over it, but once it is UTF-8', async () => {
+    fs.writeFileSync(file, latin1(ACCENTS));
+    const { messages } = told();
+    const { doc, type } = await opened();
+    await type('Mine. '); // on its way when the text came
+    const mine = 'Mine. Un caf\uFFFD, d\uFFFDj\uFFFD vu.\n';
+    expect(await rpc.request(HostMethods.docSave, { uri: uriToDto(doc.uri) })).toBe(undefined);
+    expect([bytes(), doc.getText(), doc.isDirty]).toEqual([latin1(ACCENTS), mine, true]);
+    expect(messages).toEqual([expect.stringContaining('letters that are not UTF-8')]);
+    const asked = answering('mine');
+    fs.writeFileSync(file, ACCENTS);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect([onDisk(), doc.getText(), doc.isDirty, asked.length]).toEqual([mine, mine, false, 1]);
+  });
+
   it('in Latin-1, changed to other letters that read the same: noticed, and not written over', async () => {
     fs.writeFileSync(file, latin1(ACCENTS));
     const { doc } = await opened();
@@ -1066,6 +1082,21 @@ describe('the text not chosen is kept: the host', () => {
     expect([doc.getText(), onDisk()]).toEqual([theirs, theirs]);
     const name = expect.stringMatching(/^main\.tex as typed here, not saved, /) as string;
     expect(versions()).toEqual([{ name, text: mine }]);
+  });
+
+  it('the letters of a deleted Latin-1 file, before the text shown is saved with words of mine', async () => {
+    const accents = Buffer.from(paper.replace('Invented', 'Invent\u00E9'), 'latin1');
+    fs.writeFileSync(file, accents);
+    initProject(folder, { rootTex: 'main.tex' });
+    const { doc, type } = await opened();
+    await type('Mine. ');
+    fs.rmSync(file);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect([onDisk(), doc.isDirty]).toEqual([`Mine. ${accents.toString()}`, false]);
+    const [kept] = listCheckpoints(folder, { rootTex: 'main.tex' });
+    expect(kept?.name).toContain('main.tex as another program wrote it');
+    const { snapshotId } = resolveTextVersion(folder, 'main.tex', kept!.checkpointId);
+    expect(readSnapshotFile(folder, snapshotId, 'main.tex')).toEqual(accents);
   });
 
   it('or else nothing is replaced or dropped, and it is said why', async () => {
