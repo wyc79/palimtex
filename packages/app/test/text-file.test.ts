@@ -203,6 +203,40 @@ describe('a file being saved', () => {
     for (let i = 0; i < 50; i++) expect((await write(`${i}\n`)).lost).toBeUndefined();
   });
 
+  it('changed again as that text comes back: ours is not taken for the file’s, as it is in it no more', async () => {
+    const { writeFile } = fs.promises;
+    const { renameSync } = fsModule;
+    for (const third of ['Theirs, third.\n', undefined]) {
+      fs.writeFileSync(file, TEXT);
+      const seen = await readTextFile(file);
+      // Into the file as it is, as ours is put in its place, and as theirs is put back.
+      const moves = vi.spyOn(fsModule, 'renameSync');
+      for (const text of ['Theirs, first.\n', 'Theirs, second.\n'])
+        moves.mockImplementationOnce((from, to) => {
+          fs.writeFileSync(file, text);
+          renameSync(from, to);
+        });
+      syncBuiltinESMExports();
+      let drafts = 0;
+      const writes = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+        const isLast = ++drafts === 3;
+        if (isLast && !third) throw new Error('The drive is full');
+        await writeFile(...args);
+        if (isLast) fs.writeFileSync(file, third!);
+      });
+      try {
+        const written = await writeTextFile(file, Buffer.from(NEXT), seen);
+        expect(onDisk()).toBe(third ?? 'Theirs, first.\n');
+        expect([written.file?.raw, String(written.lost)]).toEqual([undefined, 'Theirs, second.\n']);
+        isAlone();
+      } finally {
+        moves.mockRestore();
+        writes.mockRestore();
+        syncBuiltinESMExports();
+      }
+    }
+  });
+
   it('that is not UTF-8 is not written at all, whoever asks', async () => {
     const latin1 = Buffer.from('caf\u00e9\n', 'latin1');
     fs.writeFileSync(file, latin1);

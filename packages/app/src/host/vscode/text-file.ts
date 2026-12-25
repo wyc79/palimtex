@@ -362,6 +362,8 @@ async function bringBack(
   let theirs: Buffer | true = true;
   let lost: Buffer | undefined;
   for (let there = ours; ;) {
+    // Once theirs was put back, ours is not in the file, whatever comes after.
+    const stillOurs = there === ours ? ours : undefined;
     const draft = path.join(
       path.dirname(target),
       `${SAVE_DRAFT_PREFIX}${randomUUID().slice(0, 8)}.tmp`,
@@ -374,7 +376,7 @@ async function bringBack(
       if (moved === 'lost') return { lost: true };
       if (moved === 'changed' || !('mark' in drafted)) {
         await tidyUp(file, draft);
-        return { file: ours, lost: theirs };
+        return { file: stillOurs, lost: theirs };
       }
       // Changed once more in that moment: the later text is brought back.
       there = fileText(theirs, drafted.mark, true);
@@ -382,7 +384,7 @@ async function bringBack(
       lost = theirs;
     } catch {
       await tidyUp(file, draft);
-      return { file: ours, lost: theirs };
+      return { file: stillOurs, lost: theirs };
     }
   }
 }
