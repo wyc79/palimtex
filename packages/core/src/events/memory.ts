@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
-import { sha256 } from '../util/hash.js';
 import {
   type FileSteps,
   answerLooks,
@@ -48,8 +46,6 @@ export interface CleanupMemory {
   histories: SeenHistory[];
   /** The versions a record named at the last cleanup; undefined before the first one. */
   versions?: string[];
-  /** When a version was last stored for a record written right after, and on which computer. */
-  made?: Record<string, { at: string; on: string }>;
   /** Versions no record has named yet, and since when a cleanup has seen them. */
   waiting?: Record<string, string>;
   /** Versions a cleanup was about to remove, and when. */
@@ -78,9 +74,6 @@ const FILES = { cleanup: 'cleanup-memory.json', open: 'open-pdfs.json' } as cons
 /** In the folders whose files the memory guards: it was there, so without it something is gone. */
 const MARK = '.cleanup-memory';
 const MARKED_FOLDERS = ['snapshots', 'build'];
-
-/** Stands for this computer in notes that co-authors may share: its name is not told. */
-export const thisComputer = (): string => sha256(os.hostname()).slice(0, 12);
 
 export const cleanupMemoryPath = (root: string): string =>
   path.join(path.resolve(root), 'palimtex', 'state', FILES.cleanup);
@@ -132,7 +125,7 @@ const holdsCleanupMemory = (value: Record<string, unknown>): boolean =>
   Array.isArray(value.histories) &&
   isRecord(value.days) &&
   ['versions', 'loose'].every((key) => value[key] === undefined || Array.isArray(value[key])) &&
-  ['made', 'waiting', 'leaving', 'removedDays', 'rules'].every(
+  ['waiting', 'leaving', 'removedDays', 'rules'].every(
     (key) => value[key] === undefined || isRecord(value[key]),
   );
 const holdsOpenPdfs = (value: Record<string, unknown>): boolean => isRecord(value.open);
@@ -173,7 +166,7 @@ const fresh = (lost: boolean) => ({
 /**
  * Change what is remembered, and write it if that changed anything. The caller holds the lock of
  * the records it is about (`lock` below). Never throws: what it notes is written already, and must
- * not fail for this.
+ * not fail for this; false when it could not be noted.
  */
 function remember<T>(
   root: string,
@@ -181,18 +174,20 @@ function remember<T>(
   steps: FileSteps<Remembered<T>>,
   none: (lost: boolean) => T,
   change: (memory: T) => void,
-): void {
+): boolean {
   try {
     const found = runFileSteps(steps);
     // One that cannot be read now may be read later: it is not written over.
-    if ('missing' in found && found.missing === 'unread') return;
+    if ('missing' in found && found.missing === 'unread') return false;
     const memory = 'memory' in found ? found.memory : none(found.missing === 'lost');
     const before = 'memory' in found ? JSON.stringify(memory) : undefined;
     change(memory);
     if (JSON.stringify(memory) !== before) write(file, memory);
     if (before === undefined) markMemory(root);
+    return true;
   } catch {
     // Known less the next time, as without this one.
+    return false;
   }
 }
 
@@ -247,7 +242,7 @@ export function startMemory(root: string, rules: SeenRules): void {
 
 /**
  * Take in the copies a sync client has put beside the notes (two computers wrote them at once),
- * and remove them: what another computer saw kept is kept here too. Under both locks.
+ * and remove those taken in: what another computer saw kept is kept here too. Under both locks.
  */
 export function takeInMemoryCopies(root: string): void {
   const absRoot = path.resolve(root);
@@ -264,18 +259,24 @@ export function takeInMemoryCopies(root: string): void {
         ? parse<OpenPdfMemory>(text, holdsOpenPdfs)
         : parse<CleanupMemory>(text, holdsCleanupMemory);
       if (!memory) continue;
-      if ('open' in memory) {
-        rememberOpenPdfs(absRoot, ({ open }) => {
-          for (const [leaseId, lease] of Object.entries(memory.open)) {
-            if ((open[leaseId]?.expiresAt ?? '') < lease.expiresAt) open[leaseId] = lease;
-          }
-        });
-      } else {
-        rememberForCleanup(absRoot, (here) => {
-          here.histories.push(...memory.histories);
-        });
-      }
-      fs.rmSync(file, { force: true });
+      const isTakenIn =
+        'open' in memory
+          ? rememberOpenPdfs(absRoot, ({ open }) => {
+              for (const [leaseId, lease] of Object.entries(memory.open)) {
+                if ((open[leaseId]?.expiresAt ?? '') < lease.expiresAt) open[leaseId] = lease;
+              }
+            })
+          : rememberForCleanup(absRoot, (here) => {
+              here.histories.push(...memory.histories);
+              for (const [document, days] of Object.entries(memory.days)) {
+                for (const [date, day] of Object.entries(days)) {
+                  if ([memory, here].some((at) => at.removedDays?.[document]?.[date])) continue;
+                  const known = (here.days[document] ??= {});
+                  if ((known[date]?.savedAt ?? '') < day.savedAt) known[date] = day;
+                }
+              }
+            });
+      if (isTakenIn) fs.rmSync(file, { force: true });
     }
   } catch {
     // Taken in the next time.
@@ -283,15 +284,21 @@ export function takeInMemoryCopies(root: string): void {
 }
 
 /** Under the event log's lock (`transact`). */
-export function rememberForCleanup(root: string, change: (memory: CleanupMemory) => void): void {
+export function rememberForCleanup(root: string, change: (memory: CleanupMemory) => void): boolean {
   const absRoot = path.resolve(root);
-  remember(absRoot, cleanupMemoryPath(absRoot), recallCleanup(absRoot), noCleanupMemory, change);
+  return remember(
+    absRoot,
+    cleanupMemoryPath(absRoot),
+    recallCleanup(absRoot),
+    noCleanupMemory,
+    change,
+  );
 }
 
 /** Under the publication lock, as viewer leases are. */
-export function rememberOpenPdfs(root: string, change: (memory: OpenPdfMemory) => void): void {
+export function rememberOpenPdfs(root: string, change: (memory: OpenPdfMemory) => void): boolean {
   const absRoot = path.resolve(root);
-  remember(absRoot, openPdfMemoryPath(absRoot), recallOpenPdfs(absRoot), noOpenPdfs, change);
+  return remember(absRoot, openPdfMemoryPath(absRoot), recallOpenPdfs(absRoot), noOpenPdfs, change);
 }
 
 /** Every version and PDF the entries mention. Whatever keeps one does so by naming it. */

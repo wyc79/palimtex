@@ -26,6 +26,7 @@ import {
 } from '../project/index.js';
 import { whyUnread } from '../snapshots/daily.js';
 import {
+import { type StoredHere, storedHereSteps } from '../snapshots/stored-here.js';
   type FileSteps,
   type UnreadFile,
   answerLooks,
@@ -164,13 +165,22 @@ export interface CleanupBasis {
   held: CleanupNotChecked[];
 }
 
+  /** When this cleanup, or this look, began, by this computer's clock. */
+  startedAt: string;
+  /** The files of stored versions this computer wrote itself. */
+  storedHere: StoredHere;
 /** A build's folder in the archive: `BLD-000001`, or `BLD-<person>-000001`. */
 const BUILD_FOLDER = /^BLD-(?:[a-z0-9]+-)?\d+$/i;
 
 export function* cleanupBasis(
   root: string,
   nowMs: number,
-  options: { log?: EventLogRead; state?: ProjectedState; verified?: Set<string> } = {},
+  options: {
+    log?: EventLogRead;
+    state?: ProjectedState;
+    verified?: Set<string>;
+    startedAt?: string;
+  } = {},
 ): FileSteps<CleanupBasis> {
   const config = ensureProjectIdentity(root);
   const log = options.log ?? readEvents(root);
@@ -178,6 +188,7 @@ export function* cleanupBasis(
   const isPerPerson = config.historyMode === 'per-user';
   const check = checkHistory(root, log, { isPerPerson, verified: options.verified });
   const held: CleanupNotChecked[] = check.problems.map((problem) => ({
+  const startedAt = options.startedAt ?? new Date().toISOString();
     what: 'history',
     path: ['palimtex/history', problem.path].filter(Boolean).join('/'),
     why: problem.why,
@@ -209,6 +220,8 @@ export function* cleanupBasis(
     held,
     ...(mainState ? { mainState } : {}),
     ...(memory ? { memory } : {}),
+    startedAt,
+    storedHere: yield* storedHereSteps(root),
   };
 }
 

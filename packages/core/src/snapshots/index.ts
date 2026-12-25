@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withEventLock } from '../events/index.js';
-import { rememberForCleanup, thisComputer } from '../events/memory.js';
 import {
   PROJECT_SKIP_DIRS,
   buildTexGraph,
@@ -16,6 +15,7 @@ import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
 import { findBlob, readBlob, storeBlob } from './blobs.js';
+import { noteStoredHere } from './stored-here.js';
 
 /**
  * Schema 1: a folder per snapshot holding full copies of its text files (still read). Schema 2:
@@ -198,8 +198,6 @@ export interface SourceSnapshotCapture {
   snapshotDir: string;
   deduplicated: boolean;
   inventory: BuildInputInventory;
-  /** When it was stored, now or now again. */
-  storedAt: string;
 }
 
 export interface SourceSnapshotIdentity {
@@ -842,27 +840,19 @@ export function captureSourceSnapshot(
   options: CaptureSourceSnapshotOptions = {},
 ): SourceSnapshotCapture {
   const absRoot = path.resolve(projectRoot);
-  const captured = withEventLock(absRoot, () => captureSourceSnapshotLocked(absRoot, options), {
+  return withEventLock(absRoot, () => captureSourceSnapshotLocked(absRoot, options), {
     lockName: SNAPSHOTS_LOCK,
     timeoutMs: 30_000,
   });
-  // Should nothing come to name it, cleanup here knows that no record is on its way.
-  const stored = { at: captured.storedAt, on: thisComputer() };
-  withEventLock(absRoot, () =>
-    rememberForCleanup(absRoot, (memory) => {
-      (memory.made ??= {})[captured.manifest.snapshotId] = stored;
-    }),
-  );
-  return captured;
 }
 
 /** A version stored earlier is stored again: for a day's record, or for one written right after. */
-function noteAgain(snapshotDir: string, day: VersionDay | undefined): string {
+function noteAgain(root: string, snapshotDir: string, day: VersionDay | undefined): void {
   const at = new Date().toISOString();
   const name = day ? `day-${day.document}-${day.date}.json` : 'again.json';
   const note = { at, ...(day ? { savedAt: day.savedAt } : {}) };
   writeFileAtomicSync(path.join(snapshotDir, name), `${JSON.stringify(note)}\n`);
-  return at;
+  noteStoredHere(root, path.basename(snapshotDir), name, at);
 }
 
 /** `captureSourceSnapshot` for a caller that already holds the snapshots lock. */
@@ -883,8 +873,8 @@ export function captureSourceSnapshotLocked(
     if (existing.schemaVersion === SNAPSHOT_SCHEMA_VERSION) {
       storeInputBlobs(absProjectRoot, bufferedInputs);
     }
-    const storedAt = noteAgain(snapshotDir, options.day);
-    return { manifest: existing, snapshotDir, deduplicated: true, inventory, storedAt };
+    noteAgain(absProjectRoot, snapshotDir, options.day);
+    return { manifest: existing, snapshotDir, deduplicated: true, inventory };
   }
   if (fs.existsSync(snapshotDir)) {
     throw new Error(`Snapshot directory exists but its manifest is invalid: ${snapshotDir}`);
@@ -920,13 +910,13 @@ export function captureSourceSnapshotLocked(
       const concurrent = getSourceSnapshot(absProjectRoot, snapshotId);
       if (!concurrent) throw error;
       fs.rmSync(tempDir, { recursive: true, force: true });
-      const storedAt = noteAgain(snapshotDir, options.day);
-      return { manifest: concurrent, snapshotDir, deduplicated: true, inventory, storedAt };
+      noteAgain(absProjectRoot, snapshotDir, options.day);
+      return { manifest: concurrent, snapshotDir, deduplicated: true, inventory };
     }
   } catch (error) {
     if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
     throw error;
   }
-  const storedAt = manifest.createdAt;
-  return { manifest, snapshotDir, deduplicated: false, inventory, storedAt };
+  noteStoredHere(absProjectRoot, snapshotId, 'manifest.json', manifest.createdAt);
+  return { manifest, snapshotDir, deduplicated: false, inventory };
 }

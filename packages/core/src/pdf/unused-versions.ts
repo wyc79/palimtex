@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { type CleanupMemory, thisComputer } from '../events/memory.js';
+import type { CleanupMemory } from '../events/memory.js';
 import { type BlobEntry, blobListSteps } from '../snapshots/blobs.js';
 import {
   type DailyTextVersion,
@@ -19,11 +19,13 @@ import {
   type FileSteps,
   type UnreadFile,
   answerLooks,
+  isNotThere,
   oneLook,
   readDirIfThereLook,
   readTextLook,
   tryLooks,
 } from '../util/file-steps.js';
+import { localDateKey } from '../util/format.js';
 import { rootStorageKey, toPosix } from '../util/paths.js';
 import { type CleanupBasis, type CleanupNotChecked, notChecked } from './cleanup-checks.js';
 
@@ -45,14 +47,15 @@ export interface NamedVersions {
 
 /** What a version says of itself: what it lists, and when it was stored for which record. */
 interface AskedVersion {
-  /** Undefined when its list of files could not be read. */
+  /** Undefined when its list of files is not there, or could not be read. */
   manifest?: SourceSnapshotManifest;
-  days: Array<VersionDay & { at: string }>;
-  /** When it was last stored for a record written right after; undefined when only for days, or
-   * by a version of PalimTeX that did not say. */
-  storedAt?: string;
-  /** Each day it was stored for has a later record here, or had it removed by a cleanup. */
-  isPastDays?: boolean;
+  /** Its files that say when it was stored: for a day, or else for a record written right after. */
+  stored: Array<{ file: string; at: string; day?: VersionDay }>;
+  /** `unread`: it may say anything. `empty`: there is nothing in its folder. */
+  folder: 'listed' | 'unread' | 'empty';
+  /** One of an earlier PalimTeX, which does not say what for: when there is a record of its day
+   * that names it, or a later one. */
+  isOfItsDay?: boolean;
 }
 
 /** The snapshots in use, and what is kept of the daily text versions. */
@@ -86,11 +89,13 @@ const A_LIFETIME = 36_500;
  */
 export function* versionsInUse(
   root: string,
-  { config, memory, held }: CleanupBasis,
+  basis: CleanupBasis,
   named: NamedVersions,
   unreadBefore: readonly CleanupNotChecked[],
   now: string,
+  isSecondLook = false,
 ): FileSteps<VersionsInUse> {
+  const { config, memory, held, startedAt } = basis;
   // Without the project's own rules no day is past its window.
   const days = held.some((item) => item.what === 'rules')
     ? A_LIFETIME
@@ -119,8 +124,6 @@ export function* versionsInUse(
   }
   const recordOf = ({ document, date }: Pick<VersionDay, 'document' | 'date'>) =>
     `${document}/${date}.json`;
-  const wasRemoved = ({ document, date, at }: AskedVersion['days'][number]) =>
-    (memory?.removedDays?.[document]?.[date] ?? '') >= at;
   const known: KnownDay[] = [
     ...Object.entries(memory?.days ?? {}).flatMap(([document, byDay]) =>
       Object.entries(byDay)
@@ -128,10 +131,12 @@ export function* versionsInUse(
         .map(([date, day]) => ({ document, date, ...day })),
     ),
     ...[...asked].flatMap(([snapshotId, version]) =>
-      version.days
-        // Else removed by a cleanup, while something else kept the version.
-        .filter((day) => !wasRemoved(day))
-        .map((day) => ({ ...day, snapshotId })),
+      version.stored.flatMap(({ at, day }) => {
+        // Being recorded just now, or removed by a cleanup while something else kept the version.
+        const isNoLoss =
+          !day || at >= startedAt || (memory?.removedDays?.[day.document]?.[day.date] ?? '') >= at;
+        return isNoLoss ? [] : [{ ...day, snapshotId }];
+      }),
     ),
   ];
   const here = new Map<string, DailyTextVersion | undefined>([
@@ -146,14 +151,9 @@ export function* versionsInUse(
         ] as const,
     ),
   ]);
-  const isOver = (day: AskedVersion['days'][number]) => {
-    // One here that cannot be read holds everything, unless the day is past its window.
-    const savedAt = here.has(recordOf(day))
-      ? (here.get(recordOf(day))?.savedAt ?? day.savedAt)
-      : '';
-    return savedAt >= day.savedAt || wasRemoved(day);
-  };
-  for (const version of asked.values()) version.isPastDays = version.days.every(isOver);
+  for (const [snapshotId, version] of asked) {
+    version.isOfItsDay = isOfItsDay(snapshotId, version, versions);
+  }
   const behind = known.filter((day) => {
     const record = here.get(recordOf(day));
     return record && record.snapshotId !== day.snapshotId && record.savedAt < day.savedAt;
@@ -186,6 +186,11 @@ export function* versionsInUse(
         why,
       }));
   const keptBehind = keptOf(behind);
+  const keptGone = keptOf(gone);
+  // A save may have come between looking at the days and at the versions.
+  if (!isSecondLook && keptBehind.length + keptGone.length > 0) {
+    return yield* versionsInUse(root, basis, named, unreadBefore, now, true);
+  }
   for (const { snapshotId } of keptBehind) needed.add(snapshotId);
   return {
     named,
@@ -200,10 +205,35 @@ export function* versionsInUse(
       ...unread
         .filter((version) => keepsUnreadDailyVersion(version, days, new Date(now)))
         .map((version) => notChecked(root, 'daily_version', version)),
-      ...recordsOf(keptOf(gone), 'its record is gone'),
+      ...recordsOf(keptGone, 'its record is gone'),
     ],
   };
 }
+
+/**
+ * Whether a version of an earlier PalimTeX was a day's text: a day's record names it, or on the
+ * day it was stored there is a later one of each document it can be of (it names the document
+ * without its folder). When not, and no entry names it either, the record that did is missing.
+ */
+function isOfItsDay(
+  snapshotId: string,
+  { manifest }: AskedVersion,
+  days: readonly DailyTextVersion[],
+): boolean {
+  if (!manifest || saysWhatFor(manifest)) return false;
+  if (days.some((day) => day.snapshotId === snapshotId)) return true;
+  const ofDocument = days.filter(
+    ({ rootTex, compileRootRelPath }) =>
+      path.posix.relative(compileRootRelPath, rootTex) === manifest.rootTex,
+  );
+  const date = localDateKey(new Date(manifest.createdAt));
+  const later = ofDocument.filter((day) => day.date === date && day.savedAt >= manifest.createdAt);
+  const documents = new Set(ofDocument.map((day) => day.rootTex));
+  return documents.size > 0 && later.length === documents.size;
+}
+
+const saysWhatFor = (manifest: SourceSnapshotManifest): boolean =>
+  Boolean(manifest.day ?? manifest.awaitsRecord);
 
 /** Ask each version what it lists, and when it was stored for which record. */
 function* askVersions(
@@ -211,34 +241,49 @@ function* askVersions(
   snapshotIds: readonly string[],
 ): FileSteps<Map<string, AskedVersion>> {
   const dirs = snapshotIds.map((id) => versionFolder(root, id));
-  const texts = yield* tryLooks(dirs.map((dir) => readTextLook(path.join(dir, 'manifest.json'))));
+  const texts = yield* answerLooks(
+    dirs.map((dir) => readTextLook(path.join(dir, 'manifest.json'))),
+  );
   const listings = yield* tryLooks(dirs.map(readDirIfThereLook));
-  const beside = listings.flatMap((entries, index) => {
-    const names = (entries ?? []).map(({ name }) => name);
-    const again = againBeside(names).map((file) => ({ file, day: undefined }));
-    return [...daysBeside(names).map(({ file, ...day }) => ({ file, day })), ...again].map(
-      (note) => ({ ...note, snapshotId: snapshotIds[index]!, dir: dirs[index]! }),
-    );
-  });
-  const notes = yield* tryLooks(beside.map(({ dir, file }) => readTextLook(path.join(dir, file))));
 
   const asked = new Map<string, AskedVersion>();
   for (const [index, snapshotId] of snapshotIds.entries()) {
-    const manifest = parseSnapshotManifest(texts[index] ?? '', snapshotId);
-    const version: AskedVersion = { days: [], ...(manifest ? { manifest } : {}) };
-    // One that cannot be listed may hold any note.
-    if (!manifest || !listings[index]) version.storedAt = new Date().toISOString();
-    else if (manifest.day) version.days.push({ ...manifest.day, at: manifest.createdAt });
-    else if (manifest.awaitsRecord) version.storedAt = manifest.createdAt;
+    const answer = texts[index]!;
+    const manifest = 'value' in answer ? parseSnapshotManifest(answer.value, snapshotId) : null;
+    const isNoManifest = 'error' in answer && isNotThere(answer.error);
+    const names = listings[index]?.map(({ name }) => name);
+    const version: AskedVersion = {
+      folder: !names || !(manifest || isNoManifest) ? 'unread' : 'listed',
+      stored: [],
+    };
+    if (names?.length === 0) version.folder = 'empty';
+    if (manifest) {
+      version.manifest = manifest;
+      const { createdAt: at, day } = manifest;
+      if (saysWhatFor(manifest)) {
+        version.stored.push({ file: 'manifest.json', at, ...(day ? { day } : {}) });
+      }
+    }
     asked.set(snapshotId, version);
   }
-  for (const [index, { snapshotId, day }] of beside.entries()) {
+
+  const beside = snapshotIds.flatMap((snapshotId, index) => {
+    const names = (listings[index] ?? []).map(({ name }) => name);
+    const notes = [
+      ...daysBeside(names).map(({ file, ...day }) => ({ file, day })),
+      ...againBeside(names).map((file) => ({ file, day: undefined })),
+    ];
+    return notes.map((note) => ({ ...note, snapshotId, dir: dirs[index]! }));
+  });
+  const notes = yield* tryLooks(beside.map(({ dir, file }) => readTextLook(path.join(dir, file))));
+  for (const [index, { snapshotId, file, day }] of beside.entries()) {
     // Without its times, as if just now.
     const time = (key: string) =>
       new RegExp(`"${key}":"([^"]+)"`).exec(notes[index] ?? '')?.[1] ?? new Date().toISOString();
-    const version = asked.get(snapshotId)!;
-    if (day) version.days.push({ ...day, at: time('at'), savedAt: time('savedAt') });
-    else if ((version.storedAt ?? '') < time('at')) version.storedAt = time('at');
+    const at = time('at');
+    asked
+      .get(snapshotId)!
+      .stored.push({ file, at, ...(day ? { day: { ...day, savedAt: time('savedAt') } } : {}) });
   }
   return asked;
 }
@@ -256,7 +301,7 @@ export interface UnusedVersions {
   /** The first cleanup of a project made earlier: it notes what there is, and removes none. */
   isFirst: boolean;
   /** What to remember, unless something could not be read that may name any version. */
-  remember?: Required<Pick<CleanupMemory, 'versions' | 'made' | 'waiting' | 'leaving' | 'loose'>>;
+  remember?: Required<Pick<CleanupMemory, 'versions' | 'waiting' | 'leaving' | 'loose'>>;
 }
 
 /** By then a render has recorded the version it stored, or never will. */
@@ -270,8 +315,8 @@ const WAIT_MS = 30 * 24 * 3_600_000;
  * manifest in use names, once past their hour (and interrupted temporary writes). The plan counts
  * these; cleanup removes them.
  *
- * A folder is among them only when every record that could name one was read, and a record has
- * named it since it was last stored: another computer's version can arrive before its record, and
+ * A folder is among them only when every record that could name one was read, and nothing can
+ * still come to name it (`isDone`): another computer's version can arrive before its record, and
  * waits for it. A blob is only when every manifest in use was read as well, and a version it
  * belonged to is known to have gone. What could not be read is added to `notChecked`.
  */
@@ -306,7 +351,7 @@ export function* unusedVersions(
   }
   const waiting: Record<string, string> = {};
   for (const snapshotId of stored.filter((id) => !needed.has(id))) {
-    if (wasNamed(basis, snapshotId, asked.get(snapshotId)!, nowMs)) continue;
+    if (isDone(basis, snapshotId, asked.get(snapshotId)!, nowMs)) continue;
     const since = memory?.waiting?.[snapshotId] ?? now;
     if (nowMs - Date.parse(since) >= WAIT_MS) continue;
     waiting[snapshotId] = since;
@@ -359,9 +404,6 @@ export function* unusedVersions(
       versions: [...inUse, ...(isFirst ? goes : [])].filter(
         (id) => !(id in waiting) && (isStored.has(id) || last?.includes(id)),
       ),
-      made: Object.fromEntries(
-        Object.entries(memory?.made ?? {}).filter(([id]) => isStored.has(id)),
-      ),
       waiting,
       leaving: Object.fromEntries(
         (isFirst ? [] : goes).map((id) => [id, new Date().toISOString()] as const),
@@ -376,30 +418,45 @@ export function* unusedVersions(
 }
 
 /**
- * Whether a record has named the version since it was last stored, or none is to come. One that is
- * new on this computer may be in use for a reason that has not arrived, whatever is known of it
- * from before.
+ * Whether nothing can still come to name the version: whatever did or was to name it is here, and
+ * no longer does. That is known only on the computer that stored it, each time it was stored. One
+ * from elsewhere may be in use for a reason that has not arrived, whatever is known of it from
+ * before; it waits.
  */
-function wasNamed(
-  { log, memory, isBehind, lastNamed }: CleanupBasis,
+function isDone(
+  { log, memory, startedAt, storedHere, isBehind, lastNamed }: CleanupBasis,
   snapshotId: string,
-  { manifest, storedAt, isPastDays }: AskedVersion,
+  { manifest, folder, stored, isOfItsDay: isDays }: AskedVersion,
   nowMs: number,
 ): boolean {
-  const { versions, made, leaving } = memory ?? {};
-  const leftAt = leaving?.[snapshotId];
-  if (leftAt && (storedAt ?? '') <= leftAt) return true;
-  const isMadeHere = made?.[snapshotId]?.on === thisComputer();
-  // The first cleanup takes what is there as named, unless there is no history to have named it:
-  // nothing tells then whether there was one.
-  const isKnown = (versions?.includes(snapshotId) ?? log.events.length > 0) || isMadeHere;
-  if (storedAt === undefined) return isKnown || Boolean(manifest?.day && isPastDays);
-  if (storedAt <= (lastNamed().get(snapshotId) ?? '')) return isKnown;
-  // Stored here: the record would be here too, but for a render that is writing it just now, or a
-  // history that has gone back since. (Stored after `now`: the clock was put back.)
-  const age = nowMs - Date.parse(storedAt);
-  const mayFollow = age >= 0 && age <= RECORD_FOLLOWS_MS;
-  return !isBehind && !mayFollow && isMadeHere && storedAt <= made![snapshotId]!.at;
+  if (folder === 'empty') return true;
+  if (folder === 'unread') return false;
+  // A cleanup had begun to remove it, and nothing has stored it since.
+  const leftAt = memory?.leaving?.[snapshotId];
+  const times = [manifest?.createdAt ?? '', ...stored.map(({ at }) => at)];
+  if (leftAt && times.every((at) => at <= leftAt)) return true;
+  if (!manifest) return false;
+
+  const namedAt = lastNamed().get(snapshotId);
+  if (!saysWhatFor(manifest)) {
+    // Of an earlier PalimTeX: named if it was in use at the last cleanup, or at the first one if a
+    // record tells what named it. With no history at all nothing tells whether there was one.
+    const { versions } = memory ?? {};
+    const wasNamed = versions
+      ? versions.includes(snapshotId)
+      : log.events.length > 0 && (namedAt !== undefined || isDays);
+    if (!wasNamed) return false;
+  }
+  return stored.every(({ file, at, day }) => {
+    if (storedHere.get(snapshotId)?.get(file) !== at || at >= startedAt) return false;
+    // A day's record is written with the version.
+    if (day || at <= (namedAt ?? '')) return true;
+    // No entry has named it: none is on its way, but for a render that is writing it just now, or
+    // a history that has gone back since. (Later than `now` in a cleanup as of an earlier time.)
+    const age = nowMs - Date.parse(at);
+    const mayFollow = age >= 0 && age <= RECORD_FOLLOWS_MS;
+    return !isBehind && !mayFollow;
+  });
 }
 
 const digestsOf = (manifest: SourceSnapshotManifest | undefined): string[] =>

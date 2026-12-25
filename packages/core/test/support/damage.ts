@@ -98,7 +98,14 @@ export function asMadeEarlier(root: string): void {
           fs.readFileSync(target, 'utf8'),
         ) as Record<string, unknown>;
         if (day ?? awaitsRecord) {
-          fs.writeFileSync(target, `${JSON.stringify(manifest, null, 2)}\n`);
+          // A test records days gone by today; made then, it was stored then.
+          const { savedAt: createdAt } = (day ?? {}) as { savedAt?: string };
+          const text = JSON.stringify(
+            { ...manifest, ...(createdAt ? { createdAt } : {}) },
+            null,
+            2,
+          );
+          fs.writeFileSync(target, `${text}\n`);
         }
       }
     }

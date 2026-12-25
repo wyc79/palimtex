@@ -39,6 +39,7 @@ import {
 import { blobsDir } from '../snapshots/blobs.js';
 import { checkpointHoldings } from '../snapshots/checkpoints.js';
 import { dailyVersionsDir, removeDailyTextVersion, stalledFileError } from '../snapshots/daily.js';
+import { tidyStoredHere } from '../snapshots/stored-here.js';
 import {
   activeProposalRevisions,
   applyRevisionsToFileText,
@@ -2153,6 +2154,9 @@ function cleanOrphanedSnapshots(
       rememberForCleanup(root, (memory) => {
         delete memory.leaving;
         if (memory.loose) memory.loose = memory.loose.filter((digest) => !gone.has(digest));
+      if (result.removedSnapshotIds.length > 0) {
+        tidyStoredHere(root, (snapshotId) => fs.existsSync(path.join(snapshotsDir, snapshotId)));
+      }
       });
       result.removedSnapshotIds.sort();
       result.removedDailyVersions.sort(
@@ -2229,6 +2233,8 @@ export function cleanupPdfArchive(
   actor: EventActor,
   options: PdfArchiveCleanupOptions = {},
 ): PdfArchiveCleanupResult {
+  // Whatever is stored from here on is left alone: its entry comes after.
+  const startedAt = new Date().toISOString();
   const absRoot = path.resolve(root);
   recoverRenderFolderMoveForCleanup(absRoot, actor);
   if (fs.existsSync(archiveRoot(absRoot))) assertManagedStorageRoot(absRoot, archiveRoot(absRoot));
@@ -2265,7 +2271,7 @@ export function cleanupPdfArchive(
 
       const leftovers = listLeftoverBuildFolders(absRoot);
       transact(absRoot, actor, (state) => {
-        const basis = runFileSteps(cleanupBasis(absRoot, Date.parse(now), { verified }));
+        const basis = runFileSteps(cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }));
         const bytes = runFileSteps(artifactByteSteps(absRoot, [...state.pdfBuilds.values()]));
         const leases = readViewerLeases(absRoot);
         ({ plan } = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, leftovers, bytes)));
@@ -2343,7 +2349,7 @@ export function cleanupPdfArchive(
       let unchecked: CleanupNotChecked[] = [];
       let isFirst = false;
       transact(absRoot, actor, () => {
-        const basis = runFileSteps(cleanupBasis(absRoot, Date.parse(now), { verified }));
+        const basis = runFileSteps(cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }));
         const leases = readViewerLeases(absRoot);
         const kept = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, [], new Map()));
         const cleaned = cleanOrphanedSnapshots(absRoot, basis, kept, now);

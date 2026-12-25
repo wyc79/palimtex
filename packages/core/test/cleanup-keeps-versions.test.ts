@@ -40,6 +40,7 @@ import {
 } from '@palimtex/core';
 import { type CleanupMemory, cleanupMemoryPath } from '../src/events/memory.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
+import { rootStorageKey } from '../src/util/paths.js';
 import { FILE_DAMAGE as DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
 
 /**
@@ -974,11 +975,13 @@ describe('a version that no record names yet', () => {
 
   it('stored on a co-author’s computer, whose notes have arrived with it', () => {
     const dir = paper();
-    write(dir, OLD_TEXT);
-    const snapshotId = storedOnly(dir);
-    changeNotes(dir, ({ made }) => {
-      made![snapshotId]!.on = 'another';
-    });
+    const theirs = tempDir();
+    fs.cpSync(dir, theirs, { recursive: true });
+    write(theirs, OLD_TEXT);
+    const snapshotId = storedOnly(theirs);
+    for (const folder of ['snapshots', 'state']) {
+      fs.cpSync(storeFile(theirs, folder), storeFile(dir, folder), { recursive: true });
+    }
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedSnapshotIds).toEqual([]);
     expectRestorable(dir, snapshotId, OLD_TEXT);
   });
@@ -989,7 +992,6 @@ describe('a version that no record names yet', () => {
     const snapshotId = storedOnly(dir);
     changeNotes(dir, (notes) => {
       notes.leaving = { [snapshotId]: new Date().toISOString() };
-      delete notes.made;
     });
     const stopped = tempDir();
     fs.cpSync(dir, stopped, { recursive: true });
@@ -1001,6 +1003,114 @@ describe('a version that no record names yet', () => {
     addCheckpoint(theirs, PERSON, { name: 'As it was' });
     fs.cpSync(storeFile(theirs, 'snapshots'), storeFile(dir, 'snapshots'), { recursive: true });
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedSnapshotIds).toEqual([]);
+    expectRestorable(dir, snapshotId, OLD_TEXT);
+  });
+
+  describe('a co-author’s, first stored for a day', () => {
+    const BENS = 'What Ben wrote.';
+    /** The paper here, with notes from before that day, and Ben's copy of it. */
+    function both() {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+      write(dir, 'Before that day.');
+      publish(dir);
+      cleanupPdfArchive(dir, SYSTEM);
+      const bens = tempDir();
+      fs.cpSync(dir, bens, { recursive: true });
+      const [notes, own] = [tempDir(), tempDir()];
+      fs.cpSync(storeFile(dir, 'state'), notes, { recursive: true });
+      if (fs.existsSync(ownNotes())) fs.cpSync(ownNotes(), own, { recursive: true });
+      /** What this computer remembers. */
+      const REMEMBERED = {
+        'as it is': () => undefined,
+        'an older copy': () => {
+          fs.cpSync(notes, storeFile(dir, 'state'), { recursive: true });
+          fs.rmSync(ownNotes(), { recursive: true, force: true });
+          fs.cpSync(own, ownNotes(), { recursive: true });
+        },
+        gone: () => {
+          fs.rmSync(cleanupMemoryPath(dir));
+          fs.rmSync(ownNotes(), { recursive: true, force: true });
+        },
+      };
+      return { dir, bens, REMEMBERED };
+    }
+    /** This computer's own notes: which stored versions it wrote itself. */
+    const ownNotes = () => path.join(process.env.PALIMTEX_MACHINE_DIR!, 'stored-versions');
+    const KNOWN = ['as it is', 'an older copy', 'gone'] as const;
+    const cleanUpForDays = (dir: string) => {
+      for (const hours of [2, 26, 50, 74]) {
+        const now = new Date(Date.now() + hours * HOUR).toISOString();
+        expect(cleanupPdfArchive(dir, SYSTEM, { now }).removedSnapshotIds).toEqual([]);
+      }
+    };
+
+    it.each(KNOWN)(
+      'two people, one day: his record still on its way (what is remembered: %s)',
+      (known) => {
+        const { dir, bens, REMEMBERED } = both();
+        write(bens, BENS);
+        recordDailyTextVersions(bens);
+        const [his] = listDailyTextVersions(bens, MAIN);
+        write(dir, 'Mine, later that day.');
+        recordDailyTextVersions(dir);
+        for (const name of [his!.snapshotId, 'blobs']) {
+          fs.cpSync(storeFile(bens, 'snapshots', name), storeFile(dir, 'snapshots', name), {
+            recursive: true,
+          });
+        }
+        REMEMBERED[known]();
+        cleanUpForDays(dir);
+        // It arrives, beside the one here.
+        const [mine] = listDailyTextVersions(dir, MAIN);
+        const day = (at: string, name: string) =>
+          storeFile(at, 'snapshots', 'daily', rootStorageKey(MAIN), name);
+        fs.cpSync(day(bens, `${his!.date}.json`), day(dir, `${his!.date} (1).json`));
+        cleanupPdfArchive(dir, SYSTEM, { now: later() });
+        expectRestorable(dir, his!.snapshotId, BENS);
+        expectRestorable(dir, mine!.snapshotId, 'Mine, later that day.');
+      },
+    );
+
+    it.each(KNOWN)(
+      'a checkpoint: its small note and the history still on their way (what is remembered: %s)',
+      (known) => {
+        const { dir, bens, REMEMBERED } = both();
+        write(bens, BENS);
+        recordDailyTextVersions(bens);
+        publish(bens);
+        const { documents } = addCheckpoint(bens, PERSON, { name: 'Sent out' });
+        write(bens, 'Later that day.');
+        recordDailyTextVersions(bens);
+        publish(bens);
+        fs.cpSync(storeFile(bens, 'snapshots'), storeFile(dir, 'snapshots'), {
+          recursive: true,
+          filter: (file) => path.basename(file) !== 'again.json',
+        });
+        REMEMBERED[known]();
+        cleanUpForDays(dir);
+        expectRestorable(dir, documents[0]!.snapshotId, BENS);
+      },
+    );
+  });
+
+  it('a cleanup beside a render keeps what was stored since it began', () => {
+    const dir = paper();
+    write(dir, 'Before.');
+    publish(dir);
+    write(dir, OLD_TEXT);
+    let snapshotId = '';
+    const cleaned = cleanupPdfArchive(dir, SYSTEM, {
+      now: new Date().toISOString(),
+      // The render stores its text while the cleanup looks; its entry comes after.
+      beforeFinalEligibilityCheck: () => {
+        const start = Date.now();
+        while (Date.now() < start + 5);
+        snapshotId = storedOnly(dir);
+      },
+    });
+    expect(cleaned.removedSnapshotIds).toEqual([]);
+    expect(publish(dir).sourceSnapshotId).toBe(snapshotId);
     expectRestorable(dir, snapshotId, OLD_TEXT);
   });
 
@@ -1138,6 +1248,89 @@ describe('the first cleanup of a paper an earlier PalimTeX made', () => {
     expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toBeUndefined();
   });
 
+  describe('a version that nothing uses, stored by that PalimTeX, which does not say what for', () => {
+    /** An old PDF's text and two texts of one day: all named by records once. */
+    function days() {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+      write(dir, 'First text.');
+      const { sourceSnapshotId } = publish(dir);
+      write(dir, 'Newer text.');
+      publish(dir);
+      const [morning, evening] = ['In the morning.', 'In the evening.'].map((text) => {
+        write(dir, text);
+        recordDailyTextVersions(dir);
+        return listDailyTextVersions(dir, MAIN)[0]!.snapshotId;
+      });
+      asMadeEarlier(dir);
+      return { dir, pdfs: sourceSnapshotId, morning: morning!, evening: evening! };
+    }
+    const cleanUps = (dir: string, hours: readonly number[]) =>
+      hours.map((after) => {
+        const now = new Date(Date.now() + after * HOUR).toISOString();
+        return cleanupPdfArchive(dir, SYSTEM, { now }).removedSnapshotIds;
+      });
+
+    it('goes with the second cleanup when an entry or its day tells what named it', () => {
+      const { dir, pdfs, morning } = days();
+      expect(cleanUps(dir, [2, 3])).toEqual([[], [pdfs, morning].sort()]);
+    });
+
+    it('waits 30 days when none does: the record that named it is missing', () => {
+      const { dir, pdfs, morning, evening } = days();
+      const day = storeFile(dir, 'snapshots', 'daily', rootStorageKey(MAIN));
+      const away = path.join(tempDir(), 'day');
+      fs.renameSync(day, away);
+      expect(cleanUps(dir, [2, 3, 4, 24 * 29])).toEqual([[], [pdfs], [], []]);
+      fs.renameSync(away, day);
+      expectRestorable(dir, evening, 'In the evening.');
+      // One that is still not named goes in the end.
+      expect(cleanUps(dir, [24 * 31])).toEqual([[morning]]);
+    });
+
+    it('waits when only one of two documents it can be of has a later record', () => {
+      const { dir, pdfs, morning } = days();
+      // A second paper whose file has the same name, in another folder, with a record of before.
+      const other = path.join('second', path.basename(MAIN));
+      fs.mkdirSync(path.join(dir, 'second'));
+      fs.writeFileSync(path.join(dir, other), '\\documentclass{article}\n');
+      const record = storeFile(dir, 'snapshots', 'daily', rootStorageKey('second/article.tex'));
+      fs.mkdirSync(record, { recursive: true });
+      const [mine] = listDailyTextVersions(dir, MAIN);
+      const date = localDateKey(daysAgo(3));
+      fs.writeFileSync(
+        path.join(record, `${date}.json`),
+        JSON.stringify({
+          ...mine,
+          rootTex: 'second/article.tex',
+          compileRootRelPath: 'second',
+          date,
+          savedAt: daysAgo(3).toISOString(),
+        }),
+      );
+      expect(cleanUps(dir, [2, 3])).toEqual([[], [pdfs]]);
+      expect(getSourceSnapshot(dir, morning)).not.toBeNull();
+    });
+  });
+
+  it('its rules are noted at the first look, though nothing can be removed yet', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 2, dailyCanonicalDays: 0 });
+    const older = fs.readFileSync(storeFile(dir, 'config.json'));
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 5; i += 1) {
+      write(dir, `Text ${i}.`);
+      publish(dir);
+    }
+    asMadeEarlier(dir);
+    expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toBeUndefined();
+    fs.writeFileSync(storeFile(dir, 'config.json'), older);
+    expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toMatchObject({
+      removedBuildIds: [],
+      notChecked: [{ what: 'rules' }],
+    });
+  });
+
   it('a new paper has its notes from the start: its first cleanup is as any other', () => {
     const dir = paper();
     for (const text of ['In the morning.', 'In the evening.']) {
@@ -1191,7 +1384,8 @@ describe('the first cleanup of a paper an earlier PalimTeX made', () => {
 describe('the notes a cleanup goes by', () => {
   const notesFile = (dir: string) => storeFile(dir, 'state', 'cleanup-memory.json');
 
-  it('copies a sync client puts beside them are taken in, and do not pile up', () => {
+  /** A paper whose notes have a copy beside them that keeps its first PDF. */
+  function withACopy() {
     const dir = paper();
     updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
     write(dir, 'First text.');
@@ -1204,6 +1398,11 @@ describe('the notes a cleanup goes by', () => {
     fs.cpSync(notesFile(theirs), copy);
     write(dir, 'Newer text.');
     publish(dir);
+    return { dir, copy, first };
+  }
+
+  it('copies a sync client puts beside them are taken in, and do not pile up', () => {
+    const { dir, copy, first } = withACopy();
     const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     expect(result).toMatchObject({ removedBuildIds: [], removedSnapshotIds: [] });
     expect(fs.existsSync(copy)).toBe(false);
@@ -1211,23 +1410,82 @@ describe('the notes a cleanup goes by', () => {
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedBuildIds).toEqual([]);
   });
 
-  it('a cleanup that stopped half-way is finished by the next', () => {
+  it('a cleanup stopped at any step is finished by the next', () => {
     const dir = paper();
-    for (const text of ['In the morning.', 'In the evening.']) {
-      write(dir, text);
-      recordDailyTextVersions(dir);
-    }
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 2 });
+    write(dir, 'Long ago.');
+    recordDailyTextVersions(dir, { now: daysAgo(6) });
+    write(dir, 'In the morning.');
+    recordDailyTextVersions(dir);
+    const [morning] = listDailyTextVersions(dir, MAIN);
+    // Stored again, so there is a small note beside its list of files.
+    const compileRoot = path.join(dir, 'src');
+    captureSourceSnapshot(dir, { compileRoot, rootTex: 'article.tex' });
+    write(dir, 'In the evening.');
+    recordDailyTextVersions(dir);
     const [evening] = listDailyTextVersions(dir, MAIN);
-    const blobs = storeFile(dir, 'snapshots', 'blobs');
-    const count = fs.readdirSync(blobs).length;
-    // The morning's version goes; the file only it had cannot be removed.
-    fs.chmodSync(blobs, 0o555);
+    const files = (at: string) =>
+      (fs.readdirSync(storeFile(at, 'snapshots'), { recursive: true }) as string[])
+        .filter((name) => name !== '.cleanup-memory')
+        .sort();
+
+    // Stopped with its notes written and nothing removed yet.
+    const versions = files(dir).filter((name) => /^SRC-[a-f0-9]+$/.test(name));
+    const each = (mode: number) =>
+      versions.forEach((name) => fs.chmodSync(storeFile(dir, 'snapshots', name), mode));
+    const all = files(dir);
+    each(0o555);
     expect(() => cleanupPdfArchive(dir, SYSTEM, { now: later() })).toThrow(/EACCES/);
-    fs.chmodSync(blobs, 0o755);
-    expect(fs.readdirSync(blobs)).toHaveLength(count);
-    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedBlobs).toBe(1);
-    expect(fs.readdirSync(blobs)).toHaveLength(count - 1);
-    expectRestorable(dir, evening!.snapshotId, 'In the evening.');
+    each(0o755);
+    expect(files(dir)).toEqual(all);
+    const started = tempDir();
+    fs.cpSync(dir, started, { recursive: true, preserveTimestamps: true });
+
+    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    const left = files(dir);
+    const removed = all.filter((name) => !left.includes(name));
+    expect(removed).toContain(path.join(morning!.snapshotId, 'again.json'));
+    const [ofVersions, days, blobs] = ['SRC-', 'daily', 'blobs'].map((start) =>
+      removed.filter((name) => name.startsWith(start)),
+    );
+    expect([days!.length, blobs!.length]).toEqual([1, 2]);
+    // A folder goes after what is in it, and that in any order.
+    const inside = ofVersions!.filter((name) => name.includes(path.sep));
+    const folderOf = (names: string[]) =>
+      names.flatMap((name, at) => {
+        const folder = path.dirname(name);
+        return names.slice(at + 1).some((other) => path.dirname(other) === folder)
+          ? [name]
+          : [name, folder];
+      });
+    for (const order of [inside, [...inside].reverse()]) {
+      const steps = [...folderOf(order), ...days!, ...blobs!];
+      for (let done = 0; done <= steps.length; done += 1) {
+        const stopped = tempDir();
+        fs.cpSync(started, stopped, { recursive: true, preserveTimestamps: true });
+        for (const name of steps.slice(0, done)) {
+          fs.rmSync(storeFile(stopped, 'snapshots', name), { recursive: true });
+        }
+        const next = cleanupPdfArchive(stopped, SYSTEM, { now: later() });
+        const at = `stopped after ${done} of ${steps.length}: ${steps[done - 1] ?? 'its notes'}`;
+        expect(next.note, at).toBeUndefined();
+        expect(files(stopped), at).toEqual(left);
+        expectRestorable(stopped, evening!.snapshotId, 'In the evening.');
+      }
+    }
+  });
+
+  it('a copy of them that cannot be taken in just now stays until it can be', () => {
+    const { dir, copy, first } = withACopy();
+    const notes = notesFile(dir);
+    fs.chmodSync(notes, 0o000);
+    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    fs.chmodSync(notes, 0o644);
+    expect(fs.existsSync(copy)).toBe(true);
+    const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    expect(result).toMatchObject({ removedBuildIds: [], removedSnapshotIds: [] });
+    expect(fs.existsSync(copy)).toBe(false);
+    expectRestorable(dir, first.sourceSnapshotId, 'First text.');
   });
 
   it('a PDF another side of a merge keeps is not removed even by name, and it says why', () => {
