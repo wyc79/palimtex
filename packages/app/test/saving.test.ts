@@ -2884,6 +2884,10 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
           const edit = new WorkspaceEdit();
           edit.insert(theirDoc.uri, new Position(0, 0), `[${++changes}]`);
           await other.documents.applyEdit(edit);
+          // Erased here since that window read it, a word comes back with its text where nobody is
+          // asked about that: the file is gone, and this save makes it again.
+          for (const word of wordsOf(inLf(theirDoc.getText())))
+            if (!kept.has(word)) returning.add(word);
           await ask(other.documents.save(theirDoc));
         })(),
       'the next write fails': () => (now.failing.write = true),
