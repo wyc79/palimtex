@@ -487,6 +487,65 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
   });
 });
 
+describe('T28: a command and the letters of the paper’s files', () => {
+  const RESULTS = 'sections/results.tex';
+  const MARK = Buffer.from([0xef, 0xbb, 0xbf]);
+  const words = 'Le café déjà fermé.\n';
+  const save = (file: string, now: Buffer | string) => fs.writeFileSync(inPaper(file), now);
+  /** A command that puts a prepared file in the place of the paper's: a script saving its work. */
+  const saves = (file: string, now: Buffer) => {
+    save('analysis/made', now);
+    return `cp analysis/made ${file}`;
+  };
+
+  it('a change to a file that begins with a byte-order mark is suggested, and accepting keeps the mark', async () => {
+    const before = Buffer.concat([MARK, Buffer.from(words)]);
+    save(RESULTS, before);
+    const now = Buffer.concat([MARK, Buffer.from(words.replace('fermé', 'ouvert'))]);
+    expect((await runOnce(saves(RESULTS, now))).result).toContain(
+      'In Review: results.tex, REV-001',
+    );
+    expect(suggestion('REV-001')!.sourceOps[0]).toMatchObject({ from: 0, expectedOriginal: words });
+    acceptRevisions(paper, ana, ['REV-001']);
+    expect(read(RESULTS)).toEqual(now);
+  });
+
+  it('a command that only drops the mark changes nothing', async () => {
+    const before = Buffer.concat([MARK, Buffer.from(words)]);
+    save(RESULTS, before);
+    await runOnce(saves(RESULTS, Buffer.from(words)));
+    expect(readCurrentState(paper).revisions.size).toBe(0);
+    expect(read(RESULTS)).toEqual(before);
+  });
+
+  it('a command that saves the paper’s file in another encoding is put back, with why; its picture still waits', async () => {
+    save(RESULTS, words);
+    const other = Buffer.from(words.replace('fermé', 'ouvert, hélas'), 'latin1');
+    const asked = await runOnce(
+      `${saves(RESULTS, other)} && cp figures/architecture.png figures/results.png`,
+    );
+    expect(asked.state).toBe('done');
+    expect(asked.result).toMatch(
+      /In Review: results\.png, REV-001\. What it did to results\.tex was taken back\. .*something other than UTF-8/,
+    );
+    expect(answered()).toMatch(
+      /results\.tex was put back and is not suggested\. .*has to write UTF-8/,
+    );
+    expect(readCurrentState(paper).revisions.size).toBe(1);
+    expect(read(RESULTS).toString()).toBe(words);
+  });
+
+  it('a file of the paper that is not UTF-8 is put back, whatever the command made of it', async () => {
+    const before = Buffer.from(words, 'latin1');
+    save(RESULTS, before);
+    const asked = await runOnce(saves(RESULTS, Buffer.from(before.toString('utf8'))));
+    expect(asked.result).toMatch(/results\.tex was taken back\. .*is not saved as UTF-8/);
+    expect(answered()).toMatch(/is not saved as UTF-8, so PalimTeX can show it/);
+    expect(readCurrentState(paper).revisions.size).toBe(0);
+    expect(read(RESULTS)).toEqual(before);
+  });
+});
+
 describe('KF-D103: "in the proposed version, I should be able to see the changed image": a run that did not reach the picture', () => {
   /** A figure made in two steps: a script draws its source, a build script makes the picture. */
   function addTwoSteps(): void {

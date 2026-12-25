@@ -8,7 +8,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   acceptRevisions,
+  assertLettersKept,
   buildDiffSourceOps,
+  decodePaperText,
   errorMessage,
   formatRevisionDiff,
   fromProjectRel,
@@ -189,7 +191,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       putBack();
 
       const worked = ended.code === 0 && !stopped.aborted;
-      const suggested = worked ? suggestMade(changed ?? [], run) : [];
+      const { suggested, refused } = worked
+        ? suggestMade(changed ?? [], run)
+        : { suggested: [], refused: [] };
       const gone = (changed ?? []).filter(({ now }) => !now).map(({ file }) => file);
       const before = new Set(filesBefore);
       const filesNow = await options.projectFiles();
@@ -198,7 +202,11 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       const wrote = filesNow.filter(
         (file) => before.has(file) && !apart.has(file) && isWritten(file),
       );
-      const told = new Set([...suggested.map(({ file }) => file), ...gone, ...saved]);
+      const told = new Set([
+        ...[...suggested, ...refused].map(({ file }) => file),
+        ...gone,
+        ...saved,
+      ]);
       const same = worked ? ofPaper.filter((file) => !told.has(file) && isWritten(file)) : [];
       // A script may draw only what another step turns into the picture the paper shows (KF D103).
       const old = worked ? oldPictures(paper, [...wrote, ...added], isWritten) : [];
@@ -221,6 +229,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
               `What it did to ${changed.map(({ file }) => baseName(file)).join(', ')} was taken back.`,
             ]
           : []),
+        ...refused.map(
+          ({ file, why }) => `What it did to ${baseName(file)} was taken back. ${why}`,
+        ),
         ...(wrote.length > 0 ? [`It wrote ${named(wrote.map(baseName), 5)}.`] : []),
         ...(added.length > 0 ? [`New: ${named(added.map(baseName), 5)}.`] : []),
         ...(old.length > 0
@@ -255,8 +266,13 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
               `It had changed ${changed.map(({ file }) => file).join(', ')}; that was put back and is not suggested.`,
             ]
           : []),
+        ...refused.map(
+          ({ file, why }) => `What it did to ${file} was put back and is not suggested. ${why}`,
+        ),
         ...(gone.length > 0 ? [`It deleted ${gone.join(', ')}; put back.`] : []),
-        ...(worked && suggested.length === 0 ? ['Nothing in the paper’s own files changed.'] : []),
+        ...(worked && suggested.length === 0 && refused.length === 0
+          ? ['Nothing in the paper’s own files changed.']
+          : []),
         ...(same.length > 0
           ? [
               `Made anew and the same as before, so there is no suggestion for ${same.length === 1 ? 'it' : 'them'}: ${named(same, MAX_FILES_NAMED)}.`,
@@ -380,36 +396,41 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     });
   }
 
-  /** What was made of the paper's files, as one batch of suggestions. */
+  /**
+   * What was made of the paper's files, as one batch of suggestions, and which files were left out
+   * because their letters would be damaged, with why.
+   */
   function suggestMade(
     changed: readonly ChangedFile[],
     { command, why, commentIds }: { command: string; why: string; commentIds: string[] },
-  ): { file: string; id: string; insteadOf: string[] }[] {
-    const waiting: { file: string; id: string; insteadOf: string[] }[] = [];
-    const made = changed.filter(({ file, before, now }) => {
-      if (now === undefined || isSamePicture(before, now)) return false;
+  ): { suggested: Suggested[]; refused: { file: string; why: string }[] } {
+    const waiting: Suggested[] = [];
+    const refused: { file: string; why: string }[] = [];
+    const made = changed.flatMap(({ file, before, now }) => {
+      if (now === undefined || isSamePicture(before, now)) return [];
       const id = waitingAlready(file, now, commentIds);
-      if (id) waiting.push({ file, id, insteadOf: [] });
-      return !id;
+      if (id) {
+        waiting.push({ file, id, insteadOf: [] });
+        return [];
+      }
+      try {
+        const change = changeMade(file, before, now);
+        return change ? [{ file, change }] : [];
+      } catch (error) {
+        refused.push({ file, why: errorMessage(error) });
+        return [];
+      }
     });
-    if (made.length === 0) return waiting;
+    if (made.length === 0) return { suggested: waiting, refused };
     const author = { kind: 'agent', name: AGENT_NAME } as const;
     const proposal: ProposeRevisionsInput = {
       batchName: short(why, 80),
       origin: 'agent_structured',
       agentName: AGENT_NAME,
-      revisions: made.map(({ file, before, now }) => ({
+      revisions: made.map(({ change }) => ({
         commentIds,
         explanation: `${why} (Made by ${short(command, 200)})`,
-        ...(fileKind(file) === 'paper'
-          ? {
-              sourceOps: buildDiffSourceOps(
-                fs.readFileSync(before, 'utf8'),
-                fs.readFileSync(now!, 'utf8'),
-                file,
-              ),
-            }
-          : { assetOps: [stageAsset(root, now!, file, 'replace_asset')] }),
+        ...change,
       })),
     };
     const earlier = ownOnTheSame(
@@ -430,7 +451,28 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       id: revisions[index]!.revisionId,
       insteadOf: earlier.filter((own) => own.files.includes(file)).map(({ id }) => id),
     }));
-    return [...suggested, ...waiting];
+    return { suggested: [...suggested, ...waiting], refused };
+  }
+
+  /**
+   * One file's change as a suggestion gives it, or nothing when only its byte-order mark is
+   * different. Throws, in words, when it would damage the file's letters.
+   */
+  function changeMade(file: string, before: string, now: string): MadeChange | undefined {
+    if (fileKind(file) !== 'paper') {
+      return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
+    }
+    const was = decodePaperText(fs.readFileSync(before));
+    const is = decodePaperText(fs.readFileSync(now));
+    const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file) };
+    // The file as it was first: where that is not UTF-8, it is why the command could not keep it.
+    assertLettersKept(root, [change]);
+    if (!is.exact) {
+      throw new ToolProblem(
+        `The command saved ${file} as something other than UTF-8, so its accented letters cannot be read. A command that writes a file of the paper has to write UTF-8.`,
+      );
+    }
+    return change.sourceOps.length > 0 ? change : undefined;
   }
 
   /** The agent's own suggestion of this very picture, for the same comments: it stays (KF D103). */
@@ -476,6 +518,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       .map((revision) => ({ id: revision.revisionId, files: filesOf(revision) }));
   }
 }
+
+interface Suggested {
+  file: string;
+  id: string;
+  insteadOf: string[];
+}
+
+type MadeChange = Pick<ProposeRevisionsInput['revisions'][number], 'sourceOps' | 'assetOps'>;
 
 /**
  * Which permissions given before are enough for a run. A change to a script is looked at, unless
