@@ -136,9 +136,9 @@ const pending = (state: ProjectedState) =>
   [...state.revisions.values()].filter((revision) => revision.status === 'pending');
 const nth = <T>(items: T[], n: number): T | undefined => items[n % Math.max(1, items.length)];
 
+/** A stand-in for a PDF just made, in a temporary folder of its own; the caller removes that. */
 export function writePdf(p: Seeded): { pdfPath: string; synctexPath: string } {
-  const dir = path.join(os.tmpdir(), `palimtex-inner-${process.pid}`);
-  fs.mkdirSync(dir, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-inner-'));
   const name = sha256(say(p, 'pdf')).slice(0, 12);
   const pdfPath = path.join(dir, `${name}.pdf`);
   const synctexPath = path.join(dir, `${name}.synctex.gz`);
@@ -156,7 +156,8 @@ export function publish(
   const compileRoot = path.dirname(abs(p.root, p.doc));
   const rootTex = path.basename(p.doc);
   const snapshot = captureSourceSnapshot(p.root, { compileRoot, rootTex });
-  return publishPdfBuild(
+  const made = writePdf(p);
+  const { buildId } = publishPdfBuild(
     p.root,
     { kind: 'system', name: 'palimtex-render' },
     {
@@ -170,9 +171,11 @@ export function publish(
       sourceInventoryRootTex: snapshot.inventory.rootTex,
       sourceInputs: snapshot.inventory.inputs,
       ...(proposalFingerprint ? { proposalFingerprint } : {}),
-      ...writePdf(p),
+      ...made,
     },
-  ).buildId;
+  );
+  fs.rmSync(path.dirname(made.pdfPath), { recursive: true });
+  return buildId;
 }
 
 const addComment = (p: Seeded, body = say(p, 'comment')) => {

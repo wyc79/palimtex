@@ -1106,6 +1106,7 @@ describe('what the merge does that shows only later', () => {
   it('the last output of a build that nothing records comes over', () => {
     const { outer, inner } = twoFolders();
     const { pdfPath } = writePdf(inner);
+    tempDirs.push(path.dirname(pdfPath));
     const kept = keepUnrecordedBuildOutput(inner.root, inner.doc, 'canonical', {
       pdfName: 'main.pdf',
       pdfPath,
