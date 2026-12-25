@@ -603,6 +603,24 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       return this.post(record, () => this.buildLoadMessage(record));
     };
 
+    /**
+     * Save the document before its file is changed at `place`, an offset of the text the view shows.
+     * False when it was not saved, or saving gave it another text up to there (a file changed by
+     * another program, whose text the person chose): the place would be another one, so nothing is
+     * changed, the view gets the text there is, and `what` is said not to have been done.
+     */
+    const savedUpTo = async (place: number, what: string): Promise<boolean> => {
+      if (!document.isDirty) return true;
+      const shown = document.getText().slice(0, place);
+      const saved = await document.save();
+      if (saved && document.getText().slice(0, place) === shown) return true;
+      await syncDocument();
+      void vscode.window.showWarningMessage(
+        `PalimTeX: ${what}, because ${path.basename(relPath)} ${saved ? 'has another text now' : 'could not be saved first'}. Try again where you want it.`,
+      );
+      return false;
+    };
+
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
@@ -790,9 +808,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           case 'comment.reanchor':
             if (
               document.isDirty &&
-              toPosix(path.relative(projectRoot, document.uri.fsPath)) === msg.relPath
+              toPosix(path.relative(projectRoot, document.uri.fsPath)) === msg.relPath &&
+              !(await savedUpTo(msg.to, 'the comment was not moved'))
             ) {
-              await document.save();
+              break;
             }
             reanchorComment(projectRoot, actor, msg.commentId, {
               relPath: msg.relPath,
@@ -902,7 +921,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.insertExisting': {
-            if (mode === 'editing' && document.isDirty) await document.save();
+            if (
+              mode === 'editing' &&
+              !(await savedUpTo(msg.insertOffset, 'the figure was not inserted'))
+            ) {
+              break;
+            }
             insertFigureTransaction(projectRoot, mode, actor, {
               relPath: msg.relPath,
               insertOffset: msg.insertOffset,
@@ -917,7 +941,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.dropImage': {
-            if (mode === 'editing' && document.isDirty) await document.save();
+            if (
+              mode === 'editing' &&
+              !(await savedUpTo(msg.insertOffset, 'the figure was not inserted'))
+            ) {
+              break;
+            }
             insertFigureTransaction(projectRoot, mode, actor, {
               relPath: msg.relPath,
               insertOffset: msg.insertOffset,

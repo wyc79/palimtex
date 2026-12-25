@@ -502,4 +502,63 @@ describe('the extension on the app layer', () => {
       ]),
     );
   });
+
+  it('puts a figure in the place it was asked for, or nowhere when saving first gave another text', async () => {
+    const file = path.join(folder, 'sections', 'methods.tex');
+    const start = fs.readFileSync(file, 'utf8');
+    const doc = await services.documents.open(Uri.file(file));
+    const { id } = notes
+      .filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          (n.params.placement as { customEditorUri?: { path: string } }).customEditorUri?.path ===
+            doc.uri.path,
+      )
+      .at(-1)!.params;
+    const place = '\nAfter these words.';
+    const insert = async () => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, doc.positionAt(doc.getText().length), place);
+      await services.documents.applyEdit(edit);
+      return doc.getText();
+    };
+    const send = (typed: string) =>
+      workbench.notify(HostMethods.webviewMessage, {
+        id,
+        message: {
+          type: 'figure.insertExisting',
+          relPath: 'sections/methods.tex',
+          insertOffset: typed.length,
+          existingRelPath: 'figures/results.png',
+          caption: 'An invented drawing.',
+        },
+      });
+    // Another program has made the file much shorter, and the person takes its text.
+    let answer = 'theirs';
+    workbench.handle(WorkbenchMethods.docWhoseText, () => answer);
+    for (const [chosen, text, why] of [
+      ['theirs', 'Short.\n', 'has another text now'],
+      ['later', 'Shorter.\n', 'could not be saved first'],
+    ] as const) {
+      const typed = await insert();
+      fs.writeFileSync(file, text);
+      answer = chosen;
+      const before = messages.length;
+      send(typed);
+      await expect.poll(() => messages.length).toBeGreaterThan(before);
+      expect(messages.at(-1)!.message).toBe(
+        `PalimTeX: the figure was not inserted, because methods.tex ${why}. Try again where you want it.`,
+      );
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    }
+    await services.documents.revert(doc);
+    // Nothing else having changed, it is where it was asked for.
+    const typed = await insert();
+    send(typed);
+    await expect.poll(() => fs.readFileSync(file, 'utf8')).toContain('An invented drawing.');
+    const now = fs.readFileSync(file, 'utf8');
+    expect(now.startsWith(typed)).toBe(true);
+    fs.writeFileSync(file, start);
+    await services.documents.reloadIfChanged(doc);
+  });
 });
