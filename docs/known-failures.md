@@ -297,3 +297,4 @@ Each needs scenarios with variants when its fix lands. Workstream letters refer 
 | D130 | New comments in a paper on a mounted drive do not show | 0.2 plan, step 2 |
 | D131 | Several agent changes on overlapping words, drawn over each other | 0.2 plan, step 3 |
 | D132 | The person's edits inside an agent's change are not kept as theirs after Accept | 0.2 plan, step 3 |
+| D133 | "I don't think Command Z now works", and a request to check that ⌘S, ⌘C, ⌘V, ⌘Z, ⌘Y, ⌘F, ⌘A, ⌘B, ⌘I and ⌘U all work correctly | 0.2 plan, step 1 |
