@@ -3,7 +3,7 @@ import { sha256Pure } from '../util/sha256-pure.js';
 
 const OP_EXIT_VALIDATION = 2 as const;
 
-// Checking many ops against one file hashes the same text again and again; keep the last one.
+// Making or checking many ops for one file hashes the same text again and again; keep the last one.
 let lastHashed: { text: string; hash: string } | undefined;
 function textHash(text: string): string {
   if (lastHashed?.text !== text) lastHashed = { text, hash: sha256Pure(text) };
@@ -79,7 +79,7 @@ export function makeOp(
   return {
     opId: `OP-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     relPath,
-    baseSha256: sha256Pure(text),
+    baseSha256: textHash(text),
     from,
     to,
     expectedOriginal: text.slice(from, to),

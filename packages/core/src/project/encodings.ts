@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isUtf8Text, readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
-import { FileNotReadYet, buildTexGraph } from './index.js';
+import { FileNotReadYet, type TexGraph, buildTexGraph } from './index.js';
 import { DOCUMENT_CLASS_RE, PACKAGE_RE, namesIn, preambleLoads } from './preamble.js';
 import { listProjectRoots } from './roots.js';
 import { blankDeadText, stripCommentsFromText } from './strip-comments.js';
@@ -109,7 +109,7 @@ function readDocumentTexts(
       return undefined;
     }
   };
-  const graph = buildTexGraph(absRoot, rootTex, readText);
+  const graph = graphOf(absRoot, rootTex, readText, read);
   const files = graph.files.map((file) => file.relPath);
   const folder = path.posix.dirname(toPosix(rootTex));
   const styles = new Set<string>();
@@ -138,6 +138,21 @@ function readDocumentTexts(
       ? { inputenc: { ...inputenc, file: path.posix.join(folder, inputenc.file) } }
       : {}),
   };
+}
+
+/** The document's include graph; a file that is there and cannot be read ends its own branch only. */
+function graphOf(
+  absRoot: string,
+  rootTex: string,
+  readText: (absFile: string) => string,
+  read: (absFile: string) => string | undefined,
+): TexGraph {
+  try {
+    return buildTexGraph(absRoot, rootTex, readText);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    return buildTexGraph(absRoot, rootTex, (absFile) => read(absFile) ?? '');
+  }
 }
 
 const isUtf8OnDisk = (absFile: string) => isUtf8Text(fs.readFileSync(absFile));

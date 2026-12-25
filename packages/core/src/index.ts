@@ -320,6 +320,7 @@ export { documentTexts, listNotUtf8Files, type DocumentTexts } from './project/e
 export {
   assertLettersBelong,
   assertLettersKept,
+  assertWholeFileFits,
   assertWholeFilesKept,
   isAscii,
   otherEncodingOf,

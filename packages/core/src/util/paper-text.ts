@@ -28,25 +28,76 @@ export function isUtf8Text(bytes: Buffer): boolean {
   return isUtf8(bytes) && !bytes.includes(0);
 }
 
-const UNREAD_BYTES = Buffer.from(UNREAD, 'utf8');
+type ByteOrder = 'little' | 'big';
 
-function countUnread(bytes: Buffer): number {
+function utf16Text(bytes: Buffer, order: ByteOrder): string {
+  return (order === 'big' ? Buffer.from(bytes).swap16() : bytes).toString('utf16le');
+}
+
+/**
+ * What a text does not have: control characters (but line ends, tabs, and the zeros a UTF-16 text
+ * read as UTF-8 is left with), and numbers that stand for no character.
+ */
+const NOT_IN_TEXT_RE = /(?![\0\t\n\v\f\r])[\p{Cc}\p{Co}\p{Cs}\p{Cn}]/u;
+const LOOKED_AT = 8192;
+
+/**
+ * Whether bytes without a mark plainly are UTF-16 in this order: every two of them are a character
+ * a text can have, and one at least is plain ASCII, as a space or a line end is. The numbers and
+ * pixels of other files soon are none; those of a few bytes can be taken for text.
+ */
+function isUtf16Text(bytes: Buffer, order: ByteOrder): boolean {
+  const highByte = order === 'big' ? 0 : 1;
+  let ascii = false;
+  for (let at = 0; at < bytes.length;) {
+    let end = Math.min(at + LOOKED_AT, bytes.length);
+    // Not between the two halves of one character.
+    if (end < bytes.length && bytes[end - 2 + highByte]! >> 2 === 0xd8 >> 2) end -= 2;
+    const text = utf16Text(bytes.subarray(at, end), order);
+    if (NOT_IN_TEXT_RE.test(text)) return false;
+    ascii ||= /[\t\n\r -~]/.test(text);
+    at = end;
+  }
+  return ascii;
+}
+
+const UNREAD_UTF8 = Buffer.from(UNREAD, 'utf8');
+const UNREAD_UTF16 = { little: Buffer.from([0xfd, 0xff]), big: Buffer.from([0xff, 0xfd]) };
+
+/** How often `sign` is in `bytes`, at every `step`th place only. */
+function countOf(bytes: Buffer, sign: Buffer, step = 1): number {
   let count = 0;
-  for (let at = bytes.indexOf(UNREAD_BYTES); at >= 0; at = bytes.indexOf(UNREAD_BYTES, at + 3)) {
-    count += 1;
+  for (let at = bytes.indexOf(sign); at >= 0; at = bytes.indexOf(sign, at + 1)) {
+    if (at % step === 0) count += 1;
   }
   return count;
 }
 
+function unreadInUtf16(bytes: Buffer): number {
+  const pairs = bytes.subarray(0, bytes.length - (bytes.length % 2));
+  const marked = {
+    little: pairs[0] === 0xff && pairs[1] === 0xfe,
+    big: pairs[0] === 0xfe && pairs[1] === 0xff,
+  };
+  const counts = (['little', 'big'] as const).map((order) => {
+    const count = countOf(pairs, UNREAD_UTF16[order], 2);
+    const isThis =
+      marked.little || marked.big ? marked[order] : count > 0 && isUtf16Text(pairs, order);
+    return isThis ? count : 0;
+  });
+  return Math.max(...counts);
+}
+
 /**
  * How many letters `after` lost where `before` (nothing, for a new file) had them. A program that
- * takes a file for UTF-8 when it is not saves valid UTF-8 with the replacement character for all
- * it could not read, whatever the file was: a UTF-16 table keeps its zero bytes, a picture stops
- * being one. Proper bytes that are no UTF-8, and text without that character, have lost none.
+ * takes a file for UTF-8 when it is not has the replacement character for all it could not read,
+ * whatever the file was, and saves it as UTF-8 (a UTF-16 table keeps its zero bytes, a picture
+ * stops being one) or as UTF-16. Any other bytes, and text without that character, have lost none.
  */
 export function lostLetters(before: Buffer | undefined, after: Buffer): number {
-  if (!after.includes(UNREAD_BYTES) || !isUtf8(after)) return 0;
-  return Math.max(0, countUnread(after) - (before ? countUnread(before) : 0));
+  const now = isUtf8(after) ? countOf(after, UNREAD_UTF8) : unreadInUtf16(after);
+  if (now === 0 || !before) return now;
+  return Math.max(0, now - Math.max(countOf(before, UNREAD_UTF8), unreadInUtf16(before)));
 }
 
 /** The bytes of a text, with the byte-order mark where the file had one. */

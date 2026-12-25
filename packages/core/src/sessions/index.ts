@@ -24,6 +24,7 @@ import {
   paperTextTest,
   textChange,
 } from '../revisions/letters.js';
+import { changedMiddle, diffLinesInTime } from '../source/line-diff.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
@@ -508,9 +509,22 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   };
 }
 
-/** A file's whole new text as edits to the lines that differ. */
-export function buildDiffSourceOps(oldText: string, newText: string, relPath: string): SourceOp[] {
-  const chunks = diffLines(oldText, newText);
+/**
+ * A file's whole new text as edits to the lines that differ. `inTime`, where a person waits for it:
+ * when more changed than can be compared at once, one edit from the first such line to the last.
+ */
+export function buildDiffSourceOps(
+  oldText: string,
+  newText: string,
+  relPath: string,
+  opts: { inTime?: boolean } = {},
+): SourceOp[] {
+  const chunks = opts.inTime ? diffLinesInTime(oldText, newText) : diffLines(oldText, newText);
+  if (!chunks) {
+    const { from, before, after } = changedMiddle(oldText, newText);
+    const kind = before === '' ? 'insert' : after === '' ? 'delete' : 'replace';
+    return [makeOp(oldText, relPath, from, from + before.length, after, kind)];
+  }
   const ops: SourceOp[] = [];
   let oldOffset = 0;
 

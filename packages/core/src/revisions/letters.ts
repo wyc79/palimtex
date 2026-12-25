@@ -101,6 +101,8 @@ export const textChange = (op: SourceOp): TextChange => ({
   after: op.replacement,
 });
 
+const signsIn = (texts: readonly string[]): number =>
+  texts.reduce((count, text) => count + text.split(UNREAD).length - 1, 0);
 const BROKEN_WORD_RE = /[\p{L}\p{M}\p{N}\uFFFD]*\uFFFD[\p{L}\p{M}\p{N}\uFFFD]*/gu;
 const brokenWords = (text: string): string[] =>
   text.includes(UNREAD) ? (text.match(BROKEN_WORD_RE) ?? []) : [];
@@ -108,26 +110,28 @@ const brokenWords = (text: string): string[] =>
 /**
  * Refuse changes that put in a word with a letter that could not be read, as one copied from a
  * file read in the wrong encoding has. One already in the paper may stay, move or go: as often as
- * the changes take it out, or keep it in the words they are about, they may put it in.
+ * the changes take it out, or keep it in the words they are about, they may put it in. What an edit
+ * leaves of the broken letters it is about, putting some right, is never refused.
  */
 function assertNoBrokenWords(
   changes: readonly TextChange[],
   nothing = 'Nothing was changed.',
 ): void {
   if (!changes.some(({ after }) => after.includes(UNREAD))) return;
-  const there = changes.flatMap(({ before, putsBack = [] }) =>
-    [before, ...putsBack].flatMap(brokenWords),
-  );
-  for (const { relPath, after } of changes) {
+  const taken = changes.flatMap(({ before, putsBack = [] }) => [before, ...putsBack]);
+  const there = taken.flatMap(brokenWords);
+  const noMore = signsIn(changes.map(({ after }) => after)) <= signsIn(taken);
+  for (const { relPath, before, after } of changes) {
+    const putsRight = noMore && signsIn([after]) < signsIn([before]);
     for (const word of brokenWords(after)) {
       const at = there.indexOf(word);
-      if (at < 0) {
+      if (at >= 0) there.splice(at, 1);
+      else if (!putsRight) {
         throw new ReviewError(
           'LETTER_NOT_READABLE',
-          `The new text for ${relPath} has “${word}”, a word with a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
+          `The new text for ${relPath} has “${word}”. “${UNREAD}” stands for a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
         );
       }
-      there.splice(at, 1);
     }
   }
 }
@@ -265,7 +269,7 @@ export interface WholeFile {
  * every file, whichever way it comes: proposed, captured, made by a command, or accepted):
  *
  * - whatever it is, a picture too, it does not come with letters nobody could read (`lostLetters`);
- * - a text file of the paper is UTF-8 before and after;
+ * - a text file of the paper is UTF-8 before and after, a new one too;
  * - any other text that was not UTF-8 does not become UTF-8, which is how a program saves what it
  *   misread. A picture may be made anew in another form.
  */
@@ -289,7 +293,9 @@ export function assertWholeFilesKept(
     ),
   );
   if (notUtf8.length > 0) throw new NotUtf8Error(notUtf8, words.notUtf8?.(notUtf8));
-  const newNotUtf8 = named(changed.filter((it) => isText(it) && !isUtf8Text(it.after)));
+  const newNotUtf8 = named(
+    files.filter((it) => !isPictureFile(it.file) && isText(it) && !isUtf8Text(it.after)),
+  );
   if (newNotUtf8.length > 0) {
     throw new NotUtf8Error(
       newNotUtf8,
@@ -301,14 +307,32 @@ export function assertWholeFilesKept(
     const lost = lostLetters(before, after);
     if (lost === 0) continue;
     const parts = isPictureFile(file) ? plural(lost, 'part') : plural(lost, 'letter');
+    // Sure only where the file was no such text, or cannot be: a person may have written the sign.
+    const misread = before ? !isUtf8Text(before) : isTakenWhole(file) && !/\.eps$/i.test(file);
     throw new ReviewError(
       'LETTER_NOT_READABLE',
-      `The new ${file} has ${parts} replaced by “${UNREAD}”: a program took it for UTF-8 text when it was not, and saved it so. ${nothing} Make it again from the original, with a program that keeps the form it is saved in.`,
+      misread
+        ? `The new ${file} has ${parts} replaced by “${UNREAD}”: a program took it for UTF-8 text when it was not, and saved it so. ${nothing} Make it again from the original, with a program that keeps the form it is saved in.`
+        : `The new ${file} has “${UNREAD}” ${lost === 1 ? 'in one more place' : `in ${lost} more places`} than before. That sign stands for a letter that could not be read, so PalimTeX does not take it into the paper. ${nothing} If a program made the file, make it again with one that reads the original in the form it is saved in.`,
     );
   }
 }
 
 const lostSome = ({ before, after }: WholeFile) => lostLetters(before, after) > 0;
+
+/** The words a whole file puts in the place of others, where it is text a person reads. */
+function textOfWhole({ file, before, after }: WholeFile): TextChange[] {
+  if (isPictureFile(file) || !isUtf8Text(after) || (before && !isUtf8Text(before))) return [];
+  const text = (bytes: Buffer | undefined) => (bytes ? decodePaperText(bytes).text : '');
+  return [{ relPath: file, before: text(before), after: text(after) }];
+}
+
+/** All of it, for a file not staged yet: what {@link assertLettersKept} says of it once it is. */
+export function assertWholeFileFits(root: string, whole: WholeFile): void {
+  const isPaperText = paperTextTest(root);
+  assertWholeFilesKept([whole], isPaperText);
+  assertWordsFit(root, textOfWhole(whole), { isPaperText });
+}
 
 /**
  * Refuse, before anything is recorded or written, a change that would damage letters: in the words
@@ -342,14 +366,9 @@ export function assertLettersKept(
       const file = toPosix(op.targetRelPath);
       const before = inPaper(file);
       const after = fs.readFileSync(staged);
-      whole.push({ file, after, ...(before ? { before } : {}) });
-      if (isPictureFile(file) || !isUtf8Text(after)) continue;
-      if (before && !isUtf8Text(before)) continue;
-      texts.push({
-        relPath: file,
-        before: before ? decodePaperText(before).text : '',
-        after: decodePaperText(after).text,
-      });
+      const made = { file, after, ...(before ? { before } : {}) };
+      whole.push(made);
+      texts.push(...textOfWhole(made));
     }
   }
   if (notUtf8.size > 0) throw new NotUtf8Error([...notUtf8].sort());

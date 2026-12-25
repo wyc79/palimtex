@@ -547,6 +547,27 @@ describe('a word with a letter nobody could read', () => {
     }
   });
 
+  it('one of two lost letters put right is taken, and the word is not copied elsewhere with it', () => {
+    const dir = start();
+    fs.writeFileSync(path.join(dir, 'plain.tex'), 'Un mot tr\uFFFD\uFFFDs bon.\nUne ligne.\n');
+    const right = () => opOn(dir, 'plain.tex', 'tr\uFFFD\uFFFDs', 'trè\uFFFDs');
+    const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+    const copy = path.join(stagingDir, 'plain.tex');
+    fs.writeFileSync(copy, fs.readFileSync(copy, 'utf8').replace('tr\uFFFD', 'trè'));
+    captureSession(dir, agent, session.sessionId);
+    const broken = expect.objectContaining({ code: 'LETTER_NOT_READABLE' });
+    for (const ops of [
+      [right(), opOn(dir, 'results.tex', 'is short', 'tr\uFFFD\uFFFDs')],
+      // As many as before, in another word.
+      [opOn(dir, 'plain.tex', 'tr\uFFFD\uFFFDs', 'tr\uFFFD\uFFFDt')],
+    ]) {
+      expect(() => propose(dir, ops)).toThrow(broken);
+    }
+    const [rev] = propose(dir, [right()]).revisions;
+    acceptRevisions(dir, person, [rev!.revisionId]);
+    expect(textOf(dir, 'plain.tex')).toBe('Un mot trè\uFFFDs bon.\nUne ligne.\n');
+  });
+
   it('one that was put right comes back with a revert, and no other broken word with it', () => {
     const dir = broken();
     const [rev] = propose(dir, [opOn(dir, 'plain.tex', 'tr\uFFFDs', 'très')]).revisions;
@@ -797,6 +818,21 @@ describe('accented letters in a file that has none, of a paper in another encodi
 });
 
 describe('such files are named, and still read', () => {
+  it('also where another file of the paper cannot be read, in the same document or before it', () => {
+    const dir = tempDir();
+    writePaper(dir, 'latin1');
+    const second = '\\documentclass{article}\\begin{document}\n\\input{more}\n\\end{document}\n';
+    fs.writeFileSync(path.join(dir, 'second.tex'), second);
+    fs.writeFileSync(path.join(dir, 'more.tex'), encodeAs('latin1', 'Un café.\n'));
+    initProject(dir);
+    setProjectRoots(dir, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'second.tex', role: 'supplement' },
+    ]);
+    fs.chmodSync(path.join(dir, 'plain.tex'), 0);
+    expect(listNotUtf8Files(dir)).toEqual(['main.tex', 'more.tex', 'refs.bib', 'results.tex']);
+  });
+
   for (const encoding of [...WRITABLE, ...READ_ONLY]) {
     it(`${encoding}: verify names each such file once, in one finding`, () => {
       const dir = tempDir();

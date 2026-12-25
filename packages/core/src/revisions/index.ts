@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createPatch } from 'diff';
 import {
   carryAnchor,
   followAnchor,
@@ -54,6 +53,7 @@ import {
   type SourceOp,
   type SourceOpKind,
 } from '../source/ops.js';
+import { linePatch } from '../source/line-diff.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -2177,12 +2177,12 @@ export function formatRevisionDiff(
     const liveText = fs.existsSync(abs) ? readText(abs) : '';
     try {
       const patched = applyOps(liveText, ops);
-      parts.push(createPatch(relPath, liveText, patched, 'canonical', 'proposed').trimEnd());
+      parts.push(linePatch(relPath, liveText, patched, ['canonical', 'proposed']).trimEnd());
     } catch {
       for (const op of ops) {
         const before = `${op.contextPrefix}${op.expectedOriginal}${op.contextSuffix}`;
         const after = `${op.contextPrefix}${op.replacement}${op.contextSuffix}`;
-        parts.push(createPatch(relPath, before, after, 'before', 'after').trimEnd());
+        parts.push(linePatch(relPath, before, after, ['before', 'after']).trimEnd());
       }
     }
   }

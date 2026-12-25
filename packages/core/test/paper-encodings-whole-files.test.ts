@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type AssetOp,
   acceptRevisions,
-  assertWholeFilesKept,
+  assertWholeFileFits,
   captureSession,
   initProject,
   proposeRevisions,
@@ -107,10 +107,35 @@ for (const [route, bring] of Object.entries(ROUTES)) {
       });
     }
 
-    it('a new .tex or .bib is refused', () => {
+    for (const form of UTF16_FORMS) {
+      it(`a table, a drawing or a picture read as UTF-8 and saved as UTF-16, ${form.name}, is refused`, () => {
+        const latin1 = encodeAs('latin1', CSV);
+        const files = {
+          'data.csv': latin1,
+          'figs/plot.svg': encodeAs('latin1', '<svg><title>café</title></svg>\n'),
+          'figs/plot.eps': encodeAs('latin1', '%!PS\n%%Title: café\n'),
+        };
+        const dir = paper(files);
+        for (const [file, before] of Object.entries(files)) {
+          const lost = encodeUtf16(before.toString('utf8'), form);
+          for (const place of [file, file.replace(/(?=[^/]+$)/, 'new-')]) {
+            refusedWhole(dir, place, bring(dir, place, lost));
+          }
+          expect(bytes(dir, file)).toEqual(before);
+        }
+      });
+    }
+
+    it('a new .tex or .bib is refused, with a broken word or in another encoding', () => {
       const dir = paper();
       for (const file of ['more.tex', 'more.bib']) {
-        refusedWhole(dir, file, bring(dir, file, Buffer.from('% caf\uFFFD\n')));
+        for (const now of [
+          Buffer.from('% caf\uFFFD\n'),
+          encodeAs('latin1', '% café\n'),
+          ...UTF16_FORMS.map((form) => encodeUtf16('% café\n', form)),
+        ]) {
+          refusedWhole(dir, file, bring(dir, file, now));
+        }
       }
     });
 
@@ -123,11 +148,14 @@ for (const [route, bring] of Object.entries(ROUTES)) {
         for (const place of [file, file.replace('figs/', 'figs/new-')]) {
           const step = bring(dir, place, savedAsUtf8(before));
           refusedWhole(dir, place, step);
-          // A new drawing is text to a session, which shows it line by line.
+          // Of a new drawing that is text nobody knows whether a person wrote the sign; to a
+          // session an .svg is text it shows line by line.
           expect(step).toThrow(
             route === 'a session' && place.endsWith('new-plot.svg')
               ? /has “caf\uFFFD”.*Nothing was captured/
-              : /parts? replaced by “\uFFFD”.*Make it again from the original/,
+              : /new-plot/.test(place)
+                ? /has “\uFFFD” in one more place than before.*If a program made the file/
+                : /parts? replaced by “\uFFFD”.*Make it again from the original/,
           );
         }
         expect(bytes(dir, file)).toEqual(before);
@@ -200,11 +228,17 @@ describe('a whole file suggested before and accepted now', () => {
 });
 
 describe('the rule itself', () => {
+  /** How every PNG begins: its sign, and the length and name of its first part. */
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  // No document there to read any of them.
+  const nowhere = path.join(os.tmpdir(), 'palimtex-enc-nowhere');
   const kept = (file: string, before: Buffer | undefined, after: Buffer): boolean => {
     try {
-      assertWholeFilesKept([{ file, after, ...(before ? { before } : {}) }], () => false);
+      assertWholeFileFits(nowhere, { file, after, ...(before ? { before } : {}) });
       return true;
-    } catch {
+    } catch (error) {
+      if (!/^(LETTER_NOT_READABLE|FILE_NOT_UTF8)$/.test((error as { code: string }).code))
+        throw error;
       return false;
     }
   };
@@ -231,12 +265,16 @@ describe('the rule itself', () => {
           },
         ),
         binary,
+        fc.uint8Array({ minLength: 200, maxLength: 400 }).map((list) => Buffer.from(list)),
         words,
         save,
-        (before, picture, text, to) => {
+        (before, picture, pixels, text, to) => {
           // Random bytes that happen to be proper text are no picture.
           const isText = savedAsUtf8(picture).equals(picture);
           if (!isText) expect(kept('photo.png', before, picture)).toBe(true);
+          // Nor when two bytes of it are the sign as UTF-16 has it.
+          const holds = Buffer.concat([PNG, Buffer.from([0xff, 0xfd, 0xfd, 0xff]), pixels]);
+          expect(kept('photo.png', before, holds)).toBe(true);
           expect(kept('photo.png', before, to(text))).toBe(true);
           expect(kept('new.csv', undefined, to(text))).toBe(true);
           // A table is replaced in the form it has.
@@ -244,6 +282,36 @@ describe('the rule itself', () => {
         },
       ),
       { numRuns: 300 },
+    );
+  });
+
+  it('counts the signs a UTF-16 file already has, and finds them past a long beginning', () => {
+    for (const form of UTF16_FORMS) {
+      const had = encodeUtf16('caf\uFFFD;1\n', form);
+      expect(kept('data.csv', had, encodeUtf16('caf\uFFFD;2\n', form)), form.name).toBe(true);
+      expect(kept('data.csv', had, encodeUtf16('caf\uFFFD;\uFFFD\n', form)), form.name).toBe(false);
+      // Letters of two halves, one of them wherever the file is looked at in parts.
+      for (const shift of ['', 'a', 'ab', 'abc']) {
+        const long = encodeUtf16(`${shift}${'🏮'.repeat(20_000)}\ncaf\uFFFD\n`, form);
+        expect(kept('data.csv', undefined, long), form.name).toBe(false);
+      }
+    }
+  });
+
+  it('cannot tell everything: what it takes though letters are lost, and refuses though none is', () => {
+    const [, bare] = UTF16_FORMS;
+    // UTF-16 without a mark and without one plain letter, space or line end.
+    expect(kept('data.csv', encodeAs('latin1', 'é'), encodeUtf16('\uFFFD', bare))).toBe(true);
+    // Numbers of two bytes each, all of which could be letters: 65, 65533, 66.
+    const numbers = Buffer.from(new Uint16Array([65, 65533, 66]).buffer);
+    expect(kept('counts.dat', undefined, numbers)).toBe(false);
+    // One that could not be a letter (3) is enough.
+    const more = Buffer.from(new Uint16Array([65, 65533, 66, 3]).buffer);
+    expect(kept('counts.dat', undefined, more)).toBe(true);
+    // Letters written as "?" leave no sign to count.
+    const asked = encodeAs('latin1', '<svg><title>caf?</title></svg>');
+    expect(kept('plot.svg', encodeAs('latin1', '<svg><title>café</title></svg>'), asked)).toBe(
+      true,
     );
   });
 
@@ -264,8 +332,14 @@ describe('the rule itself', () => {
     );
     fc.assert(
       fc.property(name, lossy, (file, before) => {
-        expect(kept(file, before, savedAsUtf8(before))).toBe(false);
-        expect(kept(file, undefined, savedAsUtf8(before))).toBe(false);
+        const forms = UTF16_FORMS.filter(({ marked }) => marked);
+        for (const lost of [
+          savedAsUtf8(before),
+          ...forms.map((form) => encodeUtf16(before.toString('utf8'), form)),
+        ]) {
+          expect(kept(file, before, lost)).toBe(false);
+          expect(kept(file, undefined, lost)).toBe(false);
+        }
       }),
       { numRuns: 300 },
     );
