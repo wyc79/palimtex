@@ -11,6 +11,7 @@ import {
   PROJECT_SKIP_DIRS,
   isBackupLikeDir,
   scanRootCandidates,
+  toPosix,
   type AsyncProjectFileReader,
 } from '@palimtex/core';
 import { currentPlatform, texMissing } from '../platform/index.js';
@@ -32,6 +33,7 @@ import {
   type WebviewViewStateParams,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { movePlace } from '../shared/text-edits.js';
 import { PaperReader, folderReader } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
@@ -184,7 +186,7 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   workbench.handle(HostMethods.readPaper, async (p: { root: string }) => {
     const paper = papers.get(p.root) ?? new PaperReader(p.root);
     papers.set(p.root, paper);
-    return readWholePaper(paper);
+    return withUnsaved(await readWholePaper(paper), paper, s.documents);
   });
   workbench.handle(HostMethods.createNote, (p: { root: string; name: string; folder: string }) =>
     createNote(p.root, p.name, p.folder),
@@ -250,6 +252,28 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
 export async function readWholePaper(paper: PaperReader): Promise<PaperDto> {
   await paper.files.revalidate();
   return paper.read(await projectDocuments(paper.folder, paper.files));
+}
+
+/**
+ * The paper as read from disk, its places where they are in the open documents' unsaved text; the
+ * page moves them along with each later change (`DocUpdatesParams.edits`, KF D125).
+ */
+export function withUnsaved(
+  paper: PaperDto,
+  { folder, files }: PaperReader,
+  documents: DocumentRegistry,
+): PaperDto {
+  const places = paper.documents.flatMap(({ contents, figures }) => [...contents, ...figures]);
+  for (const doc of documents.all) {
+    if (!doc.isDirty) continue;
+    const relPath = toPosix(path.relative(folder, doc.fileName));
+    const inFile = places.filter((place) => place.file === relPath);
+    // Read before the last save, or changed on disk under the unsaved text: as they are there.
+    if (inFile.length === 0 || doc.normalize(files.text(doc.fileName)) !== doc.savedContent)
+      continue;
+    for (const place of inFile) movePlace(place, doc.unsavedEdits);
+  }
+  return paper;
 }
 
 /**
@@ -329,6 +353,6 @@ export function watchFolder(folder: string, workbench: RpcEndpoint): void {
     });
     watcher.on('error', () => undefined);
   } catch {
-    // Not watchable: the paper is read again when a file is saved here.
+    // Not watchable: the paper is read again only when it is opened, or changes are undone.
   }
 }

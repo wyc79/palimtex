@@ -9,6 +9,7 @@
 import type { PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
+  type DocUpdatesParams,
   type GroupTarget,
   type OpenTextParams,
   type TabDto,
@@ -304,12 +305,12 @@ export class EditorArea {
     if (view.dirty && view.uri && this.isLastOf(view)) {
       const choice = await this.deps.confirmClose(view.label);
       if (choice === 'cancel') return false;
-      const host = this.deps.host();
       if (choice === 'save') {
-        const saved = await host?.request<boolean>(HostMethods.docSave, { uri: view.uri });
-        if (!saved) return false;
+        if (!(await this.save(view.uri))) return false;
+        // Changed again while it was saved.
+        if (view.dirty) return this.close(view);
       } else {
-        await host?.request(HostMethods.docRevert, { uri: view.uri });
+        await this.deps.host()?.request(HostMethods.docRevert, { uri: view.uri });
       }
     }
     if (!this.view(view.id)) return true;
@@ -349,6 +350,12 @@ export class EditorArea {
     this.report();
   }
 
+  /** A document's text changed in the host: its source editor follows. */
+  receive(params: DocUpdatesParams): void {
+    const key = uriKey(params.uri);
+    for (const { text } of this.views) if (text?.key === key) text.receive(params);
+  }
+
   /** A document's unsaved state changed: every view of it follows. */
   markDirty(uri: UriDto, dirty: boolean): void {
     const key = uriKey(uri);
@@ -372,9 +379,10 @@ export class EditorArea {
     this.activate(this.views[(index + step + this.views.length) % this.views.length]!, true);
   }
 
-  async save(uri?: UriDto): Promise<void> {
+  /** Save a file, saying so when it could not be; whether it was. */
+  async save(uri?: UriDto): Promise<boolean> {
     const target = uri ?? this.shown?.uri;
-    if (!target) return;
+    if (!target) return false;
     const key = uriKey(target);
     const saved = await this.deps
       .host()
@@ -384,6 +392,7 @@ export class EditorArea {
       (view.kind === 'text' || view.dirty) && view.uri && uriKey(view.uri) === key;
     if (saved === false && this.views.some(holdsText))
       this.deps.notSaved(target.path.split('/').pop() ?? target.path);
+    return saved === true;
   }
 
   async saveAll(): Promise<void> {

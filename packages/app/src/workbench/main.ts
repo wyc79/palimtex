@@ -17,13 +17,13 @@ import {
   HostMethods,
   WorkbenchMethods,
   type AppInfo,
-  type DocUpdatesParams,
   type GroupTarget,
   type HostReadyParams,
   type MenuItemDto,
   type MessageParams,
   type OpenTextParams,
   type PaperDto,
+  type PaperSpanDto,
   type ProgressReportParams,
   type ProgressStartParams,
   type ProjectFilesDto,
@@ -49,6 +49,7 @@ import { EditorArea } from './editors.js';
 import { FindBar } from './find.js';
 import { baseName } from './labels.js';
 import { Layout, type PartName } from './layout.js';
+import { connectLeftSide, markWhere, placeIn } from './left-side.js';
 import { Notifications } from './notifications.js';
 import { OutputView } from './output.js';
 import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
@@ -293,7 +294,7 @@ async function start(): Promise<void> {
     ? new PaperPanel({
         folder,
         fsPathOf,
-        showPlace: (relPath, from, to, view) => showPlace(relPath, from, to, view),
+        showPlace: (relPath, place, view) => showPlace(relPath, place, view),
         openFile: (relPath) => openFile(relPath),
         compareWith: (document, against) =>
           void commands.run('palimtex.redlineAgainst', { $uri: uriOf(document) }, against),
@@ -380,10 +381,7 @@ async function start(): Promise<void> {
       void native.setDocumentEdited(lastEdited);
     }
     panel?.setUnsaved(dirty.flatMap((uri) => relPathOf(uri) ?? []));
-    // The PDF is of the .tex file last gone to; Settings or another page is of no place.
-    const shownUri = view?.uri ?? (paperViewOf(view) === 'pdf' ? place : undefined);
-    if (shownUri) panel?.setActive(relPathOf(shownUri), view?.text?.cursor());
-    else panel?.markPlace(false);
+    if (panel) markWhere(panel, view, place, relPathOf);
     saveView();
   }
 
@@ -435,12 +433,12 @@ async function start(): Promise<void> {
   /** Show a place of the paper in a view: the one given, else the one the person is in. */
   function showPlace(
     relPath: string,
-    from?: number,
-    to?: number,
+    chosen?: PaperSpanDto,
     view?: PaperView,
     mode?: 'editing',
   ): void {
     const target = view ?? paperViewOf(editors.active) ?? lastView?.view ?? 'document';
+    const { from, to } = placeIn(target, chosen);
     const uri = uriOf(relPath);
     place = uri;
     // Only a file was asked for and it is open: its view keeps its place.
@@ -456,9 +454,9 @@ async function start(): Promise<void> {
       editors.activate(waiting, true);
       return;
     }
-    const uri = place ?? (paper?.documents[0] && uriOf(firstPlace(paper.documents[0]).file));
+    const uri = place ?? (paper?.documents[0] && uriOf(firstPlace(paper.documents[0])));
     const relPath = uri && relPathOf(uri);
-    if (relPath) showPlace(relPath, undefined, undefined, view);
+    if (relPath) showPlace(relPath, undefined, view);
   }
 
   /** Open a file of the folder: a .tex file in the view the person is in, else its own. */
@@ -919,7 +917,7 @@ async function start(): Promise<void> {
     // A paper just made is not the one that was in a folder of this name before.
     const last = lastView && !isNew && relPathOf(lastView.uri);
     if (last) {
-      showPlace(last, undefined, undefined, lastView!.view);
+      showPlace(last, undefined, lastView!.view);
       return;
     }
     await read;
@@ -927,7 +925,7 @@ async function start(): Promise<void> {
     // A paper just made has nothing to track changes against yet: it opens in Editing (KF D59).
     const mode = isNew ? 'editing' : undefined;
     if (document && paper?.setUp && !editors.active)
-      showPlace(firstPlace(document).file, undefined, undefined, 'document', mode);
+      showPlace(firstPlace(document), undefined, 'document', mode);
   }
 
   if (!folder) {
@@ -944,6 +942,15 @@ async function start(): Promise<void> {
   commands.host = host;
   frames.host = host;
   registerHostHandlers(host);
+  if (panel)
+    connectLeftSide({
+      rpc: host,
+      layout,
+      panel,
+      editors,
+      relPathOf,
+      readPaper: () => void readPaper(),
+    });
   native.onHostExited(({ code }) => {
     void notifications
       .show({
@@ -1004,15 +1011,6 @@ async function start(): Promise<void> {
     });
     rpc.on(WorkbenchMethods.editorReveal, (p: { editorId: string; range: RangeDto }) =>
       editors.view(p.editorId)?.text?.reveal(p.range),
-    );
-    rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
-      const key = uriKey(p.uri);
-      for (const { text } of editors.all()) {
-        if (text && uriKey(text.uri) === key) text.receive(p);
-      }
-    });
-    rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) =>
-      editors.markDirty(p.uri, p.dirty),
     );
     rpc.on(WorkbenchMethods.quickInputShow, (state: QuickInputState) =>
       quick.show(state, hostController(state.id)),

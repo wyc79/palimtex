@@ -127,11 +127,22 @@ export interface DocPushParams {
   updates: DocUpdateDto[];
 }
 
+/** A stretch of a file replaced: its offset in the text before, and the two lengths. */
+export interface TextEditDto {
+  at: number;
+  removed: number;
+  added: number;
+}
+
 export interface DocUpdatesParams {
   uri: UriDto;
   /** The version before the first of `updates`. */
   version: number;
   updates: DocUpdateDto[];
+  /** What each of `updates` replaced, in the file's own offsets (its line endings as they are). */
+  edits: TextEditDto[][];
+  /** The text was the saved one again after one of them: undone, given up or reloaded. */
+  saved: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -250,29 +261,31 @@ export interface PaperMarksDto {
   comments: number;
 }
 
-/** One entry of a document's contents, with what waits in it up to the next entry. */
-export interface PaperPlaceDto extends PaperMarksDto {
+/** A stretch of a file, in its text with the unsaved changes. */
+export interface PaperSpanDto {
+  file: string;
+  from: number;
+  to: number;
+  /** Where it is in the saved file, once unsaved changes have moved it. */
+  saved?: { from: number; to: number };
+}
+
+/** One entry of a document's contents (the place it opens), with what waits up to the next one. */
+export interface PaperPlaceDto extends PaperMarksDto, PaperSpanDto {
   /** Before the first heading, a heading, or an included file of text without one. */
   kind: 'front' | 'heading' | 'file';
   /** As plain text; nothing for the front matter. */
   title: string;
   /** 0 for the outermost headings. */
   level: number;
-  /** The place it opens: a file and its offsets. */
-  file: string;
-  from: number;
-  to: number;
 }
 
-export interface PaperFigureDto {
+/** An image, and where the document shows it. */
+export interface PaperFigureDto extends PaperSpanDto {
   /** The image's file name. */
   name: string;
   /** The image, when the folder has it. */
   image?: string;
-  /** Where the document shows it. */
-  file: string;
-  from: number;
-  to: number;
 }
 
 /** A stored version the current text can be compared with (`palimtex.redlineAgainst`). */

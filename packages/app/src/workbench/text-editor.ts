@@ -71,6 +71,7 @@ import {
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
+import { cursorInFile, sourceCursor, visitOf } from './source-cursor.js';
 
 export interface TextEditorEvents {
   selection(editor: TextEditorView): void;
@@ -119,6 +120,9 @@ export class TextEditorView {
   readonly element: HTMLDivElement;
   view: EditorView | undefined;
   languageId = 'plaintext';
+  private eol: DocAttachResult['eol'] = '\n';
+  /** The text as the host has it: without what is typed and still on its way there. */
+  private hostText = Text.empty;
   private pushing = false;
   private readonly ready: Promise<void>;
   private pendingSelection: SelectionDto | undefined;
@@ -153,6 +157,8 @@ export class TextEditorView {
     const doc = await this.host.request<DocAttachResult>(HostMethods.docAttach, { uri: this.uri });
     if (this.disposed) return;
     this.languageId = doc.languageId;
+    this.eol = doc.eol;
+    this.hostText = Text.of(doc.lines.length > 0 ? doc.lines : ['']);
     const sync = ViewPlugin.define(() => ({
       update: (update: ViewUpdate) => {
         if (update.docChanged) void this.push();
@@ -163,9 +169,10 @@ export class TextEditorView {
     this.view = new EditorView({
       parent: this.element,
       state: EditorState.create({
-        doc: Text.of(doc.lines.length > 0 ? doc.lines : ['']),
+        doc: this.hostText,
         extensions: [
           collab({ startVersion: doc.version }),
+          sourceCursor,
           sync,
           this.look.of(this.lookOf(this.note?.plain ?? true)),
           highlightSpecialChars(),
@@ -263,6 +270,7 @@ export class TextEditorView {
       clientID: update.clientID,
       changes: ChangeSet.fromJSON(update.changes),
     }));
+    this.hostText = updates.reduce((text, { changes }) => changes.apply(text), this.hostText);
     view.dispatch(receiveUpdates(view.state, updates));
   }
 
@@ -321,9 +329,14 @@ export class TextEditorView {
     });
   }
 
-  /** Where the cursor is, as an offset in the text. */
+  /** Where the cursor is, as an offset in the file as the host has it. */
   cursor(): number | undefined {
-    return this.view?.state.selection.main.head;
+    return this.view && cursorInFile(this.view.state, this.hostText, this.eol);
+  }
+
+  /** The same one as long as the person only types where they are. */
+  visit(): symbol | undefined {
+    return this.view && visitOf(this.view.state);
   }
 
   focus(): void {
