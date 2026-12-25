@@ -51,44 +51,103 @@ export function paperFiles(
 
 /** Commands that only show a name: `\texttt{table.csv}` does not read the table. */
 const SHOWS_ONLY =
-  /^\\(?:text\w*|emph|url|path|href|nolinkurl|verb|file\w*|code|label|ref|cite\w*)$/;
-const NAMED_FILE_RE =
-  /(\\[A-Za-z@]+)?\*?\s*(?:\[[^\]]*\]\s*)*\{\s*([^{}\s,\\]+\.[A-Za-z0-9]{1,8})\s*\}/g;
+  /\\(?:text\w*|emph|url|path|href|nolinkurl|verb|file\w*|code|label|ref|cite\w*)\*?\s*(?:\[[^\]]*\]\s*)*$/;
+/** How far before its braces a command is looked for. */
+const COMMAND_CHARS = 200;
+const IN_BRACES_RE = /\{([^{}]{1,300})\}/g;
+
+/** `\newcommand{\data}{plots}` and the like: a macro without arguments that is plain letters. */
+const PLAIN_MACRO_RE =
+  /\\(?:(?:(?:re)?new|provide)command\*?\s{0,9}\{?|def)\s{0,9}\\([A-Za-z@]+)\s{0,9}\}?\s{0,9}\{([^{}\\%#~$&]{1,200})\}/g;
+/** Of a macro defined again and again, as many of its texts are tried. */
+const MOST_TEXTS = 4;
+
+/** The texts with each such macro put in: as they are, and once more for each text one has. */
+function withMacros(texts: readonly string[]): string[] {
+  const macros = new Map<string, Set<string>>();
+  for (const [, name, plain] of texts.flatMap((text) => [...text.matchAll(PLAIN_MACRO_RE)])) {
+    macros.set(name!, (macros.get(name!) ?? new Set()).add(plain!.trim()));
+  }
+  const most = Math.min(MOST_TEXTS, Math.max(0, ...[...macros.values()].map(({ size }) => size)));
+  const put = (text: string, nth: number): string => {
+    const plain = (whole: string, name: string) => {
+      const all = [...(macros.get(name) ?? [])];
+      return all.length === 0 ? whole : all[Math.min(nth, all.length - 1)]!;
+    };
+    // `{\data}/table.csv` and `\data{}/table.csv` too, but the braces of `{\table}` are its command's.
+    return text
+      .replace(/\{\\([A-Za-z@]+)\}(?=[\w./-])/g, plain)
+      .replace(/\\([A-Za-z@]+)(?:\{\}|[ \t]?)/g, plain);
+  };
+  return [
+    ...texts,
+    ...Array.from({ length: most }, (_, nth) => texts.map((text) => put(text, nth))).flat(),
+  ];
+}
+
+/** The files a text names in braces of their own, but where a command only shows the name. */
+function namedIn(text: string, isThere: (name: string) => boolean): string[] {
+  return [...text.matchAll(IN_BRACES_RE)].flatMap((match) =>
+    match[1]!
+      .split(',')
+      .map((name) => name.trim().replace(/^"(.*)"$/, '$1'))
+      .filter(
+        (name) =>
+          /\.[A-Za-z0-9]{1,8}$/.test(name) &&
+          isThere(name) &&
+          !SHOWS_ONLY.test(text.slice(Math.max(0, match.index - COMMAND_CHARS), match.index)),
+      ),
+  );
+}
+
+/** What `look` finds, or nothing when it fails: what cannot be read does not end the search. */
+function orNone<T>(look: () => T[]): T[] {
+  try {
+    return look();
+  } catch {
+    return [];
+  }
+}
 
 /**
  * What the paper's documents read of the project's files, whatever its ending: what they put in
  * (`\input{plot.tikz}`) and their own packages, what a command names in braces of its own
- * (`table {data.csv}`, `\verbatiminput{log.txt}`), and what their last builds recorded.
+ * (`table {data.csv}`, `\verbatiminput{log.txt}`, `table {\data/table.csv}` where a macro is plain
+ * letters), and what their last builds recorded.
  */
 export function readByPaper(root: string, files: readonly string[]): Set<string> {
   const there = new Set(files);
   const read = new Set<string>();
-  const add = (file: string) => there.has(file) && read.add(file);
-  try {
-    for (const { rootTex, texts, styles } of documentTexts(root)) {
-      const folder = path.posix.dirname(rootTex);
-      for (const file of [...texts, ...styles]) {
-        add(file);
-        for (const [, command, name] of readPaperText(fromProjectRel(root, file)).matchAll(
-          NAMED_FILE_RE,
-        )) {
-          if (command && SHOWS_ONLY.test(command)) continue;
-          for (const from of [folder, path.posix.dirname(file)]) {
-            add(path.posix.normalize(path.posix.join(from, name!)));
-          }
-        }
+  for (const { rootTex, texts, styles } of orNone(() => documentTexts(root))) {
+    const folder = path.posix.dirname(rootTex);
+    const own = [...texts, ...styles];
+    for (const file of own) if (there.has(file)) read.add(file);
+    // One it names may not be there, as a bibliography of TeX Live's, or cannot be read.
+    const found = own.flatMap((file) =>
+      orNone(() => [{ file, text: readPaperText(fromProjectRel(root, file)) }]),
+    );
+    const all = withMacros(found.map(({ text }) => text));
+    for (const [index, text] of all.entries()) {
+      const beside = path.posix.dirname(found[index % found.length]!.file);
+      const places = (name: string) =>
+        [folder, beside]
+          .map((from) => path.posix.normalize(path.posix.join(from, name)))
+          .filter((file) => there.has(file));
+      for (const name of namedIn(text, (it) => places(it).length > 0)) {
+        for (const file of places(name)) read.add(file);
       }
     }
-    const { pdfBuilds, pdfBuildStreams } = readCurrentState(root);
-    for (const { latestBuildId } of pdfBuildStreams.values()) {
-      const build = pdfBuilds.get(latestBuildId);
-      for (const { logicalPath } of build?.sourceInputs ?? []) {
-        add(path.posix.normalize(path.posix.join(build?.compileRootRelPath ?? '.', logicalPath)));
-      }
-    }
-  } catch {
-    // No document to look at, or none that can be read: what its files' endings say has to do.
   }
+  const inputs = orNone(() => {
+    const { pdfBuilds, pdfBuildStreams } = readCurrentState(root);
+    return [...pdfBuildStreams.values()].flatMap(({ latestBuildId }) => {
+      const build = pdfBuilds.get(latestBuildId);
+      return (build?.sourceInputs ?? []).map(({ logicalPath }) =>
+        path.posix.normalize(path.posix.join(build?.compileRootRelPath ?? '.', logicalPath)),
+      );
+    });
+  });
+  for (const file of inputs) if (there.has(file)) read.add(file);
   return read;
 }
 
@@ -129,6 +188,15 @@ interface Kept {
   stat: fs.Stats;
 }
 
+function canBeRead(place: string): boolean {
+  try {
+    fs.accessSync(place, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class KeptFiles {
   private readonly folder = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kept-'));
   private readonly kept: Kept[] = [];
@@ -141,7 +209,7 @@ export class KeptFiles {
       for (const file of files) {
         const place = fromProjectRel(root, file);
         const stat = fs.lstatSync(place, { throwIfNoEntry: false });
-        if (!stat?.isFile()) continue;
+        if (!stat?.isFile() || !canBeRead(place)) continue;
         const copy = path.join(this.folder, `${this.kept.length}${path.extname(file)}`);
         fs.copyFileSync(place, copy, COPYFILE_FICLONE);
         this.kept.push({ file, copy, stat });
@@ -150,6 +218,11 @@ export class KeptFiles {
       this.dispose();
       throw error;
     }
+  }
+
+  /** Those there is a copy of: all that were there and could be read. */
+  get files(): string[] {
+    return this.kept.map(({ file }) => file);
   }
 
   /** Put back every file that changed, but those the person changed themselves meanwhile. */

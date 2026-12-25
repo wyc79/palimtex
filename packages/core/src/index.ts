@@ -321,10 +321,8 @@ export {
   assertLettersBelong,
   assertLettersKept,
   assertWholeFileFits,
-  assertWholeFilesKept,
   isAscii,
   otherEncodingOf,
-  paperTextTest,
   type OtherEncoding,
   type PaperChange,
 } from './revisions/letters.js';

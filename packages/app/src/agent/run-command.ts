@@ -10,14 +10,14 @@ import {
   acceptRevisions,
   assertLettersKept,
   assertUtf8Files,
-  assertWholeFilesKept,
+  assertWholeFileFits,
   buildDiffSourceOps,
   decodePaperText,
+  encodePaperText,
   errorMessage,
   formatRevisionDiff,
   fromProjectRel,
   isContained,
-  paperTextTest,
   plural,
   proposeRevisions,
   readCurrentState,
@@ -66,7 +66,7 @@ const SHOWN_CHARS = 8000;
 const TOLD_CHARS = 16_000;
 const SHOW_EVERY_MS = 150;
 const MAX_FILES_NAMED = 30;
-/** A table or a drawing the paper reads is suggested line by line up to this size, else whole. */
+/** A table or a drawing the paper reads is suggested as its text up to this size, else as a file. */
 const MAX_SHOWN_AS_TEXT = 200_000;
 /** Something it left running may hold its output open after it ended. */
 const WAIT_FOR_OUTPUT_MS = 1000;
@@ -200,23 +200,24 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       putBack();
 
       const worked = ended.code === 0 && !stopped.aborted;
-      const { suggested, refused } = worked
+      const { suggested, refused, onlyMarks } = worked
         ? suggestMade(changed ?? [], run)
-        : { suggested: [], refused: [] };
+        : { suggested: [], refused: [], onlyMarks: [] };
       const gone = (changed ?? []).filter(({ now }) => !now).map(({ file }) => file);
       const before = new Set(filesBefore);
       const filesNow = await options.projectFiles();
       const added = filesNow.filter((file) => !before.has(file));
-      const apart = new Set([...ofPaper, ...saved]);
+      const apart = new Set([...kept.files, ...saved]);
       const wrote = filesNow.filter(
         (file) => before.has(file) && !apart.has(file) && isWritten(file),
       );
       const told = new Set([
         ...[...suggested, ...refused].map(({ file }) => file),
+        ...onlyMarks,
         ...gone,
         ...saved,
       ]);
-      const same = worked ? ofPaper.filter((file) => !told.has(file) && isWritten(file)) : [];
+      const same = worked ? kept.files.filter((file) => !told.has(file) && isWritten(file)) : [];
       // A script may draw only what another step turns into the picture the paper shows (KF D103).
       const old = worked ? oldPictures(paper, [...wrote, ...added], isWritten) : [];
       const time =
@@ -279,7 +280,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
           ({ file, why }) => `What it did to ${file} was put back and is not suggested. ${why}`,
         ),
         ...(gone.length > 0 ? [`It deleted ${gone.join(', ')}; put back.`] : []),
-        ...(worked && suggested.length === 0 && refused.length === 0
+        ...(onlyMarks.length > 0
+          ? [
+              `It changed only the byte-order mark (an invisible sign some programs begin a file with) of ${onlyMarks.join(', ')}; that was put back and is not suggested.`,
+            ]
+          : []),
+        // Not beside files it wrote: one of them may be the paper's, though nothing here shows it.
+        ...(worked &&
+        [suggested, refused, onlyMarks, gone, wrote, added].every((files) => files.length === 0)
           ? ['Nothing in the paper’s own files changed.']
           : []),
         ...(same.length > 0
@@ -406,15 +414,16 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
   }
 
   /**
-   * What was made of the paper's files, as one batch of suggestions, and which files were left out
-   * because their letters would be damaged, with why.
+   * What was made of the paper's files, as one batch of suggestions, and which files were left out:
+   * because their letters would be damaged, with why, or as only their byte-order mark is different.
    */
   function suggestMade(
     changed: readonly ChangedFile[],
     { command, why, commentIds }: { command: string; why: string; commentIds: string[] },
-  ): { suggested: Suggested[]; refused: { file: string; why: string }[] } {
+  ): { suggested: Suggested[]; refused: { file: string; why: string }[]; onlyMarks: string[] } {
     const waiting: Suggested[] = [];
     const refused: { file: string; why: string }[] = [];
+    const onlyMarks: string[] = [];
     const made = changed.flatMap(({ file, before, now }) => {
       if (now === undefined || isSamePicture(before, now)) return [];
       const id = waitingAlready(file, now, commentIds);
@@ -424,13 +433,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       }
       try {
         const change = changeMade(file, before, now);
+        if (!change) onlyMarks.push(file);
         return change ? [{ file, change }] : [];
       } catch (error) {
         refused.push({ file, why: errorMessage(error) });
         return [];
       }
     });
-    if (made.length === 0) return { suggested: waiting, refused };
+    if (made.length === 0) return { suggested: waiting, refused, onlyMarks };
     const author = { kind: 'agent', name: AGENT_NAME } as const;
     const proposal: ProposeRevisionsInput = {
       batchName: short(why, 80),
@@ -460,7 +470,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       id: revisions[index]!.revisionId,
       insteadOf: earlier.filter((own) => own.files.includes(file)).map(({ id }) => id),
     }));
-    return { suggested: [...suggested, ...waiting], refused };
+    return { suggested: [...suggested, ...waiting], refused, onlyMarks };
   }
 
   /**
@@ -468,25 +478,26 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
    * different. Throws, in words, when it would damage the file's letters.
    */
   function changeMade(file: string, before: string, now: string): MadeChange | undefined {
-    const bytes = fs.readFileSync(now);
-    const was = decodePaperText(fs.readFileSync(before));
-    const is = decodePaperText(bytes);
-    const isText = was.exact && is.exact && !isFigure(file) && bytes.length <= MAX_SHOWN_AS_TEXT;
-    if (fileKind(file) !== 'paper' && !isText) {
-      // Looked at before it is staged: a file refused leaves nothing behind, nor holds back others.
-      const whole = { file, before: fs.readFileSync(before), after: bytes };
-      assertWholeFilesKept([whole], paperTextTest(root));
-      return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
-    }
-    assertUtf8Files(root, [file]);
-    if (!is.exact) {
+    const [old, bytes] = [fs.readFileSync(before), fs.readFileSync(now)];
+    const [was, is] = [decodePaperText(old), decodePaperText(bytes)];
+    const ofPaper = fileKind(file) === 'paper';
+    if (ofPaper) assertUtf8Files(root, [file]);
+    if (ofPaper && !is.exact) {
       throw new ToolProblem(
         `The command saved ${file} as something other than UTF-8, so its accented letters cannot be read. A command that writes a file of the paper has to write UTF-8.`,
       );
     }
-    const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file) };
-    assertLettersKept(root, [change]);
-    return change.sourceOps.length > 0 ? change : undefined;
+    const isText = was.exact && is.exact && !isFigure(file);
+    if (isText && was.text === is.text) return undefined;
+    if (isText && (ofPaper || bytes.length <= MAX_SHOWN_AS_TEXT)) {
+      const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file, { inTime: true }) };
+      assertLettersKept(root, [change]);
+      return change;
+    }
+    // Looked at before it is staged: a file refused leaves nothing behind, nor holds back others.
+    assertWholeFileFits(root, { file, before: old, after: bytes });
+    if (isText) fs.writeFileSync(now, encodePaperText(is.text, was.marked));
+    return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
   }
 
   /** The agent's own suggestion of this very picture, for the same comments: it stays (KF D103). */
