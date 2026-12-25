@@ -31,6 +31,7 @@ import {
   type TabsStateDto,
   type UriDto,
   type WebviewViewStateParams,
+  type WhoseText,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { movePlace } from '../shared/text-edits.js';
@@ -39,11 +40,11 @@ import { HIDDEN, findFiles } from './files.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
-import { DocumentRegistry } from './vscode/documents.js';
+import { DocumentRegistry, NotSavedError } from './vscode/documents.js';
 import { EditorService } from './vscode/editors.js';
 import { createVscodeApi, registerBuiltinCommands, type ApiServices } from './vscode/index.js';
 import { FileMemento } from './vscode/memento.js';
-import { cancelProgress } from './vscode/notifications.js';
+import { cancelProgress, showMessage } from './vscode/notifications.js';
 import { routeQuickInputEvent } from './vscode/quick-input.js';
 import { setRuntime } from './vscode/runtime.js';
 import { TerminalService } from './vscode/terminals.js';
@@ -89,6 +90,10 @@ export function setUpHost(
     updates: (params) => workbench.notify(WorkbenchMethods.docUpdates, params),
     dirty: (uri, dirty) =>
       workbench.notify(WorkbenchMethods.docDirty, { uri: uriToDto(uri), dirty }),
+    saving: (uri, saving) =>
+      workbench.notify(WorkbenchMethods.docSaving, { uri: uriToDto(uri), saving }),
+    whoseText: (uri) =>
+      workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, { uri: uriToDto(uri) }),
   };
   const api = createVscodeApi(services);
   registerBuiltinCommands(services);
@@ -216,7 +221,15 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   );
   workbench.handle(HostMethods.docSave, async (p: { uri: UriDto }) => {
     const doc = s.documents.get(uri(p.uri));
-    return doc ? doc.save() : false;
+    if (!doc) return false;
+    try {
+      if (await doc.save()) return true;
+    } catch (error) {
+      if (!(error instanceof NotSavedError)) throw error;
+      void showMessage('error', error.message, []).catch(() => undefined);
+    }
+    // Told why just now, or left as it is by the person: no more is said about it.
+    return doc.isClosed ? false : undefined;
   });
   workbench.handle(HostMethods.docRevert, async (p: { uri: UriDto }) => {
     const doc = s.documents.get(uri(p.uri));

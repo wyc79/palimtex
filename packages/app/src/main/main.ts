@@ -408,7 +408,7 @@ function registerIpc(): void {
       message: p.message,
       detail: p.detail,
       buttons: p.buttons,
-      defaultId: 0,
+      defaultId: p.defaultId ?? 0,
       cancelId: p.cancelId,
       noLink: true,
     } as const;

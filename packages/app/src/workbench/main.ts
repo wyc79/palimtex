@@ -56,6 +56,7 @@ import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
 import { PictureCache } from './pictures.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
+import { askWhoseText } from './saving.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
 import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
@@ -952,6 +953,7 @@ async function start(): Promise<void> {
       readPaper: () => void readPaper(),
     });
   native.onHostExited(({ code }) => {
+    editors.beingSaved.clear();
     void notifications
       .show({
         severity: 'error',
@@ -1005,6 +1007,12 @@ async function start(): Promise<void> {
       for (const [, tab] of pageTabs) tab.disposed(p.id);
       if (!inSidePanel) editors.disposeWebview(p.id);
     });
+    rpc.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) =>
+      editors.beingSaved.mark(uriKey(p.uri), p.saving),
+    );
+    rpc.handle(WorkbenchMethods.docWhoseText, (p: { uri: UriDto }) =>
+      askWhoseText(baseName(p.uri.path), (params) => native.messageBox(params)),
+    );
     rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {
       const selection = p.selections[0];
       if (selection) editors.view(p.editorId)?.text?.select(selection);

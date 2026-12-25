@@ -258,6 +258,7 @@ export class TextEditorView {
   receive(params: DocUpdatesParams): void {
     const view = this.view;
     if (!view) return;
+    this.eol = params.eol ?? this.eol;
     const synced = getSyncedVersion(view.state);
     if (params.version > synced) {
       // Missed updates: should not happen on an ordered port. Start again from the host's copy.

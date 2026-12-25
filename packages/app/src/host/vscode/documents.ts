@@ -3,14 +3,29 @@
  * `Text`, so source editors in the workbench follow it as `@codemirror/collab` clients: the
  * host is the authority, typing and the extension's `WorkspaceEdit`s are ordered updates, and
  * nothing typed is lost when both change the document at once. Unsaved, saved and changed on
- * disk follow VS Code: a document without unsaved changes reloads when its file changes.
+ * disk follow VS Code: a document without unsaved changes reloads when its file changes, and a
+ * change another program made is never written over unless the person says so.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
 import { isMarkdown } from '../../shared/open-with.js';
-import type { DocUpdateDto, DocUpdatesParams, TextEditDto } from '../../shared/protocol.js';
+import type {
+  DocUpdateDto,
+  DocUpdatesParams,
+  TextEditDto,
+  WhoseText,
+} from '../../shared/protocol.js';
 import { offsetAfter } from '../../shared/text-edits.js';
+import {
+  DriveSilentError,
+  OPEN_MS,
+  isMissing,
+  isStill,
+  readTextFile,
+  writeTextFile,
+  type FileText,
+} from './text-file.js';
 import {
   EndOfLine,
   EventEmitter,
@@ -102,53 +117,120 @@ const editsOf = (changes: readonly ContentChange[]): TextEditDto[] =>
     added: text.length,
   }));
 
+/** Two texts apart: where they begin to differ, and how much at their ends is the same. */
+function difference(before: string, after: string): { from: number; same: number } {
+  const shorter = Math.min(before.length, after.length);
+  let from = 0;
+  while (from < shorter && before[from] === after[from]) from++;
+  let same = 0;
+  while (same < shorter - from && before.at(-1 - same) === after.at(-1 - same)) same++;
+  return { from, same };
+}
+
 /** Who wants to hear about a document's updates (the workbench's editors). */
 export interface DocumentClients {
   updates(params: DocUpdatesParams): void;
   dirty(uri: Uri, dirty: boolean): void;
+  /** The file began to be saved, or that is over: until then nothing showing it closes. */
+  saving?(uri: Uri, saving: boolean): void;
+  /** Another program changed the file under unsaved text: the person says which text it gets. */
+  whoseText?(uri: Uri): Promise<WhoseText>;
 }
+
+/** Why a file was not saved, in words for the person. */
+export class NotSavedError extends Error {}
+
+/** Another program changes a file faster than it can be read. */
+class StillChangingError extends Error {}
+
+/** Why a save failed, told in words where they are known. */
+function inWords(error: unknown, { fileName }: TextDocumentImpl): unknown {
+  const why =
+    error instanceof DriveSilentError
+      ? 'the drive it is on does not answer. Your text is still here. Save again once the drive is back.'
+      : error instanceof StillChangingError
+        ? 'another program keeps changing it. Your text is still here. Save again in a moment.'
+        : undefined;
+  return why ? new NotSavedError(`${path.basename(fileName)} was not saved: ${why}`) : error;
+}
+
+/** How long a file changed by another program stays the same before it counts as finished. */
+const QUIET_MS = 100;
+/** An empty one is nearly always about to be filled. */
+const EMPTY_MS = 2_000;
+const quietFor = ({ raw }: FileText) => (raw === '' ? EMPTY_MS : QUIET_MS);
+const isOlder = ({ mark }: FileText, ms: number) => Date.now() - mark.mtimeMs > ms;
+/** How long a file that keeps changing is looked at. */
+const CHANGING_MS = 5_000;
 
 export class TextDocumentImpl {
   readonly uri: Uri;
   readonly fileName: string;
   readonly languageId: string;
   readonly isUntitled = false;
-  readonly eolString: Eol;
+  eolString: Eol;
   version = 1;
   isClosed = false;
   /** Updates applied since the document opened (`@codemirror/collab` version). */
   collabVersion = 0;
   private doc: Text;
   private cached: string | undefined;
+  /** What the person's unsaved changes were made to: the file's text as last saved or taken. */
   private savedText: string;
   /** The `version` of the saved text, and what each version since it (or before) changed. */
   private savedVersion = 1;
   private changed: { version: number; edits: TextEditDto[] }[] = [];
-  /** Text on disk the last time it was read or written, to tell our own writes apart. */
-  private diskText: string;
-  /** Saves asked for and not over yet. */
+  /** The file as last read or written, and its text as this document would have it. */
+  file: FileText;
+  private onDisk: string;
+  /** Text of another program the person said to write over. */
+  private givenUp: string | undefined;
+  /** The other text the person left as it is for now, and the last save asked for by then. */
+  leftAsIs: { text: string; upTo: number } | undefined;
+  /** Saves asked for so far, and those of them not over yet. */
+  savesAsked = 0;
   saving = 0;
+  /** Its drive did not answer the last time it was asked. */
+  unanswered = false;
+  /** No editor shows it any more. */
+  unused = false;
 
   constructor(
     uri: Uri,
-    raw: string,
+    file: FileText,
     private readonly registry: DocumentRegistry,
   ) {
     this.uri = uri;
     this.fileName = uri.fsPath;
     this.languageId = languageIdFor(this.fileName);
-    this.eolString = detectEol(raw);
-    this.doc = Text.of(raw.split(/\r\n|\r|\n/));
+    this.eolString = detectEol(file.raw);
+    this.doc = Text.of(file.raw.split(/\r\n|\r|\n/));
     this.savedText = this.getText();
-    this.diskText = raw;
+    this.onDisk = this.savedText;
+    this.file = file;
   }
 
   get eol(): EndOfLine {
     return this.eolString === '\r\n' ? EndOfLine.CRLF : EndOfLine.LF;
   }
 
+  /** The file has other text, as far as is known. */
   get isDirty(): boolean {
+    return !this.isOnDisk(this.getText());
+  }
+
+  isOnDisk(text: string): boolean {
+    return text === this.onDisk;
+  }
+
+  /** Something here was changed and is in no file. */
+  get hasOwnChanges(): boolean {
     return this.getText() !== this.savedText;
+  }
+
+  /** Another program gave the file a text that is not taken here, nor given up by the person. */
+  get changedElsewhere(): boolean {
+    return this.onDisk !== this.savedText && this.onDisk !== this.givenUp;
   }
 
   get lineCount(): number {
@@ -268,7 +350,9 @@ export class TextDocumentImpl {
     this.cached = undefined;
     this.version++;
     this.changed.push({ version: this.version, edits: editsOf(contentChanges) });
-    if (!this.isDirty) this.savedVersion = this.version;
+    // Typed here what the file has there: that is the saved text now.
+    if (!this.isDirty) this.savedText = this.onDisk;
+    if (!this.hasOwnChanges) this.savedVersion = this.version;
     return contentChanges;
   }
 
@@ -278,16 +362,41 @@ export class TextDocumentImpl {
   }
 
   /** `version`: the one `text` is of; typing goes on while it is written. */
-  markSaved(text: string, raw: string, version = this.version): void {
-    this.savedText = text;
-    this.diskText = raw;
+  markSaved(text: string, file: FileText, version = this.version): void {
+    this.file = file;
+    this.savedText = this.onDisk = text;
+    this.givenUp = this.leftAsIs = undefined;
     this.savedVersion = this.isDirty ? version : this.version;
     this.changed = this.changed.filter((change) => change.version > version);
   }
 
   /** The file has other text now, under unsaved changes. */
-  sawOnDisk(raw: string): void {
-    this.diskText = raw;
+  sawOnDisk(file: FileText): void {
+    const text = this.normalize(file.raw);
+    if (text === this.getText()) this.markSaved(text, file);
+    else [this.file, this.onDisk] = [file, text];
+  }
+
+  /** The person gives up what the file has now for the text here. */
+  writeOver(): void {
+    this.givenUp = this.onDisk;
+  }
+
+  /** The line endings the file has now; the text counts them from here on. */
+  followEol(eol: Eol): void {
+    const inEol = (text: string) => text.split(this.eolString).join(eol);
+    const [before, after] = [inEol(this.savedText), inEol(this.getText())];
+    this.onDisk = inEol(this.onDisk);
+    this.givenUp &&= inEol(this.givenUp);
+    this.savedText = before;
+    this.eolString = eol;
+    this.cached = undefined;
+    this.version++;
+    // Counted anew: what differs from the saved text, as one change.
+    const { from, same } = difference(before, after);
+    const [removed, added] = [before.length - from - same, after.length - from - same];
+    this.changed = [{ version: this.version, edits: [{ at: from, removed, added }] }];
+    this.savedVersion = before === after ? this.version : this.version - 1;
   }
 
   /** What was changed since the text was the saved one, one entry for each update. */
@@ -300,11 +409,6 @@ export class TextDocumentImpl {
   /** Where an offset of the saved text is in the text as it is now. */
   offsetNow(saved: number): number {
     return offsetAfter(saved, this.unsavedEdits);
-  }
-
-  /** The file changed on disk: true when it differs from what we last read or wrote. */
-  differsFromDisk(raw: string): boolean {
-    return raw !== this.diskText;
   }
 
   /** The text as `raw` would load (line endings normalized to this document's). */
@@ -324,10 +428,19 @@ export class DocumentRegistry {
   private readonly refs = new Map<string, number>();
   private readonly watchers = new Map<string, fs.FSWatcher>();
   private readonly reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** The last thing asked for with each document's file (`inTurn`), over once done or failed. */
-  private readonly turns = new WeakMap<TextDocumentImpl, Promise<void>>();
+  /** The last thing asked for with each file (`inTurn`), over once done or failed. */
+  private readonly turns = new Map<string, Promise<void>>();
   /** The reload of each document that waits for its turn. */
   private readonly reloads = new WeakMap<TextDocumentImpl, Promise<void>>();
+  /** Saves not over yet. */
+  private readonly saves = new Set<Promise<void>>();
+  /** Told once nobody is there to answer any more. */
+  private leave: () => void = () => undefined;
+  private readonly left = new Promise<WhoseText>((resolve) => {
+    this.leave = () => resolve('later');
+  });
+  /** How time passes while a file is looked at; tests have their own. */
+  pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
   readonly onDidChange = new EventEmitter<ChangeEvent>();
   readonly onDidSave = new EventEmitter<TextDocumentImpl>();
@@ -350,13 +463,16 @@ export class DocumentRegistry {
     const pending = this.opening.get(key);
     if (pending) return pending;
     if (uri.scheme !== 'file') throw new Error(`Cannot open ${key}: only files are supported`);
-    const promise = fs.promises.readFile(uri.fsPath, 'utf8').then((raw) => {
+    // Closed a moment ago, it may still be being saved.
+    const turn = UriImpl.file(uri.fsPath).toString();
+    const promise = this.inTurn(turn, () => this.readToOpen(uri.fsPath)).then((file) => {
       this.opening.delete(key);
       const already = this.docs.get(key);
       if (already) return already;
       // As VS Code: a document of an app's own, or an archive, is no text to edit.
-      if (raw.includes('\0')) throw new Error(`${path.basename(uri.fsPath)} is not a text file.`);
-      const doc = new TextDocumentImpl(UriImpl.file(uri.fsPath), raw, this);
+      if (file.raw.includes('\0'))
+        throw new Error(`${path.basename(uri.fsPath)} is not a text file.`);
+      const doc = new TextDocumentImpl(UriImpl.file(uri.fsPath), file, this);
       this.docs.set(key, doc);
       this.watch(doc);
       this.onDidOpen.fire(doc);
@@ -367,8 +483,22 @@ export class DocumentRegistry {
     return promise;
   }
 
+  private async readToOpen(file: string): Promise<FileText> {
+    const until = Date.now() + CHANGING_MS;
+    for (;;) {
+      const read = await readTextFile(file, OPEN_MS);
+      // One just changed may be only half written; a new file is empty, and is not waited for long.
+      if (read && (isOlder(read, QUIET_MS) || (await this.stays(file, read, QUIET_MS))))
+        return { ...read, settled: true };
+      if (Date.now() > until)
+        throw new Error(`${path.basename(file)} is being changed by another program.`);
+      if (!read) await this.pause(QUIET_MS);
+    }
+  }
+
   /** An editor (text editor or custom editor) started or stopped showing the document. */
   retain(doc: TextDocumentImpl): void {
+    doc.unused = false;
     this.refs.set(doc.uri.toString(), (this.refs.get(doc.uri.toString()) ?? 0) + 1);
   }
 
@@ -380,8 +510,16 @@ export class DocumentRegistry {
       return;
     }
     this.refs.delete(key);
-    // Unsaved changes stay open (the workbench asks before closing their last editor).
-    if (!doc.isDirty) this.close(doc);
+    doc.unused = true;
+    this.closeUnused(doc);
+  }
+
+  /**
+   * Unsaved changes stay open (the workbench asks before closing their last editor), and so does
+   * text on its way to the file: undone meanwhile, it is unsaved again once it is there.
+   */
+  private closeUnused(doc: TextDocumentImpl): void {
+    if (doc.unused && !doc.isDirty && doc.saving === 0) this.close(doc);
   }
 
   private close(doc: TextDocumentImpl): void {
@@ -428,11 +566,7 @@ export class DocumentRegistry {
    */
   private replaceChanged(doc: TextDocumentImpl, after: string): void {
     const before = doc.cmText.toString();
-    const shorter = Math.min(before.length, after.length);
-    let from = 0;
-    while (from < shorter && before[from] === after[from]) from++;
-    let same = 0;
-    while (same < shorter - from && before.at(-1 - same) === after.at(-1 - same)) same++;
+    const { from, same } = difference(before, after);
     // Lines only put in or only taken out begin at the end of the line before them, so a cursor at
     // the start of the next line (on a heading) stays with that line.
     const lineBreak = before.lastIndexOf('\n', from - 1);
@@ -460,9 +594,13 @@ export class DocumentRegistry {
     this.tellDirty(doc, wasDirty);
   }
 
-  /** Said after the change that made it so: the page's places are then those of the text saved. */
+  /**
+   * Said after the change that made it so: the page's places are then those of the text saved.
+   * Undone to what was saved, there is nothing unsaved left that keeps another program's text out.
+   */
   private tellDirty(doc: TextDocumentImpl, wasDirty: boolean): void {
     if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
+    if (doc.changedElsewhere && !doc.hasOwnChanges) void this.reloadIfChanged(doc);
   }
 
   private applyAndAnnounce(doc: TextDocumentImpl, changes: ChangeSet): TextEditDto[] {
@@ -492,47 +630,122 @@ export class DocumentRegistry {
   }
 
   /**
-   * Save, revert and reload one at a time, in the order asked for. A write empties the file before
-   * it fills it: read meanwhile, the file would empty the document, and the next save the paper.
+   * Open, save, revert and reload one at a time for each file, in the order asked for: the app
+   * never reads a file it is writing, nor writes one it is reading.
    */
-  private inTurn<T>(doc: TextDocumentImpl, act: () => Promise<T>): Promise<T> {
-    const done = (this.turns.get(doc) ?? Promise.resolve()).then(act);
-    const over = () => undefined;
-    this.turns.set(doc, done.then(over, over));
+  private inTurn<T>(key: string, act: () => Promise<T>): Promise<T> {
+    const done = (this.turns.get(key) ?? Promise.resolve()).then(act);
+    const over = () => {
+      if (this.turns.get(key) === turn) this.turns.delete(key);
+    };
+    const turn = done.then(over, over);
+    this.turns.set(key, turn);
     return done;
   }
 
-  save(doc: TextDocumentImpl): Promise<boolean> {
-    doc.saving++;
-    return this.inTurn(doc, () => this.write(doc)).finally(() => doc.saving--);
+  /**
+   * Save a document: true once the file has its text. A file another program changed is not
+   * written over: without unsaved changes its text is taken, else the person is asked, and false
+   * says that both stay as they are. `unasked`: nobody asked for this save, so the person is not
+   * asked a second time about the same change, and a file that is gone is not made again.
+   */
+  save(doc: TextDocumentImpl, { unasked = false } = {}): Promise<boolean> {
+    const nth = ++doc.savesAsked;
+    if (doc.saving++ === 0) this.clients?.saving?.(doc.uri, true);
+    const saved = this.inTurn(doc.uri.toString(), () => this.write(doc, nth, unasked))
+      .catch((error: unknown) => {
+        throw inWords(error, doc);
+      })
+      .finally(() => {
+        this.saves.delete(over);
+        if (--doc.saving > 0) return;
+        this.clients?.saving?.(doc.uri, false);
+        this.closeUnused(doc);
+      });
+    const over = saved.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.saves.add(over);
+    return saved;
   }
 
-  private async write(doc: TextDocumentImpl): Promise<boolean> {
-    if (doc.isClosed) return false;
-    const text = doc.getText();
-    const { version } = doc;
-    await fs.promises.writeFile(doc.fileName, text, 'utf8');
-    const wasDirty = doc.isDirty;
-    doc.markSaved(text, text, version);
-    // Changed while it was written, it is not saved.
-    this.tellDirty(doc, wasDirty);
-    this.onDidSave.fire(doc);
-    return true;
+  /** The window is gone: once every file being saved is, with nobody left to ask. */
+  async finish(): Promise<void> {
+    this.leave();
+    await Promise.all(this.saves);
+  }
+
+  private async write(doc: TextDocumentImpl, nth: number, unasked: boolean): Promise<boolean> {
+    let until = Date.now() + CHANGING_MS;
+    while (!doc.isClosed) {
+      // The text as it is now: what is typed from here on is for the next save.
+      const text = doc.getText();
+      const { version, savedContent } = doc;
+      const isThere = await this.lookAgain(doc);
+      if (doc.savedContent !== savedContent) continue; // another program's text was taken instead
+      if (isThere && doc.changedElsewhere) {
+        const left = doc.leftAsIs;
+        if (left?.text === doc.file.raw && (unasked || nth <= left.upTo)) return false;
+        const whose = await this.askWhose(doc);
+        if (whose === 'later') {
+          doc.leftAsIs = { text: doc.file.raw, upTo: doc.savesAsked };
+          return false;
+        }
+        if (whose === 'mine') doc.writeOver();
+        else this.takeWhole(doc);
+        // It may have changed again while the person was asked.
+        until = Date.now() + CHANGING_MS;
+        continue;
+      }
+      if (!isThere && unasked) return false;
+      if (!isThere || !doc.isOnDisk(text)) {
+        const file = await writeTextFile(doc.fileName, text, isThere ? doc.file : undefined);
+        if (!file && Date.now() > until) throw new StillChangingError();
+        if (!file) continue;
+        const wasDirty = doc.isDirty;
+        doc.markSaved(text, file, version);
+        // Changed while it was written, it is not saved.
+        this.tellDirty(doc, wasDirty);
+      }
+      this.onDidSave.fire(doc);
+      return true;
+    }
+    return false;
+  }
+
+  /** Before a save: what the file has now, taken where nothing is unsaved. False: it is gone. */
+  private async lookAgain(doc: TextDocumentImpl): Promise<boolean> {
+    const { fileName, file: seen } = doc;
+    const same = await (seen.settled ? isStill(fileName, seen) : this.stays(fileName, seen));
+    const file = same ? { ...seen, settled: true } : await this.look(doc, true);
+    if (file) this.met(doc, file);
+    return file !== undefined;
+  }
+
+  private async askWhose(doc: TextDocumentImpl): Promise<WhoseText> {
+    const asked = this.clients?.whoseText?.(doc.uri).catch(() => 'later' as const);
+    return asked ? Promise.race([asked, this.left]) : 'later';
   }
 
   /** Throw away unsaved changes: the text on disk again. */
   revert(doc: TextDocumentImpl): Promise<void> {
-    return this.inTurn(doc, () => this.giveUp(doc));
+    return this.inTurn(doc.uri.toString(), async () => {
+      // Of a file that is gone, or a drive that does not answer, what was last seen.
+      const file = await this.look(doc, true).catch(() => undefined);
+      if (file) this.followEol(doc, file);
+      this.takeWhole(doc, file);
+      if (!this.refs.has(doc.uri.toString())) this.close(doc);
+    });
   }
 
-  private async giveUp(doc: TextDocumentImpl): Promise<void> {
-    const raw = await fs.promises.readFile(doc.fileName, 'utf8');
-    const text = doc.normalize(raw);
-    doc.markSaved(text, raw);
+  /** The file's text instead of all that is here. */
+  private takeWhole(doc: TextDocumentImpl, file = doc.file): void {
+    const text = doc.normalize(file.raw);
+    doc.markSaved(text, file);
     // All of it: nothing of what is given up is left, nor mixed with what is still being typed.
-    if (doc.getText() !== text) this.replace(doc, inLines(raw));
+    if (doc.getText() !== text) this.replace(doc, inLines(file.raw));
     this.clients?.dirty(doc.uri, false);
-    if (!this.refs.has(doc.uri.toString())) this.close(doc);
   }
 
   private watch(doc: TextDocumentImpl): void {
@@ -572,7 +785,7 @@ export class DocumentRegistry {
   reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
     const waiting = this.reloads.get(doc);
     if (waiting) return waiting;
-    const reload = this.inTurn(doc, () => {
+    const reload = this.inTurn(doc.uri.toString(), () => {
       this.reloads.delete(doc);
       return this.reload(doc);
     });
@@ -582,27 +795,94 @@ export class DocumentRegistry {
 
   private async reload(doc: TextDocumentImpl): Promise<void> {
     if (doc.isClosed) return;
-    let raw: string;
+    // A save that waits asks a silent drive itself, and once is enough.
+    if (doc.unanswered && doc.saving > 0) return;
+    // Not to be read now: the text stays, and a save looks at the file itself.
+    const file = await this.look(doc, !doc.hasOwnChanges, true).catch(() => undefined);
+    if (!file || doc.isClosed) return;
+    this.met(doc, file);
+    this.closeUnused(doc);
+  }
+
+  /**
+   * The file as it is now. `settled`: a text not seen before is read again until its file has
+   * stopped changing, as another program may be halfway through writing it. Undefined when the
+   * file is gone, or changes while it is read to be `reloaded` and a save waits to look itself.
+   */
+  private async look(
+    doc: TextDocumentImpl,
+    settled: boolean,
+    reloaded = false,
+  ): Promise<FileText | undefined> {
+    const until = Date.now() + CHANGING_MS;
     try {
-      raw = await fs.promises.readFile(doc.fileName, 'utf8');
-    } catch {
-      return; // deleted or moved: keep the text, as VS Code does
+      for (;;) {
+        const file = await readTextFile(doc.fileName);
+        doc.unanswered = false;
+        if (file && doc.file.settled && file.raw === doc.file.raw)
+          return { ...file, settled: true };
+        if (file && !settled) return file;
+        // A reload comes when nothing was heard of the file for a while; its date says so too.
+        const isOld = file && reloaded && isOlder(file, quietFor(file));
+        if (file && (isOld || (await this.stays(doc.fileName, file))))
+          return { ...file, settled: true };
+        if (reloaded && doc.saving > 0) return undefined;
+        if (Date.now() > until) throw new StillChangingError();
+        if (!file) await this.pause(QUIET_MS);
+      }
+    } catch (error) {
+      doc.unanswered = error instanceof DriveSilentError;
+      if (isMissing(error)) return undefined; // deleted or moved: the text stays, as in VS Code
+      throw error;
     }
-    if (!doc.differsFromDisk(raw)) return;
-    const text = doc.normalize(raw);
-    if (doc.isDirty) {
-      // Unsaved changes win until the person saves or reverts; remember what disk has.
-      doc.sawOnDisk(raw);
+  }
+
+  private async stays(file: string, seen: FileText, quiet = quietFor(seen)): Promise<boolean> {
+    for (let waited = 0; waited < quiet; waited += QUIET_MS) {
+      await this.pause(QUIET_MS);
+      if (!(await isStill(file, seen))) return false;
+    }
+    return true;
+  }
+
+  /** The file was read: its text is taken where nothing is unsaved, else it is remembered. */
+  private met(doc: TextDocumentImpl, file: FileText): void {
+    if (file.settled) this.followEol(doc, file);
+    if (file.raw === doc.file.raw && file.settled && !doc.changedElsewhere) {
+      doc.file = file;
       return;
     }
-    // Another program may be halfway through writing it; the save would then write that back.
-    // Looked at again after the save: if that fails, the file still has the other text.
-    if (doc.saving > 0 && text.length < doc.getText().length) {
+    if (!doc.hasOwnChanges && !file.settled) {
+      // Undone while it was read.
       void this.reloadIfChanged(doc);
       return;
     }
-    doc.markSaved(text, raw);
-    if (doc.getText() !== text) this.replaceChanged(doc, inLines(raw));
+    const wasDirty = doc.isDirty;
+    if (doc.hasOwnChanges) {
+      doc.sawOnDisk(file);
+      this.tellDirty(doc, wasDirty);
+      return;
+    }
+    const text = doc.normalize(file.raw);
+    doc.markSaved(text, file);
+    if (doc.getText() !== text) this.replaceChanged(doc, inLines(file.raw));
+    else this.tellDirty(doc, wasDirty);
+  }
+
+  /** Another program gave the file other line endings: as in VS Code, the document has them too. */
+  private followEol(doc: TextDocumentImpl, { raw }: FileText): void {
+    const eol = detectEol(raw);
+    if (eol === doc.eolString || !raw.includes('\n')) return;
+    doc.followEol(eol);
+    this.onDidChange.fire({ document: doc, contentChanges: [], reason: undefined });
+    this.clients?.updates({
+      uri: uriToDto(doc.uri),
+      version: doc.collabVersion,
+      updates: [],
+      edits: [],
+      saved: !doc.isDirty,
+      eol,
+    });
   }
 
   dispose(): void {

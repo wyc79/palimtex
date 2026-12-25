@@ -1,10 +1,13 @@
 /** macOS and Linux: the login shell's environment, its shell, and the usual install folders. */
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import { macAppsFor, openInMacApp, startWith } from './apps.js';
 import type { PlatformServices } from './index.js';
+
+const run = promisify(execFile);
 
 const START = '__PALIMTEX_ENV_START__';
 const END = '__PALIMTEX_ENV_END__';
@@ -112,6 +115,11 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
       }
       end('SIGTERM');
       setTimeout(() => end('SIGKILL'), 2000).unref();
+    },
+    async copyWhole(from, to) {
+      // Node copies no tags and access lists on a Mac; the system's own `cp` does.
+      if (id === 'darwin') await run('/bin/cp', ['-p', from, to], { timeout: 5000 });
+      else await fs.promises.copyFile(from, to);
     },
     extraPathEntries(env) {
       const home = env.HOME || os.homedir();

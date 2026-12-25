@@ -25,6 +25,7 @@ import type { ContextKeys } from './commands.js';
 import { h } from './dom.js';
 import type { MarkdownDeps } from './markdown-editor.js';
 import { TextEditorView, uriKey } from './text-editor.js';
+import { FilesBeingSaved } from './saving.js';
 import { paperViewOf, staysBehind, viewsToClose } from './views.js';
 import type { WebviewFrames } from './webviews.js';
 
@@ -66,6 +67,7 @@ export class EditorArea {
   private reportPending = false;
   private plainNotes = readPlainNotes();
   private readonly viewStates = new Map<string, string>();
+  readonly beingSaved = new FilesBeingSaved();
   private readonly textEvents = {
     selection: (editor: TextEditorView) => {
       this.deps.host()?.notify(HostMethods.editorSelection, {
@@ -302,6 +304,12 @@ export class EditorArea {
 
   /** Close a view; false when the person kept it (unsaved changes, Cancel). */
   async close(view: OpenView): Promise<boolean> {
+    // Undone while it is written, a text is unsaved again once it is in the file.
+    const key = view.uri && uriKey(view.uri);
+    if (key && this.beingSaved.has(key)) {
+      await this.beingSaved.done(key);
+      return !this.view(view.id) || this.close(view);
+    }
     if (view.dirty && view.uri && this.isLastOf(view)) {
       const choice = await this.deps.confirmClose(view.label);
       if (choice === 'cancel') return false;

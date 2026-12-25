@@ -32,6 +32,11 @@ export interface PlatformServices {
    * command-line agents usually install (`claude`, `codex`).
    */
   extraPathEntries(env: NodeJS.ProcessEnv): string[];
+  /**
+   * Copy a file over another with what the system keeps beside its content: permissions, on a Mac
+   * also Finder tags and access lists. What a save writes to takes the file's place.
+   */
+  copyWhole(from: string, to: string): Promise<void>;
   /** The TeX distribution to install here when `latexmk` is missing (KF D119). */
   readonly texDownload: TexDownload;
   /** BrowserWindow options for the title bar (Mac traffic lights inset, Windows overlay). */

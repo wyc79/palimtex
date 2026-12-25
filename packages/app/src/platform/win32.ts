@@ -69,6 +69,7 @@ export const win32Platform: PlatformServices = {
       }
     });
   },
+  copyWhole: (from, to) => fs.promises.copyFile(from, to),
   texDownload: { name: 'MiKTeX', url: 'https://miktex.org/download' },
   titleBarOptions() {
     return {
