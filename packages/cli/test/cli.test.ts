@@ -1408,6 +1408,60 @@ describe('a synced folder that is a little behind, or has an older copy of a rec
     }
   }, 180_000);
 
+  it('two authors on one day: the other’s text has arrived, his record of the day not yet', async () => {
+    const { dir, run, write, start } = realPaper();
+    await start();
+    await run('render');
+    await run('pdf', 'archive', 'cleanup');
+    const { other, run: ben } = onTheOther(dir);
+    fs.appendFileSync(path.join(other, 'main.tex'), '% What Ben wrote.\n');
+    await ben('status'); // Takes the day's version.
+    const [his] = listDailyTextVersions(other);
+    write('Mine, later that day.');
+    await run('status');
+    for (const name of [his!.snapshotId, 'blobs']) arrives(other, dir, 'snapshots', name);
+    anHourLater(dir);
+    expect(await run('render')).toMatchObject({ ok: true });
+
+    // His record arrives beside mine, as a sync client puts it.
+    const [day] = (
+      fs.readdirSync(store(other, 'snapshots', 'daily'), { recursive: true }) as string[]
+    )
+      .filter((name) => name.endsWith(`${his!.date}.json`))
+      .map((name) => path.join('snapshots', 'daily', name));
+    fs.cpSync(store(other, day!), store(dir, day!.replace('.json', ' (1).json')));
+    const cleaned = await run('pdf', 'archive', 'cleanup');
+    expect(cleaned.data).not.toHaveProperty('notChecked');
+    const target = path.join(dir, 'restored');
+    expect(restoreSnapshotFiles(dir, his!.snapshotId, target).unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(target, 'main.tex'), 'utf8')).toContain('What Ben wrote.');
+  }, 180_000);
+
+  it('a co-author’s checkpoint: all of its text has arrived but a small note, and not the history', async () => {
+    const { dir, run, start } = realPaper();
+    await start();
+    await run('render');
+    await run('pdf', 'archive', 'cleanup');
+    const { other, run: ben } = onTheOther(dir);
+    const text = 'What Ben sent out.';
+    fs.appendFileSync(path.join(other, 'main.tex'), `% ${text}\n`);
+    await ben('render');
+    const sent = checkpointOf(await ben('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
+    fs.appendFileSync(path.join(other, 'main.tex'), '% He goes on.\n');
+    await ben('render');
+    fs.cpSync(store(other, 'snapshots'), store(dir, 'snapshots'), {
+      recursive: true,
+      filter: (file) => path.basename(file) !== 'again.json',
+    });
+    anHourLater(dir);
+    await run('pdf', 'archive', 'cleanup');
+    arrives(other, dir, 'history');
+    arrives(other, dir, 'build', 'archive');
+    expectKept(dir, sent, text);
+    const rebuilt = await run('render', '--from-version', 'Sent out');
+    expect(rebuilt).toMatchObject({ ok: true });
+  }, 180_000);
+
   it('a day’s record that is an older copy: the evening’s version stays, and it is said', async () => {
     const { dir, run, write, start } = realPaper();
     await start();
