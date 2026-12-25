@@ -118,8 +118,9 @@ export class TextDocumentImpl {
   private doc: Text;
   private cached: string | undefined;
   private savedText: string;
-  /** What was changed since the text was the saved one, one entry for each update. */
-  private unsaved: TextEditDto[][] = [];
+  /** The `version` of the saved text, and what each version since it (or before) changed. */
+  private savedVersion = 1;
+  private changed: { version: number; edits: TextEditDto[] }[] = [];
   /** Text on disk the last time it was read or written, to tell our own writes apart. */
   private diskText: string;
 
@@ -261,8 +262,8 @@ export class TextDocumentImpl {
     this.doc = changes.apply(this.doc);
     this.cached = undefined;
     this.version++;
-    if (this.isDirty) this.unsaved.push(editsOf(contentChanges));
-    else this.unsaved = [];
+    this.changed.push({ version: this.version, edits: editsOf(contentChanges) });
+    if (!this.isDirty) this.savedVersion = this.version;
     return contentChanges;
   }
 
@@ -271,20 +272,29 @@ export class TextDocumentImpl {
     return new Position(line.number - 1, pos - line.from);
   }
 
-  /** `updates`: how many of the unsaved ones `text` has (typing goes on while it is written). */
-  markSaved(text: string, raw: string, updates = 0): void {
+  /** `version`: the one `text` is of; typing goes on while it is written. */
+  markSaved(text: string, raw: string, version = this.version): void {
     this.savedText = text;
     this.diskText = raw;
-    this.unsaved = this.isDirty ? this.unsaved.slice(updates) : [];
+    this.savedVersion = this.isDirty ? version : this.version;
+    this.changed = this.changed.filter((change) => change.version > version);
   }
 
-  get unsavedUpdates(): number {
-    return this.unsaved.length;
+  /** The file has other text now, under unsaved changes. */
+  sawOnDisk(raw: string): void {
+    this.diskText = raw;
+  }
+
+  /** What was changed since the text was the saved one, one entry for each update. */
+  get unsavedEdits(): TextEditDto[][] {
+    return this.changed
+      .filter(({ version }) => version > this.savedVersion)
+      .map(({ edits }) => edits);
   }
 
   /** Where an offset of the saved text is in the text as it is now. */
   offsetNow(saved: number): number {
-    return offsetAfter(saved, this.unsaved);
+    return offsetAfter(saved, this.unsavedEdits);
   }
 
   /** The file changed on disk: true when it differs from what we last read or wrote. */
@@ -395,12 +405,20 @@ export class DocumentRegistry {
     return true;
   }
 
-  /** Replace the whole text (a reload from disk, a revert). */
+  /**
+   * Give a document another text (a reload from disk, a revert). As in VS Code only what differs is
+   * replaced, from the first difference to the last, so a cursor before or after it stays there.
+   */
   private replaceAll(doc: TextDocumentImpl, text: string, clientID: string): void {
-    const changes = ChangeSet.of(
-      [{ from: 0, to: doc.cmText.length, insert: Text.of(text.split(/\r\n|\r|\n/)) }],
-      doc.cmText.length,
-    );
+    const before = doc.cmText.toString();
+    const after = text.replace(/\r\n|\r/g, '\n');
+    const shorter = Math.min(before.length, after.length);
+    let from = 0;
+    while (from < shorter && before[from] === after[from]) from++;
+    let same = 0;
+    while (same < shorter - from && before.at(-1 - same) === after.at(-1 - same)) same++;
+    const insert = Text.of(after.slice(from, after.length - same).split('\n'));
+    const changes = ChangeSet.of({ from, to: before.length - same, insert }, before.length);
     this.applyAuthorityChange(doc, changes, clientID);
   }
 
@@ -413,6 +431,7 @@ export class DocumentRegistry {
       version: before,
       updates: [{ clientID, changes: changes.toJSON() }],
       edits: [edits],
+      saved: !doc.isDirty,
     });
   }
 
@@ -430,23 +449,25 @@ export class DocumentRegistry {
     if (!doc || version !== doc.collabVersion) return false;
     const accepted: DocUpdateDto[] = [];
     const edits: TextEditDto[][] = [];
+    let saved = false;
     for (const update of updates) {
       const changes = ChangeSet.fromJSON(update.changes);
       edits.push(this.applyAndAnnounce(doc, changes));
+      saved ||= !doc.isDirty;
       doc.collabVersion++;
       accepted.push(update);
     }
-    this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted, edits });
+    this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted, edits, saved });
     return true;
   }
 
   async save(doc: TextDocumentImpl): Promise<boolean> {
     if (doc.isClosed) return false;
     const text = doc.getText();
-    const updates = doc.unsavedUpdates;
+    const { version } = doc;
     await fs.promises.writeFile(doc.fileName, text, 'utf8');
     const wasDirty = doc.isDirty;
-    doc.markSaved(text, text, updates);
+    doc.markSaved(text, text, version);
     if (wasDirty) this.clients?.dirty(doc.uri, false);
     this.onDidSave.fire(doc);
     return true;
@@ -505,7 +526,7 @@ export class DocumentRegistry {
     const text = doc.normalize(raw);
     if (doc.isDirty) {
       // Unsaved changes win until the person saves or reverts; remember what disk has.
-      doc.markSaved(doc.savedContent, raw);
+      doc.sawOnDisk(raw);
       return;
     }
     doc.markSaved(text, raw);

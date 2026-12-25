@@ -29,7 +29,7 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `shared/agent.ts`: the Agent tab's data and `AgentCalls`, the only calls the page may make (`AGENT_CALLS`); `listed` (names in a sentence); `REVIEW_IDS`, `wholeId`, `idsAmong` (the shapes of the review's ids, per person too, KF-D115)
 - `shared/protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
 - `shared/rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
-- `shared/text-edits.ts`: `offsetAfter`: where a place of a file is after unsaved changes (KF D125), for the host and the page
+- `shared/text-edits.ts`: `offsetAfter`, `movePlace`: where a place of a file is after unsaved changes (KF D125), for the host and the page
 - `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `appContributions` (less the commands the app does without, D90), `commandLabel`, `menuGroups`
 - `shared/when.ts`: VS Code `when` clauses: parse and evaluate (`whenHolds`)
 - `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`; the app's own shortcuts (`APP_KEYBINDINGS`, `appKeybindings`: Contents is ⇧⌘E, ⌘B is left to Document View, ⌘/ shows a note as plain Markdown)

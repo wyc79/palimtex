@@ -9,6 +9,7 @@
 import type { PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
+  type DocUpdatesParams,
   type GroupTarget,
   type OpenTextParams,
   type TabDto,
@@ -347,6 +348,12 @@ export class EditorArea {
     if (!view) return;
     view.label = title;
     this.report();
+  }
+
+  /** A document's text changed in the host: its source editor follows. */
+  receive(params: DocUpdatesParams): void {
+    const key = uriKey(params.uri);
+    for (const { text } of this.views) if (text?.key === key) text.receive(params);
   }
 
   /** A document's unsaved state changed: every view of it follows. */

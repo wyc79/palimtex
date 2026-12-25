@@ -11,11 +11,21 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
 import { ChangeSet, EditorState, type TransactionSpec } from '@codemirror/state';
+import {
+  acceptRevisions,
+  initProject,
+  makeOp,
+  proposeRevisions,
+  type EventActor,
+} from '@palimtex/core';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PaperReader } from '../src/host/paper.js';
-import { projectDocuments, readWholePaper, withUnsaved } from '../src/host/setup.js';
-import { DocumentRegistry } from '../src/host/vscode/documents.js';
-import { Uri, WorkspaceEdit } from '../src/host/vscode/types.js';
+import {
+  projectDocuments,
+  registerWorkbenchHandlers,
+  setUpHost,
+  type HostSetup,
+} from '../src/host/setup.js';
+import { Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
 import {
@@ -24,8 +34,14 @@ import {
   resolveKeybinding,
   type KeyPress,
 } from '../src/shared/keybindings.js';
-import { PAPER_VIEWS } from '../src/shared/paper-views.js';
-import type { DocUpdatesParams, PaperDocumentDto, PaperDto } from '../src/shared/protocol.js';
+import { PAPER_VIEWS, type PaperView } from '../src/shared/paper-views.js';
+import {
+  HostMethods,
+  type PaperDocumentDto,
+  type PaperDto,
+  type UriDto,
+} from '../src/shared/protocol.js';
+import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import { PaperPanel, type PaperPanelDeps } from '../src/workbench/paper-panel.js';
 import { fakeGlobals, type FakeElement } from './support/fake-page.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
@@ -48,7 +64,14 @@ import {
   type AgentAsk,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
-import { fittedWidths, startState } from '../src/workbench/layout.js';
+import { fittedWidths, startState, type PartName } from '../src/workbench/layout.js';
+import {
+  connectLeftSide,
+  markWhere,
+  placeIn,
+  type LeftSideDeps,
+  type ShownView,
+} from '../src/workbench/left-side.js';
 import { cursorInFile, sourceCursor, visitOf } from '../src/workbench/source-cursor.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { HISTORY_TAB, THREADS_TAB, pagePlace } from '../src/workbench/page-tab.js';
@@ -62,6 +85,8 @@ import {
   THREADS_COMMAND,
 } from '../src/workbench/title-actions.js';
 import {
+  DOCUMENT_VIEW_TYPE,
+  PDF_PANEL_TYPE,
   paperViewOf,
   savedView,
   staysBehind,
@@ -883,11 +908,46 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     };
     const panel = new PaperPanel(deps);
     const element = panel.element as unknown as FakeElement;
+    // The window around it, connected as main.ts does; `page` is what a scenario puts there.
+    const [hostEnd, pageEnd] = memoryTransportPair();
+    const rpc = new RpcEndpoint(pageEnd);
+    const page: LeftSideDeps['editors'] & { root: string; readPaper(): void } = {
+      root: '/paper',
+      receive: () => {},
+      markDirty: () => {},
+      readPaper: () => {},
+    };
+    const listeners: ((part: PartName, visible: boolean) => void)[] = [];
+    const relPathOf = ({ path: at }: UriDto) =>
+      at.startsWith(`${page.root}/`) ? at.slice(page.root.length + 1) : undefined;
+    connectLeftSide({
+      rpc,
+      layout: {
+        onDidChangeVisibility: (listener) => {
+          listeners.push(listener);
+          return () => {};
+        },
+      },
+      panel,
+      editors: {
+        receive: (params) => page.receive(params),
+        markDirty: (uri, dirty) => page.markDirty(uri, dirty),
+      },
+      relPathOf,
+      readPaper: () => page.readPaper(),
+    });
+    /** The left side hidden or shown (⇧⌘E). */
+    const setVisible = (visible: boolean) => {
+      element.classList.toggle('hidden', !visible);
+      for (const listener of listeners) listener('sidebar', visible);
+    };
+    /** What the middle shows, told as main.ts does on every change of it. */
+    const look = (view: ShownView, place?: UriDto) => markWhere(panel, view, place, relPathOf);
     const list = element.querySelector('.paper-sections')!;
     const tree = element.querySelector('.files-tree')!;
     const rows = () => list.querySelectorAll('.row[data-from]');
     const active = () => list.querySelector('.row.active')!;
-    return { panel, element, list, tree, rows, active };
+    return { panel, list, tree, rows, active, setVisible, look, page, rpc, hostEnd };
   }
 
   /** The paper open in Source, the cursor in section 15, which the list shows. */
@@ -1027,12 +1087,15 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
   });
 
   // -----------------------------------------------------------------------------------------------
-  // Writing in Source: the host's document and paper and an editor that follows the document, as
-  // main.ts and text-editor.ts connect them; only the editor's own drawing is left out.
+  // Writing in Source: the host as a window has it, and an editor that follows its document; of the
+  // window's page, the left side with its connections. Only the editor's own drawing is left out.
 
-  const registries: DocumentRegistry[] = [];
+  const hosts: HostSetup[] = [];
   afterEach(() => {
-    for (const registry of registries.splice(0)) registry.dispose();
+    for (const { services } of hosts.splice(0)) {
+      services.documents.dispose();
+      services.configuration.dispose();
+    }
   });
 
   const textOf = (sections: string[]) =>
@@ -1043,34 +1106,85 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
   const LONG = 'More invented words. '.repeat(8);
 
   async function writing({ text = SAVED, eol = '\n' } = {}) {
-    const file = path.join(fs.mkdtempSync(path.join(temp, 'left-')), 'main.tex');
+    const folder = fs.mkdtempSync(path.join(temp, 'left-'));
+    const file = path.join(folder, 'main.tex');
     const onDisk = (saved: string) => fs.writeFileSync(file, saved.replaceAll('\n', eol));
     onDisk(text);
-    const reader = new PaperReader(path.dirname(file));
-    const registry = new DocumentRegistry();
-    registries.push(registry);
-    const doc = await registry.open(Uri.file(file));
     const shown: (number | undefined)[] = [];
-    const left = side((_, from) => shown.push(from));
-    let state: EditorState | undefined;
-    /** What the host said and the page has not heard yet, in order. */
-    const said: (DocUpdatesParams | 'clean')[] = [];
-    registry.clients = {
-      updates: (params) => said.push(params),
-      dirty: (_uri, dirty) => void (dirty || said.push('clean')),
-    };
+    /** Where a place chosen in the list opens, in the view in the middle or the one asked for. */
+    const left = side((_, place, asked) =>
+      shown.push(placeIn(asked ?? paperViewOf(view)!, place).from),
+    );
+    const { page, rpc } = left;
+    page.root = folder;
+    const host = new RpcEndpoint(left.hostEnd);
+    const setup = setUpHost(
+      {
+        folders: [{ name: 'paper', path: folder }],
+        extensionPath: path.join(REPO, 'packages', 'extension'),
+        userDataPath: path.join(folder, '.data'),
+        workspaceStoragePath: path.join(folder, '.data', 'paper'),
+        cliPath: '',
+        agentEnginePath: '',
+        appVersion: '0',
+        idPrefix: 'left',
+        settingDefaults: {},
+      },
+      host,
+      new RpcEndpoint(memoryTransportPair()[0]),
+    );
+    hosts.push(setup);
+    registerWorkbenchHandlers(host, setup.services);
+    const registry = setup.services.documents;
+    const doc = await registry.open(Uri.file(file));
+    registry.retain(doc); // open in the middle
+    const uri = uriToDto(doc.uri);
 
-    const told = () => {
-      if (state)
-        left.panel.setActive('main.tex', cursorInFile(state, doc.eolString), visitOf(state));
-      else left.panel.setActive('main.tex');
+    let state: EditorState | undefined;
+    let hostText = doc.cmText;
+    const middle: Record<PaperView, ShownView> = {
+      document: { kind: 'customEditor', viewType: DOCUMENT_VIEW_TYPE, uri },
+      pdf: { kind: 'webviewPanel', viewType: PDF_PANEL_TYPE },
+      source: {
+        kind: 'text',
+        uri,
+        text: {
+          cursor: () => state && cursorInFile(state, hostText, doc.eolString),
+          visit: () => state && visitOf(state),
+        },
+      },
     };
+    let view = middle.document;
+    const told = () => left.look(view, uri);
     const dispatch = (spec: TransactionSpec) => {
       state = state!.update(spec).state;
       told();
     };
-    const read = async () =>
-      left.panel.setPaper(withUnsaved(await readWholePaper(reader), reader, registry));
+    page.markDirty = told;
+    page.receive = ({ version, updates }) => {
+      if (!state) return;
+      const fresh = updates
+        .slice(getSyncedVersion(state) - version)
+        .map(({ clientID, changes }) => ({ clientID, changes: ChangeSet.fromJSON(changes) }));
+      hostText = fresh.reduce((text, { changes }) => changes.apply(text), hostText);
+      const received = receiveUpdates(state, fresh);
+      state = received.state;
+      if (received.docChanged) told();
+    };
+    let reading = Promise.resolve();
+    let reads = 0;
+    page.readPaper = () => {
+      reads++;
+      reading = reading.then(async () => {
+        left.panel.setPaper(await rpc.request<PaperDto>(HostMethods.readPaper, { root: folder }));
+        told();
+      });
+    };
+    /** The paper is read again, as for any change in its folder. */
+    const read = () => {
+      page.readPaper();
+      return reading;
+    };
     /** Where words are in the editor's text: the cursor goes before them, or `after` them. */
     const find = (words: string, after = false) => {
       const at = state!.doc.toString().indexOf(words);
@@ -1079,6 +1193,10 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     };
     const source = {
       ...left,
+      folder,
+      uri,
+      /** How often the paper has been read. */
+      reads: () => reads,
       shown,
       doc,
       registry,
@@ -1089,11 +1207,23 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
       dispatch,
       /** Source is opened: the document as the host has it, the cursor at the start. */
       open() {
+        hostText = doc.cmText;
         state = EditorState.create({
-          doc: doc.cmText,
+          doc: hostText,
           extensions: [collab({ startVersion: doc.collabVersion }), sourceCursor],
         });
+        view = middle.source;
         told();
+      },
+      cursor: () => state!.selection.main.head,
+      /** Where a row of the list opens, chosen while the middle shows this view. */
+      choose(label: string, shownIn: PaperView) {
+        view = middle[shownIn];
+        left.list
+          .querySelectorAll('.row')
+          .find((row) => row.textContent === label)!
+          .click();
+        return shown.at(-1);
       },
       /** A click, or an arrow key. */
       goTo: (at: number) => dispatch({ selection: { anchor: at } }),
@@ -1110,41 +1240,31 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
         }
       },
       text: () => state!.doc.toString(),
-      /** What was typed reaches the host, and what the host says reaches the page. */
+      /** What was typed reaches the host, and all the host has said by its answer the page. */
       async exchange() {
-        if (state) {
-          const updates = sendableUpdates(state).map(({ clientID, changes }) => ({
+        const unsent = () => (state ? sendableUpdates(state) : []);
+        let rounds = 0;
+        do {
+          if (++rounds > 5) throw new Error('What was typed is never confirmed');
+          const updates = unsent().map(({ clientID, changes }) => ({
             clientID,
             changes: changes.toJSON() as unknown,
           }));
-          if (updates.length > 0) registry.push(doc.uri, getSyncedVersion(state), updates);
-        }
-        let again = false;
-        for (const message of said.splice(0)) {
-          if (message === 'clean') {
-            again = true;
-            continue;
-          }
-          const { updates, edits } = message;
-          if (updates.some(({ clientID }) => clientID === 'disk')) again = true;
-          else left.panel.edited('main.tex', edits);
-          if (!state) continue;
-          const received = receiveUpdates(
-            state,
-            updates.map(({ clientID, changes }) => ({
-              clientID,
-              changes: ChangeSet.fromJSON(changes),
-            })),
-          );
-          state = received.state;
-          if (received.docChanged) told();
-        }
-        // Asked for on hearing it, the paper comes after all that was said by then.
-        if (again) await read();
+          if (updates.length === 0) await rpc.request(HostMethods.docAttach, { uri });
+          else
+            await rpc.request(HostMethods.docPush, {
+              uri,
+              version: getSyncedVersion(state!),
+              updates,
+            });
+        } while (unsent().length > 0);
+        await reading;
       },
-      async save() {
-        await registry.save(doc);
+      /** Saved, and the paper read again as the folder says that it changed. */
+      async save(folderSays = true) {
+        await rpc.request(HostMethods.docSave, { uri });
         await source.exchange();
+        if (folderSays) await read();
       },
     };
     await read();
@@ -1214,12 +1334,14 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     expect(list.scrollTop).toBe(0);
   });
 
-  it('v16: an accepted suggestion makes an earlier section longer: the list and the mark stay', async () => {
-    const { registry, doc, exchange, save, type, stays } = await atTheEndOf15();
+  it('v16: an earlier section is made longer in Document: the list and the mark stay', async () => {
+    const { registry, doc, exchange, read, save, type, stays } = await atTheEndOf15();
     const edit = new WorkspaceEdit();
     edit.insert(doc.uri, doc.positionAt(doc.getText().indexOf('words of part 3')), LONG);
     await registry.applyEdit(edit);
     await exchange();
+    stays();
+    await read();
     stays();
     type('A');
     await exchange();
@@ -1392,12 +1514,9 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
 
   /** The left side hidden and shown (⇧⌘E), and Contents folded and unfolded. */
   const OUT_OF_SIGHT = {
-    'the left side is hidden': ({ panel, element }: ReturnType<typeof side>) => {
-      element.classList.toggle('hidden', true);
-      return () => {
-        element.classList.toggle('hidden', false);
-        panel.reveal();
-      };
+    'the left side is hidden': ({ setVisible }: ReturnType<typeof side>) => {
+      setVisible(false);
+      return () => setVisible(true);
     },
     'Contents is folded': ({ list }: ReturnType<typeof side>) => {
       const toggle = () =>
@@ -1477,5 +1596,157 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     panel.setPaper(paper());
     await settled();
     expect(tree.scrollTop).toBe(0);
+  });
+
+  it('v32: a section chosen in the list while Settings is shown is marked, whatever it opens in', () => {
+    const uri = { scheme: 'file', authority: '', path: '/paper/main.tex', query: '', fragment: '' };
+    const document: ShownView = { kind: 'customEditor', viewType: DOCUMENT_VIEW_TYPE, uri };
+    const settings: ShownView = { kind: 'webviewPanel', viewType: 'palimtex.settings' };
+    const opened = (at: number): ShownView => {
+      const visit = Symbol('visit');
+      return { kind: 'text', uri, text: { cursor: () => at, visit: () => visit } };
+    };
+    const views: Record<string, ShownView> = {
+      document,
+      pdf: { kind: 'webviewPanel', viewType: PDF_PANEL_TYPE },
+      'source, opened on it': opened(2000),
+      'source, its editor still loading': {
+        kind: 'text',
+        uri,
+        text: { cursor: () => undefined, visit: () => undefined },
+      },
+    };
+    const found: Record<string, (string | boolean)[]> = {};
+    for (const [name, view] of Object.entries(views)) {
+      const { panel, list, rows, active, look } = side();
+      const marked = () => list.querySelectorAll('.row.active').map((row) => row.textContent);
+      panel.setPaper(paper());
+      look(document, uri);
+      rows()[5]!.click();
+      look(document, uri);
+      expect(marked(), name).toEqual(['Section 5']);
+
+      look(settings, uri);
+      expect(marked(), name).toEqual([]);
+      panel.setPaper(paper());
+      rows()[20]!.click();
+      look(settings, uri);
+      expect(marked(), name).toEqual([]);
+      look(view, uri);
+      found[name] = [...marked(), list.inSight(active())];
+      panel.setPaper(paper());
+      look(view, uri);
+      found[name].push(...marked());
+    }
+    const right = ['Section 20', true, 'Section 20'];
+    expect(found).toEqual(Object.fromEntries(Object.keys(views).map((name) => [name, right])));
+  });
+
+  it('v33: lines pasted at the end of a section, with Windows line endings, before the host has them', async () => {
+    for (const eol of ['\r\n', '\n']) {
+      const { dispatch, goTo, find, exchange, read, arrow, stays, list } = await atTheEndOf15({
+        eol,
+      });
+      goTo(find('of part 15.', true));
+      list.scrollTop = 0;
+      const head = find('of part 15.', true);
+      const lines = '\nFour lines\nare pasted\nat once\nhere.\n';
+      dispatch({
+        changes: { from: head, insert: lines },
+        selection: { anchor: head + lines.length },
+      });
+      stays();
+      // Listed again and moved in, all before the host took them in.
+      await read();
+      stays();
+      arrow(-1);
+      stays();
+      // Line breaks taken out, not sent yet either.
+      await exchange();
+      dispatch({ changes: { from: head, to: head + lines.length } });
+      arrow(1);
+      stays();
+      await exchange();
+      stays();
+    }
+  });
+
+  it('v34: a section or figure chosen for the PDF is where the saved file has it, text above unsaved', async () => {
+    const figure = '\\begin{figure}\\includegraphics{drawing}\\end{figure}\n';
+    const text = SAVED.replace('\\section{Section 26}', `${figure}\\section{Section 26}`);
+    const { goTo, type, exchange, find, read, save, choose } = await atTheEndOf15({ text });
+    const heading = text.indexOf('\\section{Section 25}');
+    const image = text.indexOf('\\includegraphics');
+    goTo(find('of part 3.', true));
+    type(LONG);
+    await exchange();
+    for (const step of [read, async () => {}]) {
+      expect([choose('Section 25', 'pdf'), choose('drawing', 'pdf')]).toEqual([heading, image]);
+      // The other two show the text as it is now.
+      for (const view of ['document', 'source'] as const) {
+        const now = [heading + LONG.length, image + LONG.length];
+        expect([choose('Section 25', view), choose('drawing', view)]).toEqual(now);
+      }
+      await step();
+    }
+    await save();
+    expect(choose('Section 25', 'pdf')).toBe(heading + LONG.length);
+  });
+
+  it('v35: a suggestion accepted above or below, written to the file: the list and the mark stay', async () => {
+    for (const [part, listedFirst] of [
+      [3, false],
+      [3, true],
+      [20, false],
+      [20, true],
+    ] as const) {
+      const source = await atTheEndOf15();
+      const { folder, registry, doc, exchange, read, told, find, arrow, type, stays } = source;
+      const reader: EventActor = { kind: 'human', name: 'A reader' };
+      initProject(folder);
+      const at = SAVED.indexOf(`words of part ${part}.`);
+      const { revisions } = proposeRevisions(folder, reader, {
+        batchName: 'Longer',
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [makeOp(SAVED, 'main.tex', at, at + 5, `words ${LONG}`, 'replace')],
+            explanation: 'It says more.',
+          },
+        ],
+      });
+      acceptRevisions(folder, reader, [revisions[0]!.revisionId]);
+      // The open document reloads and the folder has the paper read again, in either order.
+      if (listedFirst) await read();
+      await registry.reloadIfChanged(doc);
+      await exchange();
+      if (!listedFirst) await read();
+      told();
+      stays();
+      expect(source.text()).toContain(LONG);
+      expect(source.cursor()).toBe(find('\\section{Section 16}') - 1);
+      type('More.');
+      await exchange();
+      arrow(-1);
+      stays();
+    }
+  });
+
+  it('v36: a save leaves reading the paper to the folder; undone or given up, it is read once', async () => {
+    const { type, erase, exchange, save, reads, registry, doc, onDisk } = await atTheEndOf15();
+    const readsFor = async (act: () => unknown) => {
+      const before = reads();
+      await act();
+      await exchange();
+      return reads() - before;
+    };
+    expect(await readsFor(() => type('A'))).toBe(0);
+    expect(await readsFor(() => save(false))).toBe(0);
+    expect(await readsFor(() => type('B'))).toBe(0);
+    expect(await readsFor(() => erase(1, true))).toBe(1);
+    expect(await readsFor(() => type('C'))).toBe(0);
+    expect(await readsFor(() => registry.revert(doc))).toBe(1);
+    onDisk(SAVED);
+    expect(await readsFor(() => registry.reloadIfChanged(doc))).toBe(1);
   });
 });

@@ -13,12 +13,13 @@ import type {
   PaperDto,
   PaperFigureDto,
   PaperPlaceDto,
+  PaperSpanDto,
   PaperVersionDto,
   ProjectFilesDto,
   TextEditDto,
   UriDto,
 } from '../shared/protocol.js';
-import { offsetAfter } from '../shared/text-edits.js';
+import { movePlace, offsetAfter } from '../shared/text-edits.js';
 import { native } from './bridge.js';
 import { h, icon, iconButton } from './dom.js';
 import { baseName, count, dayLabel } from './labels.js';
@@ -40,8 +41,8 @@ export interface PaperPanelDeps {
   folder: { name: string; path: string };
   /** A path of the paper's folder as the system writes it. */
   fsPathOf(relPath: string): string;
-  /** Show a place of the paper, in the view the person is in or the one given. */
-  showPlace(relPath: string, from?: number, to?: number, view?: PaperView): void;
+  /** Show a file of the paper, or a place in it, in the view the person is in or the one given. */
+  showPlace(relPath: string, place?: PaperSpanDto, view?: PaperView): void;
   openFile(relPath: string): void;
   compareWith(document: string, against?: string): void;
   saveVersion(): void;
@@ -238,11 +239,8 @@ export class PaperPanel {
   /** A file was changed and not saved: its places move along until the paper is read again. */
   edited(relPath: string, updates: readonly TextEditDto[][]): void {
     for (const { contents, figures } of this.paper?.documents ?? []) {
-      for (const place of [...contents, ...figures]) {
-        if (place.file !== relPath) continue;
-        place.from = offsetAfter(place.from, updates);
-        place.to = offsetAfter(place.to, updates);
-      }
+      for (const place of [...contents, ...figures])
+        if (place.file === relPath) movePlace(place, updates);
     }
     for (const { dataset } of this.sections.querySelectorAll<HTMLElement>('.row[data-from]'))
       if (dataset.file === relPath)
@@ -349,8 +347,7 @@ export class PaperPanel {
           onclick: () => {
             this.document = document.path;
             this.render();
-            const first = firstPlace(document);
-            this.deps.showPlace(first.file, first.from, first.to);
+            this.deps.showPlace(firstPlace(document));
           },
           ...this.fileMenu(document.path),
         }),
@@ -386,7 +383,7 @@ export class PaperPanel {
       onclick: () => {
         this.active = { file: place.file, from: place.from };
         this.markActive();
-        this.deps.showPlace(place.file, place.from, place.to);
+        this.deps.showPlace(place.file, place);
       },
       ...this.fileMenu(place.file, place),
     });
@@ -403,7 +400,7 @@ export class PaperPanel {
           title: figure.image ?? `${figure.name} is not in the folder`,
           class: figure.image ? 'figure' : 'figure missing',
           leading: this.thumbnail(figure),
-          onclick: () => this.deps.showPlace(figure.file, figure.from, figure.to),
+          onclick: () => this.deps.showPlace(figure.file, figure),
           ...(figure.image ? this.revealMenu(figure.image) : {}),
         }),
       ),
@@ -571,7 +568,7 @@ export class PaperPanel {
       ],
       choose: (id: string) => {
         const view = views.find(([, known]) => known === id)?.[1];
-        if (view) this.deps.showPlace(relPath, place?.from, place?.to, view);
+        if (view) this.deps.showPlace(relPath, place, view);
         else reveal.choose(id);
       },
     };
@@ -608,14 +605,14 @@ export class PaperPanel {
 
   /**
    * Marks the contents row of the file shown (the place last gone to, else the file's first) and
-   * brings it into sight when it is another section than before. `stayed`: the person went nowhere
-   * (the list was drawn again), so a section with another name or place is not another one.
+   * brings it into sight when it is another section than before. While the middle shows Settings
+   * nothing is marked, but a section chosen then is where the person is. `stayed`: they went
+   * nowhere (the list was drawn again), so a section with another name or place is not another one.
    */
   private markActive(stayed = false): void {
     const { active } = this;
     const rows = [...this.sections.querySelectorAll<HTMLElement>('.row[data-file]')];
-    const inFile =
-      active && this.placeMarked ? rows.filter((row) => row.dataset.file === active.file) : [];
+    const inFile = active ? rows.filter((row) => row.dataset.file === active.file) : [];
     const at = active?.from ?? 0;
     // Without a cursor to go by, a file changed on disk may have the section elsewhere.
     const same = (candidate: HTMLElement) => sectionKey(candidate, inFile) === this.currentSection;
@@ -623,7 +620,7 @@ export class PaperPanel {
       (stayed && !active?.visit ? inFile.find(same) : undefined) ??
       [...inFile].reverse().find((candidate) => Number(candidate.dataset.from ?? 0) <= at) ??
       inFile[0];
-    for (const other of rows) other.classList.toggle('active', other === row);
+    for (const other of rows) other.classList.toggle('active', this.placeMarked && other === row);
     if (!row) return;
     const section = sectionKey(row, inFile);
     if (stayed && this.shownSection !== undefined && this.shownSection === this.currentSection)
@@ -652,15 +649,11 @@ function sectionKey(row: HTMLElement, inFile: readonly HTMLElement[]): string {
   return JSON.stringify([row.dataset.file, name(row), namesakes.indexOf(row)]);
 }
 
-/** Where a document opens: its first place with a heading (a main file is often only \inputs). */
-export function firstPlace(document: PaperDocumentDto): {
-  file: string;
-  from?: number;
-  to?: number;
-} {
+/** The file a document opens on: its first with a heading (a main file is often only \inputs). */
+export function firstPlace(document: PaperDocumentDto): string {
   const front = document.contents[0];
   const heading = document.contents.find((place) => place.kind !== 'front');
   if (!heading || heading.file === document.path || front?.file !== document.path)
-    return { file: document.path };
-  return { file: heading.file };
+    return document.path;
+  return heading.file;
 }

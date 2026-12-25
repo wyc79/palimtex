@@ -3,7 +3,7 @@
  * host counts it, and whether they went there or only typed. No DOM, tested.
  */
 import { sendableUpdates } from '@codemirror/collab';
-import { StateField, type EditorState } from '@codemirror/state';
+import { StateField, type EditorState, type Text } from '@codemirror/state';
 
 /** Another one each time the cursor goes somewhere; text changed around it leaves it. */
 const visit = StateField.define<symbol>({
@@ -24,15 +24,13 @@ export function visitOf(state: EditorState): symbol {
 }
 
 /**
- * The cursor as an offset in the file as the host has it: without what was typed and is still on
- * its way there, and with the file's line endings.
+ * The cursor as an offset in the file as the host has it (`hostText`): without what was typed and
+ * is still on its way there, and with the file's line endings.
  */
-export function cursorInFile(state: EditorState, eol: string): number {
-  const { head } = state.selection.main;
-  const breaks = state.doc.lineAt(head).number - 1;
-  const sent = sendableUpdates(state).reduceRight(
+export function cursorInFile(state: EditorState, hostText: Text, eol: string): number {
+  const cursor = sendableUpdates(state).reduceRight(
     (at, { changes }) => changes.invertedDesc.mapPos(at),
-    head,
+    state.selection.main.head,
   );
-  return sent + breaks * (eol.length - 1);
+  return cursor + (hostText.lineAt(cursor).number - 1) * (eol.length - 1);
 }

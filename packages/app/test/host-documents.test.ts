@@ -246,6 +246,19 @@ describe('places of a file while its text is changed and not saved (KF-D125)', (
     expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
   });
 
+  it('is right after two saves at once with changes between them', async () => {
+    const { doc, edit, places } = await marked('\n');
+    await edit(2, 0, 0, 'first ');
+    const saving = [registry.save(doc)];
+    await edit(4, 0, 0, 'second ');
+    const saved = places();
+    saving.push(registry.save(doc));
+    await edit(6, 0, 0, 'third ');
+    await edit(8, 0, 0, 'fourth ');
+    await Promise.all(saving);
+    expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
+  });
+
   it('starts again from the saved text when changes are undone or given up', async () => {
     const { doc, places } = await marked('\n');
     const saved = places();

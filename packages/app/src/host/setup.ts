@@ -33,6 +33,7 @@ import {
   type WebviewViewStateParams,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { movePlace } from '../shared/text-edits.js';
 import { PaperReader, folderReader } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
@@ -270,10 +271,7 @@ export function withUnsaved(
     // Read before the last save, or changed on disk under the unsaved text: as they are there.
     if (inFile.length === 0 || doc.normalize(files.text(doc.fileName)) !== doc.savedContent)
       continue;
-    for (const place of inFile) {
-      place.from = doc.offsetNow(place.from);
-      place.to = doc.offsetNow(place.to);
-    }
+    for (const place of inFile) movePlace(place, doc.unsavedEdits);
   }
   return paper;
 }
