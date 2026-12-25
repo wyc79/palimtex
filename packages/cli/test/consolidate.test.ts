@@ -40,9 +40,11 @@ interface Envelope {
 }
 
 /** One command, awaited: a real build takes seconds. */
-function palimtex(dir: string, ...args: string[]) {
+const palimtex = (dir: string, ...args: string[]) => run([CLI_BIN, '--project', dir, ...args]);
+
+function run(args: string[], env: NodeJS.ProcessEnv = {}) {
   return new Promise<{ status: number; json: Envelope; stderr: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_BIN, '--project', dir, ...args]);
+    const child = spawn(process.execPath, args, { env: { ...process.env, ...env } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -380,6 +382,77 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     expect(await data(root, 'comments', 'get', 'C001')).toMatchObject({
       body: 'Say what kind of writing.',
       mergedFrom: { folder: INNER, id: 'C001' },
+    });
+  });
+
+  describe('after a clock that was a day ahead for the last entries before it', () => {
+    const DAY = 24 * 60;
+    const CLOCK = `data:text/javascript,${encodeURIComponent(
+      `const Real = Date;
+      const now = () => Real.now() + Number(process.env.CLOCK_OFF) * 60_000;
+      globalThis.Date = class extends Real {
+        constructor(...given) { super(...(given.length > 0 ? given : [now()])); }
+        static now() { return now(); }
+      };`,
+    )}`;
+    /** A command on a computer whose clock says `minutes` more than now. */
+    const at = async (minutes: number, dir: string, ...args: string[]) => {
+      const command = ['--import', CLOCK, CLI_BIN, '--project', dir, ...args];
+      const { json } = await run(command, { CLOCK_OFF: String(minutes) });
+      if (!json.ok) throw new Error(`${args.join(' ')}: ${JSON.stringify(json.error)}`);
+      return json.data;
+    };
+    const add = ['comments', 'add', '--file', 'main.tex', '--line', '5', '--author', 'mira'];
+    const statusOf = async (dir: string, commentId: string) =>
+      ((await data(dir, 'comments', 'get', commentId)) as Listed).status;
+
+    it('an accept and a resolve of what came with the inner folder are shown', async () => {
+      const { root, inner } = twoPapers();
+      const conclusion = path.join(inner, 'sections', 'conclusion.tex');
+      const [before, after] = ['We thank the harbour office.', 'We thank everybody there.'];
+      fs.appendFileSync(conclusion, `\n${before}\n`);
+      const text = fs.readFileSync(conclusion, 'utf8');
+      const proposal = path.join(root, 'thanks.json');
+      const op = { relPath: 'sections/conclusion.tex', expectedOriginal: before };
+      fs.writeFileSync(
+        proposal,
+        JSON.stringify({ revisions: [{ sourceOps: [{ ...op, replacement: after }] }] }),
+      );
+      await at(-60, inner, 'init');
+      await at(-59, inner, 'revisions', 'propose', '--file', proposal);
+      await at(-58, inner, ...add, '--body', 'Is this the title?');
+      await at(-57, inner, 'comments', 'resolve', 'C001');
+      // Found in the text already, taken out again, and the comment reopened: a day ahead.
+      fs.writeFileSync(conclusion, text.replace(before, after));
+      await at(DAY - 50, inner, 'status');
+      fs.writeFileSync(conclusion, text);
+      await at(DAY - 49, inner, 'status');
+      await at(DAY - 48, inner, 'comments', 'reopen', 'C001');
+      await at(-30, root, 'init');
+      await at(-29, root, ...add, '--body', 'Top');
+      await at(-20, root, 'consolidate');
+      const { comments, revisions } = readCurrentState(root);
+      const comment = [...comments.values()].find(({ mergedFrom }) => mergedFrom)!.commentId;
+      const [suggestion] = revisions.keys();
+      await at(0, root, 'revisions', 'accept', suggestion!, '--human-confirm');
+      await at(1, root, 'comments', 'resolve', comment);
+      expect(fs.readFileSync(conclusion, 'utf8')).toBe(text.replace(before, after));
+      expect(readCurrentState(root).revisions.get(suggestion!)!.status).toBe('accepted');
+      expect(await statusOf(root, comment)).toBe('resolved');
+    });
+
+    it('so is a resolve of the project’s own comment', async () => {
+      const { root, inner } = twoPapers();
+      await at(-60, inner, 'init');
+      await at(-59, inner, ...add, '--body', 'Inner');
+      await at(-58, root, 'init');
+      await at(-57, root, ...add, '--body', 'Top');
+      await at(DAY - 56, root, 'comments', 'resolve', 'C001');
+      await at(DAY - 55, root, 'comments', 'reopen', 'C001');
+      await at(-20, root, 'consolidate');
+      expect(await statusOf(root, '.:C001')).toBe('reopened');
+      await at(0, root, 'comments', 'resolve', '.:C001');
+      expect(await statusOf(root, '.:C001')).toBe('resolved');
     });
   });
 
