@@ -29,6 +29,7 @@ import {
   listProjectRoots,
   listTextVersions,
   makeOp,
+  meaningsOf,
   planInnerFolders,
   planPdfArchiveCleanup,
   planProjectLayout,
@@ -330,6 +331,45 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
       anchor: { relPath: outer.section, from: 0, to: 9 },
     });
     expect(next.commentId).toBe('C-mira-006');
+  });
+
+  it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {
+    const { outer, inner } = twoFolders();
+    const annexRoot = copyFixture('basic-paper', path.join(outer.root, 'papers', 'annex'));
+    const annex = setUpProject(annexRoot, { ...inner, label: 'Annex' });
+    fill(outer, ['comment']);
+    fill(annex, ['comment', 'comment']);
+    fill(inner, ['comment', 'comment']);
+    merged(consolidateNestedPalimtex(outer.root)); // First papers/annex/, then papers/harbour/.
+    // C002 was free when the annex came, so it is the annex's: not this project's own.
+    const state = () => readCurrentState(outer.root);
+    expect(meaningsOf(state(), 'C002')).toEqual([
+      { id: 'C002', name: '.:C002', what: 'the comment “Annex comment 2” of papers/annex/' },
+      {
+        id: 'C-mira-005',
+        name: 'papers/harbour:C002',
+        what: 'the comment “Inner comment 2” of papers/harbour/, C-mira-005 since papers/harbour/ was merged',
+      },
+    ]);
+    expect(meaningsOf(state(), 'papers/annex/:C002')!.map(({ id }) => id)).toEqual(['C002']);
+    expect(meaningsOf(state(), '.:C001')!.map(({ id }) => id)).toEqual(['C001']);
+    for (const nothing of ['main', 'papers/annex:C009', 'elsewhere:C001', 'R001:C001']) {
+      expect(meaningsOf(state(), nothing)).toBeUndefined();
+    }
+
+    // Another paper in the same folder later, with a C001 of its own: the folder is not enough.
+    const later = setUpProject(inner.root, { ...inner, label: 'Later' });
+    fill(later, ['comment']);
+    merged(consolidateNestedPalimtex(outer.root));
+    const both = meaningsOf(state(), 'papers/harbour:C001')!;
+    expect(both.map(({ what }) => what.split(',')[0])).toEqual([
+      'the comment “Later comment 1” of papers/harbour/',
+      'the comment “Inner comment 1” of papers/harbour/',
+    ]);
+    for (const { id, name } of both) {
+      expect(name).toBe(`.:${id}`);
+      expect(meaningsOf(state(), name)!.map((meaning) => meaning.id)).toEqual([id]);
+    }
   });
 
   it('says before and after what is merged, which numbers change and where the old folder is', () => {

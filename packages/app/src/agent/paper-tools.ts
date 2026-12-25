@@ -672,6 +672,8 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     };
     const check = args.check === 'only' || args.check === 'compile' ? args.check : undefined;
     const replaces = (Array.isArray(args.replaces) ? args.replaces : []).map(String);
+    // `.:REV-001` is REV-001 of this paper, where another paper's was merged into it.
+    const replaced = new Set(replaces.map((id) => id.replace(/^\.:/, '')));
     const what = plural(edits.length, 'edit');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-'));
     try {
@@ -707,8 +709,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       const overlapping = waitingOnSameWords(draft.data);
       const toCheck = overlapping.filter(
         (id) =>
-          !replaces.includes(id) &&
-          checkWaitingIn(readCurrentState(root).agentRequests.values(), id),
+          !replaced.has(id) && checkWaitingIn(readCurrentState(root).agentRequests.values(), id),
       );
       if (toCheck.length > 0) {
         throw new ToolProblem(
@@ -729,10 +730,11 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       }
       const result = await record(propose, signal);
       if (!result.ok) return answer(result, `Suggest ${what}`);
-      const { batch, revisions, warnings } = result.data as {
+      const { batch, revisions, warnings, numberNotes } = result.data as {
         batch: { batchId: string };
         revisions: { revisionId: string }[];
         warnings?: unknown;
+        numberNotes?: string[];
       };
       const ids = revisions.map((revision) => revision.revisionId);
       return {
@@ -742,10 +744,11 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             suggestions: ids,
             waiting: 'for the person',
             ...(overlapping.length > 0 ? { onTheSameWordsAs: overlapping } : {}),
+            ...(numberNotes ? { numberNotes } : {}),
             warnings,
           }),
         ),
-        done: `Suggested ${what}: ${ids.join(', ')}${replaces.length > 0 ? ` instead of ${replaces.join(', ')}` : ''}`,
+        done: `Suggested ${what}: ${ids.join(', ')}${replaced.size > 0 ? ` instead of ${[...replaced].join(', ')}` : ''}`,
       };
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });

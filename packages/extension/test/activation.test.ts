@@ -25,6 +25,7 @@ import {
   sha256,
   type SubmissionReport,
   setProjectRoots,
+  startSession,
   updateCheckpointSettings,
   resolveComment,
 } from '@palimtex/core';
@@ -723,6 +724,33 @@ describe('extension initialization boundary', () => {
       expect(vscodeState.infos.at(-1)).toMatch(
         /^PalimTeX: Merged papers\/harbour\/palimtex\/ into this project: 1 comment\. The old folder was not deleted\. It is in palimtex\/merged-folders\/papers-harbour-[\d-]+\/\.$/,
       );
+    });
+
+    it('is merged into a project that is only set up for it, with a session left on another computer', async () => {
+      const { root, inner } = withInner();
+      fs.rmSync(path.join(root, 'palimtex'), { recursive: true });
+      const { stagingDir } = startSession(
+        inner,
+        { kind: 'agent', name: 'claude' },
+        { name: 'Pass on the ferry', staging: 'temp' },
+      );
+      fs.rmSync(stagingDir, { recursive: true });
+      activate(makeContext(root));
+      vscodeState.infos.length = 0;
+      vscodeState.prompts.push('Merge', 'Initialize Project');
+      await vscodeState.commands.get('palimtex.consolidateStores')?.();
+      expect(vscodeState.errors).toEqual([]);
+      expect(bodies(root)).toEqual(['On harbour']);
+      expect(vscodeState.infos.at(-1)).toContain('Reload the window');
+    });
+
+    it('that is a copy of this project is not offered when the window opens', async () => {
+      const { root, inner } = withInner();
+      fs.rmSync(path.join(inner, 'palimtex'), { recursive: true });
+      fs.cpSync(path.join(root, 'palimtex'), path.join(inner, 'palimtex'), { recursive: true });
+      activate(makeContext(root));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(vscodeState.infos.filter((text) => text.includes('PalimTeX folder'))).toEqual([]);
     });
 
     it('is left alone when it cannot be merged, and the person is told why', async () => {

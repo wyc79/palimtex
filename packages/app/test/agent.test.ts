@@ -7,6 +7,7 @@ import {
   MAX_NOTES,
   acceptRevisions,
   answerAgentRequest,
+  consolidateNestedPalimtex,
   createComment,
   initProject,
   makeOp,
@@ -2156,6 +2157,56 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
     const state = readCurrentState(paper);
     expect(state.revisions.get(wrong)!.status).toBe('superseded');
     expect([...state.revisions.values()].filter((r) => r.status === 'pending')).toHaveLength(1);
+  });
+});
+
+describe('a paper that another PalimTeX folder was merged into', () => {
+  const INTRO = 'sections/introduction.tex';
+  const suggest = (root: string, revision: { commentIds?: string[] } = {}) => {
+    const text = fs.readFileSync(path.join(root, INTRO), 'utf8');
+    const at = text.indexOf('keeping memory overhead');
+    const op = makeOp(text, INTRO, at, at + 23, 'keeping the memory overheads', 'replace');
+    return proposeRevisions(root, person, {
+      revisions: [{ explanation: 'Typed', sourceOps: [op], ...revision }],
+    }).revisions[0]!.revisionId;
+  };
+
+  it('the agent reads what else a number can mean, and can say which one it replaces', async () => {
+    const inner = copyPaper(path.join(paper, 'papers', 'harbour'), { reviewed: true });
+    const comment = (root: string, body: string) =>
+      createComment(root, person, { body, anchor: { relPath: INTRO, from: 0, to: 9 } }).commentId;
+    const commentId = comment(paper, 'Ours');
+    expect(comment(inner, 'Theirs')).toBe(commentId);
+    const wrong = suggest(paper);
+    expect(suggest(inner)).toBe(wrong);
+    const [folder] = consolidateNestedPalimtex(paper).merged;
+    expect(folder!.numbers.map(({ was }) => was)).toEqual(
+      expect.arrayContaining([wrong, commentId]),
+    );
+
+    const { requestId } = requestAgent(paper, person, { items: [{ commentId }], checks: [wrong] });
+    const correct = (replaces: string[]) =>
+      ask('suggest_edits', {
+        summary: 'Grammar',
+        replaces,
+        edits: [
+          {
+            file: INTRO,
+            original: 'keeping memory overhead',
+            replacement: 'keeping the memory overhead',
+            reason: 'No plural.',
+            comment_ids: [commentId],
+          },
+        ],
+      });
+    pi.say(correct([wrong]), correct([`.:${wrong}`]), fauxAssistantMessage('Corrected.'));
+    service.sendRequest({ id: requestId, items: 2 });
+    await settled();
+    expect(pi.requests[1]).toContain(`${wrong} can mean two things`);
+    expect(pi.requests[1]).toContain(`write .:${wrong}`);
+    expect(pi.requests[2]).toContain(`${commentId} was taken for the comment “Ours”`);
+    const state = readCurrentState(paper);
+    expect(state.revisions.get(wrong)!.status).toBe('superseded');
   });
 });
 
