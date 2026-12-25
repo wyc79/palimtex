@@ -127,11 +127,20 @@ export interface DocPushParams {
   updates: DocUpdateDto[];
 }
 
+/** A stretch of a file replaced: its offset in the text before, and the two lengths. */
+export interface TextEditDto {
+  at: number;
+  removed: number;
+  added: number;
+}
+
 export interface DocUpdatesParams {
   uri: UriDto;
   /** The version before the first of `updates`. */
   version: number;
   updates: DocUpdateDto[];
+  /** What each of `updates` replaced, in the file's own offsets (its line endings as they are). */
+  edits: TextEditDto[][];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -258,7 +267,7 @@ export interface PaperPlaceDto extends PaperMarksDto {
   title: string;
   /** 0 for the outermost headings. */
   level: number;
-  /** The place it opens: a file and its offsets. */
+  /** The place it opens: a file and its offsets, in its text with the unsaved changes. */
   file: string;
   from: number;
   to: number;

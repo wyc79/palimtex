@@ -323,6 +323,7 @@ async function start(): Promise<void> {
   layout.onDidChangeVisibility((part: PartName, visible) => {
     context.set(`${part}Visible`, visible);
     if (part === 'auxbar') side.visibilityChanged();
+    else if (visible) panel?.reveal();
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -382,7 +383,7 @@ async function start(): Promise<void> {
     panel?.setUnsaved(dirty.flatMap((uri) => relPathOf(uri) ?? []));
     // The PDF is of the .tex file last gone to; Settings or another page is of no place.
     const shownUri = view?.uri ?? (paperViewOf(view) === 'pdf' ? place : undefined);
-    if (shownUri) panel?.setActive(relPathOf(shownUri), view?.text?.cursor());
+    if (shownUri) panel?.setActive(relPathOf(shownUri), view?.text?.cursor(), view?.text?.visit());
     else panel?.markPlace(false);
     saveView();
   }
@@ -1007,13 +1008,19 @@ async function start(): Promise<void> {
     );
     rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
       const key = uriKey(p.uri);
+      // The paper's places first: the editors tell where their cursor is as they take it in.
+      const relPath = relPathOf(p.uri);
+      if (p.updates.some(({ clientID }) => clientID === 'disk')) void readPaper();
+      else if (relPath) panel?.edited(relPath, p.edits);
       for (const { text } of editors.all()) {
         if (text && uriKey(text.uri) === key) text.receive(p);
       }
     });
-    rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) =>
-      editors.markDirty(p.uri, p.dirty),
-    );
+    rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
+      editors.markDirty(p.uri, p.dirty);
+      // Changes undone or given up change nothing on disk that would have the paper read again.
+      if (!p.dirty) void readPaper();
+    });
     rpc.on(WorkbenchMethods.quickInputShow, (state: QuickInputState) =>
       quick.show(state, hostController(state.id)),
     );

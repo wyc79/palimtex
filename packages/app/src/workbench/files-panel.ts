@@ -116,8 +116,8 @@ export class FilesPanel {
   private readonly unfolded: Set<string>;
   private readonly unfoldedKey: string;
   private active: string | undefined;
-  /** The file in the middle is another one and its row has not been in sight yet (KF D125). */
-  private toReveal = false;
+  /** The file the list was last scrolled to; it is scrolled only for another one (KF D125). */
+  private shownFile: string | undefined;
   private unsaved = new Set<string>();
 
   constructor(private readonly deps: FilesPanelDeps) {
@@ -136,7 +136,6 @@ export class FilesPanel {
   setActive(relPath: string | undefined): void {
     if (relPath === this.active) return;
     this.active = relPath;
-    this.toReveal = true;
     const parts = relPath?.split('/').slice(0, -1) ?? [];
     const folders = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
     if (folders.every((folder) => this.unfolded.has(folder))) {
@@ -256,13 +255,18 @@ export class FilesPanel {
 
   private mark(): void {
     for (const row of this.element.querySelectorAll<HTMLElement>('.row[data-file]')) {
-      const active = row.dataset.file === this.active;
       row.classList.toggle('unsaved', this.unsaved.has(row.dataset.file!));
-      if (active && this.toReveal && row.offsetParent) {
-        this.toReveal = false;
-        row.scrollIntoView({ block: 'nearest' });
-      }
-      row.classList.toggle('active', active);
+      row.classList.toggle('active', row.dataset.file === this.active);
     }
+    this.reveal();
+  }
+
+  /** Bring the open file's row into sight, once, as soon as the list is. */
+  reveal(): void {
+    if (this.active === this.shownFile) return;
+    const row = this.element.querySelector<HTMLElement>('.row.active');
+    if (!row?.offsetParent) return;
+    this.shownFile = this.active;
+    row.scrollIntoView({ block: 'nearest' });
   }
 }

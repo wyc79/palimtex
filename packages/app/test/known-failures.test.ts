@@ -9,8 +9,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
+import { ChangeSet, EditorState, type TransactionSpec } from '@codemirror/state';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { projectDocuments } from '../src/host/setup.js';
+import { PaperReader } from '../src/host/paper.js';
+import { projectDocuments, readWholePaper, withUnsaved } from '../src/host/setup.js';
+import { DocumentRegistry } from '../src/host/vscode/documents.js';
+import { Uri, WorkspaceEdit } from '../src/host/vscode/types.js';
 import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
 import {
@@ -20,7 +25,7 @@ import {
   type KeyPress,
 } from '../src/shared/keybindings.js';
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
-import type { PaperDocumentDto, PaperDto } from '../src/shared/protocol.js';
+import type { DocUpdatesParams, PaperDocumentDto, PaperDto } from '../src/shared/protocol.js';
 import { PaperPanel, type PaperPanelDeps } from '../src/workbench/paper-panel.js';
 import { fakeGlobals, type FakeElement } from './support/fake-page.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
@@ -44,6 +49,7 @@ import {
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
 import { fittedWidths, startState } from '../src/workbench/layout.js';
+import { cursorInFile, sourceCursor, visitOf } from '../src/workbench/source-cursor.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { HISTORY_TAB, THREADS_TAB, pagePlace } from '../src/workbench/page-tab.js';
 import {
@@ -858,11 +864,11 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     return { documents, texFiles: [], unused: [], notes: [], notesFolder: '', setUp: false };
   }
 
-  function side() {
+  function side(showPlace: PaperPanelDeps['showPlace'] = () => {}) {
     const deps: PaperPanelDeps = {
       folder: { name: 'paper', path: '/paper' },
       fsPathOf: (relPath) => `/paper/${relPath}`,
-      showPlace: () => {},
+      showPlace,
       openFile: () => {},
       compareWith: () => {},
       saveVersion: () => {},
@@ -881,7 +887,7 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     const tree = element.querySelector('.files-tree')!;
     const rows = () => list.querySelectorAll('.row[data-from]');
     const active = () => list.querySelector('.row.active')!;
-    return { panel, list, tree, rows, active };
+    return { panel, element, list, tree, rows, active };
   }
 
   /** The paper open in Source, the cursor in section 15, which the list shows. */
@@ -1018,5 +1024,458 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
 
     panel.setActive(FILES[25]!);
     expect(tree.inSight(tree.querySelector('.row.active')!)).toBe(true);
+  });
+
+  // -----------------------------------------------------------------------------------------------
+  // Writing in Source: the host's document and paper and an editor that follows the document, as
+  // main.ts and text-editor.ts connect them; only the editor's own drawing is left out.
+
+  const registries: DocumentRegistry[] = [];
+  afterEach(() => {
+    for (const registry of registries.splice(0)) registry.dispose();
+  });
+
+  const textOf = (sections: string[]) =>
+    ['\\documentclass{article}\n\\begin{document}\n', ...sections, '\\end{document}\n'].join('');
+  const section = (i: number) => `\\section{Section ${i}}\nInvented words of part ${i}.\n\n`;
+  const SAVED = textOf(Array.from({ length: SECTIONS }, (_, i) => section(i)));
+  /** More than two sections' length. */
+  const LONG = 'More invented words. '.repeat(8);
+
+  async function writing({ text = SAVED, eol = '\n' } = {}) {
+    const file = path.join(fs.mkdtempSync(path.join(temp, 'left-')), 'main.tex');
+    const onDisk = (saved: string) => fs.writeFileSync(file, saved.replaceAll('\n', eol));
+    onDisk(text);
+    const reader = new PaperReader(path.dirname(file));
+    const registry = new DocumentRegistry();
+    registries.push(registry);
+    const doc = await registry.open(Uri.file(file));
+    const shown: (number | undefined)[] = [];
+    const left = side((_, from) => shown.push(from));
+    let state: EditorState | undefined;
+    /** What the host said and the page has not heard yet, in order. */
+    const said: (DocUpdatesParams | 'clean')[] = [];
+    registry.clients = {
+      updates: (params) => said.push(params),
+      dirty: (_uri, dirty) => void (dirty || said.push('clean')),
+    };
+
+    const told = () => {
+      if (state)
+        left.panel.setActive('main.tex', cursorInFile(state, doc.eolString), visitOf(state));
+      else left.panel.setActive('main.tex');
+    };
+    const dispatch = (spec: TransactionSpec) => {
+      state = state!.update(spec).state;
+      told();
+    };
+    const read = async () =>
+      left.panel.setPaper(withUnsaved(await readWholePaper(reader), reader, registry));
+    /** Where words are in the editor's text: the cursor goes before them, or `after` them. */
+    const find = (words: string, after = false) => {
+      const at = state!.doc.toString().indexOf(words);
+      if (at < 0) throw new Error(`No ${words}`);
+      return at + (after ? words.length : 0);
+    };
+    const source = {
+      ...left,
+      shown,
+      doc,
+      registry,
+      onDisk,
+      find,
+      told,
+      read,
+      dispatch,
+      /** Source is opened: the document as the host has it, the cursor at the start. */
+      open() {
+        state = EditorState.create({
+          doc: doc.cmText,
+          extensions: [collab({ startVersion: doc.collabVersion }), sourceCursor],
+        });
+        told();
+      },
+      /** A click, or an arrow key. */
+      goTo: (at: number) => dispatch({ selection: { anchor: at } }),
+      arrow: (step: number) => source.goTo(state!.selection.main.head + step),
+      type(typed: string) {
+        for (const key of typed) dispatch(state!.replaceSelection(key));
+      },
+      remove: (from: number, to: number) => dispatch({ changes: { from, to } }),
+      /** The Delete key, or Backspace. */
+      erase(count: number, back = false) {
+        for (let i = 0; i < count; i++) {
+          const from = state!.selection.main.head - Number(back);
+          source.remove(from, from + 1);
+        }
+      },
+      text: () => state!.doc.toString(),
+      /** What was typed reaches the host, and what the host says reaches the page. */
+      async exchange() {
+        if (state) {
+          const updates = sendableUpdates(state).map(({ clientID, changes }) => ({
+            clientID,
+            changes: changes.toJSON() as unknown,
+          }));
+          if (updates.length > 0) registry.push(doc.uri, getSyncedVersion(state), updates);
+        }
+        let again = false;
+        for (const message of said.splice(0)) {
+          if (message === 'clean') {
+            again = true;
+            continue;
+          }
+          const { updates, edits } = message;
+          if (updates.some(({ clientID }) => clientID === 'disk')) again = true;
+          else left.panel.edited('main.tex', edits);
+          if (!state) continue;
+          const received = receiveUpdates(
+            state,
+            updates.map(({ clientID, changes }) => ({
+              clientID,
+              changes: ChangeSet.fromJSON(changes),
+            })),
+          );
+          state = received.state;
+          if (received.docChanged) told();
+        }
+        // Asked for on hearing it, the paper comes after all that was said by then.
+        if (again) await read();
+      },
+      async save() {
+        await registry.save(doc);
+        await source.exchange();
+      },
+    };
+    await read();
+    return source;
+  }
+
+  /** The cursor at the very end of section 15, just before the next heading; the list at the top. */
+  async function atTheEndOf15(options?: Parameters<typeof writing>[0]) {
+    const source = await writing(options);
+    source.open();
+    source.goTo(source.find('\\section{Section 16}') - 1);
+    expect(source.active().textContent).toBe('Section 15');
+    expect(source.list.inSight(source.active())).toBe(true);
+    source.list.scrollTop = 0;
+    const stays = () => {
+      expect(source.active().textContent).toBe('Section 15');
+      expect(source.list.scrollTop).toBe(0);
+    };
+    return { ...source, stays };
+  }
+
+  it('v13: typing at the very end of a section never moves the list, nor the mark', async () => {
+    const { type, exchange, told, stays } = await atTheEndOf15();
+    type('A');
+    stays();
+    await exchange();
+    told();
+    stays();
+    type(LONG);
+    stays();
+    await exchange();
+    told();
+    stays();
+  });
+
+  it('v14: the cursor moves with what is typed, the list is drawn later: saved, and unsaved again', async () => {
+    const { type, exchange, save, read, told, stays } = await atTheEndOf15();
+    for (let round = 0; round < 3; round++) {
+      type(LONG);
+      await exchange();
+      await save();
+      told();
+      stays();
+      // Typed on after saving; the file is listed as it was saved, and again for a comment.
+      type('And on. ');
+      await exchange();
+      await read();
+      told();
+      stays();
+      type('And on.');
+      stays();
+    }
+  });
+
+  it('v15: the list is drawn first, for a longer file on disk, and the editor follows', async () => {
+    const { type, exchange, read, told, onDisk, registry, doc, list } = await atTheEndOf15();
+    onDisk(SAVED.replace('of part 3.', `of part 3. ${LONG}`));
+    await read();
+    told();
+    expect(list.scrollTop).toBe(0);
+    await registry.reloadIfChanged(doc);
+    await exchange();
+    told();
+    expect(list.scrollTop).toBe(0);
+    type('More.');
+    await exchange();
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v16: an accepted suggestion makes an earlier section longer: the list and the mark stay', async () => {
+    const { registry, doc, exchange, save, type, stays } = await atTheEndOf15();
+    const edit = new WorkspaceEdit();
+    edit.insert(doc.uri, doc.positionAt(doc.getText().indexOf('words of part 3')), LONG);
+    await registry.applyEdit(edit);
+    await exchange();
+    stays();
+    type('A');
+    await exchange();
+    stays();
+    await save();
+    stays();
+  });
+
+  it('v17: an arrow key right after typing: the list goes to the next section only once there', async () => {
+    const { type, exchange, save, arrow, goTo, find, active, list, stays } = await atTheEndOf15();
+    const crossing = () => {
+      arrow(-3);
+      stays();
+      arrow(3);
+      stays();
+      arrow(1);
+      expect(active().textContent).toBe('Section 16');
+      expect(list.inSight(active())).toBe(true);
+      list.scrollTop = 0;
+      arrow(-1);
+      expect(active().textContent).toBe('Section 15');
+      expect(list.inSight(active())).toBe(true);
+      list.scrollTop = 0;
+      goTo(find('\\section{Section 16}') - 1);
+    };
+    // Before the host has it, once it does, and once it is saved and listed again.
+    type(LONG);
+    crossing();
+    type(LONG);
+    await exchange();
+    crossing();
+    type(LONG);
+    await exchange();
+    await save();
+    crossing();
+  });
+
+  it('v18: a click further on, below much unsaved text, goes to the section clicked', async () => {
+    const { goTo, type, exchange, read, find, active, list } = await atTheEndOf15();
+    goTo(find('of part 3.', true));
+    type(LONG);
+    await exchange();
+    for (const i of [20, 9, 27]) {
+      goTo(find(`of part ${i}.`));
+      expect(active().textContent).toBe(`Section ${i}`);
+      expect(list.inSight(active())).toBe(true);
+      await read();
+      expect(active().textContent).toBe(`Section ${i}`);
+    }
+  });
+
+  it('v19: text written in Document and not saved, then Source: each place is in its section', async () => {
+    const { registry, doc, exchange, read, open, goTo, find, type, active, list } = await writing();
+    const insert = async (words: string, text: string) => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, doc.positionAt(doc.getText().indexOf(words)), text);
+      await registry.applyEdit(edit);
+      await exchange();
+    };
+    await insert('words of part 3', LONG);
+    await read();
+    await insert('words of part 5', LONG);
+    open();
+    goTo(find('\\section{Section 16}') - 1);
+    expect(active().textContent).toBe('Section 15');
+    list.scrollTop = 0;
+    type('More.');
+    await exchange();
+    expect(active().textContent).toBe('Section 15');
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v20: lines taken out up to the next heading, text typed right before it: the list stays', async () => {
+    const { erase, type, goTo, find, exchange, told, stays, save, list } = await atTheEndOf15();
+    goTo(find('of part 15.', true));
+    list.scrollTop = 0;
+    erase(2);
+    stays();
+    await exchange();
+    told();
+    stays();
+    type('More.');
+    await exchange();
+    told();
+    stays();
+    await save();
+    told();
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v21: Backspace at the very start of a section, taking out lines before it: the list stays', async () => {
+    const { erase, type, goTo, find, exchange, told, save, list, active } = await atTheEndOf15();
+    goTo(find('\\section{Section 16}'));
+    expect(active().textContent).toBe('Section 16');
+    list.scrollTop = 0;
+    for (const step of [() => erase(1, true), () => erase(1, true), () => type('More.')]) {
+      step();
+      expect(list.scrollTop).toBe(0);
+      await exchange();
+      told();
+      expect(list.scrollTop).toBe(0);
+      expect(active().textContent).toBe('Section 16');
+    }
+    await save();
+    told();
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v22: a heading typed is listed and marked once saved, and the list stays, also moving on in it', async () => {
+    const { type, exchange, save, arrow, active, list } = await atTheEndOf15();
+    type('\\section{Newly written}\nIts words.\n');
+    await exchange();
+    await save();
+    expect(active().textContent).toBe('Newly written');
+    expect(list.scrollTop).toBe(0);
+    arrow(-5);
+    type('More.');
+    await exchange();
+    expect(active().textContent).toBe('Newly written');
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v23: sections cut and the cut undone: going to one of them marks the right one', async () => {
+    const { remove, find, dispatch, exchange, text, goTo, active, list } = await atTheEndOf15();
+    const [from, to] = [find('\\section{Section 18}'), find('\\section{Section 21}')];
+    const cut = text().slice(from, to);
+    remove(from, to);
+    await exchange();
+    dispatch({ changes: { from, insert: cut } });
+    await exchange();
+    expect(text()).toBe(SAVED);
+    goTo(find('of part 19.'));
+    expect(active().textContent).toBe('Section 19');
+    expect(list.inSight(active())).toBe(true);
+  });
+
+  it('v24: a section chosen in the list opens where its heading is now, text above it unsaved', async () => {
+    const { goTo, type, exchange, find, rows, shown, active } = await atTheEndOf15();
+    goTo(find('of part 3.', true));
+    type(LONG);
+    await exchange();
+    rows()
+      .find((row) => row.textContent === 'Section 25')!
+      .click();
+    expect(shown).toEqual([find('\\section{Section 25}')]);
+    goTo(shown[0]!);
+    expect(active().textContent).toBe('Section 25');
+  });
+
+  it('v25: with Windows line endings, typing and moving at the end of a section do the same', async () => {
+    const { type, exchange, save, read, arrow, active, stays } = await atTheEndOf15({
+      eol: '\r\n',
+    });
+    type('First line\nsecond line');
+    await exchange();
+    stays();
+    await read();
+    stays();
+    arrow(-3);
+    stays();
+    await save();
+    arrow(3);
+    stays();
+    arrow(1);
+    expect(active().textContent).toBe('Section 16');
+  });
+
+  // -----------------------------------------------------------------------------------------------
+  // Going somewhere while the list is not in sight.
+
+  /** The left side hidden and shown (⇧⌘E), and Contents folded and unfolded. */
+  const OUT_OF_SIGHT = {
+    'the left side is hidden': ({ panel, element }: ReturnType<typeof side>) => {
+      element.classList.toggle('hidden', true);
+      return () => {
+        element.classList.toggle('hidden', false);
+        panel.reveal();
+      };
+    },
+    'Contents is folded': ({ list }: ReturnType<typeof side>) => {
+      const toggle = () =>
+        list
+          .querySelectorAll('.section-toggle')
+          .find((button) => button.textContent === 'Contents')!
+          .click();
+      toggle();
+      return toggle;
+    },
+  };
+
+  for (const [index, [name, hide]] of Object.entries(OUT_OF_SIGHT).entries()) {
+    it(`v${26 + index * 2}: a section gone to while ${name} is in sight when it is shown again`, () => {
+      const left = reading();
+      const { panel, list, active } = left;
+      for (const redraw of [false, true]) {
+        panel.setActive('main.tex', 110);
+        expect(list.inSight(active())).toBe(true);
+        const show = hide(left);
+        panel.setActive('main.tex', 2810);
+        if (redraw) panel.setPaper(paper([document('main', { comments: 2 })]));
+        panel.setActive('main.tex', 2811);
+        show();
+        expect(active().textContent).toContain('Section 28');
+        expect(list.inSight(active())).toBe(true);
+        // Seen once, it does not come back by itself.
+        list.scrollTop = 0;
+        panel.setPaper(paper());
+        panel.setActive('main.tex', 2812);
+        hide(left)();
+        expect(list.scrollTop).toBe(0);
+      }
+    });
+
+    it(`v${27 + index * 2}: nowhere else gone to while ${name}, the list is where it was`, () => {
+      const left = reading();
+      const { panel, list } = left;
+      list.scrollTop = 40;
+      const kept = list.scrollTop;
+      const show = hide(left);
+      panel.setActive('main.tex', 1520);
+      panel.setPaper(paper([document('main', { comments: 1 })]));
+      // Another section, and back.
+      panel.setActive('main.tex', 2810);
+      panel.setActive('main.tex', 1530);
+      show();
+      expect(list.inSight(list.querySelector('.row.active')!)).toBe(false);
+      expect(list.scrollTop).toBe(name === 'Contents is folded' ? 0 : kept);
+    });
+  }
+
+  it('v30: a file opened while the left side is hidden is in sight in Files when it is shown, once', async () => {
+    const left = side();
+    const { panel, tree } = left;
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+    panel.setPaper(paper());
+    panel.show('files');
+    await settled();
+    panel.setActive(FILES[2]!);
+    const hide = () => OUT_OF_SIGHT['the left side is hidden'](left);
+
+    let show = hide();
+    panel.setActive(FILES[25]!);
+    show();
+    expect(tree.inSight(tree.querySelector('.row.active')!)).toBe(true);
+    tree.scrollTop = 0;
+    panel.setPaper(paper());
+    await settled();
+    expect(tree.scrollTop).toBe(0);
+
+    // Another file, and back: nothing to bring into sight.
+    show = hide();
+    panel.setActive(FILES[10]!);
+    panel.setActive(FILES[25]!);
+    show();
+    panel.setPaper(paper());
+    await settled();
+    expect(tree.scrollTop).toBe(0);
   });
 });

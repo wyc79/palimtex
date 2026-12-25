@@ -9,6 +9,7 @@ import {
   type Update,
 } from '@codemirror/collab';
 import { ChangeSet, EditorState, Text } from '@codemirror/state';
+import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigurationService } from '../src/host/vscode/configuration.js';
 import { DocumentRegistry, detectEol } from '../src/host/vscode/documents.js';
@@ -23,6 +24,7 @@ import {
   WorkspaceEdit,
 } from '../src/host/vscode/types.js';
 import type { DocUpdatesParams, OpenTextParams, TabsStateDto } from '../src/shared/protocol.js';
+import { offsetAfter } from '../src/shared/text-edits.js';
 
 let dir: string;
 let registry: DocumentRegistry;
@@ -176,6 +178,92 @@ describe('documents', () => {
     expect(doc.getText()).toBe('mine v2 from an agent\n');
     await registry.revert(doc);
     expect(doc.getText()).toBe('v3\n');
+  });
+});
+
+describe('places of a file while its text is changed and not saved (KF-D125)', () => {
+  /** Ten marked places, whichever line endings; `edit` replaces words between them. */
+  async function marked(eol: string) {
+    const names = Array.from({ length: 10 }, (_, i) => `<${i}>`);
+    const text = names.map((name) => `${name} some words${eol}and more${eol}`).join('');
+    const uri = write(`marked-${eol.length}.tex`, text);
+    const doc = await registry.open(uri);
+    const edit = async (after: number, skip: number, removed: number, words: string) => {
+      const from = doc.getText().indexOf(names[after]!) + names[after]!.length + skip;
+      const next = after < 9 ? doc.getText().indexOf(names[after + 1]!) : doc.getText().length;
+      const replace = new WorkspaceEdit();
+      const at = (offset: number) => doc.positionAt(Math.min(offset, next));
+      replace.replace(uri, new Range(at(from), at(from + removed)), words);
+      await registry.applyEdit(replace);
+    };
+    const places = () => names.map((name) => doc.getText().indexOf(name));
+    return { doc, edit, places };
+  }
+
+  it('is told by every update and by the document, with either line ending', async () => {
+    const change = fc.record({
+      after: fc.nat(9),
+      skip: fc.nat(30),
+      removed: fc.nat(30),
+      words: fc.constantFrom('', 'x', 'more words', 'a line\nand another\n'),
+      save: fc.boolean(),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom('\n', '\r\n'),
+        fc.array(change, { maxLength: 12 }),
+        async (eol, changes) => {
+          const { doc, edit, places } = await marked(eol);
+          let saved = places();
+          let followed = saved;
+          for (const { after, skip, removed, words, save } of changes) {
+            broadcasts.length = 0;
+            await edit(after, skip, removed, words);
+            const updates = broadcasts.flatMap((params) => params.edits);
+            followed = followed.map((place) => offsetAfter(place, updates));
+            expect(followed).toEqual(places());
+            expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
+            if (!save) continue;
+            await registry.save(doc);
+            saved = places();
+          }
+          registry.release(doc);
+          await registry.revert(doc);
+        },
+      ),
+      { numRuns: 60 },
+    );
+  });
+
+  it('is right for the text saved when typing went on while it was written', async () => {
+    const { doc, edit, places } = await marked('\n');
+    await edit(2, 0, 0, 'before saving ');
+    const saved = places();
+    const saving = registry.save(doc);
+    await edit(4, 0, 0, 'while it is written ');
+    await saving;
+    expect(doc.isDirty).toBe(true);
+    expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
+  });
+
+  it('starts again from the saved text when changes are undone or given up', async () => {
+    const { doc, places } = await marked('\n');
+    const saved = places();
+    const text = doc.getText();
+    const all = new Range(0, 0, doc.lineCount, 0);
+    for (const words of ['', text]) {
+      const replace = new WorkspaceEdit();
+      replace.replace(doc.uri, all, words);
+      await registry.applyEdit(replace);
+    }
+    expect(doc.isDirty).toBe(false);
+    const insert = new WorkspaceEdit();
+    insert.insert(doc.uri, new Position(0, 0), 'New ');
+    await registry.applyEdit(insert);
+    expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
+    registry.retain(doc);
+    await registry.revert(doc);
+    expect(saved.map((place) => doc.offsetNow(place))).toEqual(saved);
   });
 });
 

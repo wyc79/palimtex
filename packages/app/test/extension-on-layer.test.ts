@@ -10,9 +10,14 @@ import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
-import { Uri } from '../src/host/vscode/types.js';
+import { Position, Uri, WorkspaceEdit } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
-import { HostMethods, MainMethods, WorkbenchMethods } from '../src/shared/protocol.js';
+import {
+  HostMethods,
+  MainMethods,
+  WorkbenchMethods,
+  type PaperDto,
+} from '../src/shared/protocol.js';
 import {
   dialogAnswers,
   dialogs,
@@ -176,6 +181,29 @@ describe('the extension on the app layer', () => {
     );
     expect(attached.lines.join(attached.eol)).toBe(fs.readFileSync(main.fsPath, 'utf8'));
     expect(services.editors.textEditor(shown!.editorId)?.document.uri.fsPath).toBe(main.fsPath);
+  });
+
+  it('KF-D125 v31: the window is given each section where it is in text not saved yet', async () => {
+    const paper = await workbench.request<PaperDto>(HostMethods.readPaper, { root: folder });
+    const { file } = paper.documents[0]!.contents.find(({ kind }) => kind === 'heading')!;
+    const doc = await services.documents.open(Uri.file(path.join(folder, ...file.split('/'))));
+    const words = '% A line that is not saved.\n';
+    const edit = new WorkspaceEdit();
+    edit.insert(doc.uri, new Position(0, 0), words);
+    await services.documents.applyEdit(edit);
+    // Told with the change itself, for the list as it is; and when the paper is read again.
+    const told = await waitForNote(
+      WorkbenchMethods.docUpdates,
+      ({ uri }) => (uri as { path: string }).path === doc.uri.path,
+    );
+    expect(told.edits).toEqual([[{ at: 0, removed: 0, added: words.length }]]);
+    const again = await workbench.request<PaperDto>(HostMethods.readPaper, { root: folder });
+    const headings = again.documents[0]!.contents.filter(
+      (place) => place.kind === 'heading' && place.file === file,
+    );
+    expect(headings.length).toBeGreaterThan(0);
+    for (const { from } of headings) expect(doc.getText().slice(from)).toMatch(/^\\\w*section/);
+    await services.documents.revert(doc);
   });
 
   it('starts the agent in a terminal on Send to Agent, then types the next request into it', async () => {

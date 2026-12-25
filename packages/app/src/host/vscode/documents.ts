@@ -9,7 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
 import { isMarkdown } from '../../shared/open-with.js';
-import type { DocUpdateDto, DocUpdatesParams } from '../../shared/protocol.js';
+import type { DocUpdateDto, DocUpdatesParams, TextEditDto } from '../../shared/protocol.js';
+import { offsetAfter } from '../../shared/text-edits.js';
 import {
   EndOfLine,
   EventEmitter,
@@ -91,6 +92,13 @@ export interface ChangeEvent {
   reason: undefined;
 }
 
+const editsOf = (changes: readonly ContentChange[]): TextEditDto[] =>
+  changes.map(({ rangeOffset, rangeLength, text }) => ({
+    at: rangeOffset,
+    removed: rangeLength,
+    added: text.length,
+  }));
+
 /** Who wants to hear about a document's updates (the workbench's editors). */
 export interface DocumentClients {
   updates(params: DocUpdatesParams): void;
@@ -110,6 +118,8 @@ export class TextDocumentImpl {
   private doc: Text;
   private cached: string | undefined;
   private savedText: string;
+  /** What was changed since the text was the saved one, one entry for each update. */
+  private unsaved: TextEditDto[][] = [];
   /** Text on disk the last time it was read or written, to tell our own writes apart. */
   private diskText: string;
 
@@ -251,6 +261,8 @@ export class TextDocumentImpl {
     this.doc = changes.apply(this.doc);
     this.cached = undefined;
     this.version++;
+    if (this.isDirty) this.unsaved.push(editsOf(contentChanges));
+    else this.unsaved = [];
     return contentChanges;
   }
 
@@ -259,9 +271,20 @@ export class TextDocumentImpl {
     return new Position(line.number - 1, pos - line.from);
   }
 
-  markSaved(text: string, raw: string): void {
+  /** `updates`: how many of the unsaved ones `text` has (typing goes on while it is written). */
+  markSaved(text: string, raw: string, updates = 0): void {
     this.savedText = text;
     this.diskText = raw;
+    this.unsaved = this.isDirty ? this.unsaved.slice(updates) : [];
+  }
+
+  get unsavedUpdates(): number {
+    return this.unsaved.length;
+  }
+
+  /** Where an offset of the saved text is in the text as it is now. */
+  offsetNow(saved: number): number {
+    return offsetAfter(saved, this.unsaved);
   }
 
   /** The file changed on disk: true when it differs from what we last read or wrote. */
@@ -383,20 +406,22 @@ export class DocumentRegistry {
 
   private applyAuthorityChange(doc: TextDocumentImpl, changes: ChangeSet, clientID: string): void {
     const before = doc.collabVersion;
-    this.applyAndAnnounce(doc, changes);
+    const edits = this.applyAndAnnounce(doc, changes);
     doc.collabVersion++;
     this.clients?.updates({
       uri: uriToDto(doc.uri),
       version: before,
       updates: [{ clientID, changes: changes.toJSON() }],
+      edits: [edits],
     });
   }
 
-  private applyAndAnnounce(doc: TextDocumentImpl, changes: ChangeSet): void {
+  private applyAndAnnounce(doc: TextDocumentImpl, changes: ChangeSet): TextEditDto[] {
     const wasDirty = doc.isDirty;
     const contentChanges = doc.applyChanges(changes);
     this.onDidChange.fire({ document: doc, contentChanges, reason: undefined });
     if (doc.isDirty !== wasDirty) this.clients?.dirty(doc.uri, doc.isDirty);
+    return editsOf(contentChanges);
   }
 
   /** A client's typing: accepted only on the current version (else it rebases and retries). */
@@ -404,22 +429,24 @@ export class DocumentRegistry {
     const doc = this.get(uri);
     if (!doc || version !== doc.collabVersion) return false;
     const accepted: DocUpdateDto[] = [];
+    const edits: TextEditDto[][] = [];
     for (const update of updates) {
       const changes = ChangeSet.fromJSON(update.changes);
-      this.applyAndAnnounce(doc, changes);
+      edits.push(this.applyAndAnnounce(doc, changes));
       doc.collabVersion++;
       accepted.push(update);
     }
-    this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted });
+    this.clients?.updates({ uri: uriToDto(doc.uri), version, updates: accepted, edits });
     return true;
   }
 
   async save(doc: TextDocumentImpl): Promise<boolean> {
     if (doc.isClosed) return false;
     const text = doc.getText();
+    const updates = doc.unsavedUpdates;
     await fs.promises.writeFile(doc.fileName, text, 'utf8');
     const wasDirty = doc.isDirty;
-    doc.markSaved(text, text);
+    doc.markSaved(text, text, updates);
     if (wasDirty) this.clients?.dirty(doc.uri, false);
     this.onDidSave.fire(doc);
     return true;

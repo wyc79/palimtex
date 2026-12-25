@@ -15,8 +15,10 @@ import type {
   PaperPlaceDto,
   PaperVersionDto,
   ProjectFilesDto,
+  TextEditDto,
   UriDto,
 } from '../shared/protocol.js';
+import { offsetAfter } from '../shared/text-edits.js';
 import { native } from './bridge.js';
 import { h, icon, iconButton } from './dom.js';
 import { baseName, count, dayLabel } from './labels.js';
@@ -82,8 +84,10 @@ export class PaperPanel {
   private side: Side = readList(SIDE_KEY)[0] === 'files' ? 'files' : 'paper';
   private paper: PaperDto | undefined;
   private document: string | undefined;
-  private active: { file: string; from?: number } | undefined;
+  private active: { file: string; from?: number; visit?: symbol } | undefined;
   private placeMarked = true;
+  /** The section the person is in (`sectionKey`). */
+  private currentSection: string | undefined;
   /** The section the list was last scrolled to; it is scrolled only for another one (KF D125). */
   private shownSection: string | undefined;
   private unsaved = new Set<string>();
@@ -170,8 +174,14 @@ export class PaperPanel {
     this.files.element.classList.toggle('hidden', side !== 'files');
     this.newFile.classList.toggle('hidden', side !== 'files');
     writeList(SIDE_KEY, [side]);
+    this.reveal();
     if (side === 'files') void this.files.refresh();
-    else this.markActive();
+  }
+
+  /** The list is in sight again: where the person went meanwhile is brought into sight. */
+  reveal(): void {
+    this.files.reveal();
+    this.revealSection();
   }
 
   private get list(): HTMLElement {
@@ -201,26 +211,51 @@ export class PaperPanel {
     this.thumbnails.forget(dirs);
   }
 
-  /** The file shown in the middle (its document's contents are listed), and where in it. */
-  setActive(relPath: string | undefined, from?: number): void {
+  /**
+   * The file shown in the middle (its document's contents are listed), and where in it. `visit` is
+   * the same one while the person only types there, which goes to no other section.
+   */
+  setActive(relPath: string | undefined, from?: number, visit?: symbol): void {
     if (relPath === undefined) return;
     this.files.setActive(relPath);
     this.markPlace(true);
-    if (this.active?.file === relPath && (from === undefined || from === this.active.from)) return;
-    this.active = { file: relPath, from };
+    const { active } = this;
+    const typed = visit !== undefined && visit === active?.visit;
+    if (active?.file === relPath && (from === undefined || from === active.from || typed)) {
+      this.active = { file: relPath, from: from ?? active.from, visit };
+      return;
+    }
+    this.active = { file: relPath, from, visit };
     const owner = this.paper?.documents.find((document) => document.files.includes(relPath));
     if (owner && owner.path !== this.current?.path) {
       this.document = owner.path;
+      this.currentSection = undefined;
       this.shownSection = undefined;
       this.render();
     } else this.markActive();
+  }
+
+  /** A file was changed and not saved: its places move along until the paper is read again. */
+  edited(relPath: string, updates: readonly TextEditDto[][]): void {
+    for (const { contents, figures } of this.paper?.documents ?? []) {
+      for (const place of [...contents, ...figures]) {
+        if (place.file !== relPath) continue;
+        place.from = offsetAfter(place.from, updates);
+        place.to = offsetAfter(place.to, updates);
+      }
+    }
+    for (const { dataset } of this.sections.querySelectorAll<HTMLElement>('.row[data-from]'))
+      if (dataset.file === relPath)
+        dataset.from = String(offsetAfter(Number(dataset.from), updates));
+    if (this.active?.file === relPath && this.active.from !== undefined)
+      this.active.from = offsetAfter(this.active.from, updates);
   }
 
   /** Whether the middle shows the paper, so whether its row is marked. */
   markPlace(marked: boolean): void {
     if (marked === this.placeMarked) return;
     this.placeMarked = marked;
-    this.markActive();
+    this.markActive(true);
   }
 
   setUnsaved(relPaths: readonly string[]): void {
@@ -280,6 +315,7 @@ export class PaperPanel {
           list.classList.toggle('hidden', fold);
           toggle.setAttribute('aria-expanded', String(!fold));
           writeList(FOLDED_KEY, [...this.folded]);
+          this.revealSection();
         },
       },
       label,
@@ -572,30 +608,36 @@ export class PaperPanel {
 
   /**
    * Marks the contents row of the file shown (the place last gone to, else the file's first) and
-   * brings it into sight when it is another section than before. A list drawn again stays where
-   * the person put it, unless no section has been brought into sight yet.
+   * brings it into sight when it is another section than before. `stayed`: the person went nowhere
+   * (the list was drawn again), so a section with another name or place is not another one.
    */
-  private markActive(redrawn = false): void {
+  private markActive(stayed = false): void {
     const { active } = this;
     const rows = [...this.sections.querySelectorAll<HTMLElement>('.row[data-file]')];
     const inFile =
       active && this.placeMarked ? rows.filter((row) => row.dataset.file === active.file) : [];
     const at = active?.from ?? 0;
+    // Without a cursor to go by, a file changed on disk may have the section elsewhere.
+    const same = (candidate: HTMLElement) => sectionKey(candidate, inFile) === this.currentSection;
     const row =
+      (stayed && !active?.visit ? inFile.find(same) : undefined) ??
       [...inFile].reverse().find((candidate) => Number(candidate.dataset.from ?? 0) <= at) ??
       inFile[0];
     for (const other of rows) other.classList.toggle('active', other === row);
-    if (!row || this.side !== 'paper') return;
+    if (!row) return;
     const section = sectionKey(row, inFile);
-    if (section === this.shownSection) return;
-    if (redrawn && this.shownSection !== undefined) {
-      // Offsets lag behind typing, so a redraw may mark a neighbour; only a section that is no
-      // longer listed (renamed, removed) gives way to the one marked now.
-      if (!rows.some((other) => sectionKey(other, inFile) === this.shownSection))
-        this.shownSection = section;
-      return;
-    }
-    this.shownSection = section;
+    if (stayed && this.shownSection !== undefined && this.shownSection === this.currentSection)
+      this.shownSection = section;
+    this.currentSection = section;
+    this.revealSection();
+  }
+
+  /** Bring the section the person is in into sight, once, as soon as the list is. */
+  private revealSection(): void {
+    if (this.currentSection === this.shownSection) return;
+    const row = this.sections.querySelector<HTMLElement>('.row.active');
+    if (!row?.offsetParent) return;
+    this.shownSection = this.currentSection;
     row.scrollIntoView({ block: 'nearest' });
   }
 }
