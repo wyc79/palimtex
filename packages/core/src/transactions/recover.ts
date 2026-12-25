@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  LockError,
   type PalimtexEvent,
   type ProjectedState,
   isProcessAlive,
@@ -16,6 +17,7 @@ import {
   transact,
 } from '../events/index.js';
 import { readEveryHistoryEntry } from '../events/history-files.js';
+import { EXIT_CODES } from '../index.js';
 import { applyRevisionOps } from '../pdf/proposed-changes.js';
 import { type Revision, checkRevisionsAgainstDisk, isActiveRevision } from '../revisions/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -30,6 +32,7 @@ import {
   checkUnsavedBuffers,
   journalPath,
   removeStagedCopies,
+  writeJournal,
 } from './index.js';
 
 /** Why the record of an accept was not acted on; also in the name of the folder it is kept in. */
@@ -94,6 +97,8 @@ interface Target {
  * accept left it. The record is put aside in every case, never deleted. Refuses, changing nothing,
  * while that cannot be told (`RECOVERY_CANNOT_TELL`), the accept may still be running
  * (`ACCEPT_STILL_RUNNING`), or a file to put back has unsaved text (`BLOCKED_UNSAVED_BUFFER`).
+ * Stopped itself, or kept from the history by a lock (`RECOVERY_NOT_FINISHED`), it goes on when run
+ * again.
  */
 export function recoverIncompleteTransaction(root: string): RecoveryResult {
   if (!fs.existsSync(journalPath(root))) return { recovered: false };
@@ -178,6 +183,8 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     );
   }
 
+  const undoing = [...begunBy(journal), process.pid];
+  if (toRestore.length > 0) writeJournal(root, { ...journal, undoing });
   for (const { relPath, backup } of toRestore) {
     const file = fromProjectRel(root, relPath);
     if (backup) writeFileAtomicSync(file, fs.readFileSync(backup));
@@ -187,14 +194,23 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
   // A record by 0.1 does not say where in the history the accept began: the clock does.
   const until = ({ at }: PalimtexEvent, index: number) =>
     start < 0 ? at <= journal.startedAt : index <= start;
-  letSuggestionsWait(root, filesOf(journal), projectState(events.filter(until)));
-  return putAway(root, journal, 'undone', {
+  try {
+    letSuggestionsWait(root, filesOf(journal), projectState(events.filter(until)));
+  } catch (error) {
+    if (!(error instanceof LockError)) throw error;
+    throw new TransactionError(
+      'RECOVERY_NOT_FINISHED',
+      `The files the ${acceptAt(journal)} had changed are as before it again. Its suggestions could not be set to wait yet: another program is writing to the history, or was cut off while it did. Run “palimtex recover” again in a minute.`,
+      EXIT_CODES.LOCK,
+    );
+  }
+  return putAway(root, { ...journal, undoing }, 'undone', {
     recovered: true,
     action: 'rolled_back',
-    message: `The ${acceptAt(journal)} had stopped ${
+    message: `The ${acceptAt(journal)} had stopped half way${
       restoredFiles.length > 0
-        ? `half way and was undone: ${named(restoredFiles)} ${restoredFiles.length === 1 ? 'is' : 'are'} as before it.`
-        : 'before it changed any file.'
+        ? ` and was undone: ${named(restoredFiles)} ${restoredFiles.length === 1 ? 'is' : 'are'} as before it.`
+        : '. The files it was to change are as before it.'
     } Its suggestions were not accepted: accept them again if you still want them.`,
     restoredFiles,
   });
@@ -542,15 +558,20 @@ function putAway(
   };
 }
 
+const begunBy = ({ undoing }: TxJournal): number[] => (Array.isArray(undoing) ? undoing : []);
+
 /**
  * A program stopped while it wrote a file leaves the unfinished copy beside it, named after the
- * file and the program (`writeFileAtomicSync`). Remove those of this accept; a record by 0.1 does
- * not say which program it was.
+ * file and the program (`writeFileAtomicSync`). Remove those of this accept, and of undoing it.
  */
 function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
-  if (journal.pid === undefined) return [];
+  const writers = [journal.pid, ...begunBy(journal)].filter((pid) => pid !== undefined);
   return [...filesOf(journal)].sort().flatMap((relPath) => {
-    const start = `${path.posix.basename(relPath)}.tmp-${journal.pid}-`;
+    const isLeft = (name: string) =>
+      writers.some((pid) => {
+        const start = `${path.posix.basename(relPath)}.tmp-${pid}-`;
+        return name.startsWith(start) && /^[0-9a-f]{8}$/.test(name.slice(start.length));
+      });
     const folder = path.posix.dirname(relPath);
     let names: string[];
     try {
@@ -558,12 +579,10 @@ function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
     } catch {
       return []; // Its folder is gone, and they with it.
     }
-    return names
-      .filter((name) => name.startsWith(start) && /^[0-9a-f]{8}$/.test(name.slice(start.length)))
-      .map((name) => {
-        const left = path.posix.join(folder, name);
-        fs.rmSync(fromProjectRel(root, left), { force: true });
-        return left;
-      });
+    return names.filter(isLeft).map((name) => {
+      const left = path.posix.join(folder, name);
+      fs.rmSync(fromProjectRel(root, left), { force: true });
+      return left;
+    });
   });
 }

@@ -112,6 +112,8 @@ export interface TxJournal {
   historyEnd?: string;
   /** The process accepting. */
   pid?: number;
+  /** Processes that began to undo it: one that was stopped meanwhile leaves unfinished files too. */
+  undoing?: number[];
 }
 
 export interface AcceptRevisionsOptions {
@@ -150,7 +152,7 @@ function removeAcceptRecord(root: string, txId: string): void {
   fs.rmSync(acceptBackupsPath(root, txId), { recursive: true, force: true });
 }
 
-function writeJournal(root: string, journal: TxJournal): void {
+export function writeJournal(root: string, journal: TxJournal): void {
   writeFileAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
 }
 

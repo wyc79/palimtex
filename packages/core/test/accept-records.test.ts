@@ -538,6 +538,37 @@ describe('an accept that stopped half way', () => {
     expect(paperFiles(dir)).toEqual(before);
   });
 
+  it('the history locked meanwhile: the files are put back, the rest once it is free', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    checkRevisionsAgainstDisk(dir);
+    const lock = path.join(stateDir(dir), 'events.lock');
+    // A program that runs: this one.
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    let stopped: unknown;
+    try {
+      recoverIncompleteTransaction(dir);
+    } catch (error) {
+      stopped = error;
+    }
+    expect(stopped).toMatchObject({
+      code: 'RECOVERY_NOT_FINISHED',
+      exitCode: 3,
+      message: expect.stringMatching(
+        /are as before it again\. .* Run “palimtex recover” again/,
+      ) as string,
+    });
+    expect(paperFiles(dir)).toEqual(before);
+    fs.rmSync(lock);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({
+      action: 'rolled_back',
+      restoredFiles: [],
+      message: expect.stringMatching(/The files it was to change are as before it\./) as string,
+    });
+    expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+  });
+
   it('while writing a file: its unfinished copies go, and nothing else beside them', () => {
     for (const typed of [false, true]) {
       const { dir, ids } = newPaper();
@@ -565,6 +596,30 @@ describe('an accept that stopped half way', () => {
       expect([...own, ...others].filter((rel) => fs.existsSync(path.join(dir, rel)))).toEqual(
         others,
       );
+    }
+  });
+
+  it('undone by a program that was stopped too: what both left goes, whoever recorded it', () => {
+    for (const from of ['this version', '0.1'] as const) {
+      const { dir, ids } = newPaper();
+      const before = paperFiles(dir);
+      stopAccept(dir, ids, 'sources_applied');
+      if (from === '0.1') asWrittenBy01(dir);
+      // Looked at half way, so that undoing it has to write to the history: locked, it stops there.
+      checkRevisionsAgainstDisk(dir);
+      const lock = path.join(stateDir(dir), 'events.lock');
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+      expect(() => recoverIncompleteTransaction(dir)).toThrowError(/again in a minute/);
+      fs.rmSync(lock);
+      const { undoing } = readRecord(dir);
+      expect(undoing).toEqual([process.pid]);
+      const left = `${INTRO}.tmp-${process.pid}-0a1b2c3d`;
+      fs.writeFileSync(path.join(dir, left), 'half of a fi');
+      expect(recoverIncompleteTransaction(dir)).toMatchObject({
+        action: 'rolled_back',
+        removedTemporaryFiles: [left],
+      });
+      expect(paperFiles(dir)).toEqual(before);
     }
   });
 

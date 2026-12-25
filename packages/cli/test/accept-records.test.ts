@@ -208,7 +208,7 @@ describe('palimtex recover', () => {
       expect(undone.message).toMatch(
         step === 'sources_applied'
           ? /had stopped half way and was undone: sections\/introduction\.tex and sections\/methods\.tex are as before it\. Its suggestions were not accepted/
-          : /had stopped before it changed any file\. Its suggestions were not accepted/,
+          : /had stopped half way\. The files it was to change are as before it\. Its suggestions were not accepted/,
       );
       expect(paperFiles(dir)).toEqual(before);
     }
