@@ -8,6 +8,7 @@
  */
 
 import { takeEditKey } from '../shared/edit-keys.js';
+import { keepFocusWithin } from './keep-focus.js';
 
 interface ControlMessage {
   __palimtex: true;
@@ -57,6 +58,7 @@ interface VsCodeApi {
     },
   };
   window.acquireVsCodeApi = () => api;
+  keepFocusWithin(window);
 
   // First listener on window: control messages stop here; the host's messages are passed on.
   window.addEventListener(

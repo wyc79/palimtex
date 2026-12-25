@@ -47,6 +47,7 @@ import {
   type AgentAsk,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
+import { keepFocusWithin } from '../src/webview/keep-focus.js';
 import { CommandService, ContextKeys, KeybindingService } from '../src/workbench/commands.js';
 import { editorKeys } from '../src/workbench/editor-keys.js';
 import { fittedWidths, startState } from '../src/workbench/layout.js';
@@ -1062,6 +1063,86 @@ describe('KF-D133 "I don\'t think Command Z now works" (the basic keys, each whe
       expect([back, run(back)]).toEqual([back, true]);
       expect(state.doc.toString()).toBe('Words more.');
     }
+  });
+
+  describe('a view drawn again while the person types elsewhere', () => {
+    /** A view's page in its frame: focusing anything in it takes the window's focus there. */
+    function viewPage() {
+      const listeners: Record<string, (() => void)[]> = {};
+      const page = { focused: true, active: 'nothing' };
+      const happens = (name: string) => {
+        for (const listener of listeners[name] ?? []) listener();
+      };
+      class HTMLElement {
+        isConnected = true;
+        constructor(readonly name: string) {}
+        focus() {
+          page.focused = true;
+          page.active = this.name;
+        }
+      }
+      keepFocusWithin({
+        HTMLElement,
+        document: { hasFocus: () => page.focused },
+        addEventListener: (name: string, listener: () => void) =>
+          (listeners[name] ??= []).push(listener),
+      } as never);
+      const comeBack = () => {
+        page.focused = true;
+        happens('focus');
+      };
+      const leave = () => {
+        page.focused = false;
+        happens('blur');
+      };
+      return { page, happens, comeBack, leave, element: (name: string) => new HTMLElement(name) };
+    }
+
+    it('v32: a comment left half typed does not take the letters typed in Source, and has the cursor again later', () => {
+      const { page, happens, comeBack, leave, element } = viewPage();
+      happens('mousedown');
+      element('the comment box').focus();
+      expect(page.active).toBe('the comment box');
+      leave(); // Source was clicked, and each letter there draws the view again.
+      element('the text').focus();
+      element('the comment box, drawn again').focus();
+      expect(page).toEqual({ focused: false, active: 'the comment box' });
+      comeBack();
+      expect(page).toEqual({ focused: true, active: 'the comment box, drawn again' });
+    });
+
+    it('v33: what is gone by then, or was given up, is not focused later', () => {
+      const { page, comeBack, leave, element } = viewPage();
+      element('the text').focus();
+      leave();
+      const gone = element('a box since closed');
+      gone.focus();
+      gone.isConnected = false;
+      comeBack();
+      expect(page.active).toBe('the text');
+      element('another box').focus();
+      comeBack();
+      expect(page.active).toBe('another box');
+    });
+
+    it('v34: a click in the view gives it the cursor at once, before the window knows', () => {
+      const { page, happens, leave, element } = viewPage();
+      leave();
+      happens('mousedown');
+      element('the text').focus();
+      expect(page).toEqual({ focused: true, active: 'the text' });
+      // A click that focused nothing does not count for long.
+      vi.useFakeTimers();
+      try {
+        leave();
+        happens('mousedown');
+        vi.advanceTimersByTime(1500);
+        element('the comment box').focus();
+        expect(page.focused).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('⌘S whichever view is shown', () => {

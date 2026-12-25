@@ -38,7 +38,7 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `platform/posix.ts`: macOS and Linux: the login shell's environment (`parseEnvOutput`), shell, TeX and CLI folders, Mac title bar
 - `platform/apps.ts`: opening a file in another app: what macOS lists for it (`macAppsFor`, `usableApps`), Windows' own question
 - `platform/win32.ts`: Windows: PowerShell, MiKTeX and TeX Live folders, title bar overlay
-- `webview/bootstrap.ts`: first script of every webview page: `acquireVsCodeApi`, host messages as `message` events, undo and redo keys kept in the page's text boxes (D133), other unhandled shortcuts and right-clicks and focus to the workbench, find in this page only (`window.find`), theme classes
+- `webview/bootstrap.ts`: first script of every webview page: `acquireVsCodeApi`, host messages as `message` events, undo and redo keys kept in the page's text boxes (D133), other unhandled shortcuts and right-clicks and focus to the workbench, find in this page only (`window.find`), theme classes; `webview/keep-focus.ts`: `keepFocusWithin`: a page drawn again behind what the person is in does not take the focus (D133)
 - `webview/theme.css`: the app's look of the extension's pages, put before each page's own styles: the `--vscode-*` variables in the window's colours, light and dark, VS Code's default webview styles, then each page restyled by its `data-action`, `data-group` and `data-info` names (controls shown elsewhere in the window are hidden, KF D55, D56); it sets `--ptx-look: calm`, on which the review list and the PDF's marks and boxes draw their quieter look (KF D58); VS Code's look of the pages does not change
 
 ## Depends on / used by
