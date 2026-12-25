@@ -64,21 +64,25 @@ function sharedParts(
     .filter(([part, from]) => from >= 0 && (here.get(part) ?? -1) >= 0)
     .map(([part, from]): [number, number, number] => [from, here.get(part)!, part.length])
     .sort((a, b) => a[0] - b[0]);
-  // The longest run of them that is in order in `after` too.
-  const ends: number[] = [];
+  // The run of them that is in order in `after` too, with the most text in it.
+  const ends: Array<{ i: number; weight: number }> = [];
   const previous = new Map<number, number>();
-  pairs.forEach(([, to], i) => {
+  pairs.forEach(([, to, length], i) => {
     let [low, high] = [0, ends.length];
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (pairs[ends[middle]!]![1] < to) low = middle + 1;
+      if (pairs[ends[middle]!.i]![1] < to) low = middle + 1;
       else high = middle;
     }
-    if (low > 0) previous.set(i, ends[low - 1]!);
-    ends[low] = i;
+    const before = ends[low - 1];
+    if (before) previous.set(i, before.i);
+    const weight = (before?.weight ?? 0) + length;
+    let end = low;
+    while (end < ends.length && ends[end]!.weight <= weight) end += 1;
+    ends.splice(low, end - low, { i, weight });
   });
   const run: Array<[number, number, number]> = [];
-  for (let i = ends.at(-1); i !== undefined; i = previous.get(i)) run.unshift(pairs[i]!);
+  for (let i = ends.at(-1)?.i; i !== undefined; i = previous.get(i)) run.unshift(pairs[i]!);
   return run;
 }
 

@@ -312,6 +312,30 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     }
   });
 
+  it('v95: ⌘Z after a co-author moved an equation past one’s paragraph takes back one’s own word, not theirs', async () => {
+    const equation = '\\begin{equation}\n  y = a x + b\n\\end{equation}';
+    const own = 'The slow kettle boiled over at noon, and nobody in the station had seen it do so.';
+    const parts = (...middle: string[]) =>
+      ['We timed every cup.', ...middle, 'That is all.', ''].join('\n\n');
+    for (const [i, next] of ['The first cup was cold.', 'Nobody drank it.'].entries()) {
+      const paper = await source(`${i}-${name}`, parts(equation, own, 'Nobody drank it.'));
+      paper.type('timed', 'clocked');
+      await paper.save();
+      paper.type('slow', 'first');
+      await paper.save();
+      const pulled = (words: string) =>
+        parts(own.replace('slow', words), equation, next).replace('timed', 'clocked');
+      await paper.others(() =>
+        fs.writeFileSync(path.join(folder, `${i}-${name}`), pulled('first')),
+      );
+      paper.press('Mod-z');
+      await paper.save();
+      expect(paper.onDisk()).toBe(pulled('slow'));
+      paper.press('Mod-z');
+      expect(paper.text()).toBe(pulled('slow').replace('clocked', 'timed'));
+    }
+  });
+
   it('v51: what is typed after ⌘Z is one change, with nothing to bring back', async () => {
     const paper = await source(name);
     paper.type('slow', 'old');

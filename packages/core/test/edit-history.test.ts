@@ -380,6 +380,36 @@ describe('EditHistory (KF D133)', () => {
     }
   });
 
+  it('takes back one’s own word after a block was moved past its paragraph', () => {
+    const OWN = 'The slow kettle boiled over at noon, and nobody in the station had seen it do so.';
+    const blocks = [
+      '\\begin{equation}\n  y = a x + b\n\\end{equation}',
+      '\\begin{figure}\n  \\centering\n  \\caption{The kettle.}\n\\end{figure}',
+      '\\begin{itemize}\n  \\item One pot\n  \\item Two pans\n\\end{itemize}',
+    ];
+    const paper = (...parts: string[]) => ['We timed every cup.', ...parts, 'That is all.', ''];
+    for (const block of blocks) {
+      for (const [next, then] of [
+        ['Nobody drank it.', 'The first cup was cold.'],
+        ['Nobody drank it.', 'Nobody drank it.'],
+      ] as const) {
+        for (const isDown of [true, false]) {
+          const at = (own: string, isMoved: boolean, last: string) =>
+            paper(...(isMoved === isDown ? [own, block] : [block, own]), last).join('\n\n');
+          const view = new Paper(at(OWN, false, next));
+          view.change(view.text.replace('every cup', 'each cup'));
+          view.change(view.text.replace('slow', 'first'));
+          const pulled = at(OWN.replace('slow', 'first'), true, then);
+          view.elsewhere(pulled.replace('every cup', 'each cup'));
+          expect(view.undo()).toBe(true);
+          expect(view.text).toBe(at(OWN, true, then).replace('every cup', 'each cup'));
+          expect(view.undo()).toBe(true);
+          expect(view.text).toBe(at(OWN, true, then));
+        }
+      }
+    }
+  });
+
   it('drops a step that came to nothing: a letter typed and struck, a word typed over itself', () => {
     const paper = new Paper('One slow kettle.');
     paper.change('One old kettle.');
