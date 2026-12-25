@@ -210,7 +210,7 @@ describe('palimtex recover', () => {
       expect(undone).toMatchObject({ recovered: true, action: 'rolled_back' });
       expect(undone.message).toMatch(
         step === 'sources_applied'
-          ? /had stopped half way and was undone\. sections\/introduction\.tex and sections\/methods\.tex are as before it\. Its suggestions were not accepted.* What was in the files just before undoing it is kept in palimtex\/state\/unused-accept-records\/[\d-]+-undone\/just-before-undoing\.$/
+          ? /had stopped half way and was undone\. sections\/introduction\.tex and sections\/methods\.tex are as before it\. Its suggestions were not accepted.* What was in the files just before undoing it is kept in palimtex\/state\/unused-accept-records\/[\d-]+-undone(-\d+)?\/just-before-undoing\.$/
           : /had stopped half way\. The files it was to change are as before it\. Its suggestions were not accepted/,
       );
       expect(paperFiles(dir)).toEqual(before);
