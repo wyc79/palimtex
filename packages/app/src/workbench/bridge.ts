@@ -14,6 +14,7 @@ import {
 import { RpcEndpoint, type RpcMessage } from '../shared/rpc.js';
 
 interface PreloadBridge {
+  closeWaits(): void;
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
   on(channel: string, listener: (...args: unknown[]) => void): () => void;
   connectHost(): void;
@@ -66,6 +67,8 @@ export const native = {
     window.palimtex.invoke(IpcChannels.openNote, relPath, app) as Promise<string | undefined>,
   setDocumentEdited: (edited: boolean) =>
     window.palimtex.invoke(IpcChannels.setDocumentEdited, edited) as Promise<void>,
+  /** The window is held open only until a file is saved: nobody is to be asked about it. */
+  closeWaits: () => window.palimtex.closeWaits(),
   messageBox: (params: MessageBoxParams) =>
     window.palimtex.invoke(IpcChannels.messageBox, params) as Promise<number>,
   /** Save All as the window closes left a file unsaved: the window stays, and so does the app. */

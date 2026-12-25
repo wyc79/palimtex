@@ -145,6 +145,7 @@ function openWindow(folder: string | undefined, newPaper = false): ProjectWindow
       bounds: store.bounds,
       onBoundsChanged: (bounds) => store.setBounds(bounds),
       onCloseAnswer: (answer) => quitting.answered(win, answer),
+      onFinishing: (work) => quitting.finishes(work),
       log,
     },
     newPaper,
@@ -397,6 +398,10 @@ function registerIpc(): void {
   ipcMain.handle(IpcChannels.setDocumentEdited, (event, edited: boolean) =>
     sender(event)?.window.setDocumentEdited(edited),
   );
+  ipcMain.on(IpcChannels.closeWaits, (event) => {
+    sender(event)?.closeWaits();
+    event.returnValue = true;
+  });
   ipcMain.handle(IpcChannels.closeNotSaved, (event) => {
     const win = sender(event);
     if (win) quitting.notSaved(win);
@@ -438,6 +443,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', () => quitting.begin());
+  app.on('will-quit', (event) => {
+    if (!quitting.mayEnd()) event.preventDefault();
+  });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();

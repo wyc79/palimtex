@@ -574,9 +574,15 @@ async function start(): Promise<void> {
 
   let closingAfterSave = false;
   window.addEventListener('beforeunload', (event) => {
-    if (closingAfterSave || editors.dirtyUris().length === 0) return;
+    const isSaving = editors.beingSaved.has();
+    if (!isSaving && (closingAfterSave || editors.dirtyUris().length === 0)) return;
     event.preventDefault();
     event.returnValue = false;
+    if (!isSaving) return;
+    // Nothing to ask about yet: once the file is saved, the window closes, or asks then.
+    closingAfterSave = false;
+    native.closeWaits();
+    void editors.beingSaved.done().then(() => window.close());
   });
 
   async function webviewMenu(
@@ -859,7 +865,10 @@ async function start(): Promise<void> {
       agent.open('accounts');
     },
     'workbench.action.output.toggleOutput': () => side.toggleTab('output'),
-    'workbench.action.reloadWindow': () => location.reload(),
+    'workbench.action.reloadWindow': async () => {
+      await editors.beingSaved.done();
+      location.reload();
+    },
     'workbench.view.explorer': () => {
       layout.setVisible('sidebar', true);
       panel?.focus();
@@ -869,6 +878,7 @@ async function start(): Promise<void> {
       showView(String(viewId), Boolean(preserveFocus)),
     'palimtex.app.saveAllAndClose': async () => {
       await editors.saveAll();
+      await editors.beingSaved.done();
       if (editors.dirtyUris().length === 0) {
         closingAfterSave = true;
         window.close();

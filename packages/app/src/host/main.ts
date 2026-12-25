@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import {
+  HostControlMethods,
   HostMethods,
   WorkbenchMethods,
   type HostInitParams,
@@ -53,6 +54,7 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   const folder = init.folders[0]?.path;
   provideVscodeModule(api);
   registerWorkbenchHandlers(workbench, services);
+  main.handle(HostControlMethods.finish, () => services.documents.finish());
   const agent = setUpAgent(init, workbench, main, services);
   process.on('exit', () => agent?.dispose());
   // A closing window ends this process with a signal, which Node alone takes without `exit`.
