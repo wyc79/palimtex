@@ -14,6 +14,9 @@ export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
 export type EditorCommandName = 'toggleBold' | 'toggleItalic' | 'toggleUnderline' | 'undo' | 'redo';
 
+/** Why a suggestion is rejected when its words are taken out of the text where it was typed. */
+export const TAKEN_OUT_REASON = 'Reverted in Suggesting mode';
+
 export type SuggestSyncAction =
   | {
       action: 'propose';
@@ -64,6 +67,11 @@ export type HostToWebviewMessage =
       type: 'document.load';
       relPath: string;
       text: string;
+      /**
+       * The last of this view's `edit.applyOps` the text was made after (applied or refused): a
+       * text from before a later one is on its way back, and is not shown over it (KF D133).
+       */
+      editId?: number;
       baseSha256: string;
       mode: EditorMode;
       viewMode: ViewMode;
@@ -169,7 +177,8 @@ export type WebviewToHostMessage =
   | DocDraftsToHostMessage
   | { type: 'mode.changed'; mode: EditorMode }
   | { type: 'viewMode.changed'; viewMode: ViewMode }
-  | { type: 'edit.applyOps'; ops: SourceOp[] }
+  /** Edits of the file itself (Editing), each made on the text as the one before left it. */
+  | { type: 'edit.applyOps'; ops: SourceOp[]; editId?: number }
   | {
       type: 'suggest.propose';
       batchName: string;

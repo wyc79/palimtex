@@ -5,12 +5,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createComment, readCurrentState, requestAgent } from '@palimtex/core';
+import { applyOps, createComment, makeOp, readCurrentState, requestAgent } from '@palimtex/core';
 import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
-import { Uri } from '../src/host/vscode/types.js';
+import { Uri, uriToDto } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
 import { HostMethods, MainMethods, WorkbenchMethods } from '../src/shared/protocol.js';
 import {
@@ -158,6 +158,49 @@ describe('the extension on the app layer', () => {
     expect(await modeOf('sections/methods.tex', 'editing')).toBe('editing');
     expect(await modeOf('sections/results.tex')).toBe('suggesting');
   });
+
+  it('KF-D133 v20: edits typed in Editing are applied in turn, and the text sent back says which it has', async () => {
+    fs.writeFileSync(path.join(folder, 'typed.tex'), 'The slow kettle boiled.\n');
+    const uri = Uri.file(path.join(folder, 'typed.tex'));
+    await workbench.request(HostMethods.openEditor, { uri: uriToDto(uri) });
+    const { id } = (await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) =>
+        (p.placement as { customEditorUri?: { path: string } }).customEditorUri?.path === uri.path,
+    )) as { id: string };
+    const send = (message: unknown) =>
+      workbench.notify(HostMethods.webviewMessage, { id, message });
+    type Load = { type: string; text: string; editId?: number };
+    const loads = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => n.params.message as Load)
+        .filter((message) => message.type === 'document.load');
+    const edited = async (editId: number) => {
+      await vi.waitFor(() => expect(loads().at(-1)?.editId).toBe(editId), 10_000);
+      return loads().at(-1)!.text;
+    };
+    send({ type: 'ready' });
+    await vi.waitFor(() => expect(loads()).toHaveLength(1), 10_000);
+    send({ type: 'mode.changed', mode: 'editing' });
+
+    // Three letters, each on the text the one before leaves, sent without waiting.
+    let text = 'The slow kettle boiled.\n';
+    for (const [i, letter] of [...'red'].entries()) {
+      const at = 'The slow '.length + i;
+      const op = makeOp(text, 'typed.tex', at, at, letter, 'insert');
+      send({ type: 'edit.applyOps', ops: [op], editId: i + 1 });
+      text = applyOps(text, [op]);
+    }
+    expect(await edited(3)).toBe('The slow redkettle boiled.\n');
+    expect(messages.filter(({ severity }) => severity === 'error')).toEqual([]);
+
+    // One that does not fit is refused aloud, and the view gets the text as it is.
+    const lost = makeOp('Another text altogether.\n', 'typed.tex', 0, 7, 'One', 'replace');
+    send({ type: 'edit.applyOps', ops: [lost], editId: 4 });
+    expect(await edited(4)).toBe('The slow redkettle boiled.\n');
+    expect(messages.at(-1)).toMatchObject({ severity: 'error' });
+  }, 60_000);
 
   it('opens the source as a text editor on the same document', async () => {
     const main = Uri.file(path.join(folder, 'main.tex'));

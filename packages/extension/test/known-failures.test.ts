@@ -5775,6 +5775,58 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     return { page, list, send: (msg: unknown) => page.send(msg as never) };
   }
 
+  it('KF-D133 v19: a suggestion of one’s own taken back in the text is in no list, one turned down is', async () => {
+    appAgent(true);
+    const { dir, sidebar } = sendable();
+    const reverted = 'Reverted in Suggesting mode';
+    // Typed and taken back with ⌘Z once it was stored; then again, with more typed in between.
+    rejectRevision(dir, HUMAN, typed(dir, 'Error rates by shift', 'Error rates'), reverted);
+    const more = (id: string, find: string, replacement: string) => {
+      const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+      const from = text.indexOf(find);
+      const op = makeOp(text, FINDINGS, from, from + find.length, replacement, 'replace');
+      const { revisions } = supersedeRevisions(
+        dir,
+        HUMAN,
+        [id],
+        {
+          batchName: 'Typing',
+          origin: 'manual_suggesting',
+          revisions: [{ sourceOps: [op], explanation: 'Typed' }],
+        },
+        'Updated in Suggesting mode',
+      );
+      return revisions[0]!.revisionId;
+    };
+    const longer = more(typed(dir, 'by shift', 'by shifts'), 'by shift', 'by all shifts');
+    rejectRevision(dir, HUMAN, longer, reverted);
+    // Turned down: the person's own with Reject, the agent's with Reject, and the agent's by
+    // taking its words out of the text, changed first or not.
+    const down = [
+      [typed(dir, 'second layout', 'last layout'), undefined],
+      [typed(dir, 'second layout', 'new layout', agent), undefined],
+      [typed(dir, 'second layout', 'next layout', agent), reverted],
+      [
+        more(typed(dir, 'second layout', 'best layout', agent), 'second layout', 'good layout'),
+        reverted,
+      ],
+    ] as const;
+    for (const [id, reason] of down) rejectRevision(dir, HUMAN, id, reason);
+    const { list } = await historyPage(sidebar, dir);
+    const ids = down.map(([id]) => id);
+    expect(
+      list()
+        .map((item) => item.revisionId)
+        .sort(),
+    ).toEqual([...ids].sort());
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    const shown = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1);
+    const resolved = (shown as { snapshot: SidebarSnapshot }).snapshot.historicalRevisions
+      .filter((rev) => rev.status === 'rejected')
+      .map((rev) => rev.revisionId);
+    expect(resolved.sort()).toEqual([...ids].sort());
+  });
+
   it('KF-D118 v11: the History page lists what was accepted and rejected, newest first, with who and where', async () => {
     appAgent(true);
     const { dir, sidebar } = sendable();

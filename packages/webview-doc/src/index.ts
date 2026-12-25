@@ -1,4 +1,5 @@
 export {
+  TAKEN_OUT_REASON,
   type DocDraftsToHostMessage,
   type DocDraftsToWebviewMessage,
   type EditorCommandName,
@@ -39,7 +40,9 @@ export {
   isHydratableInlineRevision,
   patchRevisionIdsOnMarks,
   planSuggestingSync,
+  redrawKeepingHistory,
   rewriteSuggestingTransaction,
+  runHistory,
   trackChangesMetaKey,
   trackChangesPatchMetaKey,
   type ExtractedTrackedRun,

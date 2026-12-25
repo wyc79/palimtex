@@ -1,6 +1,7 @@
+import { redo, undo } from 'prosemirror-history';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
-import { ReplaceStep } from 'prosemirror-transform';
+import { RemoveMarkStep, ReplaceStep, Step } from 'prosemirror-transform';
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
 import {
   isChangingRevision,
@@ -20,7 +21,7 @@ import {
   serIdxToOrigOffset,
   serializeBlockNode,
 } from './projection.js';
-import type { SuggestSyncAction } from './protocol.js';
+import { TAKEN_OUT_REASON, type SuggestSyncAction } from './protocol.js';
 import { palimtexSchema } from './schema.js';
 import { isDisplayEquationLatex } from './structural-decorations.js';
 
@@ -952,7 +953,7 @@ export function planSuggestingSync(
       syncOps.push({
         action: 'reject',
         revisionId: revId,
-        reason: 'Reverted in Suggesting mode',
+        reason: TAKEN_OUT_REASON,
       });
     }
   }
@@ -1113,4 +1114,116 @@ export function patchRevisionIdsOnMarks(
     }
   }
   return tr;
+}
+
+const isPendingMark = (mark: Mark): boolean =>
+  mark.type.name === 'pending_insert' || mark.type.name === 'pending_delete';
+
+/** A step's own steps: ProseMirror keeps the inverse of some mark changes as a set of them. */
+function singleSteps(step: Step): Step[] {
+  const { steps } = step.toJSON() as { steps?: unknown[] };
+  return steps ? steps.map((one) => Step.fromJSON(palimtexSchema, one)) : [step];
+}
+
+/**
+ * Marks an undo or redo was to take off and did not know any more: words struck (or put in) get
+ * their suggestion's number once it is stored, which the recorded step does not have.
+ */
+function marksLeft(recorded: Transaction): Array<{ from: number; to: number; mark: Mark }> {
+  const left: Array<{ from: number; to: number; mark: Mark }> = [];
+  recorded.steps.forEach((recordedStep, i) => {
+    const after = recorded.mapping.slice(i + 1);
+    for (const step of singleSteps(recordedStep)) {
+      if (!(step instanceof RemoveMarkStep) || !isPendingMark(step.mark)) continue;
+      recorded.docs[i]!.nodesBetween(step.from, step.to, (node, pos) => {
+        const mark = node.isInline ? step.mark.type.isInSet(node.marks) : undefined;
+        if (!mark || mark.eq(step.mark)) return;
+        const from = after.map(Math.max(step.from, pos), 1);
+        const to = after.map(Math.min(step.to, pos + node.nodeSize), -1);
+        if (from < to) left.push({ from, to, mark });
+      });
+    }
+  });
+  return left;
+}
+
+/**
+ * Undo or redo in Suggesting (KF D133): one change that shows. One that is gone already (its
+ * suggestion was settled elsewhere) is passed over.
+ */
+export function runHistory(
+  step: 'undo' | 'redo',
+  getState: () => EditorState,
+  dispatch: (tr: Transaction) => void,
+): void {
+  const command = step === 'undo' ? undo : redo;
+  for (;;) {
+    const { doc } = getState();
+    const done = command(getState(), (recorded) => {
+      dispatch(recorded);
+      const left = marksLeft(recorded);
+      if (left.length === 0) return;
+      // Part of the same undo, for the history too.
+      const { tr } = getState();
+      for (const { from, to, mark } of left) tr.removeMark(from, to, mark);
+      dispatch(tr.setMeta('appendedTransaction', recorded).setMeta(trackChangesMetaKey, true));
+    });
+    if (!done || !getState().doc.eq(doc)) return;
+  }
+}
+
+/**
+ * The step from the text as it stands to `doc`, the same file drawn again (a suggestion came in,
+ * or was settled in the review list), outside undo's history and without losing it: only what
+ * differs is replaced, so changes made elsewhere in the text can still be taken back. Null when
+ * that cannot give exactly `doc`.
+ */
+export function redrawKeepingHistory(state: EditorState, doc: PMNode): Transaction | null {
+  const old = state.doc;
+  const tr = state.tr.setMeta('addToHistory', false).setMeta(trackChangesMetaKey, true);
+  const shorter = Math.min(old.childCount, doc.childCount);
+  let start = 0;
+  while (start < shorter && old.child(start).eq(doc.child(start))) start += 1;
+  let end = 0;
+  while (
+    end < shorter - start &&
+    old.child(old.childCount - 1 - end).eq(doc.child(doc.childCount - 1 - end))
+  )
+    end += 1;
+  const from = blockStart(old, start);
+  const paired = old.childCount === doc.childCount;
+  if (!paired) {
+    const blocks: PMNode[] = [];
+    for (let i = start; i < doc.childCount - end; i++) blocks.push(doc.child(i));
+    tr.replaceWith(from, blockStart(old, old.childCount - end), blocks);
+  } else {
+    // From the last block back, so the places before stay as they are.
+    for (let i = old.childCount - end - 1, pos = blockStart(old, i); i >= start; i--) {
+      redrawBlock(tr, pos, old.child(i), doc.child(i));
+      if (i > start) pos -= old.child(i - 1).nodeSize;
+    }
+  }
+  return tr.doc.eq(doc) ? tr : null;
+}
+
+const blockStart = (doc: PMNode, index: number): number => {
+  let pos = 0;
+  for (let i = 0; i < index; i++) pos += doc.child(i).nodeSize;
+  return pos;
+};
+
+function redrawBlock(tr: Transaction, pos: number, old: PMNode, next: PMNode): void {
+  if (old.eq(next)) return;
+  const from =
+    old.sameMarkup(next) && old.isTextblock ? old.content.findDiffStart(next.content) : null;
+  if (from === null) {
+    tr.replaceWith(pos, pos + old.nodeSize, next);
+    return;
+  }
+  const ends = old.content.findDiffEnd(next.content)!;
+  // Words repeated at the change can make the ends pass its start.
+  const past = Math.max(0, from - Math.min(ends.a, ends.b));
+  // Taken out, then put in: what was typed there and is drawn otherwise now is not undone.
+  tr.delete(pos + 1 + from, pos + 1 + ends.a + past);
+  tr.insert(pos + 1 + from, next.content.cut(from, ends.b + past));
 }

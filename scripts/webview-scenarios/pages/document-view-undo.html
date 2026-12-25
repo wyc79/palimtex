@@ -1,0 +1,208 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        propose,
+        stateUpdate,
+        deliver,
+        settleHost,
+        visible,
+        editor,
+        loadDoc,
+        caretIn,
+        type,
+        activeOn,
+        text,
+      } from './suggesting-host.js';
+
+      await wait(300);
+      // The basic keys in Suggesting (KF D133): a change is taken back also once the host has
+      // stored it, which gives its words the suggestion's number.
+      const select = async (words) => {
+        await caretIn(words, 0);
+        getSelection().modify('extend', 'forward', 'character');
+        for (let i = 1; i < words.length; i++)
+          getSelection().modify('extend', 'forward', 'character');
+        await wait(60);
+        check(getSelection().toString() === words, `selected ${getSelection()}`);
+      };
+      /** Press a key with ⌘ (Ctrl elsewhere) in the text; false when it was left to the window. */
+      const press = async (key, shift = false) => {
+        const mac = /Mac/.test(navigator.platform);
+        const event = new KeyboardEvent('keydown', {
+          key,
+          code: `Key${key.toUpperCase()}`,
+          keyCode: key.toUpperCase().charCodeAt(0),
+          metaKey: mac,
+          ctrlKey: !mac,
+          shiftKey: shift,
+          bubbles: true,
+          cancelable: true,
+        });
+        editor().dispatchEvent(event);
+        await wait(40);
+        return event.defaultPrevented;
+      };
+      /** The first paragraph with what is struck in [-…-] and what is put in in {+…+}. */
+      const drawn = () => {
+        const copy = editor().querySelector('p').cloneNode(true);
+        for (const el of copy.querySelectorAll('.palimtex-rev-del')) {
+          if (el.textContent) el.textContent = `[-${el.textContent}-]`;
+        }
+        for (const el of copy.querySelectorAll('.palimtex-rev-ins'))
+          el.textContent = `{+${el.textContent}+}`;
+        return copy.textContent.replace(/\+\}\{\+/g, '').replace(/-\]\[-/g, '');
+      };
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const FIRST = 'The first layout cut the wait in half.';
+
+      scenario(
+        'KF-D133 v11: ⌘Z gives back words struck out, once they are stored too',
+        async () => {
+          await loadDoc('d133-v11.tex', text);
+          await select('first ');
+          document.execCommand('delete');
+          await settleHost();
+          isDrawn('The [-first -]layout cut the wait in half.', 'struck and stored');
+          check(await press('z'), '⌘Z was left to the menu');
+          isDrawn(FIRST, 'after ⌘Z');
+          await settleHost();
+          isDrawn(FIRST, 'after ⌘Z, once the host knows');
+          check(activeOn('d133-v11.tex').length === 0, 'a suggestion is still open');
+          await press('y');
+          isDrawn('The [-first -]layout cut the wait in half.', 'after ⌘Y');
+          await settleHost();
+          check(activeOn('d133-v11.tex').length === 1, 'not suggested again');
+          await press('z');
+          await press('z', true);
+          isDrawn('The [-first -]layout cut the wait in half.', 'after ⇧⌘Z');
+        },
+      );
+
+      scenario('KF-D133 v12: ⌘Z takes back words typed over others whole', async () => {
+        await loadDoc('d133-v12.tex', text);
+        await select('first');
+        await type('last');
+        await settleHost();
+        isDrawn('The [-first-]{+last+} layout cut the wait in half.', 'typed over and stored');
+        await press('z');
+        isDrawn(FIRST, 'after ⌘Z');
+        await settleHost();
+        isDrawn(FIRST, 'after ⌘Z, once the host knows');
+        check(activeOn('d133-v12.tex').length === 0, 'a suggestion is still open');
+      });
+
+      scenario(
+        'KF-D133 v13: ⌘Z still takes back what was typed after an agent’s suggestion came in',
+        async () => {
+          await loadDoc('d133-v13.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('here ');
+          await settleHost();
+          const at = text.indexOf('in half');
+          propose(
+            [
+              {
+                sourceOps: [
+                  {
+                    opId: 'OP-agent',
+                    kind: 'replace',
+                    relPath: 'd133-v13.tex',
+                    from: at,
+                    to: at + 7,
+                    expectedOriginal: 'in half',
+                    replacement: 'by half',
+                    baseSha256: 'x',
+                    contextPrefix: '',
+                    contextSuffix: '',
+                  },
+                ],
+              },
+            ],
+            'agent',
+          );
+          deliver(stateUpdate());
+          await wait(300);
+          const both = 'The first layout {+here +}cut the wait [-in half-]{+by half+}.';
+          const agents = 'The first layout cut the wait [-in half-]{+by half+}.';
+          isDrawn(both, 'the agent’s suggestion came in');
+          check(await press('z'), '⌘Z was left to the menu');
+          isDrawn(agents, 'after ⌘Z');
+          await settleHost();
+          isDrawn(agents, 'after ⌘Z, once the host knows');
+          await press('y');
+          isDrawn(both, 'after ⌘Y');
+          await settleHost();
+          isDrawn(both, 'after ⌘Y, once the host knows');
+        },
+      );
+
+      scenario('KF-D133 v14 (guard): ⌘Z after bold and after a paste, once stored', async () => {
+        await loadDoc('d133-v14.tex', text);
+        await select('first');
+        check(await press('b'), '⌘B was left to the menu');
+        check(Boolean(editor().querySelector('p strong')), 'not bold');
+        await settleHost();
+        await press('z');
+        check(!editor().querySelector('p strong'), 'still bold after ⌘Z');
+        await settleHost();
+        await caretIn('layout cut', 'layout '.length);
+        const data = new DataTransfer();
+        data.setData('text/plain', 'now ');
+        editor().dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        );
+        await settleHost();
+        isDrawn('The first layout {+now +}cut the wait in half.', 'pasted');
+        await press('z');
+        isDrawn(FIRST, 'after ⌘Z');
+        await settleHost();
+        check(activeOn('d133-v14.tex').length === 0, 'a suggestion is still open');
+      });
+
+      scenario(
+        'KF-D133 v15: one change at a time, and nothing to bring back after a new one',
+        async () => {
+          await loadDoc('d133-v15.tex', text);
+          await select('first');
+          await type('last');
+          await settleHost();
+          await select('half');
+          await type('two');
+          await settleHost();
+          await press('z');
+          isDrawn('The [-first-]{+last+} layout cut the wait in half.', 'the first ⌘Z');
+          await press('z');
+          isDrawn(FIRST, 'the second ⌘Z');
+          await caretIn('layout cut', 'layout '.length);
+          await type('x');
+          const fresh = 'The first layout {+x+}cut the wait in half.';
+          isDrawn(fresh, 'a new change');
+          check(await press('y'), '⌘Y with nothing to bring back was left to the menu');
+          check(await press('z', true), '⇧⌘Z with nothing to bring back was left to the menu');
+          isDrawn(fresh, '⌘Y after a new change');
+          await settleHost();
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

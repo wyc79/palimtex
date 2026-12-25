@@ -322,6 +322,8 @@ interface DocumentViewEntry {
   posting: Promise<void>;
   /** The webview said ready and its text was sent: it can act on a reveal. */
   loaded?: boolean;
+  /** The view's last `edit.applyOps` that the text was changed by, or that was refused. */
+  editId?: number;
 }
 
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
@@ -455,7 +457,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     entry: DocumentViewEntry,
     knownState?: ProjectedState,
   ): Promise<HostToWebviewMessage> {
-    const { projectRoot, document, mode, viewMode } = entry;
+    const { projectRoot, document, mode, viewMode, editId } = entry;
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
     let state: ProjectedState;
@@ -507,6 +509,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       type: 'document.load',
       relPath,
       text,
+      ...(editId === undefined ? {} : { editId }),
       baseSha256: sha256(text),
       mode,
       viewMode,
@@ -603,9 +606,35 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       return this.post(record, () => this.buildLoadMessage(record));
     };
 
+    /** The edit being applied for the view, and those after it: one at a time, in order. */
+    let applying: number | undefined;
+    let editing: Promise<void> = Promise.resolve();
+    const applyEdits = async (ops: SourceOp[], editId?: number): Promise<void> => {
+      applying = editId;
+      try {
+        const wsEdit = new vscode.WorkspaceEdit();
+        for (const edit of sourceOpsToLineColEdits(document.getText(), ops)) {
+          wsEdit.replace(
+            document.uri,
+            new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
+            edit.newText,
+          );
+        }
+        await vscode.workspace.applyEdit(wsEdit);
+      } finally {
+        applying = undefined;
+        // Refused: the view shows it already and is told what the text is (KF D133).
+        if (editId !== undefined && record.editId !== editId) {
+          record.editId = editId;
+          await syncDocument();
+        }
+      }
+    };
+
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
+        if (applying !== undefined && nextText !== lastKnownText) record.editId = applying;
         if (e.document.isDirty) {
           bufferRegistry.markDirty(relPath, nextText);
         } else {
@@ -640,6 +669,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       try {
         switch (msg.type) {
           case 'ready': {
+            record.editId = undefined;
             const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
             const saved = this.commentDrafts.saved();
             void webviewPanel.webview.postMessage({
@@ -669,16 +699,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
-            const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
-            const wsEdit = new vscode.WorkspaceEdit();
-            for (const edit of edits) {
-              wsEdit.replace(
-                document.uri,
-                new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
-                edit.newText,
-              );
-            }
-            await vscode.workspace.applyEdit(wsEdit);
+            const applied = editing.then(() => applyEdits(msg.ops, msg.editId));
+            editing = applied.catch(() => undefined);
+            await applied;
             break;
           }
           case 'suggest.propose':
@@ -939,21 +962,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               msg.blockTo,
               msg.spec,
             );
-            if (!op) {
-              break;
-            }
-            if (mode === 'editing') {
-              const edits = sourceOpsToLineColEdits(document.getText(), [op]);
-              const wsEdit = new vscode.WorkspaceEdit();
-              for (const edit of edits) {
-                wsEdit.replace(
-                  document.uri,
-                  new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
-                  edit.newText,
-                );
-              }
-              await vscode.workspace.applyEdit(wsEdit);
-            } else if (mode === 'suggesting') {
+            // In Editing the view makes the change itself, as an edit of the text.
+            if (op && mode === 'suggesting') {
               proposeRevisions(projectRoot, actor, {
                 batchName: `Update figure in ${msg.relPath}`,
                 origin: 'manual_suggesting',
