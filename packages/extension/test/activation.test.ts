@@ -707,6 +707,9 @@ describe('extension initialization boundary', () => {
       blocked: true,
       dirtyPaths: ['main.tex'],
     });
+    // VS Code keeps the text when it is quit: its note is never one of a program that has ended.
+    const note = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
+    expect(JSON.parse(fs.readFileSync(note, 'utf8'))).not.toHaveProperty('writtenBy');
   });
 
   it('keeps a no-op consolidation command write-free', async () => {
