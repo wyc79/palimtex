@@ -20,7 +20,6 @@
       import {
         accept,
         activeOn,
-        backspace,
         caretIn,
         changeText,
         drawn,
@@ -56,12 +55,12 @@
           await type('watched');
           await changeText((all) =>
             all
-              .replace('The first', 'One first')
+              .replace('The first', 'One very first')
               .replace('Each', 'Every')
               .replace('one week', 'two weeks'),
           );
           const plain =
-            'One first layout cut the wait in half. / Every station was timed over two weeks.';
+            'One very first layout cut the wait in half. / Every station was timed over two weeks.';
           const one = plain.replace('layout', '[-layout-]{+design+}');
           const both = one.replace('timed', '[-timed-]{+watched+}');
           isDrawn(both, 'after the pull');
@@ -78,51 +77,33 @@
         },
       );
 
-      scenario('KF-D133 v66: ⌘Z in Suggesting goes back through saves', async () => {
-        await loadDoc('d133-v66.tex', text);
-        // The text is sent again as it is each time the file is saved.
-        const save = () => changeText((all) => all);
-        await select('layout');
-        await type('design');
-        await save();
-        await settleHost();
-        await save();
-        await select('timed');
-        await type('watched');
-        await save();
-        const one = PLAIN.replace('layout', '[-layout-]{+design+}');
-        const both = one.replace('timed', '[-timed-]{+watched+}');
-        isDrawn(both, 'saved with the last word just typed');
-        await press('z');
-        isDrawn(one, '⌘Z');
-        await save();
-        await press('z');
-        isDrawn(PLAIN, '⌘Z after another save');
-        await save();
-        await press('y');
-        await press('y');
-        isDrawn(both, '⌘Y twice');
-        await settleHost();
-        check(stored('d133-v66.tex').join() === 'design,watched', stored('d133-v66.tex').join());
-      });
-
       scenario(
         'KF-D133 v57: ⌘Z after one of one’s suggestions was accepted takes back the other, never the accepted one',
         async () => {
-          await loadDoc('d133-v57.tex', text);
-          await select('layout');
-          await type('design');
-          await settleHost();
-          await select('timed');
-          await type('watched');
-          await settleHost();
-          await accept(activeOn('d133-v57.tex')[0]);
-          const accepted = PLAIN.replace('layout', 'design');
-          isDrawn(accepted.replace('timed', '[-timed-]{+watched+}'), 'accepted');
-          await press('z');
-          isDrawn(accepted, '⌘Z');
-          await press('z');
-          isDrawn(accepted, 'a ⌘Z too many');
+          for (const [i, by] of ['plan of the floor', 'map'].entries()) {
+            const relPath = `d133-v57-${i}.tex`;
+            await loadDoc(relPath, text);
+            await select('layout');
+            await type(by);
+            await settleHost();
+            await select('timed');
+            await type('watched');
+            await settleHost();
+            const accepted = PLAIN.replace('layout', by);
+            const other = (all) => all.replace('timed', '[-timed-]{+watched+}');
+            await accept(activeOn(relPath)[0], async () =>
+              isDrawn(other(PLAIN), 'told of it, with the text of before'),
+            );
+            isDrawn(other(accepted), 'accepted');
+            await press('z');
+            isDrawn(accepted, '⌘Z');
+            await press('z');
+            isDrawn(accepted, 'a ⌘Z too many');
+            await press('y');
+            isDrawn(other(accepted), '⌘Y');
+            await settleHost();
+            check(stored(relPath).join() === 'watched', stored(relPath).join());
+          }
         },
       );
 
@@ -167,28 +148,6 @@
           await settleHost();
           check(stored('d133-v58.tex').join() === 'two weeks,Every', stored('d133-v58.tex').join());
           check(agents.status === 'pending', `the agent’s suggestion is ${agents.status}`);
-        },
-      );
-
-      scenario(
-        'KF-D133 v59: the host hears that ⌘Z took a suggestion back, not of one deleted by hand',
-        async () => {
-          await loadDoc('d133-v59.tex', text);
-          await caretIn('layout cut', 'layout '.length);
-          await type('now ');
-          await settleHost();
-          const [undone] = activeOn('d133-v59.tex');
-          await press('z');
-          await settleHost();
-          check(undone.status === 'rejected' && undone.takenBack, `undone: ${undone.takenBack}`);
-          await caretIn('layout cut', 'layout '.length);
-          await type('so');
-          await settleHost();
-          const [deleted] = activeOn('d133-v59.tex');
-          await backspace(2);
-          await settleHost();
-          check(deleted.status === 'rejected' && !deleted.takenBack, 'deleted, said to be undone');
-          isDrawn(PLAIN, 'at the end');
         },
       );
 

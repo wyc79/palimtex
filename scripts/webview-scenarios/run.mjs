@@ -26,6 +26,7 @@ const appTheme = path.join(repoRoot, 'packages', 'app', 'src', 'webview', 'theme
 const fixtures = path.join(repoRoot, 'tests', 'fixtures');
 /** The built core, for a stand-in host that does what the extension does with it: /core/. */
 const core = path.join(repoRoot, 'packages', 'core', 'dist');
+const diff = path.join(repoRoot, 'node_modules', 'diff', 'libesm');
 const filter = process.argv[2] ?? '';
 
 function findChrome() {
@@ -160,13 +161,15 @@ async function main() {
           ? path.join(fixtures, url.pathname.slice('/fixtures/'.length))
           : url.pathname.startsWith('/core/')
             ? path.join(core, url.pathname.slice('/core/'.length))
-            : name === 'app-theme.css'
-              ? appTheme
-              : fs.existsSync(path.join(here, 'pages', name))
-                ? path.join(here, 'pages', name)
-                : fs.existsSync(path.join(here, name))
-                  ? path.join(here, name)
-                  : path.join(dist, name);
+            : url.pathname.startsWith('/diff/')
+              ? path.join(diff, url.pathname.slice('/diff/'.length))
+              : name === 'app-theme.css'
+                ? appTheme
+                : fs.existsSync(path.join(here, 'pages', name))
+                  ? path.join(here, 'pages', name)
+                  : fs.existsSync(path.join(here, name))
+                    ? path.join(here, name)
+                    : path.join(dist, name);
     if (!file) {
       res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdfs[name]);
       return;
@@ -176,7 +179,10 @@ async function main() {
       return;
     }
     res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
+    // A browser finds no package by its name.
+    if (file.startsWith(core))
+      res.end(fs.readFileSync(file, 'utf8').replace(`from 'diff'`, `from '/diff/index.js'`));
+    else fs.createReadStream(file).pipe(res);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;

@@ -1,13 +1,11 @@
 import {
   OpError,
   type SourceOp,
-  applyTextChanges,
-  changesAfter,
+  applyOps,
   checkRevisionsAgainstDisk,
-  makeOp,
   offsetToLineCol,
+  opsAfter,
   sha256,
-  textChanges,
   validateOp,
 } from '@palimtex/core';
 
@@ -67,23 +65,16 @@ export class ViewTexts {
     if (this.byHash.size > TEXTS_KEPT) this.byHash.delete(this.byHash.keys().next().value!);
   }
 
-  /** `ops` in the text as it is now. */
-  placed(ops: SourceOp[], live: string): SourceOp[] {
+  /** `ops` in the text as it is now; undefined when the words they change were edited meanwhile. */
+  placed(ops: SourceOp[], live: string): SourceOp[] | undefined {
+    const made = this.byHash.get(ops[0]?.baseSha256 ?? '') ?? live;
+    return opsAfter(ops, made, live);
+  }
+
+  /** The view has made `ops`: its next edits are on what they leave. */
+  edited(ops: SourceOp[]): void {
     const made = this.byHash.get(ops[0]?.baseSha256 ?? '');
-    if (made === undefined) return ops;
-    const mine = ops
-      .map((op) => ({ from: op.from, removed: op.expectedOriginal, inserted: op.replacement }))
-      .sort((a, b) => a.from - b.from);
-    this.add(applyTextChanges(made, mine));
-    if (made === live) return ops;
-    const now = changesAfter(mine, textChanges(made, live));
-    if (!now) {
-      const words = 'The words this changes were edited meanwhile. Nothing was changed.';
-      throw new OpError('expected_mismatch', words);
-    }
-    return now.map(({ from, removed, inserted }) =>
-      makeOp(live, ops[0]!.relPath, from, from + removed.length, inserted, 'replace'),
-    );
+    if (made !== undefined) this.add(applyOps(made, ops));
   }
 }
 

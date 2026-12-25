@@ -4,7 +4,9 @@
  * order or at once), and the text typed, selected and read as a person does. Load
  * suggesting-host-inbox.js before the bundle: it keeps what the view sends.
  */
-import { rebaseOp } from '/core/source/ops.js';
+import { opsAfter } from '/core/source/edit-history.js';
+import { rebaseOp, validateOp } from '/core/source/ops.js';
+import { sha256Pure } from '/core/util/sha256-pure.js';
 
 const { check, clearPosted, pressKey, typeKeys, wait } = window;
 
@@ -35,27 +37,46 @@ export const propose = (inputs, batchName) =>
     store.set(id, rev);
     return rev;
   });
+/** The file as it is saved, which can be another than Document View has been told of. */
+let saved = '';
+/** The texts Document View had: a suggestion says by its hash which one it was made on. */
+const texts = new Map();
+/** What a sync suggests, in the file as it is saved; undefined when its words are other ones. */
+const placed = (revisions) => {
+  const inFile = revisions.map((rev) => {
+    const made = texts.get(rev.sourceOps[0].baseSha256) ?? saved;
+    const sourceOps = opsAfter(rev.sourceOps, made, saved);
+    return sourceOps?.every((op) => validateOp(saved, op).ok) && { ...rev, sourceOps };
+  });
+  return inFile.every(Boolean) ? inFile : undefined;
+};
 export const applySync = (msg) => {
   const created = [];
   const settled = [];
+  const refused = [];
   const settle = (id, status) => {
     const rev = store.get(id);
     if (!rev || !isActive(rev)) return;
     rev.status = status;
     settled.push({ revisionId: id, status });
   };
-  for (const item of msg.ops) {
+  for (const [i, item] of msg.ops.entries()) {
     if (item.action === 'reject') {
       settle(item.revisionId, 'rejected');
       store.get(item.revisionId).takenBack = item.takenBack === true;
       continue;
     }
+    const revisions = placed(item.revisions);
+    if (!revisions) {
+      refused.push(i);
+      continue;
+    }
     if (item.action === 'supersede') {
       for (const id of item.oldRevisionIds) settle(id, 'superseded');
     }
-    created.push(...propose(item.revisions, item.batchName));
+    created.push(...propose(revisions, item.batchName));
   }
-  return { created, settled };
+  return { created, settled, ...(refused.length > 0 ? { refused } : {}) };
 };
 export const snapshot = () => [...store.values()].map((r) => JSON.parse(JSON.stringify(r)));
 export const stateUpdate = (revisions = snapshot()) => ({
@@ -75,31 +96,53 @@ const loadMessage = () => ({
   comments: [],
   revisions: snapshot(),
 });
-/** The file is another text now: open suggestions on it follow their words, as core moves them. */
-export const changeText = async (change) => {
-  shown = { ...shown, text: change(shown.text) };
+/** The open suggestions on the file, each edit where `place` says; one that has no place conflicts. */
+const move = (place) => {
   for (const rev of store.values()) {
     if (!isActive(rev) || rev.sourceOps[0]?.relPath !== shown.relPath) continue;
-    const ops = rev.sourceOps.map((op) => rebaseOp(shown.text, op).op);
+    const ops = rev.sourceOps.map(place);
     if (ops.every(Boolean)) rev.sourceOps = ops;
     else rev.status = 'conflicting';
   }
+};
+/** The file is saved as another text, by others: suggestions follow their words, as core has it. */
+export const changeSaved = (change) => {
+  saved = change(saved);
+  move((op) => rebaseOp(saved, op).op);
+};
+/** Document View is told the text as it is saved. */
+export const reload = async () => {
+  shown = { ...shown, text: saved };
+  texts.set(sha256Pure(saved), saved);
   deliver(loadMessage());
   await wait(200);
 };
-/** Accepted in the review list: its words are the file's. */
-export const accept = async (rev) => {
+export const changeText = async (change) => {
+  changeSaved(change);
+  await reload();
+};
+/**
+ * Accepted in the review list: its words are the file's. As the extension has it, the view hears
+ * of the decision with the text it has, the other suggestions already where they are in the new
+ * one, and gets that text a tenth of a second later.
+ */
+export const accept = async (rev, meanwhile = async () => {}) => {
   rev.status = 'accepted';
-  await changeText((text) =>
-    [...rev.sourceOps]
-      .sort((a, b) => b.from - a.from)
-      .reduce((all, op) => all.slice(0, op.from) + op.replacement + all.slice(op.to), text),
-  );
+  const after = [...rev.sourceOps]
+    .sort((a, b) => b.from - a.from)
+    .reduce((all, op) => all.slice(0, op.from) + op.replacement + all.slice(op.to), saved);
+  const before = saved;
+  move((op) => opsAfter([op], before, after)?.[0]);
+  saved = after;
+  deliver(loadMessage());
+  await wait(100);
+  await meanwhile();
+  await reload();
 };
 /** An agent's suggestion comes in: each `words` of the file to be the other. */
 export const suggestedByAgent = async (...changes) => {
   const sourceOps = changes.map(([words, replacement], i) => {
-    const from = shown.text.indexOf(words);
+    const from = saved.indexOf(words);
     const to = from + words.length;
     return {
       opId: `OP-agent-${revSeq}-${i}`,
@@ -110,8 +153,8 @@ export const suggestedByAgent = async (...changes) => {
       expectedOriginal: words,
       replacement,
       baseSha256: 'x',
-      contextPrefix: shown.text.slice(Math.max(0, from - 40), from),
-      contextSuffix: shown.text.slice(to, to + 40),
+      contextPrefix: saved.slice(Math.max(0, from - 40), from),
+      contextSuffix: saved.slice(to, to + 40),
     };
   });
   const [rev] = propose([{ sourceOps }], 'agent');
@@ -127,8 +170,8 @@ export const takeSyncs = () => {
 };
 /** The host reads one sync: its state update first, then its reply (extension.ts order). */
 export const answer = (sync) => {
-  const { created, settled } = applySync(sync);
-  return [stateUpdate(), { type: 'suggest.synced', syncId: sync.syncId, created, settled }];
+  const done = applySync(sync);
+  return [stateUpdate(), { type: 'suggest.synced', syncId: sync.syncId, ...done }];
 };
 /**
  * A host that has come back: answers every sync as it arrives, until Document View has
@@ -176,6 +219,8 @@ export const loadDoc = async (relPath, text, revisions = []) => {
   clearPosted();
   window.__hostInbox.length = 0;
   shown = { relPath, text };
+  saved = text;
+  texts.set(sha256Pure(text), text);
   deliver(loadMessage());
   await wait(400);
 };

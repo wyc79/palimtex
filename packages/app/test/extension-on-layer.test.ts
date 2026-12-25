@@ -245,7 +245,7 @@ describe('the extension on the app layer', () => {
         editId += 1;
         const syncId = `sync-${editId}`;
         send({ type: 'suggest.sync', syncId, ops });
-        type Reply = { type: string; syncId?: string } & Record<
+        type Reply = { type: string; syncId?: string; refused?: number[] } & Record<
           'created' | 'settled',
           { revisionId: string }[]
         >;
@@ -653,6 +653,53 @@ describe('the extension on the app layer', () => {
       ]),
     );
   });
+
+  it('KF-D133 v82: what is suggested on a text that changed meanwhile, or is not saved, is stored at its words', async () => {
+    const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+    const { edit, sync } = await editingView('sent.tex', start);
+    const file = path.join(folder, 'sent.tex');
+    const suggest = (text: string, words: string, now: string) => {
+      const from = text.indexOf(words);
+      const op = makeOp(text, 'sent.tex', from, from + words.length, now, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Suggested' }];
+      return { action: 'propose', batchName: 'Suggesting edit', revisions };
+    };
+    const errors = () => messages.filter(({ severity }) => severity === 'error');
+    const before = errors().length;
+    const storedAs = (ids: { revisionId: string }[]) =>
+      ids.map(({ revisionId }) => {
+        const [op] = readCurrentState(folder).revisions.get(revisionId)!.sourceOps;
+        const saved = fs.readFileSync(file, 'utf8');
+        return [saved.slice(op!.from, op!.to), op!.replacement];
+      });
+
+    // Pulled, and the view has not heard of it yet: another word right before the one it changes.
+    const pulled = start.replace('The slow', 'One').replace('red', 'green');
+    fs.writeFileSync(file, pulled);
+    const first = await sync(
+      suggest(start, 'boiled', 'sang'),
+      suggest(start, 'red', 'blue'),
+      suggest(start, 'timer', 'clock'),
+    );
+    expect(storedAs(first.created)).toEqual([
+      ['boiled', 'sang'],
+      ['timer', 'clock'],
+    ]);
+    // The one whose word is another now is not: the view sends it again with the text it gets.
+    expect(first).toMatchObject({ refused: [1] });
+    expect(errors()).toHaveLength(before);
+
+    // On text the person has typed and not saved.
+    const doc = await services.documents.open(Uri.file(file));
+    await services.documents.reloadIfChanged(doc);
+    expect(doc.getText()).toBe(pulled);
+    const unsaved = await edit(pulled, ['kettle', 'very old kettle']);
+    const second = await sync(suggest(unsaved, 'green', 'yellow'), suggest(unsaved, 'very', 'not'));
+    expect(storedAs(second.created)).toEqual([['green', 'yellow']]);
+    expect(second).toMatchObject({ refused: [1] });
+    expect(errors()).toHaveLength(before);
+    await services.documents.revert(doc);
+  }, 60_000);
 
   it('KF-D133 v67: a suggestion ⌘Z took back is as if never made; one rejected is in the record', async () => {
     const start = 'The slow kettle boiled.\n';

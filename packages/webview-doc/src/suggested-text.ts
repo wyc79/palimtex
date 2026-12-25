@@ -14,8 +14,13 @@ import {
   isChangingRevision,
   isProposedRevision,
   makeOp,
+  opsAfter,
   placeAfter,
+  rebaseOp,
+  sha256Pure,
   textChanges,
+  typedChange,
+  validateOp,
 } from '@palimtex/core/browser';
 import type { Node as PMNode } from 'prosemirror-model';
 import {
@@ -129,6 +134,12 @@ export class SuggestedText {
   private shown = '';
   /** ⌘Z was pressed since the last sync was planned: what that stores may be gone already. */
   private undoneSince = false;
+  /** Suggestions this view had stored: only these does ⌘Z take back (KF D133). */
+  private readonly own = new Set<string>();
+  /** The edits of the sync under way, in the text shown. */
+  private sent: SourceOp[] = [];
+  /** The newest change could not be read as suggestions: it is on the page alone. */
+  private unread = false;
 
   private opsOf(rev: Revision): SourceOp[] {
     return rev.sourceOps.filter((op) => op.relPath === this.relPath);
@@ -195,23 +206,23 @@ export class SuggestedText {
         this.source,
         this.relPath,
         this.proj,
-        [...drafts, ...kept.filter((rev) => !this.over.has(rev.revisionId))],
+        [...drafts, ...kept].filter((rev) => !this.over.has(rev.revisionId)),
       );
       let doc = shown ? withBlocksOf(shown, anew, this.proj, isAsShown) : anew;
       let given = this.editsIn(doc);
-      const changed = kept
-        .filter((rev) => hydratedRevisionIds.has(rev.revisionId) && !this.isIn(rev, given))
-        .at(-1);
+      // What is only typed yet stays in the text rather than what is stored.
+      const isChanged = (rev: Revision) =>
+        hydratedRevisionIds.has(rev.revisionId) && !this.isIn(rev, given);
+      const changed = kept.filter(isChanged).at(-1) ?? drafts.filter(isChanged).at(-1);
       if (changed) {
         this.over.add(changed.revisionId);
         continue;
       }
-      // Typed in the text, and more than words: its blocks are drawn as it makes them.
+      // Typed in the text, and not to be read back from its words: drawn as the blocks it makes.
       const typed = [...drafts, ...kept.filter((rev) => this.inText.has(rev.revisionId))];
       for (const rev of typed) {
         const [op] = this.opsOf(rev);
         if (!op || !isProposedRevision(rev) || this.isIn(rev, given)) continue;
-        if (isHydratableInlineRevision(rev, this.relPath, this.proj)) continue;
         // Words only taken out are struck.
         if (!op.replacement && op.expectedOriginal.trim()) continue;
         const made = withEditedBlocks(this.source, this.proj, doc, op, rev.revisionId);
@@ -247,14 +258,83 @@ export class SuggestedText {
     };
   }
 
-  /** An edit in the text `theirs` makes; in words others changed, only what it puts in is left. */
-  private moved(edit: SuggestedEdit, theirs: readonly TextChange[]): SuggestedEdit[] {
+  /**
+   * The suggestions as the host has them, where they are in its text. Its places can be those of
+   * the file after the text it sends with them (a suggestion was just accepted), and one core could
+   * not follow (`conflicting`) keeps its old ones: then it is where it was in the text shown, and
+   * goes on from there. One that is nowhere in the text is left out until it is.
+   */
+  private placed(now: HostText, theirs: readonly TextChange[]): Revision[] {
+    const inFile = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === now.relPath);
+    const isIn = (text: string, ops: readonly SourceOp[]) =>
+      ops.every((op) => validateOp(text, op).ok);
+    // Where those shown go: all in the one text first, which is read once then.
+    const shown = new Map<string, SourceOp[]>();
+    for (const rev of this.revisions) {
+      const ops = now.created?.has(rev.revisionId) ? [] : inFile(rev);
+      if (isChangingRevision(rev) && ops.length > 0 && isIn(this.source, ops))
+        shown.set(rev.revisionId, ops);
+    }
+    const carried = (ops: readonly SourceOp[]): SourceOp[] | undefined => {
+      if (theirs.length === 0) return [...ops];
+      const moved = ops.map((op) => {
+        const change = { from: op.from, removed: op.expectedOriginal, inserted: op.replacement };
+        const [after] = changesAfter([change], theirs) ?? [];
+        const to = after && after.from + after.removed.length;
+        return after && makeOp(now.source, op.relPath, after.from, to!, op.replacement, op.kind);
+      });
+      return moved.every((op) => op !== undefined) ? moved : undefined;
+    };
+    const hash = theirs.length > 0 ? sha256Pure(now.source) : '';
+    return now.revisions.flatMap((rev) => {
+      const ops = inFile(rev);
+      if (!isChangingRevision(rev) || ops.length === 0) return [rev];
+      const isSame = (op: SourceOp, i: number) =>
+        op.expectedOriginal === ops[i]!.expectedOriginal && op.replacement === ops[i]!.replacement;
+      const sent = now.created?.has(rev.revisionId) ? this.takeSent(ops) : undefined;
+      const was = shown.get(rev.revisionId);
+      const isOfNow = hash !== '' && ops.every((op) => op.baseSha256 === hash);
+      const known =
+        sent ??
+        (!isOfNow && was?.length === ops.length && was.every(isSame) ? carried(was) : undefined);
+      const here =
+        known ?? (isIn(now.source, ops) ? ops : ops.map((op) => rebaseOp(now.source, op).op));
+      if (!here.every((op) => op !== undefined)) return rev.status === 'conflicting' ? [rev] : [];
+      const places = [...here];
+      const sourceOps = rev.sourceOps.map((op) =>
+        op.relPath === now.relPath ? places.shift()! : op,
+      );
+      return [{ ...rev, sourceOps }];
+    });
+  }
+
+  /** What was sent to be stored as `ops`, in the text the host has now. */
+  private takeSent(ops: readonly SourceOp[]): SourceOp[] | undefined {
+    const i = this.sent.findIndex(
+      (sent) =>
+        sent.expectedOriginal === ops[0]!.expectedOriginal &&
+        sent.replacement === ops[0]!.replacement,
+    );
+    return i < 0 ? undefined : this.sent.splice(i, 1);
+  }
+
+  /**
+   * An edit in the text `theirs` makes; in words others changed, only what it puts in is left
+   * (`renewed`: a change of its own then, for ⌘Z too).
+   */
+  private moved(
+    edit: SuggestedEdit,
+    theirs: readonly TextChange[],
+    renewed: SuggestedEdit[],
+  ): SuggestedEdit[] {
     const { from, to, replacement } = edit;
     const change = { from, removed: this.source.slice(from, to), inserted: replacement };
     const [after] = changesAfter([change], theirs) ?? [];
     if (after) return [{ from: after.from, to: after.from + after.removed.length, replacement }];
     const at = placeAfter(to, theirs);
-    return replacement ? [{ from: at, to: at, replacement }] : [];
+    if (!replacement) return [];
+    renewed.push({ from: at, to: at, replacement });
+    return renewed.slice(-1);
   }
 
   /**
@@ -286,12 +366,17 @@ export class SuggestedText {
     const theirs = textChanges(this.source, now.source);
     const isNewText = theirs.length > 0;
     const before = new Set(this.revisions.map((rev) => rev.revisionId));
-    const inNewText = (edits: SuggestedEdit[]) =>
-      isNewText ? edits.flatMap((edit) => this.moved(edit, theirs)) : edits;
-    const mine = inNewText(unstored);
-    const typed = inNewText(inDoc);
+    const renewed: SuggestedEdit[] = [];
+    const inNewText = (edits: SuggestedEdit[], again: SuggestedEdit[]) =>
+      isNewText ? edits.flatMap((edit) => this.moved(edit, theirs, again)) : edits;
+    const mine = inNewText(unstored, renewed);
+    const typed = inNewText(inDoc, []);
+    if (isNewText)
+      this.sent = this.sent.flatMap((op) => opsAfter([op], this.source, now.source) ?? []);
+    const placed = this.placed(now, theirs);
+    if (now.created) this.sent = [];
     this.source = now.source;
-    this.revisions = now.revisions;
+    this.revisions = placed;
     const stored = this.stored();
     const isStored = (id: string) => stored.some((rev) => rev.revisionId === id);
     for (const id of [...this.dropped.keys()]) if (!isStored(id)) this.dropped.delete(id);
@@ -306,14 +391,15 @@ export class SuggestedText {
     const drawn = this.shows(edits, same) ? undefined : this.draw(edits, same);
     const redline = this.redline(drawn ?? doc!);
     // Others' first: what was suggested here beside the text is the newest change.
-    const own = this.editsOf(
-      this.open().filter(
-        (rev) =>
-          !before.has(rev.revisionId) &&
-          now.isOwn !== undefined &&
-          this.opsOf(rev).every((op) => now.isOwn!(op)),
-      ),
+    const beside = this.open().filter(
+      (rev) =>
+        !before.has(rev.revisionId) &&
+        now.isOwn !== undefined &&
+        this.opsOf(rev).every((op) => now.isOwn!(op)),
     );
+    for (const { revisionId } of beside) this.own.add(revisionId);
+    for (const id of now.created ?? []) this.own.add(id);
+    const own = [...this.editsOf(beside), ...renewed];
     if (own.length > 0) {
       const all = readRedline(redline)!.edits;
       const others = all.filter((edit) => !own.some((op) => isSameEdit(op, edit)));
@@ -353,17 +439,24 @@ export class SuggestedText {
     this.shown = redline;
   }
 
-  /** The person changed the text. */
+  /** The person changed the text. Throws when the change cannot be read: ⌘Z then takes it off. */
   edited(doc: PMNode, how: { typing: boolean; at: number }): void {
+    this.unread = true;
     const now = this.redline(doc);
-    const changes = textChanges(this.shown, now);
+    this.unread = false;
     // What a key does is one change, also when it strikes a word and begins another.
-    this.history = this.history.record(how.typing ? asOne(this.shown, changes) : changes, how);
+    const changes = how.typing ? typedChange(this.shown, now) : textChanges(this.shown, now);
+    this.history = this.history.record(changes, { ...how, before: this.shown });
     this.shown = now;
   }
 
   /** ⌘Z or ⌘Y in `shown`: the text with the person's newest change taken back, or brought back. */
   changeBack(step: 'undo' | 'redo', shown: PMNode): PMNode | undefined {
+    if (this.unread) {
+      if (step === 'redo') return undefined;
+      this.unread = false;
+      return this.draw(readRedline(this.shown)!.edits);
+    }
     for (let done = this.history[step](); done; done = this.history[step]()) {
       const redline = applyTextChanges(this.shown, done.changes);
       const to = readRedline(redline);
@@ -373,15 +466,19 @@ export class SuggestedText {
         continue;
       }
       const from = readRedline(this.shown)!.edits;
+      const others: SourceOp[] = [];
       for (const rev of this.stored()) {
         if (this.isIn(rev, to.edits)) this.dropped.delete(rev.revisionId);
-        else if (this.isIn(rev, from))
-          this.dropped.set(rev.revisionId, step === 'undo' ? 'undone' : 'edited');
+        else if (!this.isIn(rev, from)) continue;
+        else if (step === 'redo') this.dropped.set(rev.revisionId, 'edited');
+        else if (this.own.has(rev.revisionId)) this.dropped.set(rev.revisionId, 'undone');
+        // Another's suggestion of the same words stays.
+        else if (!this.dropped.has(rev.revisionId)) others.push(...this.opsOf(rev));
       }
       this.undoneSince = step === 'undo';
       this.history = done.history;
       this.shown = redline;
-      const doc = this.draw(to.edits, shown);
+      const doc = this.draw(together([...to.edits, ...others]), shown);
       this.follow(this.redline(doc));
       return doc;
     }
@@ -390,8 +487,7 @@ export class SuggestedText {
 
   /** What the host is to store for the text as it is now. */
   plan(doc: PMNode): SuggestSyncAction[] {
-    this.undoneSince = false;
-    return planSuggestingSync(
+    const { syncOps } = planSuggestingSync(
       this.source,
       this.relPath,
       this.proj,
@@ -400,16 +496,13 @@ export class SuggestedText {
       this.inText,
       undefined,
       { suggested: this.drafts.flatMap((rev) => this.opsOf(rev)), dropped: this.dropped },
-    ).syncOps;
+    );
+    this.undoneSince = false;
+    this.sent = syncOps.flatMap((item) =>
+      item.action === 'reject'
+        ? []
+        : item.revisions.flatMap((rev) => (rev.sourceOps ?? []) as SourceOp[]),
+    );
+    return syncOps;
   }
-}
-
-/** `changes` of `text` as one stretch, from the first to the last. */
-function asOne(text: string, changes: readonly TextChange[]): TextChange[] {
-  const [first, last] = [changes[0], changes.at(-1)];
-  if (!first || !last) return [];
-  const to = last.from + last.removed.length;
-  const inside = changes.map((change) => ({ ...change, from: change.from - first.from }));
-  const removed = text.slice(first.from, to);
-  return [{ from: first.from, removed, inserted: applyTextChanges(removed, inside) }];
 }

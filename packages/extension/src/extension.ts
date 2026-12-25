@@ -7,6 +7,7 @@ import {
   type Comment,
   type HistoryMode,
   type ProjectedState,
+  type ProposeRevisionItemInput,
   type RenderPdfResult,
   type Revision,
   type SourceOp,
@@ -26,6 +27,7 @@ import {
   hasProjectConfig,
   isActiveRevision,
   isProposedRevision,
+  joinInsertions,
   offsetToLineCol,
   placeComments,
   proposeRevisions,
@@ -43,6 +45,7 @@ import {
   scanRootCandidates,
   verifyProject,
   toPosix,
+  validateOp,
 } from '@palimtex/core';
 import {
   type DocDraftsToWebviewMessage as DocDraftsMessage,
@@ -311,6 +314,9 @@ async function renderPdfForUri(
     }
   }
 }
+
+/** Said when an edit comes too late: its words are other ones now. */
+const EDITED_MEANWHILE = 'The words this changes were edited meanwhile. Nothing was changed.';
 
 /** One open Document View. */
 interface DocumentViewEntry {
@@ -622,7 +628,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       try {
         const wsEdit = new vscode.WorkspaceEdit();
         const live = document.getText();
-        for (const edit of sourceOpsToLineColEdits(live, record.texts.placed(ops, live))) {
+        const placed = record.texts.placed(ops, live);
+        record.texts.edited(ops);
+        if (!placed) throw new Error(EDITED_MEANWHILE);
+        for (const edit of sourceOpsToLineColEdits(live, joinInsertions(placed))) {
           wsEdit.replace(
             document.uri,
             new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
@@ -638,6 +647,31 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           await syncDocument();
         }
       }
+    };
+
+    /**
+     * What the view suggests, in the file as it is saved, which core reads: others may have
+     * changed it since the text the view has, and that text may not be saved. Undefined when the
+     * words it changes are not there.
+     */
+    const inSavedFile = (
+      revisions: ProposeRevisionItemInput[],
+    ): ProposeRevisionItemInput[] | undefined => {
+      let saved: string;
+      try {
+        saved = fs.readFileSync(document.uri.fsPath, 'utf8');
+      } catch {
+        return revisions; // Not a file yet: core says what can be suggested in it.
+      }
+      const placed: ProposeRevisionItemInput[] = [];
+      for (const revision of revisions) {
+        const { sourceOps = [] } = revision;
+        const isHere = sourceOps.every((op) => op.relPath === relPath);
+        const ops = isHere ? record.texts.placed(sourceOps, saved) : sourceOps;
+        if (!ops || (isHere && ops.some((op) => !validateOp(saved, op).ok))) return undefined;
+        placed.push({ ...revision, sourceOps: ops });
+      }
+      return placed;
     };
 
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
@@ -713,14 +747,17 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             await applied;
             break;
           }
-          case 'suggest.propose':
+          case 'suggest.propose': {
+            const revisions = inSavedFile(msg.revisions);
+            if (!revisions) throw new Error(EDITED_MEANWHILE);
             proposeRevisions(projectRoot, actor, {
               batchName: msg.batchName,
               origin: 'manual_suggesting',
-              revisions: msg.revisions,
+              revisions,
             });
             await this.requestUpdate(projectRoot);
             break;
+          }
           case 'suggest.supersede':
             supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
               batchName: msg.batchName,
@@ -738,12 +775,18 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               settled: [],
             };
             try {
-              for (const item of msg.ops) {
+              for (const [i, item] of msg.ops.entries()) {
+                const revisions = item.action === 'reject' ? [] : inSavedFile(item.revisions);
+                // The view sends it again once it has the text as it is now.
+                if (!revisions) {
+                  (reply.refused ??= []).push(i);
+                  continue;
+                }
                 if (item.action === 'propose') {
                   const proposed = proposeRevisions(projectRoot, actor, {
                     batchName: item.batchName,
                     origin: 'manual_suggesting',
-                    revisions: item.revisions,
+                    revisions,
                   });
                   reply.created.push(...proposed.revisions);
                 } else if (item.action === 'supersede') {
@@ -759,7 +802,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                       {
                         batchName: item.batchName,
                         origin: 'manual_suggesting',
-                        revisions: item.revisions,
+                        revisions,
                       },
                       item.reason,
                     );
@@ -771,7 +814,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                     const proposed = proposeRevisions(projectRoot, actor, {
                       batchName: item.batchName,
                       origin: 'manual_suggesting',
-                      revisions: item.revisions,
+                      revisions,
                     });
                     reply.created.push(...proposed.revisions);
                   }

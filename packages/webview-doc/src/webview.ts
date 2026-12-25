@@ -35,6 +35,7 @@ import {
   sha256Pure,
   textChanges,
   tokenizeInline,
+  typedChange,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
 import {
@@ -130,6 +131,20 @@ import {
 /** Letters typed or deleted: undone together with those just before (KF D133). */
 const isTyping = (tr: Transaction): boolean =>
   !tr.getMeta('uiEvent') && tr.steps.every((step) => step instanceof ReplaceStep);
+
+/** What was typed; undefined when it was no typing. */
+const typedIn = (tr: Transaction): string | undefined =>
+  isTyping(tr)
+    ? tr.steps
+        .map((step) => (step as ReplaceStep).slice.content)
+        .map((content) => content.textBetween(0, content.size))
+        .join('')
+    : undefined;
+
+const UNREADABLE =
+  'The last change could not be made a suggestion. It is on this page only: undo it, or copy it before you close the paper.';
+const NOT_SAVED =
+  'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
 
 /** Where the last of `changes` ends in the text they make: the cursor is put there. */
 const endOfChanges = (changes: readonly TextChange[]): number =>
@@ -1550,10 +1565,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const sendEdit = (changes: readonly TextChange[]) => {
     const text = sentText ?? currentSource;
-    const ops = changes.map(({ from, removed, inserted }) => {
-      const kind = !removed ? 'insert' : !inserted ? 'delete' : 'replace';
-      return makeOp(text, currentRelPath, from, from + removed.length, inserted, kind);
-    });
+    const ops = joinInsertions(
+      changes.map(({ from, removed, inserted }) => {
+        const kind = !removed ? 'insert' : !inserted ? 'delete' : 'replace';
+        return makeOp(text, currentRelPath, from, from + removed.length, inserted, kind);
+      }),
+    );
     sentText = applyTextChanges(text, changes);
     lastEditId += 1;
     vscode?.postMessage({ type: 'edit.applyOps', ops, editId: lastEditId });
@@ -1564,22 +1581,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
     currentSource.includes('\r\n') ? latex.replace(/\r?\n/g, '\r\n') : latex;
 
   /** What was typed (or formatted, pasted, cut) in the text since the last edit was sent. */
-  const unsentChanges = (): TextChange[] => {
+  const unsentChanges = (typed?: string): TextChange[] => {
     const ops = joinInsertions(
       diffProjectedBlocksToSourceOps(currentSource, currentRelPath, currentProj, view.state.doc),
     ).map((op) => ({ ...op, replacement: asInFile(op.replacement) }));
-    return textChanges(sentText ?? currentSource, applyOps(currentSource, ops));
+    const [before, after] = [sentText ?? currentSource, applyOps(currentSource, ops)];
+    return typed === undefined ? textChanges(before, after) : typedChange(before, after, typed);
   };
 
   const makeEdit = (changes: readonly TextChange[], typing: boolean) => {
     if (changes.length === 0) return;
-    editHistory = editHistory.record(changes, { typing, at: Date.now() });
+    const before = sentText ?? currentSource;
+    editHistory = editHistory.record(changes, { typing, at: Date.now(), before });
     sendEdit(changes);
   };
 
-  const sendTypedEdits = (typing: boolean) => {
+  /** `typed`: what was typed, when it was typing. */
+  const sendTypedEdits = (typed?: string) => {
     try {
-      makeEdit(unsentChanges(), typing);
+      makeEdit(unsentChanges(typed), typed !== undefined);
     } catch (error) {
       // Not to be left on the page as if it were in the file.
       showErrorBanner(error);
@@ -1616,7 +1636,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const changeBack = (step: 'undo' | 'redo') => {
     if (currentMode === 'suggesting') {
       const before = view.state.doc;
-      const doc = suggested.changeBack(step, before);
+      const doc = readable(() => suggested.changeBack(step, before));
       if (!doc) return;
       currentProj = suggested.proj;
       showDoc(doc, before.content.findDiffEnd(doc.content)?.b);
@@ -2419,16 +2439,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   /** The host's text or suggestions changed: draw what is not shown yet, and keep what is typed. */
   const readSuggested = (created?: ReadonlySet<string>) => {
-    const doc = suggested.read({ ...hostText(), ...(created ? { created } : {}) }, view.state.doc);
-    currentProj = suggested.proj;
-    if (doc) showDoc(doc);
-    const patch = patchRevisionIdsOnMarks(
-      view.state,
-      currentProj,
-      currentRelPath,
-      suggested.toDraw(),
-    );
-    if (patch) view.updateState(view.state.apply(patch));
+    const now = { ...hostText(), ...(created ? { created } : {}) };
+    readable(() => {
+      const doc = suggested.read(now, view.state.doc);
+      currentProj = suggested.proj;
+      if (doc) showDoc(doc);
+      const revisions = suggested.toDraw();
+      const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, revisions);
+      if (patch) view.updateState(view.state.apply(patch));
+    });
   };
 
   const initSuggestingController = () => {
@@ -2439,12 +2458,36 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   /** What was suggested in the text is stored once nothing was typed for a second. */
-  const suggestSoon = () => {
+  const suggestSoon = (ms = 1000) => {
     draftBadge.textContent = 'Suggesting draft...';
     draftBadge.style.display = 'inline-block';
     if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
-    suggestFlushTimer = setTimeout(flushSuggestingNow, 1000);
+    suggestFlushTimer = setTimeout(flushSuggestingNow, ms);
   };
+
+  /** Said while something suggested is on this page alone; null when nothing is. */
+  let notStored: string | null = null;
+  const sayNotStored = (why: string | null) => {
+    if (why === notStored) return;
+    notStored = why;
+    conflictBannerMsg.textContent = why ?? '';
+    conflictBanner.style.display = why ? 'flex' : 'none';
+  };
+  /** Reads the text's suggestions; the person is told when that cannot be done. */
+  const readable = <T>(read: () => T): T | undefined => {
+    try {
+      const result = read();
+      if (notStored === UNREADABLE) sayNotStored(null);
+      return result;
+    } catch (error) {
+      console.error(error);
+      sayNotStored(UNREADABLE);
+      return undefined;
+    }
+  };
+
+  /** How often in a row the host could not store what was sent: its words are not in the file. */
+  let refusals = 0;
 
   /** Words an input method put in `before`: suggested as if they had been typed there. */
   const suggestComposed = (before: EditorState) => {
@@ -2452,7 +2495,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const words = view.state.doc.slice(from, Math.max(from, view.state.selection.to)).content;
     const typed = rewriteSuggestingTransaction(before, before.tr.replaceWith(from, to, words));
     showDoc(typed.doc, typed.selection.head);
-    suggested.edited(typed.doc, { typing: true, at: Date.now() });
+    readable(() => suggested.edited(typed.doc, { typing: true, at: Date.now() }));
     suggestSoon();
   };
 
@@ -2473,7 +2516,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return;
     }
 
-    const ops = suggested.plan(view.state.doc);
+    const ops = readable(() => suggested.plan(view.state.doc)) ?? [];
     if (ops.length === 0) {
       draftBadge.style.display = 'none';
       return;
@@ -2883,7 +2926,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           composedIn = null;
           if (currentMode === 'suggesting') suggestComposed(before);
           for (const msg of heldWhileComposing.splice(0)) receive(msg);
-          if (currentMode === 'editing') sendTypedEdits(true);
+          if (currentMode === 'editing') sendTypedEdits('');
         });
         return false;
       },
@@ -2904,9 +2947,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       if (effectiveTr.docChanged && !composing) {
         if (currentMode === 'editing') {
           // What came while a word was composed is read first: this is sent after it.
-          if (heldWhileComposing.length === 0) sendTypedEdits(isTyping(effectiveTr));
+          if (heldWhileComposing.length === 0) sendTypedEdits(typedIn(effectiveTr));
         } else if (currentMode === 'suggesting') {
-          suggested.edited(nextState.doc, { typing: isTyping(tr), at: Date.now() });
+          readable(() => suggested.edited(nextState.doc, { typing: isTyping(tr), at: Date.now() }));
           suggestSoon();
         }
       }
@@ -3357,7 +3400,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const typed = sameFile && currentMode === 'editing' ? unsentChanges() : [];
         const typedAfter = changesAfter(typed, theirs);
         if (!typedAfter) {
-          sendTypedEdits(true);
+          sendTypedEdits('');
           return;
         }
         if (!sameFile) editHistory = new EditHistory();
@@ -3448,8 +3491,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRevisions = syncTracker.overlay(currentRevisions);
         if (currentMode === 'suggesting') {
           readSuggested(new Set(msg.created.map((rev) => rev.revisionId)));
+          refusals = msg.refused?.length ? refusals + 1 : 0;
+          if (refusals === 0 && notStored === NOT_SAVED) sayNotStored(null);
           if (syncTracker.takeResync()) flushSuggestingNow();
-          else if (!suggestFlushTimer) draftBadge.style.display = 'none';
+          else if (refusals > 0) {
+            // The text it was made on is changing: sent again with the one that comes.
+            if (refusals > 3) sayNotStored(NOT_SAVED);
+            if (!suggestFlushTimer) suggestSoon(refusals > 3 ? 5000 : 1000);
+          } else if (!suggestFlushTimer) draftBadge.style.display = 'none';
         } else {
           syncTracker.takeResync();
           draftBadge.style.display = 'none';

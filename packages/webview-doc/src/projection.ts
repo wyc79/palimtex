@@ -35,6 +35,7 @@ export interface ProjectedBlockEntry {
 export const captionBlockId = (blockId: string): string => `${blockId}-cap`;
 
 export interface ProjectionResult {
+  source: string;
   doc: PMNode;
   blocks: Block[];
   entries: ProjectedBlockEntry[];
@@ -918,6 +919,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
 
   const doc = palimtexSchema.nodes.doc.create(null, nodes);
   return {
+    source,
     doc,
     blocks,
     entries,

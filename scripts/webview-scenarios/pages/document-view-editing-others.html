@@ -44,6 +44,23 @@
       const typed = START.replace('kettle', 'kettle in the corner');
       const [FIRST] = START.split('\n');
 
+      scenario(
+        'KF-D133 v43: the text sent again while the first edit is on its way takes no letter',
+        async () => {
+          // The first edit after opening: no text has said yet which edit it has.
+          await open();
+          check(host.editId === undefined, 'an edit was made before this one');
+          host.delay = 120;
+          await select('kettle', { after: true });
+          await type('a');
+          load(); // A suggestion was settled: the text as it was, from before the first edit.
+          await type('b', 20);
+          await wait(150);
+          await type('c');
+          await isText(START.replace('kettle', 'kettleabc'), 'typed');
+        },
+      );
+
       scenario('KF-D133 v39: ⌘Z goes back through saves, and ⌘Y forward again', async () => {
         await open();
         await select('kettle', { after: true });
@@ -139,21 +156,6 @@
             }
             await isText(START, '⌘Z until nothing is left of it');
           }
-        },
-      );
-
-      scenario(
-        'KF-D133 v43: the text sent again while the first edit is on its way takes no letter',
-        async () => {
-          await open();
-          host.delay = 120;
-          await select('kettle', { after: true });
-          await type('a');
-          load(); // A suggestion was settled: the text as it was, from before the first edit.
-          await type('b', 20);
-          await wait(150);
-          await type('c');
-          await isText(START.replace('kettle', 'kettleabc'), 'typed');
         },
       );
 

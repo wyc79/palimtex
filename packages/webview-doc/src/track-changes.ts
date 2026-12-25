@@ -63,6 +63,11 @@ function getFormatMarks(marks: readonly Mark[]): Mark[] {
 const isPendingMark = (mark: Mark): boolean =>
   mark.type.name === 'pending_insert' || mark.type.name === 'pending_delete';
 
+/** The commands formatted words are written with, and their ends. */
+const COMMANDS = /\\(?:textbf|emph|textit|underline)\{|(?<!\\)\}/g;
+const COMMAND_FIRST = new RegExp(`^(?:${COMMANDS.source})`);
+const COMMAND_LAST = new RegExp(`(?:${COMMANDS.source})$`);
+
 /** One edit of the file's text, as a suggestion makes it. */
 export type SuggestedEdit = Pick<SourceOp, 'from' | 'to' | 'replacement'>;
 
@@ -118,30 +123,79 @@ function rangesTouchOrOverlap(aFrom: number, aTo: number, bFrom: number, bTo: nu
   return aFrom <= bTo && bFrom <= aTo;
 }
 
+/** `source` around one edit of it: a block's text once the edit is made. */
+const changedText = (source: string, op: SourceOp, from: number, to: number): string =>
+  source.slice(from, op.from) + op.replacement + source.slice(op.to, to);
+
+/** The file's block of words an edit is made in. */
+function blockOfWords(op: SourceOp, proj: ProjectionResult): ProjectedBlockEntry | undefined {
+  return proj.entries.find(
+    (entry, i) =>
+      op.from >= entry.contentFrom &&
+      op.to <= entry.contentTo &&
+      inlineRuns(proj.doc.child(i)).length > 0,
+  );
+}
+
 /**
- * The paragraphs a suggestion puts in or cuts, when that is all it does: their words, each part
- * after the first a paragraph of its own. `after`: put in after a block that is no paragraph (its
- * place among the file's blocks, that of its caption when it has one).
+ * The words an edit puts in, with the formats they have where they stand, paragraph by paragraph.
+ * Undefined when the block is no longer words once it is made.
+ */
+function wordsPutIn(op: SourceOp, proj: ProjectionResult): PMNode[][] | undefined {
+  const entry = blockOfWords(op, proj);
+  if (!entry) return undefined;
+  const text = changedText(proj.source, op, entry.contentFrom, entry.contentTo);
+  const made = projectLatexToDoc(text);
+  const from = op.from - entry.contentFrom;
+  const at = resolveSourceRangeToPmRange(made, from, from + op.replacement.length);
+  if (!at) return undefined;
+  const parts: PMNode[][] = [];
+  let isWords = true;
+  made.doc.nodesBetween(at.from, Math.max(at.to, at.from), (node, pos) => {
+    if (!node.isTextblock) {
+      if (node.isLeaf) isWords = false;
+      return true;
+    }
+    const inside = node.slice(
+      Math.max(0, at.from - pos - 1),
+      Math.min(node.content.size, at.to - pos - 1),
+    );
+    const words: PMNode[] = [];
+    inside.content.forEach((child) => words.push(child));
+    parts.push(words);
+    return false;
+  });
+  return isWords && parts.length > 0 ? parts : undefined;
+}
+
+/**
+ * The paragraphs a suggestion puts in or cuts, when that is all it does: how many parts it makes
+ * of where it is. `after`: put in after a block that is no paragraph (its place among the file's
+ * blocks, that of its caption when it has one).
  */
 function suggestedParagraphs(
   op: SourceOp,
   proj: ProjectionResult,
-): { words: string[]; after?: number } | undefined {
-  const words = op.replacement.split(PARAGRAPH_END);
-  const isWords = (part: string) =>
-    part.length === 0 ||
-    (!/[\r\n]/.test(part) &&
-      partition(part).every(({ kind }) => kind === 'paragraph') &&
-      !inlineTokensToPMNodes(part, 0, [], []).hasComment);
-  if (words.length === 1 || !words.every(isWords)) return undefined;
+): { count: number; after?: number } | undefined {
+  const parts = op.replacement.split(PARAGRAPH_END);
+  if (parts.length === 1 || parts.some((part) => /[\r\n]/.test(part))) return undefined;
+  const isWords = (text: string) =>
+    partition(text).every(
+      ({ kind, raw }) =>
+        kind === 'blank' ||
+        (kind === 'paragraph' && !inlineTokensToPMNodes(raw, 0, [], []).hasComment),
+    );
   const isParagraph = (index: number) => proj.doc.child(index).type.name === 'paragraph';
-  if (
-    proj.entries.some((e, i) => op.from >= e.contentFrom && op.to <= e.contentTo && isParagraph(i))
-  )
-    return { words };
+  const around = proj.entries.find(
+    (e, i) => op.from >= e.contentFrom && op.to <= e.contentTo && isParagraph(i),
+  );
+  if (around) {
+    const text = changedText(proj.source, op, around.contentFrom, around.contentTo);
+    return isWords(text) ? { count: parts.length } : undefined;
+  }
   const block = proj.entries.findIndex((e) => op.from === e.contentTo && op.to === e.contentTo);
-  if (block < 0 || words[0] !== '') return undefined;
-  return { words, after: proj.entries[block + 1]?.command ? block + 1 : block };
+  if (block < 0 || parts[0] !== '' || !isWords(op.replacement)) return undefined;
+  return { count: parts.length, after: proj.entries[block + 1]?.command ? block + 1 : block };
 }
 
 export function isHydratableInlineRevision(
@@ -174,28 +228,6 @@ export function isHydratableInlineRevision(
     if (conflicts) return false;
   }
   return true;
-}
-
-function collectCommonEnclosingFormatMarks(doc: PMNode, pos: number): Mark[] {
-  const $pos = doc.resolve(pos);
-  const before = $pos.nodeBefore;
-  const after = $pos.nodeAfter;
-  if (before && after) {
-    const bFmt = getFormatMarks(before.marks);
-    const aFmt = getFormatMarks(after.marks);
-    return bFmt.filter((bm) => aFmt.some((am) => am.eq(bm)));
-  }
-  if (before) {
-    const bNonDel = getFormatMarks(before.marks);
-    if (
-      $pos.parentOffset === $pos.parent.content.size &&
-      bNonDel.length > 0 &&
-      getPendingInsertMark(before)
-    ) {
-      return bNonDel;
-    }
-  }
-  return [];
 }
 
 /**
@@ -241,19 +273,21 @@ export function hydrateInlineRevisionsIntoDoc(
       revisionId: rev.revisionId,
       kind: 'insert',
     });
-    const putIn = (words: string, formats: Mark[]) =>
-      inlineTokensToPMNodes(words, 0, formats, []).nodes.map((n) =>
-        n.mark(insMark.addToSet(n.marks)),
-      );
+    const marked = (nodes: readonly PMNode[]) =>
+      nodes.map((n) => n.mark(insMark.addToSet(n.marks)));
     const paragraphs = suggestedParagraphs(op, canonicalProj);
     if (paragraphs?.after !== undefined) {
       const block = canonicalProj.entries[paragraphs.after];
       const [last] = liveBlocks(canonicalProj, state.doc)
         .filter(({ entry }) => entry === block)
         .slice(-1);
-      const added = paragraphs.words
+      const added = op.replacement
+        .split(PARAGRAPH_END)
         .slice(1)
-        .map((words) => palimtexSchema.nodes.paragraph.create(null, putIn(words, [])));
+        .map((words) => {
+          const { nodes } = inlineTokensToPMNodes(words, 0, [], []);
+          return palimtexSchema.nodes.paragraph.create(null, marked(nodes));
+        });
       state = state.apply(state.tr.insert(last!.end, added));
       continue;
     }
@@ -269,17 +303,20 @@ export function hydrateInlineRevisionsIntoDoc(
       tr = tr.addMark(mapped.from, mapped.to, delMark);
     }
 
-    const baseFmt = collectCommonEnclosingFormatMarks(tr.doc, mapped.to);
     let at = mapped.to;
-    (paragraphs?.words ?? [op.replacement]).forEach((words, i) => {
+    // A paragraph with nothing in it yet has no words where the others were read from.
+    const putIn = wordsPutIn(op, canonicalProj)?.filter((words) => words.length > 0) ?? [];
+    const parts = op.replacement
+      .split(PARAGRAPH_END)
+      .map((latex) => (latex.replace(COMMANDS, '') ? (putIn.shift() ?? []) : []));
+    parts.forEach((words, i) => {
       if (i > 0) {
         tr = tr.split(at);
         at += 2;
       }
-      const nodes = putIn(words, baseFmt);
-      if (nodes.length === 0) return;
+      if (words.length === 0) return;
       const before = tr.doc.content.size;
-      tr = tr.insert(at, nodes);
+      tr = tr.insert(at, marked(words));
       at += tr.doc.content.size - before;
     });
 
@@ -755,6 +792,19 @@ interface LiveWords {
   at?: number;
 }
 
+/** How much of two texts is the same formatting commands, at their start and at their end. */
+function sameCommands(a: string, b: string): [number, number] {
+  const same = (at: RegExp, x: string, y: string) => {
+    const command = at.exec(x)?.[0];
+    return command !== undefined && command === at.exec(y)?.[0] ? command.length : 0;
+  };
+  let [start, end] = [0, 0];
+  const rest = (text: string) => text.slice(start, text.length - end);
+  for (let n; (n = same(COMMAND_FIRST, rest(a), rest(b)));) start += n;
+  for (let n; (n = same(COMMAND_LAST, rest(a), rest(b)));) end += n;
+  return [start, end];
+}
+
 function extractInlineRuns(
   source: string,
   relPath: string,
@@ -798,20 +848,19 @@ function extractInlineRuns(
       }
     }
 
-    const startFmtForSerialization = openCanonAtRunStart.slice(0, minPreservedDepth);
-    const endFmtForSerialization = openCanonFmt;
-    const words = serializeNodesWithSurroundingMarks(
+    const written = serializeNodesWithSurroundingMarks(
       insertedChildren,
-      startFmtForSerialization,
-      endFmtForSerialization,
+      openCanonAtRunStart,
+      openCanonFmt,
     );
-
-    const origFrom = serIdxToOrigOffset(entry, runSerFrom);
+    const start = serIdxToOrigOffset(entry, runSerFrom);
+    const end = Math.max(start, serIdxToOrigOffset(entry, runSerTo));
+    const [atStart, atEnd] = sameCommands(source.slice(start, end), written);
+    const [origFrom, origTo] = [start + atStart, end - atEnd];
+    const words = written.slice(atStart, written.length - atEnd);
     const before = source.slice(Math.max(0, origFrom - 40), origFrom);
     const replacement = afterItemCommand(before, words) + words;
-    const origTo = Math.max(origFrom, serIdxToOrigOffset(entry, runSerTo));
-    const origSlice = source.slice(origFrom, origTo);
-    if (origSlice !== replacement) {
+    if (source.slice(origFrom, origTo) !== replacement) {
       const kind: SourceOpKind =
         origFrom !== origTo
           ? replacement.length === 0
@@ -950,7 +999,6 @@ function changesInBlock(
   const isWhole = (node: PMNode) =>
     JSON.stringify(stripTrackChangesToCanonicalBlock(node).toJSON()) === entry.initialJson;
   const given = (runs: ExtractedTrackedRun[], shown: string) =>
-    entry.exact ||
     givesBlock(
       source,
       entry,
@@ -1004,6 +1052,20 @@ function changesInBlock(
   return runs;
 }
 
+/** Edits right after one another as one: blocks put in and taken out come one by one. */
+function asOne(source: string, ops: readonly SourceOp[]): SourceOp[] {
+  const all: SourceOp[] = [];
+  for (const op of ops) {
+    const last = all.at(-1);
+    if (last && op.from === last.to) {
+      const words = last.replacement + op.replacement;
+      const kind = words ? 'paragraph_split' : 'delete';
+      all[all.length - 1] = makeOp(source, op.relPath, last.from, op.to, words, kind);
+    } else all.push(op);
+  }
+  return all;
+}
+
 /** A paragraph cut or joined comes as all of its words: only the part that changes is suggested. */
 function withoutSameEnds(source: string, op: SourceOp): SourceOp {
   const { expectedOriginal: before, replacement: after } = op;
@@ -1046,7 +1108,7 @@ export function extractTrackedRuns(
   for (let i = 0; i < live.length; i++) {
     const { entry, node } = live[i]!;
     let end = i + 1;
-    while (live[end]?.entry === entry && live[end]!.part > 0) end += 1;
+    while (end < live.length && live[end]!.entry === entry && live[end]!.part > 0) end += 1;
     const parts = live.slice(i, end);
     i = end - 1;
     if (!entry) {
@@ -1077,7 +1139,8 @@ export function extractTrackedRuns(
   if (isAll && next === canonicalProj.entries.length) return runs;
 
   const rest = stripDeletedForProposedDoc(liveDoc.type.create(liveDoc.attrs, others));
-  for (const whole of diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest)) {
+  const blocks = diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest);
+  for (const whole of asOne(source, blocks)) {
     const op = withoutSameEnds(source, whole);
     const ids = idsAt.filter((at) => at.from <= op.to && op.from <= at.to);
     const touchedRevisionIds = [...new Set(ids.flatMap((at) => [...at.ids]))];
@@ -1134,6 +1197,7 @@ export function planSuggestingSync(
   const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
   // A stored suggestion whose edits all stand is as it was: no other edit takes its place.
   for (const rev of candidateRevs) {
+    if (beside.dropped?.has(rev.revisionId)) continue;
     const stands = (op: SourceOp) => extractedRuns.some((run) => isSameEdit(run.op, op));
     if (opsOf(rev).length > 0 && opsOf(rev).every(stands)) matchedRevIds.add(rev.revisionId);
   }
@@ -1210,7 +1274,7 @@ export function patchRevisionIdsOnMarks(
 ): Transaction | null {
   const open = revisions.filter(isChangingRevision);
   const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
-  const source = canonicalProj.blocks.map((block) => block.raw).join('');
+  const { source } = canonicalProj;
   const updates: Array<{ from: number; to: number; nextMarks: Mark[] }> = [];
   for (const { op, drawnAt } of extractTrackedRuns(source, relPath, canonicalProj, state.doc)) {
     const revision =
