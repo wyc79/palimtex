@@ -259,6 +259,19 @@ describe('places of a file while its text is changed and not saved (KF-D125)', (
     expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
   });
 
+  it('is right when the file changed on disk under unsaved text and was changed back', async () => {
+    const { doc, edit, places } = await marked('\n');
+    const saved = places();
+    const text = doc.getText();
+    await edit(3, 0, 0, 'not saved ');
+    for (const other of [`Another beginning.\n${text}`, text]) {
+      fs.writeFileSync(doc.fileName, other, 'utf8');
+      await registry.reloadIfChanged(doc);
+      expect(doc.isDirty).toBe(true);
+      expect(saved.map((place) => doc.offsetNow(place))).toEqual(places());
+    }
+  });
+
   it('starts again from the saved text when changes are undone or given up', async () => {
     const { doc, places } = await marked('\n');
     const saved = places();

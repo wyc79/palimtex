@@ -353,6 +353,6 @@ export function watchFolder(folder: string, workbench: RpcEndpoint): void {
     });
     watcher.on('error', () => undefined);
   } catch {
-    // Not watchable: the paper is read again when a file is saved here.
+    // Not watchable: the paper is read again only when it is opened, or changes are undone.
   }
 }

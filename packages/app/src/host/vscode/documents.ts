@@ -92,6 +92,9 @@ export interface ChangeEvent {
   reason: undefined;
 }
 
+/** A file's text with the line breaks an editor counts, one character each. */
+const inLines = (raw: string): string => raw.replace(/\r\n|\r/g, '\n');
+
 const editsOf = (changes: readonly ContentChange[]): TextEditDto[] =>
   changes.map(({ rangeOffset, rangeLength, text }) => ({
     at: rangeOffset,
@@ -123,6 +126,8 @@ export class TextDocumentImpl {
   private changed: { version: number; edits: TextEditDto[] }[] = [];
   /** Text on disk the last time it was read or written, to tell our own writes apart. */
   private diskText: string;
+  /** Saves asked for and not over yet. */
+  saving = 0;
 
   constructor(
     uri: Uri,
@@ -319,8 +324,8 @@ export class DocumentRegistry {
   private readonly refs = new Map<string, number>();
   private readonly watchers = new Map<string, fs.FSWatcher>();
   private readonly reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Each document's last save, over once it is written or has failed. */
-  private readonly saves = new WeakMap<TextDocumentImpl, Promise<void>>();
+  /** The last thing asked for with each document's file (`inTurn`), over once done or failed. */
+  private readonly turns = new WeakMap<TextDocumentImpl, Promise<void>>();
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
   readonly onDidChange = new EventEmitter<ChangeEvent>();
   readonly onDidSave = new EventEmitter<TextDocumentImpl>();
@@ -407,21 +412,35 @@ export class DocumentRegistry {
     return true;
   }
 
+  /** Give a document the file's text, all but `from` characters at its start and `same` at its end. */
+  private replace(doc: TextDocumentImpl, text: string, from = 0, same = 0): void {
+    const { length } = doc.cmText;
+    const insert = Text.of(text.slice(from, text.length - same).split('\n'));
+    const changes = ChangeSet.of({ from, to: length - same, insert }, length);
+    this.applyAuthorityChange(doc, changes, 'disk');
+  }
+
   /**
-   * Give a document another text (a reload from disk, a revert). As in VS Code only what differs is
-   * replaced, from the first difference to the last, so a cursor before or after it stays there.
+   * Give a document the file's text where it differs: as in VS Code, from the first difference to
+   * the last, so a cursor before or after it stays there.
    */
-  private replaceAll(doc: TextDocumentImpl, text: string, clientID: string): void {
+  private replaceChanged(doc: TextDocumentImpl, after: string): void {
     const before = doc.cmText.toString();
-    const after = text.replace(/\r\n|\r/g, '\n');
     const shorter = Math.min(before.length, after.length);
     let from = 0;
     while (from < shorter && before[from] === after[from]) from++;
     let same = 0;
     while (same < shorter - from && before.at(-1 - same) === after.at(-1 - same)) same++;
-    const insert = Text.of(after.slice(from, after.length - same).split('\n'));
-    const changes = ChangeSet.of({ from, to: before.length - same, insert }, before.length);
-    this.applyAuthorityChange(doc, changes, clientID);
+    // Lines only put in or only taken out begin at the end of the line before them, so a cursor at
+    // the start of the next line (on a heading) stays with that line.
+    const lineBreak = before.lastIndexOf('\n', from - 1);
+    const shared = before.slice(lineBreak, from);
+    const removed = before.slice(from, before.length - same);
+    const added = after.slice(from, after.length - same);
+    const lines = removed && added ? '' : removed + added;
+    if (lineBreak >= 0 && lines.endsWith(shared))
+      this.replace(doc, after, lineBreak, same + shared.length);
+    else this.replace(doc, after, from, same);
   }
 
   private applyAuthorityChange(doc: TextDocumentImpl, changes: ChangeSet, clientID: string): void {
@@ -463,17 +482,20 @@ export class DocumentRegistry {
     return true;
   }
 
-  /** One write of a file at a time: of two at once the slower one would be what is on disk. */
-  save(doc: TextDocumentImpl): Promise<boolean> {
-    const saved = this.written(doc).then(() => this.write(doc));
+  /**
+   * Save, revert and reload one at a time, in the order asked for. A write empties the file before
+   * it fills it: read meanwhile, the file would empty the document, and the next save the paper.
+   */
+  private inTurn<T>(doc: TextDocumentImpl, act: () => Promise<T>): Promise<T> {
+    const done = (this.turns.get(doc) ?? Promise.resolve()).then(act);
     const over = () => undefined;
-    this.saves.set(doc, saved.then(over, over));
-    return saved;
+    this.turns.set(doc, done.then(over, over));
+    return done;
   }
 
-  /** Resolves when no save asked for by now is still being written. */
-  private written(doc: TextDocumentImpl): Promise<void> {
-    return this.saves.get(doc) ?? Promise.resolve();
+  save(doc: TextDocumentImpl): Promise<boolean> {
+    doc.saving++;
+    return this.inTurn(doc, () => this.write(doc)).finally(() => doc.saving--);
   }
 
   private async write(doc: TextDocumentImpl): Promise<boolean> {
@@ -490,12 +512,16 @@ export class DocumentRegistry {
   }
 
   /** Throw away unsaved changes: the text on disk again. */
-  async revert(doc: TextDocumentImpl): Promise<void> {
-    await this.written(doc);
+  revert(doc: TextDocumentImpl): Promise<void> {
+    return this.inTurn(doc, () => this.giveUp(doc));
+  }
+
+  private async giveUp(doc: TextDocumentImpl): Promise<void> {
     const raw = await fs.promises.readFile(doc.fileName, 'utf8');
     const text = doc.normalize(raw);
     doc.markSaved(text, raw);
-    if (doc.getText() !== text) this.replaceAll(doc, text, 'disk');
+    // All of it: nothing of what is given up is left, nor mixed with what is still being typed.
+    if (doc.getText() !== text) this.replace(doc, inLines(raw));
     this.clients?.dirty(doc.uri, false);
     if (!this.refs.has(doc.uri.toString())) this.close(doc);
   }
@@ -531,8 +557,11 @@ export class DocumentRegistry {
   }
 
   /** The file changed on disk: reload a document without unsaved changes. */
-  async reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
-    await this.written(doc);
+  reloadIfChanged(doc: TextDocumentImpl): Promise<void> {
+    return this.inTurn(doc, () => this.reload(doc));
+  }
+
+  private async reload(doc: TextDocumentImpl): Promise<void> {
     if (doc.isClosed) return;
     let raw: string;
     try {
@@ -547,8 +576,10 @@ export class DocumentRegistry {
       doc.sawOnDisk(raw);
       return;
     }
+    // Another program may be halfway through writing it; the save would then write that back.
+    if (doc.saving > 0 && text.length < doc.getText().length) return;
     doc.markSaved(text, raw);
-    if (doc.getText() !== text) this.replaceAll(doc, text, 'disk');
+    if (doc.getText() !== text) this.replaceChanged(doc, inLines(raw));
   }
 
   dispose(): void {
