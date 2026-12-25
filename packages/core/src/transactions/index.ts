@@ -430,14 +430,6 @@ interface AcceptancePlan extends ReturnType<typeof computePatchedSources> {
   }>;
 }
 
-/**
- * Refuse, as {@link acceptRevisions} would, before any file is changed: for a decision made in
- * several steps, which is taken whole or not at all.
- */
-export function assertAcceptable(root: string, actor: EventActor, revisionIds: string[]): void {
-  planAcceptance(root, actor, revisionIds);
-}
-
 function planAcceptance(root: string, actor: EventActor, revisionIds: string[]): AcceptancePlan {
   assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {

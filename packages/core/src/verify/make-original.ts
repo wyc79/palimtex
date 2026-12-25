@@ -174,10 +174,8 @@ export function makeProposedPdfOriginal(
   buildId: string,
   opts: MakeOriginalOptions = {},
 ): MakeOriginalResult {
-  const started = Date.now();
   const absRoot = path.resolve(root);
   const suggestions = checkMakeOriginal(absRoot, buildId, opts);
-  const build = readCurrentState(absRoot).pdfBuilds.get(buildId)!;
 
   const accepted = acceptRevisions(
     absRoot,
@@ -185,14 +183,31 @@ export function makeProposedPdfOriginal(
     suggestions.map((revision) => revision.revisionId),
     { reason: opts.reason ?? `Made the Proposed PDF ${buildId} the Original` },
   );
-  const decided = {
+  return {
     proposedBuildId: buildId,
     acceptedRevisionIds: accepted.acceptedRevisionIds,
     alreadyAppliedRevisionIds: accepted.alreadyAppliedRevisionIds,
     ...(accepted.placedCommentIds ? { placedCommentIds: accepted.placedCommentIds } : {}),
     ...(accepted.ambiguousCommentIds ? { ambiguousCommentIds: accepted.ambiguousCommentIds } : {}),
+    ...recordProposedAsOriginal(absRoot, actor, buildId, accepted.acceptedRevisionIds.length),
   };
+}
 
+/**
+ * A Proposed PDF whose suggestions are accepted recorded as its document's newest Original, when
+ * the files it read are now exactly what it was built from; else which are not, so the caller
+ * compiles. `count` suggestions were accepted for it. For {@link makeProposedPdfOriginal}, and for
+ * a caller that accepted the suggestions of several documents at once.
+ */
+export function recordProposedAsOriginal(
+  root: string,
+  actor: EventActor,
+  buildId: string,
+  count: number,
+): Pick<MakeOriginalResult, 'render' | 'compileNeeded'> {
+  const started = Date.now();
+  const absRoot = path.resolve(root);
+  const build = proposedBuild(readCurrentState(absRoot), buildId);
   const compileRoot = compileRootOf(absRoot, build);
   // With its suggestions accepted, the document's Proposed and Redline copies go when nothing
   // else is pending (the render folder shows only what is current).
@@ -210,7 +225,6 @@ export function makeProposedPdfOriginal(
   if (nowHash !== build.sourceStateHash) {
     const changed = filesChangedSince(absRoot, build);
     return {
-      ...decided,
       compileNeeded:
         changed.length > 0
           ? `${changed.join(', ')} ${changed.length === 1 ? 'is' : 'are'} not what the Proposed PDF was built from, so it is not the text of the files now.`
@@ -268,7 +282,6 @@ export function makeProposedPdfOriginal(
   const outputDir = path.dirname(archivedPdfPath);
   const warningsSummary = notes.join('\n');
   return {
-    ...decided,
     render: {
       ok: true,
       hasWarnings: notes.length > 0,
@@ -293,7 +306,7 @@ export function makeProposedPdfOriginal(
       exitCode: 0,
       durationMs: Date.now() - started,
       ...(warningsSummary ? { warningsSummary } : {}),
-      logTail: `The Proposed PDF ${buildId} is now the Original ${published.buildId}, with ${plural(decided.acceptedRevisionIds.length, 'suggestion')} accepted; nothing was compiled.`,
+      logTail: `The Proposed PDF ${buildId} is now the Original ${published.buildId}, with ${plural(count, 'suggestion')} accepted; nothing was compiled.`,
       ...(archiveCleanup ? { archiveCleanup } : {}),
     },
   };

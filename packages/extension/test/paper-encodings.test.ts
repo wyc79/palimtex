@@ -14,8 +14,10 @@ import {
   makeOp,
   proposeRevisions,
   readCurrentState,
+  rejectRevision,
   renderPdfAsync,
   setProjectRoots,
+  transact,
 } from '@palimtex/core';
 import {
   type Encoding,
@@ -27,6 +29,7 @@ import {
   writePaper,
 } from '../../core/test/support/encodings.js';
 import { activate } from '../src/extension.js';
+import { runBulkReview } from '../src/bulk-review.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { acceptBeforeSending } from '../src/send-accept.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
@@ -277,6 +280,50 @@ describe('the review list on a paper that is not UTF-8', () => {
   });
 });
 
+describe('Accept all with a suggestion that brings a letter nobody could read', () => {
+  it('is refused before the person is asked, and accepts none of them', async () => {
+    // Suggested as a move of the paper's own broken word, of which only the half that puts it in is left.
+    const { dir, ids } = paper('utf8');
+    const broken = 'Un caf\uFFFD noir. The end.\n';
+    fs.writeFileSync(path.join(dir, 'plain.tex'), broken);
+    const at = broken.indexOf('The end');
+    const { revisions } = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(broken, 'plain.tex', 0, 12, '', 'delete'),
+            makeOp(broken, 'plain.tex', at, at + 7, 'Un caf\uFFFD noir', 'replace'),
+          ],
+          explanation: 'moved',
+        },
+      ],
+    });
+    transact(dir, agent, () => [
+      {
+        type: 'revision.rebased',
+        payload: {
+          revisionId: revisions[0]!.revisionId,
+          sourceOps: [revisions[0]!.sourceOps[1]!],
+        },
+      },
+    ]);
+    const waiting = [ids[0]!, revisions[0]!.revisionId];
+    const files = () => [FILE, 'plain.tex'].map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+    const before = files();
+    const asked: string[] = [];
+    const accept = runBulkReview(
+      dir,
+      { kind: 'human', name: 'Pat' },
+      { action: 'acceptSuggestions', ids: waiting },
+      async (message) => Boolean(asked.push(message)),
+    );
+    await expect(accept).rejects.toThrow(/“caf\uFFFD”.*Nothing was changed/);
+    expect(asked).toEqual([]);
+    expect(files()).toEqual(before);
+    expect(waiting.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
+  });
+});
+
 describe('a project chosen while the last one is still looked at', () => {
   it('stays in the list: the other’s files that are not UTF-8 do not bring it back', async () => {
     const [odd, healthy] = [paper('latin1').dir, paper('utf8').dir];
@@ -288,6 +335,23 @@ describe('a project chosen while the last one is still looked at', () => {
     provider.refresh(healthy);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(shown()).toEqual([odd, healthy]);
+  });
+
+  it('has its own such files named, also when the refresh that shows it does not name it', async () => {
+    const [odd, healthy] = [paper('latin1').dir, paper('utf8').dir];
+    let inFront = healthy;
+    const { posted, provider } = openSidebar(
+      odd,
+      { kind: 'human', name: 'Pat' },
+      { resolveProjectRoot: () => inFront },
+    );
+    const last = () => posted.flatMap((m) => (m.type === 'sidebar.snapshot' ? [m] : [])).at(-1);
+    provider.refresh(healthy);
+    await vi.waitFor(() => expect(last()?.snapshot.projectRoot).toBe(healthy));
+    inFront = odd;
+    provider.refresh();
+    await vi.waitFor(() => expect(last()?.snapshot.projectRoot).toBe(odd));
+    await vi.waitFor(() => expect(last()?.snapshot.notUtf8?.files).toContain(FILE));
   });
 });
 
@@ -354,6 +418,59 @@ describe('Send to Agent with suggestions that cannot be accepted', () => {
     expect(now()).toEqual(before);
     expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
     expect(compiled).toEqual([]);
+  });
+});
+
+describe('Accept and Send with suggestions on two documents', () => {
+  it('accepts them together, so one may put in what the other takes out, and compiles both', async () => {
+    const person = { kind: 'human' as const, name: 'Pat' };
+    const { dir, ids } = paper('utf8');
+    for (const id of ids) rejectRevision(dir, person, id);
+    const line = 'Un caf\uFFFD noir.\n';
+    const texts = {
+      'plain.tex': `${line}Plain words.\n`,
+      'second.tex': '\\documentclass{article}\\begin{document}\nA text.\n\\end{document}\n',
+    };
+    for (const [file, text] of Object.entries(texts)) fs.writeFileSync(path.join(dir, file), text);
+    setProjectRoots(dir, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'second.tex', role: 'supplement' },
+    ]);
+    const at = texts['second.tex'].indexOf('A text');
+    // Two suggestions that move the line, its broken word too, from one document to the other.
+    proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [makeOp(texts['plain.tex'], 'plain.tex', 0, line.length, '', 'delete')],
+          explanation: 'taken out',
+        },
+        {
+          sourceOps: [makeOp(texts['second.tex'], 'second.tex', at, at, line, 'insert')],
+          explanation: 'put in',
+        },
+      ],
+    });
+    const items = Object.keys(texts).map((file) => ({
+      commentId: createComment(dir, person, {
+        body: 'Why?',
+        anchor: {
+          relPath: file,
+          from: texts[file as 'plain.tex'].length - 3,
+          to: texts[file as 'plain.tex'].length - 1,
+        },
+      }).commentId,
+    }));
+    const compiled: string[] = [];
+    vscodeState.warningAnswers.push('Accept and Send');
+    const views = {
+      showOriginal: async () => undefined,
+      compileOriginal: async (_root: string, document: string) => void compiled.push(document),
+    };
+    expect(await acceptBeforeSending(dir, person, { items }, views)).toBe(true);
+    const now = (file: string) => fs.readFileSync(path.join(dir, file), 'utf8');
+    expect(now('plain.tex')).toBe('Plain words.\n');
+    expect(now('second.tex')).toBe(texts['second.tex'].replace('A text', `${line}A text`));
+    expect(compiled).toEqual(['main.tex', 'second.tex']);
   });
 });
 

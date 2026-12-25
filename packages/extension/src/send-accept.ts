@@ -9,17 +9,18 @@ import {
   FileNotReadYet,
   NotUtf8Error,
   acceptRevisions,
-  assertAcceptable,
   assertLettersKept,
+  checkMakeOriginal,
   commentsAnsweredBy,
   errorMessage,
   finishAnsweredComments,
-  makeProposedPdfOriginal,
   planAcceptBeforeSending,
   plural,
   readCurrentState,
+  recordProposedAsOriginal,
 } from '@palimtex/core';
 import { projectFiles } from './project-updates.js';
+import { palimtexOutputChannel } from './render-progress.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
 
 export const ACCEPT_AND_SEND = 'Accept and Send';
@@ -111,17 +112,24 @@ export async function acceptBeforeSending(
   );
   if (answer === SEND_ONLY) return true;
   if (answer !== ACCEPT_AND_SEND) return false;
-  // Every document's are accepted or none: all looked at first, and shown and compiled after.
   await saveFilesOfSuggestions(projectRoot, suggestions);
-  assertAcceptable(projectRoot, actor, suggestions);
-  const originals: Array<() => Promise<void> | undefined> = [];
-  for (const doc of plan) originals.push(await acceptDocument(projectRoot, actor, doc, views));
-  for (const showOrCompile of originals) await showOrCompile();
-  if (request.resolve) {
-    const { revisions } = readCurrentState(projectRoot);
-    const accepted = suggestions.filter((id) => revisions.get(id)?.status === 'accepted');
-    finishAnsweredComments(projectRoot, actor, accepted, sending);
+  await files.revalidate();
+  const usable = await files.run((readFile) =>
+    plan.map((doc) => stillUsable(projectRoot, doc, readFile)),
+  );
+  // Every document's are accepted or none: one acceptance, whatever is shown or compiled after.
+  const { revisions } = readCurrentState(projectRoot);
+  const pending = suggestions.filter((id) => revisions.get(id)?.status === 'pending');
+  if (pending.length > 0) {
+    const accepted = acceptRevisions(projectRoot, actor, pending, { reason: REASON });
+    if (request.resolve) {
+      const now = new Set(accepted.acceptedRevisionIds);
+      const theirs = pending.filter((id) => now.has(id));
+      finishAnsweredComments(projectRoot, actor, theirs, sending);
+    }
   }
+  const originals = plan.map((doc, i) => originalOf(projectRoot, actor, doc, usable[i]!, views));
+  for (const showOrCompile of originals) await showOrCompile();
   return true;
 }
 
@@ -142,39 +150,46 @@ function whyNotAcceptable(
 }
 
 /**
- * One document's suggestions accepted, and what makes its Original of them: its Proposed PDF as it
- * is when the plan found it usable and it still is, else the suggestions still pending accepted
- * (one in a file another document read may be accepted already) and the Original compiled.
+ * What makes a document's Original of its suggestions, now accepted: its Proposed PDF as it is
+ * when that was `usable` just before, else, or when the files are not what it was built from, a
+ * compile.
  */
-async function acceptDocument(
+function originalOf(
   projectRoot: string,
   actor: EventActor,
   doc: AcceptBeforeSending,
+  usable: boolean,
   views: OriginalViews | undefined,
-): Promise<() => Promise<void> | undefined> {
-  const state = readCurrentState(projectRoot);
-  const pending = doc.suggestions
-    .map((revision) => revision.revisionId)
-    .filter((id) => state.revisions.get(id)?.status === 'pending');
-  const compile = () => views?.compileOriginal(projectRoot, doc.document);
-  if (doc.proposedBuildId && pending.length === doc.suggestions.length) {
+): () => Promise<void> | undefined {
+  if (usable) {
     try {
-      const result = await projectFiles(projectRoot).run((readFile) =>
-        makeProposedPdfOriginal(projectRoot, actor, doc.proposedBuildId!, {
-          readFile,
-          reason: REASON,
-        }),
-      );
-      const { render } = result;
-      return render ? () => views?.showOriginal(projectRoot, doc.document, render) : compile;
+      const { proposedBuildId, suggestions } = doc;
+      const count = suggestions.length;
+      const { render } = recordProposedAsOriginal(projectRoot, actor, proposedBuildId!, count);
+      if (render) return () => views?.showOriginal(projectRoot, doc.document, render);
     } catch (error) {
-      // Changed since it was checked (refused, nothing accepted): accepted and compiled instead.
-      if (!(error instanceof ReviewError)) throw error;
+      // The suggestions are accepted: whatever is wrong with the PDF, a compile shows them.
+      palimtexOutputChannel().appendLine(
+        `The Proposed PDF of ${doc.document} could not be made its Original, so it is compiled: ${errorMessage(error)}`,
+      );
     }
   }
-  const still = pending.filter(
-    (id) => readCurrentState(projectRoot).revisions.get(id)?.status === 'pending',
-  );
-  if (still.length > 0) acceptRevisions(projectRoot, actor, still, { reason: REASON });
-  return compile;
+  return () => views?.compileOriginal(projectRoot, doc.document);
+}
+
+/** Whether a document's Proposed PDF still shows exactly its suggestions and the files as saved. */
+function stillUsable(
+  projectRoot: string,
+  doc: AcceptBeforeSending,
+  readFile: ProjectFileReader,
+): boolean {
+  if (!doc.proposedBuildId) return false;
+  try {
+    const shown = checkMakeOriginal(projectRoot, doc.proposedBuildId, { readFile });
+    const ids = (list: readonly Revision[]) => list.map((revision) => revision.revisionId).join();
+    return ids(shown) === ids(doc.suggestions);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    return false; // Changed since it was planned: the Original is compiled.
+  }
 }

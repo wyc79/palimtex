@@ -142,7 +142,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private building: Promise<void> = Promise.resolve();
   /** The project whose list the sidebar shows. */
   private shownRoot: string | undefined;
-  /** The project whose list was last asked for by name; it may still be being built. */
+  /** The project whose list was last asked for; it may still be being built. */
   private wantedRoot: string | undefined;
   /** Each project's files that are not UTF-8, as last looked at. */
   private readonly notUtf8Files = new Map<string, readonly string[]>();
@@ -358,7 +358,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private render(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
-    this.wantedRoot = projectRoot ?? this.wantedRoot;
+    this.wantedRoot =
+      projectRoot ?? this.queued?.root ?? this.callbacks.resolveProjectRoot() ?? undefined;
     if (this.queued) {
       this.queued.root = projectRoot ?? this.queued.root;
       if (update) this.queued.update = update;
@@ -394,7 +395,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     if (found.join('\n') === (this.notUtf8Files.get(root) ?? []).join('\n')) return;
     this.notUtf8Files.set(root, found);
     // Not when the person has gone on to another project meanwhile.
-    if (this.shownRoot === root && (this.wantedRoot ?? root) === root) await this.render(root);
+    if (this.shownRoot === root && this.wantedRoot === root) await this.render(root);
   }
 
   private async renderNow(projectRoot?: string, update?: ProjectUpdate): Promise<void> {

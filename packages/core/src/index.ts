@@ -500,7 +500,6 @@ export {
   TransactionError,
   acceptBatch,
   acceptRevisions,
-  assertAcceptable,
   batchPendingRevisions,
   checkUnsavedBuffers,
   recoverIncompleteTransaction,
@@ -619,6 +618,7 @@ export { BuildCopyError, DEFAULT_COPY_STALL_MS, readFileWatched } from './verify
 export {
   checkMakeOriginal,
   makeProposedPdfOriginal,
+  recordProposedAsOriginal,
   planAcceptBeforeSending,
   proposedPdfSuggestions,
   type AcceptBeforeSending,
