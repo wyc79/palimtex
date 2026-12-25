@@ -752,6 +752,7 @@ describe('a text of one file that is about to be written over or dropped is kept
 
   it('without a look at a figure, however large or slow they are; nothing is said of them', async () => {
     const dir = twoDocProject();
+    addCheckpoint(dir, PERSON, { name: 'Before' });
     const { stat, readFile } = fs.promises;
     const never = (real: (file: string) => unknown) => (file: string) =>
       String(file).endsWith('.png') ? new Promise(() => {}) : real(file);
@@ -768,11 +769,14 @@ describe('a text of one file that is about to be written over or dropped is kept
     for (const spy of silent) spy.mockRestore();
     const { snapshotId } = kept!.documents[0]!;
     expect(readSnapshotFile(dir, snapshotId, 'sections/introduction.tex')).toEqual(OTHER);
-    addCheckpoint(dir, PERSON, { name: 'With figures' });
+    fs.appendFileSync(path.join(dir, 'src', 'figures', 'main', 'diagram.png'), 'redrawn');
+    addCheckpoint(dir, PERSON, { name: 'After' });
     const [main] = listTextVersions(dir, { rootTex: MAIN }).documents;
-    expect(main!.checkpoints.map((row) => [row.name, row.figuresChanged])).toEqual([
-      ['With figures', null],
-      [NAME, null],
+    const changed = [{ path: 'figures/main/diagram.png', change: 'changed' }];
+    expect(main!.checkpoints.map((row) => [row.name, row.figures, row.figuresChanged])).toEqual([
+      ['After', 1, changed],
+      [NAME, null, null],
+      ['Before', 1, null],
     ]);
   });
 
