@@ -46,6 +46,7 @@ import { timeHandler, timeStep } from './slow-steps.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
 import { agentSaidOn, approvalWords } from './sidebar/threads.js';
+import type { LitPlace } from '@palimtex/webview-doc';
 import type {
   SidebarCardRef,
   SidebarDraftsToWebviewMessage as SidebarDraftsMessage,
@@ -91,6 +92,8 @@ export interface SidebarHostCallbacks {
   onProjectShown?: (projectRoot: string) => void;
   /** The sidebar came into sight, or went out of it: hidden, or another view in its place. */
   onShown?: (shown: boolean) => void;
+  /** What the cards open in the sidebar are about: lit in both views until the next (KF D127). */
+  onLit?: (projectRoot: string, places: readonly LitPlace[]) => void;
   /**
    * The document (root `.tex`) of the view in front, VS Code's active editor (KF D30): Send to
    * Agent's list offers it first. PDF View, Document View and the text editor of any of its
@@ -465,6 +468,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       this.commentDrafts.set(`${surface}:${msg.projectRoot}`, msg.drafts);
       return;
     }
+    if (msg.type === 'review.lit') {
+      this.callbacks.onLit?.(msg.projectRoot, msg.places);
+      return;
+    }
     const requestId = 'requestId' in msg ? msg.requestId : undefined;
     if (!this.handled.first(requestId)) {
       // The same click again (sent while the host was busy): it was done once.
@@ -517,6 +524,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           if (msg.type === 'sidebar.ready') this.draftsRoot.delete(surface);
           if (msg.type === 'sidebar.ready' && surface === 'sidebar') {
             this.listsSections = msg.sections === true;
+            this.callbacks.onLit?.(root, []); // A list started again has no card open.
           }
           if (surface !== 'sidebar') {
             await this.render(root);
@@ -850,6 +858,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       if (this.view === webviewView) {
         this.view = undefined;
         this.callbacks.onShown?.(false);
+        this.callbacks.onLit?.('', []);
       }
     });
 

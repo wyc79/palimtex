@@ -49,6 +49,7 @@ import {
   type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
+  type LitPlace,
   type ViewMode,
   type WebviewToHostMessage,
   makeUpdateFigureOp,
@@ -336,6 +337,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   private readonly handled = new HandledRequests();
   /** Comment drafts typed and not saved yet, per document (KF D21). */
   private readonly commentDrafts: CommentDraftStore;
+  /** What the cards open in the review sidebar are about (KF D127). */
+  private lit: { projectRoot: string; places: readonly LitPlace[] } = {
+    projectRoot: '',
+    places: [],
+  };
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -642,6 +648,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               ...(saved.length > 0 ? { saved } : {}),
             } satisfies DocDraftsMessage);
             await syncDocument();
+            if (this.lit.places.length > 0) this.postLit(record);
             record.loaded = true;
             const reveal = this.pendingReveals.get(key);
             if (reveal) {
@@ -1098,6 +1105,19 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     }
   }
 
+  /** Lights every place of the cards open in the review sidebar, and no other (KF D127). */
+  light(projectRoot: string, places: readonly LitPlace[]): void {
+    if (places.length === 0 && this.lit.places.length === 0) return;
+    this.lit = { projectRoot, places };
+    for (const entry of this.webviews) this.postLit(entry);
+  }
+
+  private postLit(entry: DocumentViewEntry): void {
+    const places = this.lit.projectRoot === entry.projectRoot ? this.lit.places : [];
+    const lit = places.filter((place) => !place.pdfNote);
+    void this.post(entry, async () => ({ type: 'review.lit', places: lit }));
+  }
+
   /** Whether one of the project's Document Views is VS Code's active editor (KF D30). */
   isInFront(projectRoot: string): boolean {
     return Boolean(this.fileInFront(projectRoot));
@@ -1389,6 +1409,10 @@ export function activate(context: vscode.ExtensionContext): void {
     readPdfNotes: () => pdfManager.activeReaderNotes(),
     onProjectShown: (root) => touchProject(root),
     onShown: (shown) => pdfManager.reviewShown(shown),
+    onLit: (root, places) => {
+      provider.light(root, places);
+      pdfManager.light(root, places);
+    },
     documentInFront,
     originalViews: pdfManager,
     pdfNoteAction: async (msg) => {

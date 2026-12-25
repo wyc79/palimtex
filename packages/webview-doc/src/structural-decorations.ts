@@ -262,6 +262,10 @@ function todoMarker(pos: number, commentId: string, title: string): Decoration {
   );
 }
 
+/** Whether a suggestion's change is drawn in a view: the clean one shows what the Proposed PDF has. */
+export const isDrawnRevision = (revision: { status: string }, viewMode: ViewMode): boolean =>
+  viewMode === 'clean_proposed' ? isProposedRevision(revision) : isChangingRevision(revision);
+
 /**
  * Pure helper creating Word/Docs-style inline Track Changes decorations (`palimtex-rev-del`,
  * `palimtex-rev-ins`, `palimtex-rev-hidden`, `palimtex-rev-clean-ins`), proposed equation cards,
@@ -294,9 +298,7 @@ export function buildSuggestionDecorations(
 
   // The clean Proposed view shows what the Proposed PDF compiles; Redline also marks conflicts,
   // not ones already in the file (KF D25).
-  const pending = revisions.filter(
-    viewMode === 'clean_proposed' ? isProposedRevision : isChangingRevision,
-  );
+  const pending = revisions.filter((rev) => isDrawnRevision(rev, viewMode));
   const openComments = comments.filter((c) => isActionableComment(c));
   const hasDraftSelection = Boolean(
     draftSelectionRange && draftSelectionRange.to > draftSelectionRange.from,

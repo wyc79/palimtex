@@ -506,6 +506,7 @@ export {
   rejectAndInstruct,
   restoreChange,
   whereChangeIs,
+  whereNow,
 } from './transactions/settle.js';
 export {
   SessionError,

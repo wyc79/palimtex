@@ -4,6 +4,7 @@ export {
   type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
+  type LitPlace,
   type OutlineFile,
   type OutlineHeading,
   type SuggestSyncAction,
@@ -11,6 +12,7 @@ export {
   type ViewMode,
   type WebviewToHostMessage,
 } from './protocol.js';
+export { chosenAfter, litDecorations } from './lit.js';
 export { palimtexSchema } from './schema.js';
 export {
   environmentLabel,

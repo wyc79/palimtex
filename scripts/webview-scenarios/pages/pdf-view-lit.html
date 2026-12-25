@@ -1,0 +1,283 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1200px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View scenarios for known failure D127 (docs/known-failures.md): the place a card is
+      // about stays lit on the page while the card is open in Review, and no longer. The host
+      // says which cards are open (`pdf.lit`), then shows the one clicked (`pdf.scrollTo`).
+      await wait(200);
+      const base64 = async (name) => {
+        let bin = '';
+        for (const b of new Uint8Array(await (await fetch(name)).arrayBuffer())) {
+          bin += String.fromCharCode(b);
+        }
+        return btoa(bin);
+      };
+      const builds = { first: await base64('scenario.pdf'), later: await base64('moved.pdf') };
+      const comment = {
+        id: 'C001',
+        kind: 'comment',
+        page: 1,
+        rects: [{ x: 72, y: 62, w: 330, h: 14 }],
+        status: 'open',
+        anchorStatus: 'valid',
+        label: 'Say by how much.',
+        author: 'reviewer',
+      };
+      const point = {
+        ...comment,
+        id: 'C002',
+        rects: [],
+        isPoint: true,
+        point: { x: 300, y: 270 },
+        label: 'Label the axes.',
+      };
+      const replaced = {
+        id: 'REV-001',
+        kind: 'revision',
+        page: 1,
+        rects: [{ x: 72, y: 662, w: 160, h: 14 }],
+        status: 'pending',
+        label: 'Plainer.',
+        change: { kind: 'replace', inserted: 'far', deleted: 'well', answers: [] },
+      };
+      const deleted = {
+        ...replaced,
+        id: 'REV-002',
+        page: 2,
+        rects: [{ x: 58, y: 662, w: 6, h: 12 }],
+        change: { kind: 'delete', deleted: 'A sentence that went.', answers: [] },
+      };
+      // A resolved comment whose card is open: the host sends its place, with no mark to draw.
+      const resolved = {
+        ...comment,
+        id: 'C009',
+        status: 'resolved',
+        rects: [{ x: 150, y: 382, w: 200, h: 14 }],
+        unmarked: true,
+      };
+      const all = [comment, point, replaced, deleted];
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(80);
+      };
+      const wraps = () => [...document.querySelectorAll('.ptx-pdf-page-wrap')];
+      const load = async (build, overlays = all) => {
+        await send({
+          type: 'pdf.load',
+          pdfBase64: builds[build],
+          pdfBuildHash: `hash-${build}`,
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'proposed',
+          availableModes: ['canonical', 'proposed'],
+          title: 'article.pdf',
+          isRedline: false,
+          overlays,
+        });
+        for (let i = 0; i < 100; i += 1) {
+          if (document.querySelectorAll('.textLayer span').length > 1) break;
+          await wait(50);
+        }
+        await wait(400);
+      };
+      await load('first');
+
+      const places = {
+        C001: { kind: 'comment', id: 'C001' },
+        C002: { kind: 'comment', id: 'C002' },
+        C009: { kind: 'comment', id: 'C009' },
+        'REV-001': { kind: 'revision', id: 'REV-001' },
+        'REV-002': { kind: 'revision', id: 'REV-002' },
+      };
+      /** Cards open in Review, as the host says it; nothing is shown. */
+      const light = (...ids) => send({ type: 'pdf.lit', places: ids.map((id) => places[id]) });
+      /** A card clicked in Review: it is open, and its place is shown. */
+      const choose = async (id) => {
+        await light(id);
+        const pin = [...all, resolved].find((p) => p.id === id);
+        await send({
+          type: 'pdf.scrollTo',
+          page: pin.page,
+          rects: pin.rects,
+          [id.startsWith('C') ? 'commentId' : 'revisionId']: id,
+        });
+        await wait(2200);
+      };
+      const foldAll = () => light();
+      const marksOf = (id) => [...document.querySelectorAll(`[data-pin-id="${id}"]`)];
+      const boxOver = (rect, page = 1) => {
+        const wrap = wraps()[page - 1].getBoundingClientRect();
+        const s = wrap.width / 612;
+        return [...document.querySelectorAll('.ptx-pdf-overlay-layer > *')].find((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            Math.abs(r.left - (wrap.left + rect.x * s)) < 6 &&
+            Math.abs(r.top - (wrap.top + rect.y * s)) < 6 &&
+            Math.abs(r.width - rect.w * s) < 12
+          );
+        });
+      };
+      const look = (el) => {
+        const { boxShadow, backgroundColor, outline, opacity } = getComputedStyle(el);
+        return [boxShadow, backgroundColor, outline, opacity].join(' / ');
+      };
+      const looksNow = () => new Map(all.map(({ id }) => [id, marksOf(id).map(look).join()]));
+      let atRest = looksNow();
+      const lit = () =>
+        all
+          .map(({ id }) => id)
+          .filter((id) => marksOf(id).map(look).join() !== atRest.get(id))
+          .join(' ');
+      const expectLit = (expected, when) => check(lit() === expected, `${when}: lit “${lit()}”`);
+      const clickPage = async () => {
+        wraps()[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await wait(80);
+      };
+
+      scenario(
+        'KF-D127 v9: on the PDF, a change’s or comment’s place stays lit until its card is folded; another card’s takes its place',
+        async () => {
+          await choose('REV-001');
+          expectLit('REV-001', 'a change');
+          await choose('C001');
+          expectLit('C001', 'a comment after it');
+          await choose('C002');
+          expectLit('C002', 'a point after it');
+          await choose('REV-002');
+          expectLit('REV-002', 'a deletion after it');
+          await foldAll();
+          expectLit('', 'folded');
+          await choose('C001');
+          await foldAll();
+          expectLit('', 'folded again');
+          check(!document.querySelector('.ptx-pdf-handle'), 'its handles stay');
+        },
+      );
+
+      scenario('KF-D127 v10: every place of the open cards is lit, not only one', async () => {
+        await light('C001', 'REV-001', 'REV-002');
+        expectLit('C001 REV-001 REV-002', 'three');
+        await light('C001', 'REV-002');
+        expectLit('C001 REV-002', 'two');
+        await foldAll();
+        expectLit('', 'none');
+      });
+
+      scenario(
+        'KF-D127 v11: still lit when the marks are drawn again: a new comment, zoom, a new build',
+        async () => {
+          await choose('REV-001');
+          const added = { ...comment, id: 'C010', rects: [{ x: 72, y: 90, w: 90, h: 14 }] };
+          await send({ type: 'pdf.stateUpdate', overlays: [...all, added] });
+          expectLit('REV-001', 'a new comment');
+          button(document.body, '+').click();
+          await wait(400);
+          expectLit('REV-001', 'zoomed');
+          await load('later');
+          expectLit('REV-001', 'a new build');
+          await foldAll();
+          await load('first');
+          expectLit('', 'folded, and drawn again after that');
+        },
+      );
+
+      scenario(
+        'KF-D127 v12: a resolved comment’s place is lit without a pin; with the marks hidden, so is a mark’s',
+        async () => {
+          const overlays = [...all, resolved];
+          await light('C009');
+          await send({ type: 'pdf.stateUpdate', overlays });
+          await choose('C009');
+          const [place] = resolved.rects;
+          check(Boolean(boxOver(place)), 'its place is not lit');
+          check(marksOf('C009').length === 0, 'it is drawn as a pin');
+          await light('C001');
+          check(!boxOver(place), 'another card opened: its place is still lit');
+          await foldAll();
+          button(document.body, 'Hide Marks').click();
+          await wait(80);
+          await choose('C001');
+          check(Boolean(boxOver(comment.rects[0])), 'marks hidden: not lit');
+          check(marksOf('C001').length === 0, 'marks hidden: its mark is drawn');
+          await foldAll();
+          check(!boxOver(comment.rects[0]), 'marks hidden: lit after its card is folded');
+          button(document.body, 'Show Marks').click();
+          await send({ type: 'pdf.stateUpdate', overlays: all });
+          expectLit('', 'folded');
+        },
+      );
+
+      scenario(
+        'KF-D127 v13: in the desktop app’s look too, a deletion as well, and a click on the page leaves it lit',
+        async () => {
+          const theme = document.createElement('link');
+          theme.rel = 'stylesheet';
+          theme.href = 'app-theme.css';
+          await new Promise((resolve) => {
+            theme.addEventListener('load', resolve);
+            document.head.prepend(theme);
+          });
+          await wait(300);
+          atRest = looksNow();
+          await choose('REV-002');
+          expectLit('REV-002', 'a deletion');
+          await choose('C001');
+          await clickPage();
+          expectLit('C001', 'after a click on the page');
+          await foldAll();
+          await wait(300);
+          expectLit('', 'folded');
+        },
+      );
+
+      scenario(
+        'KF-D127 v24: one marked before without its card (from Review Threads) gives way to the card opened after it',
+        async () => {
+          atRest = looksNow();
+          /** Shown on the page, no card of it open in Review. */
+          const show = (id) => {
+            const { page, rects } = all.find((p) => p.id === id);
+            return send({
+              type: 'pdf.scrollTo',
+              page,
+              rects,
+              [id.startsWith('C') ? 'commentId' : 'revisionId']: id,
+            });
+          };
+          await foldAll();
+          await show('C001');
+          expectLit('C001', 'shown');
+          await light('REV-001');
+          expectLit('REV-001', 'another card opened after it');
+          check(!document.querySelector('.ptx-pdf-handle'), 'its handles stay');
+          // Shown while a card is open: said again of the same card, that takes nothing from it.
+          await show('C001');
+          expectLit('C001 REV-001', 'shown with a card open');
+          await light('REV-001');
+          expectLit('C001 REV-001', 'the same card said again');
+          await light('REV-002');
+          expectLit('REV-002', 'another card opened');
+          await foldAll();
+          expectLit('', 'folded');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

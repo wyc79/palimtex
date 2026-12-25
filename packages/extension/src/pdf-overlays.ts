@@ -24,6 +24,7 @@ import {
   suggestedTodoTypeOf,
   todoTypeLabel,
 } from '@palimtex/core';
+import type { LitPlace } from '@palimtex/webview-doc';
 import type { PdfChangeMark, PdfOverlayPin } from '@palimtex/webview-pdf';
 
 /** What was said on a comment, and which of it is by `me` (KF D98). */
@@ -72,6 +73,11 @@ export interface ResolveOverlaysOptions {
   me?: string;
   /** The comments to place (this PDF's document's); every comment in `state` when absent. */
   comments?: Iterable<Comment>;
+  /**
+   * What the cards open in the review sidebar are about (KF D127): one that is resolved or settled
+   * gets a pin for its place, `unmarked`, where its card says its words are.
+   */
+  lit?: readonly LitPlace[];
   /** SyncTeX positions found before, by build and source position: only new ones are looked up. */
   cache?: Map<string, ResolvedPdfTarget | null>;
   /** A source file's text (VS Code reads it without blocking); default: read from disk. */
@@ -125,9 +131,17 @@ export async function resolvePdfOverlaysForState(
   };
   const canLookUp = hasPdf && !opts.isRedline && Boolean(opts.pdfPath);
 
+  const litAt = new Map((opts.lit ?? []).map((place) => [place.id, place]));
   const comments = [...(opts.comments ?? opts.state.comments.values())].filter(
-    (comment) => comment.status !== 'deleted' && !isClosedComment(comment),
+    (comment) =>
+      comment.status !== 'deleted' && (!isClosedComment(comment) || litAt.has(comment.commentId)),
   );
+  /** Where a comment's words are; a resolved one's are where its card says (KF D120). */
+  const spanOf = (comment: Comment): ReturnType<typeof anchorSpan> => {
+    const span = anchorSpan(comment.anchor);
+    const place = isClosedComment(comment) ? litAt.get(comment.commentId) : undefined;
+    return place ? { ...span, relPath: place.relPath, from: place.from, to: place.to } : span;
+  };
   // Not one already in the file (KF D25): nothing left to mark.
   const revisions = [...opts.state.revisions.values()].filter(isChangingRevision);
 
@@ -143,15 +157,23 @@ export async function resolvePdfOverlaysForState(
     }
   };
   const changes = canLookUp ? await suggestionChanges(revisions, opts) : [];
+  const settled = (opts.lit ?? []).flatMap(({ kind, id, relPath, from, to }) => {
+    const revision = kind === 'revision' ? opts.state.revisions.get(id) : undefined;
+    if (!revision || isChangingRevision(revision) || !relPath) return [];
+    return from === undefined || to === undefined || to <= from
+      ? []
+      : [{ revision, relPath, from, to }];
+  });
   const lookingUp = canLookUp && !opts.stalledBuilds?.has(build);
   if (lookingUp) {
     for (const comment of comments) {
-      const { relPath, from, to } = anchorSpan(comment.anchor);
+      const { relPath, from, to } = spanOf(comment);
       if (relPath && from !== undefined && needsLookup(comment, opts.pdfBuildHash)) {
         want(relPath, from, to);
       }
     }
     for (const change of changes) for (const at of change.first()) wantAt(at);
+    for (const { relPath, from, to } of settled) want(relPath, from, to);
   }
   await lookUp([...wanted], opts, boxCache, build);
   if (lookingUp) {
@@ -186,7 +208,7 @@ export async function resolvePdfOverlaysForState(
   };
 
   for (const comment of comments) {
-    const { relPath, from, to, quote } = anchorSpan(comment.anchor);
+    const { relPath, from, to, quote } = spanOf(comment);
 
     const storedPdf = comment.anchor.current.pdf ?? comment.anchor.historical.pdf;
     const hashMatches =
@@ -256,6 +278,7 @@ export async function resolvePdfOverlaysForState(
           }
         : {}),
       ...todoPinFields(comment),
+      ...(isClosedComment(comment) ? { unmarked: true } : {}),
     });
   }
 
@@ -279,6 +302,23 @@ export async function resolvePdfOverlaysForState(
         change: mark,
       });
     }
+  }
+
+  for (const { revision, relPath, from, to } of settled) {
+    const box = lookupSourceSpan(relPath, from, to);
+    if (!box) continue;
+    const text = await sourceTextOf(opts, relPath);
+    pins.push({
+      id: revision.revisionId,
+      kind: 'revision',
+      page: box.page,
+      rects: box.rects,
+      status: revision.status,
+      label: revision.explanation,
+      approximate: true,
+      ...(text === undefined ? {} : { quote: text.slice(from, to) }),
+      unmarked: true,
+    });
   }
 
   return pins;
@@ -426,12 +466,7 @@ async function suggestionChanges(
   for (const revision of revisions) {
     for (const op of revision.sourceOps) {
       if (!texts.has(op.relPath)) {
-        texts.set(
-          op.relPath,
-          opts.sourceText
-            ? opts.sourceText(op.relPath)
-            : Promise.resolve(readSource(opts.projectRoot, op.relPath)),
-        );
+        texts.set(op.relPath, sourceTextOf(opts, op.relPath));
       }
       const text = await texts.get(op.relPath)!;
       if (text === undefined) continue;
@@ -597,9 +632,7 @@ async function lookUp(
   const textOf = (relPath: string) => {
     let text = texts.get(relPath);
     if (!text) {
-      text = opts.sourceText
-        ? opts.sourceText(relPath)
-        : Promise.resolve(readSource(opts.projectRoot, relPath));
+      text = sourceTextOf(opts, relPath);
       texts.set(relPath, text);
     }
     return text;
@@ -639,6 +672,10 @@ async function lookUp(
   };
   await Promise.all(Array.from({ length: LOOKUPS_AT_ONCE }, worker));
 }
+
+/** A source file's text, read as the caller reads files. */
+const sourceTextOf = (opts: ResolveOverlaysOptions, relPath: string): Promise<string | undefined> =>
+  opts.sourceText?.(relPath) ?? Promise.resolve(readSource(opts.projectRoot, relPath));
 
 function readSource(projectRoot: string, relPath: string): string | undefined {
   const abs = path.resolve(projectRoot, relPath);

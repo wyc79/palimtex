@@ -3,6 +3,7 @@ import './styles.css';
 import {
   type CommentDraft,
   type DocSnippetEditor,
+  type LitPlace,
   createDiscardPrompt,
   createDocSnippetEditor,
   hasCalmLook,
@@ -110,6 +111,7 @@ const LOOKING: ReadonlySet<SidebarWebviewToHostMessage['type']> = new Set([
   'reveal.pdf',
   'jump.source',
   'dictate',
+  'review.lit',
 ] as const);
 
 const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
@@ -172,6 +174,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let activeCard: CardKey | null = null;
   /** The open comment's card that the open suggestion's is in: both are open (KF D97). */
   let openAround: CardKey | null = null;
+  /** What the open cards are about, as last said to the host (KF D127). */
+  let toldPlaces = '[]';
   /** The open box: whether something was written in it, and what Cancel does, `then` after it. */
   let openBox: { changed: () => boolean; cancel: (then?: () => void) => void } | null = null;
   /** The person's own message the last click was on: a double click edits it (KF D96). */
@@ -329,6 +333,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (!leaveBox()) return openBox?.cancel(() => startEditor(box));
       window.getSelection()?.removeAllRanges();
       startEditor(box);
+    });
+  } else if (!threadsPage && !historyPage) {
+    // Cards do not fold here: a click beside them lets go of the one chosen (KF D127).
+    body.addEventListener('click', (ev) => {
+      const inCard = (ev.target as HTMLElement).closest(
+        '.ptx-sb-card, button, input, select, label',
+      );
+      if (activeCard && !inCard) markActive(null);
     });
   }
   mountEl.innerHTML = '';
@@ -1803,9 +1815,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return button;
   }
 
-  /** Mark a card active in place (no re-render, so a click on it still lands). */
-  function markActive(key: CardKey): void {
-    if (calm) {
+  /** Mark a card active in place (no re-render, so a click on it still lands), or none. */
+  function markActive(key: CardKey | null): void {
+    if (calm && key) {
       openCard(key);
       return;
     }
@@ -1813,7 +1825,39 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     for (const el of body.querySelectorAll<HTMLElement>('.ptx-sb-card.active')) {
       el.classList.remove('active');
     }
-    body.querySelector(cardSelector(key))?.classList.add('active');
+    if (key) body.querySelector(cardSelector(key))?.classList.add('active');
+    tellOpenPlaces();
+  }
+
+  /** Every place an open card is about: a card on several places lights them all (KF D127). */
+  function placesOf(card: HTMLElement, s: SidebarSnapshot): LitPlace[] {
+    const { commentId, noteId, revisionId } = card.dataset;
+    if (noteId) return [{ kind: 'comment', id: noteId, pdfNote: true }];
+    if (revisionId) {
+      const revisions = [...s.pendingBatches.flatMap((b) => b.revisions), ...s.historicalRevisions];
+      const rev = revisions.find((r) => r.revisionId === revisionId);
+      if (!rev) return [];
+      const { relPath, from, to, places = [{ relPath, from, to }] } = rev;
+      return places.map((place) => ({ kind: 'revision', id: revisionId, ...place }));
+    }
+    const comments = [...s.openComments, ...s.highlights, ...s.historicalComments];
+    const comment = comments.find((c) => c.commentId === commentId);
+    if (!comment) return [];
+    const { relPath, from, to } = comment;
+    return [{ kind: 'comment', id: comment.commentId, relPath, from, to }];
+  }
+
+  /** Says what the cards open in the list are about, when that changed: both views light it. */
+  function tellOpenPlaces(): void {
+    const s = snapshot;
+    if (threadsPage || historyPage || !s?.projectRoot) return;
+    const { projectRoot } = s;
+    const cards = [...body.querySelectorAll<HTMLElement>('.ptx-sb-card.active')];
+    const places = cards.flatMap((card) => placesOf(card, s));
+    const told = JSON.stringify(places.length > 0 ? [projectRoot, places] : []);
+    if (told === toldPlaces) return;
+    toldPlaces = told;
+    post({ type: 'review.lit', projectRoot, places });
   }
 
   /** A section title with one-click actions over everything listed under it. */
@@ -2120,6 +2164,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     else if (calm) renderCalmBody(snapshot);
     else renderBody(snapshot);
     sayRefusal();
+    tellOpenPlaces();
     keepPlace?.();
     const focusKey = focusEditorKey ?? typingKey;
     focusEditorKey = null;

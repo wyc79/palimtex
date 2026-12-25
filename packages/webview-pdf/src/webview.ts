@@ -12,6 +12,8 @@ import {
 import type { AnchorStatus, PdfRect } from '@palimtex/core';
 import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
+  type LitPlace,
+  chosenAfter,
   computeMinimalSnippetDiff,
   createDiscardPrompt,
   createDocSnippetEditor,
@@ -49,7 +51,7 @@ import {
   relocatePdfDraftAnchor,
   samePdfDraftAnchor,
 } from './drafts.js';
-import { groupOverlaysByPage, orderLineBoxes, pinPreview } from './overlays.js';
+import { groupOverlaysByPage, orderLineBoxes, overlapping, pinPreview } from './overlays.js';
 import type {
   PdfBuildFailure,
   PdfHostToWebviewMessage,
@@ -195,6 +197,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentOverlays: PdfOverlayPin[] = [];
   /** The pin last clicked or located: drawn pulsing, with drag handles on a comment. */
   let activeFocusId: string | null = null;
+  /** What the cards open in Review are about: lit until the host says otherwise (KF D127). */
+  let litPlaces: readonly LitPlace[] = [];
+  /** Where the lit ones with no mark on the page are (resolved, settled). */
+  let unmarkedPlaces: PdfOverlayPin[] = [];
+  const isLit = (id: string): boolean => litPlaces.some((place) => place.id === id);
+  const isChosen = (pin: PdfOverlayPin): boolean => activeFocusId === pin.id || isLit(pin.id);
+  const takeOverlays = (overlays: PdfOverlayPin[]): void => {
+    currentOverlays = overlays.filter((pin) => !pin.unmarked);
+    unmarkedPlaces = overlays.filter((pin) => pin.unmarked);
+  };
   /**
    * Where an item with no pin is, outlined for a moment (a resolved comment's or settled
    * suggestion's sidebar card, KF D10); gone after a while or at the next click.
@@ -1707,7 +1719,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function showPeek(pin: PdfOverlayPin, open = false): void {
     const marks = [...marksOf(pin.id)].map((el) => el.getBoundingClientRect());
     if (marks.length === 0 || boxShown() || changeCardFor) return;
-    if (reviewShown && activeFocusId === pin.id) return;
+    if (reviewShown && isChosen(pin)) return;
     const fill = (unfolded: boolean) => {
       const content = peekContent(pin, {
         open: unfolded,
@@ -1766,7 +1778,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
       // 1. Saved comment & revision pins (none while the marks are hidden, KF D50)
       const pins = marksHidden ? [] : (grouped.get(pState.pageNumber) ?? []);
+      const chosenChanges = pins.filter((pin) => pin.change && isChosen(pin));
       for (const pin of pins) {
+        // A change opened on its comment's card: on the words of both, its mark lights them alone.
+        const stoodInFor = chosenChanges.some(
+          (change) =>
+            change.change?.answers?.some((answer) => answer.commentId === pin.id) &&
+            overlapping(pinPlace(change), pinPlace(pin)),
+        );
+        const chosen = isChosen(pin) && !stoodInFor;
         const isBeingDragged =
           draggingHandle?.target === 'comment' &&
           draggingHandle.commentId === pin.id &&
@@ -1781,7 +1801,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         if (pin.isPoint && pin.point) {
           const ptPx = pdfPtPointToViewportPx(pin.point, pState.scale);
           const dot = document.createElement('div');
-          dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}${todoPinClass(pin)}`;
+          dot.className = `ptx-pdf-point-pin${chosen ? ' pulse' : ''}${todoPinClass(pin)}`;
           dot.style.left = `${ptPx.x}px`;
           dot.style.top = `${ptPx.y}px`;
           describePin(dot, pin);
@@ -1802,9 +1822,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         pxRects.forEach((px, idx) => {
           const box = document.createElement('div');
           box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}${pin.change ? ` change-${pin.change.kind}` : ''}`;
-          if (activeFocusId === pin.id) {
-            box.classList.add('pulse');
-          }
+          if (chosen) box.classList.add('pulse');
           if (pin.kind === 'comment' && answered.has(pin.id)) box.classList.add('answered');
           box.style.left = `${px.x}px`;
           box.style.top = `${px.y}px`;
@@ -1857,19 +1875,26 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
       }
 
-      // A resolved item's place, shown for a moment (no pin: KF D10).
-      if (revealBox?.page === pState.pageNumber) {
-        for (const rect of revealBox.rects) {
+      const outline = (rects: readonly PdfRect[], className: string): void => {
+        for (const rect of rects) {
           const px = pdfPtRectToViewportPx(rect, pState.scale);
-          const outline = document.createElement('div');
-          outline.className = 'ptx-pdf-reveal-box';
-          outline.style.left = `${px.x - 2}px`;
-          outline.style.top = `${px.y - 2}px`;
-          outline.style.width = `${Math.max(8, px.w) + 4}px`;
-          outline.style.height = `${Math.max(8, px.h) + 4}px`;
-          pState.overlayEl.appendChild(outline);
+          const box = document.createElement('div');
+          box.className = className;
+          box.style.left = `${px.x - 2}px`;
+          box.style.top = `${px.y - 2}px`;
+          box.style.width = `${Math.max(8, px.w) + 4}px`;
+          box.style.height = `${Math.max(8, px.h) + 4}px`;
+          pState.overlayEl.appendChild(box);
+        }
+      };
+      // Lit places with no mark to light: resolved or settled, or every one while marks are hidden.
+      for (const place of [...unmarkedPlaces, ...(marksHidden ? currentOverlays : [])]) {
+        if (place.page === pState.pageNumber && isLit(place.id)) {
+          outline(pinPlace(place), 'ptx-pdf-lit-box');
         }
       }
+      // A resolved item's place, shown for a moment (no pin: KF D10).
+      if (revealBox?.page === pState.pageNumber) outline(revealBox.rects, 'ptx-pdf-reveal-box');
 
       drawDraftPins(pState);
 
@@ -2037,7 +2062,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ? pState.overlayEl.querySelector<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`)
       : null;
     const outline = pState.overlayEl.querySelector<HTMLElement>('.ptx-pdf-reveal-box');
-    // The pin stays marked, every line of it, until another is (`activeFocusId`).
+    // The pin stays marked, every line of it: while its card is open, or until another is chosen.
     (pinEl ?? outline ?? pState.wrapEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (revealBox) revealTimer = setTimeout(clearRevealBox, 2000);
   }
@@ -2709,7 +2734,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     const previousHash = currentPdfBuildHash;
     shell.classList.toggle('ptx-reader-mode', Boolean(msg.readerMode));
     currentMode = msg.mode;
-    currentOverlays = msg.overlays;
+    takeOverlays(msg.overlays);
     statusSpan.textContent = statusWords(msg.compileStatus ?? '');
 
     if (msg.nonFatalError) {
@@ -2760,7 +2785,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (msg.type === 'pdf.load') {
       void loadPdfMessage(msg);
     } else if (msg.type === 'pdf.stateUpdate') {
-      currentOverlays = msg.overlays;
+      takeOverlays(msg.overlays);
       if (changeCardFor && !currentOverlays.some((pin) => pin.id === changeCardFor)) {
         hideChangeCard();
       }
@@ -2775,6 +2800,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       renderPageOverlays();
     } else if (msg.type === 'pdf.reviewShown') {
       reviewShown = msg.shown;
+    } else if (msg.type === 'pdf.lit') {
+      activeFocusId = chosenAfter(activeFocusId, litPlaces, msg.places);
+      litPlaces = msg.places;
+      renderPageOverlays();
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();
