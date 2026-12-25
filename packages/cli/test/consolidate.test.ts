@@ -333,6 +333,34 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     );
   });
 
+  it('a copy of the project that somebody went on in is named by status and layout check', async () => {
+    const { root, inner } = twoPapers('from Mira');
+    await data(root, 'init', '--root', 'main.tex');
+    await comment(root, 'Before the copy.');
+    const away = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-'))));
+    tempDirs.push(away);
+    fs.cpSync(root, path.join(away, 'copy'), { recursive: true });
+    await comment(path.join(away, 'copy'), 'Added in the copy.');
+    await comment(path.join(away, 'copy'), 'And another.');
+    fs.cpSync(path.join(away, 'copy', 'palimtex'), path.join(inner, 'palimtex'), {
+      recursive: true,
+    });
+    const innerFoldersLeft = [
+      {
+        folder: 'from Mira',
+        reason:
+          'it is a copy of this project. 2 entries were added in it (comments, replies, decisions and the like) that this project does not have. To read them, copy from Mira/ to a place outside this project and open it there',
+      },
+    ];
+    expect(await data(root, 'layout', 'check')).toMatchObject({ innerFoldersLeft });
+    expect(await data(root, 'status')).toMatchObject({ layout: { innerFoldersLeft } });
+    const { json } = await palimtex(root, 'consolidate');
+    expect(json.error).toMatchObject({
+      code: 'INNER_FOLDER_NOT_MERGED',
+      message: `from Mira/palimtex/ cannot be merged into this project: ${innerFoldersLeft[0]!.reason}. Nothing was changed.`,
+    });
+  });
+
   it('layout apply, which the person asks for, merges it too', async () => {
     const { root, inner } = twoPapers();
     await data(inner, 'init', '--root', 'main.tex');

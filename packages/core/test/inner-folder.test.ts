@@ -75,6 +75,8 @@ import {
   writePdf,
 } from './support/inner-folder.js';
 import { keepUnrecordedBuildOutput } from '../src/pdf/archive.js';
+import { tempStagingDir } from '../src/sessions/index.js';
+import { readBlob } from '../src/snapshots/blobs.js';
 import { rootStorageKey } from '../src/util/paths.js';
 import { isKnownField } from '../src/consolidate/remap.js';
 import { idKindOf } from '../src/events/index.js';
@@ -371,7 +373,12 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     ]);
     expect(meaningsOf(state(), 'papers/annex/:C002')!.map(({ id }) => id)).toEqual(['C002']);
     expect(meaningsOf(state(), '.:C001')!.map(({ id }) => id)).toEqual(['C001']);
-    for (const nothing of ['main', 'papers/annex:C009', 'elsewhere:C001', 'papers/annex:R001:C001']) {
+    for (const nothing of [
+      'main',
+      'papers/annex:C009',
+      'elsewhere:C001',
+      'papers/annex:R001:C001',
+    ]) {
       expect(meaningsOf(state(), nothing)).toBeUndefined();
     }
 
@@ -935,6 +942,62 @@ describe('stored files that cannot be read when an inner PalimTeX folder is merg
     expect(readSnapshotFile(outer.root, day!.snapshotId, inner.section)).not.toBeNull();
   });
 
+  it('one this project has a good copy of is not called damaged: it opens here', () => {
+    const { outer, inner, file } = oneVersion();
+    fs.copyFileSync(path.join(inner.root, inner.section), path.join(outer.root, outer.section));
+    fill(outer, ['day']);
+    fs.writeFileSync(file, 'not what its name says');
+    expect(planInnerFolders(outer.root)[0]!.notes).toEqual([]);
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    expect(folder!.notes).toEqual([]);
+    const version = listDailyTextVersions(outer.root).find((day) => day.mergedFrom === INNER)!;
+    expect(readSnapshotFile(outer.root, version.snapshotId, inner.section)).toEqual(
+      fs.readFileSync(path.join(inner.root, inner.section)),
+    );
+  });
+
+  it('a merge that does not happen leaves a damaged file of this project as it was', () => {
+    const { outer, inner, file } = oneVersion();
+    const store = blobs(outer.root);
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(store, path.basename(file)), 'damaged here');
+    // Another one under its other name: not compressed.
+    const other = fs.readdirSync(blobs(inner.root)).find((name) => name !== path.basename(file))!;
+    fs.writeFileSync(path.join(store, path.basename(other, '.gz')), 'damaged too');
+    const before = tree(outer.root);
+    const places: string[] = [];
+    const stop = (at: string) =>
+      consolidateNestedPalimtex(outer.root, {
+        onStep: (step) => {
+          places.push(step);
+          if (step === at) throw new Error('ENOSPC: no space left on device');
+        },
+      });
+    expect(stop('versions').refused).toHaveLength(1);
+    expect(tree(outer.root)).toEqual(before);
+    for (const place of places.filter((step) => step.startsWith(store))) {
+      expect(stop(place).refused).toHaveLength(1);
+      expect(tree(outer.root)).toEqual(before);
+    }
+    merged(consolidateNestedPalimtex(outer.root));
+    const digests = fs.readdirSync(store).map((name) => path.basename(name, '.gz'));
+    expect(new Set(digests).size).toBe(digests.length);
+    expect(digests.filter((digest) => !readBlob(outer.root, digest))).toEqual([]);
+  });
+
+  it('a folder of it that is a link to somewhere else is said in plain words', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['original']);
+    const build = path.join(inner.root, 'palimtex', 'build');
+    const elsewhere = path.join(tempDir(), 'build');
+    fs.renameSync(build, elsewhere);
+    fs.symlinkSync(elsewhere, build, 'dir');
+    expectRefusal(
+      outer.root,
+      /^papers\/harbour\/palimtex\/build is a link to a folder somewhere else$/,
+    );
+  });
+
   it('a PDF that was gone before is listed as before, and said', () => {
     const { outer, inner } = twoFolders();
     const buildId = publish(inner, 'canonical', '2026-11-20T12:00:00.000Z');
@@ -1387,6 +1450,9 @@ describe('folders as people have them', () => {
     expectAll(before, outer.root);
   });
 
+  const reasonOf = (copy: string, of: string, entries: string) =>
+    `it is a copy of ${of}. ${entries} in it (comments, replies, decisions and the like) that ${of} does not have. To read ${entries.startsWith('One') ? 'it' : 'them'}, copy ${copy}/ to a place outside this project and open it there`;
+
   it('a copy of the project kept inside it is recognised, never offered, and not merged', () => {
     const { outer } = twoFolders();
     fs.rmSync(path.join(outer.root, 'papers'), { recursive: true });
@@ -1399,17 +1465,99 @@ describe('folders as people have them', () => {
     const [plan] = planInnerFolders(outer.root);
     expect(plan).toMatchObject({
       staysThere: true,
-      refused: 'old version/ is a copy of this project, and its comments are this project’s own',
+      refused: 'it is a copy of this project, and has nothing that this project does not have',
     });
     expect(planProjectLayout(outer.root)).toMatchObject({ changes: [], innerFoldersLeft: [] });
     const before = tree(outer.root);
     expect(consolidateNestedPalimtex(outer.root).merged).toEqual([]);
+    expect(applyProjectLayout(outer.root, person('mira')).innerFoldersLeft).toEqual([]);
     expect(tree(outer.root)).toEqual(before);
-    // Also when somebody went on in it.
-    fill({ ...outer, root: copy }, ['comment']);
-    expect(planInnerFolders(outer.root)[0]!.refused).toBe(
-      'old version/ is a copy of this project, and its comments are this project’s own (one entry was added to the copy since)',
-    );
+  });
+
+  it('a copy of the project that somebody went on in is named, with how to read what was added', () => {
+    const { outer } = twoFolders();
+    fs.rmSync(path.join(outer.root, 'papers'), { recursive: true });
+    fill(outer, ['comment']);
+    const copy = path.join(outer.root, 'from Mira');
+    const files = path.join(tempDir(), 'copy');
+    fs.cpSync(outer.root, files, { recursive: true });
+    fs.renameSync(files, copy);
+    fill(outer, ['comment']);
+    const theirs = { ...outer, root: copy, label: 'Theirs' };
+    fill(theirs, ['comment']);
+    const left = (entries: string) => [
+      { folder: 'from Mira', reason: reasonOf('from Mira', 'this project', entries) },
+    ];
+    const plan = () => planInnerFolders(outer.root)[0]!;
+    expect(plan()).toMatchObject({
+      refused: left('One entry was added')[0]!.reason,
+      copy: { of: '.', added: 1 },
+    });
+    fill(theirs, ['comment', 'reply']);
+    expect(plan()).not.toHaveProperty('staysThere');
+    const said = left('3 entries were added');
+    expect(planProjectLayout(outer.root)).toMatchObject({ matches: true, innerFoldersLeft: said });
+    const before = tree(outer.root);
+    expect(consolidateNestedPalimtex(outer.root)).toMatchObject({ merged: [], refused: said });
+    expect(applyProjectLayout(outer.root, person('mira')).innerFoldersLeft).toEqual(said);
+    expect(tree(outer.root)).toEqual(before);
+    // Read as the sentence says.
+    const elsewhere = path.join(tempDir(), 'from Mira');
+    fs.cpSync(copy, elsewhere, { recursive: true });
+    expect(findProjectRoot(elsewhere)).toBe(elsewhere);
+    expect(readCurrentState(elsewhere).comments.size).toBe(3);
+  });
+
+  for (const backup of ['a backup', 'papers/harbour backup']) {
+    it(`an inner folder and a copy of it (${backup}) are not both merged`, () => {
+      const { outer, inner } = twoFolders();
+      fill(outer, ['comment']);
+      fill(inner, ['comment', 'day']);
+      const copy = path.join(outer.root, ...backup.split('/'));
+      fs.cpSync(inner.root, copy, { recursive: true });
+      // The paper went on; the copy did not.
+      fill(inner, ['comment']);
+      const before = expected({ outer, inner });
+      const theirs = tree(copy);
+      const ofPaper =
+        'it is a copy of papers/harbour/, and has nothing that papers/harbour/ does not have';
+      const plan = () => planInnerFolders(outer.root).find(({ folder }) => folder === backup)!;
+      expect(plan()).toMatchObject({ staysThere: true, refused: ofPaper });
+      const result = consolidateNestedPalimtex(outer.root);
+      expect(result.consolidatedDirs).toEqual([INNER]);
+      expect(result.refused).toMatchObject([{ folder: backup, reason: ofPaper }]);
+      expectAll(before, outer.root);
+      expect(tree(copy)).toEqual(theirs);
+      // Also once the paper is merged, and when somebody goes on in the copy then.
+      expect(plan()).toMatchObject({ staysThere: true, refused: ofPaper });
+      fill({ ...inner, root: copy, label: 'Copy' }, ['comment']);
+      expect(plan()).toMatchObject({
+        refused: reasonOf(backup, 'papers/harbour/', 'One entry was added'),
+        copy: { of: INNER, added: 1 },
+      });
+    });
+  }
+
+  it('a copy of an inner folder does not stop a project from being set up around both', () => {
+    const root = tempDir();
+    const inner = setUpProject(copyFixture('basic-paper', path.join(root, 'paper')), {
+      ...{ label: 'Inner', doc: 'main.tex', section: 'sections/introduction.tex' },
+    });
+    fill(inner, ['comment']);
+    const copy = path.join(root, 'paper (1)');
+    fs.cpSync(inner.root, copy, { recursive: true });
+    // What was added in the copy would show nowhere once there is a project around it.
+    const changed = path.join(tempDir(), 'changed');
+    fs.cpSync(root, changed, { recursive: true });
+    fill({ ...inner, root: path.join(changed, 'paper'), label: 'Paper' }, ['comment', 'comment']);
+    fill({ ...inner, root: path.join(changed, 'paper (1)'), label: 'Copy' }, ['comment']);
+    expect(consolidateNestedPalimtex(changed)).toMatchObject({
+      merged: [],
+      refused: [{ folder: 'paper (1)' }],
+    });
+    expect(fs.existsSync(path.join(changed, 'palimtex'))).toBe(false);
+    expect(consolidateNestedPalimtex(root)).toMatchObject({ consolidatedDirs: ['paper'] });
+    expect(readCurrentState(root).comments.size).toBe(1);
   });
 
   it('two merges at the same moment merge once', () => {
@@ -1444,6 +1592,53 @@ describe('folders as people have them', () => {
       },
     ]);
     expect(tree(outer.root)).toEqual(before);
+  });
+
+  it('so are the notes for agents, when only they are left to do', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment', 'agentNote']);
+    const lock = path.join(outer.root, 'palimtex', 'state', 'agent-notes.lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+    const [folder] = consolidateNestedPalimtex(outer.root).merged;
+    expect(describeMergedFolder(folder!).at(-1)).toBe(
+      'The merge is not finished: PalimTeX is writing in one of the two folders right now; try again in a moment. Nothing is lost, and papers/harbour/palimtex/ is still there. Merge again to finish it.',
+    );
+    fs.rmSync(lock);
+    merged(consolidateNestedPalimtex(outer.root));
+  });
+
+  it('files a killed merge was writing are gone after the next, wherever they were', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment', 'original', 'agentNote', 'session', 'day']);
+    const store = path.join(outer.root, 'palimtex');
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    const [session] = readCurrentState(inner.root).sessions.values();
+    const sessionsElsewhere = path.dirname(tempStagingDir(outer.root, session!.sessionId));
+    tempDirs.push(sessionsElsewhere);
+    const names = (pid: number) =>
+      [
+        ...['config.json', 'agent/memory.json', 'agent/instructions.md', 'history/users/ann.jsonl'],
+        ...[
+          'build/current/main-50ec4f6b59a8/canonical.json',
+          `snapshots/blobs/${'a'.repeat(64)}.gz`,
+        ],
+        ...['staging/sessions/SES-001.baseline.json', 'staging/sessions/SES-001'],
+      ].map((name) => path.join(store, ...`${name}.tmp-${pid}-0123abcd`.split('/')));
+    const left = [...names(dead), path.join(sessionsElsewhere, `SES-001.tmp-${dead}-0123abcd`)];
+    // What another PalimTeX is writing at this moment is its own.
+    const live = path.join(store, 'agent', `memory.json.tmp-${process.pid}-0123abcd`);
+    for (const file of [...left, live]) {
+      if (/sessions\/[^/]*SES-001\.tmp/.test(file)) {
+        fs.mkdirSync(path.join(file, 'sections'), { recursive: true });
+        fs.writeFileSync(path.join(file, 'sections', 'introduction.tex'), 'half');
+      } else {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'half');
+      }
+    }
+    merged(consolidateNestedPalimtex(outer.root));
+    expect([...left, live].filter((file) => fs.existsSync(file))).toEqual([live]);
   });
 
   it('a merge that does not happen leaves no empty folder, one that was killed no unfinished file', () => {

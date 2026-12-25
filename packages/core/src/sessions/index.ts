@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -21,7 +20,11 @@ import {
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { stageAsset } from '../transactions/index.js';
 import { sha256 } from '../util/hash.js';
-import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
+import {
+  renameWithWindowsRetrySync,
+  temporaryName,
+  writeFileAtomicSync,
+} from '../util/atomic-file.js';
 import { toPosix } from '../util/paths.js';
 
 export class SessionError extends Error {
@@ -490,7 +493,7 @@ export function carrySession(
   if (!source || fs.existsSync(target.baselinePath)) return;
   const inFolder = <T>(files: Record<string, T>): Record<string, T> =>
     Object.fromEntries(Object.entries(files).map(([rel, file]) => [`${folder}/${rel}`, file]));
-  const temp = `${target.stagingDir}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const temp = temporaryName(target.stagingDir);
   try {
     fs.cpSync(source.stagingDir, path.join(temp, ...folder.split('/')), { recursive: true });
     fs.rmSync(target.stagingDir, { recursive: true, force: true });

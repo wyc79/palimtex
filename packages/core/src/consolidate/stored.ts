@@ -52,6 +52,8 @@ function holdsSameFiles(from: string, to: string): boolean {
 export class FileCarrier {
   private readonly added: string[] = [];
   private readonly madeFolders: string[] = [];
+  /** Damaged files of the outer project that a good copy took the place of. */
+  private readonly mended: Array<{ file: string; kept: string }> = [];
 
   constructor(
     readonly innerRoot: string,
@@ -98,6 +100,27 @@ export class FileCarrier {
     this.place(temp, to);
   }
 
+  /** Run `putGood`, which gives a damaged file of the outer project's a good one in its place. */
+  mend(damaged: string, putGood: () => void): void {
+    const kept = this.aside();
+    fs.copyFileSync(damaged, kept);
+    this.mended.push({ file: damaged, kept });
+    fs.rmSync(damaged);
+    putGood();
+  }
+
+  /** Store the bytes of a file, unless they are there. */
+  store(data: Buffer, kind: BlobKind): void {
+    const file = () => findBlob(this.outerRoot, sha256(data));
+    const put = () => {
+      storeBlob(this.outerRoot, data, kind);
+      this.added.push(file()!);
+    };
+    const there = file();
+    if (!there) put();
+    else if (!readBlob(this.outerRoot, sha256(data))) this.mend(there, put);
+  }
+
   text(to: string, text: string): void {
     const temp = this.aside();
     fs.writeFileSync(temp, text, 'utf8');
@@ -107,11 +130,13 @@ export class FileCarrier {
   /** What was put in place stays, whatever happens next. */
   keep(): void {
     this.added.length = 0;
+    this.mended.length = 0;
   }
 
   /** Take everything away again: nothing is merged. */
   takeBack(): void {
     for (const file of this.added.reverse()) fs.rmSync(file, { recursive: true, force: true });
+    for (const { file, kept } of this.mended) renameWithWindowsRetrySync(kept, file);
     this.empty();
     for (const dir of this.madeFolders.reverse()) {
       if (fs.existsSync(dir) && filesIn(dir).length === 0) {
@@ -217,9 +242,11 @@ export function carryVersions(carrier: FileCarrier): void {
     if (!readBlob(innerRoot, digest)) continue;
     const mine = findBlob(outerRoot, digest);
     if (mine && readBlob(outerRoot, digest)) continue;
+    const copy = () =>
+      carrier.copy(path.join(blobsDir(innerRoot), name), path.join(blobsDir(outerRoot), name));
     // The outer project's copy of it is damaged: mended by the good one.
-    if (mine) fs.rmSync(mine);
-    carrier.copy(path.join(blobsDir(innerRoot), name), path.join(blobsDir(outerRoot), name));
+    if (mine) carrier.mend(mine, copy);
+    else copy();
   }
   for (const snapshotId of snapshotIds(innerRoot)) {
     const from = path.join(snapshotsDir(innerRoot), snapshotId);
@@ -230,27 +257,38 @@ export function carryVersions(carrier: FileCarrier): void {
       getSourceSnapshot(innerRoot, snapshotId)
     ) {
       // As above, for the list of a version's files.
-      fs.rmSync(path.join(to, 'manifest.json'), { force: true });
-      carrier.copy(path.join(from, 'manifest.json'), path.join(to, 'manifest.json'));
+      const list = path.join(to, 'manifest.json');
+      const copy = () => carrier.copy(path.join(from, 'manifest.json'), list);
+      if (fs.existsSync(list)) carrier.mend(list, copy);
+      else copy();
     }
     // The same version, stored whole in one folder only.
     for (const file of filesOf(innerRoot, snapshotId)) {
       if (readSnapshotFile(outerRoot, snapshotId, file.relPath)) continue;
       const data = readSnapshotFile(innerRoot, snapshotId, file.relPath);
       const kind: BlobKind = isTextInputFile(file.relPath) ? 'text' : 'binary';
-      if (data) storeBlob(outerRoot, data, kind);
+      if (data) carrier.store(data, kind);
     }
   }
 }
 
-/** Stored versions that cannot be opened whole, each with the files that cannot be read. */
-export function damagedVersions(root: string): Map<string, string[]> {
+/**
+ * Stored versions of the inner folder that cannot be opened whole in the outer project either, each
+ * with the files that cannot be read.
+ */
+export function damagedVersions(innerRoot: string, outerRoot: string): Map<string, string[]> {
   const damaged = new Map<string, string[]>();
-  for (const snapshotId of snapshotIds(root)) {
-    if (!getSourceSnapshot(root, snapshotId)) damaged.set(snapshotId, []);
-    const files = filesOf(root, snapshotId)
-      .map((file) => file.relPath)
-      .filter((relPath) => !readSnapshotFile(root, snapshotId, relPath));
+  for (const snapshotId of snapshotIds(innerRoot)) {
+    const list = [innerRoot, outerRoot].find((root) => getSourceSnapshot(root, snapshotId));
+    if (list === undefined) damaged.set(snapshotId, []);
+    const files = filesOf(list ?? innerRoot, snapshotId)
+      .filter(
+        ({ relPath, sha256: digest }) =>
+          !readSnapshotFile(innerRoot, snapshotId, relPath) &&
+          !readSnapshotFile(outerRoot, snapshotId, relPath) &&
+          !readBlob(outerRoot, digest),
+      )
+      .map((file) => file.relPath);
     if (files.length > 0) damaged.set(snapshotId, files);
   }
   return damaged;

@@ -753,6 +753,24 @@ describe('extension initialization boundary', () => {
       expect(vscodeState.infos.filter((text) => text.includes('PalimTeX folder'))).toEqual([]);
     });
 
+    it('that is a copy of this project somebody went on in is said, and how to read what was added', async () => {
+      const { root, inner } = withInner();
+      fs.rmSync(path.join(inner, 'palimtex'), { recursive: true });
+      const alone = makeWorkspace();
+      fs.cpSync(path.join(root, 'palimtex'), path.join(alone, 'palimtex'), { recursive: true });
+      createComment(
+        alone,
+        { kind: 'human', name: 'mira' },
+        { body: 'Added in the copy', anchor: { relPath: 'main.tex', from: 0, to: 9 } },
+      );
+      fs.cpSync(path.join(alone, 'palimtex'), path.join(inner, 'palimtex'), { recursive: true });
+      activate(makeContext(root));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(vscodeState.infos.filter((text) => text.includes('papers/harbour'))).toEqual([
+        'PalimTeX: papers/harbour/ is a copy of this project. One entry was added in it (comments, replies, decisions and the like) that this project does not have. To read it, copy papers/harbour/ to a place outside this project and open it there.',
+      ]);
+    });
+
     it('is left alone when it cannot be merged, and the person is told why', async () => {
       const { root, inner } = withInner();
       fs.writeFileSync(path.join(inner, 'palimtex', 'config.json'), '{');

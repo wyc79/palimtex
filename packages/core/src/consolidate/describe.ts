@@ -1,6 +1,7 @@
 import { type MergedFrom, type ProjectedState, idKindOf } from '../events/index.js';
 import { listed, plural } from '../util/format.js';
 import type {
+  CopyOf,
   InnerFolderCounts,
   InnerFolderPlan,
   MergedInnerFolder,
@@ -24,6 +25,17 @@ function holds(counts: InnerFolderCounts): string {
   ];
   const words = parts.filter(([count]) => count > 0).map(([count, word]) => plural(count, word));
   return listed(words) || 'no comments, suggestions or stored versions';
+}
+
+/**
+ * What follows the name of a folder that is a copy (`papers/a/ is a copy of this project. …`). Its
+ * comments cannot be read where it is: a command in it is about the project around it.
+ */
+export function describeCopy(folder: string, { of, added }: CopyOf): string {
+  const whose = of === '.' ? 'this project' : `${of}/`;
+  if (added === 0) return `is a copy of ${whose}, and has nothing that ${whose} does not have`;
+  const [entries, them] = added === 1 ? ['One entry was', 'it'] : [`${added} entries were`, 'them'];
+  return `is a copy of ${whose}. ${entries} added in it (comments, replies, decisions and the like) that ${whose} does not have. To read ${them}, copy ${folder}/ to a place outside this project and open it there`;
 }
 
 /** `C001 is now C-ann-004` for each number that changed. */

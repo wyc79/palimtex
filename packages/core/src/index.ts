@@ -172,6 +172,7 @@ export {
   planInnerFolders,
   type ConsolidateOptions,
   type ConsolidateResult,
+  type CopyOf,
   type InnerFolderCounts,
   type InnerFolderPlan,
   type MergedInnerFolder,
@@ -179,6 +180,7 @@ export {
   type PlanInnerFoldersOptions,
 } from './consolidate/index.js';
 export {
+  describeCopy,
   describeFormerNumber,
   describeInnerFolder,
   describeMergedFolder,

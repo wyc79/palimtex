@@ -104,7 +104,10 @@ export interface ProjectLayoutPlan {
    * each joins its PDF's record on this computer when that PDF is next opened with this folder open.
    */
   outsidePdfBackups: string[];
-  /** PalimTeX folders further down that cannot be merged without losing something, and why. */
+  /**
+   * PalimTeX folders further down that cannot be merged without losing something, and copies of the
+   * project that somebody went on in: why, and how to read what is in them.
+   */
   innerFoldersLeft: ConsolidateResult['refused'];
   /** Bytes copied by the moves. */
   bytes: number;
@@ -627,11 +630,17 @@ export function applyProjectLayout(
   const applied: LayoutChange[] = [];
   let inner: Pick<ConsolidateResult, 'merged' | 'refused'> = { merged: [], refused: [] };
   if (options.mergeInnerFolders !== false && findNestedPalimtexDirs(absRoot).length > 0) {
-    const { changes } = planProjectLayout(absRoot);
+    const { changes, innerFoldersLeft } = planProjectLayout(absRoot);
     const planned = changes.filter((change) => change.kind === 'store-merged');
-    inner = consolidateNestedPalimtex(absRoot, { actor });
-    const merged = new Set(inner.merged.map(({ folder }) => `${folder}/palimtex`));
-    applied.push(...planned.filter((change) => merged.has(change.path)));
+    const { merged, refused } = consolidateNestedPalimtex(absRoot, { actor });
+    const isMerged = new Set(merged.map(({ folder }) => `${folder}/palimtex`));
+    applied.push(...planned.filter((change) => isMerged.has(change.path)));
+    // One that has its place there is not said here either.
+    const named = new Set([
+      ...planned.map((change) => change.path),
+      ...innerFoldersLeft.map(({ folder }) => `${folder}/palimtex`),
+    ]);
+    inner = { merged, refused: refused.filter(({ folder }) => named.has(`${folder}/palimtex`)) };
   }
   return withEventLock(
     absRoot,

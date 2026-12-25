@@ -15,6 +15,7 @@ import {
   buildManuscriptOutline,
   completeRound,
   consolidateNestedPalimtex,
+  describeCopy,
   describeInnerFolder,
   describeMergedFolder,
   describeMergedMeanwhile,
@@ -1483,10 +1484,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const plans = planInnerFolders(targetRoot);
     const possible = plans.filter((plan) => !plan.refused);
+    const left = plans.filter((plan) => plan.refused && plan.copy?.added !== 0);
     // Set up around one that cannot be merged, this project would hide its comments.
     const settingUp = !hasProjectConfig(targetRoot);
-    if (possible.length === 0 || (settingUp && possible.length < plans.length)) {
-      for (const plan of plans.filter(({ refused }) => refused)) {
+    if (possible.length === 0 || (settingUp && left.length > 0)) {
+      for (const plan of possible.length === 0 ? plans : left) {
         void vscode.window.showErrorMessage(`PalimTeX: ${summarizeInnerFolder(plan)}`);
       }
       return;
@@ -1521,7 +1523,10 @@ export function activate(context: vscode.ExtensionContext): void {
       ...res.mergedMeanwhile.map(describeMergedMeanwhile),
     ];
     lines.forEach((line) => out.appendLine(line));
-    for (const line of refused) void vscode.window.showErrorMessage(`PalimTeX: ${line}`);
+    for (const { folder, reason } of res.refused) {
+      if (plans.some((plan) => plan.folder === folder && plan.staysThere)) continue;
+      void vscode.window.showErrorMessage(`PalimTeX: ${describeNotMerged(folder, reason)}`);
+    }
     for (const folder of res.merged) {
       const said = describeMergedFolder(folder);
       const show = folder.unfinished
@@ -1548,8 +1553,17 @@ export function activate(context: vscode.ExtensionContext): void {
 
   if (workspaceFolder) {
     // By their records only: nothing is opened that a synced folder would download first.
-    const inner = planInnerFolders(workspaceFolder, { openFiles: false });
-    const names = inner.filter((plan) => !plan.staysThere).map((plan) => `${plan.folder}/`);
+    const inner = planInnerFolders(workspaceFolder, { openFiles: false }).filter(
+      (plan) => !plan.staysThere,
+    );
+    // Not to be merged, but nothing else shows what was added in them.
+    for (const { folder, copy } of inner) {
+      if (!copy) continue;
+      void vscode.window.showInformationMessage(
+        `PalimTeX: ${folder}/ ${describeCopy(folder, copy)}.`,
+      );
+    }
+    const names = inner.filter((plan) => !plan.copy).map((plan) => `${plan.folder}/`);
     if (names.length > 0) {
       void vscode.window
         .showInformationMessage(

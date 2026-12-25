@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  LockError,
   type PalimtexEvent,
   type ProjectedState,
   knowsEventType,
@@ -16,6 +17,7 @@ import { errorMessage, listed, localDateKey, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { toPosix } from '../util/paths.js';
 import { isCloudPlaceholderError } from '../verify/shadow-tree.js';
+import { describeCopy } from './describe.js';
 import {
   buildFiles,
   damagedVersions,
@@ -28,14 +30,33 @@ import {
 /** Why an inner folder is not merged, in plain words. */
 export class NotMerged extends Error {}
 
-/** One that has its place there: a copy of the project, or a paper that is somewhere else's. */
+/** One that has its place there: a paper that is somewhere else's, or a copy. */
 export class StaysThere extends NotMerged {}
+
+/** A copy of the project, or of another PalimTeX folder in it: merging would double every comment. */
+export interface CopyOf {
+  /** The folder it is a copy of, project-relative; `.` for the project itself. */
+  of: string;
+  /** Entries that are only in the copy: somebody went on in it. */
+  added: number;
+}
+
+export class IsCopy extends StaysThere {
+  constructor(
+    folder: string,
+    readonly copy: CopyOf,
+  ) {
+    super(`it ${describeCopy(folder, copy)}`);
+  }
+}
 
 /** What went wrong, as the reason in a sentence that goes on after it. */
 export const asReason = (error: unknown): string =>
-  errorMessage(error)
-    .replace(/\s*Nothing was changed\.*$/, '')
-    .replace(/\.$/, '');
+  error instanceof LockError
+    ? 'PalimTeX is writing in one of the two folders right now; try again in a moment'
+    : errorMessage(error)
+        .replace(/\s*Nothing was changed\.*$/, '')
+        .replace(/\.$/, '');
 
 /** What an inner folder holds, for people. */
 export interface InnerFolderCounts {
@@ -208,15 +229,60 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
   return { folder, root: innerRoot, events, state, config, agentNotes, instructions, notes };
 }
 
-/** Refuses a copy of the project kept inside it: merging would double every comment. */
+/** The entries that say something of a paper; the one that sets a project up does not. */
+const ofPaper = (events: readonly PalimtexEvent[]) =>
+  events.filter((event) => event.type !== 'project.initialized');
+
+/** What a history shares with another one it is a copy of: how many entries it has besides. */
+function copied(events: readonly PalimtexEvent[], others: ReadonlySet<string>): number | undefined {
+  const mine = ofPaper(events);
+  const added = mine.filter((event) => !others.has(event.hash)).length;
+  return added < mine.length ? added : undefined;
+}
+
+/** Refuses a copy of the project kept inside it, and one of a folder that was merged into it. */
 export function refuseCopy(outerEvents: readonly PalimtexEvent[], inner: Inner): void {
-  const own = new Set(outerEvents.filter((event) => !event.origin).map((event) => event.hash));
-  const theirs = reviewEvents(inner);
-  const since = theirs.filter((event) => !own.has(event.hash)).length;
-  if (theirs.length === 0 || since === theirs.length) return;
-  throw new StaysThere(
-    `${inner.folder}/ is a copy of this project, and its comments are this project’s own${since > 0 ? ` (${since === 1 ? 'one entry was' : `${since} entries were`} added to the copy since)` : ''}`,
-  );
+  const own = new Set<string>();
+  const merged = new Map<string, Set<string>>();
+  for (const { origin, hash } of outerEvents) {
+    if (!origin) own.add(hash);
+    // The same folder again: its merge was interrupted, or it went on.
+    else if (origin.folder !== inner.folder) {
+      merged.set(origin.folder, (merged.get(origin.folder) ?? new Set()).add(origin.hash));
+    }
+  }
+  for (const [of, hashes] of [['.', own] as const, ...merged]) {
+    const added = copied(inner.events, hashes);
+    if (added !== undefined) throw new IsCopy(inner.folder, { of, added });
+  }
+}
+
+/**
+ * Which inner folders are copies of another one, by folder: the one with the most entries is the
+ * paper, the others are its copies (one that cannot be read is told why when its turn comes).
+ */
+export function copiesAmong(outerRoot: string, innerRoots: readonly string[]): Map<string, CopyOf> {
+  const copies = new Map<string, CopyOf>();
+  if (innerRoots.length < 2) return copies;
+  const papers = innerRoots
+    .map((root) => {
+      let events: PalimtexEvent[] = [];
+      try {
+        events = readEvents(root).events;
+      } catch {
+        // Said when it is read to be merged.
+      }
+      return { folder: toPosix(path.relative(outerRoot, root)), events };
+    })
+    .sort((a, b) => ofPaper(b.events).length - ofPaper(a.events).length);
+  const found: Array<{ folder: string; hashes: Set<string> }> = [];
+  for (const { folder, events } of papers) {
+    const hashes = new Set(ofPaper(events).map((event) => event.hash));
+    const paper = found.find((other) => copied(events, other.hashes) !== undefined);
+    if (paper) copies.set(folder, { of: paper.folder, added: copied(events, paper.hashes)! });
+    else found.push({ folder, hashes });
+  }
+  return copies;
 }
 
 /**
@@ -247,7 +313,7 @@ export function checkFiles(outerRoot: string, inner: Inner): string[] {
   }
 
   const notes: string[] = [];
-  const damaged = damagedVersions(inner.root);
+  const damaged = damagedVersions(inner.root, outerRoot);
   if (damaged.size > 0) {
     const names = [...damaged].map(([snapshotId, files]) => {
       const name = versionName(inner, snapshotId);
@@ -268,6 +334,8 @@ export function checkFiles(outerRoot: string, inner: Inner): string[] {
 function cannotOpen(error: unknown): string {
   const code = (error as NodeJS.ErrnoException).code;
   if (isCloudPlaceholderError(error)) return 'is not downloaded to this computer';
+  // Folders are looked through: only a link to one is opened as a file.
+  if (code === 'EISDIR') return 'is a link to a folder somewhere else';
   if (code === 'EACCES' || code === 'EPERM') return 'cannot be opened: there is no permission to';
   return `cannot be opened now (${errorMessage(error)})`;
 }
@@ -288,8 +356,7 @@ function versionName(inner: Inner, snapshotId: string): string {
 }
 
 /** Its entries without the one that set it up, which says nothing about the project around it. */
-export const reviewEvents = (inner: Inner) =>
-  inner.events.filter((event) => event.type !== 'project.initialized');
+export const reviewEvents = (inner: Inner) => ofPaper(inner.events);
 
 export function countInner(inner: Inner, days: number): InnerFolderCounts {
   const { state } = inner;

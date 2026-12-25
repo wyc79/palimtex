@@ -39,10 +39,20 @@ export function renameWithWindowsRetrySync(
   }
 }
 
+/** A name for a copy of `target` until it is whole, saying which process makes it. */
+export const temporaryName = (target: string): string =>
+  `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+
+/** The process that was making a file or folder with a {@link temporaryName}. */
+export function writerOfTemporary(name: string): number | undefined {
+  const pid = /\.tmp-(\d+)-[a-f0-9]{8}$/.exec(name)?.[1];
+  return pid === undefined ? undefined : Number(pid);
+}
+
 /** Write `data` to a sibling temp file, fsync it, then rename it over `targetPath`. */
 export function writeFileAtomicSync(targetPath: string, data: string | Uint8Array): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const tempPath = temporaryName(targetPath);
   const fd = fs.openSync(tempPath, 'wx');
   try {
     if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
