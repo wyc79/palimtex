@@ -1088,7 +1088,8 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
     findings.push({
       severity: 'error',
       code: 'UNRECOVERED_TX_JOURNAL',
-      message: 'Incomplete tx-journal.json exists; run recovery before accepting further edits.',
+      message:
+        'An accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal.',
     });
   }
 

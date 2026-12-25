@@ -5,6 +5,7 @@ import {
   type EventActor,
   type EventDraft,
   type ProjectedState,
+  readEvents,
   transact,
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
@@ -80,13 +81,19 @@ export interface UnsavedBufferCheckResult {
   dirtyPaths: string[];
 }
 
-export interface TxSourceTarget {
+/** What a file held before the accept and holds after it (absent in records by 0.1). */
+interface TxContents {
+  beforeSha256?: string;
+  afterSha256?: string;
+}
+
+export interface TxSourceTarget extends TxContents {
   relPath: string;
   existedBefore: boolean;
   backupRelPath?: string;
 }
 
-export interface TxAssetTarget {
+export interface TxAssetTarget extends TxContents {
   kind: 'import_new' | 'replace_asset';
   stagedRelPath: string;
   targetRelPath: string;
@@ -101,6 +108,10 @@ export interface TxJournal {
   sourceTargets: TxSourceTarget[];
   assetTargets: TxAssetTarget[];
   startedAt: string;
+  /** The hash of the history's last entry when the accept began: which paper, and when in it. */
+  historyEnd?: string;
+  /** The process accepting. */
+  pid?: number;
 }
 
 export interface AcceptRevisionsOptions {
@@ -124,14 +135,19 @@ export interface AcceptRevisionsResult {
   ambiguousCommentIds?: string[];
 }
 
-export interface RecoveryResult {
-  recovered: boolean;
-  action?: 'rolled_back' | 'finalized_cleanup';
-  txId?: string;
+export function journalPath(root: string): string {
+  return path.join(root, 'palimtex', 'state', 'tx-journal.json');
 }
 
-function journalPath(root: string): string {
-  return path.join(root, 'palimtex', 'state', 'tx-journal.json');
+/** The copies of the files an accept changes, from before it (one accept's, or all). */
+export function acceptBackupsPath(root: string, txId = ''): string {
+  return path.join(root, 'palimtex', 'state', 'tx-backups', txId);
+}
+
+/** The accept is dealt with: its record goes first, as without it the copies mean nothing. */
+export function removeAcceptRecord(root: string, txId: string): void {
+  fs.rmSync(journalPath(root), { force: true });
+  fs.rmSync(acceptBackupsPath(root, txId), { recursive: true, force: true });
 }
 
 function writeJournal(root: string, journal: TxJournal): void {
@@ -367,7 +383,7 @@ function carryOtherRevisions(
   return drafts;
 }
 
-function cleanupCommittedStagedAssets(
+export function cleanupCommittedStagedAssets(
   root: string,
   txId: string,
   assetTargets: TxAssetTarget[],
@@ -395,9 +411,7 @@ function cleanupCommittedStagedAssets(
     }
   }
 
-  const backupDir = path.join(root, 'palimtex', 'state', 'tx-backups', txId);
-  fs.rmSync(backupDir, { recursive: true, force: true });
-  fs.rmSync(journalPath(root), { force: true });
+  removeAcceptRecord(root, txId);
 }
 
 /**
@@ -418,7 +432,7 @@ export function acceptRevisions(
   if (fs.existsSync(journalPath(root))) {
     throw new TransactionError(
       'INCOMPLETE_TRANSACTION',
-      'An earlier accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal (it puts the files that accept was changing back as they were before it), then accept again.',
+      'An earlier accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal (it puts the files that accept was changing back as they were before it, unless they were changed since), then accept again.',
     );
   }
 
@@ -537,30 +551,40 @@ export function acceptRevisions(
   }
 
   const txId = `TX-${randomUUID().slice(0, 8)}`;
-  const backupRoot = path.join(root, 'palimtex', 'state', 'tx-backups', txId);
+  const backupRoot = acceptBackupsPath(root, txId);
   fs.mkdirSync(backupRoot, { recursive: true });
 
   const sourceTargets: TxSourceTarget[] = [];
-  for (const relPath of patchedByFile.keys()) {
+  for (const [relPath, nextText] of patchedByFile) {
     const existedBefore = existedBeforeByFile.get(relPath) ?? false;
     let backupRelPath: string | undefined;
+    let beforeSha256: string | undefined;
     if (existedBefore) {
       const backupAbs = path.join(backupRoot, 'src', relPath);
       fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
       fs.copyFileSync(resolveInsideRoot(root, relPath), backupAbs);
       backupRelPath = toPosix(path.relative(root, backupAbs));
+      beforeSha256 = sha256(fs.readFileSync(backupAbs));
     }
-    sourceTargets.push({ relPath, existedBefore, backupRelPath });
+    sourceTargets.push({
+      relPath,
+      existedBefore,
+      backupRelPath,
+      beforeSha256,
+      afterSha256: sha256(nextText),
+    });
   }
 
   const assetTargets: TxAssetTarget[] = [];
   for (const item of assetOpsToCopy) {
     let backupRelPath: string | undefined;
+    let beforeSha256: string | undefined;
     if (item.existedBefore) {
       const backupAbs = path.join(backupRoot, 'assets', item.targetRelPath);
       fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
       fs.copyFileSync(item.targetAbs, backupAbs);
       backupRelPath = toPosix(path.relative(root, backupAbs));
+      beforeSha256 = sha256(fs.readFileSync(backupAbs));
     }
     assetTargets.push({
       kind: item.kind,
@@ -568,6 +592,8 @@ export function acceptRevisions(
       targetRelPath: item.targetRelPath,
       existedBefore: item.existedBefore,
       backupRelPath,
+      beforeSha256,
+      afterSha256: sha256(fs.readFileSync(item.stagedAbs)),
     });
   }
 
@@ -579,6 +605,8 @@ export function acceptRevisions(
     sourceTargets,
     assetTargets,
     startedAt: new Date().toISOString(),
+    historyEnd: readEvents(root).events.at(-1)?.hash,
+    pid: process.pid,
   };
 
   // Step 1: preparing
@@ -717,62 +745,5 @@ export function acceptBatch(
   return {
     ...result,
     alreadyAppliedRevisionIds: [...new Set([...applied, ...result.alreadyAppliedRevisionIds])],
-  };
-}
-
-/**
- * Detect and roll back (or finalize cleanup for) an incomplete `tx-journal.json` on startup.
- */
-export function recoverIncompleteTransaction(root: string): RecoveryResult {
-  const jPath = journalPath(root);
-  if (!fs.existsSync(jPath)) {
-    return { recovered: false };
-  }
-
-  const journal = JSON.parse(fs.readFileSync(jPath, 'utf8')) as TxJournal;
-
-  if (journal.state === 'committed') {
-    cleanupCommittedStagedAssets(root, journal.txId, journal.assetTargets);
-    return {
-      recovered: true,
-      action: 'finalized_cleanup',
-      txId: journal.txId,
-    };
-  }
-
-  // Roll back any modified/created source files
-  for (const src of journal.sourceTargets) {
-    const targetAbs = resolveInsideRoot(root, src.relPath);
-    if (src.existedBefore && src.backupRelPath) {
-      const backupAbs = resolveInsideRoot(root, src.backupRelPath);
-      if (fs.existsSync(backupAbs)) {
-        writeFileAtomicSync(targetAbs, fs.readFileSync(backupAbs));
-      }
-    } else if (!src.existedBefore && fs.existsSync(targetAbs)) {
-      fs.rmSync(targetAbs, { force: true });
-    }
-  }
-
-  // Roll back any copied target assets (leaving staged assets and reference_existing intact)
-  for (const asset of journal.assetTargets) {
-    const targetAbs = resolveInsideRoot(root, asset.targetRelPath);
-    if (asset.existedBefore && asset.backupRelPath) {
-      const backupAbs = resolveInsideRoot(root, asset.backupRelPath);
-      if (fs.existsSync(backupAbs)) {
-        writeFileAtomicSync(targetAbs, fs.readFileSync(backupAbs));
-      }
-    } else if (!asset.existedBefore && fs.existsSync(targetAbs)) {
-      fs.rmSync(targetAbs, { force: true });
-    }
-  }
-
-  const backupDir = path.join(root, 'palimtex', 'state', 'tx-backups', journal.txId);
-  fs.rmSync(backupDir, { recursive: true, force: true });
-  fs.rmSync(jPath, { force: true });
-
-  return {
-    recovered: true,
-    action: 'rolled_back',
-    txId: journal.txId,
   };
 }

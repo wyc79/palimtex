@@ -1,0 +1,753 @@
+/**
+ * The record an accept keeps while it works, which `palimtex recover` goes by, when it is older than
+ * the paper, damaged or another paper's: no text of the paper may be lost to it.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  type EventActor,
+  type RecoveryResult,
+  SimulatedCrashError,
+  TransactionError,
+  acceptBatch,
+  acceptRevisions,
+  checkRevisionsAgainstDisk,
+  closeAppliedRevision,
+  initProject,
+  makeOp,
+  proposeRevisions,
+  readCurrentState,
+  recoverIncompleteTransaction,
+  rejectRevision,
+  sha256,
+  stageAsset,
+  transact,
+} from '@palimtex/core';
+
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const PERSON: EventActor = { kind: 'human', name: 'alice' };
+const AGENT: EventActor = { kind: 'agent', name: 'claude' };
+
+const INTRO = 'sections/introduction.tex';
+const RESULTS = 'sections/results.tex';
+const METHODS = 'sections/methods.tex';
+const NEW_PICTURE = 'figures/ablation-new.png';
+const OLD_PICTURE = 'figures/architecture.png';
+
+const tempDirs: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+interface Paper {
+  dir: string;
+  batchId: string;
+  /** Changes the introduction; adds a picture to the results; replaces a picture. */
+  ids: string[];
+}
+
+function newPaper(change: (dir: string) => void = () => {}): Paper {
+  const dir = tempDir('palimtex-accept-record-');
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  change(dir);
+  initProject(dir);
+  const drawn = tempDir('palimtex-drawn-');
+  const draw = (name: string, bytes: string) => {
+    fs.writeFileSync(path.join(drawn, name), bytes);
+    return path.join(drawn, name);
+  };
+  const { batch, revisions } = proposeRevisions(dir, AGENT, {
+    batchName: 'Wording and pictures',
+    revisions: [
+      {
+        sourceOps: [replaceOp(dir, INTRO, 'explicit human approval', 'direct human approval')],
+        explanation: 'Plainer',
+      },
+      {
+        sourceOps: [appendOp(dir, RESULTS, '\n\\includegraphics{ablation-new}\n')],
+        assetOps: [stageAsset(dir, draw('new.png', 'an invented new picture'), NEW_PICTURE)],
+        explanation: 'The ablation',
+      },
+      {
+        assetOps: [
+          stageAsset(dir, draw('a.png', 'the picture drawn again'), OLD_PICTURE, 'replace_asset'),
+        ],
+        explanation: 'Larger labels',
+      },
+    ],
+  });
+  return { dir, batchId: batch.batchId, ids: revisions.map((rev) => rev.revisionId) };
+}
+
+function replaceOp(dir: string, rel: string, find: string, by: string) {
+  const text = read(dir, rel);
+  const at = text.indexOf(find);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return makeOp(text, rel, at, at + find.length, by, 'replace');
+}
+
+function appendOp(dir: string, rel: string, added: string) {
+  const text = read(dir, rel);
+  return makeOp(text, rel, text.length, text.length, added, 'insert');
+}
+
+const suggest = (dir: string, op: ReturnType<typeof makeOp>) =>
+  proposeRevisions(dir, AGENT, { revisions: [{ sourceOps: [op], explanation: 'Another' }] })
+    .revisions[0]!.revisionId;
+
+const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+const typeIn = (dir: string, rel: string, words: string) =>
+  fs.appendFileSync(path.join(dir, rel), `\n${words}\n`);
+const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)!.status;
+
+/** Every file of the paper itself (nothing in palimtex/), by its contents. */
+function paperFiles(dir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const abs = path.join(entry.parentPath, entry.name);
+    const rel = path.relative(dir, abs).split(path.sep).join('/');
+    if (!rel.startsWith('palimtex/')) files[rel] = sha256(fs.readFileSync(abs));
+  }
+  return files;
+}
+
+const stateDir = (dir: string) => path.join(dir, 'palimtex', 'state');
+const recordFile = (dir: string) => path.join(stateDir(dir), 'tx-journal.json');
+const readRecord = (dir: string) =>
+  JSON.parse(fs.readFileSync(recordFile(dir), 'utf8')) as Record<string, unknown> & {
+    txId: string;
+    sourceTargets: Record<string, unknown>[];
+    assetTargets: Record<string, unknown>[];
+  };
+const writeRecord = (dir: string, record: unknown) =>
+  fs.writeFileSync(recordFile(dir), JSON.stringify(record, null, 2));
+
+/** A copy of `palimtex/state/`, as a backup or a sync service holds one. */
+function copyState(dir: string): string {
+  const copy = tempDir('palimtex-state-copy-');
+  fs.cpSync(stateDir(dir), copy, { recursive: true });
+  return copy;
+}
+
+function putStateBack(dir: string, copy: string): void {
+  fs.rmSync(stateDir(dir), { recursive: true, force: true });
+  fs.cpSync(copy, stateDir(dir), { recursive: true });
+}
+
+/** The places an accept can stop at: after each of its steps. */
+const STEPS = ['preparing', 'assets_copied', 'sources_applied', 'recorded', 'committed'] as const;
+type Step = (typeof STEPS)[number];
+const UNDONE_AT: readonly Step[] = ['preparing', 'assets_copied', 'sources_applied'];
+
+/** Accept, stopped after `step` (the last two: the history has it, the record is still there). */
+function stopAccept(dir: string, ids: string[], step: Step): void {
+  const failAfterStep = step === 'recorded' || step === 'committed' ? 'sources_applied' : step;
+  expect(() => acceptRevisions(dir, PERSON, ids, { failAfterStep })).toThrowError(
+    SimulatedCrashError,
+  );
+  if (step !== 'recorded' && step !== 'committed') return;
+  const record = readRecord(dir);
+  transact(dir, PERSON, () =>
+    (record.revisionIds as string[]).map((revisionId) => ({
+      type: 'revision.accepted',
+      payload: { revisionId, txId: record.txId },
+    })),
+  );
+  if (step === 'committed') writeRecord(dir, { ...record, state: 'committed' });
+}
+
+/** The record as 0.1 wrote it: without what a file held, or where the history was. */
+function asWrittenBy01(dir: string): void {
+  const record = readRecord(dir);
+  for (const target of [...record.sourceTargets, ...record.assetTargets]) {
+    delete target.beforeSha256;
+    delete target.afterSha256;
+  }
+  delete record.historyEnd;
+  delete record.pid;
+  writeRecord(dir, record);
+}
+
+/** Recovery that may change nothing of the paper, and must leave it ready for the next accept. */
+function recoverLeavingAlone(dir: string, reason: RecoveryResult['reason']): RecoveryResult {
+  const before = paperFiles(dir);
+  const result = recoverIncompleteTransaction(dir);
+  expect(paperFiles(dir)).toEqual(before);
+  expect(result).toMatchObject({ recovered: false, action: 'set_aside', reason });
+  // Words a person reads: no record numbers, no folders.
+  expect(result.message).toMatch(/No file of the paper was changed\./);
+  expect(result.message).not.toMatch(/TX-|REV-|BATCH-|palimtex\/|journal/);
+  // Kept, under a name that says what it is, and no longer in the way.
+  expect(fs.existsSync(recordFile(dir))).toBe(false);
+  expect(result.keptIn).toMatch(new RegExp(`^palimtex/state/unused-accept-records/.*${reason}`));
+  expect(fs.existsSync(path.join(dir, result.keptIn!, 'tx-journal.json'))).toBe(true);
+  return result;
+}
+
+describe('an older record of an accept, put back by a sync or a backup', () => {
+  for (const step of STEPS) {
+    it(`stopped at ${step}, then recovered and accepted: what is in the paper stays`, () => {
+      const { dir, ids } = newPaper();
+      stopAccept(dir, ids, step);
+      const older = copyState(dir);
+      recoverIncompleteTransaction(dir);
+      if (UNDONE_AT.includes(step)) acceptRevisions(dir, PERSON, ids);
+      typeIn(dir, INTRO, 'A paragraph written after the accept.');
+      const now = paperFiles(dir);
+
+      putStateBack(dir, older);
+      if (step === 'committed') {
+        // The accept had finished by its own record: only that is left, and goes.
+        expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
+      } else {
+        recoverLeavingAlone(dir, 'already-accepted');
+      }
+
+      expect(paperFiles(dir)).toEqual(now);
+      expect(read(dir, INTRO)).toContain('direct human approval');
+      expect(read(dir, INTRO)).toContain('A paragraph written after the accept.');
+      expect(fs.existsSync(path.join(dir, NEW_PICTURE))).toBe(true);
+      expect(ids.map((id) => statusOf(dir, id))).toEqual(['accepted', 'accepted', 'accepted']);
+      // Nothing is in the way of the next accept.
+      const next = suggest(dir, replaceOp(dir, METHODS, 'byte-exact', 'exact'));
+      expect(acceptRevisions(dir, PERSON, [next]).acceptedRevisionIds).toEqual([next]);
+    });
+  }
+
+  it('the paper as the accept left it, or changed in another file only', () => {
+    for (const typedIn of [undefined, METHODS]) {
+      const { dir, batchId, ids } = newPaper();
+      stopAccept(dir, ids, 'assets_copied');
+      const older = copyState(dir);
+      recoverIncompleteTransaction(dir);
+      acceptBatch(dir, PERSON, batchId);
+      if (typedIn) typeIn(dir, typedIn, 'Written in another file.');
+      const now = paperFiles(dir);
+      putStateBack(dir, older);
+      recoverLeavingAlone(dir, 'already-accepted');
+      expect(paperFiles(dir)).toEqual(now);
+    }
+  });
+
+  it('one of its suggestions accepted alone since, or closed as in the file already', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    const older = copyState(dir);
+    recoverIncompleteTransaction(dir);
+    acceptRevisions(dir, PERSON, [ids[0]!]);
+    putStateBack(dir, older);
+    recoverLeavingAlone(dir, 'accepted-in-part');
+    expect(read(dir, INTRO)).toContain('direct human approval');
+
+    const closed = newPaper();
+    const [first] = closed.ids;
+    stopAccept(closed.dir, [first!], 'sources_applied');
+    const half = copyState(closed.dir);
+    checkRevisionsAgainstDisk(closed.dir);
+    closeAppliedRevision(closed.dir, PERSON, first!);
+    expect(recoverIncompleteTransaction(closed.dir)).toMatchObject({
+      action: 'finalized_cleanup',
+    });
+    expect(read(closed.dir, INTRO)).toContain('direct human approval');
+    typeIn(closed.dir, INTRO, 'Written after closing it.');
+    putStateBack(closed.dir, half);
+    recoverLeavingAlone(closed.dir, 'already-accepted');
+  });
+
+  it('the same words accepted since as another suggestion', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, [ids[0]!], 'sources_applied');
+    const older = copyState(dir);
+    recoverIncompleteTransaction(dir);
+    rejectRevision(dir, PERSON, ids[0]!);
+    const again = suggest(
+      dir,
+      replaceOp(dir, INTRO, 'explicit human approval', 'direct human approval'),
+    );
+    acceptRevisions(dir, PERSON, [again]);
+    // The files are exactly as the older record would leave them.
+    putStateBack(dir, older);
+    recoverLeavingAlone(dir, 'others-accepted-since');
+    expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('put back over the record of an accept that did stop half way', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, [ids[0]!], 'sources_applied');
+    const older = copyState(dir);
+    recoverIncompleteTransaction(dir);
+    acceptRevisions(dir, PERSON, [ids[0]!]);
+    stopAccept(dir, [ids[1]!], 'sources_applied');
+    const now = paperFiles(dir);
+    putStateBack(dir, older);
+    // Accepted, and its files as it left them: only the older record goes.
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
+    expect(paperFiles(dir)).toEqual(now);
+    expect(read(dir, INTRO)).toContain('direct human approval');
+    // The half-done one is known by its text: in the file already, so it can be closed.
+    checkRevisionsAgainstDisk(dir);
+    expect(read(dir, RESULTS)).toContain('ablation-new');
+  });
+
+  it('beside a newer one: the newer one is undone, the older one is not looked at', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, [ids[0]!], 'sources_applied');
+    const older = copyState(dir);
+    const olderId = readRecord(dir).txId;
+    recoverIncompleteTransaction(dir);
+    acceptRevisions(dir, PERSON, [ids[0]!]);
+    const before = paperFiles(dir);
+    stopAccept(dir, [ids[1]!, ids[2]!], 'sources_applied');
+    // As a sync service leaves two copies of one file.
+    fs.copyFileSync(
+      path.join(older, 'tx-journal.json'),
+      path.join(stateDir(dir), 'tx-journal (conflicted copy).json'),
+    );
+    fs.cpSync(
+      path.join(older, 'tx-backups', olderId),
+      path.join(stateDir(dir), 'tx-backups', olderId),
+      { recursive: true },
+    );
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+    expect(read(dir, INTRO)).toContain('direct human approval');
+    expect(recoverIncompleteTransaction(dir)).toEqual({ recovered: false });
+  });
+});
+
+describe('an accept that stopped half way', () => {
+  for (const step of STEPS) {
+    for (const from of ['this version', '0.1'] as const) {
+      it(`at ${step}, recorded by ${from}: undone, or finished once the history has it`, () => {
+        const { dir, ids } = newPaper();
+        const before = paperFiles(dir);
+        stopAccept(dir, ids, step);
+        const stopped = paperFiles(dir);
+        if (from === '0.1') asWrittenBy01(dir);
+        typeIn(dir, METHODS, 'Typed in a file it does not touch.');
+        const methods = read(dir, METHODS);
+
+        const result = recoverIncompleteTransaction(dir);
+        const undone = UNDONE_AT.includes(step);
+        expect(result).toMatchObject({
+          recovered: true,
+          action: undone ? 'rolled_back' : 'finalized_cleanup',
+        });
+        expect(result.message).not.toMatch(/TX-|REV-|BATCH-|palimtex\/|journal/);
+        expect({ ...paperFiles(dir), [METHODS]: '' }).toEqual({
+          ...(undone ? before : stopped),
+          [METHODS]: '',
+        });
+        expect(read(dir, METHODS)).toBe(methods);
+        expect(fs.existsSync(recordFile(dir))).toBe(false);
+        expect(fs.readdirSync(path.join(stateDir(dir), 'tx-backups'))).toEqual([]);
+        if (undone) {
+          expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+        }
+      });
+    }
+  }
+
+  it('between two files of one step: the ones it had written are undone', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    const intro = read(dir, INTRO);
+    const picture = fs.readFileSync(path.join(dir, NEW_PICTURE));
+    recoverIncompleteTransaction(dir);
+    for (const [step, rel, bytes] of [
+      ['assets_copied', INTRO, intro],
+      ['preparing', NEW_PICTURE, picture],
+    ] as const) {
+      stopAccept(dir, ids, step);
+      fs.writeFileSync(path.join(dir, rel), bytes);
+      expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+      expect(paperFiles(dir)).toEqual(before);
+    }
+  });
+
+  it('names the files it put back, and says so when there were none', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    const undone = recoverIncompleteTransaction(dir);
+    expect(undone.restoredFiles).toEqual([INTRO, RESULTS, NEW_PICTURE, OLD_PICTURE].sort());
+    expect(undone.message).toContain(INTRO);
+    stopAccept(dir, ids, 'preparing');
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ restoredFiles: [] });
+  });
+
+  it('its suggestion looked at, or rejected, before it was undone', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    checkRevisionsAgainstDisk(dir);
+    rejectRevision(dir, PERSON, ids[2]!);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+  });
+
+  for (const from of ['this version', '0.1'] as const) {
+    it(`a file it changed was changed since (recorded by ${from}): nothing is undone`, () => {
+      for (const [step, rel] of [
+        ['sources_applied', INTRO],
+        ['assets_copied', INTRO],
+        ['preparing', RESULTS],
+        ['sources_applied', NEW_PICTURE],
+        ['sources_applied', OLD_PICTURE],
+      ] as const) {
+        const { dir, ids } = newPaper();
+        stopAccept(dir, ids, step);
+        if (from === '0.1') asWrittenBy01(dir);
+        typeIn(dir, rel, 'Written after the accept.');
+        const result = recoverLeavingAlone(dir, 'files-changed-since');
+        expect(result.changedFiles).toEqual([rel]);
+        expect(result.message).toContain(rel);
+        expect(read(dir, rel)).toContain('Written after the accept.');
+        // The text from before it is kept with the record.
+        const kept = fs.readdirSync(path.join(dir, result.keptIn!), { recursive: true });
+        expect(kept.map(String).some((name) => name.endsWith('introduction.tex'))).toBe(true);
+      }
+    });
+  }
+
+  it('a file it made or changed was deleted since: it is not made again', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    fs.rmSync(path.join(dir, INTRO));
+    recoverLeavingAlone(dir, 'files-changed-since');
+    expect(fs.existsSync(path.join(dir, INTRO))).toBe(false);
+  });
+
+  it('the text from before it is gone or cut short: nothing is written', () => {
+    for (const damage of [
+      (file: string) => fs.rmSync(file),
+      (file: string) => fs.truncateSync(file, 40),
+    ]) {
+      const { dir, ids } = newPaper();
+      stopAccept(dir, ids, 'sources_applied');
+      const { txId } = readRecord(dir);
+      damage(path.join(stateDir(dir), 'tx-backups', txId, 'src', INTRO));
+      recoverLeavingAlone(dir, 'text-before-gone');
+    }
+    const older = newPaper();
+    stopAccept(older.dir, older.ids, 'sources_applied');
+    asWrittenBy01(older.dir);
+    const { txId } = readRecord(older.dir);
+    fs.rmSync(path.join(stateDir(older.dir), 'tx-backups', txId), { recursive: true });
+    recoverLeavingAlone(older.dir, 'text-before-gone');
+  });
+
+  it('is left as it is while the history or a file cannot be read, and undone after', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    const stopped = paperFiles(dir);
+    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const whole = fs.readFileSync(history, 'utf8');
+    const refused = () => {
+      let code: unknown;
+      try {
+        recoverIncompleteTransaction(dir);
+      } catch (error) {
+        expect((error as Error).message).toContain('Nothing was changed');
+        expect((error as Error).message).not.toMatch(/TX-|REV-|journal/);
+        code = (error as TransactionError).code;
+      }
+      expect(paperFiles(dir)).toEqual(stopped);
+      expect(fs.existsSync(recordFile(dir))).toBe(true);
+      return code;
+    };
+    fs.writeFileSync(history, `{"cut\n${whole}`);
+    expect(refused()).toBe('RECOVERY_CANNOT_TELL');
+    fs.rmSync(history);
+    expect(refused()).toBe('RECOVERY_CANNOT_TELL');
+    fs.writeFileSync(history, whole);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+  });
+
+  it('one another program is still working on is not undone', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    const stopped = paperFiles(dir);
+    // The process that started these tests: running, and not this one.
+    writeRecord(dir, { ...readRecord(dir), pid: process.ppid });
+    expect(() => recoverIncompleteTransaction(dir)).toThrowError(/still being|another program/i);
+    expect(paperFiles(dir)).toEqual(stopped);
+    // Long ago: the number has gone to another program since.
+    writeRecord(dir, { ...readRecord(dir), startedAt: '2026-11-02T09:00:00.000Z' });
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+  });
+});
+
+describe('a record that is not one of this paper, or not whole', () => {
+  it("another paper's, with the same file names and numbers", () => {
+    for (const from of ['this version', '0.1'] as const) {
+      const other = newPaper((copy) => typeIn(copy, INTRO, 'Only in the other paper.'));
+      stopAccept(other.dir, other.ids, 'sources_applied');
+      if (from === '0.1') asWrittenBy01(other.dir);
+      const { dir, ids } = newPaper();
+      putStateBack(dir, copyState(other.dir));
+      const result = recoverLeavingAlone(
+        dir,
+        from === '0.1' ? 'files-changed-since' : 'not-of-this-paper',
+      );
+      expect(result.message).toBeTruthy();
+      expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending', 'pending']);
+      expect(read(dir, INTRO)).not.toContain('Only in the other paper.');
+    }
+  });
+
+  it("another paper's, whose files are the same as here", () => {
+    const other = newPaper();
+    stopAccept(other.dir, other.ids, 'sources_applied');
+    const { dir } = newPaper();
+    fs.cpSync(path.join(other.dir, 'figures'), path.join(dir, 'figures'), { recursive: true });
+    for (const rel of [INTRO, RESULTS])
+      fs.copyFileSync(path.join(other.dir, rel), path.join(dir, rel));
+    putStateBack(dir, copyState(other.dir));
+    recoverLeavingAlone(dir, 'not-of-this-paper');
+    expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it("another paper's, for suggestions there are none of here", () => {
+    const other = newPaper();
+    stopAccept(other.dir, other.ids, 'sources_applied');
+    asWrittenBy01(other.dir);
+    const dir = tempDir('palimtex-accept-record-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    suggest(dir, replaceOp(dir, METHODS, 'byte-exact', 'exact'));
+    putStateBack(dir, copyState(other.dir));
+    recoverLeavingAlone(dir, 'not-of-this-paper');
+  });
+
+  it('newer than the history, which is an older copy', () => {
+    const { dir, ids } = newPaper();
+    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const older = fs.readFileSync(history, 'utf8');
+    suggest(dir, replaceOp(dir, METHODS, 'byte-exact', 'exact'));
+    stopAccept(dir, ids, 'committed');
+    fs.writeFileSync(history, older);
+    recoverLeavingAlone(dir, 'not-of-this-paper');
+    expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('cut short anywhere, empty, or something else altogether', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    const whole = fs.readFileSync(recordFile(dir), 'utf8');
+    const { txId } = readRecord(dir);
+    const state = copyState(dir);
+    const record = JSON.parse(whole) as Record<string, unknown>;
+    const [first] = record.sourceTargets as Record<string, unknown>[];
+    const damaged = [
+      ...[0, 1, 40, Math.floor(whole.length / 2), whole.length - 3].map((n) => whole.slice(0, n)),
+      'null',
+      '[]',
+      '"TX"',
+      '{}',
+      JSON.stringify({ ...record, txId: '../../..' }),
+      JSON.stringify({ ...record, state: 'half' }),
+      JSON.stringify({ ...record, revisionIds: [] }),
+      JSON.stringify({ ...record, sourceTargets: undefined }),
+      JSON.stringify({ ...record, assetTargets: [{}] }),
+      JSON.stringify({ ...record, sourceTargets: [{ ...first, relPath: '../outside.tex' }] }),
+      JSON.stringify({ ...record, sourceTargets: [{ ...first, backupRelPath: 'main.tex' }] }),
+      JSON.stringify({ ...record, sourceTargets: [{ ...first, backupRelPath: undefined }] }),
+    ];
+    for (const text of damaged) {
+      putStateBack(dir, state);
+      fs.writeFileSync(recordFile(dir), text);
+      const { keptIn } = recoverLeavingAlone(dir, 'record-damaged');
+      expect(fs.existsSync(path.join(dir, keptIn!, 'tx-backups', txId, 'src', INTRO))).toBe(true);
+    }
+  });
+});
+
+describe('recovery over any run of accepts, edits and records put back', () => {
+  const SLOTS = [INTRO, RESULTS, METHODS];
+  type Action =
+    | { do: 'accept'; which: number; both: boolean; stop: Step | undefined }
+    | { do: 'type'; where: number }
+    | { do: 'recover' }
+    | { do: 'copy' }
+    | { do: 'put back'; which: number; as01: boolean }
+    | { do: 'another paper’s' }
+    | { do: 'cut'; at: number }
+    | { do: 'check' };
+  const action: fc.Arbitrary<Action> = fc.oneof(
+    {
+      weight: 6,
+      arbitrary: fc.record({
+        do: fc.constant('accept' as const),
+        which: fc.nat(5),
+        both: fc.boolean(),
+        stop: fc.option(fc.constantFrom(...STEPS), { nil: undefined }),
+      }),
+    },
+    { weight: 3, arbitrary: fc.record({ do: fc.constant('type' as const), where: fc.nat(2) }) },
+    { weight: 6, arbitrary: fc.record({ do: fc.constant('recover' as const) }) },
+    { weight: 3, arbitrary: fc.record({ do: fc.constant('copy' as const) }) },
+    {
+      weight: 4,
+      arbitrary: fc.record({
+        do: fc.constant('put back' as const),
+        which: fc.nat(9),
+        as01: fc.boolean(),
+      }),
+    },
+    { weight: 1, arbitrary: fc.record({ do: fc.constant('another paper’s' as const) }) },
+    { weight: 1, arbitrary: fc.record({ do: fc.constant('cut' as const), at: fc.nat(400) }) },
+    { weight: 1, arbitrary: fc.record({ do: fc.constant('check' as const) }) },
+  );
+
+  const stopped: Action = { do: 'accept', which: 0, both: true, stop: 'sources_applied' };
+  const UNDONE: Action[] = [stopped, { do: 'type', where: 2 }, { do: 'recover' }];
+  const LEFT_ALONE: Action[] = [
+    ...[stopped, { do: 'copy' }, { do: 'recover' }, { ...stopped, stop: undefined }],
+    ...[{ do: 'type', where: 0 }, { do: 'put back', which: 0, as01: false }, { do: 'recover' }],
+  ] as Action[];
+
+  it('never takes away what was written after an accept, nor puts in what nobody accepted', async () => {
+    // Another paper with the same names, whose accept stopped half way.
+    const other = newPaper((copy) => {
+      for (const rel of SLOTS) typeIn(copy, rel, 'FOREIGN words.');
+    });
+    stopAccept(other.dir, other.ids, 'sources_applied');
+    const foreign = copyState(other.dir);
+    let undone = 0;
+    let leftAlone = 0;
+
+    await fc.assert(
+      fc.asyncProperty(fc.array(action, { minLength: 4, maxLength: 14 }), async (actions) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-accept-any-'));
+        const copies: string[] = [];
+        try {
+          fs.mkdirSync(path.join(dir, 'sections'));
+          fs.writeFileSync(
+            path.join(dir, 'main.tex'),
+            '\\documentclass{article}\n\\begin{document}\n\\input{sections/methods}\n\\end{document}\n',
+          );
+          for (const [n, rel] of SLOTS.entries()) {
+            fs.writeFileSync(path.join(dir, rel), `Start of file ${n}.\n\nalpha${n} beta${n}\n`);
+          }
+          initProject(dir);
+          // Two in each file, all their own.
+          const suggested = SLOTS.flatMap((rel, n) =>
+            [`alpha${n}`, `beta${n}`].map((word) => ({
+              rel,
+              word,
+              id: suggest(dir, replaceOp(dir, rel, word, `NEW-${word}`)),
+            })),
+          );
+          /** Per file, the words the person typed: only ever added, so all must stay. */
+          const typed = new Map<string, string[]>(SLOTS.map((rel) => [rel, []]));
+          let count = 0;
+          /** What the person tried to accept: nothing else may be in the paper. */
+          const tried = new Set<string>();
+
+          const holds = () => {
+            const { revisions } = readCurrentState(dir);
+            for (const rel of SLOTS) {
+              const text = read(dir, rel);
+              for (const words of typed.get(rel)!) expect(text).toContain(words);
+              expect(text).not.toContain('FOREIGN');
+            }
+            for (const { rel, word, id } of suggested) {
+              const [isNew, isOld] = [`NEW-${word}`, word].map((w) =>
+                new RegExp(`(^|[^-\\w])${w}\\b`, 'm').test(read(dir, rel)),
+              );
+              // One or the other, and what the history says is accepted is there.
+              expect([isNew, isOld]).toContain(true);
+              expect(isNew && isOld).toBe(false);
+              if (revisions.get(id)!.status === 'accepted') expect(isNew).toBe(true);
+              if (isNew) expect(tried).toContain(id);
+            }
+          };
+
+          for (const step of actions) {
+            if (step.do === 'accept') {
+              const { id } = suggested[step.which]!;
+              const ids = step.both ? [id, suggested[(step.which + 1) % 6]!.id] : [id];
+              const waiting = ids.filter((one) => statusOf(dir, one) === 'pending');
+              if (waiting.length === 0 || fs.existsSync(recordFile(dir))) continue;
+              for (const one of waiting) tried.add(one);
+              if (step.stop) {
+                try {
+                  stopAccept(dir, waiting, step.stop);
+                } catch {
+                  // Refused: its text is no longer as it was suggested on.
+                }
+              } else {
+                try {
+                  acceptRevisions(dir, PERSON, waiting);
+                } catch (error) {
+                  expect((error as Error).name).toMatch(/TransactionError|ReviewError/);
+                }
+              }
+            } else if (step.do === 'type') {
+              const rel = SLOTS[step.where]!;
+              const words = `Words ${(count += 1)} of the person.`;
+              typeIn(dir, rel, words);
+              typed.get(rel)!.push(words);
+            } else if (step.do === 'copy') {
+              const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-state-any-'));
+              copies.push(copy);
+              fs.cpSync(stateDir(dir), copy, { recursive: true });
+            } else if (step.do === 'put back' && copies.length > 0) {
+              putStateBack(dir, copies[step.which % copies.length]!);
+              try {
+                if (step.as01) asWrittenBy01(dir);
+              } catch {
+                // No record in that copy, or one cut short.
+              }
+            } else if (step.do === 'another paper’s') {
+              putStateBack(dir, foreign);
+            } else if (step.do === 'cut' && fs.existsSync(recordFile(dir))) {
+              const whole = fs.statSync(recordFile(dir)).size;
+              fs.truncateSync(recordFile(dir), Math.max(0, Math.min(step.at, whole - 3)));
+            } else if (step.do === 'check') {
+              checkRevisionsAgainstDisk(dir);
+            } else if (step.do === 'recover') {
+              const before = paperFiles(dir);
+              const result = recoverIncompleteTransaction(dir);
+              expect(fs.existsSync(recordFile(dir))).toBe(false);
+              if (result.action === 'rolled_back') undone += 1;
+              else {
+                expect(paperFiles(dir)).toEqual(before);
+                if (result.action === 'set_aside') leftAlone += 1;
+              }
+              holds();
+            }
+          }
+          recoverIncompleteTransaction(dir);
+          holds();
+        } finally {
+          for (const each of [dir, ...copies]) fs.rmSync(each, { recursive: true, force: true });
+        }
+      }),
+      { numRuns: 60, examples: [[UNDONE], [LEFT_ALONE]] },
+    );
+    // Both ends were reached, by the first two runs at least.
+    expect(undone).toBeGreaterThan(0);
+    expect(leftAlone).toBeGreaterThan(0);
+  });
+});

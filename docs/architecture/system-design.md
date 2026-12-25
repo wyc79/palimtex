@@ -303,11 +303,11 @@ PalimTeX auto-generates `palimtex/.gitignore` ignoring `staging/`, `state/`, `bu
 - **Unsaved Buffer Guard:** Whenever VS Code has unsaved (`isDirty`) edits in a `.tex` buffer, the extension writes live buffer fingerprints to `palimtex/state/editor-buffers.json` (cleared on close). Headless CLI commands read this hint and warn/block if proposing against stale disk content that diverges from an open unsaved buffer.
 - **Asset + Multi-File Acceptance WAL (`palimtex/state/tx-journal.json`):**
   1. Validate all `SourceOp`s and `AssetOp`s in the revision/dependency group (`groupId`).
-  2. Write journal `{ txId, state: "preparing", assetTargets[], texBackups[] }` atomically.
+  2. Copy each file it changes to `palimtex/state/tx-backups/<txId>/`, then write journal `{ txId, state: "preparing", revisionIds[], sourceTargets[], assetTargets[], startedAt, historyEnd, pid }` atomically; a target has the hashes of the file before and after, `historyEnd` the hash of the history's last entry.
   3. Copy staged assets to canonical `figures/` (never overwriting existing files without explicit `replace_asset` consent); update journal `state: "assets_copied"`.
   4. Apply all `.tex`/`.bib` edits via `vscode.WorkspaceEdit` (if VS Code open) or atomic temp-file+rename; save buffers; update journal `state: "committed"`.
   5. Append `revision.accepted` event; delete staged asset copies; delete journal.
-  6. **Startup Recovery:** If `tx-journal.json` exists on startup with `state !== "committed"`, automatically remove any half-copied target assets and restore `.tex` backups so zero broken `\includegraphics` links or torn multi-file edits ever survive a crash.
+  6. **Recovery (`palimtex recover`, only when a person or agent runs it; accepting is refused until then):** An accept that stopped half way is undone: half-copied assets go and the files from before it come back, so no broken `\includegraphics` link or torn multi-file edit survives a crash. `palimtex/state/` can be older than the paper (put back by a sync or a backup) or another paper's, so files change only when the history holds `historyEnd` and none of the accept's suggestions as accepted, nothing else was accepted on its files since, and each file is, by its hash, as before or as after the accept. Otherwise no file of the paper changes, and the journal and copies move to `palimtex/state/unused-accept-records/<when>-<why>/`.
 
 ---
 

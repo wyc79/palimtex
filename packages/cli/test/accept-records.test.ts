@@ -1,0 +1,278 @@
+/**
+ * The records that decide whether a paper's text may be changed, through the real command line:
+ * `palimtex recover` with the record of an accept that stopped half way, one put back by a sync or
+ * a backup, and one cut short.
+ */
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { sha256 } from '@palimtex/core';
+
+const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+const CORE = pathToFileURL(
+  fileURLToPath(new URL('../../core/dist/index.js', import.meta.url)),
+).href;
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+
+const INTRO = 'sections/introduction.tex';
+const METHODS = 'sections/methods.tex';
+
+const tempDirs: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+interface Answer {
+  status: number | null;
+  json: {
+    ok: boolean;
+    data?: Record<string, unknown>;
+    error?: { code: string; message: string };
+  };
+}
+
+function cli(dir: string, ...args: string[]): Answer {
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [CLI_BIN, '--project', dir, ...args],
+    { encoding: 'utf8' },
+  );
+  if (!stdout.trim()) throw new Error(`No answer (exit ${status}): ${stderr}`);
+  return { status, json: JSON.parse(stdout) as Answer['json'] };
+}
+
+function data(answer: Answer): Record<string, unknown> {
+  expect(answer.json.error).toBeUndefined();
+  return answer.json.data!;
+}
+
+/** A paper with one batch of two suggestions, in two files. */
+function paper(prepare: (dir: string) => void = () => {}): {
+  dir: string;
+  batchId: string;
+  ids: string[];
+} {
+  const dir = tempDir('palimtex-cli-records-');
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  prepare(dir);
+  data(cli(dir, 'init'));
+  const proposal = path.join(tempDir('palimtex-proposal-'), 'proposal.json');
+  const change = (relPath: string, expectedOriginal: string, replacement: string) => ({
+    sourceOps: [{ relPath, expectedOriginal, replacement }],
+    explanation: `Say "${replacement}"`,
+  });
+  fs.writeFileSync(
+    proposal,
+    JSON.stringify({
+      revisions: [
+        change(INTRO, 'explicit human approval', 'direct human approval'),
+        change(METHODS, 'byte-exact concatenation', 'exact concatenation'),
+      ],
+    }),
+  );
+  const proposed = data(
+    cli(dir, 'revisions', 'propose', '--file', proposal, '--author', 'review-agent'),
+  ) as { batch: { batchId: string }; revisions: { revisionId: string }[] };
+  return {
+    dir,
+    batchId: proposed.batch.batchId,
+    ids: proposed.revisions.map((rev) => rev.revisionId),
+  };
+}
+
+/** A program that ends in the middle of accepting, after `step`. */
+function dieAccepting(dir: string, ids: string[], step: string): void {
+  const script = `
+    import { acceptRevisions } from ${JSON.stringify(CORE)};
+    const [dir, ids, failAfterStep] = process.argv.slice(1);
+    try {
+      acceptRevisions(dir, { kind: 'human', name: 'sam' }, ids.split(','), { failAfterStep });
+    } catch (error) {
+      process.exit(error.name === 'SimulatedCrashError' ? 9 : 1);
+    }`;
+  const run = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', script, dir, ids.join(','), step],
+    { encoding: 'utf8' },
+  );
+  expect(run.stderr).toBe('');
+  expect(run.status).toBe(9);
+}
+
+const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+const stateDir = (dir: string) => path.join(dir, 'palimtex', 'state');
+const recordFile = (dir: string) => path.join(stateDir(dir), 'tx-journal.json');
+
+/** Every file of the paper itself (nothing in palimtex/), by its contents. */
+function paperFiles(dir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const abs = path.join(entry.parentPath, entry.name);
+    const rel = path.relative(dir, abs).split(path.sep).join('/');
+    if (!rel.startsWith('palimtex/')) files[rel] = sha256(fs.readFileSync(abs));
+  }
+  return files;
+}
+
+/** Accept dies, its folder is copied, it is recovered and accepted, a paragraph is written. */
+function olderRecordPutBack(step: string): { dir: string; ids: string[]; batchId: string } {
+  const { dir, batchId, ids } = paper();
+  dieAccepting(dir, ids, step);
+  const older = tempDir('palimtex-older-state-');
+  fs.cpSync(stateDir(dir), older, { recursive: true });
+  data(cli(dir, 'recover'));
+  data(cli(dir, 'batch', 'accept', batchId, '--human-confirm', '--author', 'sam'));
+  fs.appendFileSync(path.join(dir, INTRO), '\nA paragraph written after the accept.\n');
+  fs.rmSync(stateDir(dir), { recursive: true });
+  fs.cpSync(older, stateDir(dir), { recursive: true });
+  return { dir, batchId, ids };
+}
+
+describe('palimtex recover', () => {
+  it('with an older record of an accept put back: the accepted change and later text stay', () => {
+    for (const step of ['preparing', 'sources_applied']) {
+      const { dir, ids } = olderRecordPutBack(step);
+      const now = paperFiles(dir);
+      const answer = cli(dir, 'recover');
+      expect(paperFiles(dir)).toEqual(now);
+      expect(read(dir, INTRO)).toContain('direct human approval');
+      expect(read(dir, INTRO)).toContain('A paragraph written after the accept.');
+      expect(answer.status).toBe(0);
+      expect(data(answer)).toMatchObject({
+        recovered: false,
+        action: 'set_aside',
+        reason: 'already-accepted',
+        message: expect.stringMatching(
+          /^The record of the accept of \d{4}-\d\d-\d\d, \d\d:\d\d was still there, as an older copy put back by a sync or a backup is, but the history says it was finished\. Nothing was undone\. No file of the paper was changed\.$/,
+        ) as string,
+        keptIn: expect.stringMatching(
+          /^palimtex\/state\/unused-accept-records\/[\d-]+-already-accepted$/,
+        ) as string,
+      });
+      expect(data(cli(dir, 'revisions', 'show', ids[0]!)).revision).toMatchObject({
+        status: 'accepted',
+      });
+      expect(data(cli(dir, 'recover'))).toEqual({ recovered: false });
+    }
+  });
+
+  it('is the only command that acts on a record: the others leave record and paper alone', () => {
+    const { dir, batchId, ids } = olderRecordPutBack('sources_applied');
+    const now = paperFiles(dir);
+    const record = fs.readFileSync(recordFile(dir), 'utf8');
+    for (const args of [
+      ['status'],
+      ['verify'],
+      ['init'],
+      ['layout', 'check'],
+      ['layout', 'apply'],
+      ['consolidate'],
+      ['revisions', 'list', '--all'],
+      ['revisions', 'accept', ids[0]!, '--human-confirm'],
+      ['batch', 'accept', batchId, '--human-confirm'],
+      ['comments', 'list'],
+      ['context', '--file', INTRO],
+      ['history', 'search', 'approval'],
+      ['checkpoint', 'list'],
+    ]) {
+      cli(dir, ...args);
+      expect(paperFiles(dir), args.join(' ')).toEqual(now);
+      expect(fs.readFileSync(recordFile(dir), 'utf8'), args.join(' ')).toBe(record);
+    }
+  });
+
+  it('after a program that ended half way: undone, and accepted again', () => {
+    const { dir, batchId, ids } = paper();
+    const before = paperFiles(dir);
+    for (const step of ['preparing', 'assets_copied', 'sources_applied']) {
+      dieAccepting(dir, ids, step);
+      const refused = cli(dir, 'batch', 'accept', batchId, '--human-confirm');
+      expect(refused.json.error?.code).toBe('INCOMPLETE_TRANSACTION');
+      expect(refused.json.error?.message).toContain('palimtex recover');
+      const undone = data(cli(dir, 'recover'));
+      expect(undone).toMatchObject({ recovered: true, action: 'rolled_back' });
+      expect(undone.message).toMatch(
+        step === 'sources_applied'
+          ? /had stopped half way and was undone: sections\/introduction\.tex and sections\/methods\.tex are as before it\. Its suggestions were not accepted/
+          : /had stopped before it changed any file\. Its suggestions were not accepted/,
+      );
+      expect(paperFiles(dir)).toEqual(before);
+    }
+    expect(
+      data(cli(dir, 'batch', 'accept', batchId, '--human-confirm')).acceptedRevisionIds,
+    ).toEqual(ids);
+  });
+
+  it('puts a file that begins with a byte-order mark back byte for byte', () => {
+    const { dir, ids } = paper((copy) => {
+      const file = path.join(copy, INTRO);
+      fs.writeFileSync(file, `\uFEFF${fs.readFileSync(file, 'utf8')}`);
+    });
+    const before = paperFiles(dir);
+    dieAccepting(dir, ids, 'sources_applied');
+    expect(data(cli(dir, 'recover'))).toMatchObject({
+      action: 'rolled_back',
+      restoredFiles: [INTRO, METHODS],
+    });
+    expect(paperFiles(dir)).toEqual(before);
+  });
+
+  it('after a program that ended half way, with text written since: nothing is taken away', () => {
+    const { dir, ids } = paper();
+    dieAccepting(dir, ids, 'sources_applied');
+    fs.appendFileSync(path.join(dir, METHODS), '\nWritten since.\n');
+    const now = paperFiles(dir);
+    const answer = data(cli(dir, 'recover'));
+    expect(paperFiles(dir)).toEqual(now);
+    expect(answer).toMatchObject({
+      action: 'set_aside',
+      reason: 'files-changed-since',
+      changedFiles: [METHODS],
+      message: expect.stringMatching(
+        /had stopped half way, but sections\/methods\.tex was changed since\. Nothing was undone, as that would take away the newer text\. No file of the paper was changed\. Look at the suggestions that still wait/,
+      ) as string,
+    });
+    // As it says: what is in the file already can be closed, and the paper is whole again.
+    const list = data(cli(dir, 'revisions', 'list')) as unknown as {
+      revisions: { revisionId: string; status: string }[];
+    };
+    expect(list.revisions.map((rev) => rev.status)).toEqual(['already_applied', 'already_applied']);
+    for (const id of ids) data(cli(dir, 'revisions', 'close', id, '--author', 'sam'));
+    expect(paperFiles(dir)).toEqual(now);
+  });
+
+  it('with a record cut short, or one of another paper', () => {
+    const cut = paper();
+    dieAccepting(cut.dir, cut.ids, 'sources_applied');
+    fs.truncateSync(recordFile(cut.dir), 100);
+    const cutFiles = paperFiles(cut.dir);
+    const damaged = cli(cut.dir, 'recover');
+    expect(damaged.status).toBe(0);
+    expect(data(damaged)).toMatchObject({ action: 'set_aside', reason: 'record-damaged' });
+    expect(paperFiles(cut.dir)).toEqual(cutFiles);
+
+    const other = paper();
+    dieAccepting(other.dir, other.ids, 'sources_applied');
+    const { dir } = paper();
+    fs.cpSync(stateDir(other.dir), stateDir(dir), { recursive: true });
+    for (const rel of [INTRO, METHODS]) {
+      fs.copyFileSync(path.join(other.dir, rel), path.join(dir, rel));
+    }
+    const now = paperFiles(dir);
+    expect(data(cli(dir, 'recover'))).toMatchObject({ reason: 'not-of-this-paper' });
+    expect(paperFiles(dir)).toEqual(now);
+  });
+});

@@ -2174,7 +2174,7 @@ export function createProgram(): Command {
   program
     .command('recover')
     .description(
-      'Recover or roll back any incomplete WAL transaction and finish a committed render folder move',
+      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record is an older copy: “message” says what was found), and finish a committed render folder move',
     )
     .action(() =>
       runAction(() => {
