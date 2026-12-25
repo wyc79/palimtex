@@ -757,10 +757,18 @@
           clearPosted();
           cardOf('C005').querySelector('.ptx-sb-origin').click();
           revisionCard('REV-010').querySelector('.ptx-sb-card-head').click();
+          // Each is lit where it was, before it is shown (D127).
+          const lit = (kind, id, from, to) => ({
+            type: 'review.lit',
+            projectRoot: base.projectRoot,
+            places: [{ kind, id, relPath: 'src/sections/findings.tex', from, to }],
+          });
           check(
             JSON.stringify(window.__posted) ===
               JSON.stringify([
+                lit('comment', 'C005', 80, 95),
                 { type: 'comment.locate', commentId: 'C005' },
+                lit('revision', 'REV-010', 100, 112),
                 {
                   type: 'reveal.doc',
                   relPath: 'src/sections/findings.tex',
@@ -772,6 +780,32 @@
             JSON.stringify(window.__posted),
           );
           check(revisionCard('REV-010').classList.contains('active'), 'card not marked');
+          await resetView();
+        },
+      );
+
+      scenario(
+        'KF-D127 v26: a settled suggestion that made several changes is lit in every place, not only the first',
+        async () => {
+          const places = [
+            { relPath: 'src/sections/findings.tex', from: 100, to: 112 },
+            { relPath: 'src/sections/findings.tex', from: 240, to: 251 },
+            { relPath: 'src/article.tex', from: 30, to: 41 },
+          ];
+          await snapshot({
+            historicalRevisions: historicalRevisions.map((rev) =>
+              rev.revisionId === 'REV-010' ? { ...rev, places } : rev,
+            ),
+          });
+          await setResolvedOpen(true);
+          body.click(); // Lets go of the card chosen before.
+          clearPosted();
+          revisionCard('REV-010').querySelector('.ptx-sb-card-head').click();
+          check(
+            JSON.stringify(posted('review.lit').at(-1)?.places) ===
+              JSON.stringify(places.map((at) => ({ kind: 'revision', id: 'REV-010', ...at }))),
+            JSON.stringify(posted('review.lit')),
+          );
           await resetView();
         },
       );
@@ -951,12 +985,17 @@
           );
           check(!cardOf('pdf-note-1'), 'a note listed among the project comments');
           clearPosted();
+          /** The one note a `review.lit` lights in the PDF (D127). */
+          const litNote = ({ places: [{ id, pdfNote }] }) => ({ commentId: id, pdfNote });
           button(open, 'Resolve').click();
           button(noteCard('pdf-note-2'), 'Reopen').click();
           button(open, 'Delete comment').click();
           button(open, 'Make To-do').click();
           noteCard('pdf-note-1').querySelector('.ptx-sb-origin').click();
-          const sent = window.__posted.map((m) => `${m.type}:${m.commentId}:${m.pdfNote}`);
+          const sent = window.__posted.map((m) => {
+            const { commentId, pdfNote } = m.type === 'review.lit' ? litNote(m) : m;
+            return `${m.type}:${commentId}:${pdfNote}`;
+          });
           check(
             JSON.stringify(sent) ===
               JSON.stringify([
@@ -964,6 +1003,7 @@
                 'comment.reopen:pdf-note-2:true',
                 'comment.delete:pdf-note-1:true',
                 'comment.makeTodo:pdf-note-1:true',
+                'review.lit:pdf-note-1:true',
                 'comment.locate:pdf-note-1:true',
               ]),
             JSON.stringify(sent),

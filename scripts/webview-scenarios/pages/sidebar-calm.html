@@ -2494,6 +2494,73 @@
         check(!body.querySelector('.ptx-sb-send'), 'still open');
       });
 
+      // Owner: "once I click on a certain change or comment, it should light up the place a little
+      // bit": what is open here is what both views keep lit.
+      const litNow = () => {
+        const said = posted('review.lit').at(-1);
+        return said && said.places.map(({ id }) => id).join(' ');
+      };
+      scenario(
+        'KF-D127 v14: the list says which cards are open, each with its place: opened, another opened, a change on a comment, folded',
+        async () => {
+          await atRest();
+          await snapshot();
+          clearPosted();
+          await open(cardOf('C002'));
+          check(
+            JSON.stringify(posted('review.lit')) ===
+              JSON.stringify([
+                {
+                  type: 'review.lit',
+                  projectRoot: base.projectRoot,
+                  places: [{ kind: 'comment', id: 'C002', relPath: FINDINGS, from: 10, to: 30 }],
+                },
+              ]),
+            JSON.stringify(posted('review.lit')),
+          );
+          const order = window.__posted.map((m) => m.type);
+          check(
+            order.indexOf('review.lit') < order.indexOf('comment.locate'),
+            `shown before it was lit: ${order.join()}`,
+          );
+          await open(revisionCard('REV-002'));
+          check(litNow() === 'REV-002', `another opened: ${litNow()}`);
+          await open(cardOf('C001'));
+          check(litNow() === 'C001', `a comment: ${litNow()}`);
+          await click(revisionCard('REV-001').querySelector('.ptx-sb-change'));
+          check(litNow() === 'C001 REV-001', `a change opened on it: ${litNow()}`);
+          await click(signOf(revisionCard('REV-001')));
+          check(litNow() === 'C001', `the change folded: ${litNow()}`);
+          await click(signOf(cardOf('C001')));
+          check(litNow() === '', `the comment folded: ${litNow()}`);
+          await open(cardOf('C003'));
+          check(litNow() === 'C003', `one on a page only: ${litNow()}`);
+          await click(body);
+          check(litNow() === '', `a click beside the cards: ${litNow()}`);
+        },
+      );
+
+      scenario(
+        'KF-D127 v15: the list drawn again says it only when something moved; a card gone from it is not open',
+        async () => {
+          await open(cardOf('C002'));
+          clearPosted();
+          await snapshot({ openComments: [item('C050'), ...openComments] });
+          check(posted('review.lit').length === 0, 'a new comment: said again');
+          await snapshot({
+            openComments: openComments.map((c) =>
+              c.commentId === 'C002' ? { ...c, from: 42, to: 62 } : c,
+            ),
+          });
+          const [moved] = posted('review.lit').at(-1)?.places ?? [];
+          check(moved?.from === 42 && moved.to === 62, `words moved: ${JSON.stringify(moved)}`);
+          await snapshot({ openComments: openComments.filter((c) => c.commentId !== 'C002') });
+          check(litNow() === '', `its comment gone: ${litNow()}`);
+          await atRest();
+          await snapshot();
+        },
+      );
+
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());

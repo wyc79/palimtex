@@ -880,6 +880,15 @@ body .ptx-pdf-pin-box.pulse:not(.pdf_only) {
   box-shadow: none;
 }
 
+/* No words to deepen (a deletion's mark in the margin, a place with no mark): a ring (KF D127). */
+body .ptx-pdf-pin-box.revision.change-delete.pulse {
+  box-shadow: 0 0 0 3px rgba(45, 95, 168, 0.32);
+}
+
+body .ptx-pdf-lit-box {
+  box-shadow: 0 0 0 1.5px rgba(45, 95, 168, 0.6);
+}
+
 body .ptx-pdf-point-pin {
   width: 12px;
   height: 12px;

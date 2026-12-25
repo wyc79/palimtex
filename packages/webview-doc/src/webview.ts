@@ -53,6 +53,7 @@ import {
   undo,
 } from './editing.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
+import { chosenAfter, litDecorations } from './lit.js';
 import { createParameterPicker } from './parameter-picker.js';
 import {
   IMAGES_CHANGED_EVENT,
@@ -75,6 +76,8 @@ import {
   extractBalancedCommandArg,
   extractBalancedCommandArgSpan,
   parseLatexTable,
+  isFoldedBlock,
+  tableInBlock,
 } from './preview.js';
 import {
   type ProjectionResult,
@@ -85,11 +88,16 @@ import type {
   EditorCommandName,
   EditorMode,
   HostToWebviewMessage,
+  LitPlace,
   ViewMode,
   WebviewToHostMessage,
 } from './protocol.js';
 import { palimtexSchema } from './schema.js';
-import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
+import {
+  type PreviewCommentRange,
+  buildSuggestionDecorations,
+  isDrawnRevision,
+} from './structural-decorations.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
@@ -286,7 +294,7 @@ function createRawBlockNodeView(
   }
 
   // 3. Preamble & Postamble: collapsed by default so prose leads
-  if (blockKind === 'preamble' || blockKind === 'postamble') {
+  if (isFoldedBlock(node)) {
     dom.className = 'palimtex-collapsed-block';
     const lineCount = rawLatex.split('\n').length;
     const head = document.createElement('div');
@@ -333,12 +341,7 @@ function createRawBlockNodeView(
   // 5. Equations, Tables, Multi-image Figures, or generic raw LaTeX
   dom.className = 'palimtex-raw-block';
   const previewKind = String(node.attrs.previewKind ?? 'raw');
-  const isTableCandidate =
-    previewKind === 'table' ||
-    envName.startsWith('table') ||
-    /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/.test(rawLatex);
-
-  let parsedTable: ParsedLatexTable | null = isTableCandidate ? parseLatexTable(rawLatex) : null;
+  let parsedTable: ParsedLatexTable | null = tableInBlock(node);
   let includedRelPath: string | null = null;
   let tableTargetRelPath = extras.getCurrentRelPath();
   let tableBaseOffset = sourceFrom;
@@ -724,6 +727,7 @@ function createRawBlockNodeView(
     toggleRawBtn.textContent = 'Show Raw';
     toggleRawBtn.addEventListener('click', () => {
       showingRaw = !showingRaw;
+      dom.classList.toggle('palimtex-showing-raw', showingRaw);
       rawViewEl.style.display = showingRaw ? 'block' : 'none';
       renderedWrap.style.display = showingRaw ? 'none' : 'block';
       toggleRawBtn.textContent = showingRaw ? 'Show Preview' : 'Show Raw';
@@ -1243,6 +1247,42 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
   let isPointerDraggingInEditor = false;
   let viewReady = false;
+
+  /** What the cards open in Review are about: lit until the host says otherwise (KF D127). */
+  let litPlaces: readonly LitPlace[] = [];
+  // A suggestion is drawn as marks, cards and badges that all carry its id: a rule on the id lights
+  // them, and holds however often the editor draws them again.
+  const litSuggestions = document.createElement('style');
+  document.head.append(litSuggestions);
+  /** Where the lit comments are now, and the suggestions the text shows no mark for. */
+  const litSpans = (): Array<{ relPath?: string; from: number; to: number }> =>
+    litPlaces.flatMap((place) => {
+      if (place.kind === 'revision') {
+        const rev = currentRevisions.find((r) => r.revisionId === place.id);
+        if (rev && isDrawnRevision(rev, currentViewMode)) return [];
+      }
+      const open =
+        place.kind === 'comment' &&
+        currentComments.find((c) => c.commentId === place.id && isActionableComment(c));
+      const dragged = previewCommentRange?.commentId === place.id ? previewCommentRange : undefined;
+      const { relPath, from, to } = open ? { ...anchorSpan(open.anchor), ...dragged } : place;
+      return from === undefined || to === undefined || to <= from ? [] : [{ relPath, from, to }];
+    });
+  const light = (places: readonly LitPlace[]): void => {
+    activeCommentId = chosenAfter(activeCommentId, litPlaces, places);
+    litPlaces = places;
+    // The outermost of a suggestion's marks only: a badge inside a lit block is lit with it.
+    const marks = places
+      .filter((place) => place.kind === 'revision')
+      .map((place) => `[data-revision-id="${CSS.escape(place.id)}"]`)
+      .map((mark) => `.palimtex-editor-pane ${mark}:not(${mark} *)`);
+    litSuggestions.textContent =
+      marks.length === 0
+        ? ''
+        : `${marks.join(', ')} { box-shadow: var(--palimtex-lit); box-decoration-break: clone; -webkit-box-decoration-break: clone; }`;
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    refreshTableCommentHighlights();
+  };
 
   // Comment drafts (KF D21): text typed in the comment box is never thrown away without asking.
   // It is kept per selection in the view's saved state and by the host (`drafts.changed`),
@@ -2101,6 +2141,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
         decorations: (state) => DecorationSet.create(state.doc, layoutDecorations(state.doc)),
       },
     }),
+    new Plugin({
+      props: {
+        decorations: ({ doc }) => {
+          const here = litSpans().filter((span) => span.relPath === currentRelPath);
+          return DecorationSet.create(doc, litDecorations(doc, currentProj, here));
+        },
+      },
+    }),
     createCommandCompositionPlugin({
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
@@ -2337,6 +2385,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const refreshTableCommentHighlights = () => {
     const openComments = currentComments.filter((c) => isActionableComment(c));
+    const lit = litSpans();
     editorHost
       .querySelectorAll<HTMLElement>('.palimtex-table-cell, .palimtex-math-block')
       .forEach((cell) => {
@@ -2378,6 +2427,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           isMath ? 'palimtex-math-block-commented-active' : 'palimtex-table-cell-commented-active',
           hasActive,
         );
+        // An equation is lit as a block (`litDecorations`), a table's cells one by one here.
+        if (!isMath) {
+          const isLit = lit.some(
+            (span) => span.relPath === cellRel && span.to > cellFrom && span.from < cellTo,
+          );
+          cell.classList.toggle('palimtex-lit', isLit);
+        }
       });
   };
 
@@ -3369,6 +3425,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       } else if (msg.type === 'todo.compose') {
         composeTodo(msg.todoType);
+      } else if (msg.type === 'review.lit') {
+        light(msg.places);
       } else if (msg.type === 'reveal.range') {
         if (msg.relPath !== currentRelPath) return;
         if (msg.commentId) {

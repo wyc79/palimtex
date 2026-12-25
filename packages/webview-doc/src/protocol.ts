@@ -44,6 +44,21 @@ export interface SuggestSyncReply {
 
 export type { OutlineFile, OutlineHeading };
 
+/**
+ * A place that is lit while its card is open in the review sidebar (KF D127), in Document View and
+ * PDF View alike. A mark drawn for `id` is what is lit; where a view draws none (resolved, settled),
+ * the words themselves are, `from` to `to` in `relPath`.
+ */
+export interface LitPlace {
+  kind: 'comment' | 'revision';
+  id: string;
+  relPath?: string;
+  from?: number;
+  to?: number;
+  /** A note stored in the reader-mode PDF, not in the review log. */
+  pdfNote?: true;
+}
+
 export type HostToWebviewMessage =
   | {
       type: 'document.load';
@@ -138,6 +153,8 @@ export type HostToWebviewMessage =
       commentId?: string;
       revisionId?: string;
     }
+  /** Every place of the cards open in the review sidebar, in place of those before (KF D127). */
+  | { type: 'review.lit'; places: LitPlace[] }
   /**
    * Add To-do (right-click menu or command palette): open the comment box on the selection, or
    * at the spot last right-clicked, with the To-do switch on and this type (`custom` for own words).

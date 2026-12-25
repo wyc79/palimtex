@@ -9,7 +9,7 @@ import type {
   RoundRecord,
   VerifyReport,
 } from '@palimtex/core';
-import type { CommentDraft } from '@palimtex/webview-doc';
+import type { CommentDraft, LitPlace } from '@palimtex/webview-doc';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
@@ -175,6 +175,8 @@ export interface SidebarRevisionItem {
   relPath?: string;
   from?: number;
   to?: number;
+  /** Every place it changes, the one above first, when there are several (KF D127). */
+  places?: Array<{ relPath: string; from: number; to: number }>;
   diffPreview: string;
   /** Its change in each place: the text it takes out and the text it puts in. */
   changes: Array<{ relPath: string; removed: string; inserted: string }>;
@@ -459,6 +461,11 @@ export type SidebarWebviewToHostMessage =
       revisionId?: string;
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
+  /**
+   * The cards open in the review sidebar changed, or their words moved: every place they are about,
+   * which Document View and PDF View keep lit until the next one (KF D127). None: nothing is open.
+   */
+  | { type: 'review.lit'; projectRoot: string; places: LitPlace[] }
   | { type: 'history.search'; query: string }
   /** History's Revert or Bring back (KF D118): a change of the person's own, or their request. */
   | ({ type: 'history.restore'; revisionId: string } & RequestScope)

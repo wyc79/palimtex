@@ -1,4 +1,5 @@
 import type { AnchorStatus, PdfRect } from '@palimtex/core';
+import type { LitPlace } from '@palimtex/webview-doc';
 import type { PdfCommentDraft } from './drafts.js';
 
 export type PdfMode = 'canonical' | 'proposed' | 'redline';
@@ -38,6 +39,8 @@ export interface PdfOverlayPin {
   suggestedTodoType?: string;
   /** A suggestion's mark: what it changes and the comments it answers (KF D22). */
   change?: PdfChangeMark;
+  /** Resolved or settled: no mark, only its place, lit while its card is open (KF D127). */
+  unmarked?: true;
 }
 
 export type PdfArtifactState = 'available' | 'missing' | 'corrupt' | 'removed';
@@ -173,6 +176,8 @@ export type PdfHostToWebviewMessage =
   | PdfDraftsToWebviewMessage
   /** Whether the review sidebar is in sight: a comment open there needs no bubble (KF D98). */
   | { type: 'pdf.reviewShown'; shown: boolean }
+  /** Every place of the cards open in the review sidebar, in place of those before (KF D127). */
+  | { type: 'pdf.lit'; places: LitPlace[] }
   | {
       type: 'pdf.versionState';
       /** False for standalone external PDFs and projects without a PDF archive. */
