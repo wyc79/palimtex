@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withEventLock } from '../events/index.js';
-import { PROJECT_SKIP_DIRS, buildTexGraph, discoverRootTex } from '../project/index.js';
+import { rememberForCleanup, thisComputer } from '../events/memory.js';
+import {
+  PROJECT_SKIP_DIRS,
+  buildTexGraph,
+  discoverRootTex,
+  ensureProjectIdentity,
+  hasProjectConfig,
+} from '../project/index.js';
 import { findIncludeGraphics } from '../latex/commands.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -94,6 +101,11 @@ export interface SourceSnapshotManifest {
   contentHash: string;
   /** Stored for this day's text version; for others that name it later, see {@link VersionDay}. */
   day?: VersionDay;
+  /**
+   * Stored for a record written right after (a PDF, a checkpoint). In a synced folder the version
+   * can arrive first: until a record from after `createdAt` names it, it waits for one.
+   */
+  awaitsRecord?: true;
 }
 
 /**
@@ -104,16 +116,27 @@ export interface SourceSnapshotManifest {
 export interface VersionDay {
   document: string;
   date: string;
+  /** When that day's version was taken: a record from before then is an older copy. */
+  savedAt: string;
 }
 
 const DAY_FILE = /^day-(.+)-(\d{4}-\d{2}-\d{2})\.json$/;
 
 /** The days noted in files beside a manifest, by the names in its folder; each file says when. */
-export const daysBeside = (names: readonly string[]): Array<VersionDay & { file: string }> =>
+export const daysBeside = (
+  names: readonly string[],
+): Array<Omit<VersionDay, 'savedAt'> & { file: string }> =>
   names.flatMap((file) => {
     const [, document, date] = DAY_FILE.exec(file) ?? [];
     return document && date ? [{ document, date, file }] : [];
   });
+
+/**
+ * A version stored earlier and stored again for a new record has a file saying when (and a sync
+ * client may have put a copy of it beside).
+ */
+export const againBeside = (names: readonly string[]): string[] =>
+  names.filter((name) => /^again.*\.json$/.test(name));
 
 export interface BuildInputEntry {
   logicalPath: string;
@@ -175,6 +198,8 @@ export interface SourceSnapshotCapture {
   snapshotDir: string;
   deduplicated: boolean;
   inventory: BuildInputInventory;
+  /** When it was stored, now or now again. */
+  storedAt: string;
 }
 
 export interface SourceSnapshotIdentity {
@@ -816,17 +841,28 @@ export function captureSourceSnapshot(
   projectRoot: string,
   options: CaptureSourceSnapshotOptions = {},
 ): SourceSnapshotCapture {
-  return withEventLock(
-    path.resolve(projectRoot),
-    () => captureSourceSnapshotLocked(projectRoot, options),
-    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
+  const absRoot = path.resolve(projectRoot);
+  const captured = withEventLock(absRoot, () => captureSourceSnapshotLocked(absRoot, options), {
+    lockName: SNAPSHOTS_LOCK,
+    timeoutMs: 30_000,
+  });
+  // Should nothing come to name it, cleanup here knows that no record is on its way.
+  const stored = { at: captured.storedAt, on: thisComputer() };
+  withEventLock(absRoot, () =>
+    rememberForCleanup(absRoot, (memory) => {
+      (memory.made ??= {})[captured.manifest.snapshotId] = stored;
+    }),
   );
+  return captured;
 }
 
-/** A version stored earlier is a day's again. */
-function noteDay(snapshotDir: string, { document, date }: VersionDay): void {
-  const file = path.join(snapshotDir, `day-${document}-${date}.json`);
-  writeFileAtomicSync(file, `${JSON.stringify({ at: new Date().toISOString() })}\n`);
+/** A version stored earlier is stored again: for a day's record, or for one written right after. */
+function noteAgain(snapshotDir: string, day: VersionDay | undefined): string {
+  const at = new Date().toISOString();
+  const name = day ? `day-${day.document}-${day.date}.json` : 'again.json';
+  const note = { at, ...(day ? { savedAt: day.savedAt } : {}) };
+  writeFileAtomicSync(path.join(snapshotDir, name), `${JSON.stringify(note)}\n`);
+  return at;
 }
 
 /** `captureSourceSnapshot` for a caller that already holds the snapshots lock. */
@@ -834,6 +870,8 @@ export function captureSourceSnapshotLocked(
   projectRoot: string,
   options: CaptureSourceSnapshotOptions = {},
 ): SourceSnapshotCapture {
+  // The rules for what to keep come before the first version: missing later, they were lost.
+  if (hasProjectConfig(projectRoot)) ensureProjectIdentity(projectRoot);
   const prepared = prepareSnapshotInputs(projectRoot, options);
   const { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory } = prepared;
   const { snapshotId, files, binaryFiles } = identityFromPrepared(prepared);
@@ -845,8 +883,8 @@ export function captureSourceSnapshotLocked(
     if (existing.schemaVersion === SNAPSHOT_SCHEMA_VERSION) {
       storeInputBlobs(absProjectRoot, bufferedInputs);
     }
-    if (options.day) noteDay(snapshotDir, options.day);
-    return { manifest: existing, snapshotDir, deduplicated: true, inventory };
+    const storedAt = noteAgain(snapshotDir, options.day);
+    return { manifest: existing, snapshotDir, deduplicated: true, inventory, storedAt };
   }
   if (fs.existsSync(snapshotDir)) {
     throw new Error(`Snapshot directory exists but its manifest is invalid: ${snapshotDir}`);
@@ -861,7 +899,7 @@ export function captureSourceSnapshotLocked(
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
     externalInputs,
     contentHash,
-    ...(options.day ? { day: options.day } : {}),
+    ...(options.day ? { day: options.day } : { awaitsRecord: true }),
   };
   storeInputBlobs(absProjectRoot, bufferedInputs);
   fs.mkdirSync(snapshotsRoot, { recursive: true });
@@ -882,11 +920,13 @@ export function captureSourceSnapshotLocked(
       const concurrent = getSourceSnapshot(absProjectRoot, snapshotId);
       if (!concurrent) throw error;
       fs.rmSync(tempDir, { recursive: true, force: true });
-      return { manifest: concurrent, snapshotDir, deduplicated: true, inventory };
+      const storedAt = noteAgain(snapshotDir, options.day);
+      return { manifest: concurrent, snapshotDir, deduplicated: true, inventory, storedAt };
     }
   } catch (error) {
     if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
     throw error;
   }
-  return { manifest, snapshotDir, deduplicated: false, inventory };
+  const storedAt = manifest.createdAt;
+  return { manifest, snapshotDir, deduplicated: false, inventory, storedAt };
 }

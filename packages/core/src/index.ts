@@ -699,6 +699,8 @@ export {
   cleanupPdfArchive,
   describeNotChecked,
   describeOtherHistory,
+  rememberTold,
+  rulesInDoubt,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,

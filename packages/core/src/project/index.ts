@@ -8,7 +8,9 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { recallCleanup, startMemory } from '../events/memory.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import { runFileSteps } from '../util/file-steps.js';
 import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
@@ -742,13 +744,16 @@ export function hasProjectConfig(root: string): boolean {
 }
 
 /**
- * Whether the project keeps PDFs or text versions, now or when last seen. It had a config with
- * every rule then: nothing is ever stored without one.
+ * Whether the project keeps PDFs or daily text versions, or had its rules noted. It had a config
+ * with every rule then: neither is ever stored without one.
  */
 function holdsStoredVersions(absRoot: string): boolean {
-  return ['build/archive', 'build/current', 'snapshots'].some((dir) =>
+  const stored = ['build/archive', 'build/current', 'snapshots/daily'].some((dir) =>
     fs.existsSync(path.join(absRoot, 'palimtex', dir)),
   );
+  if (stored) return true;
+  const recalled = runFileSteps(recallCleanup(absRoot));
+  return 'memory' in recalled && recalled.memory.rules !== undefined;
 }
 
 const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
@@ -920,12 +925,11 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
-  return {
-    rootDir: absDir,
-    // With every rule from the start: one missing later was lost.
-    config: ensureProjectIdentity(absDir),
-    createdConfig: true,
-  };
+  // With every rule from the start: one missing later was lost.
+  const complete = ensureProjectIdentity(absDir);
+  const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;
+  startMemory(absDir, { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup });
+  return { rootDir: absDir, config: complete, createdConfig: true };
 }
 
 /**

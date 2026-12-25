@@ -197,8 +197,8 @@ export function rememberDays(root: string): void {
   try {
     const versions = listDailyTextVersions(root);
     rememberForCleanup(root, ({ days }) => {
-      for (const { rootTex, date, snapshotId } of versions) {
-        (days[rootStorageKey(rootTex)] ??= {})[date] = snapshotId;
+      for (const { rootTex, date, snapshotId, savedAt } of versions) {
+        (days[rootStorageKey(rootTex)] ??= {})[date] = { snapshotId, savedAt };
       }
     });
   } catch {
@@ -267,7 +267,7 @@ function takeDailyTextVersion(
   const snapshotId = withEventLock(
     absRoot,
     () => {
-      const day = { document: rootStorageKey(relRootTex), date };
+      const day = { document: rootStorageKey(relRootTex), date, savedAt: now.toISOString() };
       const id = captureSourceSnapshotLocked(absRoot, { ...inputs, day }).manifest.snapshotId;
       const pointer: DailyTextVersion = {
         schemaVersion: POINTER_SCHEMA_VERSION,

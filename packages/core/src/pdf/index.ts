@@ -36,6 +36,8 @@ export {
   type CleanupNotChecked,
   describeNotChecked,
   describeOtherHistory,
+  rememberTold,
+  rulesInDoubt,
 } from './cleanup-checks.js';
 export {
   chooseCommentAnchorCandidate,

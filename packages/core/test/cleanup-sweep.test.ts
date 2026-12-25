@@ -23,15 +23,20 @@ import {
   type EventActor,
 } from '@palimtex/core';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
-import { FILE_DAMAGE, FOLDER_DAMAGE, rewrite } from './support/damage.js';
+import { FILE_DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
 
 /**
- * Random projects, each record they have damaged in every way, alone and in pairs: nothing that a
- * cleanup keeps in the undamaged copy may be removed. A larger run than the suite's:
- * `PALIMTEX_SWEEP=<projects>,<single cases>,<pairs>,<first> npx vitest run …/cleanup-sweep.test.ts`
- * (0 single cases: every one there is; first: the number of the first project, 1).
+ * Random papers, each record they have damaged in every way or put back as an older copy, alone and
+ * in pairs, with the notes a cleanup goes by and as an earlier PalimTeX made them; and papers in a
+ * synced folder where only some files of a co-author's work have arrived. Nothing that a cleanup
+ * keeps in the undamaged, complete copy may be removed: not by the cleanup then, and not by the
+ * next one, once everything is back.
+ *
+ * A larger run than the suite's:
+ * `PALIMTEX_SWEEP=<papers>,<single cases>,<pairs>,<first> npx vitest run …/cleanup-sweep.test.ts`
+ * (0 single cases: every one there is; first: the number of the first paper, 1).
  */
-const [PROJECTS, SINGLES, PAIRS, FIRST = 1] = (process.env.PALIMTEX_SWEEP ?? '8,24,12')
+const [PROJECTS, SINGLES, PAIRS, FIRST = 1] = (process.env.PALIMTEX_SWEEP ?? '8,20,8')
   .split(',')
   .map(Number);
 
@@ -59,13 +64,11 @@ function numbers(seed: number) {
 
 const store = (dir: string, ...rel: string[]) => path.join(dir, 'palimtex', ...rel);
 
-let built = 0;
-function makeProject(seed: number): string {
-  const { below, one } = numbers(seed);
+type Numbers = ReturnType<typeof numbers>;
+
+function setUp(seed: number, { below, one }: Numbers): string {
   const dir = path.join(base, `project-${seed}`);
   fs.mkdirSync(dir);
-  const write = () =>
-    fs.writeFileSync(path.join(dir, one(ROOTS)), `\\documentclass{article}\nText ${below(7)}.\n`);
   for (const name of ROOTS) fs.writeFileSync(path.join(dir, name), `${name}\n`);
   initProject(dir, { rootTex: ROOTS[0]!, historyMode: seed % 2 ? 'per-user' : 'single' });
   setProjectRoots(
@@ -77,7 +80,38 @@ function makeProject(seed: number): string {
     dailyCanonicalDays: 0,
     dailyTextVersionDays: one([0, 2, 5, 365, 365]),
   });
-  let checkpoints = 0;
+  return dir;
+}
+
+/** What each record held before, oldest first. */
+type OlderCopies = Map<string, Buffer[]>;
+
+function noteCopies(dir: string, copies: OlderCopies): void {
+  const records = [
+    path.join('palimtex', 'config.json'),
+    ...['history', 'state', 'snapshots'].flatMap((folder) => entriesIn(dir, folder)),
+    ...entriesIn(dir, 'build', 'current'),
+  ].filter((file) => !file.includes(`${path.sep}blobs${path.sep}`) && !/\.lock$|tmp-/.test(file));
+  for (const record of records) {
+    const file = path.join(dir, record);
+    if (!fs.statSync(file).isFile()) continue;
+    const now = fs.readFileSync(file);
+    const before = copies.get(record) ?? [];
+    if (!before.at(-1)?.equals(now)) copies.set(record, [...before, now]);
+  }
+}
+
+let built = 0;
+/** Goes on with the paper as people do; `copies` gets what its records held after each step. */
+function work(
+  dir: string,
+  { below, one }: Numbers,
+  steps: number,
+  { seed, copies, canClean = true }: { seed: number; copies?: OlderCopies; canClean?: boolean },
+): void {
+  const write = () =>
+    fs.writeFileSync(path.join(dir, one(ROOTS)), `\\documentclass{article}\nText ${below(7)}.\n`);
+  let checkpoints = listCheckpoints(dir).length + below(1000);
   const publish = () => {
     built += 1;
     const rootTex = one(ROOTS);
@@ -107,14 +141,20 @@ function makeProject(seed: number): string {
       pdfPath,
     });
   };
-  for (let step = 0; step < 14 + below(14); step += 1) {
+  for (let step = 0; step < steps; step += 1) {
     const builds = listPdfBuilds(dir).map((build) => build.buildId);
     const live = listCheckpoints(dir);
     const what = below(15);
     if (what < 4 || (what > 9 && builds.length === 0)) write();
     else if (what < 7) recordDailyTextVersions(dir, { now: new Date(Date.now() - below(8) * DAY) });
-    else if (what < 9) publish();
-    else if (what === 9) {
+    else if (what < 9) {
+      try {
+        publish();
+      } catch (error) {
+        // Where a clock behind hides entries, a PDF's number can be taken: nothing is recorded.
+        expect(String(error)).toContain('already exists');
+      }
+    } else if (what === 9) {
       checkpoints += 1;
       addCheckpoint(dir, one(PEOPLE), { name: `Checkpoint number ${checkpoints}` });
     } else if (what === 10) setPdfBuildPinned(dir, one(PEOPLE), one(builds), below(4) > 0);
@@ -133,17 +173,22 @@ function makeProject(seed: number): string {
         const revisions = [{ ...retained, retainedBuildIds: [one(builds)] }];
         proposeRevisions(dir, { kind: 'agent', name: 'helper' }, { revisions });
       }
-    } else {
+    } else if (canClean) {
       cleanupPdfArchive(dir, SYSTEM, below(2) ? { forceBuildIds: [one(builds)] } : {});
     }
+    if (below(12) === 0) updatePdfArchiveSettings(dir, { recentBuilds: below(4) });
+    if (copies) noteCopies(dir, copies);
   }
-  // Past the hour in which a stored file is left alone.
+  anHourLater(dir);
+}
+
+/** Past the hour in which a stored file is left alone. */
+function anHourLater(dir: string): void {
   const blobs = store(dir, 'snapshots', 'blobs');
   const old = new Date(Date.now() - 2 * HOUR);
   if (fs.existsSync(blobs)) {
     for (const name of fs.readdirSync(blobs)) fs.utimesSync(path.join(blobs, name), old, old);
   }
-  return dir;
 }
 
 function entriesIn(dir: string, ...rel: string[]): string[] {
@@ -154,16 +199,17 @@ function entriesIn(dir: string, ...rel: string[]): string[] {
     .sort();
 }
 
-/** Every version, stored file, day's record and PDF. */
+/** Every version, stored file, day's record and PDF (not the notes kept beside a version). */
 const stored = (dir: string) =>
-  [...entriesIn(dir, 'snapshots'), ...entriesIn(dir, 'build', 'archive')].filter(
-    (file) => fs.statSync(path.join(dir, file)).isFile() && !path.basename(file).startsWith('.'),
-  );
+  [...entriesIn(dir, 'snapshots'), ...entriesIn(dir, 'build', 'archive')].filter((file) => {
+    const isNote = /^(\.|again|day-)/.test(path.basename(file));
+    return !isNote && fs.statSync(path.join(dir, file)).isFile();
+  });
 
 type Case = { name: string; damage: (dir: string) => () => void };
 
-/** Everything that can be damaged about one project. */
-function casesOf(dir: string): Case[] {
+/** Everything that can be damaged about one paper. */
+function casesOf(dir: string, copies: OlderCopies): Case[] {
   const records = [
     'config.json',
     'snapshots',
@@ -192,6 +238,12 @@ function casesOf(dir: string): Case[] {
     name: `${record}: ${how}`,
     damage: (copy) => rewrite(path.join(copy, record), by),
   });
+  for (const [record, older] of copies) {
+    if (!fs.existsSync(path.join(dir, record))) continue;
+    for (const [at, copy] of older.slice(0, -1).entries()) {
+      cases.push(change(record, `older copy ${at + 1} of ${older.length}`, () => copy));
+    }
+  }
   for (const file of entriesIn(dir, 'history').filter((name) => name.endsWith('.jsonl'))) {
     const lines = fs.readFileSync(path.join(dir, file), 'utf8').trimEnd().split('\n');
     const only = (keep: (at: number) => boolean) => () =>
@@ -259,64 +311,149 @@ const inspect = async (run: () => unknown): Promise<unknown> => {
   }
 };
 
-describe('nothing kept is removed, whatever cannot be read (sweep)', () => {
-  const seeds = Array.from({ length: PROJECTS! }, (_, i) => i + FIRST);
-  it.each(seeds)(
-    'random project %i',
-    async (seed) => {
-      const project = makeProject(seed);
-      const copyOf = (name: string) => {
-        const copy = path.join(base, `${name}-${seed}`);
-        fs.cpSync(project, copy, { recursive: true, preserveTimestamps: true });
-        return copy;
-      };
-      const healthy = copyOf('healthy');
-      expect(cleanupPdfArchive(healthy, SYSTEM)).not.toHaveProperty('notChecked');
-      const keep = stored(healthy);
-
-      const all = casesOf(project);
-      const { one, below } = numbers(seed * 7919);
-      const singles = SINGLES === 0 ? all : Array.from({ length: SINGLES! }, () => one(all));
-      const pairs = Array.from({ length: PAIRS! }, () => [one(all), one(all)]);
-      const lost: string[] = [];
-      for (const [at, chosen] of [...singles.map((single) => [single]), ...pairs].entries()) {
-        const copy = copyOf(`case-${at}`);
-        const undo: Array<() => void> = [];
-        for (const { damage } of chosen) {
-          try {
-            undo.push(damage(copy));
-          } catch {
-            // The first one took it away, or its folder.
-          }
-        }
-        const now = new Date().toISOString();
-        const plan = await inspect(() => planPdfArchiveCleanup(copy, { now }));
-        const planned = await inspect(() =>
-          planPdfArchiveCleanupAsync(copy, { now, stallMs: 10_000 }),
-        );
-        const name = chosen.map((item) => item.name).join(' + ');
-        expect(planned, name).toEqual(plan);
-        await inspect(() =>
-          below(2) ? cleanUpArchiveAfterRender(copy, SYSTEM) : cleanupPdfArchive(copy, SYSTEM),
-        );
-        for (const back of undo.reverse()) back();
-        const left = new Set(stored(copy));
-        const gone = keep.filter((file) => !left.has(file));
-        if (gone.length > 0) lost.push(`${name}: ${gone.join(', ')}`);
-        fs.rmSync(copy, { recursive: true, force: true });
-      }
-      sweep.projects += 1;
-      sweep.singles += singles.length;
-      sweep.pairs += pairs.length;
-      sweep.lost += lost.length;
-      expect(lost).toEqual([]);
-      fs.rmSync(project, { recursive: true, force: true });
-    },
-    600_000,
+/** Every file of the paper's notes and records, and what is stored. */
+const filesOf = (dir: string) =>
+  entriesIn(dir).filter(
+    (file) => fs.statSync(path.join(dir, file)).isFile() && !/\.lock$|tmp-/.test(file),
   );
 
-  const sweep = { projects: 0, singles: 0, pairs: 0, lost: 0 };
+describe('nothing kept is removed, whatever cannot be read or has not arrived (sweep)', () => {
+  const ROWS = [
+    'with notes, one thing',
+    'with notes, two things',
+    'made earlier, one thing',
+    'made earlier, two things',
+    'only part has arrived',
+  ] as const;
+  type Row = (typeof ROWS)[number];
+  const counts = Object.fromEntries(ROWS.map((row) => [row, { cases: 0, lost: 0 }])) as Record<
+    Row,
+    { cases: number; lost: number }
+  >;
+  const seeds = Array.from({ length: PROJECTS! }, (_, i) => i + FIRST);
+
+  /** Clean `copy` up as given, both ways of planning compared. */
+  async function cleanUp(copy: string, name: string, afterRender: boolean): Promise<void> {
+    const now = new Date().toISOString();
+    const plan = await inspect(() => planPdfArchiveCleanup(copy, { now }));
+    const planned = await inspect(() => planPdfArchiveCleanupAsync(copy, { now, stallMs: 10_000 }));
+    expect(planned, name).toEqual(plan);
+    await inspect(() =>
+      afterRender ? cleanUpArchiveAfterRender(copy, SYSTEM) : cleanupPdfArchive(copy, SYSTEM),
+    );
+  }
+  /** What of `keep` is gone; then again after one more cleanup, of the whole paper. */
+  function lostOf(copy: string, keep: readonly string[]): string[] {
+    const gone = () => {
+      const left = new Set(stored(copy));
+      return keep.filter((file) => !left.has(file));
+    };
+    const then = gone();
+    if (then.length > 0) return then;
+    cleanupPdfArchive(copy, SYSTEM);
+    return gone().map((file) => `${file} (by the next cleanup)`);
+  }
+
+  it.each(seeds)(
+    'random paper %i',
+    async (seed) => {
+      const chance = numbers(seed);
+      const project = setUp(seed, chance);
+      const copies: OlderCopies = new Map();
+      work(project, chance, 14 + chance.below(14), { seed, copies });
+      const copyOf = (from: string, name: string) => {
+        const copy = path.join(base, `${name}-${seed}`);
+        fs.cpSync(from, copy, { recursive: true, preserveTimestamps: true });
+        return copy;
+      };
+      const keptIn = (dir: string, name: string) => {
+        const healthy = copyOf(dir, name);
+        const result = cleanupPdfArchive(healthy, SYSTEM);
+        expect(result).not.toHaveProperty('notChecked');
+        const keep = stored(healthy);
+        fs.rmSync(healthy, { recursive: true, force: true });
+        return keep;
+      };
+      const lost: string[] = [];
+      const found = (row: Row, name: string, gone: string[]) => {
+        counts[row].cases += 1;
+        if (gone.length === 0) return;
+        counts[row].lost += 1;
+        lost.push(`${row}: ${name}: ${gone.join(', ')}`);
+      };
+
+      const keep = keptIn(project, 'healthy');
+      const earlier = copyOf(project, 'earlier');
+      asMadeEarlier(earlier);
+      const { one, below } = numbers(seed * 7919);
+      for (const [paper, single, pair] of [
+        [project, ROWS[0], ROWS[1]],
+        [earlier, ROWS[2], ROWS[3]],
+      ] as const) {
+        const all = casesOf(paper, copies);
+        const singles = SINGLES === 0 ? all : Array.from({ length: SINGLES! }, () => one(all));
+        const pairs = Array.from({ length: PAIRS! }, () => [one(all), one(all)]);
+        for (const [at, chosen] of [...singles.map((item) => [item]), ...pairs].entries()) {
+          const copy = copyOf(paper, `case-${at}`);
+          const undo: Array<() => void> = [];
+          for (const { damage } of chosen) {
+            try {
+              undo.push(damage(copy));
+            } catch {
+              // The first one took it away, or its folder.
+            }
+          }
+          const name = chosen.map((item) => item.name).join(' + ');
+          await cleanUp(copy, name, below(2) === 0);
+          for (const back of undo.reverse()) back();
+          found(chosen.length === 1 ? single : pair, name, lostOf(copy, keep));
+          fs.rmSync(copy, { recursive: true, force: true });
+        }
+      }
+
+      // A co-author goes on with the paper; their files arrive here one by one, in any order.
+      cleanupPdfArchive(project, SYSTEM);
+      const theirs = copyOf(project, 'theirs');
+      work(theirs, chance, 3 + chance.below(5), { seed, canClean: false });
+      const contents = (dir: string, file: string) => fs.readFileSync(path.join(dir, file));
+      const mine = new Set(filesOf(project));
+      const coming = filesOf(theirs).filter(
+        (file) => !mine.has(file) || !contents(project, file).equals(contents(theirs, file)),
+      );
+      const bring = (files: readonly string[], to: string) => {
+        for (const file of files) {
+          fs.mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
+          fs.cpSync(path.join(theirs, file), path.join(to, file), { preserveTimestamps: true });
+        }
+      };
+      const keepAll = keptIn(theirs, 'arrived');
+      const orders = SINGLES === 0 ? 60 : SINGLES!;
+      for (let order = 0; order < orders && coming.length > 1; order += 1) {
+        const shuffled = [...coming];
+        for (let at = shuffled.length - 1; at > 0; at -= 1) {
+          const other = below(at + 1);
+          [shuffled[at], shuffled[other]] = [shuffled[other]!, shuffled[at]!];
+        }
+        const here = 1 + below(coming.length - 1);
+        const copy = copyOf(project, `part-${order}`);
+        bring(shuffled.slice(0, here), copy);
+        const name = `not here yet: ${shuffled.slice(here).join(' ')}`;
+        await cleanUp(copy, name, below(2) === 0);
+        // The rest arrives; the other computer's notes and settings come over what is here.
+        bring(shuffled.slice(here), copy);
+        found(ROWS[4], name, lostOf(copy, keepAll));
+        fs.rmSync(copy, { recursive: true, force: true });
+      }
+
+      expect(lost).toEqual([]);
+      for (const dir of [project, earlier, theirs]) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    900_000,
+  );
+
   afterAll(() => {
-    if (process.env.PALIMTEX_SWEEP) console.log('sweep', JSON.stringify(sweep));
+    if (process.env.PALIMTEX_SWEEP) console.log('sweep', JSON.stringify({ PROJECTS, counts }));
   });
 });

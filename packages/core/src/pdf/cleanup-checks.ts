@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import {
   type EventLogRead,
+  type PalimtexEvent,
   type ProjectedState,
   isProcessAlive,
   projectState,
@@ -10,6 +11,7 @@ import {
 import {
   type CleanupMemory,
   type Remembered,
+  type SeenRules,
   cleanupMemoryPath,
   namesIn,
   recallCleanup,
@@ -17,7 +19,11 @@ import {
   splitHistories,
 } from '../events/memory.js';
 import { type HistoryCheck, checkHistory } from '../events/whole.js';
-import { type PalimtexConfig, ensureProjectIdentity } from '../project/index.js';
+import {
+  type ArchiveRetentionSettings,
+  type PalimtexConfig,
+  ensureProjectIdentity,
+} from '../project/index.js';
 import { whyUnread } from '../snapshots/daily.js';
 import {
   type FileSteps,
@@ -26,6 +32,7 @@ import {
   oneLook,
   readDirIfThereLook,
   readTextLook,
+  runFileSteps,
   tryLooks,
 } from '../util/file-steps.js';
 import { listed, plural } from '../util/format.js';
@@ -38,7 +45,7 @@ import { fromProjectRel, toPosix } from '../util/paths.js';
 export interface CleanupNotChecked {
   /**
    * `history`: the event log; `rules`: the settings for what to keep; `last_time`: what was kept
-   * when last seen; `open_pdf`: a viewer's record of the PDF it shows; `current_pdf`: which PDF of
+   * when last seen; `folder`: a whole folder of what is stored; `open_pdf`: a viewer's record of the PDF it shows; `current_pdf`: which PDF of
    * a document is the current one; `daily_version`: a day's text version; `stored_version`: the
    * list of files of a version; `stored_file`: a stored file itself.
    */
@@ -46,6 +53,7 @@ export interface CleanupNotChecked {
     | 'history'
     | 'rules'
     | 'last_time'
+    | 'folder'
     | 'open_pdf'
     | 'current_pdf'
     | 'daily_version'
@@ -69,6 +77,7 @@ const NOT_CHECKED_WORDS: Record<CleanupNotChecked['what'], (count: number) => st
   history: () => "the project's history",
   rules: () => 'the rules for what to keep',
   last_time: () => 'what was kept last time',
+  folder: () => 'a folder of what is stored',
   open_pdf: () => 'which PDFs are open',
   current_pdf: () => 'which PDF is the current one',
   daily_version: (count) => plural(count, 'daily text version'),
@@ -103,15 +112,29 @@ export function describeOtherHistory(
   ].filter(Boolean);
   const verb = kept.pdfs + kept.versions === 1 ? 'is' : 'are';
   return parts.length > 0
-    ? `${listed(parts)} ${verb} kept for another copy of the history, such as another git branch.`
+    ? `${listed(parts)} ${verb} kept for another copy of the history: another git branch, or the other side of a merge.`
     : '';
 }
 
-/** `notChecked` and its sentence, for a plan or a result; nothing when everything was checked. */
-export const saidNotChecked = (
+const FIRST_TIME =
+  'Old text versions are cleaned up from the next time on: this first time PalimTeX only noted which there are.';
+
+/** What a plan or a result says, in `notChecked` and in sentences; nothing when nothing is to say. */
+export function saidNotChecked(
   items: readonly CleanupNotChecked[],
-): { notChecked?: CleanupNotChecked[]; note?: string } =>
-  items.length > 0 ? { notChecked: [...items], note: describeNotChecked(items) } : {};
+  isFirst = false,
+  refused: ReadonlyArray<{ buildId: string; why: string }> = [],
+): { notChecked?: CleanupNotChecked[]; note?: string } {
+  const note = [
+    describeNotChecked(items),
+    isFirst ? FIRST_TIME : '',
+    ...refused.map(({ buildId, why }) => `${buildId} was not removed: ${why}.`),
+  ].filter(Boolean);
+  return {
+    ...(items.length > 0 ? { notChecked: [...items] } : {}),
+    ...(note.length > 0 ? { note: note.join(' ') } : {}),
+  };
+}
 
 /** A day after what was remembered is gone, what is there now is taken as all there is. */
 const LOST_FOR_MS = 24 * 3_600_000;
@@ -133,6 +156,10 @@ export interface CleanupBasis {
   aside: Set<string>;
   /** Those another copy of the history keeps, as last seen here. */
   others: Set<string>;
+  /** Another copy of the history was seen here with entries this one lacks. */
+  isBehind: boolean;
+  /** When an entry last named each version for keeping it (a PDF's, a checkpoint's). */
+  lastNamed: () => Map<string, string>;
   /** Because of these nothing can be judged: every PDF and every version is kept. */
   held: CleanupNotChecked[];
 }
@@ -148,26 +175,21 @@ export function* cleanupBasis(
   const config = ensureProjectIdentity(root);
   const log = options.log ?? readEvents(root);
   const state = options.state ?? projectState(log.events);
-  const check = checkHistory(root, log, options.verified);
+  const isPerPerson = config.historyMode === 'per-user';
+  const check = checkHistory(root, log, { isPerPerson, verified: options.verified });
   const held: CleanupNotChecked[] = check.problems.map((problem) => ({
     what: 'history',
     path: ['palimtex/history', problem.path].filter(Boolean).join('/'),
     why: problem.why,
   }));
-  if (config.retention!.madeAnew) {
-    held.push({
-      what: 'rules',
-      path: 'palimtex/config.json',
-      why: 'they were lost, and the usual ones are set now',
-    });
-  }
   const recalled = yield* recallCleanup(root);
   const memory = 'memory' in recalled ? recalled.memory : undefined;
+  const doubt = doubtedRules(config.retention!, memory?.rules);
+  if (doubt) held.push({ what: 'rules', path: 'palimtex/config.json', why: RULES_WHY[doubt] });
   held.push(...missedMemory(root, recalled, nowMs));
   const aside = namesIn(check.aside);
-  const others = new Set(
-    splitHistories(memory?.histories ?? [], log.files).others.flatMap(({ keeps }) => keeps),
-  );
+  const otherCopies = splitHistories(memory?.histories ?? [], log.files).others;
+  const others = new Set(otherCopies.flatMap(({ keeps }) => keeps));
   const mainState = check.main && projectState(check.main);
   if (held.every((item) => item.what !== 'history')) {
     const states = [state, ...(mainState ? [mainState] : [])];
@@ -180,10 +202,67 @@ export function* cleanupBasis(
     check,
     aside,
     others,
+    isBehind: otherCopies.length > 0,
+    lastNamed: once(() =>
+      lastNamedBy([...log.files.flatMap((file) => file.entries), ...check.aside]),
+    ),
     held,
     ...(mainState ? { mainState } : {}),
     ...(memory ? { memory } : {}),
   };
+}
+
+const RULES_WHY = {
+  lost: 'they were lost, and the usual ones are set now',
+  lower: 'they keep less than the ones last set here',
+};
+
+export const seenRules = (retention: ArchiveRetentionSettings): SeenRules => ({
+  recentBuilds: retention.recentBuilds,
+  dailyCanonicalDays: retention.dailyCanonicalDays,
+  dailyTextVersionDays: retention.dailyTextVersionDays,
+  cleanup: retention.cleanup,
+});
+
+/**
+ * Whether the project's rules wait for a person's word: lost and made anew, or lower than the ones
+ * last set or found here. Those may be an older copy of the settings, or a co-author's choice.
+ */
+function doubtedRules(
+  now: ArchiveRetentionSettings,
+  before: SeenRules | undefined,
+): 'lost' | 'lower' | undefined {
+  if (now.madeAnew) return 'lost';
+  if (!before) return undefined;
+  const isLower =
+    now.recentBuilds < before.recentBuilds ||
+    now.dailyCanonicalDays < before.dailyCanonicalDays ||
+    now.dailyTextVersionDays < before.dailyTextVersionDays ||
+    (now.cleanup === 'automatic' && before.cleanup === 'manual');
+  return isLower ? 'lower' : undefined;
+}
+
+/** {@link doubtedRules} of a project, for the Settings page and Clean Up Now. */
+export function rulesInDoubt(root: string): 'lost' | 'lower' | undefined {
+  const recalled = runFileSteps(recallCleanup(root));
+  const before = 'memory' in recalled ? recalled.memory.rules : undefined;
+  return doubtedRules(ensureProjectIdentity(root).retention!, before);
+}
+
+const once = <T>(make: () => T): (() => T) => {
+  let made: { value: T } | undefined;
+  return () => (made ??= { value: make() }).value;
+};
+
+function lastNamedBy(entries: readonly PalimtexEvent[]): Map<string, string> {
+  const last = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.type !== 'pdf.build_published' && entry.type !== 'checkpoint.created') continue;
+    for (const name of namesIn([entry])) {
+      if (entry.at > (last.get(name) ?? '')) last.set(name, entry.at);
+    }
+  }
+  return last;
 }
 
 function missedMemory(
@@ -254,17 +333,43 @@ function* isBeingPublished(
   }
 }
 
+type SaidAfterRender = { notChecked?: readonly CleanupNotChecked[]; note?: string };
+
+/** What a note is about, without numbers: the same kind of thing is not told again. */
+const aboutOf = ({ notChecked: items, note }: SaidAfterRender): string =>
+  items
+    ? [...new Set(items.map(({ what, why }) => `${what}: ${why}`))].sort().join('; ')
+    : (note ?? '');
+
 /**
- * Whether people have not been told yet what a cleanup after a render could not do (`about`), and
- * notes that they are now: a lasting state is said once, not after every render.
+ * Whether a person is to be told what a cleanup after a render could not do: once, not after every
+ * render, and not of a co-author's versions that are not on this computer (nothing can be done
+ * about it here; Clean Up Now and the Settings page say it).
  */
-export function isNews(root: string, about: string): boolean {
-  let news = about !== '';
-  const note = (memory: CleanupMemory) => {
-    news = about !== '' && memory.said !== about;
-    if (about) memory.said = about;
-    else delete memory.said;
-  };
-  withEventLock(root, () => rememberForCleanup(root, note));
-  return news;
+export function isNews(root: string, said: SaidAfterRender): boolean {
+  const isOfOthers = ({ what, why }: CleanupNotChecked) =>
+    what === 'stored_version' && why === whyUnread({ file: '', error: { code: 'ENOENT' } });
+  if (!said.note || (said.notChecked?.every(isOfOthers) ?? false)) return false;
+  const recalled = runFileSteps(recallCleanup(root));
+  return !('memory' in recalled) || recalled.memory.said !== aboutOf(said);
+}
+
+/** A person was told. An agent's render from the command line tells nobody. */
+export function rememberTold(root: string, said: SaidAfterRender): void {
+  withEventLock(root, () =>
+    rememberForCleanup(root, (memory) => {
+      memory.said = aboutOf(said);
+    }),
+  );
+}
+
+/** Nothing more to say: the next time there is, it is news. */
+export function forgetTold(root: string): void {
+  const recalled = runFileSteps(recallCleanup(root));
+  if (!('memory' in recalled) || recalled.memory.said === undefined) return;
+  withEventLock(root, () =>
+    rememberForCleanup(root, (memory) => {
+      delete memory.said;
+    }),
+  );
 }

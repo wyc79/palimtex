@@ -46,8 +46,17 @@ function madeBy({ type, payload }: PalimtexEvent): unknown {
  * Files in the history folder that `readEvents` does not read: an entry of a conflict copy
  * (`events (1).jsonl`) is taken as one more; a part that is named but not there is a problem.
  */
-function besides(root: string, files: readonly HistoryFile[]) {
+function besides(root: string, files: readonly HistoryFile[], isPerPerson: boolean) {
   const problems: HistoryCheck['problems'] = [];
+  // Setting a project up makes these folders, before there is anything to say in them.
+  const dir = historyDir(root);
+  const isThere = (folder: string) => {
+    return fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  };
+  if (!isThere(dir)) problems.push({ path: '', why: 'it is not there' });
+  else if (isPerPerson && !isThere(path.join(dir, 'users'))) {
+    problems.push({ path: 'users', why: "every person's part is missing" });
+  }
   const more: PalimtexEvent[] = [];
   const read = new Set(files.map((file) => file.name));
   const namesOf = (dir: string) => {
@@ -80,14 +89,15 @@ function besides(root: string, files: readonly HistoryFile[]) {
 
 /**
  * Whether the history is all there, as far as its own entries tell: each is as it was written and
- * follows one that is there. `verified` holds the hashes checked already in this run.
+ * follows one that is there. `verified` holds the hashes checked already in this run;
+ * `isPerPerson`: the project keeps a file for each person.
  */
 export function checkHistory(
   root: string,
   { events, files, truncatedTail }: EventLogRead,
-  verified: Set<string> = new Set(),
+  { isPerPerson = false, verified = new Set() }: { isPerPerson?: boolean; verified?: Set<string> },
 ): HistoryCheck {
-  const { problems, more } = besides(root, files);
+  const { problems, more } = besides(root, files, isPerPerson);
   if (truncatedTail) problems.push({ path: '', why: 'its end is missing' });
 
   const entries = new Map<string, PalimtexEvent>();

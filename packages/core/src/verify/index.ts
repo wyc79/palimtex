@@ -10,13 +10,20 @@ import {
   verifyChain,
 } from '../events/index.js';
 import {
+  type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
   keepFailedBuildLog,
   keepUnrecordedBuildOutput,
   planPdfArchiveCleanup,
   publishPdfBuild,
 } from '../pdf/archive.js';
-import { type CleanupNotChecked, isNews, saidNotChecked } from '../pdf/cleanup-checks.js';
+import {
+  type CleanupNotChecked,
+  forgetTold,
+  isNews,
+  notChecked,
+  saidNotChecked,
+} from '../pdf/cleanup-checks.js';
 import {
   activeProposalRevisions,
   applyRevisionOps,
@@ -370,10 +377,12 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
     removedWorkBytes?: number;
     /** What could not be read, when anything: what it may name was kept. */
     notChecked?: CleanupNotChecked[];
-    /** `notChecked` as a sentence, or why nothing was cleaned up. */
+    /** `notChecked` in sentences, or that nothing was cleaned up. */
     note?: string;
-    /** People have not been told this yet: the last cleanup after a render had nothing like it. */
+    /** A person is to be told `note`, and has not been yet (`rememberTold` once they are). */
     noteIsNew?: true;
+    /** Why nothing was cleaned up, as the system said it (for the log). */
+    problem?: string;
   };
   /**
    * Folders the build left out because they look like backups or older output folders (the
@@ -2773,15 +2782,25 @@ export function cleanUpArchiveAfterRender(
   try {
     done = cleanUpWhatCanGo(projectRoot, actor);
   } catch (error) {
-    const note = `Old versions were not cleaned up: ${errorMessage(error)}`;
-    done = { removedBuildIds: [], removedBytes: 0, note };
+    done = { removedBuildIds: [], removedBytes: 0, ...whyNotCleaned(projectRoot, error) };
   }
-  const about = done.notChecked
-    ? [...new Set(done.notChecked.map(({ what, why }) => `${what}: ${why}`))].sort().join('; ')
-    : (done.note ?? '');
-  const news = isNews(projectRoot, about);
+  if (!done.note) forgetTold(projectRoot);
   const isEmpty = done.removedBuildIds.length === 0 && !done.removedWorkFolders && !done.note;
-  return isEmpty ? undefined : { ...done, ...(news ? { noteIsNew: true } : {}) };
+  if (isEmpty) return undefined;
+  return { ...done, ...(isNews(projectRoot, done) ? { noteIsNew: true } : {}) };
+}
+
+/** A cleanup that could not be done, in plain words; what the system said is for the log. */
+function whyNotCleaned(
+  projectRoot: string,
+  error: unknown,
+): Pick<NonNullable<RenderPdfResult['archiveCleanup']>, 'notChecked' | 'note' | 'problem'> {
+  const problem = errorMessage(error);
+  const { path: file } = error as NodeJS.ErrnoException;
+  if (file) {
+    return { ...saidNotChecked([notChecked(projectRoot, 'folder', { file, error })]), problem };
+  }
+  return { note: 'Old versions were not cleaned up this time.', problem };
 }
 
 function cleanUpWhatCanGo(
@@ -2794,9 +2813,10 @@ function cleanUpWhatCanGo(
     plan.leftoverWorkFolders.length === 0 &&
     !plan.unusedSnapshots &&
     !plan.expiredDailyVersions &&
-    !plan.unusedBlobs
+    !plan.unusedBlobs &&
+    !plan.firstTime
   ) {
-    return { removedBuildIds: [], removedBytes: 0, ...saidNotChecked(plan.notChecked ?? []) };
+    return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
   }
   const result = cleanupPdfArchive(projectRoot, actor);
   return {
@@ -2805,9 +2825,17 @@ function cleanUpWhatCanGo(
     ...(result.removedWorkFolders.length > 0
       ? { removedWorkFolders: result.removedWorkFolders, removedWorkBytes: result.removedWorkBytes }
       : {}),
-    ...saidNotChecked(result.notChecked ?? []),
+    ...saidOf(result),
   };
 }
+
+const saidOf = ({
+  notChecked: items,
+  note,
+}: Pick<PdfArchiveCleanupPlan, 'notChecked' | 'note'>) => ({
+  ...(items ? { notChecked: items } : {}),
+  ...(note ? { note } : {}),
+});
 
 /**
  * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX synchronously (for CLI).

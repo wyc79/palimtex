@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
+import { sha256 } from '../util/hash.js';
 import {
   type FileSteps,
   answerLooks,
@@ -10,6 +12,7 @@ import {
   readTextLook,
   runFileSteps,
 } from '../util/file-steps.js';
+import type { ArchiveRetentionSettings } from '../project/index.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 
 /**
@@ -31,20 +34,34 @@ interface SeenHistory {
   keeps: string[];
 }
 
+/** The rules for what to keep that decide what a cleanup removes. */
+export type SeenRules = Pick<
+  ArchiveRetentionSettings,
+  'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup'
+>;
+
 export interface CleanupMemory {
   schemaVersion: number;
   /** When an earlier memory was found to be gone. */
   lostAt?: string;
   /** One for each copy that does not lie within another (another git branch, a file put back). */
   histories: SeenHistory[];
-  /** The versions stored after the last cleanup; undefined before the first one. */
+  /** The versions a record named at the last cleanup; undefined before the first one. */
   versions?: string[];
-  /** Stored files of versions that are gone, left then for being new. */
+  /** When a version was last stored for a record written right after, and on which computer. */
+  made?: Record<string, { at: string; on: string }>;
+  /** Versions no record has named yet, and since when a cleanup has seen them. */
+  waiting?: Record<string, string>;
+  /** Versions a cleanup was about to remove, and when. */
+  leaving?: Record<string, string>;
+  /** Stored files of versions that are gone, or were about to go. */
   loose?: string[];
   /** Each document's daily versions, by day (`daily/<document>/<day>.json`). */
-  days: Record<string, Record<string, string>>;
+  days: Record<string, Record<string, { snapshotId: string; savedAt: string }>>;
   /** Days a cleanup removed (their window was over), and when. */
   removedDays?: Record<string, Record<string, string>>;
+  /** The rules as last set or found here. */
+  rules?: SeenRules;
   /** What people were last told a cleanup could not check. */
   said?: string;
 }
@@ -61,6 +78,9 @@ const FILES = { cleanup: 'cleanup-memory.json', open: 'open-pdfs.json' } as cons
 /** In the folders whose files the memory guards: it was there, so without it something is gone. */
 const MARK = '.cleanup-memory';
 const MARKED_FOLDERS = ['snapshots', 'build'];
+
+/** Stands for this computer in notes that co-authors may share: its name is not told. */
+export const thisComputer = (): string => sha256(os.hostname()).slice(0, 12);
 
 export const cleanupMemoryPath = (root: string): string =>
   path.join(path.resolve(root), 'palimtex', 'state', FILES.cleanup);
@@ -108,24 +128,41 @@ function* recall<T extends { schemaVersion: number }>(
   return { missing: marks.some((mark) => 'value' in mark) ? 'lost' : 'none' };
 }
 
-export const recallCleanup = (root: string): FileSteps<Remembered<CleanupMemory>> =>
-  recall(
-    path.resolve(root),
-    cleanupMemoryPath(root),
-    (value) =>
-      Array.isArray(value.histories) &&
-      isRecord(value.days) &&
-      (value.versions === undefined || Array.isArray(value.versions)),
+const holdsCleanupMemory = (value: Record<string, unknown>): boolean =>
+  Array.isArray(value.histories) &&
+  isRecord(value.days) &&
+  ['versions', 'loose'].every((key) => value[key] === undefined || Array.isArray(value[key])) &&
+  ['made', 'waiting', 'leaving', 'removedDays', 'rules'].every(
+    (key) => value[key] === undefined || isRecord(value[key]),
   );
+const holdsOpenPdfs = (value: Record<string, unknown>): boolean => isRecord(value.open);
+
+export const recallCleanup = (root: string): FileSteps<Remembered<CleanupMemory>> =>
+  recall(path.resolve(root), cleanupMemoryPath(root), holdsCleanupMemory);
 
 export const recallOpenPdfs = (root: string): FileSteps<Remembered<OpenPdfMemory>> =>
-  recall(path.resolve(root), openPdfMemoryPath(root), (value) => isRecord(value.open));
+  recall(path.resolve(root), openPdfMemoryPath(root), holdsOpenPdfs);
 
 /** Written whole or not at all; not forced to disk: one lost to a power cut is noticed as gone. */
 function write(file: string, memory: unknown): void {
   const temp = `${file}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
   fs.writeFileSync(temp, `${JSON.stringify(memory, null, 1)}\n`);
   renameWithWindowsRetrySync(temp, file);
+}
+
+/** The same, never over one another process has just written. */
+function writeIfNone(file: string, memory: unknown): void {
+  const temp = `${file}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  fs.writeFileSync(temp, `${JSON.stringify(memory, null, 1)}\n`);
+  try {
+    fs.linkSync(temp, file);
+  } catch (error) {
+    // A file system without links.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== 'EEXIST' && !fs.existsSync(file)) fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
 }
 
 const fresh = (lost: boolean) => ({
@@ -174,8 +211,7 @@ export function markMemory(root: string): void {
     const wasThere = guarded.some((dir) => fs.existsSync(path.join(dir, MARK)));
     for (const [file, none] of files) {
       if (fs.existsSync(file)) continue;
-      // Never over one another process has just written.
-      fs.writeFileSync(file, `${JSON.stringify(none(wasThere), null, 1)}\n`, { flag: 'wx' });
+      writeIfNone(file, none(wasThere));
     }
     for (const dir of guarded.filter((folder) => fs.existsSync(folder))) {
       if (!fs.existsSync(path.join(dir, MARK))) fs.writeFileSync(path.join(dir, MARK), '');
@@ -191,6 +227,60 @@ const noCleanupMemory = (lost: boolean): CleanupMemory => ({
   days: {},
 });
 const noOpenPdfs = (lost: boolean): OpenPdfMemory => ({ ...fresh(lost), open: {} });
+
+/**
+ * A new project: all there will be is noted from the start. One that holds something already (made
+ * by an earlier version, or its settings lost) has its first cleanup note what there is instead.
+ */
+export function startMemory(root: string, rules: SeenRules): void {
+  const absRoot = path.resolve(root);
+  const kept = ['snapshots', 'build/archive', 'history/events.jsonl', `state/${FILES.cleanup}`];
+  if (kept.some((name) => fs.existsSync(path.join(absRoot, 'palimtex', name)))) return;
+  const memory: CleanupMemory = { ...noCleanupMemory(false), versions: [], loose: [], rules };
+  try {
+    writeIfNone(cleanupMemoryPath(absRoot), memory);
+    markMemory(absRoot);
+  } catch {
+    // Its first cleanup notes what there is.
+  }
+}
+
+/**
+ * Take in the copies a sync client has put beside the notes (two computers wrote them at once),
+ * and remove them: what another computer saw kept is kept here too. Under both locks.
+ */
+export function takeInMemoryCopies(root: string): void {
+  const absRoot = path.resolve(root);
+  const dir = path.join(absRoot, 'palimtex', 'state');
+  try {
+    const copies = fs
+      .readdirSync(dir)
+      .filter((name) => /^(cleanup-memory|open-pdfs).+\.json$/.test(name));
+    for (const name of copies) {
+      const file = path.join(dir, name);
+      const text = fs.readFileSync(file, 'utf8');
+      const isOpen = name.startsWith('open-pdfs');
+      const memory = isOpen
+        ? parse<OpenPdfMemory>(text, holdsOpenPdfs)
+        : parse<CleanupMemory>(text, holdsCleanupMemory);
+      if (!memory) continue;
+      if ('open' in memory) {
+        rememberOpenPdfs(absRoot, ({ open }) => {
+          for (const [leaseId, lease] of Object.entries(memory.open)) {
+            if ((open[leaseId]?.expiresAt ?? '') < lease.expiresAt) open[leaseId] = lease;
+          }
+        });
+      } else {
+        rememberForCleanup(absRoot, (here) => {
+          here.histories.push(...memory.histories);
+        });
+      }
+      fs.rmSync(file, { force: true });
+    }
+  } catch {
+    // Taken in the next time.
+  }
+}
 
 /** Under the event log's lock (`transact`). */
 export function rememberForCleanup(root: string, change: (memory: CleanupMemory) => void): void {

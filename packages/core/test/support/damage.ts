@@ -72,3 +72,30 @@ export const FOLDER_DAMAGE = {
   'a file in its place': (target) => replace(target, () => fs.writeFileSync(target, 'a file')),
   'a dead link': deadLink,
 } satisfies Record<string, Damage>;
+
+/** The project as the released 0.1.2 leaves it: without the notes that later versions keep. */
+export function asMadeEarlier(root: string): void {
+  const palimtex = path.join(root, 'palimtex');
+  for (const name of ['cleanup-memory.json', 'open-pdfs.json']) {
+    fs.rmSync(path.join(palimtex, 'state', name), { force: true });
+  }
+  for (const folder of ['snapshots', 'build']) {
+    fs.rmSync(path.join(palimtex, folder, '.cleanup-memory'), { force: true });
+  }
+  const snapshots = path.join(palimtex, 'snapshots');
+  if (!fs.existsSync(snapshots)) return;
+  for (const version of fs.readdirSync(snapshots).filter((name) => name.startsWith('SRC-'))) {
+    for (const file of fs.readdirSync(path.join(snapshots, version))) {
+      const target = path.join(snapshots, version, file);
+      if (file !== 'manifest.json') fs.rmSync(target);
+      else {
+        const { day, awaitsRecord, ...manifest } = JSON.parse(
+          fs.readFileSync(target, 'utf8'),
+        ) as Record<string, unknown>;
+        if (day ?? awaitsRecord) {
+          fs.writeFileSync(target, `${JSON.stringify(manifest, null, 2)}\n`);
+        }
+      }
+    }
+  }
+}
