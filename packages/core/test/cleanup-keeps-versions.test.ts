@@ -1211,34 +1211,23 @@ describe('the notes a cleanup goes by', () => {
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedBuildIds).toEqual([]);
   });
 
-  it('a cleanup that stopped between its notes and removing is finished by the next', () => {
+  it('a cleanup that stopped half-way is finished by the next', () => {
     const dir = paper();
     for (const text of ['In the morning.', 'In the evening.']) {
       write(dir, text);
       recordDailyTextVersions(dir);
     }
-    const stopped = tempDir();
-    fs.cpSync(dir, stopped, { recursive: true, preserveTimestamps: true });
-    const now = later();
-    const done = cleanupPdfArchive(dir, SYSTEM, { now });
-    expect([done.removedSnapshotIds.length, done.removedBlobs]).toEqual([1, 1]);
-    // The notes as written just before it removed anything.
-    const notes = JSON.parse(fs.readFileSync(notesFile(dir), 'utf8')) as Record<string, unknown>;
-    const blobs = (at: string) => fs.readdirSync(storeFile(at, 'snapshots', 'blobs'));
-    const loose = blobs(stopped).filter((name) => !blobs(dir).includes(name));
-    fs.writeFileSync(
-      notesFile(stopped),
-      JSON.stringify({
-        ...notes,
-        leaving: Object.fromEntries(
-          done.removedSnapshotIds.map((id) => [id, new Date().toISOString()]),
-        ),
-        loose: loose.map((name) => name.slice(0, 64)),
-      }),
-    );
-    fs.rmSync(path.dirname(manifestOf(stopped, done.removedSnapshotIds[0]!)), { recursive: true });
-    expect(cleanupPdfArchive(stopped, SYSTEM, { now }).removedBlobs).toBe(1);
-    expect(blobs(stopped)).toEqual(blobs(dir));
+    const [evening] = listDailyTextVersions(dir, MAIN);
+    const blobs = storeFile(dir, 'snapshots', 'blobs');
+    const count = fs.readdirSync(blobs).length;
+    // The morning's version goes; the file only it had cannot be removed.
+    fs.chmodSync(blobs, 0o555);
+    expect(() => cleanupPdfArchive(dir, SYSTEM, { now: later() })).toThrow(/EACCES/);
+    fs.chmodSync(blobs, 0o755);
+    expect(fs.readdirSync(blobs)).toHaveLength(count);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedBlobs).toBe(1);
+    expect(fs.readdirSync(blobs)).toHaveLength(count - 1);
+    expectRestorable(dir, evening!.snapshotId, 'In the evening.');
   });
 
   it('a PDF another side of a merge keeps is not removed even by name, and it says why', () => {
