@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { URI } from 'vscode-uri';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { menuGroups, readContributions } from '../src/shared/contributions.js';
 import {
   appKeybindings,
@@ -13,7 +13,15 @@ import {
   resolveKeybinding,
   type KeyPress,
 } from '../src/shared/keybindings.js';
+import type { MenuItemDto } from '../src/shared/protocol.js';
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
+import {
+  SIDE_TABS,
+  sideTabRows,
+  sideTabs,
+  type SideTab,
+  type SideTabChoice,
+} from '../src/shared/side-tabs.js';
 import {
   parseWebviewUrl,
   webviewIndexUrl,
@@ -21,6 +29,8 @@ import {
 } from '../src/shared/webview-urls.js';
 import { whenHolds } from '../src/shared/when.js';
 import { filterItems, matchScore, stripIcons } from '../src/workbench/quick-input.js';
+import { SidePanel, afterMenu, sideTabMenu } from '../src/workbench/side-panel.js';
+import { fakeGlobals, type FakeElement } from './support/fake-page.js';
 
 const manifestPath = fileURLToPath(new URL('../../extension/package.json', import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown;
@@ -247,5 +257,180 @@ describe('quick input filtering', () => {
 
   it('strips icon names from labels', () => {
     expect(stripIcons('$(gear) Settings')).toBe('Settings');
+  });
+});
+
+describe('the tabs of the right side (0.2, Choosing the tabs)', () => {
+  const on = (tabs: readonly SideTabChoice[]) => tabs.filter((tab) => tab.on).map(({ id }) => id);
+  const order = (tabs: readonly SideTabChoice[]) => tabs.map(({ id }) => id);
+  const DEFAULT: SideTab[] = ['review', 'agent', 'todos', 'history', 'terminal'];
+
+  it('starts with Review, Agent, To-dos, History and Terminal; Threads and Output are off', () => {
+    expect(on(sideTabs(undefined))).toEqual(DEFAULT);
+    expect(order(sideTabs(undefined))).toEqual(SIDE_TABS.map(({ id }) => id));
+    expect(sideTabRows(undefined).map(({ label }) => label)).toEqual([
+      'Review',
+      'Agent',
+      'To-dos',
+      'Threads',
+      'History',
+      'Terminal',
+      'Output',
+    ]);
+    expect(sideTabRows(undefined).filter(({ always }) => always)).toEqual([
+      { id: 'review', label: 'Review', on: true, always: true },
+    ]);
+  });
+
+  it('keeps the person’s order and choice, Review always there, whatever was saved', () => {
+    const saved = [
+      { id: 'terminal', on: true },
+      { id: 'review', on: false },
+      { id: 'agent', on: false },
+    ];
+    // A tab they never saw is as it is by default, after the one it follows there.
+    expect(order(sideTabs(saved))).toEqual([
+      'terminal',
+      'output',
+      'review',
+      'agent',
+      'todos',
+      'threads',
+      'history',
+    ]);
+    expect(on(sideTabs(saved))).toEqual(['terminal', 'review', 'todos', 'history']);
+    for (const odd of [null, 7, 'terminal', {}, [null, 3, { id: 'gone', on: true }, {}]]) {
+      expect(sideTabs(odd)).toEqual(sideTabs(undefined));
+    }
+    expect(sideTabs([...saved, { id: 'terminal', on: false }])).toEqual(sideTabs(saved));
+    expect(sideTabs(sideTabs(saved))).toEqual(sideTabs(saved));
+  });
+
+  it('a right click offers every tab, ticked, and moving the one it is on past its neighbour', () => {
+    const tabs = sideTabs(undefined);
+    const inSight = (id: SideTab) => on(tabs).includes(id);
+    const menu = sideTabMenu(tabs, 'history', inSight);
+    expect(menu.map((item) => item.label ?? '-')).toEqual([
+      ...['Review', 'Agent', 'To-dos', 'Threads', 'History', 'Terminal', 'Output'],
+      ...['-', 'Move History Left', 'Move History Right'],
+    ]);
+    expect(menu.slice(0, 7).map((item) => item.checked)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+    ]);
+    expect(menu[0]).toMatchObject({ type: 'checkbox', enabled: false });
+    // Past To-dos, though Threads, which is not in the row, is between them.
+    const left = afterMenu(tabs, menu.at(-2)!.id!, inSight);
+    expect(on(left)).toEqual(['review', 'agent', 'history', 'todos', 'terminal']);
+    expect(on(afterMenu(left, 'right:history', inSight))).toEqual(DEFAULT);
+    expect(on(afterMenu(tabs, 'show:threads', inSight))).toContain('threads');
+    expect(on(afterMenu(tabs, 'show:agent', inSight))).not.toContain('agent');
+    // Nowhere to go at the ends; beside the tabs there is none to move.
+    expect(sideTabMenu(tabs, 'review', inSight).at(-2)!.enabled).toBe(false);
+    expect(sideTabMenu(tabs, 'terminal', inSight).at(-1)!.enabled).toBe(false);
+    expect(sideTabMenu(tabs, undefined, inSight)).toHaveLength(7);
+  });
+
+  describe('in the window', () => {
+    beforeEach(() => {
+      for (const [name, value] of Object.entries(fakeGlobals())) vi.stubGlobal(name, value);
+      vi.stubGlobal('requestAnimationFrame', () => 0);
+    });
+    afterEach(() => void vi.unstubAllGlobals());
+
+    function panel(saved?: unknown) {
+      const parent = document.createElement('div');
+      const kept: SideTabChoice[][] = [];
+      const menus: MenuItemDto[][] = [];
+      let answer: string | undefined;
+      let visible = true;
+      const side = new SidePanel(
+        parent,
+        {
+          isVisible: () => visible,
+          setVisible: (next) => void (visible = next),
+          setMinWidth: () => undefined,
+          popupMenu: (items) => {
+            menus.push(items);
+            return Promise.resolve(answer);
+          },
+          saveTabs: (tabs) => void kept.push(tabs),
+        },
+        'Hide',
+        saved,
+      );
+      const strip = (parent as unknown as FakeElement).querySelector('.side-tabs')!;
+      const row = () =>
+        strip
+          .querySelectorAll('.side-tab')
+          .filter((tab) => !tab.classList.contains('hidden'))
+          .map((tab) => tab.textContent);
+      const rightClick = async (label: string, chosen?: string) => {
+        answer = chosen;
+        strip.rightClick(
+          strip.querySelectorAll('.side-tab').find((tab) => tab.textContent === label),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      };
+      return { side, row, kept, menus, rightClick, visible: () => visible };
+    }
+
+    it('has the tabs chosen, in their order; one that is off comes up when something needs it, and stays', () => {
+      const { side, row } = panel([
+        { id: 'history', on: true },
+        { id: 'review', on: true },
+        { id: 'agent', on: false },
+        { id: 'todos', on: true },
+        { id: 'terminal', on: false },
+      ]);
+      expect(row()).toEqual(['History', 'Review', 'To-dos']);
+      side.select('terminal', false); // a send goes there
+      expect([row(), side.active]).toEqual([
+        ['History', 'Review', 'To-dos', 'Terminal'],
+        'terminal',
+      ]);
+      side.select('review', false);
+      expect(row()).toContain('Terminal');
+      // The agent has something to say.
+      side.mark('agent', false);
+      expect(row()).not.toContain('Agent');
+      side.mark('agent', true);
+      expect(row()).toEqual(['History', 'Review', 'Agent', 'To-dos', 'Terminal']);
+      // Another change, in Settings or another window, does not take away what came up.
+      side.setTabs(
+        sideTabs([
+          { id: 'review', on: true },
+          { id: 'terminal', on: false },
+        ]),
+      );
+      expect(row()).toEqual(['Review', 'Agent', 'To-dos', 'History', 'Terminal']);
+    });
+
+    it('a right click turns a tab off and moves one, kept for every paper; the one shown gives way to Review', async () => {
+      const { side, row, kept, menus, rightClick, visible } = panel();
+      expect(row()).toEqual(['Review', 'Agent', 'To-dos', 'History', 'Terminal']);
+      side.select('history', false);
+      await rightClick('History', 'show:history');
+      expect(menus).toHaveLength(1);
+      expect([row(), side.active]).toEqual([['Review', 'Agent', 'To-dos', 'Terminal'], 'review']);
+      await rightClick('Terminal', 'left:terminal');
+      expect(row()).toEqual(['Review', 'Agent', 'Terminal', 'To-dos']);
+      expect(kept).toHaveLength(2);
+      expect(sideTabs(kept.at(-1))).toEqual(kept.at(-1));
+      // The menu closed with nothing chosen.
+      await rightClick('Review');
+      expect(kept).toHaveLength(2);
+      // The panel hidden, a change of the tabs does not bring it back.
+      side.toggleTab('review');
+      expect(visible()).toBe(false);
+      side.setTabs(sideTabs(undefined));
+      expect(visible()).toBe(false);
+    });
   });
 });

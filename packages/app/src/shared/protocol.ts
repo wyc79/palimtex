@@ -404,6 +404,8 @@ export const WorkbenchMethods = {
   terminalExit: 'terminal.exit',
   terminalDispose: 'terminal.dispose',
   contextSet: 'context.set',
+  /** Which tabs the right side has (`SideTabChoice[]`), when the person changed that. */
+  sideTabs: 'side.tabs',
   filesChanged: 'files.changed',
   agentState: 'agent.state',
   agentItem: 'agent.item',
@@ -478,6 +480,8 @@ export interface AppInfo {
   home: string;
   /** Where a new paper's folder is made unless another is chosen. */
   newPapersIn: string;
+  /** The person's choice of the right side's tabs, as saved (`sideTabs` reads it). */
+  sideTabs?: unknown;
 }
 
 /**

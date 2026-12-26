@@ -84,6 +84,23 @@ async function texMissingInApp(): Promise<SettingsState['tex']> {
   }
 }
 
+/**
+ * The desktop app's right side: the command that lists its tabs, which VS Code does not have, the
+ * one that sets them, and the setting they are kept in.
+ */
+const APP_SIDE_TABS = 'palimtex.app.sideTabs';
+const APP_SET_SIDE_TABS = 'palimtex.app.setSideTabs';
+const SIDE_TABS_SETTING = 'palimtex.app.sideTabs';
+
+async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
+  try {
+    const tabs = await vscode.commands.executeCommand<SettingsState['sideTabs']>(APP_SIDE_TABS);
+    return Array.isArray(tabs) ? tabs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const openPanels = new Map<string, vscode.WebviewPanel>();
 /** Shows an open Settings page's state again (e.g. a checkpoint's PDF was built meanwhile). */
 const refreshers = new Map<string, () => void>();
@@ -248,6 +265,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   let error: string | undefined;
   let notice: string | undefined;
   let tex: SettingsState['tex'];
+  let sideTabs: SettingsState['sideTabs'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
 
@@ -292,6 +310,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         ...state,
         archive: { ...archive, ...counts },
         ...(tex ? { tex } : {}),
+        ...(sideTabs ? { sideTabs } : {}),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
@@ -491,6 +510,19 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
           .update(msg.key, msg.value, vscode.ConfigurationTarget.Global);
         return;
       }
+      case 'settings.sideTabs': {
+        // As asked from now on, so the page does not go back to the old ones while it is saved.
+        const before = sideTabs ?? [];
+        sideTabs = msg.tabs.flatMap(({ id, on }) =>
+          before.filter((tab) => tab.id === id).map((tab) => ({ ...tab, on })),
+        );
+        try {
+          await vscode.commands.executeCommand(APP_SET_SIDE_TABS, msg.tabs);
+        } finally {
+          sideTabs = await sideTabsInApp();
+        }
+        return;
+      }
       case 'settings.openVsCodeSettings':
         await vscode.commands.executeCommand('workbench.action.openSettings', 'palimtex');
         return;
@@ -516,8 +548,14 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     }
     await show();
   });
+  const showSideTabs = async () => {
+    sideTabs = await sideTabsInApp();
+    if (sideTabs) await show();
+  };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('palimtex')) void show();
+    // Also changed by a right click on the tabs.
+    if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
   });
   refreshers.set(projectRoot, () => {
     archiveChanged();
@@ -529,6 +567,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   panel.onDidChangeViewState(() => {
     if (recount && panel.visible) void countNow();
   });
+  void showSideTabs();
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();

@@ -39,6 +39,7 @@ import {
   type WebviewOptionsDto,
 } from '../shared/protocol.js';
 import type { AgentItem, AgentStateDto } from '../shared/agent.js';
+import type { SideTabChoice } from '../shared/side-tabs.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { whenHolds, type ContextValue } from '../shared/when.js';
 import { AgentView } from './agent-view.js';
@@ -232,8 +233,11 @@ async function start(): Promise<void> {
       isVisible: () => layout.isVisible('auxbar'),
       setVisible: (visible) => layout.setVisible('auxbar', visible),
       setMinWidth: (width) => layout.setAuxbarMin(width),
+      popupMenu: native.popupMenu,
+      saveTabs: (tabs) => void commands.run('palimtex.app.setSideTabs', tabs),
     },
     `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
+    info.sideTabs,
   );
   const review = new ReviewView(frames, commands, context);
   const pageDeps = {
@@ -1052,6 +1056,7 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.contextSet, (p: { key: string; value: ContextValue }) =>
       context.set(p.key, p.value),
     );
+    rpc.on(WorkbenchMethods.sideTabs, (tabs: SideTabChoice[]) => side.setTabs(tabs));
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
     rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
       agent.setItem(p.conversation, p.item),

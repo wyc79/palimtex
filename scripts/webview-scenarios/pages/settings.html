@@ -466,6 +466,71 @@
         },
       );
 
+      // 0.2 plan, "Choosing the tabs": Settings gets a Layout section for the desktop app.
+      const sideTabs = [
+        { id: 'review', label: 'Review', on: true, always: true },
+        { id: 'agent', label: 'Agent', on: true },
+        { id: 'todos', label: 'To-dos', on: true },
+        { id: 'threads', label: 'Threads', on: false },
+      ];
+      const layout = () =>
+        [...app.querySelectorAll('section')].find(
+          (section) => section.querySelector('h2').textContent === 'Layout',
+        );
+      const tabRow = (label) =>
+        [...layout().querySelectorAll('.ptx-side-tab')].find(
+          (row) => row.querySelector('label').textContent === label,
+        );
+      const chosen = () =>
+        posted('settings.sideTabs')
+          .at(-1)
+          ?.tabs.map(({ id, on }) => `${id}${on ? '' : ' off'}`)
+          .join();
+
+      scenario(
+        'Layout v1: the desktop app’s tabs in their order, ticked when shown; Review cannot be turned off',
+        async () => {
+          clearPosted();
+          show(baseState());
+          check(!layout(), 'a Layout section in VS Code');
+          show({ ...baseState(), sideTabs });
+          const rows = [...layout().querySelectorAll('.ptx-side-tab')].map(
+            (row) =>
+              `${row.querySelector('label').textContent}${row.querySelector('input').checked ? '' : ' off'}`,
+          );
+          check(rows.join() === 'Review,Agent,To-dos,Threads off', rows.join());
+          const review = tabRow('Review');
+          check(review.querySelector('input').disabled, 'Review can be turned off');
+          check(review.innerText.includes('Always shown'), review.innerText);
+          check(/something needs it/.test(layout().innerText), 'not said that one can come up');
+          tabRow('Threads').querySelector('input').click();
+          check(chosen() === 'review,agent,todos,threads', chosen());
+          tabRow('Agent').querySelector('label').click();
+          check(chosen()?.startsWith('review,agent off'), chosen());
+        },
+      );
+
+      scenario('Layout v2: Up and Down change the order, one press after another', async () => {
+        clearPosted();
+        show({ ...baseState(), sideTabs });
+        check(button(tabRow('Review'), 'Up').disabled, 'the first goes further up');
+        check(button(tabRow('Threads'), 'Down').disabled, 'the last goes further down');
+        const up = button(tabRow('To-dos'), 'Up');
+        up.focus();
+        up.click();
+        check(chosen() === 'review,todos,agent,threads off', chosen());
+        const [review, agent, todos, threads] = sideTabs;
+        show({ ...baseState(), sideTabs: [review, todos, agent, threads] });
+        check(
+          document.activeElement === button(tabRow('To-dos'), 'Up'),
+          'the keyboard is somewhere else',
+        );
+        document.activeElement.click();
+        check(chosen() === 'todos,review,agent,threads off', chosen());
+        button(tabRow('Agent'), 'Down').click();
+        check(chosen() === 'review,todos,threads off,agent', chosen());
+      });
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

@@ -69,7 +69,8 @@ import {
   type ShownView,
 } from '../src/workbench/left-side.js';
 import { cursorInFile, sourceCursor, visitOf } from '../src/workbench/source-cursor.js';
-import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
+import { SIDE_TABS } from '../src/shared/side-tabs.js';
+import { titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { HISTORY_TAB, THREADS_TAB, TODOS_TAB, pagePlace } from '../src/workbench/page-tab.js';
 import {
   headerCommands,
@@ -278,7 +279,7 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
       'terminal',
       'output',
     ]);
-    expect(SIDE_TABS.filter((tab) => !tab.onDemand).map((tab) => tab.label)).toEqual([
+    expect(SIDE_TABS.filter((tab) => !tab.off).map((tab) => tab.label)).toEqual([
       'Review',
       'Agent',
       'To-dos',

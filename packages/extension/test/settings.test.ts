@@ -57,11 +57,18 @@ const ui = vi.hoisted(() => ({
   /** Each command's arguments (a file or folder as its path). */
   executedArgs: [] as unknown[][],
   /** The desktop app, when the page runs in it: its answer to whether TeX is missing. */
-  app: undefined as { tex?: { name: string; url: string } } | undefined,
+  app: undefined as
+    | {
+        tex?: { name: string; url: string };
+        sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
+      }
+    | undefined,
   /** Pages opened in the browser. */
   opened: [] as string[],
   /** Told when a setting is changed in VS Code itself. */
-  configChanged: [] as Array<(event: { affectsConfiguration: () => boolean }) => void>,
+  configChanged: [] as Array<
+    (event: { affectsConfiguration: (section: string) => boolean }) => void
+  >,
   /** Lines in the PalimTeX output. */
   output: [] as string[],
 }));
@@ -243,9 +250,15 @@ vi.mock('vscode', () => {
     commands: {
       executeCommand: async (command: string, ...args: unknown[]) => {
         // The desktop app's command; VS Code has none, and says so as it does.
-        if (command === 'palimtex.app.texMissing') {
+        if (command.startsWith('palimtex.app.')) {
           if (!ui.app) throw new Error(`command '${command}' not found`);
-          return ui.app.tex;
+          if (command === 'palimtex.app.texMissing') return ui.app.tex;
+          if (command === 'palimtex.app.setSideTabs') {
+            const chosen = args[0] as Array<{ id: string; on: boolean }>;
+            ui.app.sideTabs = chosen.map((tab) => ({ ...tab, label: tab.id.toUpperCase() }));
+            return undefined;
+          }
+          return ui.app.sideTabs;
         }
         ui.executed.push(command);
         ui.executedArgs.push(args.map((arg) => (arg as { fsPath?: string })?.fsPath ?? arg));
@@ -713,6 +726,42 @@ describe('KF-D119 "TeX is missing" on the Settings page', () => {
     expect(state().tex).toBeUndefined();
     expect(state().error).toBeUndefined();
     expect(ui.executed).not.toContain('palimtex.app.texMissing');
+  });
+});
+
+describe('the Layout section: the tabs of the desktop app’s right side (0.2, Choosing the tabs)', () => {
+  const tabs = [
+    { id: 'review', label: 'Review', on: true, always: true as const },
+    { id: 'threads', label: 'Threads', on: false },
+  ];
+
+  it('lists the app’s tabs, saves the whole list as edited, and follows a change made elsewhere', async () => {
+    ui.app = { sideTabs: tabs };
+    const { state, send } = await open(project());
+    await vi.waitFor(() => expect(state().sideTabs).toEqual(tabs));
+    const next = [
+      { id: 'threads', on: true },
+      { id: 'review', on: true },
+    ];
+    await send({ type: 'settings.sideTabs', tabs: next });
+    expect(state().sideTabs).toEqual([
+      { id: 'threads', on: true, label: 'THREADS' },
+      { id: 'review', on: true, label: 'REVIEW' },
+    ]);
+    // It is the app that keeps them, not a setting of the extension's.
+    expect(ui.updates).toEqual([]);
+    // A right click on the tabs changed them.
+    ui.app.sideTabs = tabs;
+    const affectsConfiguration = (section: string) => 'palimtex.app.sideTabs'.startsWith(section);
+    for (const changed of ui.configChanged) changed({ affectsConfiguration });
+    await vi.waitFor(() => expect(state().sideTabs).toEqual(tabs));
+  });
+
+  it('VS Code has no such section', async () => {
+    const { state } = await open(project());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().sideTabs).toBeUndefined();
+    expect(state().error).toBeUndefined();
   });
 });
 

@@ -12,6 +12,13 @@ import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Position, Uri, WorkspaceEdit } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import { savedSetting } from '../src/main/new-paper.js';
+import {
+  SIDE_TABS_SETTING,
+  sideTabRows,
+  sideTabs,
+  type SideTabRow,
+} from '../src/shared/side-tabs.js';
 import {
   HostMethods,
   MainMethods,
@@ -523,6 +530,53 @@ describe('the extension on the app layer', () => {
         (p.message as { id?: string }).id === todo.commentId,
     );
   }, 30_000);
+
+  it('the right side’s tabs are chosen on the Settings page, kept with the person’s settings and told to the window', async () => {
+    await services.commands.execute('palimtex.openSettings');
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.settings',
+    );
+    const id = created.id as string;
+    const listed = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => (n.params.message as { state?: { sideTabs?: SideTabRow[] } }).state?.sideTabs)
+        .filter((tabs) => tabs !== undefined)
+        .at(-1);
+    const told = () => notes.filter((n) => n.method === WorkbenchMethods.sideTabs);
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'settings.ready' } });
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
+
+    const chosen = sideTabs([
+      { id: 'todos', on: true },
+      { id: 'review', on: true },
+      { id: 'terminal', on: false },
+    ]);
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'settings.sideTabs', tabs: chosen },
+    });
+    await vi.waitFor(() => expect(told().at(-1)?.params).toEqual(chosen));
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(chosen)));
+    const file = path.join(init.userDataPath, 'settings.json');
+    expect(sideTabs(savedSetting(file, SIDE_TABS_SETTING))).toEqual(chosen);
+
+    // A right click on the tabs: the open Settings page follows. A paper has no say in it.
+    const project = path.join(folder, '.vscode', 'settings.json');
+    fs.mkdirSync(path.dirname(project), { recursive: true });
+    fs.writeFileSync(
+      project,
+      JSON.stringify({ [SIDE_TABS_SETTING]: [{ id: 'agent', on: false }] }),
+    );
+    await workbench.request(HostMethods.executeCommand, {
+      id: 'palimtex.app.setSideTabs',
+      args: [sideTabs(undefined)],
+    });
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
+    expect(told().at(-1)?.params).toEqual(sideTabs(undefined));
+    fs.rmSync(path.dirname(project), { recursive: true, force: true });
+  });
 
   it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
     await services.commands.execute('palimtex.openSettings');
