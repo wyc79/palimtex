@@ -150,6 +150,10 @@ export function leavesHalf(source: string, edits: readonly SuggestedEdit[]): boo
       PAIR_SIGNS.test(removed + inserted) || isInCommand(source, from),
   );
   if (!canLeave) return false;
+  // Over each other they cannot be made together: neither is the other half.
+  const isOver = ({ from }: TextChange, i: number) =>
+    i > 0 && from < changes[i - 1]!.from + changes[i - 1]!.removed.length;
+  if (changes.some(isOver)) return true;
   const halves = (latex: string) => {
     const { closed, open } = halvesIn(latex);
     return [...closed, ...open].map(({ 0: half }) => half.replace(/^\\[A-Za-z]+\{$/, '{'));

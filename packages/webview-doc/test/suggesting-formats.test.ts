@@ -404,6 +404,14 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     expect(view.settled.filter((how) => how.startsWith('rejected'))).toEqual([]);
   });
 
+  it('KF-D144 v4: two halves over each other are no pair: both wait', () => {
+    const view = new Suggesting('One \\textbf{cup} here.\n\nThe timer was red.\n');
+    view.across('One', 'cup').type('}').others(['red', 'blue']);
+    view.before('p').type('{');
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+  });
+
   it('KF-D144 v4: one end of a format over paragraphs is struck only with the other', () => {
     const paper = 'One line.\n\n{\\small\n\nTwo lines.\n\n}\n\nThe last.\n';
     const view = new Suggesting(paper).choose('{\\small').cut();
