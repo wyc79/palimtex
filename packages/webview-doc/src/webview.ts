@@ -1097,14 +1097,20 @@ function createFigureCardNodeView(
       ...fields,
       ...(label ? { label } : {}),
     });
+    shownLatex = suggestedLatex();
     // Its keys are the text's again, ⌘Z too.
     applyBtn.blur();
   });
   actions.appendChild(applyBtn);
 
+  const suggestedLatex = () =>
+    extras.suggestedFor(Number(node.attrs.sourceFrom ?? 0), Number(node.attrs.sourceTo ?? 0));
+  let shownLatex: string | undefined;
   const showSuggested = () => {
-    const [from, to] = [Number(node.attrs.sourceFrom ?? 0), Number(node.attrs.sourceTo ?? 0)];
-    const latex = extras.suggestedFor(from, to);
+    const latex = suggestedLatex();
+    // Another change was taken back: what is typed in this card and not applied yet stays.
+    if (latex === shownLatex) return;
+    shownLatex = latex;
     shown = fieldsOf((latex && projectLatexToDoc(latex).doc.firstChild?.attrs) || node.attrs);
     imgInput.value = shown.imageRelPath;
     widthInput.value = shown.width;
@@ -1113,8 +1119,7 @@ function createFigureCardNodeView(
     labelInput.value = shown.label;
     applyBtn.disabled = true;
   };
-  if (extras.suggestedFor(Number(node.attrs.sourceFrom), Number(node.attrs.sourceTo)))
-    showSuggested();
+  showSuggested();
   extras.shownAsSuggested.add(showSuggested);
 
   dom.append(grid, actions);

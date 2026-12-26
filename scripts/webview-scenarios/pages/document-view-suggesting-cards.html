@@ -173,6 +173,45 @@
         },
       );
 
+      scenario(
+        'KF-D143 v24: what is typed in a figure’s card and not applied yet stays when ⌘Z takes back something in the text',
+        async () => {
+          await loadDoc('d143-v24.tex', CARDS);
+          const label = () => editor().querySelector('.palimtex-figure-grid input:last-of-type');
+          const typeInLabel = async (words) => {
+            label().focus();
+            label().setSelectionRange(label().value.length, label().value.length);
+            await type(words);
+          };
+          await caretIn('After it.', 'After'.length);
+          await type(' all of');
+          await settleHost();
+          await typeInLabel('-old');
+          await caretIn('After', 2);
+          await press('z');
+          await settleHost();
+          isStored('d143-v24.tex', [], '⌘Z');
+          check(label().value === 'fig:kettle-old', `the card has ${label().value}`);
+          // Applied, and typed in again: the change applied is what ⌘Z in the text takes back then.
+          button(editor(), 'Apply Figure').click();
+          await caretIn('Before the', 'Before'.length);
+          await type(' all');
+          await settleHost();
+          const applied = `me: ${FIGURE}>${FIGURE.replace('fig:kettle', 'fig:kettle-old')}`;
+          isStored('d143-v24.tex', ['me: > all', applied], 'applied');
+          await typeInLabel('er');
+          await caretIn('After it.', 2);
+          await press('z');
+          await settleHost();
+          isStored('d143-v24.tex', [applied], '⌘Z again');
+          check(label().value === 'fig:kettle-older', `the card has ${label().value}`);
+          await press('z');
+          await settleHost();
+          isStored('d143-v24.tex', [], 'the third ⌘Z');
+          check(label().value === 'fig:kettle', `the card has ${label().value}`);
+        },
+      );
+
       finish();
     </script>
   </body>
