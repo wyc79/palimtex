@@ -34,7 +34,7 @@ export interface LookIn {
 const NOT_READ = 'script, style, input, select, textarea, .katex-mathml';
 const TAKEN_OUT = 'del, .palimtex-rev-del';
 /** Put in by one and taken out, or worded anew, by another before anybody decided. */
-const GONE = '.palimtex-rev-gone, .palimtex-rev-was, .ptx-gone, .ptx-was';
+const GONE = '.palimtex-rev-gone, .palimtex-rev-was, [data-gone], .ptx-was';
 const PUT_IN = 'ins, .palimtex-rev-ins';
 /** One run of text, whatever its elements are: a formula, a page of a PDF. */
 const ONE_RUN = '.katex, .textLayer';
