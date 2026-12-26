@@ -1071,6 +1071,42 @@ describe('KF-D147 a record nobody can tell is the latest one', () => {
     expect(recoverLeavingAlone(dir, 'may-be-older').leftStanding).toEqual([METHODS]);
   });
 
+  it('v14: a half-written copy beside a file goes, or is named while it can still be written', () => {
+    for (const age of [120_000, 1_000, -120_000]) {
+      const { dir, ids } = newPaper();
+      stopAccept(dir, ids, 'sources_applied');
+      const { pid } = readRecord(dir);
+      const copies = [INTRO, NEW_PICTURE].map((rel) => `${rel}.tmp-${String(pid)}-0a1b2c3d`);
+      for (const rel of copies) {
+        fs.writeFileSync(path.join(dir, rel), 'half of a fi');
+        // A clock that is ahead of the one here tells nothing.
+        const made = new Date(Date.now() - age);
+        fs.utimesSync(path.join(dir, rel), made, made);
+      }
+      const here = process.env[MACHINE_DIR_ENV];
+      process.env[MACHINE_DIR_ENV] = tempDir('palimtex-other-computer-');
+      try {
+        const result = recoverIncompleteTransaction(dir);
+        const sorted = [...copies].sort();
+        expect(result).toMatchObject({ reason: 'may-be-older' });
+        const left = copies.filter((rel) => fs.existsSync(path.join(dir, rel))).sort();
+        if (age === 120_000) {
+          expect(left).toEqual([]);
+          expect(result.removedTemporaryFiles).toEqual(sorted);
+          expect(result.message).not.toContain('tmp-');
+        } else {
+          expect(left).toEqual(sorted);
+          expect(result.leftTemporaryFiles).toEqual(sorted);
+          expect(result.message).toContain(
+            `${sorted[0]!} and ${sorted[1]!} are half-written copies that an accept left there, no part of the paper: delete them, once no other computer is accepting suggestions in this paper.`,
+          );
+        }
+      } finally {
+        process.env[MACHINE_DIR_ENV] = here;
+      }
+    }
+  });
+
   it('keeps the two texts once, however often the older copy comes back', async () => {
     const { dir, ids } = newPaper();
     const before = read(dir, INTRO);

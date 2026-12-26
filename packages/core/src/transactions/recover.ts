@@ -93,8 +93,10 @@ export interface RecoveryResult {
   leftStanding?: string[];
   /** The folder that now holds the record and the files from before the accept. */
   keptIn?: string;
-  /** Left by the accept when it was stopped while writing a file, and removed. */
+  /** Left by the accept when it was stopped while writing a file, and removed; */
   removedTemporaryFiles?: string[];
+  /** or not, as another computer may be writing it just now. */
+  leftTemporaryFiles?: string[];
 }
 
 /** Where records go once they are dealt with, each in a folder that says when and why. */
@@ -802,9 +804,10 @@ function putAway(
   why: UnusedAcceptRecord | 'undone' | 'finished',
   answer: RecoveryResult & { message: string },
 ): RecoveryResult {
-  // Another computer's accept left its own there, if any.
-  const isAnothers = why === 'not-of-this-paper' || why === 'may-be-older';
-  const removed = journal && !isAnothers ? removeUnfinishedWrites(root, journal) : [];
+  const unfinished = journal && why !== 'not-of-this-paper' ? unfinishedWrites(root, journal) : [];
+  const inTheMaking = why === 'may-be-older' ? unfinished.filter((it) => isJustMade(root, it)) : [];
+  const removed = unfinished.filter((relPath) => !inTheMaking.includes(relPath));
+  for (const relPath of removed) fs.rmSync(fromProjectRel(root, relPath), { force: true });
   const { date, hours, minutes, seconds } = localClock(new Date());
   const name = `${KEPT_IN}/${date}-${hours}${minutes}${seconds}-${why}`;
   let keptIn = name;
@@ -836,6 +839,11 @@ function putAway(
     ...(journal ? { txId: journal.txId } : {}),
     message: [
       answer.message,
+      ...(inTheMaking.length > 0
+        ? [
+            `${named(inTheMaking)} ${inTheMaking.length === 1 ? 'is a half-written copy' : 'are half-written copies'} that an accept left there, no part of the paper: delete ${inTheMaking.length === 1 ? 'it' : 'them'}, once no other computer is accepting suggestions in this paper.`,
+          ]
+        : []),
       ...(asFound
         ? [`What was in the files just before undoing it is kept in ${keptIn}/${AS_FOUND}.`]
         : []),
@@ -847,14 +855,15 @@ function putAway(
     ].join(' '),
     keptIn,
     ...(removed.length > 0 ? { removedTemporaryFiles: removed } : {}),
+    ...(inTheMaking.length > 0 ? { leftTemporaryFiles: inTheMaking } : {}),
   };
 }
 
 /**
  * A program stopped while it wrote a file leaves the unfinished copy beside it, named after the
- * file and the program (`writeFileAtomicSync`). Remove those of this accept, and of undoing it.
+ * file and the program (`writeFileAtomicSync`): those of this accept, and of undoing it.
  */
-function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
+function unfinishedWrites(root: string, journal: TxJournal): string[] {
   const writers = [journal.pid, ...(journal.undo?.by ?? [])].filter((pid) => pid !== undefined);
   return [...filesOf(journal)].sort().flatMap((relPath) => {
     const isLeft = (name: string) =>
@@ -869,10 +878,15 @@ function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
     } catch {
       return []; // Its folder is gone, and they with it.
     }
-    return names.filter(isLeft).map((name) => {
-      const left = path.posix.join(folder, name);
-      fs.rmSync(fromProjectRel(root, left), { force: true });
-      return left;
-    });
+    return names.filter(isLeft).map((name) => path.posix.join(folder, name));
   });
+}
+
+/** Writing a file takes no time worth the name: an older copy than this is nobody's any more. */
+const IN_THE_MAKING_MS = 60_000;
+
+/** Whether a copy can be one that an accept on another computer is writing: that one goes on. */
+function isJustMade(root: string, relPath: string): boolean {
+  const made = fs.statSync(fromProjectRel(root, relPath), { throwIfNoEntry: false })?.mtimeMs;
+  return made !== undefined && Date.now() - made < IN_THE_MAKING_MS;
 }
