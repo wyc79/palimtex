@@ -1,0 +1,256 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      #app {
+        width: 380px;
+      }
+
+      #app .ptx-sb {
+        height: 760px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="picture-host.js"></script>
+    <script>
+      // As after a reload: an unsent reply that has a picture, its box open.
+      window.__vscodeState = {
+        sidebarDrafts: {
+          projectRoot: '/invented/two-doc-paper',
+          drafts: [
+            {
+              anchor: { mode: 'reply', card: 'comment:C002', commentId: 'C002', pdfNote: false },
+              body: 'Typed before',
+              pictures: [{ sha256: 'b'.repeat(64), kind: 'png', name: 'before.png' }],
+              updatedAt: 1,
+              open: true,
+            },
+          ],
+        },
+      };
+    </script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // Pictures in the review list, as the desktop app draws it: on the cards, in a reply, and
+      // with Send to Agent's note. Invented content only.
+      const FINDINGS = 'src/sections/findings.tex';
+      const picture = (letter, name) => ({
+        sha256: letter.repeat(64),
+        kind: 'png',
+        ...(name ? { name } : {}),
+      });
+      const view = (kept, label, there = true) => ({
+        picture: kept,
+        label,
+        ...(there ? { file: `palimtex/attachments/${kept.sha256}.png` } : {}),
+      });
+      const quay = view(picture('c', 'quay.png'), 'quay.png');
+      const gone = view(picture('d'), 'Picture 2 of 2', false);
+      const item = (id, body, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: `Main · ${FINDINGS} · line 2`,
+        relPath: FINDINGS,
+        from: 10,
+        to: 30,
+        quote: 'shortened the slowest station',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: ['src/article.tex'],
+        thread: [],
+        unsentCount: 1,
+        sendState: 'unsent',
+        ...over,
+      });
+      const reply = {
+        entryId: 'e1',
+        replyId: 'REP-1',
+        kind: 'reply',
+        at: '2026-12-02T00:00:00Z',
+        who: 'other',
+        name: 'other',
+        byAgent: false,
+        summary: 'replied',
+        text: 'Closer up.',
+        attached: [view(picture('e'), 'Picture')],
+      };
+      const snapshot = {
+        projectRoot: '/invented/two-doc-paper',
+        me: 'reviewer',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [
+          item('C001', 'As drawn here.', { attached: [quay, gone], thread: [reply] }),
+          item('C002', 'Another one.'),
+        ],
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [],
+        documents: [{ path: 'src/article.tex', label: 'Main' }],
+        sections: [{ ids: ['C001', 'C002'] }],
+        unsent: [
+          {
+            commentId: 'C001',
+            kind: 'comment',
+            body: 'As drawn here.',
+            author: 'reviewer',
+            at: '2026-12-01T00:00:00Z',
+            documents: ['src/article.tex'],
+            attached: 2,
+          },
+        ],
+        changeSummaries: [],
+      };
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(60);
+      };
+      const show = () => send({ type: 'sidebar.snapshot', snapshot, projectUri: __anyPicture });
+      await wait(100);
+      await show();
+      const app = document.getElementById('app');
+      const cardOf = (id) => app.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`);
+      const boxIn = (card) => card.querySelector('.ptx-sb-inline-editor');
+      const done = (requestId, over = {}) => send({ type: 'sidebar.done', requestId, ...over });
+
+      scenario('Pictures v14: a reply typed before a reload is back with its picture', async () => {
+        const box = boxIn(cardOf('C002'));
+        check(box.querySelector('textarea').value === 'Typed before', 'the words are gone');
+        check(picturesIn(box).join() === 'before.png', picturesIn(box).join());
+        check(box.innerText.includes('Pictures go to co-authors with the paper.'), box.innerText);
+      });
+
+      scenario(
+        'Pictures v15: small on the card in a box of its own size, large on a click',
+        async () => {
+          const card = cardOf('C001');
+          check(picturesIn(card).slice(0, 1).join() === 'quay.png', picturesIn(card).join());
+          const small = card.querySelector('.palimtex-picture');
+          const { width, height } = small.getBoundingClientRect();
+          check(width === 84 && height === 63, `${width} by ${height}`);
+          // The same before the picture is there: nothing moves when it arrives.
+          const img = small.querySelector('img');
+          const { src } = img;
+          img.removeAttribute('src');
+          check(small.getBoundingClientRect().height === 63, 'it is as large as its picture');
+          img.src = src;
+          check(card.innerText.includes('As drawn here.'), 'the words are gone');
+          check(
+            /Picture 2 of 2: This picture is not in the paper’s folder/.test(card.innerText),
+            card.innerText,
+          );
+          check(!/[0-9a-f]{12}/.test(card.innerText + small.title), 'a code is shown');
+          clearPosted();
+          small.click();
+          const [asked] = posted('picture.open');
+          check(asked.label === 'quay.png' && !asked.draft, JSON.stringify(asked));
+          check(posted('reveal.doc').length === 0, 'the click also went to the card');
+          // The reply's own.
+          card.querySelector('.ptx-sb-card-head').click();
+          await wait(40);
+          const entry = cardOf('C001').querySelector('[data-entry-id="e1"]');
+          check(picturesIn(entry).join() === 'Picture', picturesIn(entry).join());
+        },
+      );
+
+      scenario(
+        'Pictures v16: a reply goes with its picture, and stays until it is stored',
+        async () => {
+          let box = boxIn(cardOf('C002'));
+          clearPosted();
+          await pasteInto(box.querySelector('textarea'), [pictureFile('after.png')]);
+          await show(); // The list drawn anew meanwhile keeps both.
+          box = boxIn(cardOf('C002'));
+          check(picturesIn(box).join() === 'before.png,after.png', picturesIn(box).join());
+          button(box, 'Reply').click();
+          await wait(40);
+          const [sent] = posted('comment.reply');
+          check(sent.body === 'Typed before' && sent.pictures.length === 2, JSON.stringify(sent));
+          check(boxIn(cardOf('C002')), 'the box closed before the host answered');
+          const { requestId } = sent;
+          await send({ type: 'sidebar.error', requestId, message: 'after.png is no longer here.' });
+          await done(requestId);
+          box = boxIn(cardOf('C002'));
+          check(picturesIn(box).length === 2, 'refused, and the pictures are gone');
+          check(box.querySelector('textarea').value === 'Typed before', 'and so are the words');
+          check(app.innerText.includes('after.png is no longer here.'), 'nothing says why');
+          button(box, 'Reply').click();
+          await wait(40);
+          await done(posted('comment.reply').at(-1).requestId);
+          check(!boxIn(cardOf('C002')), 'the box stayed');
+          check(window.__vscodeState.sidebarDrafts.drafts.length === 0, 'and so did its draft');
+        },
+      );
+
+      scenario('Pictures v17: Send to Agent’s note takes them, and says what goes', async () => {
+        const destinations = [{ id: 'app', name: 'PalimTeX’s agent' }];
+        await send({ type: 'sidebar.sendPanel', destinations });
+        const panel = () => app.querySelector('.ptx-sb-send');
+        check(/As drawn here\. · 2 pictures/.test(panel().innerText), panel().innerText);
+        const note = panel().querySelector('.ptx-sb-send-note textarea');
+        note.value = 'Like this';
+        note.dispatchEvent(new Event('input'));
+        await pasteInto(note, [pictureFile('like-this.png')]);
+        await show();
+        check(picturesIn(panel()).join() === 'like-this.png', picturesIn(panel()).join());
+        clearPosted();
+        button(panel(), 'Send 1').click();
+        await wait(40);
+        const [sent] = posted('agent.send');
+        check(sent.note === 'Like this' && sent.pictures.length === 1, JSON.stringify(sent));
+        // Nobody can take it: the list stays with all that was written.
+        await done(sent.requestId, { kept: true });
+        check(picturesIn(panel()).length === 1, 'the picture is gone');
+        button(panel(), 'Send 1').click();
+        await wait(40);
+        await done(posted('agent.send').at(-1).requestId);
+        check(!panel(), 'the list stayed');
+        await send({ type: 'sidebar.sendPanel', destinations });
+        check(picturesIn(panel()).length === 0, 'it is in the next one too');
+        button(panel(), 'Cancel').click();
+        await wait(40);
+      });
+
+      scenario('Pictures v18: no picture where one edits what was said', async () => {
+        const card = cardOf('C002');
+        card.querySelector('.ptx-sb-card-head').click();
+        await wait(20);
+        const words = cardOf('C002').querySelector('.ptx-sb-words');
+        words.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        words.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+        await wait(100);
+        const box = boxIn(cardOf('C002'));
+        check(box?.dataset.editorKey.startsWith('edit:'), 'no box to edit in');
+        check(!button(box, 'Add Picture…'), 'Add Picture… where only the words change');
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

@@ -19,7 +19,7 @@ import {
   type PdfRect,
 } from '@palimtex/core';
 import type { LitPlace } from '@palimtex/webview-doc';
-import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
+import { pinWords, resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { notesToComments, notesToOverlays } from '../src/pdf-reader-mode.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -417,6 +417,28 @@ describe('KF-D98 "The comment preview is only showing the first message. It\'s n
     const other = pins.find((pin) => pin.id === alone)!;
     expect(other.replies).toBeUndefined();
     expect(other.mine).toBeUndefined();
+  });
+});
+
+describe('pictures in comments, in the note beside a mark', () => {
+  it('says that some go with the words, once, and nothing where there are none', () => {
+    const picture = { sha256: 'a'.repeat(64), kind: 'png' as const };
+    const said = (body: string, pictures?: (typeof picture)[]) => ({
+      replyId: 'REP-1',
+      actor: { kind: 'human' as const, name: 'ana' },
+      body,
+      at: '2026-12-26T09:00:00.000Z',
+      ...(pictures ? { pictures } : {}),
+    });
+    const { replies } = pinWords({
+      author: { kind: 'human', name: 'ana' },
+      replies: [said('Closer.', [picture]), said('(1 picture)', [picture]), said('Plain.')],
+    });
+    expect(replies!.map(({ text }) => text)).toEqual([
+      'Closer.\n(1 picture)',
+      '(1 picture)',
+      'Plain.',
+    ]);
   });
 });
 

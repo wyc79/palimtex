@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   type EventActor,
+  type NewPicture,
   ReviewError,
   acceptAndSettle,
   acceptBatch,
@@ -78,7 +79,12 @@ export async function acceptRevisionsFromView(
   projectRoot: string,
   actor: EventActor,
   revisionIds: string[],
-  opts: { reason?: string; resolve?: boolean; instruct?: string } = {},
+  opts: {
+    reason?: string;
+    resolve?: boolean;
+    instruct?: string;
+    pictures?: readonly NewPicture[];
+  } = {},
 ): Promise<void> {
   const { resolve, ...rest } = opts;
   await saveFilesOfSuggestions(projectRoot, revisionIds);

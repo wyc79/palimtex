@@ -257,6 +257,8 @@ export interface CalmCommentParts {
   place: string;
   /** When it was sent, if it was. */
   sentAt?: string;
+  /** The pictures that go with its words. */
+  attached?: HTMLElement;
 }
 
 /** Fills a comment's card. */
@@ -296,6 +298,7 @@ export function drawCalmComment(
   const words = parts.edit ?? (c.body ? el('div', 'ptx-sb-words', c.body) : undefined);
   card.append(title, ...(words ? [words] : []));
   if (!parts.edit) for (const message of [title, words]) if (message) parts.own?.(message);
+  if (parts.attached) card.append(parts.attached);
   if (noticed && !notice.warn) card.append(noticed);
   if (parts.todo) card.append(parts.todo);
   if (parts.more > 0) {

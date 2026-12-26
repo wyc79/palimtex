@@ -4,8 +4,16 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { initProject, readCurrentState } from '@palimtex/core';
+import {
+  MAX_PICTURE_BYTES,
+  type CommentPicture,
+  createComment,
+  initProject,
+  pictureFile,
+  readCurrentState,
+} from '@palimtex/core';
 import type { PdfCommentDraft } from '@palimtex/webview-pdf';
+import { makePng } from '../../core/test/support/images.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
@@ -15,6 +23,7 @@ vi.mock(
 );
 
 import { CommentDraftStore } from '../src/comment-drafts.js';
+import { DraftPictures } from '../src/comment-pictures.js';
 import { activate } from '../src/extension.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
@@ -147,7 +156,9 @@ async function startWindow(
     extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
     subscriptions: [] as Array<{ dispose(): unknown }>,
     workspaceState: memento,
+    storageUri: vscode.Uri.file(path.join(dir, '..', `${path.basename(dir)}-window`)),
   };
+  tempDirs.push(context.storageUri.fsPath);
   activate(context as unknown as vscode.ExtensionContext);
   contexts.push(context);
   create('palimtex.documentView', path.basename(file), {}, {});
@@ -409,5 +420,183 @@ describe('a comment saved just before its view closes (KF D21 v23, v24)', () => 
     again.dispose();
     const third = await open();
     expect(third.last('pdf.drafts').drafts).toEqual([failing]);
+  });
+});
+
+describe('pictures in comments, from the box to the paper', () => {
+  type Panel = Awaited<ReturnType<typeof startWindow>>['doc'];
+  const png = (width: number) => makePng({ width, height: 2 });
+  const attachments = (dir: string) => path.join(dir, 'palimtex', 'attachments');
+  let adds = 0;
+  /** What a page does when a picture is pasted: the file goes to the host at once. */
+  const add = async (panel: Panel, data: Buffer, name?: string) => {
+    const addId = `add-${(adds += 1)}`;
+    const message = { type: 'picture.add', addId, data: data.toString('base64'), name };
+    await panel.send(message as never);
+    return (panel.posted as Array<Record<string, unknown>>).find((msg) => msg.addId === addId) as {
+      type: string;
+      picture: CommentPicture;
+      message: string;
+    };
+  };
+  const comments = (dir: string) => [...readCurrentState(dir).comments.values()];
+
+  it('waits on this computer, and is the paper’s only once the comment is saved', async () => {
+    const { dir, file } = docProject();
+    const { doc } = await startWindow(dir, file, fakeMemento());
+    const { type, picture } = await add(doc, png(3), 'quay.png');
+    expect(type).toBe('picture.added');
+    expect(picture).toMatchObject({ kind: 'png', name: 'quay.png' });
+    expect(fs.existsSync(attachments(dir))).toBe(false);
+    await doc.send({
+      type: 'comment.create',
+      requestId: 'comment-1',
+      relPath: 'main.tex',
+      from: 0,
+      to: 5,
+      body: 'As drawn here.',
+      pictures: [picture],
+    } as never);
+    expect(lastOf(doc, 'comment.saved')).toEqual({ type: 'comment.saved', requestId: 'comment-1' });
+    const [comment] = comments(dir);
+    expect(comment!.pictures).toEqual([picture]);
+    expect(fs.readFileSync(pictureFile(dir, picture)!)).toEqual(png(3));
+  });
+
+  it('is refused in words, by what it is and not by its name', async () => {
+    const { dir, file } = docProject();
+    const { doc } = await startWindow(dir, file, fakeMemento());
+    const drawing = await add(doc, Buffer.from('<svg/>'), 'drawing.png');
+    expect(drawing.type).toBe('picture.refused');
+    expect(drawing.message).toMatch(/“drawing\.png” is not a PNG, JPEG, GIF or WebP picture/);
+    const large = await add(doc, Buffer.concat([png(2), Buffer.alloc(MAX_PICTURE_BYTES)]));
+    expect(large.message).toMatch(/^This picture is 4\.1 MB\. A picture can have up to 4 MB/);
+  });
+
+  it('one that is gone from this computer stops the comment, which stays in its box', async () => {
+    const { dir, file } = docProject();
+    const { doc, context } = await startWindow(dir, file, fakeMemento());
+    const { picture } = await add(doc, png(3), 'quay.png');
+    fs.rmSync(path.join(context.storageUri.fsPath, 'draft-pictures'), { recursive: true });
+    await doc.send({
+      type: 'comment.create',
+      requestId: 'comment-1',
+      relPath: 'main.tex',
+      from: 0,
+      to: 5,
+      body: 'Words.',
+      pictures: [picture],
+    } as never);
+    expect(lastOf(doc, 'comment.saved')?.error).toBe(
+      'quay.png is no longer on this computer. Take it out and add it again.',
+    );
+    expect(comments(dir)).toEqual([]);
+  });
+
+  it('goes with a reply, a to-do and Send to Agent’s note from the review side, and shows there', async () => {
+    const { dir, file } = docProject();
+    const { sidebar } = await startWindow(dir, file, fakeMemento(), { sidebar: true });
+    const author = { kind: 'human', name: 'ana' } as const;
+    const { commentId } = createComment(dir, author, {
+      body: 'As drawn here.',
+      anchor: { relPath: 'main.tex', from: 0, to: 5 },
+      pictures: [{ data: png(5), name: 'first.png' }],
+    });
+    const side = sidebar!;
+    const { picture } = await add(side, png(3), 'quay.png');
+    const sent = { pictures: [picture] };
+    await side.send({
+      type: 'comment.reply',
+      commentId,
+      body: 'Closer.',
+      requestId: 'reply-1',
+      ...sent,
+    } as never);
+    expect(lastOf(side, 'sidebar.done')).toMatchObject({ requestId: 'reply-1' });
+    await side.send({ type: 'todo.add', body: '', requestId: 'todo-1', ...sent } as never);
+    await side.send({
+      type: 'agent.send',
+      items: [{ commentId }],
+      requestId: 'send-1',
+      ...sent,
+    } as never);
+    const state = readCurrentState(dir);
+    expect(state.comments.get(commentId)!.replies[0]!.pictures).toEqual([picture]);
+    expect(comments(dir).find((c) => c.annotationKind === 'todo')).toMatchObject({
+      body: '(1 picture)',
+      pictures: [picture],
+    });
+    expect([...state.agentRequests.values()][0]).toMatchObject({
+      note: '(1 picture)',
+      pictures: [picture],
+    });
+    // Once in the folder, however often it was attached.
+    expect(fs.readdirSync(attachments(dir))).toHaveLength(2);
+
+    await side.send({ type: 'sidebar.refresh' } as never);
+    type Shown = { attached?: Array<{ label: string; file?: string }>; thread: Shown[] };
+    const card = () =>
+      (
+        lastOf(side, 'sidebar.snapshot')!.snapshot as {
+          openComments: Array<Shown & { commentId: string }>;
+        }
+      ).openComments.find((c) => c.commentId === commentId)!;
+    expect(card().attached).toMatchObject([
+      {
+        label: 'first.png',
+        file: expect.stringMatching(/^palimtex\/attachments\/[0-9a-f]+\.png$/),
+      },
+    ]);
+    expect(card().thread.find((entry) => entry.attached)?.attached?.[0]!.label).toBe('quay.png');
+
+    // Its file not there (yet): said, and the words are.
+    fs.rmSync(attachments(dir), { recursive: true });
+    await side.send({ type: 'sidebar.refresh' } as never);
+    expect(card()).toMatchObject({ body: 'As drawn here.', attached: [{ label: 'first.png' }] });
+    expect(card().attached![0]!.file).toBeUndefined();
+  });
+
+  it('is shown over the app’s window, and in VS Code in a tab named after it', async () => {
+    const { dir, file } = docProject();
+    const { doc } = await startWindow(dir, file, fakeMemento());
+    const { picture } = await add(doc, png(3), 'quay <1>.png');
+    const open = { type: 'picture.open', picture, label: 'quay <1>.png', draft: true };
+    await doc.send(open as never);
+    expect(vscodeState.executed.at(-1)?.command).toBe('palimtex.app.showPicture');
+    const before = vscodeState.panels.length;
+    const run = vi
+      .spyOn(vscode.commands, 'executeCommand')
+      .mockRejectedValue(new Error('command not found'));
+    await doc.send(open as never);
+    run.mockRestore();
+    const tab = vscodeState.panels.at(-1)!;
+    expect(vscodeState.panels).toHaveLength(before + 1);
+    const { webview } = tab.panel as unknown as { webview: { html: string } };
+    expect(webview.html).toContain('<title>quay &#60;1&#62;.png</title>');
+    expect(webview.html).toContain('alt="quay &#60;1&#62;.png"');
+    // A forged one leads nowhere.
+    await doc.send({ ...open, picture: { sha256: '../../secret', kind: 'png' } } as never);
+    expect(vscodeState.panels).toHaveLength(before + 1);
+  });
+
+  it('is removed from this computer once no draft names it, never before', async () => {
+    const memento = fakeMemento();
+    const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-comment-drafts-'));
+    tempDirs.push(storage);
+    const pictures = new DraftPictures({
+      workspaceState: memento as unknown as vscode.ExtensionContext['workspaceState'],
+      storageUri: vscode.Uri.file(storage),
+    });
+    const [drafted, sent, young] = [3, 4, 5].map((n) => pictures.shelf.put({ data: png(n) }));
+    const store = new CommentDraftStore(memento as unknown as vscode.Memento);
+    store.set('docview:/invented/main.tex', [{ ...draft(''), pictures: [drafted] }]);
+    const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    for (const picture of [drafted!, sent!]) {
+      fs.utimesSync(pictures.shelf.file(picture)!, old, old);
+    }
+    pictures.tidy();
+    expect([drafted, sent, young].map((picture) => Boolean(pictures.shelf.file(picture!)))).toEqual(
+      [true, false, true],
+    );
   });
 });

@@ -18,6 +18,9 @@ export default defineConfig({
         new URL('./packages/core/src/browser.ts', import.meta.url),
       ),
       '@palimtex/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      '@palimtex/webview-doc/pictures': fileURLToPath(
+        new URL('./packages/webview-doc/src/pictures.ts', import.meta.url),
+      ),
       '@palimtex/webview-doc': fileURLToPath(
         new URL('./packages/webview-doc/src/index.ts', import.meta.url),
       ),

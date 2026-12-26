@@ -103,6 +103,7 @@ import { openTidiedPage } from './settings/tidied-page.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
+import { DraftPictures } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import {
   insertFigureTransaction,
@@ -426,6 +427,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   private readonly handled = new HandledRequests();
   /** Comment drafts typed and not saved yet, per document (KF D21). */
   private readonly commentDrafts: CommentDraftStore;
+  /** The pictures in them. */
+  private readonly draftPictures: DraftPictures;
   /** What the cards open in the review sidebar are about (KF D127). */
   private lit: { projectRoot: string; places: readonly LitPlace[] } = {
     projectRoot: '',
@@ -442,6 +445,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     private readonly updates: ProjectUpdates,
   ) {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
+    this.draftPictures = new DraftPictures(context);
+    this.draftPictures.tidy();
   }
 
   setPdfManager(pdfManager: PalimtexPdfViewManager): void {
@@ -637,7 +642,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   <title>PalimTeX Document View</title>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app"${this.draftPictures.attribute(webview)}></div>
   <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
@@ -682,6 +687,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         vscode.Uri.file(projectRoot),
         vscode.Uri.file(path.dirname(projectRoot)),
         ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
+        this.draftPictures.folder,
       ],
     };
 
@@ -823,6 +829,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const handle = async (msg: WebviewToHostMessage): Promise<void> => {
       const actor = { kind: 'human' as const, name: resolveAuthorName() };
       try {
+        const pictureDone = this.draftPictures.handle(webviewPanel.webview, msg, projectRoot);
+        if (pictureDone) return await pictureDone;
         switch (msg.type) {
           case 'ready': {
             record.editId = undefined;
@@ -986,6 +994,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 body: msg.body,
                 ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
                 anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
+                pictures: this.draftPictures.read(msg.pictures),
               });
             } catch (error) {
               saved(errorMessage(error));
@@ -1010,6 +1019,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 ...(here ? { text: document.getText() } : {}),
               },
               question: msg.question,
+              pictures: this.draftPictures.readThere(msg.pictures),
             });
             break;
           }

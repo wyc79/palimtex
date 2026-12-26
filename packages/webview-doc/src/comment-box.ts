@@ -5,12 +5,16 @@
  * Pure list helpers, plus two small browser helpers; no host messages of their own.
  */
 
+import { type CommentPicture, picturesIn, plural } from '@palimtex/core/browser';
+
 /** Text typed into a comment box and not sent yet, for one anchor. */
 export interface CommentDraft<A> {
   anchor: A;
   body: string;
   /** The To-do switch was on, with this type. */
   todo?: { type?: string };
+  /** Pictures added to it; the host keeps their files (`picture.add`). */
+  pictures?: readonly CommentPicture[];
   /** When it was last typed in (ms since 1970). */
   updatedAt: number;
   /** Its box was open: it opens again after the view reloads. */
@@ -25,8 +29,17 @@ export interface CommentDraft<A> {
 /** Whether two anchors are the same place (each view decides what that means). */
 export type SameAnchor<A> = (a: A, b: A) => boolean;
 
-/** Only typed words make a draft: an empty box, or a To-do switch alone, is not kept. */
+/** Typed words: an empty box, or a To-do switch alone, is not kept as a draft. */
 export const hasDraftText = (body: string): boolean => body.trim().length > 0;
+
+/** Typed words, or a picture added. */
+export const hasDraftContent = (draft: {
+  body: string;
+  pictures?: readonly CommentPicture[];
+}): boolean => hasDraftText(draft.body) || (draft.pictures?.length ?? 0) > 0;
+
+const picturesOf = ({ pictures = [] }: { pictures?: readonly CommentPicture[] }): string =>
+  pictures.map(({ sha256 }) => sha256).join();
 
 export function findDraft<A>(
   drafts: readonly CommentDraft<A>[],
@@ -37,7 +50,10 @@ export function findDraft<A>(
 }
 
 const sameText = <A>(a: CommentDraft<A>, b: CommentDraft<A>): boolean =>
-  a.body === b.body && Boolean(a.todo) === Boolean(b.todo) && a.todo?.type === b.todo?.type;
+  a.body === b.body &&
+  Boolean(a.todo) === Boolean(b.todo) &&
+  a.todo?.type === b.todo?.type &&
+  picturesOf(a) === picturesOf(b);
 
 /**
  * `drafts` with `draft` in place of any at its anchor; one without words is dropped. While its
@@ -50,7 +66,7 @@ export function putDraft<A>(
 ): CommentDraft<A>[] {
   const before = findDraft(drafts, draft.anchor, same);
   const others = drafts.filter((other) => !same(other.anchor, draft.anchor));
-  if (!hasDraftText(draft.body)) return others;
+  if (!hasDraftContent(draft)) return others;
   const kept =
     draft.saving === undefined && before?.saving !== undefined && sameText(before, draft)
       ? { ...draft, saving: before.saving }
@@ -137,7 +153,7 @@ export function markOpenDraft<A>(
   });
 }
 
-/** Drafts read back from stored state: well-formed ones with words only. */
+/** Drafts read back from stored state: well-formed ones with words or pictures only. */
 export function parseDrafts<A>(
   value: unknown,
   parseAnchor: (raw: unknown) => A | undefined,
@@ -148,9 +164,9 @@ export function parseDrafts<A>(
     if (!raw || typeof raw !== 'object') continue;
     const entry = raw as Record<string, unknown>;
     const anchor = parseAnchor(entry.anchor);
-    if (anchor === undefined || typeof entry.body !== 'string' || !hasDraftText(entry.body)) {
-      continue;
-    }
+    if (anchor === undefined || typeof entry.body !== 'string') continue;
+    const pictures = picturesIn(entry.pictures);
+    if (!hasDraftContent({ body: entry.body, pictures })) continue;
     const todo = entry.todo;
     drafts.push({
       anchor,
@@ -164,6 +180,7 @@ export function parseDrafts<A>(
                 : {},
           }
         : {}),
+      ...(pictures ? { pictures } : {}),
       ...(entry.open === true ? { open: true } : {}),
       ...(typeof entry.saving === 'string' && entry.saving ? { saving: entry.saving } : {}),
     });
@@ -171,8 +188,9 @@ export function parseDrafts<A>(
   return drafts;
 }
 
-/** A draft's first line, shortened: a pin's tooltip. */
-export function draftPreview(body: string, max = 80): string {
+/** A draft's first line, shortened, or how many pictures one without words has: a pin's tooltip. */
+export function draftPreview(body: string, max = 80, pictures = 0): string {
+  if (!hasDraftText(body)) return plural(pictures, 'picture');
   const line = body.trim().split('\n')[0]!.trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }

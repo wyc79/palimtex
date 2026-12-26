@@ -53,9 +53,10 @@ import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
+import { DraftPictures, PictureArrivals } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { agentAnswered } from './sidebar/calm-list.js';
-import { buildSidebarSnapshot } from './sidebar/model.js';
+import { buildSidebarSnapshot, missesPictures } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
 import { agentSaidOn, approvalWords, sidebarThread } from './sidebar/threads.js';
 import type { LitPlace } from '@palimtex/webview-doc';
@@ -169,6 +170,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private readonly notUtf8Files = new Map<string, readonly string[]>();
   /** Unsent reply and edit text per project (KF D21), and the project last given to each view. */
   private readonly commentDrafts: CommentDraftStore;
+  /** The pictures in them. */
+  private readonly draftPictures: DraftPictures;
+  private readonly arrivals = new PictureArrivals((root) => {
+    if (root === this.shownRoot) this.refresh(root);
+  });
   private readonly draftsRoot = new Map<Surface, string>();
   /**
    * The pages besides the sidebar: Review Threads, every thread of the project on one page
@@ -185,13 +191,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     private readonly callbacks: SidebarHostCallbacks,
   ) {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
+    this.draftPictures = new DraftPictures(context);
+    context.subscriptions?.push(this.arrivals);
   }
 
-  /** What its pages may load: their own code, and the open folder's pictures (KF D81). */
+  /** What its pages may load: their own code, the open folder's pictures (KF D81), drafts'. */
   private resourceRoots(): vscode.Uri[] {
     return [
       vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
       ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
+      this.draftPictures.folder,
     ];
   }
 
@@ -213,7 +222,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   <title>${surface === 'sidebar' ? 'PalimTeX Review' : PAGES[surface].title}</title>
 </head>
 <body>
-  <div id="app" data-mode="${surface}"></div>
+  <div id="app" data-mode="${surface}"${this.draftPictures.attribute(webview)}></div>
   <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
@@ -494,6 +503,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       ),
     );
     this.shownRoot = root;
+    this.arrivals.watch(root, missesPictures(snapshot));
     // How much waits for the next send (the desktop app says it on its Send to Agent button).
     void vscode.commands.executeCommand('setContext', 'palimtex.unsent', snapshot.unsent.length);
     // And the person's own changes it would send to be checked (KF D116).
@@ -569,6 +579,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       this.light(surface, msg.projectRoot, msg.places);
       return;
     }
+    const pictureDone = this.draftPictures.handle(webview, msg, this.shownRoot);
+    if (pictureDone) return pictureDone;
     const requestId = 'requestId' in msg ? msg.requestId : undefined;
     if (!this.handled.first(requestId)) {
       // The same click again (sent while the host was busy): it was done once.
@@ -695,7 +707,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.importPdfAnnotations(root);
           break;
         case 'comment.reply':
-          replyComment(root, actor, msg.commentId, msg.body);
+          replyComment(root, actor, msg.commentId, msg.body, {
+            pictures: this.draftPictures.read(msg.pictures),
+          });
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'comment.edit':
@@ -765,6 +780,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             body: msg.body.trim(),
             annotationKind: 'todo',
             anchor: { kind: 'document', relPath: main.path },
+            pictures: this.draftPictures.read(msg.pictures),
           });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
@@ -803,7 +819,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.locateComment(root, msg.commentId);
           break;
         case 'revision.accept':
-          await acceptRevisionsFromView(root, actor, msg.revisionIds, msg);
+          await acceptRevisionsFromView(root, actor, msg.revisionIds, {
+            ...msg,
+            pictures: this.draftPictures.read(msg.pictures),
+          });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
           break;
@@ -812,7 +831,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.onStateMutated(root);
           break;
         case 'revision.rejectAndInstruct':
-          rejectAndInstruct(root, actor, msg.revisionIds, msg);
+          rejectAndInstruct(root, actor, msg.revisionIds, {
+            ...msg,
+            pictures: this.draftPictures.read(msg.pictures),
+          });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
@@ -926,6 +948,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             ...(msg.checks?.length ? { checks: msg.checks } : {}),
             ...(msg.note ? { note: msg.note } : {}),
             ...(msg.document ? { document: msg.document } : {}),
+            pictures: this.draftPictures.read(msg.pictures),
           });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
@@ -948,8 +971,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           const comment = state.comments.get(msg.commentId);
           if (!comment) throw new Error(`${msg.commentId} is not there anymore.`);
           const said = agentSaidOn(comment, threads.get(msg.commentId) ?? [], state);
-          let words = msg.body?.trim();
-          if (!words) {
+          let words = msg.body?.trim() ?? '';
+          const pictures = this.draftPictures.read(msg.pictures);
+          if (!words && pictures.length === 0) {
             // Only what the person saw is approved.
             if (said?.kind !== 'waits' || said.entryId !== msg.entryId) {
               throw new Error(
@@ -959,7 +983,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             words = approvalWords(said);
           }
           // It goes with everything else not sent yet, when the person sends (KF D87).
-          replyComment(root, actor, msg.commentId, words);
+          replyComment(root, actor, msg.commentId, words, { pictures });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;

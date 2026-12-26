@@ -4,16 +4,23 @@ import {
   type CommentDraft,
   type DocSnippetEditor,
   type LitPlace,
+  type PicturePlace,
+  PictureTray,
+  type PictureView,
+  WebviewPictureDesk,
   createDiscardPrompt,
   createDocSnippetEditor,
   drawChange,
   followColors,
   hasCalmLook,
+  hasDraftContent,
   hasDraftText,
   keepEditHistoryInTextFields,
   mergeDrafts,
   parseDrafts,
+  pictureRow,
 } from '@palimtex/webview-doc';
+import type { CommentPicture } from '@palimtex/core';
 import { drawAlsoChanges } from './also-changes.js';
 import {
   type CalmItem,
@@ -117,6 +124,7 @@ const REFUSED_WORDS: Record<string, string> = {
   delete: 'Not deleted.',
   restore: 'Not put back.',
   note: 'The note is not saved.',
+  reply: 'The reply is not saved.',
 };
 
 /** Messages of someone reading or typing: why something was refused stays on screen. */
@@ -141,6 +149,13 @@ const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
   'follow',
   'instead',
   'about',
+]);
+/** Boxes whose words become a comment or a reply, which take pictures. */
+const PICTURE_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
+  'reply',
+  'instruct',
+  'follow',
+  'instead',
 ]);
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card' | 'replyId'>) =>
   [e.mode, e.card, ...(e.replyId ? [e.replyId] : [])].join(':');
@@ -210,6 +225,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   // state and by the host (`sidebar.draftsChanged`), with the box that was open opened again.
   /** The box each draft was typed in, and when. */
   const draftBoxes = new Map<string, { box: OpenEditor; updatedAt: number }>();
+  /** The pictures added to each. */
+  const draftPictures = new Map<string, readonly CommentPicture[]>();
+  const pictureDesk = new WebviewPictureDesk((message) => vscode?.postMessage(message));
+  /** The tray of each box that is open, kept while the list is drawn anew around it. */
+  const trays = new Map<string, PictureTray>();
   /** The project the drafts are for (the list's project). */
   let draftsProject: string | null = null;
   const savedView = (vscode?.getState() ?? {}) as {
@@ -335,10 +355,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   top.className = 'ptx-sb-top';
   /** The To-dos page has the field a to-do is typed in there instead. */
   const todoField = todosPage
-    ? createTodoField((text, button) =>
+    ? createTodoField(pictureDesk, (text, pictures, button) =>
         requestOnce(
           'todo.add',
-          (requestId) => ({ type: 'todo.add', body: text, requestId }),
+          (requestId) => ({
+            type: 'todo.add',
+            body: text,
+            ...(pictures.length > 0 ? { pictures } : {}),
+            requestId,
+          }),
           button,
         ),
       )
@@ -490,14 +515,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return row;
   }
 
-  /** The drafts with words, as stored (the open box's marked). */
+  /** The drafts with words or pictures, as stored (the open box's marked). */
   function draftList(): CommentDraft<OpenEditor>[] {
     const list: CommentDraft<OpenEditor>[] = [];
     for (const [key, body] of drafts) {
       const kept = draftBoxes.get(key);
-      if (!kept || !hasDraftText(body)) continue;
+      const pictures = draftPictures.get(key);
+      if (!kept || !hasDraftContent({ body, pictures })) continue;
       const open = openEditor !== null && editorKey(openEditor) === key;
-      list.push({ anchor: kept.box, body, updatedAt: kept.updatedAt, ...(open ? { open } : {}) });
+      list.push({
+        anchor: kept.box,
+        body,
+        updatedAt: kept.updatedAt,
+        ...(pictures ? { pictures } : {}),
+        ...(open ? { open } : {}),
+      });
     }
     return list;
   }
@@ -515,6 +547,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       const key = editorKey(draft.anchor);
       drafts.set(key, draft.body);
       draftBoxes.set(key, { box: draft.anchor, updatedAt: draft.updatedAt });
+      if (draft.pictures) draftPictures.set(key, draft.pictures);
+      else draftPictures.delete(key);
       if (draft.open && !openEditor) {
         openEditor = draft.anchor;
         focusEditorKey = key;
@@ -532,6 +566,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (projectRoot !== draftsProject) {
       drafts.clear();
       draftBoxes.clear();
+      draftPictures.clear();
+      trays.clear();
       openEditor = null;
       mine = projectRoot === savedProject ? savedDrafts : [];
       // Later the host holds them: drafts thrown away since must not come back from here.
@@ -546,8 +582,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** The open box gone with what is in it, the list not drawn yet. */
   function dropEditor(): void {
     if (openEditor) {
-      drafts.delete(editorKey(openEditor));
-      draftBoxes.delete(editorKey(openEditor));
+      const key = editorKey(openEditor);
+      for (const kept of [drafts, draftBoxes, draftPictures, trays]) kept.delete(key);
     }
     openEditor = null;
     storeDrafts();
@@ -579,6 +615,46 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     render();
   }
 
+  /** The pictures of a box that is open or was: they are its draft's, as its words are. */
+  function picturesOf(editor: OpenEditor): PicturePlace {
+    const key = editorKey(editor);
+    return {
+      get: () => draftPictures.get(key) ?? [],
+      set: (pictures) => {
+        if (pictures.length > 0) draftPictures.set(key, pictures);
+        else draftPictures.delete(key);
+        drafts.set(key, drafts.get(key) ?? '');
+        draftBoxes.set(key, { box: editor, updatedAt: Date.now() });
+        storeDrafts();
+      },
+    };
+  }
+
+  /** The tray called `key`, in `box` as it is drawn now. */
+  function trayIn(box: HTMLElement, key: string, place: PicturePlace): PictureTray {
+    let tray = trays.get(key);
+    if (!tray) {
+      const field = `[data-editor-key="${CSS.escape(key)}"] textarea`;
+      tray = new PictureTray(
+        pictureDesk,
+        () => place,
+        () => body.querySelector<HTMLElement>(field),
+      );
+      trays.set(key, tray);
+    }
+    tray.takeFrom(box);
+    tray.refresh();
+    return tray;
+  }
+
+  /** The pictures of a comment or reply, small; one opens over the window. */
+  const drawAttached = (attached: readonly PictureView[]) =>
+    pictureRow(
+      attached,
+      ({ file }) => `${projectUri ?? ''}/${file}`,
+      ({ picture, label }) => vscode?.postMessage({ type: 'picture.open', picture, label }),
+    );
+
   /** The reply, edit or Add Comment box: Dictate, Cmd/Ctrl+Enter sends, Escape cancels. */
   function renderEditor(editor: OpenEditor, initial = ''): HTMLElement {
     const key = editorKey(editor);
@@ -608,10 +684,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       draftBoxes.set(key, { box: editor, updatedAt: Date.now() });
       storeDrafts();
     });
+    // A note kept in a PDF has words only.
+    const place = PICTURE_MODES.has(editor.mode) && !editor.pdfNote ? picturesOf(editor) : null;
+    const tray = place && trayIn(box, key, place);
+    const attached = () => place?.get() ?? [];
     // Escape or Cancel with typed words asks first (KF D21).
     const prompt = createDiscardPrompt();
     const changed = () =>
-      (hasDraftText(textarea.value) || editor.mode === 'about') && textarea.value !== initial;
+      attached().length > 0 ||
+      ((hasDraftText(textarea.value) || editor.mode === 'about') && textarea.value !== initial);
     const cancel = (then?: () => void) => {
       const and = (close: () => void) => () => {
         close();
@@ -642,12 +723,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         );
         return;
       }
-      if (!text) return;
+      const pictures = attached();
+      const withPictures = pictures.length > 0 ? { pictures } : {};
+      if (!text && pictures.length === 0) return;
       if (editor.mode === 'follow') {
         // The box stays until the change is in the paper: refused, the words are still here.
         const revisionId = editor.card.slice('revision:'.length);
         following = { box: key, request: `accept:${revisionId}`, failed: false };
-        acceptSuggestion(revisionId, { resolve: true, instruct: text }, submitBtn);
+        acceptSuggestion(revisionId, { resolve: true, instruct: text, ...withPictures }, submitBtn);
         return;
       }
       if (editor.mode === 'instead') {
@@ -660,7 +743,25 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             type: 'revision.rejectAndInstruct',
             revisionIds: groupOf(revisionId),
             instruct: text,
+            ...withPictures,
             ...(editor.commentId ? { commentId: editor.commentId } : {}),
+            requestId,
+          }),
+          submitBtn,
+        );
+        return;
+      }
+      if (pictures.length > 0) {
+        // The box stays until they are stored with the paper: refused, all of it is still here.
+        const request = `${editor.mode === 'instruct' ? 'answer' : 'reply'}:${editor.commentId}`;
+        following = { box: key, request, failed: false };
+        requestOnce(
+          request,
+          (requestId) => ({
+            type: editor.mode === 'instruct' ? 'agent.answer' : 'comment.reply',
+            commentId: editor.commentId,
+            body: text,
+            pictures,
             requestId,
           }),
           submitBtn,
@@ -690,18 +791,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     textarea.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
         ev.preventDefault();
-        submit();
+        send();
       } else if (ev.key === 'Escape') {
         ev.stopPropagation();
         cancel();
       }
     });
+    const send = () => (tray ? tray.whenReady(submit) : submit());
     const actions = document.createElement('div');
     actions.className = 'ptx-sb-actions';
     const submitBtn = document.createElement('button');
     submitBtn.className = 'primary';
     submitBtn.textContent = labels.submit;
-    submitBtn.addEventListener('click', submit);
+    submitBtn.addEventListener('click', send);
     const dictateBtn = document.createElement('button');
     dictateBtn.textContent = calm ? 'Dictate' : '🎙 Dictate';
     dictateBtn.title = 'Start OS dictation';
@@ -713,7 +815,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     cancelBtn.textContent = 'Cancel';
     cancelBtn.addEventListener('click', () => cancel());
     actions.append(submitBtn, ...(calm ? [cancelBtn, dictateBtn] : [dictateBtn, cancelBtn]));
-    box.append(textarea, actions, prompt.element);
+    box.append(textarea);
+    if (tray) {
+      // A line of its own: in the narrowest panel the others fill theirs.
+      const more = document.createElement('div');
+      more.className = 'ptx-sb-actions';
+      more.append(tray.button);
+      box.append(tray.element, more);
+    }
+    box.append(actions, prompt.element);
     return box;
   }
 
@@ -1050,6 +1160,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       resolveOnce(c, pdfNote, button);
       render(); // The card's own Resolve waits with it.
     },
+    pictures: drawAttached,
     waiting: (waitKey) => waiting.has(waitKey),
   });
 
@@ -1227,6 +1338,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       answering,
       place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
       ...(sentAt ? { sentAt } : {}),
+      ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
     });
     return card;
   }
@@ -1362,6 +1474,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       bodyEl.textContent = c.body;
       card.appendChild(bodyEl);
     }
+    if (c.attached) card.appendChild(drawAttached(c.attached));
 
     const meta = document.createElement('div');
     meta.className = 'ptx-sb-meta';
@@ -1570,7 +1683,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** Accept a suggestion (and those it goes together with) once, and what else goes with it. */
   function acceptSuggestion(
     revisionId: string,
-    also: { resolve?: true; instruct?: string } = {},
+    also: { resolve?: true; instruct?: string; pictures?: readonly CommentPicture[] } = {},
     button?: HTMLButtonElement,
   ): void {
     const revisionIds = groupOf(revisionId);
@@ -2451,6 +2564,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   function renderSendBox(s: SidebarSnapshot, panel: SendPanelState): HTMLElement {
     return renderSendPanel(s, panel, {
       changed: render,
+      tray: (box, key) =>
+        trayIn(box, key, {
+          // The list as it is by then: it can have been opened anew.
+          get: () => sendPanel?.pictures ?? [],
+          set: (pictures) => {
+            if (sendPanel) sendPanel.pictures = pictures;
+          },
+        }),
       send: (items, checks, button) => {
         sendFailed = false;
         const note = panel.note.trim();
@@ -2460,6 +2581,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             ...sendMessage(items, requestId),
             ...(checks.length > 0 ? { checks } : {}),
             ...(note ? { note } : {}),
+            ...(panel.pictures.length > 0 ? { pictures: panel.pictures } : {}),
             ...(panel.scope ? { document: panel.scope } : {}),
             // Where the list said it goes, though Settings may have changed since.
             ...(panel.to ? { to: panel.to } : {}),
@@ -3229,7 +3351,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   window.addEventListener('message', (ev: MessageEvent) => {
     const msg = ev.data as SidebarHostToWebviewMessage | undefined;
-    if (!msg) return;
+    if (!msg || pictureDesk.answered(msg)) return;
     if (msg.type === 'sidebar.drafts') {
       takeHostDrafts(msg.projectRoot, msg.drafts);
     } else if (msg.type === 'sidebar.snapshot') {
@@ -3277,11 +3399,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         calm && chat ? { ...to, chat } : to,
       );
       const [usual] = destinations;
+      if (!sendPanel) trays.delete('send:note');
       sendPanel = {
         scope: '',
         ...(msg.frontDocument ? { frontDocument: msg.frontDocument } : {}),
         unticked: new Set(),
         note: sendPanel?.note ?? '',
+        pictures: sendPanel?.pictures ?? [],
         destinations,
         ...(usual ? { to: usual.id } : {}),
         ...(usual?.chat ? { chat: usual.chat } : {}),

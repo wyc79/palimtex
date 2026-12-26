@@ -161,12 +161,27 @@ export {
   type ParameterPickerRequest,
 } from './parameter-picker.js';
 export {
+  PictureTray,
+  WebviewPictureDesk,
+  pastedFiles,
+  pictureRow,
+  showPictureLarge,
+  type PictureAddMessage,
+  type PictureAnswer,
+  type PictureDesk,
+  type PictureOpenMessage,
+  type PicturePlace,
+  type PictureSource,
+  type PictureView,
+} from './pictures.js';
+export {
   createDiscardPrompt,
   draftPreview,
   dropDraft,
   editHistoryCommand,
   findDraft,
   forgetSaved,
+  hasDraftContent,
   hasDraftText,
   keepEditHistoryInTextFields,
   markOpenDraft,

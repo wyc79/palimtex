@@ -130,6 +130,7 @@ import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-
 import { HandledRequests } from './request-ids.js';
 import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
+import { DraftPictures } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 
 export interface PdfViewHostCallbacks {
@@ -461,12 +462,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   });
 
   private readonly commentDrafts: CommentDraftStore;
+  /** The pictures in them. */
+  private readonly draftPictures: DraftPictures;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly callbacks: PdfViewHostCallbacks,
   ) {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
+    this.draftPictures = new DraftPictures(context);
   }
 
   // Comment drafts (KF D21): kept per PDF file for a PDF opened as one (from the Explorer), and
@@ -559,7 +563,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   <title>PalimTeX PDF View</title>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app"${this.draftPictures.attribute(webview)}></div>
   <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
@@ -1028,6 +1032,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       vscode.Uri.file(projectRoot),
       vscode.Uri.file(this.callbacks.resolveOutputDir(projectRoot)),
       ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
+      this.draftPictures.folder,
     ];
     const extraDir = extraFile ? path.dirname(extraFile) : undefined;
     if (extraDir && !roots.some((root) => isInsideDir(root.fsPath, extraDir))) {
@@ -1914,6 +1919,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         this.commentDrafts.set(msg.scope ?? this.draftScope(entry), msg.drafts);
         return;
       }
+      const pictureDone = this.draftPictures.handle(entry.panel.webview, msg, entry.projectRoot);
+      if (pictureDone) return pictureDone;
       if (msg.type === 'pdf.ready') this.postDrafts(entry, true);
       if (entry.readerMode && (await this.runReaderTurn(entry, msg))) return;
       try {
@@ -2179,6 +2186,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                   kind: 'prebuilt',
                   anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
                 },
+                pictures: this.draftPictures.read(msg.pictures),
               });
             } catch (error) {
               this.commentSaved(entry, msg.requestId, errorMessage(error));
@@ -2236,6 +2244,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               ...(place ? { place } : {}),
               page: msg.page,
               question: msg.question,
+              pictures: this.draftPictures.readThere(msg.pictures),
             });
             break;
           }
