@@ -1490,12 +1490,14 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }
   };
-  // The first use of a set-up project this session: its checkpoints, its folders, and its open
-  // comments back on their words where files changed while nothing kept them there (KF D120).
+  // The first use of a set-up project this session: its checkpoints, its folders, its open
+  // comments back on their words where files changed while nothing kept them there (KF D120), and
+  // a name that two computers have: their entries may have met while this was closed.
   const touchProject = (root: string): void => {
     checkpoints.touch(root);
     void layoutTidier.touch(root);
     void followFiles(root);
+    if (hasProjectConfig(root)) void tellOfSameName(root);
   };
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {

@@ -1654,6 +1654,27 @@ describe('a name that another computer has in the paper', () => {
     return root;
   }
 
+  it('two that met while the paper was closed: told as it opens, once, before anything is written', async () => {
+    const root = annsPaper();
+    const users = path.join(root, 'palimtex', 'history', 'users');
+    const [theirs] = fs.readdirSync(users) as [string];
+    fs.renameSync(path.join(users, theirs), path.join(root, theirs));
+    comment(root, 'On the laptop.');
+    fs.renameSync(path.join(root, theirs), path.join(users, theirs));
+    const written = () =>
+      fs.readdirSync(users).map((name) => fs.readFileSync(path.join(users, name), 'utf8').length);
+    const before = written();
+    const views = await openViews(root, textDocument(path.join(root, 'main.tex')));
+    await views.sidebar.send({ type: 'sidebar.ready' });
+    await vi.waitFor(() => expect(vscodeState.warnings).toHaveLength(1));
+    expect(vscodeState.warnings[0]).toMatch(
+      /^PalimTeX: Two computers write as “Ann” in this paper/,
+    );
+    expect(written()).toEqual(before);
+    await views.sidebar.send({ type: 'sidebar.refresh' });
+    expect(vscodeState.warnings).toHaveLength(1);
+  });
+
   it('typed in Suggesting and no other name chosen: Document View says why, and stores it once there is one', async () => {
     const root = annsPaper();
     const views = await openViews(root, textDocument(path.join(root, 'main.tex')));
