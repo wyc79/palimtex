@@ -602,12 +602,55 @@ describe("an agent's decision when the paper's settings cannot be read as they s
       const refused = cli(dir, ...command, ...AS_AGENT);
       expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_UNKNOWN');
       expect(refused.json.error?.message).toContain(
-        'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.',
+        'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or runs “palimtex agent-decisions allowed --human-confirm”.',
       );
     }
     expect(paperFiles(dir)).toEqual(now);
-    // As the sentence says.
+    // Written by hand it counts too, in a paper where nobody has chosen yet.
     write({ delegatedDecisions: 'allowed' });
+    data(cli(dir, 'batch', 'accept', batchId, ...AS_AGENT));
+    expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('KF-D146 v1: an older copy of the settings that says allowed, after a person turned it off', () => {
+    const { dir, batchId, ids } = paper();
+    const choose = (choice: string) =>
+      data(cli(dir, 'agent-decisions', choice, '--human-confirm', '--author', 'sam'));
+    expect(choose('allowed')).toEqual({ agentsMayDecide: true });
+    const older = fs.readFileSync(settingsFile(dir));
+    expect(choose('off')).toMatchObject({ agentsMayDecide: false });
+    fs.writeFileSync(settingsFile(dir), older);
+    const now = paperFiles(dir);
+    for (const command of [
+      ['batch', 'accept', batchId],
+      ['revisions', 'accept', ids[0]!],
+      ['revisions', 'reject', ids[1]!],
+    ]) {
+      const refused = cli(dir, ...command, ...AS_AGENT);
+      expect([refused.status, refused.json.error?.code]).toEqual([
+        2,
+        'DELEGATED_DECISIONS_UNKNOWN',
+      ]);
+      expect(refused.json.error?.message).toMatch(
+        /its settings \(palimtex\/config\.json\) say “allowed”, but by its history they were turned off \(last set to Off by sam on \d{4}-\d\d-\d\d at \d\d:\d\d\)\. Nothing was changed: sam decides in the review sidebar, or with --human-confirm\. The settings can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX\. To let agents decide again, a person chooses Allowed/,
+      );
+    }
+    expect(paperFiles(dir)).toEqual(now);
+    expect(data(cli(dir, 'agent-decisions'))).toMatchObject({
+      agentsMayDecide: false,
+      lastSetTo: 'off',
+      by: 'sam',
+    });
+    // Neither does the agent choose, nor anybody without saying that they are a person.
+    for (const [options, code] of [
+      [AS_AGENT.slice(0, 4), 'people_only'],
+      [[], 'HUMAN_CONFIRM_REQUIRED'],
+    ] as const) {
+      const refused = cli(dir, 'agent-decisions', 'allowed', ...options);
+      expect([refused.status, refused.json.error?.code]).toEqual([2, code]);
+    }
+    expect(data(cli(dir, 'agent-decisions')).agentsMayDecide).toBe(false);
+    expect(choose('allowed')).toEqual({ agentsMayDecide: true });
     data(cli(dir, 'batch', 'accept', batchId, ...AS_AGENT));
     expect(read(dir, INTRO)).toContain('direct human approval');
   });

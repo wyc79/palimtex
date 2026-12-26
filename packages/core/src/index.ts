@@ -209,6 +209,7 @@ export {
   updateLayoutSettings,
   delegatedDecisionRule,
   readDecisionRule,
+  lastDecisionChoice,
   settingsNotMadeAgain,
   updateNotesDir,
   reviewSettings,
@@ -508,6 +509,7 @@ export {
   decisionActorProblem,
   describeActor,
   describeDecision,
+  describeLastChoice,
   isDelegatedActor,
   NOTE_MARKER_HINT,
   TODO_TYPES,
@@ -677,6 +679,8 @@ export {
 export { putKeptTextBack, type KeptTextPutBack } from './transactions/put-back.js';
 export { recoverAccept, type AcceptRecovered } from './transactions/left-standing.js';
 export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
+export { type AgentDecisions, type DecisionChoice } from './events/decision-choices.js';
+export { decisionRuleProblem } from './revisions/decisions.js';
 export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
 export {
   recoverIncompleteTransaction,

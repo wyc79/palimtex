@@ -29,6 +29,9 @@ import { plural } from '../util/format.js';
 import { heldForMinutes, takeLockFile } from '../util/lock-file.js';
 import { isProcessAlive } from '../util/program.js';
 import { computerName } from '../util/this-computer.js';
+// Called only at run time, so this import cycle with the project's settings is safe.
+import { statedDecisionRule } from '../project/index.js';
+import { AGENT_DECISIONS_SET, foundChoice } from './decision-choices.js';
 import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
   type IdKind,
@@ -108,7 +111,8 @@ export type EventType =
   | 'agent.request_answered'
   | 'agent.check_answered'
   | 'writer.started'
-  | 'writer.named';
+  | 'writer.named'
+  | typeof AGENT_DECISIONS_SET;
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -1433,11 +1437,18 @@ export function readState(root: string, log: StateOf = readEvents(root)): Projec
 }
 
 const OF_THE_FILE: ReadonlySet<string> = new Set(['writer.started', 'writer.named']);
+/** Read by themselves, not into the state (`decision-choices.ts`). */
+const OF_THE_SETTINGS: ReadonlySet<string> = new Set([AGENT_DECISIONS_SET]);
 
 /** Whether this version knows an entry's type; a newer one may write others. */
 export function knowsEventType(type: string): boolean {
   // `review.*` are entries of an older kind, kept as evidence; `writer.*` are of a file itself.
-  return type in REDUCERS || type.startsWith('review.') || OF_THE_FILE.has(type);
+  return (
+    type in REDUCERS ||
+    type.startsWith('review.') ||
+    OF_THE_FILE.has(type) ||
+    OF_THE_SETTINGS.has(type)
+  );
 }
 
 /** Comments and suggestions are counted together: a person's number 12 is one thing. */
@@ -1622,6 +1633,7 @@ export function transact(
         if (drafts.length === 0) return [];
         const named =
           drafts[0]!.type === 'writer.named' ? undefined : namedBefore(root, actor, files, opts);
+        const found = foundChoice(events, drafts, () => statedDecisionRule(root));
         const streamId = streamOfCode(writer.code);
         written = fileOfStream(streamId);
         before = files.find(({ name }) => name === written)?.entries ?? [];
@@ -1633,6 +1645,7 @@ export function transact(
         const entries = [
           ...(writer.isNew ? [startOfFile(writer, dated(drafts[0]!.at))] : []),
           ...(named ? [entryOf({ type: 'writer.named', payload: { ...named } }, dated())] : []),
+          ...(found ? [entryOf(found, dated())] : []),
           ...drafts.map(({ payload, ...draft }) =>
             entryOf(
               { ...draft, payload: withOthersStored(payload, state, writer.code) },

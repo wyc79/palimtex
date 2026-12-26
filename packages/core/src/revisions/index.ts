@@ -135,6 +135,7 @@ export {
   decisionActorProblem,
   describeActor,
   describeDecision,
+  describeLastChoice,
   isDelegatedActor,
 } from './decisions.js';
 export {

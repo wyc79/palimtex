@@ -1,8 +1,16 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { withEventLock } from '../events/index.js';
+import { type EventActor, withEventLock } from '../events/index.js';
+import {
+  type AgentDecisions,
+  type DecisionChoice,
+  lastChoice,
+  recordChoice,
+} from '../events/decision-choices.js';
 import { recallCleanup, startMemory } from '../events/memory.js';
+import { nameHere } from '../events/names.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { runFileSteps } from '../util/file-steps.js';
 import { errorMessage, listed } from '../util/format.js';
@@ -46,7 +54,8 @@ export type ProjectErrorCode =
   | 'invalid_config'
   | 'invalid_roots'
   | 'project_not_found'
-  | 'file_not_readable';
+  | 'file_not_readable'
+  | 'people_only';
 
 export class ProjectError extends Error {
   readonly code: ProjectErrorCode;
@@ -193,9 +202,12 @@ const DEFAULT_REVIEW: ReviewSettings = { delegatedDecisions: 'allowed' };
 /**
  * Why the settings of a paper that has a history do not say whether agents may decide: the file
  * cannot be opened, is no settings (cut short, say), is gone, has another word there, or says
- * nothing where it was `off` when last seen here, as a copy from before does.
+ * nothing where it was `off` when last seen here or last chosen, as a copy from before does. Or it
+ * allows agents, but the history has it that they were turned off last (`last-off`), or a part of
+ * the history is away in which that could be (`history-away`).
  */
-export type DecisionRuleProblem = 'unreadable' | 'damaged' | 'gone' | 'not-understood' | 'older';
+export type DecisionRuleProblem =
+  'unreadable' | 'damaged' | 'gone' | 'not-understood' | 'older' | 'last-off' | 'history-away';
 export type DelegatedDecisionRule = ReviewSettings['delegatedDecisions'] | DecisionRuleProblem;
 
 /** Every name PalimTeX knows inside `review`: another one there may be this rule, misspelt. */
@@ -313,6 +325,10 @@ export interface DecisionRule {
   others?: string[];
   /** Nobody turned it off here, PalimTeX did: it made lost settings again, or merged a folder. */
   byPalimtex?: OffByPalimtex;
+  /** The last choice in the history, where the settings say something else, or where it is unsure. */
+  last?: DecisionChoice;
+  /** Under `last-off`: the settings allow agents in so many words, and do not just say nothing. */
+  stated?: 'allowed';
 }
 
 export function readDecisionRule(root: string): DecisionRule {
@@ -339,7 +355,9 @@ export function readDecisionRule(root: string): DecisionRule {
   if (rule === 'off') {
     noteDecisionRule(absRoot, rule);
     const byPalimtex = offByPalimtex(absRoot);
-    return { rule, ...inTheWay, ...(byPalimtex ? { byPalimtex } : {}) };
+    if (byPalimtex) return { rule, ...inTheWay, byPalimtex };
+    const { last } = lastChoice(absRoot, projectIdOf(config));
+    return { rule, ...inTheWay, ...(last?.rule === 'allowed' ? { last } : {}) };
   }
   // Once agents are allowed in so many words, another setting that says "off" is about itself.
   const unsure = rule === 'allowed' ? [] : others;
@@ -353,11 +371,50 @@ export function readDecisionRule(root: string): DecisionRule {
       ...(unsure.length > 0 ? { others: unsure.map(({ shown }) => shown) } : {}),
     };
   }
+  // The settings can be an older copy, or changed outside PalimTeX: the stricter of the two holds.
+  const { last, isUnsure } = lastChoice(absRoot, projectIdOf(config));
+  const isNotedOff = fs.existsSync(decisionsOffNote(absRoot));
+  if (last?.rule === 'off') {
+    if (rule === 'allowed') return { rule: 'last-off', stated: rule, last };
+    return { rule: isNotedOff ? 'older' : 'last-off', last };
+  }
+  // A paper in which nobody ever chose has nothing that could be missing.
+  if (isUnsure && (last || rule === 'allowed')) {
+    return { rule: 'history-away', ...(last ? { last } : {}) };
+  }
   if (rule === 'allowed') {
     noteDecisionRule(absRoot, rule);
     return { rule };
   }
-  return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : { rule: 'allowed' };
+  return isNotedOff ? inHistory('older') : { rule: 'allowed' };
+}
+
+const projectIdOf = ({ projectId }: Record<string, unknown>): string | undefined =>
+  typeof projectId === 'string' ? projectId : undefined;
+
+/** What a person chose last in this paper, as far as its history tells here. */
+export const lastDecisionChoice = (root: string): DecisionChoice | undefined =>
+  lastChoice(path.resolve(root)).last;
+
+/**
+ * What a paper's settings say of agents' decisions in so many words, for its history to have it
+ * too (`foundChoice`): undefined where they say nothing, where that is in doubt, or where PalimTeX
+ * turned them off by itself.
+ */
+export function statedDecisionRule(root: string): AgentDecisions | undefined {
+  const absRoot = path.resolve(root);
+  let config: unknown;
+  try {
+    config = JSON.parse(fs.readFileSync(path.join(absRoot, 'palimtex', 'config.json'), 'utf8'));
+  } catch {
+    return undefined;
+  }
+  if (!isObject(config) || !isObject(config.review)) return undefined;
+  const rule = config.review.delegatedDecisions;
+  if (rule === 'off') return offByPalimtex(absRoot) ? undefined : rule;
+  if (rule !== 'allowed') return undefined;
+  const { inItsPlace, alike } = ruleDoubts(config);
+  return inItsPlace || alike.length > 0 ? undefined : rule;
 }
 
 /**
@@ -494,14 +551,26 @@ export function updateNotesDir(root: string, folder: string): string | undefined
  * Change a project's review settings (people do, on the Settings page or in the config). Allowing
  * agents takes those entries out of the settings that `removing` names, each as `readDecisionRule`
  * says it is `inTheWay` and as the person was told: one they were not told of stays, and agents
- * then still decide nothing. All else in the file stays as and where it is.
+ * then still decide nothing. All else in the file stays as and where it is. The choice is also an
+ * entry of the history, by the person who made it (`by`; the one on this computer).
  */
 export function updateReviewSettings(
   root: string,
   settings: Partial<ReviewSettings>,
-  { removing = [] }: { removing?: readonly string[] } = {},
+  { removing = [], by }: { removing?: readonly string[]; by?: EventActor } = {},
 ): ReviewSettings {
   const absRoot = path.resolve(root);
+  const person: EventActor = by ?? { kind: 'human', name: nameHere(absRoot) };
+  if (person.kind !== 'human') {
+    throw new ProjectError(
+      'people_only',
+      'Only a person can choose whether agents may decide in this paper. Nothing was changed.',
+      [],
+      EXIT_CODES.VALIDATION,
+    );
+  }
+  // Before the settings are changed for a choice that could not be written into the history.
+  if (settings.delegatedDecisions) assertNameIsFree(absRoot, person);
   return withEventLock(
     absRoot,
     () => {
@@ -532,11 +601,17 @@ export function updateReviewSettings(
           EXIT_CODES.VALIDATION,
         );
       }
+      const { delegatedDecisions: chosen } = settings;
+      const record = (rule: AgentDecisions) =>
+        recordChoice(absRoot, person, rule, projectIdOf(config));
+      // Whatever keeps the second of the two from being written, the stricter one is there.
+      if (chosen === 'allowed') record(chosen);
       writeConfigAtomic(path.join(absRoot, 'palimtex', 'config.json'), {
         ...without(config, false),
         review: next,
       } as unknown as PalimtexConfig);
       noteDecisionRule(absRoot, next.delegatedDecisions, 'person');
+      if (chosen === 'off') record(chosen);
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },

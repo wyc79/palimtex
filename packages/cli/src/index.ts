@@ -156,6 +156,9 @@ import {
   placeComments,
   proposeRevisions,
   readCurrentState,
+  decisionRuleProblem,
+  readDecisionRule,
+  updateReviewSettings,
   KEPT_TEXT_WORDS,
   type KeptText,
   keptTextDiff,
@@ -315,11 +318,11 @@ Who decides:
               --actor-kind agent --author <agent> --on-behalf-of <person>
               --instruction "<what they asked, quoted exactly>"
               Recorded as the agent on behalf of the person, with the quote. Refused
-              without both, and when the project's palimtex/config.json has
-              "review": {"delegatedDecisions": "off"} or cannot be read as it stands. To
-              let agents decide again, a person chooses Allowed under Agents’ Decisions in
-              PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" }
-              in that file.
+              without both, and when the project has turned that off (Agents’ Decisions in
+              PalimTeX’s Settings, "review": {"delegatedDecisions": "off"} in
+              palimtex/config.json) or its settings cannot be read as they stand. To let
+              agents decide again, a person chooses Allowed there, or runs
+              palimtex agent-decisions allowed --human-confirm.
 `;
 
 interface DecisionCommandOptions {
@@ -1158,6 +1161,46 @@ export function createProgram(): Command {
           ...(problem ? { nameProblem: { ...problem, say: describeNameProblem(problem) } } : {}),
         };
       }),
+    );
+
+  program
+    .command('agent-decisions [choice]')
+    .description(
+      'Whether agents may accept, reject and close suggestions in this paper when a person tells them to, and why not; with allowed or off, a person’s choice (--human-confirm)',
+    )
+    .option('--human-confirm', "The person's own confirmation", false)
+    .option('--author <name>', PERSON)
+    .option('--actor-kind <kind>', 'human only: an agent cannot choose it', 'human')
+    .action(
+      (
+        choice: string | undefined,
+        opts: { humanConfirm: boolean; author?: string; actorKind: string },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (choice !== undefined) {
+            if (choice !== 'allowed' && choice !== 'off') {
+              throw new CliError('INVALID_OPTIONS', `Choose allowed or off, not ${choice}.`);
+            }
+            const person = by(root, opts);
+            if (person.kind === 'human' && !opts.humanConfirm) {
+              throw new CliError(
+                'HUMAN_CONFIRM_REQUIRED',
+                'Whether agents may decide is a person’s choice: they pass --human-confirm. Nothing was changed.',
+              );
+            }
+            updateReviewSettings(root, { delegatedDecisions: choice }, { by: person });
+          }
+          const read = readDecisionRule(root);
+          const { rule, last, inTheWay } = read;
+          const problem = decisionRuleProblem(read, 'the person');
+          return {
+            agentsMayDecide: rule === 'allowed',
+            ...(problem ? { why: problem.message } : {}),
+            ...(last ? { lastSetTo: last.rule, by: last.by ?? null, at: last.at } : {}),
+            ...(inTheWay ? { inTheWay } : {}),
+          };
+        }),
     );
 
   // 2. status

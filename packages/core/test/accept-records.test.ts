@@ -1047,6 +1047,30 @@ describe('KF-D147 a record nobody can tell is the latest one', () => {
     expect(paperFiles(dir)).toEqual(before);
   });
 
+  it('v13: set aside once, what the person left of it since is not taken out by the same record', () => {
+    const { dir } = newPaper();
+    const before = read(dir, INTRO);
+    const both = proposeRevisions(dir, SECOND_AGENT, {
+      revisions: [
+        {
+          sourceOps: [
+            replaceOp(dir, INTRO, 'explicit human approval', 'direct human approval'),
+            replaceOp(dir, METHODS, 'byte-exact', 'exact'),
+          ],
+          explanation: 'Both places',
+        },
+      ],
+    }).revisions[0]!.revisionId;
+    stopAccept(dir, [both], 'sources_applied');
+    const older = copyState(dir);
+    typeIn(dir, INTRO, 'Written since.');
+    recoverLeavingAlone(dir, 'files-changed-since');
+    // They took it out of one file by hand, and left it in the other.
+    fs.writeFileSync(path.join(dir, INTRO), before);
+    putStateBack(dir, older);
+    expect(recoverLeavingAlone(dir, 'may-be-older').leftStanding).toEqual([METHODS]);
+  });
+
   it('keeps the two texts once, however often the older copy comes back', async () => {
     const { dir, ids } = newPaper();
     const before = read(dir, INTRO);
@@ -2552,10 +2576,7 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
     const { dir, ids } = newPaper();
     const settings = fs.readFileSync(settingsFile(dir));
     updateReviewSettings(dir, { delegatedDecisions: 'off' });
-    fs.writeFileSync(
-      settingsFile(dir),
-      fs.readFileSync(settingsFile(dir), 'utf8').replace('"off"', '"allowed"'),
-    );
+    updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
     ensureProjectIdentity(dir);
     fs.writeFileSync(settingsFile(dir), settings);
     expect(acceptRevisions(dir, DELEGATED, [ids[0]!]).acceptedRevisionIds).toEqual([ids[0]!]);
@@ -2624,7 +2645,7 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
       '("delegatedDecisions": "no" in "review")',
     );
     const turnedOn =
-      'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.';
+      'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or runs “palimtex agent-decisions allowed --human-confirm”.';
     for (const what of [
       'a word it does not know',
       '"review": "off" written by hand',
