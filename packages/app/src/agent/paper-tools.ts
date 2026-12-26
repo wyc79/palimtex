@@ -32,6 +32,7 @@ import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
 import { checkNames, wordsOf } from './real-names.js';
+import { CITES, citesOptions, createReferenceTools, referencePdfs } from './reference-tools.js';
 import { runCommandTool, type RunCommandOptions } from './run-command.js';
 import {
   AGENT_NAME,
@@ -162,7 +163,10 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
           }
           // Everything it names in what it records for the person has to be there (KF D113).
           if (review === 'needed') {
-            await checkNames(root, wordsOf(args, asWritten, maybeNew), projectFiles);
+            await checkNames(root, wordsOf(args, asWritten, maybeNew), async () => [
+              ...(await projectFiles()),
+              ...referencePdfs(root),
+            ]);
           }
           return definition.run(args, signal, person);
         },
@@ -378,7 +382,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'add_comment',
       review: 'needed',
-      asWritten: ['file', 'quote', 'todo'],
+      asWritten: ['file', 'quote', 'todo', 'cites'],
       notable: true,
       description:
         'Put a comment on words of a .tex or .bib file, for a question or something the author should look at.',
@@ -393,6 +397,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             description:
               'Suggest it as a task for the author: check a fact, add evidence, or write something',
           },
+          cites: CITES,
         },
         ['file', 'quote', 'comment'],
       ),
@@ -409,6 +414,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             `--quote=${requiredText(args, 'quote')}`,
             `--body=${comment}`,
             ...todo,
+            ...citesOptions(args.cites),
             ...asAgent(),
           ],
           signal,
@@ -629,6 +635,11 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       },
     },
     runCommandTool({ ...options.commands, root, readPaper: options.readPaper, projectFiles }),
+    ...createReferenceTools(async <T>(args: string[], signal: AbortSignal) => {
+      const result = await palimtex(args, signal);
+      if (!result.ok) throw new ToolProblem(result.error.message);
+      return JSON.parse(hidePaths(JSON.stringify(result.data))) as T;
+    }),
   ];
 
   const suggestedBy = (revisionId: string): string | undefined => {
