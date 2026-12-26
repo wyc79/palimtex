@@ -1567,7 +1567,14 @@ function buildProposedDrafts(
     });
   }
 
-  refuseSameWords(root, state, actor, revisions, replaces);
+  const { unsavedTexts } = input;
+  const [savedOf, textNow] = [textReader(root), textReader(root, unsavedTexts)];
+  /** Some are recorded in the saved file and some in what is typed since: all in that text. */
+  const asShown = (list: readonly Revision[]): Revision[] =>
+    unsavedTexts
+      ? list.map((rev) => ({ ...rev, sourceOps: inOneText(rev.sourceOps, savedOf, textNow) }))
+      : [...list];
+  refuseSameWords(root, state, actor, asShown(revisions), replaces, textNow);
 
   const batchIdsSet = new Set(revisions.map((r) => r.revisionId));
   for (const rev of revisions) {
@@ -1596,10 +1603,14 @@ function buildProposedDrafts(
     status: 'open',
     revisionIds: [],
   };
-  noteWriters(root, state, actor, { batch, revisions }, replaces);
+  noteWriters(state, actor, { batch, revisions }, replaces, (ops) =>
+    inOneText(ops, savedOf, textNow),
+  );
   if (actor.kind === 'agent') {
-    const waiting = ownWaitingIn(state, actor, roundId, replaces);
-    tieFormatChanges(batchId, revisions, waiting, textReader(root), paperFilesOf(root));
+    const waiting = asShown(ownWaitingIn(state, actor, roundId, replaces));
+    const shown = asShown(revisions);
+    tieFormatChanges(batchId, shown, waiting, textNow, paperFilesOf(root));
+    shown.forEach(({ groupId }, i) => (revisions[i]!.groupId = groupId));
   }
 
   const drafts: EventDraft[] = [
@@ -1639,31 +1650,29 @@ export function ownWaitingIn(
 /**
  * Say whose each word is of new suggestions that take the place of others (KF D132): what an agent
  * or a person had written there stays theirs. One a person made of an agent's is still the
- * agent's suggestion while it has words of the agent.
+ * agent's suggestion while it has words of the agent. `placed`: the edits, old and new, in the one
+ * text they are compared in.
  */
 function noteWriters(
-  root: string,
   state: ProjectedState,
   actor: EventActor,
   { batch, revisions }: { batch: RevisionBatch; revisions: readonly Revision[] },
   replaces: readonly string[],
+  placed: (ops: readonly SourceOp[]) => SourceOp[],
 ): void {
-  const textOf = textReader(root);
   const before = replaces.flatMap((id) => {
     const rev = state.revisions.get(id);
     return rev ? [{ rev, batch: state.batches.get(rev.batchId) }] : [];
   });
   if (before.length === 0) return;
   const old = before.flatMap(({ rev, batch: of }): WrittenEdit[] => {
-    const fit = fitRevisionOps(rev.sourceOps, textOf);
-    return writtenEdits(rev, of).map((edit, i) =>
-      'ops' in fit ? { ...edit, op: fit.ops[i]! } : edit,
-    );
+    const ops = placed(rev.sourceOps);
+    return writtenEdits(rev, of).map((edit, i) => ({ ...edit, op: ops[i]! }));
   });
   const writers = [...before.flatMap(({ rev, batch: of }) => writersOf(rev, of)), actor];
   const edits = editsAfter(
     old,
-    revisions.flatMap((rev) => rev.sourceOps),
+    revisions.flatMap((rev) => placed(rev.sourceOps)),
     { kind: actor.kind, name: actor.name },
   );
   let next = 0;
@@ -1729,16 +1738,46 @@ export function refuseAddedNoteMarkers(ops: readonly SourceOp[]): void {
 const isSameWords = (a: SourceOp, b: SourceOp): boolean =>
   toPosix(a.relPath) === toPosix(b.relPath) && isOnSameWords(a, b);
 
-/** A project's files as text, each read once; undefined for one that is not there. */
-function textReader(root: string): (relPath: string) => string | undefined {
-  const texts = new Map<string, string | undefined>();
+/**
+ * A project's files as text, each read once; undefined for one that is not there. `unsavedTexts`:
+ * what editors hold of them, in place of what is saved.
+ */
+function textReader(
+  root: string,
+  unsavedTexts: UnsavedTexts = {},
+): (relPath: string) => string | undefined {
+  const texts = new Map<string, string | undefined>(
+    Object.entries(unsavedTexts).map(([relPath, text]) => [toPosix(relPath), text]),
+  );
   return (relPath) => {
-    if (!texts.has(relPath)) {
-      const abs = resolveInsideRoot(root, relPath);
-      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
+    const rel = toPosix(relPath);
+    if (!texts.has(rel)) {
+      const abs = resolveInsideRoot(root, rel);
+      texts.set(rel, fs.existsSync(abs) ? readPaperText(abs) : undefined);
     }
-    return texts.get(relPath);
+    return texts.get(rel);
   };
+}
+
+type TextOf = ReturnType<typeof textReader>;
+
+/**
+ * `ops` in the one text they are compared in (`textOf`), wherever each is recorded: one made on the
+ * saved file (`savedOf`) is moved by exactly what the two texts differ in, another is looked for.
+ * One whose words are not there stays as it is.
+ */
+function inOneText(ops: readonly SourceOp[], savedOf: TextOf, textOf: TextOf): SourceOp[] {
+  return ops.map((op) => {
+    const [saved, now] = [savedOf(op.relPath), textOf(op.relPath)];
+    if (saved !== undefined && now !== undefined && saved !== now) {
+      const here = validateOp(now, op);
+      if (here.ok && !here.stale) return op;
+      const moved = validateOp(saved, op).ok ? opsAfter([op], saved, now) : undefined;
+      if (moved) return moved[0]!;
+    }
+    const fit = fitRevisionOps([op], textOf);
+    return 'ops' in fit ? fit.ops[0]! : op;
+  });
 }
 
 /**
@@ -1754,13 +1793,14 @@ export function ownSuggestionsOn(
   textOf: (relPath: string) => string | undefined = textReader(root),
 ): string[] {
   const files = new Set(ops.map((op) => toPosix(op.relPath)));
+  const savedOf = textReader(root);
   return [...state.revisions.values()]
     .filter((rev) => {
       if (!isChangingRevision(rev)) return false;
       if (!isSameWriter(batchWriter(state.batches.get(rev.batchId)), writer)) return false;
       if (!rev.sourceOps.some((op) => files.has(toPosix(op.relPath)))) return false;
       // One whose words are gone, or are only there after another's, holds none of these.
-      const fit = fitRevisionOps(rev.sourceOps, textOf);
+      const fit = fitRevisionOps(inOneText(rev.sourceOps, savedOf, textOf), textOf);
       return 'ops' in fit && fit.ops.some((op) => ops.some((other) => isSameWords(op, other)));
     })
     .map((rev) => rev.revisionId);
@@ -2141,6 +2181,7 @@ export function amendPendingRevision(
     reason?: string;
     /** Whether `explanation` is a note in the person's own words; as it was when not given. */
     isNote?: boolean;
+    /** As in `ProposeRevisionsInput`; the ops may also be as they are recorded. */
     unsavedTexts?: UnsavedTexts;
   },
 ): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
@@ -2161,6 +2202,10 @@ export function amendPendingRevision(
 
     const oldBatch = state.batches.get(oldRev.batchId);
     const at = new Date().toISOString();
+    const { unsavedTexts } = input;
+    const sourceOps = unsavedTexts
+      ? inOneText(input.sourceOps, textReader(root), textReader(root, unsavedTexts))
+      : input.sourceOps;
     const built = buildProposedDrafts(
       root,
       actor,
@@ -2172,14 +2217,14 @@ export function amendPendingRevision(
         agentName: oldBatch?.provenance.agentName,
         sessionId: oldBatch?.provenance.sessionId,
         instruction: oldBatch?.provenance.instruction,
-        unsavedTexts: input.unsavedTexts,
+        unsavedTexts,
         revisions: [
           {
             commentIds: [...oldRev.commentIds],
             ...(oldRev.groupId ? { groupId: oldRev.groupId } : {}),
             dependsOnRevisionIds: [...oldRev.dependsOnRevisionIds],
             citedHistoryIds: [...oldRev.citedHistoryIds],
-            sourceOps: input.sourceOps,
+            sourceOps,
             assetOps: [...oldRev.assetOps],
             explanation: input.explanation?.trim() || oldRev.explanation || `Amended ${revisionId}`,
             ...(input.isNote
@@ -2221,13 +2266,15 @@ export function amendPendingRevision(
 /**
  * What a person says a change of their own is for (0.2 plan, A note on one's own change), for
  * whoever decides on it and an agent that checks it: kept as its explanation, in their words
- * (`noteBy`). An empty one takes the note away. The change waits as before, under a new number.
+ * (`noteBy`). An empty one takes the note away. The change waits as before, under a new number;
+ * `unsavedTexts`: also one on words that are not saved yet.
  */
 export function noteRevision(
   root: string,
   actor: EventActor,
   revisionId: string,
   note: string,
+  { unsavedTexts }: { unsavedTexts?: UnsavedTexts } = {},
 ): Revision {
   const state = readCurrentState(root);
   const revision = state.revisions.get(revisionId);
@@ -2245,6 +2292,7 @@ export function noteRevision(
     explanation: text || `Suggested change in ${listed(filesOf(revision))}`,
     isNote: text !== '',
     reason: text ? 'Said what it is for' : 'Took the note away',
+    unsavedTexts,
   }).revision;
 }
 

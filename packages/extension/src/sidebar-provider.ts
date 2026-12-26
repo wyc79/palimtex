@@ -849,7 +849,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'revision.note': {
-          const { revisionId } = noteRevision(root, actor, msg.revisionId, msg.note);
+          const { revisionId } = noteRevision(root, actor, msg.revisionId, msg.note, {
+            unsavedTexts: unsavedTextsOf(root),
+          });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           // It has a new number: its card stays the one that is open.

@@ -1523,6 +1523,75 @@ describe('the extension on the app layer', () => {
       await services.documents.revert(doc);
     }, 60_000);
 
+    it('KF-D136 v18: another text put into the file and not saved yet, as Put This Text Back does: what waits is judged in it', async () => {
+      const name = 'put-back.tex';
+      const { doc, shown, sync, suggest, comment, keptOn, status } = await typedIn(name);
+      const { created } = await sync(suggest(last(shown, 'timer'), 'timer', 'clock'));
+      const { revisionId } = created[0]!;
+      const { id: commentId } = await comment(shown.indexOf('Nobody'), 'Nobody');
+      /** As Source sends a whole other text. */
+      const put = async (text: string) => {
+        const change = new WorkspaceEdit();
+        const end = doc.positionAt(doc.getText().length);
+        change.replace(doc.uri, new Range(new Position(0, 0), end), text);
+        await services.documents.applyEdit(change);
+        expect(doc.getText()).toBe(text);
+      };
+      const look = () => checkRevisionsAgainstDisk(folder);
+
+      // A paragraph more, with the same word in it: both are on their own words after the save.
+      const longer = `The timer was new then.\n\n${START}`;
+      await put(longer);
+      look();
+      expect(status(revisionId)).toBe('pending');
+      expect(() =>
+        acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [revisionId]),
+      ).toThrow(/not saved/);
+      await services.documents.save(doc);
+      const [op] = readCurrentState(folder).revisions.get(revisionId)!.sourceOps;
+      expect([status(revisionId), op!.from]).toEqual(['pending', last(longer, 'timer')]);
+      expect(keptOn(commentId!)).toEqual([longer.indexOf('Nobody'), 'Nobody']);
+
+      // Without its sentence it is marked, before the save too; taken back, it waits again.
+      const shorter = longer.replace(/The timer was red.*\n/, 'It was red.\n');
+      await put(shorter);
+      await vi.waitFor(() => expect(status(revisionId)).toBe('conflicting'), 10_000);
+      await put(longer);
+      await vi.waitFor(() => expect(status(revisionId)).toBe('pending'), 10_000);
+      await put(shorter);
+      await services.documents.save(doc);
+      look();
+      expect(status(revisionId)).toBe('conflicting');
+      await put(longer);
+      await services.documents.save(doc);
+      expect(status(revisionId)).toBe('pending');
+      acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [revisionId]);
+      const at = last(longer, 'timer');
+      expect(read(name)).toBe(`${longer.slice(0, at)}clock${longer.slice(at + 5)}`);
+    }, 60_000);
+
+    it('KF-D136 v19: a note on a change of one’s own is written on its card, its words not saved yet', async () => {
+      const name = 'noted.tex';
+      const { shown, sync, suggest, doc } = await typedIn(name, ['cold', 'very cold']);
+      const { created } = await sync(suggest(last(shown, 'very'), 'very', 'rather'));
+      const id = await workbench.request<string>(HostMethods.resolveView, {
+        viewId: 'palimtex.reviewSidebar',
+      });
+      const { revisionId } = created[0]!;
+      const before = said();
+      const message = { type: 'revision.note', revisionId, note: 'Milder.', requestId: 'note-1' };
+      workbench.notify(HostMethods.webviewMessage, { id, message });
+      const noted = () =>
+        [...readCurrentState(folder).revisions.values()].find(
+          (rev) => rev.explanation === 'Milder.',
+        );
+      await vi.waitFor(() => expect(noted()).toBeDefined(), 10_000);
+      expect([noted()!.status, said()]).toEqual(['pending', before]);
+      await services.documents.save(doc);
+      const [op] = noted()!.sourceOps;
+      expect([noted()!.status, op!.from]).toEqual(['pending', last(shown, 'very')]);
+    }, 60_000);
+
     it('KF-D135 v10: the review list has the comment on its words, not as one whose words are gone', async () => {
       const name = 'listed.tex';
       const { shown, comment, doc } = await typedIn(name, ['cold', 'cold as a stone']);

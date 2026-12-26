@@ -941,6 +941,55 @@ describe('made on text an editor holds and has not saved (KF-D135, KF-D136)', ()
     }
   });
 
+  it('KF-D136 v16: a note goes on a change of one’s own, also on words not saved yet', () => {
+    for (const [where, shown, words, nth] of cases) {
+      const { dir, suggest, revision, save, onDisk } = paper(SAVED, shown);
+      const from = placeOf(shown, words, nth);
+      const id = suggest(from, from + words.length, 'blue');
+      const { sourceOps } = revision(id);
+      const more = `Typed since.\n\n${shown}`;
+      const noted = noteRevision(dir, person, id, 'Easier to read.', {
+        unsavedTexts: { [rel]: more },
+      });
+      expect(noted, where).toMatchObject({
+        explanation: 'Easier to read.',
+        noteBy: person,
+        status: 'pending',
+      });
+      expect(noted.sourceOps[0], where).toMatchObject({
+        expectedOriginal: sourceOps[0]!.expectedOriginal,
+        replacement: 'blue',
+      });
+      save(more);
+      acceptRevisions(dir, person, [noted.revisionId]);
+      const at = placeOf(more, words, nth);
+      expect(onDisk(), where).toBe(`${more.slice(0, at)}blue${more.slice(at + words.length)}`);
+    }
+  });
+
+  it('KF-D136 v17: an agent’s second change of the same words is told by the text it is made on', () => {
+    const agent = { kind: 'agent' as const, name: 'helper' };
+    // "slow kettle" is typed a second time, above: at the place the first one has in the file.
+    const shown = `New slow kettle here.\n\n${SAVED}`;
+    const { dir } = paper(SAVED, shown);
+    const propose = (text: string, from: number, unsavedTexts?: Record<string, string>) => {
+      const op = makeOp(text, rel, from, from + 4, 'old', 'replace');
+      const input = {
+        batchName: 'Reword',
+        revisions: [{ sourceOps: [op], explanation: 'Reword' }],
+      };
+      return proposeRevisions(dir, agent, { ...input, ...(unsavedTexts ? { unsavedTexts } : {}) });
+    };
+    propose(SAVED, SAVED.indexOf('slow'));
+    const typed = { [rel]: shown };
+    expect(() => propose(shown, shown.lastIndexOf('slow'), typed)).toThrow(
+      'is your own suggestion',
+    );
+    // Another place for the person, though the file has the first there.
+    const [first] = propose(shown, shown.indexOf('slow'), typed).revisions;
+    expect(first!.sourceOps[0]!.from).toBe(shown.indexOf('slow'));
+  });
+
   it('KF-D136 v6: whatever was typed and suggested on it, accepted after saving it is as it was seen', () => {
     const word = fc.constantFrom('timer', 'the', 'a', 'red', 'lamp.', '\n\n', '\\emph{dial}');
     const text = fc.array(word, { minLength: 3, maxLength: 25 }).map((words) => words.join(' '));
