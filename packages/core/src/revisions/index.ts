@@ -40,6 +40,7 @@ import {
   isDelegatedActor,
 } from './decisions.js';
 import {
+  type Writer,
   type WrittenEdit,
   batchWriter,
   editsAfter,
@@ -1567,10 +1568,8 @@ export function ownWaitingIn(
   replaces: readonly string[],
 ): Revision[] {
   return [...state.revisions.values()].filter((rev) => {
-    const { author, agentName } = state.batches.get(rev.batchId)?.provenance ?? {};
-    const isOwn = author === agent.name || agentName === agent.name;
     return (
-      isOwn &&
+      state.batches.get(rev.batchId)?.provenance.agentName === agent.name &&
       isProposedRevision(rev) &&
       rev.roundId === roundId &&
       !replaces.includes(rev.revisionId)
@@ -1684,13 +1683,13 @@ function textReader(root: string): (relPath: string) => string | undefined {
 }
 
 /**
- * The suggestions of `author`'s own that still wait on words these edits change (KF D131), looked
+ * The suggestions of `writer`'s own that still wait on words these edits change (KF D131), looked
  * for where their words are now. One whose change is already in its file is none of them.
  */
 export function ownSuggestionsOn(
   root: string,
   state: ProjectedState,
-  author: string,
+  writer: Writer,
   ops: readonly SourceOp[],
   /** The text the edits are made on (a staged copy's); the project's files by default. */
   textOf: (relPath: string) => string | undefined = textReader(root),
@@ -1699,7 +1698,7 @@ export function ownSuggestionsOn(
   return [...state.revisions.values()]
     .filter((rev) => {
       if (!isChangingRevision(rev)) return false;
-      if (state.batches.get(rev.batchId)?.provenance.author !== author) return false;
+      if (!isSameWriter(batchWriter(state.batches.get(rev.batchId)), writer)) return false;
       if (!rev.sourceOps.some((op) => files.has(toPosix(op.relPath)))) return false;
       // One whose words are gone, or are only there after another's, holds none of these.
       const fit = fitRevisionOps(rev.sourceOps, textOf);
@@ -1740,7 +1739,7 @@ export function refuseSameWords(
     }
   });
   const ops = revisions.flatMap((rev) => rev.sourceOps);
-  const own = ownSuggestionsOn(root, state, actor.name, ops, textOf).filter(
+  const own = ownSuggestionsOn(root, state, actor, ops, textOf).filter(
     (id) => !replaces.includes(id),
   );
   if (own.length === 0) return;
@@ -1944,12 +1943,12 @@ export function assertMayReplace(
         `Cannot supersede revision ${id} in status ${revision.status}`,
       );
     }
-    const author = state.batches.get(revision.batchId)?.provenance.author;
+    const writer = batchWriter(state.batches.get(revision.batchId));
     const sentToCheck = checkWaitingIn(state.agentRequests.values(), id);
-    if (actor.kind === 'agent' && author !== actor.name && !sentToCheck) {
+    if (actor.kind === 'agent' && !isSameWriter(writer, actor) && !sentToCheck) {
       throw new ReviewError(
         'NOT_YOUR_SUGGESTION',
-        `${id} is ${author ?? 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
+        `${id} is ${writer.name || 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
       );
     }
   }

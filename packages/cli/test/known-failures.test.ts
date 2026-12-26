@@ -5142,6 +5142,23 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
     data(propose(dir, 'helper', [{ original: 'put in by hand', replacement: 'typed' }]));
   });
 
+  it('v14: a person’s suggestion is not the agent’s own, also when both have one name', () => {
+    const dir = project({ init: true });
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const from = text.indexOf('the slowest station');
+    const sourceOps = [makeOp(text, FINDINGS, from, from + 19, 'one station', 'replace')];
+    const person = { kind: 'human', name: 'helper' } as const;
+    proposeRevisions(dir, person, { revisions: [{ sourceOps, explanation: 'Shorter.' }] });
+    const own = [{ original: 'slowest station', replacement: 'last station' }];
+    const { error } = propose(dir, 'helper', own, '--replaces', 'REV-001').json;
+    expect(error?.code).toBe('NOT_YOUR_SUGGESTION');
+    data(propose(dir, 'helper', own));
+    expect(waiting(dir)).toEqual(['REV-001', 'REV-002']);
+    const again = propose(dir, 'helper', own).json.error;
+    expect(again?.code).toBe('OWN_SUGGESTION_WAITS');
+    expect(again?.message).toContain('--replaces REV-002.');
+  });
+
   it('v13: one whose own words are gone from the paper holds none: not those now in its old place', () => {
     const dir = paper();
     const at = fs.readFileSync(path.join(dir, FINDINGS), 'utf8').indexOf('the slowest station');

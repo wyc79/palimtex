@@ -236,7 +236,7 @@ const propose = (
     ],
   };
   const state = readCurrentState(p.root);
-  if (!input.by && ownSuggestionsOn(p.root, state, HELPER.name, [op]).length > 0) {
+  if (!input.by && ownSuggestionsOn(p.root, state, HELPER, [op]).length > 0) {
     return recordAs01(p.root, proposal);
   }
   return proposeRevisions(p.root, input.by ?? HELPER, proposal).revisions[0]!.revisionId;

@@ -553,7 +553,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
   ): { id: string; files: string[] }[] {
     const state = readCurrentState(root);
     const ops = proposal.revisions.flatMap((revision) => revision.sourceOps ?? []);
-    const overlapping = new Set(ownSuggestionsOn(root, state, AGENT_NAME, ops));
+    const overlapping = new Set(
+      ownSuggestionsOn(root, state, { kind: 'agent', name: AGENT_NAME }, ops),
+    );
     return [...state.revisions.values()]
       .filter(
         (revision) =>
