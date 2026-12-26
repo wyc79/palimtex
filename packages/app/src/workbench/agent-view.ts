@@ -6,6 +6,7 @@
  * (./agent-sessions.ts), Accounts (./agent-accounts.ts), Skills (./agent-skills.ts) and Memory
  * (./agent-memory.ts).
  */
+import type { CommentPicture } from '@palimtex/core/browser';
 import type {
   AgentCalls,
   AgentConversationDto,
@@ -43,6 +44,7 @@ import { SessionsPage } from './agent-sessions.js';
 import { SkillsPage } from './agent-skills.js';
 import { h, icon } from './dom.js';
 import { count } from './labels.js';
+import { AgentPictures } from './agent-pictures.js';
 import { parseInline, renderInline, renderMarkdown } from './markdown.js';
 import type { SidePage, ToFind } from './side-panel.js';
 
@@ -109,6 +111,8 @@ export class AgentView implements SidePage {
   /** The words the next message asks about, in the message box. */
   private passage: AgentPassage | undefined;
   private readonly attached = h('div', { class: 'agent-attached hidden' });
+  /** The pictures the next message takes along, and those of the conversation. */
+  private readonly pictures: AgentPictures;
   /** The cursor goes to the message box once it is drawn: the tab can be opened for the first time. */
   private toWrite = false;
   /** Why nothing is sent now, and what solves it, in place of the box to write in. */
@@ -139,6 +143,7 @@ export class AgentView implements SidePage {
         this.submit();
       },
     });
+    this.pictures = new AgentPictures(deps.call, this.input);
     this.models = h('button', {
       class: 'button quiet small agent-models',
       type: 'button',
@@ -168,15 +173,18 @@ export class AgentView implements SidePage {
       },
       this.attached,
       this.input,
+      this.pictures.tray.element,
       h(
         'div',
         { class: 'agent-composer-row' },
         this.models,
+        this.pictures.tray.button,
         h('span', { class: 'agent-head-space' }),
         this.stop,
         this.send,
       ),
     );
+    this.pictures.tray.takeFrom(this.composer);
     this.foot.append(this.waitingList, this.allowed, this.composer, this.missing);
     this.scroll.append(this.thread);
     this.scroll.addEventListener('scroll', () => {
@@ -251,8 +259,11 @@ export class AgentView implements SidePage {
 
   /** ⌘F: the conversation, or the page shown in its place. */
   find(): ToFind {
-    // Nor in the message being written: its words, and the passage it asks about.
-    const lookIn = { page: this.body, skip: 'button:not(.row), .agent-attached' };
+    // Nor in the message being written: its words, its pictures and the passage it asks about.
+    const lookIn = {
+      page: this.body,
+      skip: 'button:not(.row), .agent-attached, .palimtex-pictures',
+    };
     return { key: 'agent', findIn: (tell) => new PageFind(window, lookIn, tell) };
   }
 
@@ -301,26 +312,32 @@ export class AgentView implements SidePage {
   }
 
   private submit(): void {
-    const text = this.input.value.trim();
-    if (!text) return;
-    this.input.value = '';
-    this.fitInput();
-    this.ask(text);
+    this.pictures.tray.whenReady(() => {
+      const text = this.input.value.trim();
+      if (!text && this.pictures.added.length === 0) return;
+      this.input.value = '';
+      this.fitInput();
+      this.ask(text);
+    });
   }
 
   private ask(text: string): void {
     const { passage } = this;
+    const pictures = this.pictures.take();
     this.following = true;
     this.setPassage(undefined);
-    this.run('send', text, this.deps.shown(), ...(passage ? [passage] : []));
+    const shown = this.deps.shown();
+    if (pictures.length > 0) this.run('send', text, shown, passage, pictures);
+    else this.run('send', text, shown, ...(passage ? [passage] : []));
   }
 
   /**
    * Ask on a selection: the words go with what the person writes next, or with the question they
-   * pick; `question` is what they had typed beside the words already.
+   * pick; `question` and `pictures` are what they had written and added beside the words already.
    */
-  attach(passage: AgentPassage, question?: string): void {
+  attach(passage: AgentPassage, question?: string, pictures: readonly CommentPicture[] = []): void {
     this.setPassage(passage);
+    this.pictures.addAll(pictures);
     if (question) this.input.value = [this.input.value, question].filter(Boolean).join('\n');
     this.toWrite = true;
     this.open('chat');
@@ -336,7 +353,7 @@ export class AgentView implements SidePage {
               this.setPassage(undefined);
               this.focus();
             }),
-            passageQuestions((question) => this.ask(question)),
+            passageQuestions((question) => this.pictures.tray.whenReady(() => this.ask(question))),
           ]
         : []),
     );
@@ -745,6 +762,7 @@ export class AgentView implements SidePage {
           { class: 'agent-person', ...(item.request ? { title: item.request.id } : {}) },
           item.passage ? passageBlock(item.passage) : null,
           item.text,
+          item.pictures ? this.pictures.row(item.pictures) : null,
         );
       case 'agent':
         return h(

@@ -2,6 +2,7 @@ import type {
   BatchConflict,
   BatchOrigin,
   BatchProvenance,
+  CommentPicture,
   Revision,
   RevisionBatch,
   SourceOp,
@@ -527,9 +528,11 @@ export function buildCommentAction(
   body: string,
   /** Save it as a to-do (the comment box's To-do switch); a typed to-do may have no words. */
   todo?: { type?: string },
+  /** With one, the words may be left out. */
+  pictures: readonly CommentPicture[] = [],
 ): CommentPopoverAction {
   const trimmed = body.trim();
-  if (trimmed.length === 0 && !todo?.type) {
+  if (trimmed.length === 0 && !todo?.type && pictures.length === 0) {
     throw new Error('Comment body must be non-empty.');
   }
   return {
@@ -541,6 +544,7 @@ export function buildCommentAction(
       to: selection.to,
       body: trimmed,
       ...(todo ? { todo } : {}),
+      ...(pictures.length > 0 ? { pictures } : {}),
     },
   };
 }

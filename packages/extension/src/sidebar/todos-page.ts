@@ -3,6 +3,9 @@
  * the list, and what the list says while there is none. Its cards are the calm list's.
  */
 
+import type { CommentPicture } from '@palimtex/core';
+import { type PictureDesk, PictureTray } from '@palimtex/webview-doc';
+
 export const NO_TODOS =
   'To-dos are what you still have to do for this paper, such as a number to check or a figure to redraw. Type one above, or select words in the paper, right-click them and choose Add To-do.';
 
@@ -12,10 +15,15 @@ export interface TodoField {
   answered(added: boolean): void;
 }
 
-/** `add` is given what was typed, once until it is `answered`. */
-export function createTodoField(add: (body: string, button: HTMLButtonElement) => void): TodoField {
+/** `add` is given what was typed and the pictures added, once until it is `answered`. */
+export function createTodoField(
+  desk: PictureDesk,
+  add: (body: string, pictures: readonly CommentPicture[], button: HTMLButtonElement) => void,
+): TodoField {
   const element = document.createElement('div');
-  element.className = 'ptx-todo-add';
+  element.className = 'ptx-todo-new';
+  const line = document.createElement('div');
+  line.className = 'ptx-todo-add';
   const input = document.createElement('input');
   input.type = 'text';
   input.placeholder = 'Add a to-do';
@@ -24,17 +32,32 @@ export function createTodoField(add: (body: string, button: HTMLButtonElement) =
   button.textContent = 'Add';
   button.title = 'Add this to-do, for the paper as a whole';
   button.disabled = true;
-  let sent: string | undefined;
+  let sent: { body: string; pictures: readonly CommentPicture[] } | undefined;
+  let pictures: readonly CommentPicture[] = [];
+  const isEmpty = () => !input.value.trim() && pictures.length === 0;
   const ready = () => {
-    button.disabled = sent !== undefined || !input.value.trim();
+    button.disabled = sent !== undefined || isEmpty();
   };
-  const submit = () => {
-    const body = input.value.trim();
-    if (!body || sent !== undefined) return;
-    sent = body;
-    ready();
-    add(body, button);
+  const place = {
+    get: () => pictures,
+    set: (now: readonly CommentPicture[]) => {
+      pictures = now;
+      ready();
+    },
   };
+  const tray = new PictureTray(
+    desk,
+    () => place,
+    () => input,
+  );
+  tray.takeFrom(element);
+  const submit = () =>
+    tray.whenReady(() => {
+      if (isEmpty() || sent !== undefined) return;
+      sent = { body: input.value.trim(), pictures };
+      ready();
+      add(sent.body, pictures, button);
+    });
   input.addEventListener('input', ready);
   input.addEventListener('keydown', (ev) => {
     // The Enter that ends a word being composed is not for the list.
@@ -43,14 +66,17 @@ export function createTodoField(add: (body: string, button: HTMLButtonElement) =
     submit();
   });
   button.addEventListener('click', submit);
-  element.append(input, button);
+  line.append(input, button, tray.button);
+  element.append(line, tray.element);
   return {
     element,
     answered: (added) => {
       // What was typed meanwhile is the next one's.
-      if (added && input.value.trim() === sent) input.value = '';
+      if (added && input.value.trim() === sent?.body) input.value = '';
+      if (added) pictures = pictures.filter((picture) => !sent?.pictures.includes(picture));
       sent = undefined;
       ready();
+      tray.refresh();
       if (document.activeElement === button || document.activeElement === document.body) {
         input.focus();
       }

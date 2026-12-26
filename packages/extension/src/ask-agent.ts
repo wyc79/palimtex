@@ -5,7 +5,7 @@
  * app: VS Code has no Agent tab.
  */
 import * as path from 'node:path';
-import { fromProjectRel, offsetToLineCol } from '@palimtex/core';
+import { type NewPicture, fromProjectRel, offsetToLineCol } from '@palimtex/core';
 import * as vscode from 'vscode';
 import { projectFiles } from './project-updates.js';
 import { sectionAt } from './sidebar/model.js';
@@ -25,12 +25,14 @@ export interface AskedPassage {
   page?: number;
   /** What the person had typed in the comment box: it goes along into the message. */
   question?: string;
+  /** And the pictures they had added there. */
+  pictures?: readonly NewPicture[];
 }
 
 /** Open the Agent tab with the passage attached, its file, line and section named as a comment's. */
 export async function askAgentAbout(
   projectRoot: string,
-  { words, quote, suggested, place, page, question }: AskedPassage,
+  { words, quote, suggested, place, page, question, pictures = [] }: AskedPassage,
 ): Promise<void> {
   const root = path.resolve(projectRoot);
   const passage = {
@@ -40,7 +42,12 @@ export async function askAgentAbout(
     ...(place ? await describePlace(root, place) : {}),
     page,
   };
-  await vscode.commands.executeCommand(APP_ASK_ABOUT, { projectRoot: root, passage, question });
+  await vscode.commands.executeCommand(APP_ASK_ABOUT, {
+    projectRoot: root,
+    passage,
+    question,
+    ...(pictures.length > 0 ? { pictures } : {}),
+  });
 }
 
 async function describePlace(

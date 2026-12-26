@@ -121,7 +121,7 @@ import {
   saveFilesOfSuggestions,
   startDictation,
 } from './review-prompts.js';
-import { cleanUpArchiveNow, syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { cleanUpAfterRender, cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import { decidedTogether, formatChangesIn } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
@@ -130,6 +130,7 @@ import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-
 import { HandledRequests } from './request-ids.js';
 import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
+import { DraftPictures } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 
 export interface PdfViewHostCallbacks {
@@ -455,18 +456,21 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   };
   readonly buildManager = new ShadowBuildManager(async (projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
-    const result = await renderPdfAsync(projectRoot, opts);
-    tellAfterRender(projectRoot, result);
+    const result = await renderPdfAsync(projectRoot, { ...opts, withoutCleanup: true });
+    void cleanUpAfterRender(projectRoot, result, opts.actor ?? VSCODE_BUILD_ACTOR);
     return result;
   });
 
   private readonly commentDrafts: CommentDraftStore;
+  /** The pictures in them. */
+  private readonly draftPictures: DraftPictures;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly callbacks: PdfViewHostCallbacks,
   ) {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
+    this.draftPictures = new DraftPictures(context);
   }
 
   // Comment drafts (KF D21): kept per PDF file for a PDF opened as one (from the Explorer), and
@@ -559,7 +563,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   <title>PalimTeX PDF View</title>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app"${this.draftPictures.attribute(webview)}></div>
   <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
@@ -1028,6 +1032,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       vscode.Uri.file(projectRoot),
       vscode.Uri.file(this.callbacks.resolveOutputDir(projectRoot)),
       ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
+      this.draftPictures.folder,
     ];
     const extraDir = extraFile ? path.dirname(extraFile) : undefined;
     if (extraDir && !roots.some((root) => isInsideDir(root.fsPath, extraDir))) {
@@ -1914,6 +1919,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         this.commentDrafts.set(msg.scope ?? this.draftScope(entry), msg.drafts);
         return;
       }
+      const pictureDone = this.draftPictures.handle(entry.panel.webview, msg, entry.projectRoot);
+      if (pictureDone) return pictureDone;
       if (msg.type === 'pdf.ready') this.postDrafts(entry, true);
       if (entry.readerMode && (await this.runReaderTurn(entry, msg))) return;
       try {
@@ -2179,6 +2186,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                   kind: 'prebuilt',
                   anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
                 },
+                pictures: this.draftPictures.read(msg.pictures),
               });
             } catch (error) {
               this.commentSaved(entry, msg.requestId, errorMessage(error));
@@ -2236,6 +2244,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               ...(place ? { place } : {}),
               page: msg.page,
               question: msg.question,
+              pictures: this.draftPictures.readThere(msg.pictures),
             });
             break;
           }
@@ -2410,7 +2419,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     // The check before accepting reads what PDF View's banner reads; it may wait for a file, and
     // nothing is accepted before it is done.
     const result = await projectFiles(root).run((readFile) =>
-      makeProposedPdfOriginal(root, actor, buildId, { readFile }),
+      makeProposedPdfOriginal(root, actor, buildId, { readFile, withoutCleanup: true }),
     );
     await this.callbacks.onStateMutated(root, { resyncDocs: true });
     const accepted = plural(result.acceptedRevisionIds.length, 'suggestion');
@@ -2420,7 +2429,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? ` ${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} already in the file and not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`
         : '';
     if (result.render) {
-      tellAfterRender(root, result.render);
+      void cleanUpAfterRender(root, result.render, actor);
       this.buildManager.setLatestResult(result.render, root);
       this.ensureResourceRoots(entry, result.render.pdfPath);
       entry.selection?.openLatest('canonical');

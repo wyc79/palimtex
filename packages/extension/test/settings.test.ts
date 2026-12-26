@@ -95,6 +95,9 @@ const ui = vi.hoisted(() => ({
   /** Lines in the PalimTeX output. */
   output: [] as string[],
   infos: [] as string[],
+  errors: [] as string[],
+  /** The notices that say something is going on: which are shown now. */
+  progress: [] as string[],
   /** What the warnings said below their first line. */
   details: [] as string[],
   /** The lists shown to pick from, and what the person picks from each. */
@@ -105,6 +108,8 @@ const ui = vi.hoisted(() => ({
 const archive = vi.hoisted(() => ({
   /** Runs inside the cleanup's final check, as another window protecting a PDF right then would. */
   duringCleanup: undefined as (() => void) | undefined,
+  /** Runs each time the cleanup lets others in (KF-D139). */
+  onRest: undefined as (() => void | Promise<void>) | undefined,
 }));
 
 /** Every file operation, in order (KF D124). */
@@ -159,10 +164,14 @@ vi.mock('@palimtex/core', async (importOriginal) => {
   const core = await importOriginal<typeof import('@palimtex/core')>();
   return {
     ...core,
-    cleanupPdfArchive: (...[root, actor, options]: Parameters<typeof core.cleanupPdfArchive>) =>
-      core.cleanupPdfArchive(root, actor, {
+    cleanupPdfArchiveAsync: (
+      ...[root, actor, options]: Parameters<typeof core.cleanupPdfArchiveAsync>
+    ) =>
+      core.cleanupPdfArchiveAsync(root, actor, {
         ...options,
+        restMs: 0,
         beforeFinalEligibilityCheck: () => archive.duringCleanup?.(),
+        onRest: () => archive.onRest?.(),
       }),
   };
 });
@@ -173,6 +182,7 @@ vi.mock('vscode', () => {
   const uri = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
   return {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+    ProgressLocation: { Notification: 15 },
     ViewColumn: { Active: -1 },
     QuickPickItemKind: { Separator: -1, Default: 0 },
     QuickInputButtons: { Back: {} },
@@ -279,11 +289,19 @@ vi.mock('vscode', () => {
         ui.infos.push(message);
         return undefined;
       },
+      withProgress: async (options: { title: string }, task: () => Promise<unknown>) => {
+        ui.progress.push(options.title);
+        await task();
+        ui.progress.splice(ui.progress.indexOf(options.title), 1);
+      },
       showQuickPick: async (items: ShownPick[]) => {
         ui.picks.push(items);
         return ui.pickAnswers.shift()?.(items);
       },
-      showErrorMessage: async () => undefined,
+      showErrorMessage: async (message: string) => {
+        ui.errors.push(message);
+        return undefined;
+      },
       showOpenDialog: async () => ui.folders.shift()?.map(uri),
       createQuickPick: () => {
         throw new Error('The settings page uses no pop-ups');
@@ -338,6 +356,8 @@ const tempDirs: string[] = [];
 
 beforeEach(() => {
   archive.duringCleanup = undefined;
+  archive.onRest = undefined;
+  ui.progress.length = 0;
   ui.panels.length = 0;
   ui.config.clear();
   ui.updates.length = 0;
@@ -351,6 +371,7 @@ beforeEach(() => {
   ui.configChanged.length = 0;
   ui.output.length = 0;
   ui.infos.length = 0;
+  ui.errors.length = 0;
   ui.details.length = 0;
   ui.picks.length = 0;
   ui.pickAnswers.length = 0;
@@ -2008,7 +2029,10 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     let removed = false;
     files.fails = (op, file) => {
       if (op === 'renameSync' && file.includes(path.join('build', 'archive', '2'))) removed = true;
-      return removed && op === 'readdirSync' && file.endsWith('snapshots');
+      const isIt = removed && /readdir/.test(op) && file.endsWith('snapshots');
+      // For the cleanup, not for the count after it.
+      if (isIt) files.fails = undefined;
+      return isIt;
     };
     ui.warningAnswers.push('Remove');
     await send({ type: 'settings.cleanUpNow' });
@@ -2016,6 +2040,128 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     expect(state().error).toMatch(/EACCES/);
     expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
     expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
+  });
+
+  it('KF-D139 v13: while Clean Up Now runs the page and the paper are used on, and a second one is not begun', async () => {
+    const dir = project();
+    for (let i = 0; i < 4; i += 1) publishCopy(dir);
+    const { state, send, count } = await open(dir);
+    await count();
+    ui.warningAnswers.push('Remove');
+    let isDone = false;
+    const seen: string[] = [];
+    archive.onRest = async () => {
+      if (seen.length > 0) return;
+      seen.push(...ui.progress);
+      expect(isDone).toBe(false);
+      // Another setting is saved, and a comment is written.
+      await send({ type: 'settings.notesFolder', folder: 'remarks' });
+      expect(state().error).toBeUndefined();
+      createComment(dir, PERSON, {
+        body: 'Written meanwhile.',
+        anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [] } },
+      });
+      await send({ type: 'settings.cleanUpNow' });
+      expect(state().notice).toBe(
+        'A cleanup of this paper is already running. When it is done you can start it again, if there is still something to remove.',
+      );
+      for (const type of ['settings.emptyHeld', 'settings.putBack'] as const) {
+        await send({ type });
+        expect(state().notice).toBe(
+          'A cleanup of this paper is running. Try again when it is done.',
+        );
+      }
+    };
+    await send({ type: 'settings.cleanUpNow' });
+    isDone = true;
+    expect(seen).toEqual(['PalimTeX: Cleaning up old versions. You can go on working']);
+    await turns();
+    expect(ui.progress).toEqual([]);
+    // Asked once: for the one that ran.
+    expect(ui.warnings).toHaveLength(1);
+    expect(ui.picks).toEqual([]);
+    expect(state().error).toBeUndefined();
+    expect(state().notice).toMatch(
+      /^Removed 3 PDFs \(.*\)\. They can be put back for about a month/,
+    );
+    expect(ensureProjectIdentity(dir).notesDir).toBe('remarks');
+    const { comments, pdfBuilds } = readCurrentState(dir);
+    expect([...comments.values()].map(({ body }) => body)).toEqual(['Written meanwhile.']);
+    expect([...pdfBuilds.values()].filter((b) => b.artifactLifecycle === 'retained')).toHaveLength(
+      1,
+    );
+  });
+
+  it('KF-D139 v17: left meanwhile, the end of a cleanup is told where the person is', async () => {
+    for (const how of ['closed', 'out of sight', 'in sight'] as const) {
+      for (const end of ['done', 'stopped'] as const) {
+        ui.infos.length = 0;
+        ui.errors.length = 0;
+        const dir = project();
+        publishCopy(dir);
+        publishCopy(dir);
+        const { panel, state, send } = await open(dir);
+        ui.warningAnswers.push('Remove');
+        let isLeft = false;
+        archive.onRest = () => {
+          if (isLeft) return;
+          isLeft = true;
+          if (how === 'closed') panel.close();
+          if (how === 'out of sight') panel.setVisible(false);
+          if (end === 'stopped') throw new Error('Made up: it stopped.');
+        };
+        await send({ type: 'settings.cleanUpNow' });
+        expect(isLeft).toBe(true);
+        const where = `${how}, ${end}`;
+        const told = [...ui.infos, ...ui.errors];
+        expect(told, where).toHaveLength(how === 'in sight' ? 0 : 1);
+        if (how !== 'in sight') {
+          expect(end === 'done' ? ui.infos : ui.errors, where).toEqual([
+            end === 'done'
+              ? expect.stringMatching(
+                  /^PalimTeX: Removed 1 PDF \(.*\)\. It can be put back for about a month/,
+                )
+              : 'PalimTeX: Made up: it stopped.',
+          ]);
+        }
+        // An open page says it too, for when the person comes back.
+        if (how !== 'closed') {
+          const { notice, error } = state();
+          expect(end === 'done' ? notice : error, where).toMatch(/^Removed 1 PDF|^Made up/);
+        }
+      }
+    }
+  });
+
+  it('KF-D139 v18: cancelled, there is nothing to tell', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { panel, send } = await open(dir);
+    panel.setVisible(false);
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect([ui.infos, ui.errors]).toEqual([[], []]);
+  });
+
+  it('KF-D139 v14: begun elsewhere while the person is asked, it says that one is running', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send } = await open(dir);
+    const lock = path.join(dir, 'palimtex', 'state', 'cleanup.lock');
+    ui.warningAnswers.push('Remove');
+    archive.duringCleanup = () => expect.unreachable('it was begun');
+    const now = new Date().toISOString();
+    vi.spyOn(ui.warnings, 'push').mockImplementationOnce(() => {
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: now }));
+      return 1;
+    });
+    await send({ type: 'settings.cleanUpNow' });
+    vi.restoreAllMocks();
+    expect(state().notice).toMatch(/^A cleanup of this paper is already running\./);
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toHaveLength(1);
+    fs.rmSync(lock);
   });
 
   it('KF-D124 v19: a keep rule changed outside the page is shown when the person asks, with the numbers under it', async () => {

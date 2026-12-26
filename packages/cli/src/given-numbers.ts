@@ -17,7 +17,7 @@ import {
 
 /** Commands that write nothing. Any other refuses a number that can mean two things. */
 const READS = new Set([
-  ...['comments list', 'comments get', 'comments thread', 'requests show'],
+  ...['comments list', 'comments get', 'comments thread', 'comments pictures', 'requests show'],
   ...['revisions list', 'revisions show', 'batch show', 'session status'],
   ...['history get', 'context', 'verify', 'pdf info', 'pdf context', 'kept-texts show'],
 ]);

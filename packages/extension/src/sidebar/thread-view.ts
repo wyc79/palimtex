@@ -1,4 +1,4 @@
-import { drawChange, writerClass } from '@palimtex/webview-doc';
+import { type PictureView, drawChange, writerClass } from '@palimtex/webview-doc';
 import { type CalmEntry, whatHappened } from './calm-list.js';
 import type { SidebarThreadEntry } from './protocol.js';
 
@@ -9,6 +9,8 @@ export interface ThreadActions {
   resolve(button: HTMLButtonElement): void;
   /** The other places Accept and Reject on a suggestion are for, too (KF D126). */
   alsoChanges(revisionId: string): HTMLElement | undefined;
+  /** The pictures that go with a reply, small. */
+  pictures?(attached: readonly PictureView[]): HTMLElement;
   /** Whether a click on this key is still waiting for the host (its button stays disabled). */
   waiting(key: string): boolean;
 }
@@ -165,6 +167,7 @@ function renderEntry(
     text.textContent = entry.text;
     el.appendChild(text);
   }
+  if (entry.attached && actions.pictures) el.appendChild(actions.pictures(entry.attached));
   if (entry.ifApproved) {
     const offer = document.createElement('div');
     offer.className = 'ptx-sb-thread-offer';

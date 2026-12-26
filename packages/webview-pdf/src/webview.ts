@@ -9,10 +9,13 @@ import {
   TextLayer,
   getDocument,
 } from 'pdfjs-dist';
-import type { AnchorStatus, PdfRect } from '@palimtex/core';
+import type { AnchorStatus, CommentPicture, PdfRect } from '@palimtex/core';
 import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
   type LitPlace,
+  type PicturePlace,
+  PictureTray,
+  WebviewPictureDesk,
   chosenAfter,
   computeMinimalSnippetDiff,
   createDiscardPrompt,
@@ -24,7 +27,7 @@ import {
   followColors,
   forgetSaved,
   hasCalmLook,
-  hasDraftText,
+  hasDraftContent,
   keepEditHistoryInTextFields,
   markOpenDraft,
   markSaving,
@@ -32,6 +35,7 @@ import {
   parseDrafts,
   putDraft,
   settleSaving,
+  showPictureLarge,
   writerClass,
 } from '@palimtex/webview-doc';
 import {
@@ -552,7 +556,31 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popTextarea.focus();
     transport.postMessage({ type: 'pdf.dictate' });
   });
-  popCommentActions.append(popHighlightBtn, popDictateBtn, popCancel, popSubmit);
+  /** The box's pictures; a closed box's are in its draft. */
+  let boxPictures: readonly CommentPicture[] = [];
+  const pictureDesk = new WebviewPictureDesk(
+    (message) => transport.postMessage(message),
+    showPictureLarge,
+  );
+  const popPictures = new PictureTray(
+    pictureDesk,
+    () => picturesHere(),
+    () => popTextarea,
+    // Its comments are notes in the PDF itself, which have words only.
+    () =>
+      shell.classList.contains('ptx-reader-mode')
+        ? 'A note in this PDF has words only: pictures go with comments on your own paper.'
+        : undefined,
+  );
+  popPictures.takeFrom(popover);
+  popPictures.button.classList.add('ptx-source-only');
+  popCommentActions.append(
+    popHighlightBtn,
+    popPictures.button,
+    popDictateBtn,
+    popCancel,
+    popSubmit,
+  );
 
   const popReplaceSection = document.createElement('div');
   popReplaceSection.className = 'ptx-pdf-popover-section ptx-source-only';
@@ -630,6 +658,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     savingComment = saving;
     popSubmit.disabled = saving !== null;
     popTextarea.readOnly = saving !== null;
+    popPictures.lock(saving !== null);
     popSubmit.textContent = saving ? 'Saving…' : submitLabel;
     popover.classList.toggle('ptx-saving', saving !== null);
   };
@@ -637,6 +666,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popHeader,
     popQuote,
     popTextarea,
+    popPictures.element,
     popTodo.element,
     popCommentActions,
     popReplaceSection,
@@ -645,7 +675,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     // What else the selection is for in one row, then Cancel, Ask and Comment.
     const tools = document.createElement('div');
     tools.className = 'ptx-pdf-popover-actions ptx-pdf-popover-tools';
-    tools.append(popTodo.element, popHighlightBtn, popSuggestBtn, popDictateBtn);
+    tools.append(
+      popTodo.element,
+      popHighlightBtn,
+      popSuggestBtn,
+      popPictures.button,
+      popDictateBtn,
+    );
     popCommentActions.before(tools);
     popSubmit.before(popAskBtn);
   }
@@ -669,6 +705,40 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const discardPrompt = createDiscardPrompt();
   popCommentActions.after(discardPrompt.element);
   const boxShown = () => popover.style.display === 'flex';
+  const hasBoxContent = () => hasDraftContent({ body: popTextarea.value, pictures: boxPictures });
+  /** What is in the box, set together: its words and its pictures. */
+  const setBox = (body: string, pictures: readonly CommentPicture[] = []) => {
+    popTextarea.value = body;
+    boxPictures = pictures;
+    popPictures.forgetProblem();
+  };
+  /**
+   * The pictures of the box as it is now, or of its draft once it is closed or on another place: a
+   * picture still on its way then lands where it was added.
+   */
+  const picturesHere = (): PicturePlace | undefined => {
+    if (!pendingSelection) return undefined;
+    const anchor = pdfDraftAnchor(pendingSelection);
+    const isOpen = () =>
+      boxShown() &&
+      pendingSelection !== null &&
+      samePdfDraftAnchor(pdfDraftAnchor(pendingSelection), anchor);
+    const draft = () => findDraft(drafts, anchor, samePdfDraftAnchor);
+    return {
+      get: () => (isOpen() ? boxPictures : (draft()?.pictures ?? [])),
+      set: (pictures) => {
+        if (isOpen()) {
+          boxPictures = pictures;
+          keepBoxDraft();
+          popPictures.refresh();
+          return;
+        }
+        const kept = { body: '', ...draft(), anchor, pictures, updatedAt: Date.now() };
+        drafts = putDraft(drafts, kept, samePdfDraftAnchor);
+        storeDrafts();
+      },
+    };
+  };
 
   function storeDrafts(): void {
     const commentDrafts = { ...(draftScope ? { scope: draftScope } : {}), drafts };
@@ -688,6 +758,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         anchor,
         body: popTextarea.value,
         ...(todo ? { todo } : {}),
+        ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
         updatedAt: Date.now(),
         open: true,
       },
@@ -703,7 +774,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function fillBoxFromDraft(anchor: PdfDraftAnchor): void {
     const draft = findDraft(drafts, anchor, samePdfDraftAnchor);
     boxAnchor = draft?.anchor ?? null;
-    popTextarea.value = draft?.body ?? '';
+    setBox(draft?.body ?? '', draft?.pictures);
     popTodo.set(Boolean(draft?.todo), draft?.todo?.type);
     drafts = markOpenDraft(drafts, boxAnchor, samePdfDraftAnchor);
     storeDrafts();
@@ -716,7 +787,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
     if (boxAnchor) drafts = dropDraft(drafts, boxAnchor, samePdfDraftAnchor);
     boxAnchor = null;
-    popTextarea.value = '';
+    setBox('');
     storeDrafts();
     hidePopover();
   }
@@ -726,7 +797,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (discardPrompt.isOpen()) {
       discardPrompt.close();
       popTextarea.focus();
-    } else if (savingComment || !hasDraftText(popTextarea.value)) {
+    } else if (savingComment || !hasBoxContent()) {
       hidePopover();
     } else {
       discardPrompt.ask(discardBox, hidePopover, popTextarea);
@@ -741,7 +812,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     sentSaves.delete(requestId);
     if (saved && savingComment?.requestId === requestId) {
       // The box was read-only while saving: its text is the comment just recorded.
-      popTextarea.value = '';
+      setBox('');
       boxAnchor = null;
     }
     const next = settleSaving(drafts, requestId, saved);
@@ -828,7 +899,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       pin.type = 'button';
       pin.className = 'ptx-pdf-draft-pin';
       pin.textContent = '✎ Draft';
-      pin.title = `Unsent comment (click to go on): ${draftPreview(draft.body)}`;
+      pin.title = `Unsent comment (click to go on): ${draftPreview(draft.body, undefined, draft.pictures?.length)}`;
       pin.style.left = `${at.x}px`;
       pin.style.top = `${at.y}px`;
       for (const type of ['mousedown', 'mouseup', 'dblclick'] as const) {
@@ -1486,7 +1557,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
     // A save still waiting goes on; this box is closed, so its answer only clears it.
     if (savingComment) setCommentSaving(null);
-    popTextarea.value = '';
+    setBox('');
     popTodo.set(false);
     replaceEditor.clear();
     popReplaceEditorHost.style.display = 'none';
@@ -1604,7 +1675,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     hidePopover();
   });
 
-  popAskBtn.addEventListener('click', () => {
+  const askFromBox = () => {
     if (!pendingSelection?.selectedText || savingComment) return;
     const question = popTextarea.value.trim();
     transport.postMessage({
@@ -1614,17 +1685,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       selectedText: pendingSelection.selectedText,
       isRegionSelection: pendingSelection.isRegionSelection,
       ...(question ? { question } : {}),
+      ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
     });
     // What was typed goes along into the message: it is no comment's draft any more.
     discardBox();
-  });
+  };
+  popAskBtn.addEventListener('click', () => popPictures.whenReady(askFromBox));
 
   popCancel.addEventListener('click', cancelBox);
-  popSubmit.addEventListener('click', () => {
+  const saveBox = () => {
     if (!pendingSelection || savingComment) return;
     const body = popTextarea.value.trim();
     const todo = popTodo.value();
-    if (popTodo.missingWords() || (!body && !todo?.type)) return;
+    if (popTodo.missingWords() || (!hasBoxContent() && !todo?.type)) return;
     // The box stays, saying Saving…, until the host answers (`pdf.commentSaved`).
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     keepBoxDraft();
@@ -1645,8 +1718,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ...(pendingSelection.nearbyText ? { nearbyText: pendingSelection.nearbyText } : {}),
       body,
       ...(todo ? { todo } : {}),
+      ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
     });
-  });
+  };
+  popSubmit.addEventListener('click', () => popPictures.whenReady(saveBox));
 
   popReplaceBtn.addEventListener('click', submitDeterministicReplace);
 
@@ -2422,7 +2497,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
         // A new selection starts: an empty or saving box closes; one with text stays until
         // another box opens (its text is then kept as a draft, KF D21).
-        if (pendingSelection && (savingComment || !hasDraftText(popTextarea.value))) {
+        if (pendingSelection && (savingComment || !hasBoxContent())) {
           hidePopover();
         }
         isPointerSelecting = true;
@@ -2847,6 +2922,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   }
 
   transport.onMessage((msg) => {
+    if (pictureDesk.answered(msg)) return;
     if (msg.type === 'pdf.load') {
       void loadPdfMessage(msg);
     } else if (msg.type === 'pdf.stateUpdate') {

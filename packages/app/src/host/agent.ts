@@ -9,7 +9,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
-import { toPosix, watched } from '@palimtex/core';
+import { toPosix, watched, type NewPicture } from '@palimtex/core';
+import { agentDataDir } from '../agent/message-pictures.js';
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
 import type { AgentEngine, ToolPicture } from '../agent/engine.js';
@@ -90,11 +91,11 @@ export function setUpAgent(
   };
   const service = new AgentService({
     folder,
-    dataDir: path.join(init.workspaceStoragePath, 'agent'),
+    dataDir: agentDataDir(init.workspaceStoragePath),
     instructionsFile: path.join(init.userDataPath, 'agent', 'instructions.md'),
     loadEngine,
     setUp,
-    createTools(root, onNotesChanged) {
+    createTools(root, onNotesChanged, messagePicture) {
       const paper = new PaperReader(root);
       return createPaperTools({
         root,
@@ -109,6 +110,7 @@ export function setUpAgent(
         findFiles: () => findFiles(root, Infinity),
         readPicture: (absFile) =>
           main.request<ToolPicture | undefined>(MainMethods.picture, { path: absFile }),
+        messagePicture,
         onNotesChanged,
         commands: {
           env: process.env,
@@ -217,13 +219,29 @@ export function setUpAgent(
   // Ask on a selection (the extension's views): attached to what the person writes next. Nothing
   // is sent yet, and nothing recorded.
   s.commands.registerBuiltin('palimtex.app.askAbout', async (given) => {
-    const { projectRoot, passage, question } = given as {
+    const {
+      projectRoot,
+      passage,
+      question,
+      pictures = [],
+    } = given as {
       projectRoot: string;
       passage: AgentPassage;
       question?: string;
+      pictures?: readonly NewPicture[];
     };
     const attached = await passageNow(attachedPassage(service.root, projectRoot, passage));
-    return s.commands.execute('palimtex.app.attachPassage', attached, question);
+    // Those added beside the words, kept here as one added in the message box is.
+    const added = pictures.flatMap(({ data, name }) => {
+      const kept = service.addPicture(Buffer.from(data).toString('base64'), name);
+      return 'picture' in kept ? [kept.picture] : [];
+    });
+    return s.commands.execute(
+      'palimtex.app.attachPassage',
+      attached,
+      question,
+      ...(added.length > 0 ? [added] : []),
+    );
   });
   // Comments taken back in Review: what still waits of them here is not sent.
   s.commands.registerBuiltin('palimtex.app.takenBack', (given) => {
@@ -263,7 +281,7 @@ async function loadPi(init: HostInitParams, main: RpcEndpoint): Promise<AgentEng
     pathToFileURL(init.agentEnginePath).href
   )) as typeof import('../agent/pi-engine.js');
   return createPiEngine({
-    dataDir: path.join(init.workspaceStoragePath, 'agent'),
+    dataDir: agentDataDir(init.workspaceStoragePath),
     modelsFile: path.join(init.userDataPath, 'agent', 'models.json'),
     credentials: new MainCredentials(main),
     appVersion: init.appVersion,

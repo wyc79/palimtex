@@ -14,7 +14,13 @@ import {
 } from 'prosemirror-state';
 import { ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
-import type { Comment, LatexProjectIndex, Revision, SourceOp } from '@palimtex/core';
+import type {
+  Comment,
+  CommentPicture,
+  LatexProjectIndex,
+  Revision,
+  SourceOp,
+} from '@palimtex/core';
 import {
   EditHistory,
   type TextChange,
@@ -48,7 +54,7 @@ import {
   dropDraft,
   findDraft,
   forgetSaved,
-  hasDraftText,
+  hasDraftContent,
   keepEditHistoryInTextFields,
   markOpenDraft,
   markSaving,
@@ -66,6 +72,12 @@ import {
   createCommandCompositionPlugin,
   setCommandCompositionPreedit,
 } from './command-composition.js';
+import {
+  type PicturePlace,
+  PictureTray,
+  WebviewPictureDesk,
+  showPictureLarge,
+} from './pictures.js';
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
@@ -1349,6 +1361,18 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popAskBtn.textContent = 'Ask';
   popAskBtn.title =
     'Ask the agent about these words in the Agent tab. No comment is made and nothing changes in the paper.';
+  /** The box's pictures; a closed box's are in its draft. */
+  let boxPictures: readonly CommentPicture[] = [];
+  const pictureDesk = new WebviewPictureDesk(
+    (message) => vscode?.postMessage(message),
+    showPictureLarge,
+  );
+  const popPictures = new PictureTray(
+    pictureDesk,
+    () => picturesHere(),
+    () => popCommentBox,
+  );
+  popPictures.takeFrom(popover);
   popBtnRow.append(
     popCommentBtn,
     ...(hasCalmLook() ? [popAskBtn] : []),
@@ -1371,10 +1395,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     savingComment = saving;
     popCommentBtn.disabled = saving !== null;
     popCommentBox.readOnly = saving !== null;
+    popPictures.lock(saving !== null);
     popCommentBtn.textContent = saving ? 'Saving…' : commentLabel;
     popover.classList.toggle('palimtex-saving', saving !== null);
   };
-  popover.append(popPreview, popCommentBox, popTodo.element, popBtnRow);
+  // What else the comment can be or have, over the row of what is done with it.
+  const popMoreRow = document.createElement('div');
+  popMoreRow.className = 'palimtex-popover-more';
+  popMoreRow.append(popTodo.element, popPictures.button);
+  popover.append(popPreview, popCommentBox, popPictures.element, popMoreRow, popBtnRow);
 
   // Floating backslash command completion menu & shared parameter picker
   const cmdMenu = document.createElement('div');
@@ -1493,7 +1522,50 @@ export function mountDocumentWebview(container: HTMLElement): void {
   keepEditHistoryInTextFields(popover);
   const docBoxShown = () => popover.style.display === 'flex';
   /** A box with typed words stays open when the text is clicked or the selection is cleared. */
-  const keepsTypedBox = () => docBoxShown() && !savingComment && hasDraftText(popCommentBox.value);
+  const keepsTypedBox = () => docBoxShown() && !savingComment && hasDocBoxContent();
+  const hasDocBoxContent = () =>
+    hasDraftContent({ body: popCommentBox.value, pictures: boxPictures });
+  /** What is in the box, set together: its words and its pictures. */
+  const setDocBox = (body: string, pictures: readonly CommentPicture[] = []) => {
+    popCommentBox.value = body;
+    boxPictures = pictures;
+    popPictures.forgetProblem();
+  };
+  /** Where pictures on their way were added: each place goes with its words, as a draft does. */
+  const awaited = new Set<{ anchor: SourceDraftAnchor }>();
+  /**
+   * The pictures of the box as it is now, or of its draft once it is closed or on other words: a
+   * picture still on its way then lands where it was added.
+   */
+  const picturesHere = (): PicturePlace | undefined => {
+    if (!currentSelection) return undefined;
+    const at = { anchor: selectionAnchor(currentSelection) };
+    const isOpen = () =>
+      docBoxShown() &&
+      currentSelection !== null &&
+      [selectionAnchor(currentSelection), docBoxAnchor].some(
+        (anchor) => anchor && sameSourceAnchor(anchor, at.anchor),
+      );
+    const draft = () => findDraft(docDrafts, at.anchor, sameSourceAnchor);
+    return {
+      get: () => (isOpen() ? boxPictures : (draft()?.pictures ?? [])),
+      set: (pictures) => {
+        if (isOpen()) {
+          boxPictures = pictures;
+          keepDocBoxDraft();
+          popPictures.refresh();
+          return;
+        }
+        const kept = { body: '', ...draft(), ...at, pictures, updatedAt: Date.now() };
+        docDrafts = putDraft(docDrafts, kept, sameSourceAnchor);
+        storeDocDrafts();
+      },
+      follow: () => {
+        awaited.add(at);
+        return () => void awaited.delete(at);
+      },
+    };
+  };
   const selectionAnchor = (sel: ResolvedSelectionRange): SourceDraftAnchor => ({
     relPath: sel.relPath,
     from: sel.from,
@@ -1527,6 +1599,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         anchor,
         body: popCommentBox.value,
         ...(todo ? { todo } : {}),
+        ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
         updatedAt: Date.now(),
         open: true,
       },
@@ -1544,7 +1617,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       findDraft(docDrafts, selectionAnchor(sel), sameSourceAnchor) ??
       (reopening ? findDraft(docDrafts, reopening, sameSourceAnchor) : undefined);
     docBoxAnchor = draft?.anchor ?? null;
-    popCommentBox.value = draft?.body ?? '';
+    setDocBox(draft?.body ?? '', draft?.pictures);
     popTodo.set(Boolean(draft?.todo), draft?.todo?.type);
     docDrafts = markOpenDraft(docDrafts, docBoxAnchor, sameSourceAnchor);
     storeDocDrafts();
@@ -1557,7 +1630,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
     if (docBoxAnchor) docDrafts = dropDraft(docDrafts, docBoxAnchor, sameSourceAnchor);
     docBoxAnchor = null;
-    popCommentBox.value = '';
+    setDocBox('');
     storeDocDrafts();
     hidePopover();
   }
@@ -1567,7 +1640,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (docDiscardPrompt.isOpen()) {
       docDiscardPrompt.close();
       popCommentBox.focus();
-    } else if (savingComment || !hasDraftText(popCommentBox.value)) {
+    } else if (savingComment || !hasDocBoxContent()) {
       hidePopover();
     } else {
       docDiscardPrompt.ask(discardDocBox, hidePopover, popCommentBox);
@@ -1636,6 +1709,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
       docBoxAnchor &&= carried(docBoxAnchor);
       currentSelection &&= carried(currentSelection);
+      for (const at of awaited) at.anchor = carried(at.anchor);
       if (docDrafts.some((draft, i) => draft !== before[i])) storeDocDrafts();
       const placed = (at: { relPath?: string; from?: number; to?: number }) => {
         const { relPath = '', from = 0, to = from } = at;
@@ -1664,12 +1738,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     let reopen = openBefore ?? reopenDraft;
     reopenDraft = null;
     let moved = false;
-    docDrafts = docDrafts.map((draft) => {
-      if (areInPlace || draft.anchor.relPath !== currentRelPath) return draft;
+    const placed = (before: SourceDraftAnchor): SourceDraftAnchor => {
+      if (areInPlace || before.relPath !== currentRelPath) return before;
       // Its words are gone: it is about none, not about those that stand there now.
-      const { from, to } = draft.anchor;
-      const gone = from === to ? draft.anchor : { ...draft.anchor, to: from };
-      const anchor = relocateSourceAnchor(draft.anchor, currentSource) ?? gone;
+      const gone = before.from === before.to ? before : { ...before, to: before.from };
+      return relocateSourceAnchor(before, currentSource) ?? gone;
+    };
+    for (const at of awaited) at.anchor = placed(at.anchor);
+    docDrafts = docDrafts.map((draft) => {
+      const anchor = placed(draft.anchor);
       if (anchor === draft.anchor) return draft;
       moved = true;
       if (reopen && sameSourceAnchor(reopen, draft.anchor)) reopen = anchor;
@@ -1687,10 +1764,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
     pin.className = 'palimtex-draft-pin';
     pin.contentEditable = 'false';
     pin.textContent = '✎ Draft';
+    const about = draftPreview(draft.body, undefined, draft.pictures?.length);
     pin.title =
       draft.anchor.from === draft.anchor.to
-        ? `Unsent comment, whose words are gone (click to go on with it here): ${draftPreview(draft.body)}`
-        : `Unsent comment (click to go on): ${draftPreview(draft.body)}`;
+        ? `Unsent comment, whose words are gone (click to go on with it here): ${about}`
+        : `Unsent comment (click to go on): ${about}`;
     pin.addEventListener('mousedown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -3135,7 +3213,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (selectionChanged && savingComment) {
       // The box was saving another selection: its save goes on, and this box starts fresh.
       setCommentSaving(null);
-      popCommentBox.value = '';
+      setDocBox('');
       popTodo.set(false);
     }
     if (opening) fillDocBox(resolved);
@@ -3392,12 +3470,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   };
 
+  // While a comment is being written a picture dropped anywhere is meant for it: one that lands
+  // beside the box must not go into the paper.
+  for (const type of ['dragover', 'drop'] as const) {
+    window.addEventListener(type, (e: DragEvent) => {
+      if (!docBoxShown() || !e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      if (type === 'drop') popPictures.give([...e.dataTransfer.files]);
+    });
+  }
   editorHost.addEventListener('dragover', (e: DragEvent) => {
     if (e.dataTransfer?.types.includes('Files')) {
       e.preventDefault();
     }
   });
   editorHost.addEventListener('drop', (e: DragEvent) => {
+    if (docBoxShown()) return;
     const file = [...(e.dataTransfer?.files ?? [])].find((f) => f.type.startsWith('image/'));
     if (file) {
       e.preventDefault();
@@ -3420,12 +3508,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   // Popover actions
-  popCommentBtn.addEventListener('click', () => {
+  const saveDocBox = () => {
     if (!currentSelection || savingComment) return;
     const body = popCommentBox.value.trim();
     const todo = popTodo.value();
-    if (popTodo.missingWords() || (!body && !todo?.type)) return;
-    const action = buildCommentAction(currentSelection, body, todo);
+    if (popTodo.missingWords() || (!hasDocBoxContent() && !todo?.type)) return;
+    const action = buildCommentAction(currentSelection, body, todo, boxPictures);
     // The box stays, saying Saving…, until the host answers (`comment.saved`).
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     keepDocBoxDraft();
@@ -3444,9 +3532,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       ...baseOf(currentSelection.relPath),
       requestId,
     });
-  });
+  };
+  popCommentBtn.addEventListener('click', () => popPictures.whenReady(saveDocBox));
 
-  popAskBtn.addEventListener('click', () => {
+  const askFromDocBox = () => {
     if (!currentSelection || savingComment) return;
     const question = popCommentBox.value.trim();
     vscode?.postMessage({
@@ -3458,12 +3547,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
       words: currentWords,
       ...(currentSuggested ? { suggested: true } : {}),
       ...(question ? { question } : {}),
+      ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
     });
     // What was typed goes along into the message: it is no comment's draft any more.
     discardDocBox();
     // Drawn again without its mark, the text would keep more than the words asked about selected.
     window.getSelection()?.removeAllRanges();
-  });
+  };
+  popAskBtn.addEventListener('click', () => popPictures.whenReady(askFromDocBox));
 
   /** Where the last right-click landed, for Add To-do at a spot with no selection. */
   let lastContextPoint: { left: number; top: number } | null = null;
@@ -3811,7 +3902,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const receive = (msg: HostToWebviewMessage) => {
     try {
-      if (!msg) return;
+      if (!msg || pictureDesk.answered(msg)) return;
       if (msg.type === 'document.load') {
         const sameFile = msg.relPath === currentRelPath;
         // A text from before the last edit sent from here: the one after it is on its way.
@@ -3992,7 +4083,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         if (savingComment && savingComment.requestId === msg.requestId) {
           setCommentSaving(null);
           if (!msg.error) {
-            popCommentBox.value = '';
+            setDocBox('');
             hidePopover();
           }
         }

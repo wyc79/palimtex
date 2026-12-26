@@ -36,6 +36,8 @@ import {
   type WebviewHtmlParams,
   type WebviewOptionsDto,
 } from '../shared/protocol.js';
+import type { CommentPicture } from '@palimtex/core/browser';
+import { showPictureLarge } from '@palimtex/webview-doc/pictures';
 import type { AgentItem, AgentPassage, AgentStateDto } from '../shared/agent.js';
 import type { SideTabChoice } from '../shared/side-tabs.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
@@ -975,9 +977,17 @@ async function start(): Promise<void> {
     'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
     'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
     // From the host, once Ask was pressed on words in Document View or PDF View.
-    'palimtex.app.attachPassage': (passage, question) => {
+    'palimtex.app.attachPassage': (passage, question, pictures) => {
       side.select('agent', true);
-      agent.attach(passage as AgentPassage, question as string | undefined);
+      agent.attach(
+        passage as AgentPassage,
+        question as string | undefined,
+        pictures as CommentPicture[] | undefined,
+      );
+    },
+    // From the host: a picture of the review side, whose panel is too narrow to show it large.
+    'palimtex.app.pictureOverWindow': (src, label) => {
+      showPictureLarge(src as string, label as string);
     },
     // Chosen from the extension's list of versions to compare with.
     'palimtex.app.openKeptText': (document, id) => {

@@ -1,0 +1,146 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1200px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="picture-host.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // Pictures in a comment made in PDF View, with the desktop app's stylesheet; what the box
+      // does with them is Document View's too (document-view-pictures.html).
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const load = async (readerMode) => {
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64: btoa(bin),
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode: 'canonical',
+            availableModes: ['canonical'],
+            title: 'scenario',
+            isRedline: false,
+            ...(readerMode ? { readerMode: true, pdfBuildHash: 'r1' } : {}),
+            overlays: [],
+          },
+          '*',
+        );
+        await wait(200);
+        for (let i = 0; i < 100; i++) {
+          if (document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length > 1) break;
+          await wait(100);
+        }
+        await wait(100);
+      };
+      await load(false);
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const field = popover.querySelector('textarea');
+      const menu = document.querySelector('.ptx-pdf-context-menu');
+      const shown = (el) => Boolean(el) && el.getClientRects().length > 0;
+      const problem = () => popover.querySelector('.palimtex-picture-problem');
+      /** The comment box at a spot of the first page, by the right-click menu. */
+      const openAt = async (x, y) => {
+        const wrap = document.querySelector('.ptx-pdf-page-wrap');
+        const r = wrap.getBoundingClientRect();
+        const s = r.width / 612;
+        wrap.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: r.left + x * s,
+            clientY: r.top + y * s,
+          }),
+        );
+        await wait(40);
+        button(menu, 'Add To-do ▸').click();
+        button(menu, 'Verify').click();
+        await wait(60);
+        check(shown(popover), 'no comment box');
+      };
+
+      scenario(
+        'Pictures v11: a to-do on the PDF takes one, and its box comes back empty',
+        async () => {
+          await openAt(300, 120);
+          check(shown(button(popover, 'Add Picture…')), 'no Add Picture…');
+          field.focus();
+          await typeKeys('Check this number');
+          check(await pasteInto(field, [pictureFile('image.png')]), 'the paste was left');
+          await dropOn(popover, [pictureFile('quay.png', 'green')]);
+          check(
+            picturesIn(popover).join() === 'Picture 1 of 2,quay.png',
+            picturesIn(popover).join(),
+          );
+          clearPosted();
+          button(popover, 'Add To-do').click();
+          await wait(40);
+          const [sent] = posted('pdf.createComment');
+          check(sent.body === 'Check this number' && sent.todo.type === 'verify', sent.body);
+          check(sent.pictures.length === 2, JSON.stringify(sent.pictures));
+          window.postMessage({ type: 'pdf.commentSaved', requestId: sent.requestId }, '*');
+          await wait(60);
+          check(!shown(popover), 'the box stayed');
+          await openAt(300, 120);
+          check(picturesIn(popover).length === 0, 'still in the box');
+          button(popover, 'Cancel').click();
+          await wait(40);
+        },
+      );
+
+      scenario(
+        'Pictures v12: Cancel keeps one as a draft, and its pin brings it back',
+        async () => {
+          await openAt(300, 160);
+          await pasteInto(field, [pictureFile('quay.png')]);
+          button(popover, 'Cancel').click();
+          check(shown(button(popover, 'Keep as draft')), 'closed without asking');
+          button(popover, 'Keep as draft').click();
+          await wait(60);
+          const pin = document.querySelector('.ptx-pdf-draft-pin');
+          check(pin?.title.endsWith('1 picture'), pin?.title);
+          check(
+            posted('pdf.draftsChanged').at(-1).drafts[0].pictures[0].name === 'quay.png',
+            'the host was not told',
+          );
+          pin.click();
+          await wait(60);
+          check(picturesIn(popover).join() === 'quay.png', picturesIn(popover).join());
+          button(popover, 'Cancel').click();
+          button(popover, 'Discard').click();
+          await wait(60);
+          check(!document.querySelector('.ptx-pdf-draft-pin'), 'the draft is still there');
+        },
+      );
+
+      scenario('Pictures v13: a note in somebody else’s PDF says that it takes none', async () => {
+        await load(true);
+        await openAt(300, 120);
+        check(!shown(button(popover, 'Add Picture…')), 'Add Picture… is offered');
+        field.focus();
+        await typeKeys('A note');
+        clearPosted();
+        await pasteInto(field, [pictureFile('quay.png')]);
+        check(/words only/.test(problem().innerText), problem().innerText);
+        check(posted('picture.add').length === 0, 'it was sent all the same');
+        check(field.value === 'A note', field.value);
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

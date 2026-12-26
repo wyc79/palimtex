@@ -60,7 +60,8 @@ export function testService(
     ...options,
     instructionsFile: path.join(options.dataDir, 'everywhere.md'),
     setUp: () => Promise.resolve(false),
-    createTools: (root, onNotesChanged) => testTools(root, { onNotesChanged }),
+    createTools: (root, onNotesChanged, messagePicture) =>
+      testTools(root, { onNotesChanged, messagePicture }),
     readSettings: () => ({
       sendTo: 'chat',
       rounds: 'continue',

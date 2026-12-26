@@ -8,6 +8,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./pictures": {
+      "types": "./dist/pictures.d.ts",
+      "default": "./dist/pictures.js"
     }
   },
   "dependencies": {

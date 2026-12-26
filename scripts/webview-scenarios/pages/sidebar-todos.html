@@ -18,6 +18,7 @@
   <body>
     <div id="app" data-mode="todos"></div>
     <script src="scenario-kit.js"></script>
+    <script src="picture-host.js"></script>
     <script>
       window.__platform = 'MacIntel';
       Object.defineProperty(Navigator.prototype, 'platform', {
@@ -363,6 +364,30 @@
           check(notices('C003').length === 0, notices('C003').join());
           check(!/conflict/i.test(app.innerText), app.innerText);
           await show();
+        },
+      );
+
+      scenario(
+        'Pictures v19: a to-do for the paper takes a picture, with or without words',
+        async () => {
+          await show();
+          const top = app.querySelector('.ptx-todo-new');
+          type('');
+          await pasteInto(field(), [pictureFile('redraw.png')]);
+          const add = button(app, 'Add');
+          check(!add.disabled, 'Add waits for words');
+          clearPosted();
+          add.click();
+          const [asked] = posted('todo.add');
+          check(asked.body === '' && asked.pictures.length === 1, JSON.stringify(asked));
+          // Refused: it is still there.
+          await send({ type: 'sidebar.error', requestId: asked.requestId, message: 'Not now.' });
+          await send({ type: 'sidebar.done', requestId: asked.requestId });
+          check(picturesIn(top).join() === 'redraw.png', picturesIn(top).join());
+          button(app, 'Add').click();
+          await send({ type: 'sidebar.done', requestId: posted('todo.add').at(-1).requestId });
+          check(picturesIn(top).length === 0, 'still in the field');
+          check(button(app, 'Add').disabled, 'Add with nothing to add');
         },
       );
 

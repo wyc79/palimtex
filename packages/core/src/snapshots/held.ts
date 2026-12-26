@@ -371,24 +371,26 @@ export function* sizesOnDisk(files: readonly string[]): FileSteps<number[]> {
 /**
  * Delete things for good: PDFs and versions first, then the stored files they had. The list of a
  * bundle goes last, with whatever else is in its folder, once none of its things is left; so a
- * deletion that was stopped is gone on with by the next look. Nothing is deleted where a link in
- * the holding folder leads; the link goes with its bundle.
+ * deletion that was stopped is gone on with by the next look; it stops after each of them. Nothing
+ * is deleted where a link in the holding folder leads; the link goes with its bundle.
  */
-export function deleteForGood(
+export function* deleteForGood(
   root: string,
   copies: readonly HeldCopy[],
   bundles: readonly HeldBundle[],
-): void {
+): Generator<undefined, void> {
   const last: HeldWhat[] = ['day', 'file'];
   const inOrder = [...copies].sort((a, b) => last.indexOf(a.what) - last.indexOf(b.what));
-  for (const { file } of inOrder.filter((copy) => liesInHeld(root, copy.bundle, copy.file))) {
-    fs.rmSync(file, { recursive: true, force: true });
+  for (const { bundle, file } of inOrder) {
+    if (liesInHeld(root, bundle, file)) fs.rmSync(file, { recursive: true, force: true });
+    yield;
   }
-  for (const { dir } of bundles.filter((bundle) => liesInHeld(root, bundle))) {
-    for (const name of fs.readdirSync(dir).filter((item) => item !== LIST)) {
-      fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  for (const bundle of bundles.filter((item) => liesInHeld(root, item))) {
+    for (const name of fs.readdirSync(bundle.dir).filter((item) => item !== LIST)) {
+      fs.rmSync(path.join(bundle.dir, name), { recursive: true, force: true });
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(bundle.dir, { recursive: true, force: true });
+    yield;
   }
 }
 

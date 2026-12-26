@@ -1,6 +1,7 @@
 import {
   type AgentRequestRecord,
   type Comment,
+  type CommentPicture,
   type EventActor,
   type ProjectedState,
   type ThreadEntry,
@@ -12,6 +13,7 @@ import {
   isTodoComment,
   suggestedTodoTypeOf,
 } from '@palimtex/core';
+import type { PictureView } from '@palimtex/webview-doc';
 import { changesOf } from './writers.js';
 import type {
   SidebarAgentSaid,
@@ -105,6 +107,8 @@ export function sidebarThread(
   comment: Comment,
   entries: readonly ThreadEntry[],
   state: Pick<ProjectedState, 'revisions' | 'batches'>,
+  /** A reply's pictures with their files. */
+  attachedTo?: (pictures: readonly CommentPicture[] | undefined) => PictureView[] | undefined,
 ): SidebarThreadEntry[] {
   const shown: SidebarThreadEntry[] = [];
   let lastAccepted: SidebarThreadEntry | undefined;
@@ -145,6 +149,8 @@ export function sidebarThread(
     };
     if (entry.kind === 'reply') {
       item.replyId = entry.replyId;
+      const attached = attachedTo?.(entry.pictures);
+      if (attached) item.attached = attached;
     } else if (entry.kind === 'proposed') {
       const revision = state.revisions.get(entry.revisionId);
       item.revisionId = entry.revisionId;
@@ -290,5 +296,6 @@ export function sidebarUnsentItems(
     author: item.author.name,
     at: item.at,
     documents: documentsOf(item.commentId),
+    ...(item.pictures ? { attached: item.pictures.length } : {}),
   }));
 }

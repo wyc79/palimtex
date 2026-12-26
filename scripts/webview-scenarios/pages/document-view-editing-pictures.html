@@ -1,0 +1,193 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="picture-host.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        both,
+        box,
+        editor,
+        host,
+        isFile,
+        isShown,
+        open,
+        others,
+        pause,
+        popover,
+        press,
+        saveComment,
+        select,
+        settled,
+        type,
+        visible,
+        write,
+      } from './editing-host.js';
+
+      // Pictures in a comment on words selected right after typing in Editing: while a picture is on
+      // its way the text changes, and with it where the words are. Real keys. Invented content.
+      await wait(300);
+      const PAPER = [
+        'The slow kettle boiled over at noon.',
+        '',
+        'The timer was red, the timer was old, and the timer stayed cold.',
+        '',
+        'Nobody wrote the time down.',
+        '',
+      ].join('\n');
+      const second = (text) => text.indexOf('timer', text.indexOf('timer') + 1);
+      const drafts = () => window.__vscodeState.commentDrafts;
+      const names = (pictures = []) => pictures.map(({ name }) => name).join();
+      const said = () => popover().querySelector('.palimtex-picture-problem').innerText;
+      const selectSecond = async () => {
+        await select('timer was old');
+        for (let i = 0; i < ' was old'.length; i++)
+          getSelection().modify('extend', 'backward', 'character');
+        await wait(100);
+        check(getSelection().toString() === 'timer', `selected ${getSelection()}`);
+        check(isShown(), 'no comment box');
+      };
+      /** What the box sends, on which words. */
+      const saved = async (words) => {
+        const made = await saveComment();
+        const { body, pictures } = posted('comment.create').at(-1);
+        check(
+          made.words === 'timer' && made.from === second(made.text),
+          `on ${visible(made.words)} at ${made.from} of ${visible(made.text)}`,
+        );
+        check(body === words, `the words: ${visible(body)}`);
+        await wait(60);
+        check(drafts().length === 0, `left behind: ${visible(drafts())}`);
+        return names(pictures);
+      };
+
+      both(
+        'Pictures v24: one on its way while the text changes goes with the words of its box',
+        async () => {
+          for (const words of ['Which one?', '']) {
+            await open(PAPER);
+            host.delay = 1000;
+            await select('The ', { after: true });
+            await type('so ');
+            await selectSecond();
+            if (words) write(words);
+            __pictures.hold = true;
+            await pasteInto(box(), [pictureFile('dial.png')]);
+            check(host.text === PAPER, 'the host has answered already');
+            host.delay = 5;
+            await settled();
+            await others((text) => `A line of theirs.\n\n${text}`);
+            await pause();
+            check(isShown(), 'the box is gone');
+            await __pictures.release();
+            check(picturesIn(popover()).join() === 'dial.png', picturesIn(popover()).join());
+            check(drafts().length === 1, `the drafts: ${visible(drafts())}`);
+            check(box().value === words, visible(box().value));
+            check((await saved(words)) === 'dial.png', 'it went without its picture');
+          }
+        },
+      );
+
+      both(
+        'Pictures v25: with another box open by then, and the text changed, it is in its own draft',
+        async () => {
+          await open(PAPER);
+          await selectSecond();
+          write('Which one?');
+          __pictures.hold = true;
+          await pasteInto(box(), [pictureFile('dial.png')]);
+          await select('time down');
+          await wait(60);
+          check(isShown() && box().value === '', 'not another box');
+          await others((text) => text.replace('The slow', 'The extraordinarily slow'));
+          await pause();
+          await __pictures.release();
+          check(picturesIn(popover()).length === 0, 'it is in the wrong box');
+          check(drafts().length === 1, `the drafts: ${visible(drafts())}`);
+          const [{ anchor, body, pictures }] = drafts();
+          check(anchor.from === second(host.text), `at ${anchor.from}`);
+          check(body === 'Which one?' && names(pictures) === 'dial.png', visible(drafts()));
+          editor().querySelector('.palimtex-draft-pin').click();
+          await wait(150);
+          check(picturesIn(popover()).join() === 'dial.png', picturesIn(popover()).join());
+          check((await saved('Which one?')) === 'dial.png', 'it went without its picture');
+        },
+      );
+
+      both(
+        'Pictures v26: dropped beside the box on words just typed it is the box’s; ⌘Z is each one’s own',
+        async () => {
+          await open(PAPER);
+          host.delay = 200;
+          await select('slow', { after: true });
+          await type(' and old');
+          await select('and old');
+          await wait(100);
+          check(isShown(), 'no comment box');
+          const beside = editor().children[1];
+          check(await dropOn(beside, [pictureFile('dial.png')]), 'the drop was left');
+          check(posted('figure.dropImage').length === 0, 'it became a figure of the paper');
+          check(picturesIn(popover()).join() === 'dial.png', picturesIn(popover()).join());
+          box().focus();
+          await type('How old?');
+          await pause();
+          await press('z');
+          check(box().value !== 'How old?', 'nothing taken back in the box');
+          check(picturesIn(popover()).join() === 'dial.png', '⌘Z took the picture');
+          const typed = PAPER.replace('slow', 'slow and old');
+          await isFile(typed, '⌘Z in the box');
+          await press('z', true);
+          check(box().value === 'How old?', visible(box().value));
+          const made = await saveComment();
+          check(made.words === 'and old', `on ${visible(made.words)}`);
+          check(names(posted('comment.create').at(-1).pictures) === 'dial.png', 'no picture');
+          await wait(60);
+          // Closed: in the paper ⌘Z is the paper's, and a picture dropped is a figure again.
+          check(!isShown(), 'the box is still open');
+          await select('noon.', { after: true });
+          await press('z');
+          await isFile(PAPER, '⌘Z in the paper');
+          await select('noon.', { after: true });
+          await dropOn(beside.isConnected ? beside : editor().children[1], [
+            pictureFile('fig.png'),
+          ]);
+          const figure = posted('figure.dropImage').at(-1);
+          check(figure?.fileName === 'fig.png', visible(figure));
+          check(figure.insertOffset === PAPER.indexOf('noon.') + 5, `at ${figure.insertOffset}`);
+        },
+      );
+
+      both(
+        'Pictures v27: why one was not taken stays to be read when the file is saved',
+        async () => {
+          await open(PAPER);
+          await selectSecond();
+          __pictures.refuse = '“wall.png” is not a picture.';
+          await pasteInto(box(), [pictureFile('wall.png')]);
+          check(said() === '“wall.png” is not a picture.', said());
+          await others((text) => text);
+          check(isShown() && said() === '“wall.png” is not a picture.', `it says ${said()}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

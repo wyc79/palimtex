@@ -590,6 +590,54 @@
         },
       );
 
+      scenario('⌘F v44: on a card with pictures its words are found, and no picture', async () => {
+        const drawn = document.createElement('canvas').toDataURL('image/png');
+        const picture = (name) => ({ sha256: 'a5'.repeat(32), kind: 'png', name });
+        const attached = [
+          { picture: picture('quay.png'), label: 'quay.png', file: 'quay.png' },
+          { picture: picture('crane.png'), label: 'crane.png' },
+        ];
+        const [first, ...others] = snapshot.openComments;
+        const openComments = [{ ...first, attached }, ...others];
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const tells = (message) =>
+          hostTells('webview.post', {
+            id: viewId('palimtex.reviewSidebar'),
+            message: { type: 'sidebar.snapshot', ...message },
+          });
+        // One address for every file: what is after `#` is no part of it.
+        tells({ snapshot: { ...snapshot, openComments }, projectUri: `${drawn}#` });
+        const small = () => review.document.querySelector('.palimtex-picture > img');
+        await until(() => small()?.complete, 'no picture on the card');
+        await besideAll('.side-bodies');
+        await lookFor(review, [
+          ['the slowest', 1],
+          ['quay', 0],
+          // One that is not there says so, in words that can be read.
+          ['still be on its way', 1],
+          ['station', 3],
+        ]);
+        await escape();
+        check(small()?.checkVisibility(), 'the picture is gone');
+        // Nor what is said beside the pictures of a reply being written, as its words are not.
+        const box = { mode: 'reply', card: 'comment:C002', commentId: 'C002', pdfNote: false };
+        const draft = { anchor: box, body: 'Half', pictures: [picture('mast.png')] };
+        const { projectRoot } = snapshot;
+        hostTells('webview.post', {
+          id: viewId('palimtex.reviewSidebar'),
+          message: { type: 'sidebar.drafts', projectRoot, drafts: [{ ...draft, updatedAt: 1 }] },
+        });
+        const note = () => review.document.querySelector('.palimtex-picture-note');
+        await reply(review, 'C002').open();
+        await until(() => note()?.checkVisibility(), 'the box has no picture');
+        check(note().textContent.includes('co-authors'), note().textContent);
+        await besideAll('.side-bodies');
+        await lookFor(review, [['co-authors', 0]]);
+        await escape();
+        tells({ snapshot });
+      });
+
       finish();
     </script>
   </body>
