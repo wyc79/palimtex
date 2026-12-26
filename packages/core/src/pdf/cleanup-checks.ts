@@ -42,6 +42,7 @@ import {
   runFileSteps,
   tryLooks,
 } from '../util/file-steps.js';
+import { whyNotWritten } from '../util/atomic-file.js';
 import { errorMessage, listed, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
@@ -554,6 +555,12 @@ export function describeStopped(
 ): { notChecked?: CleanupNotChecked[]; note?: string; problem: string } {
   const { path: file, lockFile } = error as NodeJS.ErrnoException & { lockFile?: string };
   const problem = `${errorMessage(error)}${lockFile ? ` (${lockFile})` : ''}`;
+  if (/^(ENOSPC|EDQUOT|EROFS)$/.test((error as NodeJS.ErrnoException).code ?? '')) {
+    return {
+      note: `Old versions were not cleaned up this time: ${whyNotWritten(error)}.`,
+      problem,
+    };
+  }
   if (file) {
     const what = isContained(historyDir(root), file) ? 'history' : 'folder';
     return { ...saidNotChecked([notChecked(root, what, { file, error })]), problem };

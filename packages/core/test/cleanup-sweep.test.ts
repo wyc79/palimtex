@@ -26,6 +26,7 @@ import {
   type EventActor,
   type PdfArchiveCleanupPlan,
 } from '@palimtex/core';
+import { readHeld } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { FILE_DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
 
@@ -438,8 +439,11 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     ];
     // A paper made earlier has its versions cleaned up from its second cleanup on. And where an
     // entry was written while the history was damaged, putting that right took the entry away:
-    // what it named is kept for that other copy of the history.
-    if (isEarlier || planPdfArchiveCleanup(dir).otherHistory) return wrong;
+    // what it named is kept for that other copy of the history. And settings that kept more were
+    // taken for the paper's: with the right ones back, a person is asked first.
+    const { otherHistory, notChecked } = planPdfArchiveCleanup(dir);
+    const isAsked = notChecked?.some(({ what }) => what === 'rules') ?? false;
+    if (isEarlier || otherHistory || isAsked) return wrong;
     const second = cleanupPdfArchive(dir, SYSTEM);
     const moved = second.cameBack ? [JSON.stringify(second.cameBack)] : [];
     return [
@@ -586,7 +590,9 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           gone.every((file) => {
             if (pdfs.includes(file) || versions.includes(file)) return true;
             const digest = path.basename(file, '.gz');
-            if (!mine.has(file) || !/^[a-f0-9]{64}$/.test(digest)) return false;
+            // Theirs, but of a version that was here too and is set aside.
+            const wasHere = mine.has(file) || heldFiles.has(digest);
+            if (!wasHere || !/^[a-f0-9]{64}$/.test(digest)) return false;
             const users = keepAll.filter(
               (kept) => isOfVersion(kept) && textOf(kept).includes(digest),
             );
@@ -594,6 +600,16 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           })
         );
       };
+      putBack(project, here);
+      const heldFiles = new Set(
+        [...readHeld(project).copies.values()]
+          .flat()
+          .filter(({ what }) => what === 'version')
+          .flatMap(({ file }) => {
+            const list = fs.readFileSync(path.join(file, 'manifest.json'), 'utf8');
+            return [...list.matchAll(/"sha256": "([a-f0-9]{64})"/g)].map(([, digest]) => digest!);
+          }),
+      );
       const orders = SINGLES === 0 ? 60 : SINGLES!;
       for (let order = 0; order < orders && coming.length > 1; order += 1) {
         const shuffled = [...coming];

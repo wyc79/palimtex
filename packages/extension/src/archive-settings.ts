@@ -358,7 +358,9 @@ async function askAndCleanUp(
   const detail = [
     prompt.detail,
     plan.eligibleBuilds.length > 0 ? also : '',
-    held > 0 ? putBackForAMonth(held, true) : '',
+    held > 0
+      ? putBackForAMonth(held, { ahead: true, besides: plan.leftoverWorkFolders.length > 0 })
+      : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -423,7 +425,7 @@ function cleanUp(
     result.removedBlobs;
   const notice = [
     ...(removed.length > 0 ? removed : [words.nothing(plan.builds.length)]),
-    held > 0 ? putBackForAMonth(held) : '',
+    held > 0 ? putBackForAMonth(held, { besides: result.removedWorkFolders.length > 0 }) : '',
     ...earlierRemoved(result),
     noticeOf(result),
     options.asItIs ? '' : describeKept(plan),

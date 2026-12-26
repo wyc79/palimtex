@@ -2584,7 +2584,9 @@ export function cleanupPdfArchive(
         const latest = newestRetained([...state.pdfBuilds.values()], stream.streamKey);
         if (!latest) fs.rmSync(target, { force: true });
         // With the newest PDF's file gone, the record names an older one that is there.
-        else if (runFileSteps(pdfIsThere(absRoot, latest))) writePointer(absRoot, latest);
+        else if (current?.buildId !== latest.buildId && runFileSteps(pdfIsThere(absRoot, latest))) {
+          writePointer(absRoot, latest);
+        }
       }
       let snapshotCleanup!: SnapshotCleanup;
       let unchecked: CleanupNotChecked[] = [];

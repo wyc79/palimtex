@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   captureSourceSnapshot,
   cleanupPdfArchive,
+  emptyHeld,
   initProject,
   publishPdfBuild,
   readCurrentState,
@@ -13,6 +14,7 @@ import {
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 import { readHeld } from '../src/snapshots/held.js';
+import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import {
   DAY,
   HOUR,
@@ -29,6 +31,8 @@ const files = vi.hoisted(() => ({
   stopAt: Infinity,
   made: 0,
   last: '',
+  /** No file can be written but the few bytes of a lock; files can still be moved. */
+  isDiskFull: false,
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -45,6 +49,11 @@ vi.mock('node:fs', async (importOriginal) => {
           const isRead = op === 'openSync' && (args[1] === 'r' || args[1] === undefined);
           if (!isRead) {
             if (files.made >= files.stopAt) throw new Error('switched off');
+            const isWrite = /^(writeFile|appendFile|copyFile|open)/.test(op);
+            if (files.isDiskFull && isWrite && !String(args[0]).endsWith('.lock')) {
+              const message = `ENOSPC: no space left on device, ${op}`;
+              throw Object.assign(new Error(message), { code: 'ENOSPC', path: String(args[0]) });
+            }
             files.made += 1;
             files.last = `${op} ${args.slice(0, 2).map(String).join(' ')}`;
           }
@@ -57,6 +66,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 afterEach(() => {
   files.stopAt = Infinity;
+  files.isDiskFull = false;
   removeTempDirs();
 });
 
@@ -234,4 +244,32 @@ describe('stopped before any single change to the disk, the next cleanup ends as
     expect(seen(dir).held).toEqual({});
     expect(readHeld(dir).bundles).toEqual([]);
   }, 120_000);
+});
+
+describe('a full disk', () => {
+  it('nothing is moved or deleted, and the cleanup after a render says why', () => {
+    const { dir } = paper();
+    const before = seen(dir);
+    files.isDiskFull = true;
+    const after = cleanUpArchiveAfterRender(dir, SYSTEM);
+    files.isDiskFull = false;
+    expect(after).toMatchObject({ removedBuildIds: [], noteIsNew: true });
+    expect(after!.note).toMatch(/^1 PDF.* could not be removed \(the disk is full\), and stay/);
+    expect(seen(dir)).toEqual(before);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: at(0) }).removedBuildIds).toHaveLength(1);
+  });
+
+  it('emptying by hand works all the same, and frees the space', () => {
+    const { dir } = paper();
+    cleanupPdfArchive(dir, SYSTEM, { now: at(0) });
+    files.isDiskFull = true;
+    let bytes = 0;
+    try {
+      ({ bytes } = emptyHeld(dir, PERSON).deletedForGood);
+    } finally {
+      files.isDiskFull = false;
+    }
+    expect(bytes).toBeGreaterThan(0);
+    expect(readHeld(dir).bundles).toEqual([]);
+  });
 });

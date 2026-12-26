@@ -26,9 +26,17 @@ import { palimtexOutputChannel } from './render-progress.js';
  * for good to free the space. Core holds it for about a month, and brings back what is needed.
  */
 
-/** Said of so many things that a cleanup removes, before it (`ahead`) and after. */
-export const putBackForAMonth = (count: number, ahead = false): string =>
-  `${count === 1 ? 'It' : 'They'} can be put back for about a month${ahead ? '. The' : '; the'} space is freed after that.`;
+/**
+ * Said of so many things that a cleanup removes, before it (`ahead`) and after. `besides`: other
+ * things are deleted at once with them (leftover build folders), so it says which are meant.
+ */
+export function putBackForAMonth(
+  count: number,
+  { ahead = false, besides = false }: { ahead?: boolean; besides?: boolean } = {},
+): string {
+  const what = besides ? 'The PDFs and stored versions' : count === 1 ? 'It' : 'They';
+  return `${what} can be put back for about a month${ahead ? '. The' : '; the'} space is freed after that.`;
+}
 
 const BUILD_NAMES = { canonical: 'Original PDF', proposed: 'Proposed PDF', redline: 'Redline PDF' };
 
