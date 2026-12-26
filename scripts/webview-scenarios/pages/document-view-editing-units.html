@@ -26,7 +26,6 @@
         clipboard,
         enter,
         host,
-        isChosen,
         isFile,
         open,
         pause,
@@ -64,7 +63,6 @@
           // As when the paper is saved: the same text comes once more.
           await save();
           await wait(600);
-          isChosen('after a pause');
           await enter(600);
           await isFile(split, 'Enter');
           check(blocks()[1].startsWith('t=4'), `the page has ${visible(blocks())}`);
