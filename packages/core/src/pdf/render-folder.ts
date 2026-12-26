@@ -9,6 +9,7 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import {
   BIB_PDFS_DIR,
@@ -637,6 +638,7 @@ export function moveRenderFolder(
   options: { hooks?: RenderMoveHooks } = {},
 ): RenderMoveResult {
   const absRoot = path.resolve(root);
+  assertNameIsFree(absRoot, actor);
   return withEventLock(
     absRoot,
     () => {

@@ -12,6 +12,7 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
   type CheckpointSettings,
@@ -429,7 +430,8 @@ export function addCheckpoint(
   input: { name: string; note?: string; now?: Date },
 ): CheckpointSummary {
   const absRoot = path.resolve(root);
-  // Checked first, so a refused name stores nothing.
+  // Checked first, so a refused name, the person's or the checkpoint's, stores nothing.
+  assertNameIsFree(absRoot, actor);
   checkName(projectState(readEvents(absRoot).events), input.name);
   const documents = checkpointDocuments(absRoot).map((rootTex) => ({
     rootTex,

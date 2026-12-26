@@ -143,6 +143,7 @@ import { chooseRedlineAgainst } from './redline-against.js';
 import { exportSubmissionCopy } from './submission-export.js';
 import {
   askForName,
+  askedAuthorIn,
   authorIn,
   mustAskForName,
   nameTaken,
@@ -332,7 +333,7 @@ async function renderPdfForUri(
     } else if (action === 'Show Log') {
       outChannel.show(true);
     } else if (action === 'Change Output Folder') {
-      const updated = await chooseRenderFolder(projectRoot, actor);
+      const updated = await chooseRenderFolder(projectRoot, await askedAuthorIn(projectRoot));
       if (updated) onOutputDirChanged?.(updated);
     }
   } else {
@@ -1233,7 +1234,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'pdf.chooseOutputDir': {
-            const newDir = await chooseRenderFolder(projectRoot, authorIn(projectRoot));
+            const newDir = await chooseRenderFolder(projectRoot, await askedAuthorIn(projectRoot));
             if (newDir) {
               this.notifyOutputDirChanged(newDir);
             }
@@ -1494,7 +1495,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   // A project in an older folder shape is tidied, or asked about once (layout.tidy).
   const layoutTidier = new LayoutTidier({
-    actor: authorIn,
+    actor: askedAuthorIn,
     onTidied: (root) => {
       pdfManager.refreshHistory(root);
       refreshSettingsPanel(root);
@@ -1771,6 +1772,7 @@ export function activate(context: vscode.ExtensionContext): void {
       'Merge',
     );
     if (answer !== 'Merge' || !(await ensureInitialized(targetRoot))) return;
+    const actor = await askedAuthorIn(targetRoot);
     const res = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -1779,9 +1781,7 @@ export function activate(context: vscode.ExtensionContext): void {
       async () => {
         // The notice first: the merge reads and compares every stored file.
         await new Promise((resolve) => setTimeout(resolve, 50));
-        return consolidateNestedPalimtex(targetRoot, {
-          actor: authorIn(targetRoot),
-        });
+        return consolidateNestedPalimtex(targetRoot, { actor });
       },
     );
     provider.refreshAllForRoot(res.rootDir);
@@ -2335,7 +2335,7 @@ export function activate(context: vscode.ExtensionContext): void {
         projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
       const targetRoot = uri ? (findProjectRoot(uri.fsPath) ?? fallbackRoot) : fallbackRoot;
       if (!(await ensureInitialized(targetRoot))) return;
-      await tidyProjectFolders(targetRoot, authorIn(targetRoot), (root) => {
+      await tidyProjectFolders(targetRoot, await askedAuthorIn(targetRoot), (root) => {
         pdfManager.refreshHistory(root);
         refreshSettingsPanel(root);
         void updates.request(root);
@@ -2356,7 +2356,8 @@ export function activate(context: vscode.ExtensionContext): void {
           ? (findProjectRoot(folderUri.fsPath) ?? fallbackRoot)
           : fallbackRoot;
         if (!(await ensureInitialized(targetRoot))) return;
-        const chosen = await chooseRenderFolder(targetRoot, authorIn(targetRoot), folderUri);
+        const author = await askedAuthorIn(targetRoot);
+        const chosen = await chooseRenderFolder(targetRoot, author, folderUri);
         if (chosen) {
           provider.notifyOutputDirChanged(chosen);
         }

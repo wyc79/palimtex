@@ -10,6 +10,7 @@ import {
   withEventLock,
 } from '../events/index.js';
 import { rememberForCleanup } from '../events/memory.js';
+import { assertNameIsFree } from '../events/naming.js';
 import type { LeftoverBuildFolder } from '../project/scratch.js';
 import { blobDigest, findBlob, isWholeBlob } from '../snapshots/blobs.js';
 import { DAY_FILE, parseDayRecord, seenDay } from '../snapshots/daily.js';
@@ -504,6 +505,7 @@ export function bringBackAndLook(
 ): { back: BroughtBack; look?: HeldLook } {
   const { wanted } = options;
   if (bundleNames(root).length === 0) return { back: {} };
+  assertNameIsFree(root, actor);
   let looked: HeldLook | undefined;
   const cameBack = {
     buildIds: [] as string[],

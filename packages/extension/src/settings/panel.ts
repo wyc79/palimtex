@@ -52,7 +52,7 @@ import {
   logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
-import { whyRefused } from '../author-name.js';
+import { askForName, whyRefused } from '../author-name.js';
 import { emptyHeldNow, putBackFromList } from '../held-versions.js';
 import { chosenColors, colorsAttribute, saveColors } from '../change-colors.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -89,6 +89,13 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
   pdfOpenMode: ['builtin', 'external'],
   'app.agentRounds': ['continue', 'new'],
 };
+
+/** What writes in the paper under the person's name: that is asked for first where it is taken. */
+const WRITES: ReadonlySet<SettingsWebviewToHostMessage['type']> = new Set([
+  ...(['settings.connectBib', 'settings.renameCheckpoint', 'settings.keepCheckpoint'] as const),
+  ...(['settings.deleteCheckpoint', 'settings.cleanUpNow', 'settings.putBack'] as const),
+  ...(['settings.emptyHeld', 'settings.changeRenderFolder'] as const),
+]);
 
 /** The desktop app's answer to whether TeX is missing (KF D119); VS Code has no such command. */
 const APP_TEX_MISSING = 'palimtex.app.texMissing';
@@ -700,6 +707,8 @@ export function openSettingsPanel(
       return countNow(said);
     }
     try {
+      // Before the author is asked for: they may take another name.
+      if (WRITES.has(msg.type)) await askForName(projectRoot);
       await handle(msg);
     } catch (err) {
       error = asShown(projectRoot, whyRefused(err));

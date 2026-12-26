@@ -60,6 +60,9 @@ function tell(
   });
 }
 
+/** Tidying that nobody was asked about is PalimTeX's own, as from the command line. */
+const BY_ITSELF: EventActor = { kind: 'system', name: 'palimtex-layout' };
+
 /** `asked`: the person was told what merging the PalimTeX folders further down does. */
 function runTidy(
   root: string,
@@ -120,7 +123,8 @@ export class LayoutTidier {
 
   constructor(
     private readonly options: {
-      actor: (projectRoot: string) => EventActor;
+      /** Whoever was asked, and said to tidy. */
+      actor: (projectRoot: string) => EventActor | Promise<EventActor>;
       onTidied?: (root: string) => void;
     },
   ) {}
@@ -140,7 +144,7 @@ export class LayoutTidier {
     if (plan.changes.every((change) => change.kind === 'store-merged')) return;
     if (plan.tidy === 'auto') {
       logPlan(root, plan, 'Tidying the project folders (layout.tidy is auto)');
-      runTidy(root, this.options.actor(root), false, this.options.onTidied);
+      runTidy(root, BY_ITSELF, false, this.options.onTidied);
       return;
     }
     logPlan(root, plan, 'The project folders are in an older shape');
@@ -156,7 +160,7 @@ export class LayoutTidier {
       } catch {
         // Tidying still runs; the question comes back next session.
       }
-      runTidy(root, this.options.actor(root), true, this.options.onTidied);
+      runTidy(root, await this.options.actor(root), true, this.options.onTidied);
     } else if (choice === 'Never') {
       try {
         updateLayoutSettings(root, { tidy: 'off' });

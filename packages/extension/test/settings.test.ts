@@ -99,6 +99,9 @@ const ui = vi.hoisted(() => ({
   /** The lists shown to pick from, and what the person picks from each. */
   picks: [] as ShownPick[][],
   pickAnswers: [] as Array<(items: ShownPick[]) => ShownPick[] | undefined>,
+  /** Names offered to the person, and what they answer. */
+  namesOffered: [] as Array<string | undefined>,
+  names: [] as string[],
 }));
 
 const archive = vi.hoisted(() => ({
@@ -283,6 +286,10 @@ vi.mock('vscode', () => {
         return ui.pickAnswers.shift()?.(items);
       },
       showErrorMessage: async () => undefined,
+      showInputBox: async ({ value }: { value?: string }) => {
+        ui.namesOffered.push(value);
+        return ui.names.shift();
+      },
       showOpenDialog: async () => ui.folders.shift()?.map(uri),
       createQuickPick: () => {
         throw new Error('The settings page uses no pop-ups');
@@ -317,6 +324,7 @@ vi.mock('vscode', () => {
 });
 
 import {
+  type SettingsPanelDeps,
   openSettingsPanel,
   recountSettingsPanel,
   refreshSettingsPanel,
@@ -353,6 +361,8 @@ beforeEach(() => {
   ui.details.length = 0;
   ui.picks.length = 0;
   ui.pickAnswers.length = 0;
+  ui.namesOffered.length = 0;
+  ui.names.length = 0;
   ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
@@ -376,11 +386,15 @@ function project(): string {
   return dir;
 }
 
-async function open(dir: string, stallMs?: number) {
+async function open(
+  dir: string,
+  stallMs?: number,
+  resolveAuthor: SettingsPanelDeps['resolveAuthor'] = () => ({ kind: 'human', name: 'reviewer' }),
+) {
   openSettingsPanel(dir, {
     ...(stallMs === undefined ? {} : { stallMs }),
     extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
-    resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
+    resolveAuthor,
   });
   const panel = ui.panels.at(-1)!;
   /** What the page shows: its last state, with the counts that came after it put in. */
@@ -1439,6 +1453,59 @@ describe('what cleanups removed and is not deleted yet', () => {
     const versions = fs.readdirSync(closed).filter((name) => name.startsWith('SRC-'));
     expect(versions).toHaveLength(2);
   });
+
+  it.each([
+    ['Clean Up Now', 'settings.cleanUpNow', /^Removed 1 PDF /],
+    ['Put Back…', 'settings.putBack', /^Put back: 1 PDF, pinned now/],
+    ['Empty Now…', 'settings.emptyHeld', /^Deleted for good: 1 PDF/],
+  ] as const)(
+    '%s, where another computer has the person’s name: another one is asked for first, and nothing moves without',
+    async (_button, type, done) => {
+      const { dir, panel } = await cleanedUp();
+      panel.close();
+      fs.appendFileSync(path.join(dir, MAIN), '\n% The newest.\n');
+      publishCopy(dir, 'canonical');
+      const write = () =>
+        createComment(dir, authorIn(dir), {
+          ...{ body: 'By Ann.', anchor: { relPath: MAIN, from: 0, to: 9 } },
+        });
+      const here = process.env[MACHINE_DIR_ENV]!;
+      const desk = path.join(`${dir}-computers`, 'desk');
+      const laptop = path.join(`${dir}-computers`, 'laptop');
+      tempDirs.push(`${dir}-computers`);
+      try {
+        process.env[MACHINE_DIR_ENV] = desk;
+        setDisplayName('Ann');
+        write();
+        process.env[MACHINE_DIR_ENV] = laptop;
+        setDisplayName('Ann');
+        const { state, send } = await open(dir, undefined, authorIn);
+        const files = () => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
+        const before = files();
+        const press = async () => {
+          ui.warningAnswers.length = 0;
+          ui.warningAnswers.push(type === 'settings.emptyHeld' ? 'Delete for Good' : 'Remove');
+          ui.pickAnswers.length = 0;
+          ui.pickAnswers.push((all) => all.filter(({ description }) => /PDF/.test(description!)));
+          await send({ type });
+        };
+        await press();
+        expect(ui.namesOffered).toEqual(['Ann 2']);
+        expect(state().error).toMatch(
+          /^“Ann” is already used in this paper from another computer\..* Nothing was written\.$/,
+        );
+        expect(files()).toEqual(before);
+        ui.names.push('Ann at home');
+        await press();
+        expect(state()).not.toHaveProperty('error');
+        expect(state().notice).toMatch(done);
+        expect(files()).not.toEqual(before);
+        expect(authorIn(dir).name).toBe('Ann at home');
+      } finally {
+        process.env[MACHINE_DIR_ENV] = here;
+      }
+    },
+  );
 
   it('something came back: Clean Up Now says so, though there is nothing to remove', async () => {
     const { dir, old, state, send } = await cleanedUp();

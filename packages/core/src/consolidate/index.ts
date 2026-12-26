@@ -10,6 +10,7 @@ import {
   withEventLock,
 } from '../events/index.js';
 import { memoryFiles } from '../events/memory.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
 import { noteForCleanup, seenRules } from '../pdf/cleanup-checks.js';
@@ -611,6 +612,7 @@ export function consolidateNestedPalimtex(
   options: ConsolidateOptions = {},
 ): ConsolidateResult {
   const outerRoot = path.resolve(rootDir);
+  if (options.actor) assertNameIsFree(outerRoot, options.actor);
   const innerRoots = findNestedPalimtexDirs(outerRoot);
   const result: ConsolidateResult = {
     rootDir: outerRoot,

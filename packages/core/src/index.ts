@@ -149,6 +149,7 @@ export { ShownNames, withShownNames } from './revisions/shown.js';
 export { nameProblemNow, shownNamesNow } from './revisions/shown-now.js';
 export { missingParts, type MissingPart } from './events/seen.js';
 export {
+  assertNameIsFree,
   changeDisplayName,
   chooseNameHere,
   describeNameProblem,

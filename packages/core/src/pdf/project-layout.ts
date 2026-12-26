@@ -9,6 +9,7 @@ import {
   readEvents,
   withEventLock,
 } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { describeInnerFolder, describeMergedFolder } from '../consolidate/describe.js';
 import {
   type ConsolidateResult,
@@ -636,6 +637,7 @@ export function applyProjectLayout(
   options: { hooks?: RenderMoveHooks; mergeInnerFolders?: boolean } = {},
 ): ProjectLayoutResult {
   const absRoot = path.resolve(root);
+  assertNameIsFree(absRoot, actor);
   const report = startTidyReport(projectRenderDir(absRoot));
   try {
     const result = tidy(absRoot, actor, options, report);

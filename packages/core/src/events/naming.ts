@@ -1,13 +1,14 @@
 import * as fs from 'node:fs';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { machineDataDir } from '../util/this-computer.js';
-import { type EventActor, readEvents, transact } from './index.js';
+import { type EventActor, type HistoryFile, readEvents, transact } from './index.js';
 import {
   MAX_NAME_LENGTH,
   NameError,
   type NameProblem,
   cleanName,
   nameFile,
+  namedBefore,
   nameHere,
   nameProblemIn,
   newlyNamed,
@@ -67,6 +68,23 @@ export function changeDisplayName(root: string, name: string): string {
   noteNameOnlyHere(root, undefined);
   renameHere(root);
   return clean;
+}
+
+/**
+ * Asked before files are moved or deleted for an entry that is written after them: an entry that
+ * could not be written under the person's name is refused here, with nothing touched yet. (Not by
+ * `withHistoryHeld`, which makes a file that was cut short whole: a cleanup has to see it as it
+ * lies.) That the history cannot be read is told by what comes after, in its own words.
+ */
+export function assertNameIsFree(root: string, actor: EventActor): void {
+  if (actor.kind !== 'human') return;
+  let files: HistoryFile[];
+  try {
+    ({ files } = readEvents(root));
+  } catch {
+    return;
+  }
+  namedBefore(root, actor, files);
 }
 
 function refuseTaken(root: string, name: string): void {

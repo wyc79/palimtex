@@ -432,7 +432,7 @@ function seenBeforeNotice(
 const WRITES: ReadonlySet<PdfWebviewToHostMessage['type']> = new Set([
   ...(['pdf.createComment', 'pdf.createHighlight', 'pdf.makeTodo', 'pdf.proposeReplace'] as const),
   ...(['pdf.reanchorComment', 'pdf.reviewSuggestion', 'pdf.makeOriginal'] as const),
-  ...(['pdf.importAnnotations'] as const),
+  ...(['pdf.importAnnotations', 'pdf.pinBuild', 'pdf.cleanupArchive'] as const),
 ]);
 
 /**

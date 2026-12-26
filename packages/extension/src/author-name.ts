@@ -104,6 +104,12 @@ export async function askForName(projectRoot: string): Promise<void> {
   await question;
 }
 
+/** Whoever writes in this paper, once they were asked for another name where theirs is taken. */
+export async function askedAuthorIn(projectRoot: string): Promise<EventActor> {
+  await askForName(projectRoot);
+  return authorIn(projectRoot);
+}
+
 /** What to do about a name that is another computer's; undefined for any other failure. */
 export const nameTaken = (error: unknown): string | undefined =>
   error instanceof NameError && error.problem
