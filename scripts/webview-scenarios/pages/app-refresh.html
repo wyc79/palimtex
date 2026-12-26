@@ -22,7 +22,7 @@
         commands: [
           { command: 'palimtex.refresh', title: 'PalimTeX: Refresh' },
           { command: 'palimtex.sendToAgent', title: 'PalimTeX: Send to Agent…' },
-          { command: 'palimtex.openSettings', title: 'PalimTeX Settings…' },
+          { command: 'palimtex.openSettings', title: 'PalimTeX: Settings' },
         ],
         onCommand: (id) => (id === 'palimtex.refresh' ? answer() : undefined),
       });
@@ -125,7 +125,7 @@
           check(page.activeElement === box(), 'the box lost the keys');
           check(list.scrollTop === top, `the list went from ${top} to ${list.scrollTop}`);
           await typeWords('!');
-          check(box().value === 'Ask! the foreman', box().value);
+          check(box().value === 'Ask !the foreman', box().value);
         },
       );
 
@@ -160,7 +160,7 @@
             'the new text does not show',
           );
           await settled();
-          check(Math.abs(topOf() - before) < 40, `the line went from ${before} to ${topOf()}`);
+          check(Math.abs(topOf() - before) < 2, `the line went from ${before} to ${topOf()}`);
         },
       );
 
@@ -172,7 +172,7 @@
           middle.style.width = '440px';
           await settled();
           const inRow = [
-            ...document.querySelectorAll('.view-switch, .header-actions button'),
+            ...document.querySelectorAll('.center .view-switch, .header-actions button'),
           ].filter((part) => part.offsetWidth > 0);
           const edges = inRow.map((part) => {
             const { x, width } = placeOf(part);

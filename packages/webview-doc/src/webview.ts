@@ -2753,9 +2753,39 @@ export function mountDocumentWebview(container: HTMLElement): void {
       view.updateState(EditorState.create({ doc: doc.type.create(doc.attrs, blocks) }));
   };
 
+  const topOfBlock = (index: number): number | undefined => {
+    const dom = view.nodeDOM(view.state.doc.resolve(0).posAtIndex(index));
+    return dom instanceof HTMLElement ? dom.getBoundingClientRect().top : undefined;
+  };
+
+  /**
+   * What a person reads stays where it is on the screen when `doc` takes the place of the text
+   * shown and has other lines above it, such as a co-author's (KF D130). Call what this returns
+   * once `doc` is shown.
+   */
+  const keepReading = (doc: PMNode): (() => void) => {
+    const { doc: shown } = view.state;
+    const changed = shown.content.findDiffStart(doc.content);
+    if (editorPane.scrollTop === 0 || changed === null) return () => undefined;
+    const { top } = editorPane.getBoundingClientRect();
+    const isInSight = (_block: PMNode, index: number) => {
+      const dom = view.nodeDOM(shown.resolve(0).posAtIndex(index));
+      return dom instanceof HTMLElement && dom.getBoundingClientRect().bottom > top;
+    };
+    const first = shown.children.findIndex(isInSight);
+    if (first < 0 || changed >= shown.resolve(0).posAtIndex(first)) return () => undefined;
+    const before = topOfBlock(first)!;
+    const next = blocksAfter(shown, doc)(first);
+    return () => {
+      const now = next === undefined ? undefined : topOfBlock(next);
+      if (now !== undefined) editorPane.scrollTop += now - before;
+    };
+  };
+
   /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
   const showDoc = (doc: PMNode, cursor?: number) => {
     const prevScrollTop = editorPane.scrollTop;
+    const readOn = keepReading(doc);
     const hadFocus = view.hasFocus();
     const { selection, doc: shown } = view.state;
     const placeOf = cursor === undefined ? placesAfter(shown, doc) : () => cursor;
@@ -2777,6 +2807,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     goesOnAs = undefined;
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
+    readOn();
     // With no text left for the cursor, what is typed next would replace a whole block.
     if (hadFocus && !(view.state.selection instanceof TextSelection)) view.dom.blur();
     else if (hadFocus) view.focus();
