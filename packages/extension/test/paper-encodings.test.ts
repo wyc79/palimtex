@@ -211,6 +211,32 @@ describe('Document View on a file that is not UTF-8', () => {
     expect(loads()).toBe(before + 1);
   });
 
+  it('an accented letter suggested in such a file is not stored: the rest is, and why is told once', async () => {
+    const { dir } = paper('latin1');
+    const { doc, text } = await open(dir, { file: 'plain.tex' });
+    const suggest = (words: string) => ({
+      action: 'propose',
+      batchName: 'Typed',
+      revisions: [
+        { sourceOps: [makeOp(text(), 'plain.tex', 0, 0, words, 'insert')], explanation: 'typed' },
+      ],
+    });
+    // The view sends what was not stored again and again (KF-D133).
+    for (const syncId of ['S1', 'S2']) {
+      const ops = [suggest('Déjà. '), ...(syncId === 'S1' ? [suggest('Plain. ')] : [])];
+      await doc.send({ type: 'suggest.sync', syncId, ops } as never);
+      expect(last(doc, 'suggest.synced')).toMatchObject({
+        syncId,
+        created: syncId === 'S1' ? [{ sourceOps: [{ replacement: 'Plain. ' }] }] : [],
+        refused: [0],
+        why: expect.stringMatching(/“Déjà” cannot go into plain\.tex: main\.tex says .*\[latin1\]/),
+      });
+      expect(last(doc, 'suggest.synced')).not.toHaveProperty('isFailed');
+    }
+    expect(vscodeState.errors).toHaveLength(1);
+    expect(vscodeState.errors[0]).toMatch(/“Déjà” cannot go into plain\.tex/);
+  });
+
   it('an accented letter typed into a plain file of a UTF-8 paper goes in', async () => {
     const { dir } = paper('utf8');
     const { doc, text } = await open(dir, { file: 'plain.tex' });
@@ -684,6 +710,20 @@ describe('PDF View on a Proposed PDF of a paper that is not UTF-8', () => {
 });
 
 describe('a byte-order mark, which VS Code leaves out of the text it gives', () => {
+  it('what is suggested while typing is stored at its words, and what is typed goes in there', async () => {
+    const { dir } = paper('utf8-marked');
+    const { doc, text } = await open(dir);
+    const from = text().indexOf('lantern');
+    const op = makeOp(text(), FILE, from, from + 'lantern'.length, 'lamp', 'replace');
+    const revisions = [{ sourceOps: [op], explanation: 'typed' }];
+    const ops = [{ action: 'propose', batchName: 'Typed', revisions }];
+    await doc.send({ type: 'suggest.sync', syncId: 'S1', ops } as never);
+    expect(last(doc, 'suggest.synced')).toMatchObject({
+      created: [{ sourceOps: [{ from, expectedOriginal: 'lantern' }] }],
+    });
+    expect(last(doc, 'suggest.synced')).not.toHaveProperty('refused');
+  });
+
   it('a suggestion and a comment made in Document View are on their words', async () => {
     const { dir, files, ids } = paper('utf8-marked');
     const { doc, sidebar, text } = await open(dir);

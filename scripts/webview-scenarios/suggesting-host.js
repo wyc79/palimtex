@@ -52,10 +52,13 @@ const placed = (revisions) => {
 };
 /** While it is on, nothing can be stored: PalimTeX's folder beside the paper cannot be written to. */
 export const records = { isReadOnly: false };
+/** Why accented letters cannot be stored in the file, while they cannot. */
+export const letters = { why: undefined };
 export const applySync = (msg) => {
   const created = [];
   const settled = [];
   const refused = [];
+  let why;
   if (records.isReadOnly)
     return { created, settled, refused: msg.ops.map((_op, i) => i), isFailed: true };
   const settle = (id, status) => {
@@ -71,8 +74,10 @@ export const applySync = (msg) => {
       continue;
     }
     const revisions = placed(item.revisions);
-    if (!revisions) {
+    const isOdd = letters.why && /[^\0-\x7f]/.test(JSON.stringify(revisions ?? ''));
+    if (!revisions || isOdd) {
       refused.push(i);
+      why = isOdd ? letters.why : why;
       continue;
     }
     if (item.action === 'supersede') {
@@ -80,7 +85,11 @@ export const applySync = (msg) => {
     }
     created.push(...propose(revisions, item.batchName));
   }
-  return { created, settled, ...(refused.length > 0 ? { refused } : {}) };
+  return {
+    ...{ created, settled },
+    ...(refused.length > 0 ? { refused } : {}),
+    ...(why ? { why } : {}),
+  };
 };
 export const snapshot = () => [...store.values()].map((r) => JSON.parse(JSON.stringify(r)));
 export const stateUpdate = (revisions = snapshot()) => ({

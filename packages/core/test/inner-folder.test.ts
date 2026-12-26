@@ -428,6 +428,20 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     ]);
   });
 
+  it('a suggestion its author took back stays gone, with all it had replaced', () => {
+    const { outer, inner } = twoFolders();
+    for (const project of [outer, inner]) fill(project, ['ownSuggestion', 'replace']);
+    const { revisions } = readCurrentState(inner.root);
+    const typedOn = [...revisions.values()].find((revision) => revision.status === 'pending')!;
+    const { author } = readCurrentState(inner.root).batches.get(typedOn.batchId)!.provenance;
+    rejectRevision(inner.root, person(author), typedOn.revisionId, 'Undone', { takenBack: true });
+    expect(readCurrentState(inner.root).revisions.size).toBe(0);
+    const before = expected({ outer, inner });
+    merged(consolidateNestedPalimtex(outer.root));
+    expectAll(before, outer.root);
+    expect(before.suggestions).toHaveLength(2);
+  });
+
   it('the round in progress stays the one new comments join', () => {
     const { outer, inner } = twoFolders();
     fill(outer, ['round']);

@@ -563,7 +563,10 @@ export function seen(root: string, folder = ''): Seen {
   const suggestions = [...state.revisions.values()].map((revision) => ({
     explanation: revision.explanation,
     status: revision.status,
-    decision: revision.decision,
+    decision: revision.decision && {
+      ...revision.decision,
+      supersededBy: revision.decision.supersededBy?.map(change),
+    },
     made: revision.createdAt,
     changed: revision.updatedAt,
     round: round(revision.roundId),

@@ -21,10 +21,12 @@
         activeOn,
         answer,
         answerAfter,
+        backspace,
         caretIn,
         changeSaved,
         deliver,
         editor,
+        letters,
         loadDoc,
         press,
         records,
@@ -145,6 +147,30 @@
           await wait(1300);
           check(!said(), `said after ⌘Z: ${said()}`);
           records.isReadOnly = false;
+          stop();
+          for (const sync of takeSyncs()) for (const msg of answer(sync)) deliver(msg);
+        },
+      );
+
+      await scenario(
+        'not UTF-8 v3: a letter the file cannot take, suggested, says why at once and until it is taken out; the rest is stored',
+        async () => {
+          await loadDoc('letters.tex', text);
+          letters.why = '“déjà” cannot go into letters.tex: main.tex says latin1.';
+          const stop = answerAfter(20);
+          await typeAt('first layout', ' now');
+          await typeAt('one week', ' d\u00e9j\u00e0');
+          await wait(1300);
+          check(said().includes(letters.why), `said: ${said()}`);
+          check(editor().textContent.includes('week d\u00e9j\u00e0'), 'gone from the page');
+          check(words('letters.tex') === ' now', `stored: ${visible(words('letters.tex'))}`);
+          // Longer than the view waits before it says something else of what is sent again.
+          await wait(11000);
+          check(said().includes(letters.why), `said later: ${said()}`);
+          await backspace(5);
+          await wait(1300);
+          check(!said(), `still said: ${said()}`);
+          letters.why = undefined;
           stop();
           for (const sync of takeSyncs()) for (const msg of answer(sync)) deliver(msg);
         },
