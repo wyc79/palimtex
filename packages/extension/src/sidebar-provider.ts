@@ -50,6 +50,7 @@ import {
 } from './review-prompts.js';
 import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { agentAnswered } from './sidebar/calm-list.js';
@@ -200,7 +201,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-sidebar.css'),
     );
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
@@ -300,6 +301,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       if (this.litBy.has(page)) this.light(page, projectRoot, []);
     });
     panel.webview.html = this.buildHtml(panel.webview, page);
+    keepColors(panel);
     await this.render(projectRoot);
   }
 
@@ -976,5 +978,6 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     });
 
     webviewView.webview.html = this.buildHtml(webviewView.webview);
+    keepColors(webviewView);
   }
 }

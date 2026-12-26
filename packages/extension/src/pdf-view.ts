@@ -125,6 +125,7 @@ import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 
@@ -545,7 +546,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-pdf.css'),
     );
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; worker-src ${webview.cspSource} blob:; connect-src ${webview.cspSource} data: blob:; img-src ${webview.cspSource} data: blob:; font-src ${webview.cspSource} data:;" />
@@ -1847,6 +1848,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       this.projectPanels.delete(entry.projectRoot);
     });
     entry.panel.webview.html = this.buildHtml(entry.panel.webview);
+    keepColors(entry.panel);
   }
 
   /**
@@ -3265,6 +3267,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
     });
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+    keepColors(webviewPanel);
   }
 
   /**

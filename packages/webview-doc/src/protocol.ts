@@ -87,10 +87,13 @@ export type HostToWebviewMessage =
       viewMode: ViewMode;
       outline: OutlineFile[];
       comments: Comment[];
+      /** Each says whose its words are (`writtenBy`, KF D132). */
       revisions: Revision[];
+      /** The name of whoever is looking: what they type is theirs. */
+      me?: string;
       /**
        * The person's own words under the agent's corrections of their changes (KF D118):
-       * correction id → op id → words, struck in amber before the agent's.
+       * correction id → op id → words, struck before the agent's.
        */
       corrections?: Record<string, Record<string, string>>;
       imageUris?: Record<string, string>;
@@ -103,10 +106,13 @@ export type HostToWebviewMessage =
   | {
       type: 'state.update';
       comments: Comment[];
+      /** Each says whose its words are (`writtenBy`, KF D132). */
       revisions: Revision[];
+      /** The name of whoever is looking: what they type is theirs. */
+      me?: string;
       /**
        * The person's own words under the agent's corrections of their changes (KF D118):
-       * correction id → op id → words, struck in amber before the agent's.
+       * correction id → op id → words, struck before the agent's.
        */
       corrections?: Record<string, Record<string, string>>;
       imageUris?: Record<string, string>;

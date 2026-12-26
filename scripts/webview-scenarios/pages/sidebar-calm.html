@@ -1319,7 +1319,12 @@
               revisionId: `REV-00${n}`,
               revisionStatus: 'accepted',
               text: `Reason ${n}.`,
-              changes: [{ relPath: FINDINGS, removed: 'a bay', inserted: 'a station' }],
+              changes: [
+                {
+                  ...{ relPath: FINDINGS, removed: 'a bay', inserted: 'a station' },
+                  writers: { by: { kind: 'agent', name: 'claude' } },
+                },
+              ],
               ...over,
             });
           const decide = (n, over = {}) =>
@@ -1358,7 +1363,12 @@
           const entries = own(card, '.ptx-sb-thread-entry');
           const marks = entries.map((el) => [...el.querySelectorAll('.ptx-sb-accepted')]);
           check(marks.map((m) => m.length).join() === '1,1,0,1', marks.map((m) => m.length).join());
-          const green = getComputedStyle(entries[0].querySelector('ins')).color;
+          // The words are the agent's, in its colour (KF D132); the check is green all the same.
+          check(entries[0].querySelector('ins.ptx-by-agent'), 'the words are not the agent’s');
+          const probe = card.appendChild(document.createElement('i'));
+          probe.style.color = 'var(--added)';
+          const green = getComputedStyle(probe).color;
+          probe.remove();
           for (const [n, mark] of marks.flat().entries()) {
             check(mark.getAttribute('aria-label') === 'Accepted', 'not said to a screen reader');
             check(/^You accepted the change, /.test(mark.title), mark.title);
@@ -2572,7 +2582,7 @@
       );
 
       scenario(
-        'KF-D118 v19: the agent’s correction is one change: the paper’s words struck, the person’s struck in amber, then the agent’s',
+        'KF-D118 v19: the agent’s correction is one change: the paper’s words struck, the person’s struck in its orange, then the agent’s',
         async () => {
           await withChanges([], {
             pendingBatches: [
@@ -2613,7 +2623,7 @@
           );
           check(
             pieces.join(' | ') ===
-              'span::the | del::hand-written | del:ptx-was:pre-written | ins::pre-orchestrated | span::plan',
+              'span::the | del:ptx-by-person:hand-written | del:ptx-by-agent ptx-was:pre-written | ins:ptx-by-agent:pre-orchestrated | span::plan',
             pieces.join(' | '),
           );
           check(!card.querySelector('.ptx-sb-was'), 'the person’s words said apart too');
@@ -2922,6 +2932,66 @@
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());
       });
+
+      scenario(
+        'KF-D132 v31: an agent’s suggestion the person edited is still the agent’s, says who edited it, and is in both colours',
+        async () => {
+          const claude = { kind: 'agent', name: 'helper' };
+          const me = { kind: 'human', name: 'reviewer' };
+          const edited = revision('REV-041', {
+            batchId: 'BATCH-004',
+            suggestedBy: { name: 'helper', agent: true },
+            editedBy: [{ name: 'reviewer', agent: false }],
+            changes: [
+              {
+                relPath: FINDINGS,
+                removed: 'by some',
+                inserted: 'by nearly a third',
+                writers: {
+                  by: claude,
+                  struck: [{ text: 'by some', by: claude }],
+                  put: [
+                    { text: 'by ', by: claude },
+                    { text: 'nearly ', by: me },
+                    { text: 'a third', by: claude },
+                  ],
+                },
+              },
+            ],
+          });
+          const others = revision('REV-042', {
+            batchId: 'BATCH-004',
+            suggestedBy: { name: 'Robin Vale', agent: false },
+          });
+          await snapshot({
+            pendingBatches: [
+              {
+                ...agents,
+                batchId: 'BATCH-004',
+                provenance: { author: 'reviewer', agentName: 'helper', createdAt: '' },
+                revisions: [edited, others],
+              },
+            ],
+            sections: [{ ids: ['REV-041', 'REV-042'] }],
+          });
+          const card = revisionCard('REV-041');
+          const head = (one) =>
+            one.querySelector('.ptx-sb-card-head').innerText.replace(/\s+/g, ' ').trim();
+          check(head(card).startsWith('helper suggests'), head(card));
+          check(
+            card.querySelector('.ptx-sb-edited')?.textContent === 'Edited by you',
+            card.innerText,
+          );
+          const color = (selector) => getComputedStyle(card.querySelector(selector)).color;
+          check(
+            color('ins.ptx-by-agent') !== color('ins.ptx-by-person'),
+            'the two are in one colour',
+          );
+          check(card.querySelector('ins.ptx-by-person').textContent === 'nearly', card.innerText);
+          check(head(revisionCard('REV-042')).startsWith('Robin Vale suggests'), 'whose it is');
+          await snapshot();
+        },
+      );
 
       finish();
     </script>

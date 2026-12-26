@@ -9,6 +9,7 @@ import {
   type ProjectRootConfig,
   type ProjectedState,
   type Revision,
+  type RevisionBatch,
   type ThreadEntry,
   type VerifyReport,
   TODO_TYPES,
@@ -83,6 +84,7 @@ import {
   sidebarThread,
   sidebarUnsentItems,
 } from './threads.js';
+import { changesOf, suggestersOf } from './writers.js';
 
 /** Reads a project file as text. */
 type ReadText = (absFile: string) => string;
@@ -319,6 +321,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
 function toSidebarRevision(
   projectRoot: string,
   rev: Revision,
+  batch: RevisionBatch | undefined,
   documentsOf: (rev: Revision) => string[],
   readText: ReadText | undefined,
   card?: RevisionCardModel,
@@ -375,7 +378,8 @@ function toSidebarRevision(
     ...places[0],
     ...(places.length > 1 ? { places } : {}),
     diffPreview,
-    changes: revisionChanges(rev),
+    changes: changesOf(rev, batch),
+    ...suggestersOf(rev, batch),
     ...(rev.assetOps.length > 0
       ? {
           assetFiles: rev.assetOps.map((aop) => ({
@@ -556,20 +560,23 @@ function placesByContents<Place extends { relPath: string; at: number }>(
  */
 function placesOfGroups(
   revisions: readonly Revision[],
+  batches: ReadonlyMap<string, RevisionBatch>,
   roots: readonly ProjectRootConfig[],
   labelOf: (document: string) => string | undefined,
   contentsOf: (document: string) => ContentsEntry[],
 ): SidebarGroupPlace[] {
-  const places = revisions.flatMap((rev) =>
-    rev.sourceOps.map((op) => ({
+  const places = revisions.flatMap((rev) => {
+    const changes = changesOf(rev, batches.get(rev.batchId));
+    return rev.sourceOps.map((op, i) => ({
       revisionId: rev.revisionId,
       relPath: op.relPath,
       at: op.from,
       to: op.to,
       removed: op.expectedOriginal,
       inserted: op.replacement,
-    })),
-  );
+      writers: changes[i]!.writers,
+    }));
+  });
   const { found, rest } = placesByContents(roots, places, contentsOf);
   const item = ({ at, ...place }: (typeof places)[number], where: string) => ({
     ...place,
@@ -670,12 +677,9 @@ export function historyOf(projectRoot: string, state: ProjectedState): SidebarHi
       revisionId: rev.revisionId,
       outcome,
       at: rev.decision.at,
-      suggestedBy: {
-        name: batch?.provenance.author ?? '',
-        agent: batch?.origin.startsWith('agent_') ?? false,
-      },
+      ...suggestersOf(rev, batch),
       decidedBy: { name: rev.decision.actor.name, agent: rev.decision.actor.kind === 'agent' },
-      changes: revisionChanges(rev),
+      changes: changesOf(rev, batch),
       files: rev.assetOps.map((asset) => asset.targetRelPath),
       ...(place ? { place } : {}),
       ...(rev.restores ? { restores: { kind: rev.restores.kind } } : {}),
@@ -848,6 +852,7 @@ export function buildSidebarSnapshot(
         const item = toSidebarRevision(
           projectRoot,
           r,
+          batch,
           documentsOf,
           opts.readText,
           cardOf.get(r.revisionId),
@@ -871,7 +876,9 @@ export function buildSidebarSnapshot(
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
     .filter(isSettledRevision)
-    .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
+    .map((r) =>
+      toSidebarRevision(projectRoot, r, state.batches.get(r.batchId), documentsOf, opts.readText),
+    )
     .reverse();
 
   const touchedFiles = [
@@ -906,7 +913,7 @@ export function buildSidebarSnapshot(
     highlights,
     pendingBatches,
     ...(together.length > 0
-      ? { groupPlaces: placesOfGroups(together, roots, labelOf, contentsOf) }
+      ? { groupPlaces: placesOfGroups(together, state.batches, roots, labelOf, contentsOf) }
       : {}),
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,

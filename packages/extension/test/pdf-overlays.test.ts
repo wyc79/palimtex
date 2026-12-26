@@ -123,6 +123,10 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       approximate: true,
       quote: 'explicit human approval',
     });
+    // Whose its words are, so the mark has their colours (KF D132).
+    expect(overlays.find((o) => o.id === 'REV-001')?.change?.writers).toEqual({
+      by: { kind: 'agent', name: 'agent' },
+    });
     expect(overlays.find((o) => o.id === 'C002')?.approximate).toBeUndefined();
 
     // Redline mode keeps PDF-only coordinates while never running canonical SyncTeX lookups

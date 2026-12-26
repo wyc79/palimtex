@@ -9,18 +9,23 @@ import type { Revision, SourceOp } from '@palimtex/core';
 import {
   EditHistory,
   type TextChange,
+  type Writer,
   applyTextChanges,
   changesAfter,
+  editsAfter,
   isChangingRevision,
   isProposedRevision,
   makeOp,
   opsAfter,
   placeAfter,
   rebaseOp,
+  recordWriters,
   sha256Pure,
   textChanges,
   typedChange,
   validateOp,
+  writersOf,
+  writtenEdits,
 } from '@palimtex/core/browser';
 import type { Node as PMNode } from 'prosemirror-model';
 import {
@@ -44,6 +49,7 @@ import {
   withPairs,
   withoutFormats,
 } from './track-changes.js';
+import type { WrittenRun } from './who-wrote.js';
 
 // Unicode keeps these for a program's own use: no text has them.
 const STRUCK = '\ufdd0';
@@ -163,6 +169,8 @@ export class SuggestedText {
   private sent: (readonly SourceOp[])[] = [];
   /** The newest change could not be read as suggestions: it is on the page alone. */
   private unread = false;
+  /** Who types here: what is suggested and not stored yet is theirs (KF D132). */
+  me: Writer = { kind: 'human', name: '' };
 
   private opsOf(rev: Revision): SourceOp[] {
     return rev.sourceOps.filter((op) => op.relPath === this.relPath);
@@ -184,6 +192,31 @@ export class SuggestedText {
   /** The suggestions to draw; those `inText` are in the text already. */
   toDraw(): Revision[] {
     return [...this.revisions.filter((rev) => !this.dropped.has(rev.revisionId)), ...this.drafts];
+  }
+
+  /** The stored suggestions the text shows, or was made from. */
+  private goneInto(): Revision[] {
+    return this.stored().filter(
+      ({ revisionId }) => this.inText.has(revisionId) || this.dropped.has(revisionId),
+    );
+  }
+
+  /** Whose the words of each change in `doc` are (KF D132), as storing them would record it. */
+  written(doc: PMNode): WrittenRun[] {
+    const old = this.goneInto()
+      .flatMap((rev) => writtenEdits(rev))
+      .filter((edit) => edit.op.relPath === this.relPath);
+    const runs = extractTrackedRuns(this.source, this.relPath, this.proj, doc).map((run) => ({
+      run,
+      ops: this.asSuggested(run.op),
+    }));
+    const edits = editsAfter(
+      old,
+      runs.flatMap(({ ops }) => ops),
+      this.me,
+    );
+    let next = 0;
+    return runs.map(({ run, ops }) => ({ run, edits: edits.slice(next, (next += ops.length)) }));
   }
 
   /**
@@ -401,12 +434,22 @@ export class SuggestedText {
   private draft({ from, to, replacement }: SuggestedEdit): Revision {
     this.draftCount += 1;
     const kind = from === to ? 'insert' : replacement ? 'replace' : 'delete';
+    const op = makeOp(this.source, this.relPath, from, to, replacement, kind);
+    const before = this.goneInto().filter((rev) =>
+      this.opsOf(rev).some((other) => other.from <= to && from <= other.to),
+    );
+    const edits = editsAfter(
+      before.flatMap((rev) => writtenEdits(rev)),
+      [op],
+      this.me,
+    );
     return {
       revisionId: `DRAFT-${this.draftCount}`,
       batchId: '',
       commentIds: [],
       dependsOnRevisionIds: [],
-      sourceOps: [makeOp(this.source, this.relPath, from, to, replacement, kind)],
+      sourceOps: [op],
+      writtenBy: recordWriters(edits, [...before.flatMap((rev) => writersOf(rev)), this.me]),
       assetOps: [],
       status: 'draft',
       explanation: '',

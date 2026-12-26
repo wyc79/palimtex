@@ -1,0 +1,200 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        activeOn,
+        caretIn,
+        deliver,
+        editor,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        stateUpdate,
+        suggestedByAgent,
+        text,
+        type,
+      } from './suggesting-host.js';
+
+      // Document View scenarios for known failure D132 (the person's edits inside an agent's change
+      // are not kept as theirs after Accept): each part of a change has the colours of whoever
+      // wrote it, at once and once it is stored. Real keys. Invented content only.
+      await wait(300);
+      /** A colour of the page as the browser gives it. */
+      const colorOf = (css) => {
+        const probe = document.createElement('i');
+        probe.style.color = css;
+        document.body.append(probe);
+        const { color } = getComputedStyle(probe);
+        probe.remove();
+        return color;
+      };
+      const ink = (name) =>
+        colorOf(`color-mix(in srgb, var(--ptx-${name}) 66%, var(--ptx-ground-ink))`);
+      const INKS = ['person-added', 'person-deleted', 'agent-added', 'agent-deleted'];
+      /** The changed words of the text by their colour: `agent-added: large / person-added: old`. */
+      const colors = () => {
+        const names = new Map(INKS.map((name) => [ink(name), name]));
+        const walker = document.createTreeWalker(editor(), NodeFilter.SHOW_TEXT);
+        const parts = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const el = node.parentElement;
+          if (!el.closest('.palimtex-rev-ins, .palimtex-rev-del, .palimtex-rev-gone')) continue;
+          const name = names.get(getComputedStyle(el).color) ?? getComputedStyle(el).color;
+          const isStruck = getComputedStyle(el).textDecorationLine === 'line-through';
+          const kind = `${name}${isStruck === name.endsWith('deleted') ? '' : ' (not struck so)'}`;
+          const last = parts.at(-1);
+          if (last?.kind === kind) last.words += node.textContent;
+          else parts.push({ kind, words: node.textContent });
+        }
+        return parts.map(({ kind, words }) => `${kind}: ${words}`).join(' / ');
+      };
+      const are = (expected, when) => check(colors() === expected, `${when}: ${colors()}`);
+
+      scenario(
+        'KF-D132 v25: a word typed in an agent’s change is in the person’s colour at once, and once it is stored',
+        async () => {
+          await loadDoc('d132-v25.tex', text);
+          await suggestedByAgent(['cut the wait', 'shortened the long wait']);
+          are('agent-deleted: cut the wait / agent-added: shortened the long wait', 'the agent’s');
+          await caretIn('long wait', 'long '.length);
+          await type('dull ');
+          const typed =
+            'agent-deleted: cut the wait / agent-added: shortened the long / person-added: dull / agent-added: wait';
+          const spaced = typed.replace('long /', 'long  /').replace('dull /', 'dull  /');
+          are(spaced, 'while typing');
+          await settleHost();
+          are(spaced, 'once stored');
+          deliver({ type: 'mode.set', mode: 'reviewing' });
+          await wait(150);
+          are(spaced, 'in Reviewing');
+          deliver({ type: 'mode.set', mode: 'suggesting' });
+          await wait(150);
+          are(spaced, 'in Suggesting again');
+        },
+      );
+
+      scenario(
+        'KF-D132 v26: a word deleted from it stays in sight, struck by the person; ⌘Z gives it back to the agent',
+        async () => {
+          await loadDoc('d132-v26.tex', text);
+          await suggestedByAgent(['cut the wait', 'shortened the long wait']);
+          await select('long ');
+          await pressKey('Backspace');
+          await settleHost();
+          are(
+            'agent-deleted: cut the wait / agent-added: shortened the  / person-deleted: long  / agent-added: wait',
+            'deleted',
+          );
+          const [stored] = activeOn('d132-v26.tex');
+          check(stored.sourceOps[0].replacement === 'shortened the wait', 'stored with it');
+          await press('z');
+          await settleHost();
+          are('agent-deleted: cut the wait / agent-added: shortened the long wait', 'after ⌘Z');
+        },
+      );
+
+      scenario(
+        'KF-D132 v27: the clean view has no struck words, and the PDF’s own words when accepted',
+        async () => {
+          await loadDoc('d132-v27.tex', text);
+          const agents = await suggestedByAgent(['cut the wait', 'shortened the long wait']);
+          await select('long ');
+          await pressKey('Backspace');
+          await settleHost();
+          deliver({ type: 'viewMode.set', viewMode: 'clean_proposed' });
+          await wait(150);
+          const [first] = editor().children;
+          check(
+            first.innerText.trim() === 'The first layout shortened the wait in half.',
+            first.innerText,
+          );
+          deliver({ type: 'viewMode.set', viewMode: 'redline' });
+          await wait(100);
+          check(agents.status === 'superseded', agents.status);
+          await accept(activeOn('d132-v27.tex')[0]);
+          are('', 'accepted');
+        },
+      );
+
+      scenario(
+        'KF-D132 v28: colours chosen in Settings are taken at once, and the usual ones again after Reset',
+        async () => {
+          await loadDoc('d132-v28.tex', text);
+          await suggestedByAgent(['cut the wait', 'shortened the wait']);
+          const usual = ink('agent-added');
+          deliver({ type: 'colors.set', colors: { agentAdded: '#7a00ff', comment: '#00ffaa' } });
+          await wait(80);
+          check(ink('agent-added') !== usual, 'the colour stays');
+          are('agent-deleted: cut the wait / agent-added: shortened the wait', 'in the new colour');
+          deliver({ type: 'colors.set', colors: {} });
+          await wait(80);
+          check(ink('agent-added') === usual, 'not put back');
+        },
+      );
+
+      scenario('KF-D132 v29: comments are yellow, an agent’s too, and to-dos purple', async () => {
+        await loadDoc('d132-v29.tex', text);
+        const comment = (commentId, words, over) => {
+          const from = text.indexOf(words);
+          const at = { relPath: 'd132-v29.tex', from, to: from + words.length, quote: words };
+          return {
+            commentId,
+            body: 'About it',
+            author: { kind: 'human', name: 'ana' },
+            status: 'open',
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+            anchor: {
+              anchorId: `A-${commentId}`,
+              kind: 'source_range',
+              historical: at,
+              current: { ...at, status: 'valid', confidence: 1 },
+            },
+            ...over,
+          };
+        };
+        deliver({
+          ...stateUpdate(),
+          comments: [
+            comment('C001', 'first layout'),
+            comment('C002', 'the wait', { author: { kind: 'agent', name: 'claude' } }),
+            comment('C003', 'one week', { annotationKind: 'todo', todoType: 'verify' }),
+          ],
+        });
+        await wait(120);
+        const line = (id) =>
+          getComputedStyle(
+            editor().querySelector(`.palimtex-comment-highlight[data-comment-id="${id}"]`),
+          ).borderBottomColor;
+        const drawn = (name, share) =>
+          colorOf(`color-mix(in srgb, var(--ptx-${name}) ${share}%, transparent)`);
+        check(line('C001') === drawn('comment', 70), `a person’s: ${line('C001')}`);
+        check(line('C002') === line('C001'), `an agent’s: ${line('C002')}`);
+        check(line('C003') === drawn('todo', 80), `a to-do: ${line('C003')}`);
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

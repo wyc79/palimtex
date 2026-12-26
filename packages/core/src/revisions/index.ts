@@ -39,6 +39,16 @@ import {
   decisionRuleProblem,
   isDelegatedActor,
 } from './decisions.js';
+import {
+  type WrittenEdit,
+  batchWriter,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  writersOf,
+  writtenEdits,
+} from './writers.js';
 import { readDecisionRule } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
@@ -116,6 +126,19 @@ export {
   isDelegatedActor,
 } from './decisions.js';
 export {
+  type Writer,
+  type WrittenEdit,
+  type WrittenWords,
+  batchWriter,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  withWriters,
+  writersOf,
+  writtenEdits,
+} from './writers.js';
+export {
   NOTE_MARKER_HINT,
   TODO_TYPES,
   TODO_TYPE_LABELS,
@@ -155,8 +178,10 @@ export type {
   RevisionBatch,
   RevisionDecision,
   RevisionStatus,
+  RevisionWriters,
   SessionRecord,
   SessionStatus,
+  WordsBy,
 } from './types.js';
 
 export class ReviewError extends Error {
@@ -856,6 +881,8 @@ export interface ProposeRevisionItemInput {
   retainedBuildIds?: string[];
   /** The change it reverts, or the rejected suggestion it brings back (KF D118). */
   restores?: Restores;
+  /** The person whose own words `explanation` is. */
+  noteBy?: Revision['noteBy'];
 }
 
 export interface ProposeRevisionsInput {
@@ -1468,6 +1495,7 @@ function buildProposedDrafts(
       verificationFindings: [...(item.verificationFindings ?? [])],
       retainedBuildIds,
       ...(item.restores ? { restores: { ...item.restores } } : {}),
+      ...(item.noteBy ? { noteBy: { ...item.noteBy } } : {}),
       createdAt: at,
       updatedAt: at,
     });
@@ -1502,6 +1530,7 @@ function buildProposedDrafts(
     status: 'open',
     revisionIds: [],
   };
+  noteWriters(root, state, actor, { batch, revisions }, replaces);
 
   const drafts: EventDraft[] = [
     {
@@ -1518,6 +1547,79 @@ function buildProposedDrafts(
 
   batch.revisionIds = revisions.map((r) => r.revisionId);
   return { batch, revisions, drafts };
+}
+
+/**
+ * Say whose each word is of new suggestions that take the place of others (KF D132): what an agent
+ * or a person had written there stays theirs. One a person made of an agent's is still the
+ * agent's suggestion while it has words of the agent.
+ */
+function noteWriters(
+  root: string,
+  state: ProjectedState,
+  actor: EventActor,
+  { batch, revisions }: { batch: RevisionBatch; revisions: readonly Revision[] },
+  replaces: readonly string[],
+): void {
+  const textOf = textReader(root);
+  const before = replaces.flatMap((id) => {
+    const rev = state.revisions.get(id);
+    return rev ? [{ rev, batch: state.batches.get(rev.batchId) }] : [];
+  });
+  if (before.length === 0) return;
+  const old = before.flatMap(({ rev, batch: of }): WrittenEdit[] => {
+    const fit = fitRevisionOps(rev.sourceOps, textOf);
+    return writtenEdits(rev, of).map((edit, i) =>
+      'ops' in fit ? { ...edit, op: fit.ops[i]! } : edit,
+    );
+  });
+  const writers = [...before.flatMap(({ rev, batch: of }) => writersOf(rev, of)), actor];
+  const edits = editsAfter(
+    old,
+    revisions.flatMap((rev) => rev.sourceOps),
+    { kind: actor.kind, name: actor.name },
+  );
+  let next = 0;
+  for (const rev of revisions) {
+    const own = edits.slice(next, (next += rev.sourceOps.length));
+    if (!isAllBy(own, batchWriter(batch))) rev.writtenBy = recordWriters(own, writers);
+  }
+  const agent = revisions.flatMap((rev) => rev.writtenBy?.writers.slice(0, 1) ?? [])[0];
+  const theirs = before.find(({ rev, batch: of }) => {
+    const [first] = writersOf(rev, of);
+    return agent?.kind === 'agent' && isSameWriter(first!, agent);
+  })?.batch;
+  if (actor.kind !== 'human' || !theirs) return;
+  const { agentName, sessionId, instruction } = theirs.provenance;
+  batch.origin = theirs.origin;
+  batch.provenance = { ...batch.provenance, agentName, sessionId, instruction };
+}
+
+/**
+ * What a person's change of suggestions that wait keeps of them: the comments they answer, and why
+ * they were made, in an agent's words or a person's note.
+ */
+function keptOf(
+  state: ProjectedState,
+  oldIds: readonly string[],
+  item: ProposeRevisionItemInput,
+): ProposeRevisionItemInput {
+  const old = oldIds.flatMap((id) => state.revisions.get(id) ?? []);
+  const said = old.filter((rev) => {
+    const [first] = writersOf(rev, state.batches.get(rev.batchId));
+    return rev.noteBy !== undefined || first!.kind === 'agent';
+  });
+  const why = [...new Set(said.map((rev) => rev.explanation).filter(Boolean))].join(' ');
+  const noteBy = item.noteBy ?? said.find((rev) => rev.noteBy)?.noteBy;
+  return {
+    ...item,
+    commentIds: [...new Set([...(item.commentIds ?? []), ...old.flatMap((rev) => rev.commentIds)])],
+    citedHistoryIds: [
+      ...new Set([...(item.citedHistoryIds ?? []), ...old.flatMap((rev) => rev.citedHistoryIds)]),
+    ],
+    ...(why && !item.noteBy ? { explanation: why } : {}),
+    ...(noteBy ? { noteBy } : {}),
+  };
 }
 
 /**
@@ -1895,12 +1997,13 @@ export function supersedeRevisions(
     const at = new Date().toISOString();
     // A revert or a suggestion brought back, worded anew, is still that (KF D118).
     const restores = uniqueOldIds.map((id) => state.revisions.get(id)?.restores).find(Boolean);
-    const input: ProposeRevisionsInput = restores
-      ? {
-          ...replacementInput,
-          revisions: replacementInput.revisions.map((item) => ({ restores, ...item })),
-        }
-      : replacementInput;
+    const input: ProposeRevisionsInput = {
+      ...replacementInput,
+      revisions: replacementInput.revisions.map((item) => ({
+        ...(restores ? { restores } : {}),
+        ...(actor.kind === 'human' ? keptOf(state, uniqueOldIds, item) : item),
+      })),
+    };
     const built = buildProposedDrafts(root, actor, state, input, at, uniqueOldIds);
     out = {
       supersededRevisionIds: uniqueOldIds,
@@ -1951,6 +2054,8 @@ export function amendPendingRevision(
     sourceOps: SourceOp[];
     explanation?: string;
     reason?: string;
+    /** `explanation` is a note in the person's own words. */
+    isNote?: boolean;
   },
 ): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
   let result:
@@ -1990,6 +2095,12 @@ export function amendPendingRevision(
             sourceOps: input.sourceOps,
             assetOps: [...oldRev.assetOps],
             explanation: input.explanation?.trim() || oldRev.explanation || `Amended ${revisionId}`,
+            ...(input.isNote
+              ? { noteBy: { kind: actor.kind, name: actor.name } }
+              : oldRev.noteBy
+                ? { noteBy: oldRev.noteBy }
+                : {}),
+            ...(oldRev.restores ? { restores: oldRev.restores } : {}),
           },
         ],
       },

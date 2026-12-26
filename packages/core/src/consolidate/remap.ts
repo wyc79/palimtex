@@ -139,6 +139,7 @@ const WORDS = new Set([
   ...['ifApproved', 'sectionId', 'todoType', 'suggestedTodoType', 'author', 'agentName', 'label'],
   ...['warnings', 'verificationFindings', 'externalAuthor', 'externalAnnotationId', 'command'],
   ...['sourcePdfFileName', 'message', 'abortReason', 'answerNote', 'engineSource', 'astPath'],
+  'words',
 ]);
 /** Values that name nothing of the project: hashes, times, kinds, and numbers of their own. */
 const PLAIN = new Set([

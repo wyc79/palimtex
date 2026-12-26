@@ -1,5 +1,5 @@
 import { changePreview } from './change-marks.js';
-import type { PdfRect } from '@palimtex/core';
+import type { PdfRect, Writer } from '@palimtex/core';
 import type { PdfOverlayPin } from './protocol.js';
 
 /**
@@ -38,6 +38,23 @@ export function overlapping(a: readonly PdfRect[], b: readonly PdfRect[]): boole
   return a.some((r) =>
     b.some((s) => r.x < s.x + s.w && s.x < r.x + r.w && r.y < s.y + s.h && s.y < r.y + r.h),
   );
+}
+
+/** A box of a mark, in the colours of whoever wrote its words. */
+export type PinBox = TintedBox & { by?: Writer };
+
+/**
+ * New words of a suggestion that somebody else than its writer put in (KF D132), where a mark can
+ * find them: a word at least, and there once.
+ */
+export function othersWords(pin: PdfOverlayPin): Array<{ text: string; by: Writer }> {
+  const { inserted = '', writers } = pin.change ?? {};
+  return (writers?.put ?? []).flatMap(({ text, by, takenOutBy }) => {
+    const words = text.trim();
+    const isOthers = !takenOutBy && (by.name !== writers!.by.name || by.kind !== writers!.by.kind);
+    const isFound = /[\p{L}\p{N}]{2}/u.test(words) && inserted.split(words).length === 2;
+    return isOthers && isFound ? [{ text: words, by }] : [];
+  });
 }
 
 /** What is left of a box of words beside others on its line. */

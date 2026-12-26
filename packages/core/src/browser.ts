@@ -3,7 +3,15 @@ export {
   stripComments,
   stripCommentsFromText,
 } from './project/strip-comments.js';
-export { errorMessage, formatBytes, plural } from './util/format.js';
+export { errorMessage, formatBytes, listed, plural } from './util/format.js';
+export {
+  CHANGE_COLORS,
+  colorsStyle,
+  putColors,
+  readColors,
+  type ChangeColor,
+  type ChosenColors,
+} from './util/change-colors.js';
 export { sha256Pure } from './util/sha256-pure.js';
 export { anchorSpan, type AnchorSpan } from './anchors/span.js';
 export {
@@ -86,6 +94,18 @@ export {
   describeDecision,
   isDelegatedActor,
 } from './revisions/decisions.js';
+export {
+  type Writer,
+  type WrittenEdit,
+  type WrittenWords,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  withWriters,
+  writersOf,
+  writtenEdits,
+} from './revisions/writers.js';
 export {
   TODO_TYPES,
   TODO_TYPE_LABELS,

@@ -64,6 +64,7 @@ import {
   verifyProject,
   toPosix,
   validateOp,
+  withWriters,
 } from '@palimtex/core';
 import {
   type DocDraftsToWebviewMessage as DocDraftsMessage,
@@ -130,6 +131,7 @@ import {
   sourceOpsToLineColEdits,
 } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
+import { colorsAttribute, keepColors } from './change-colors.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
 import { exportSubmissionCopy } from './submission-export.js';
@@ -461,7 +463,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   /** One update of the project's Document Views: comments and suggestions, or the whole text. */
   async applyUpdate(update: ProjectUpdate): Promise<void> {
-    const revisions = [...update.state.revisions.values()];
+    const revisions = writtenRevisions(update.state);
     const posts: Promise<void>[] = [];
     for (const entry of this.webviews) {
       if (entry.projectRoot !== update.projectRoot) continue;
@@ -479,6 +481,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             type: 'state.update',
             comments: commentsShownIn(entry, update.state),
             revisions,
+            me: resolveAuthorName(),
             ...correctionsFor(update.state),
             ...entry.images,
           };
@@ -548,7 +551,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       state = createInitialState();
     }
     const comments = commentsShownIn(entry, state);
-    const revisions = [...state.revisions.values()];
+    const revisions = writtenRevisions(state);
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
     entry.readOnly = await whyReadOnly(files, document.uri.fsPath, relPath);
@@ -601,6 +604,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline: read.outline,
       comments,
       revisions,
+      me: resolveAuthorName(),
       ...correctionsFor(state),
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
@@ -619,7 +623,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-doc.css'),
     );
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
@@ -878,6 +882,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               created: [],
               settled: [],
             };
+            const madeOf = ({ revisions, batch }: ReturnType<typeof proposeRevisions>) =>
+              revisions.map((rev) => withWriters(rev, batch));
             let next = 0;
             try {
               for (const [i, item] of msg.ops.entries()) {
@@ -895,7 +901,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                       origin: 'manual_suggesting',
                       revisions,
                     });
-                    reply.created.push(...proposed.revisions);
+                    reply.created.push(...madeOf(proposed));
                   } else if (item.action === 'supersede') {
                     const state = readCurrentState(projectRoot);
                     const activeOldIds = item.oldRevisionIds.filter((id) =>
@@ -913,7 +919,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                         },
                         item.reason,
                       );
-                      reply.created.push(...replaced.revisions);
+                      reply.created.push(...madeOf(replaced));
                       for (const revisionId of replaced.supersededRevisionIds) {
                         reply.settled.push({ revisionId, status: 'superseded' });
                       }
@@ -923,7 +929,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                         origin: 'manual_suggesting',
                         revisions,
                       });
-                      reply.created.push(...proposed.revisions);
+                      reply.created.push(...madeOf(proposed));
                     }
                   } else if (item.action === 'reject') {
                     const state = readCurrentState(projectRoot);
@@ -1220,6 +1226,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     });
 
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+    keepColors(webviewPanel);
   }
 
   notifyOutputDirChanged(outputDir: string): void {
@@ -1341,9 +1348,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   }
 }
 
+/** Every suggestion with whose its words are, which a view that has no batches needs (KF D132). */
+const writtenRevisions = ({ revisions, batches }: ProjectedState): Revision[] =>
+  [...revisions.values()].map((rev) => withWriters(rev, batches.get(rev.batchId)));
+
 /**
  * The person's own words under the agent's corrections of their changes (KF D118), for Document
- * View to strike in amber between the paper's words and the agent's.
+ * View to strike between the paper's words and the agent's.
  */
 function correctionsFor(state: ProjectedState): {
   corrections?: Record<string, Record<string, string>>;

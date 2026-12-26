@@ -1,5 +1,12 @@
 import './styles.css';
-import { formatBytes, plural } from '@palimtex/core/browser';
+import {
+  CHANGE_COLORS,
+  type ChangeColor,
+  type ChosenColors,
+  formatBytes,
+  plural,
+  putColors,
+} from '@palimtex/core/browser';
 import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
@@ -694,6 +701,58 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return section;
   };
 
+  /** The colours of changes, comments and to-dos, each to be changed and put back (KF D132). */
+  const colorsSection = (chosen: ChosenColors): HTMLElement => {
+    const row = (name: ChangeColor): HTMLElement => {
+      const { label, usual, css } = CHANGE_COLORS[name];
+      const color = el('input', { type: 'color', value: chosen[name] ?? usual });
+      color.dataset.color = name;
+      // Seen on the page while it is being chosen, and saved once it is.
+      color.addEventListener('input', () =>
+        document.documentElement.style.setProperty(css, color.value),
+      );
+      color.addEventListener('change', () =>
+        send({ type: 'settings.colors', colors: { ...chosen, [name]: color.value } }),
+      );
+      const reset = el('button', { type: 'button', textContent: 'Reset' });
+      reset.setAttribute('aria-label', `Reset: ${label}`);
+      reset.dataset.reset = name;
+      reset.disabled = chosen[name] === undefined;
+      reset.addEventListener('click', () =>
+        send({ type: 'settings.colors', colors: { ...chosen, [name]: undefined } }),
+      );
+      return el('div', { className: 'ptx-row ptx-color' }, el('label', {}, color, label), reset);
+    };
+    const words = (kind: 'person' | 'agent', added: string, deleted: string) =>
+      el(
+        'span',
+        { className: `ptx-by-${kind}` },
+        el('del', { textContent: deleted }),
+        ' ',
+        el('ins', { textContent: added }),
+      );
+    return el(
+      'section',
+      { id: 'ptx-colors' },
+      el('h2', { textContent: 'Colours' }),
+      el('p', {
+        className: 'ptx-hint',
+        textContent:
+          'In the document, on the PDF and in the review list, for every paper you open. Your co-authors see their own colours; their changes have the colours of yours, with their names.',
+      }),
+      ...(Object.keys(CHANGE_COLORS) as ChangeColor[]).map(row),
+      el(
+        'p',
+        { className: 'ptx-color-sample' },
+        'A person writes that the ',
+        words('person', 'new', 'old'),
+        ' method is ',
+        words('agent', 'faster', 'more fast'),
+        '.',
+      ),
+    );
+  };
+
   /** Layout: the tabs of the desktop app's right side, which and in which order (the app only). */
   const layoutSection = (tabs: SettingsSideTab[]): HTMLElement => {
     const save = (next: SettingsSideTab[]) =>
@@ -758,6 +817,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   };
 
   const render = (state: SettingsState) => {
+    putColors(document.documentElement.style, state.colors);
     // Up or Down pressed again goes on with the same tab.
     const moving = (document.activeElement as HTMLElement | null)?.dataset.move;
     mountEl.replaceChildren(
@@ -785,6 +845,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       ),
       agentSection(state),
       userSection(state),
+      colorsSection(state.colors),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
     if (moving) {

@@ -1,3 +1,4 @@
+import { listed } from '@palimtex/core/browser';
 import { drawChange, drawCorrection } from '@palimtex/webview-doc';
 import { calmNotice, quoteWords } from './calm-list.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
@@ -362,6 +363,19 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
 export const WHOLE_FILE =
   'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
 
+/** Who else changed a suggestion while it waited, by name (KF D132): `Edited by ana and you`. */
+export function editedWords(
+  editedBy: SidebarRevisionItem['editedBy'],
+  me: string | undefined,
+): string | undefined {
+  if (!editedBy?.length) return undefined;
+  const names = editedBy.map(({ name, agent }) => {
+    const said = nameFor(name, agent, me);
+    return said === 'You' ? 'you' : said;
+  });
+  return `Edited by ${listed(names)}`;
+}
+
 /** Fills a suggestion's card, pending or settled: its change in the paper's words, then why. */
 export function drawCalmRevision(
   card: HTMLElement,
@@ -404,7 +418,7 @@ export function drawCalmRevision(
     const theirs = yours?.[index];
     const most = parts.open ? undefined : 240;
     if (theirs != null) drawCorrection(words, change.removed, theirs, change.inserted, most);
-    else drawChange(words, change.removed, change.inserted, most);
+    else drawChange(words, change, most, parts.me);
     card.append(words);
   });
   const replaces = decided ? 'Replaced' : 'Replaces';
@@ -413,6 +427,8 @@ export function drawCalmRevision(
     if (file.whole) line('ptx-sb-notice', WHOLE_FILE);
   }
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
+  const edited = corrected ? undefined : editedWords(rev.editedBy, parts.me);
+  if (edited) line('ptx-sb-edited', edited);
   if (corrected) {
     // Where the person's words could not be placed in the agent's, they are said apart.
     for (const was of yours?.some((words) => words != null) ? [] : (check.was ?? [])) {

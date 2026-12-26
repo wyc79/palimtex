@@ -16,6 +16,7 @@ import {
   type PdfBuildRecord,
   type RenderPdfResult,
   acceptBatch,
+  type Revision,
   acceptRevisions,
   agentRequestPrompt,
   anchorPdfSelectionToSource,
@@ -166,7 +167,7 @@ import { ProjectInitializationGate } from '../src/project-initialization.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 import type { SendDestination, SidebarSnapshot } from '../src/sidebar/protocol.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
-import { buildSidebarSnapshot } from '../src/sidebar/model.js';
+import { buildSidebarSnapshot, historyOf } from '../src/sidebar/model.js';
 import { openSidebar } from './support/sidebar-view.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -5972,14 +5973,16 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     const longer = more(typed(dir, 'by shift', 'by shifts'), 'by shift', 'by all shifts');
     rejectRevision(dir, HUMAN, longer, reverted, back);
     // Turned down: the person's own with Reject or its words deleted by hand, the agent's with
-    // Reject, and the agent's by taking its words out of the text, changed first or not.
+    // Reject, and the agent's by taking its words out of the text, changed first or not. Three
+    // agents: one has a single suggestion on the same words (KF D131).
+    const [second, third] = ['second', 'third'].map((name) => ({ ...agent, name }));
     const down = [
       [typed(dir, 'Error rates by shift', 'Error rates'), reverted],
       [typed(dir, 'second layout', 'last layout'), undefined],
       [typed(dir, 'second layout', 'new layout', agent), undefined],
-      [typed(dir, 'second layout', 'next layout', agent), reverted],
+      [typed(dir, 'second layout', 'next layout', second), reverted],
       [
-        more(typed(dir, 'second layout', 'best layout', agent), 'second layout', 'good layout'),
+        more(typed(dir, 'second layout', 'best layout', third), 'second layout', 'good layout'),
         reverted,
       ],
     ] as const;
@@ -6022,7 +6025,12 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
         outcome: 'rejected',
         suggestedBy: { name: agent.name, agent: true },
         decidedBy: { name: HUMAN.name, agent: false },
-        changes: [{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' }],
+        changes: [
+          {
+            ...{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' },
+            writers: { by: { kind: 'agent', name: agent.name } },
+          },
+        ],
         simple: true,
       }),
       expect.objectContaining({
@@ -6361,6 +6369,63 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
     expect(saved(dir)).toContain('Layout two shortened the slowest station');
     expect(saved(dir)).toContain('are in Supplementary Figure S2');
+  });
+
+  it('KF-D132 v22: a word typed in Document View in an agent’s suggestion is the person’s on its card and in History', async () => {
+    const dir = project();
+    const [first] = suggest(dir, [['the slowest station', 'the longest walk']]) as [string];
+    const { doc, sidebar } = await open(dir);
+    const loaded = lastPosted(doc.posted, 'document.load') as unknown as {
+      me: string;
+      revisions: Revision[];
+    };
+    const agent = loaded.revisions[0]!.writtenBy!.writers[0]!;
+    expect(agent.kind).toBe('agent');
+    const text = saved(dir);
+    const at = text.indexOf('the slowest station');
+    const op = makeOp(text, FINDINGS, at, at + 19, 'the longest daily walk', 'replace');
+    await doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-1',
+      ops: [
+        {
+          action: 'supersede',
+          oldRevisionIds: [first],
+          batchName: 'My edits',
+          revisions: [{ explanation: 'Suggested replace in findings.tex', sourceOps: [op] }],
+        },
+      ],
+    } as never);
+    const me = { kind: 'human', name: loaded.me };
+    const words = [
+      { text: 'the longest ', by: agent },
+      { text: 'daily ', by: me },
+      { text: 'walk', by: agent },
+    ];
+    const synced = lastPosted(doc.posted, 'suggest.synced') as unknown as { created: Revision[] };
+    const { revisionId } = synced.created[0]!;
+    expect(synced.created[0]!.writtenBy!.writers).toEqual([agent, me]);
+    const shown = () =>
+      (lastPosted(sidebar.posted, 'sidebar.snapshot') as unknown as { snapshot: SidebarSnapshot })
+        .snapshot;
+    const cards = () => shown().pendingBatches.flatMap((batch) => batch.revisions);
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    expect(cards()[0]).toMatchObject({
+      revisionId,
+      suggestedBy: { name: agent.name, agent: true },
+      editedBy: [{ name: loaded.me, agent: false }],
+      changes: [{ writers: { by: agent, put: words } }],
+    });
+    await sidebar.send({ type: 'revision.accept', revisionIds: [revisionId] } as never);
+    expect(historyOf(dir, readCurrentState(dir))).toMatchObject([
+      {
+        revisionId,
+        outcome: 'accepted',
+        suggestedBy: { name: agent.name, agent: true },
+        editedBy: [{ name: loaded.me, agent: false }],
+        changes: [{ writers: { put: words } }],
+      },
+    ]);
   });
 
   it('KF-D122 v2: an Accept refused says which one it was and why, in plain words', async () => {

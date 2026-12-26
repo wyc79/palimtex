@@ -1,5 +1,6 @@
 import { drawChange } from '@palimtex/webview-doc';
 import type { SidebarHistoryItem } from './protocol.js';
+import { editedWords } from './calm-view.js';
 import { timeOf } from './thread-view.js';
 
 /** What the History page's rows do (KF D118). */
@@ -46,7 +47,9 @@ export function historyTitle(item: SidebarHistoryItem, me: string | undefined): 
       : decider.agent
         ? ' by the agent'
         : ` by ${decider.name}`;
-  return `${whose} ${what}, ${item.outcome}${decided}`;
+  // Whoever else had a part in it (KF D132): `The agent’s suggestion, edited by you, accepted`.
+  const edited = editedWords(item.editedBy, me)?.replace(/^E/, ', e') ?? '';
+  return `${whose} ${what}${edited}, ${item.outcome}${decided}`;
 }
 
 /** The row's button: put it back as a change of the person's, or ask the agent to. */
@@ -108,7 +111,7 @@ function historyRow(
   for (const change of item.changes) {
     if (!change.removed && !change.inserted) continue;
     const words = el('div', 'ptx-sb-change');
-    drawChange(words, change.removed, change.inserted, 240);
+    drawChange(words, change, 240, me);
     row.append(words);
   }
   if (item.files.length > 0) {

@@ -1,3 +1,4 @@
+import { drawChange, writerClass } from '@palimtex/webview-doc';
 import { type CalmEntry, whatHappened } from './calm-list.js';
 import type { SidebarThreadEntry } from './protocol.js';
 
@@ -174,6 +175,14 @@ function renderEntry(
     const row = document.createElement('div');
     row.className = 'ptx-sb-thread-change';
     row.title = change.relPath;
+    const { writers } = change;
+    if (writers?.struck) {
+      // Of several writers (KF D132): word by word, by whose each is.
+      drawChange(row, change, Infinity, calm?.me);
+      el.appendChild(row);
+      continue;
+    }
+    if (writers) row.classList.add(writerClass(writers.by));
     if (change.removed) {
       const del = document.createElement('del');
       del.textContent = change.removed;

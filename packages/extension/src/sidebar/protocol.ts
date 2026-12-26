@@ -9,13 +9,21 @@ import type {
   RoundRecord,
   VerifyReport,
 } from '@palimtex/core';
-import type { CommentDraft, LitPlace } from '@palimtex/webview-doc';
+import type { ChangeWriters, CommentDraft, LitPlace } from '@palimtex/webview-doc';
 import type { AgentLaunchMode } from '../agent-launch.js';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
 
 export type SidebarCommentSurface = 'doc' | 'pdf' | 'pdf_only' | 'external_pdf';
+
+/** What a suggestion takes out and puts in at one place, and whose those words are (KF D132). */
+export interface SidebarChange {
+  relPath: string;
+  removed: string;
+  inserted: string;
+  writers?: ChangeWriters;
+}
 
 /**
  * One step of a comment's thread as a card shows it (core's `buildCommentThreads`, KF D31, D35):
@@ -39,7 +47,7 @@ export interface SidebarThreadEntry {
   /** What the agent will do when the person approves its reply, while it waits for that (D71). */
   ifApproved?: string;
   /** A suggestion's change in each place: the text it takes out and the text it puts in. */
-  changes?: Array<{ relPath: string; removed: string; inserted: string }>;
+  changes?: SidebarChange[];
   revisionId?: string;
   /** A suggestion's status now (`proposed` entries). */
   revisionStatus?: string;
@@ -184,7 +192,11 @@ export interface SidebarRevisionItem {
   places?: Array<{ relPath: string; from: number; to: number }>;
   diffPreview: string;
   /** Its change in each place: the text it takes out and the text it puts in. */
-  changes: Array<{ relPath: string; removed: string; inserted: string }>;
+  changes: SidebarChange[];
+  /** Whose suggestion it is: who began it, while it has words of theirs; absent: its batch's. */
+  suggestedBy?: { name: string; agent: boolean };
+  /** Whoever else changed it while it waited, each by name (KF D132). */
+  editedBy?: Array<{ name: string; agent: boolean }>;
   /**
    * Figure/binary files this revision adds or replaces (shown on the card, P3). `whole`: a table or
    * a text that waits as a file, so that accepting writes over what was changed in it since (T28).
@@ -257,6 +269,7 @@ export interface SidebarGroupPlace {
   /** The words it takes out and puts in; none for a file. */
   removed?: string;
   inserted?: string;
+  writers?: ChangeWriters;
   /** A picture or other file it adds, or replaces. */
   file?: 'new' | 'replaced';
 }
@@ -326,8 +339,10 @@ export interface SidebarHistoryItem {
   /** When it was decided. */
   at: string;
   suggestedBy: { name: string; agent: boolean };
+  /** Whoever else changed it before that (KF D132). */
+  editedBy?: Array<{ name: string; agent: boolean }>;
   decidedBy: { name: string; agent: boolean };
-  changes: Array<{ relPath: string; removed: string; inserted: string }>;
+  changes: SidebarChange[];
   /** Pictures and other files it put in or replaced. */
   files: string[];
   /** Where its words are now (accepted) or would go (rejected), to show it. */

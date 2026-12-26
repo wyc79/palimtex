@@ -129,6 +129,7 @@ vi.mock('vscode', () => {
       return disposable();
     },
     onDidCloseTextDocument: () => disposable(),
+    onDidChangeConfiguration: () => disposable(),
     openTextDocument: async (uri?: { fsPath: string }) =>
       uri ? vscodeState.openableDocuments.get(uri.fsPath) : undefined,
   };

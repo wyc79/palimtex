@@ -4,12 +4,17 @@
  */
 import type { Revision, SourceOp } from '@palimtex/core';
 import {
+  type Writer,
   applyOps,
+  editsAfter,
   isChangingRevision,
   makeOp,
   opsAfter,
   rebaseOp,
+  recordWriters,
   sha256Pure,
+  writersOf,
+  writtenEdits,
 } from '@palimtex/core/browser';
 import { joinForward, setBlockType, wrapIn } from 'prosemirror-commands';
 import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
@@ -30,6 +35,7 @@ import {
   safeBackspace,
   safeEnterCommand,
   toggleBoldCommand,
+  writerDecorations,
 } from '@palimtex/webview-doc';
 
 export const SRC = [
@@ -40,6 +46,8 @@ export const SRC = [
 ].join('\n');
 export const FILE = 'kettle.tex';
 const NOW = '2026-01-01T00:00:00Z';
+export const ANA: Writer = { kind: 'human', name: 'ana' };
+export const CLAUDE: Writer = { kind: 'agent', name: 'claude' };
 
 export class Suggesting {
   /** The file as the view has been told, and as it is saved. */
@@ -58,6 +66,7 @@ export class Suggesting {
     this.source = source;
     this.saved = source;
     this.texts.set(sha256Pure(source), source);
+    this.shown.me = ANA;
     this.state = this.newState(this.shown.read(this.host())!);
   }
 
@@ -189,13 +198,25 @@ export class Suggesting {
   undo = () => this.press('undo');
   redo = () => this.press('redo');
 
-  private store(ops: SourceOp[], id = `REV-${this.revisions.length + 1}`): Revision {
+  /** Stored with whose its words are, as core records it: `by` made it of the suggestions `old`. */
+  private store(
+    ops: SourceOp[],
+    id = `REV-${this.revisions.length + 1}`,
+    by = ANA,
+    old: readonly Revision[] = [],
+  ): Revision {
+    const edits = editsAfter(
+      old.flatMap((rev) => writtenEdits(rev)),
+      ops,
+      by,
+    );
     const revision: Revision = {
       revisionId: id,
       batchId: 'BATCH-1',
       commentIds: [],
       dependsOnRevisionIds: [],
       sourceOps: ops,
+      writtenBy: recordWriters(edits, [...old.flatMap((rev) => writersOf(rev)), by]),
       assetOps: [],
       status: 'pending',
       explanation: '',
@@ -243,9 +264,11 @@ export class Suggesting {
         refused.push(i);
         continue;
       }
-      if (item.action === 'supersede')
-        item.oldRevisionIds.forEach((id) => this.settle(id, 'superseded'));
-      for (const sourceOps of placed) created.add(this.store(sourceOps!).revisionId);
+      const replaced = item.action === 'supersede' ? item.oldRevisionIds : [];
+      const old = this.revisions.filter((rev) => replaced.includes(rev.revisionId));
+      replaced.forEach((id) => this.settle(id, 'superseded'));
+      for (const sourceOps of placed)
+        created.add(this.store(sourceOps!, undefined, ANA, old).revisionId);
     }
     this.refused += refused.length;
     return this.told({ created, refused });
@@ -259,9 +282,14 @@ export class Suggesting {
   }
   /** An agent's suggestion comes in. */
   arrives(...changes: [string, string][]): this {
+    return this.arrivesFrom(CLAUDE, ...changes);
+  }
+  /** The same from anybody. */
+  arrivesFrom(writer: Writer, ...changes: [string, string][]): this {
     this.store(
       changes.map(([words, by]) => this.op(words, by)),
-      `AGENT-${this.revisions.length + 1}`,
+      `${writer.kind === 'agent' ? 'AGENT' : 'OTHER'}-${this.revisions.length + 1}`,
+      writer,
     );
     return this.told();
   }
@@ -271,6 +299,7 @@ export class Suggesting {
     this.store(
       [makeOp(this.saved, FILE, at, at, put, 'insert')],
       `AGENT-${this.revisions.length + 1}`,
+      CLAUDE,
     );
     return this.told();
   }
@@ -336,6 +365,61 @@ export class Suggesting {
       );
     });
     return out.join('').replaceAll('+}{+', '').replaceAll('-][-', '');
+  }
+  /**
+   * `text` as its changes are coloured (KF D132): an agent's words as `[-@…-]` and `{+@…+}`, and
+   * words one took out of another's, struck where they were, as `(-…-)`.
+   */
+  get colored(): string {
+    const { doc } = this.state;
+    const drawn = writerDecorations(doc, this.shown.written(doc), {
+      me: ANA.name,
+      firstWriterOf: (id) => {
+        const rev = this.revisions.find((one) => one.revisionId === id);
+        return rev && writersOf(rev)[0];
+      },
+      showTakenOut: true,
+    }) as unknown as Array<{
+      from: number;
+      to: number;
+      spec: { key?: string };
+      type: { attrs?: { class: string } };
+    }>;
+    const parts: Array<{ kind: string; words: string }> = [];
+    const add = (kind: string, words: string) => {
+      const last = parts.at(-1);
+      if (last?.kind === kind && kind !== 'gone') last.words += words;
+      else parts.push({ kind, words });
+    };
+    const takenOut = (at: number) => {
+      for (const { from, spec } of drawn) {
+        if (from === at && spec.key) add('gone', spec.key.replace(/^gone-\d+-\d+-/, ''));
+      }
+    };
+    doc.descendants((node, pos) => {
+      if (!node.isInline) return;
+      const has = (name: string) => node.marks.some((mark) => mark.type.name === name);
+      const kind = has('pending_delete') ? 'del' : has('pending_insert') ? 'ins' : 'same';
+      const letters = node.isText ? [...node.text!] : [String(node.attrs.raw ?? '')];
+      letters.forEach((letter, i) => {
+        const at = pos + i;
+        takenOut(at);
+        const isAgents = drawn.some(
+          ({ from, to, type }) => from <= at && at < to && type.attrs?.class === 'ptx-by-agent',
+        );
+        add(kind !== 'same' && isAgents ? `${kind}@` : kind, letter);
+      });
+      if (!doc.nodeAt(pos + node.nodeSize)?.isInline) takenOut(pos + node.nodeSize);
+    });
+    const sign: Record<string, (words: string) => string> = {
+      same: (words) => words,
+      del: (words) => `[-${words}-]`,
+      'del@': (words) => `[-@${words}-]`,
+      ins: (words) => `{+${words}+}`,
+      'ins@': (words) => `{+@${words}+}`,
+      gone: (words) => `(-${words}-)`,
+    };
+    return parts.map(({ kind, words }) => sign[kind]!(words)).join('');
   }
   /** The words of each paragraph shown, but for those struck. */
   get paragraphs(): string[] {

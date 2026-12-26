@@ -1,3 +1,5 @@
+@import './change-colors.css';
+
 :root {
   color-scheme: light dark;
 }
@@ -478,13 +480,13 @@ html,
 }
 
 .palimtex-math-block-commented {
-  background: rgba(234, 179, 8, 0.14);
-  box-shadow: inset 0 -2px 0 rgba(234, 179, 8, 0.72);
+  background: color-mix(in srgb, var(--ptx-comment) 14%, transparent);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--ptx-comment) 72%, transparent);
 }
 
 .palimtex-math-block-commented-active {
-  background: rgba(234, 179, 8, 0.24);
-  outline: 1.5px solid rgba(234, 179, 8, 0.9);
+  background: color-mix(in srgb, var(--ptx-comment) 24%, transparent);
+  outline: 1.5px solid color-mix(in srgb, var(--ptx-comment) 90%, transparent);
 }
 
 .palimtex-math-body {
@@ -576,13 +578,13 @@ html,
 }
 
 .palimtex-table-cell-commented {
-  background: rgba(250, 204, 21, 0.18);
-  box-shadow: inset 0 -2px 0 rgba(250, 204, 21, 0.72);
+  background: color-mix(in srgb, var(--ptx-comment) 18%, transparent);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--ptx-comment) 72%, transparent);
 }
 
 .palimtex-table-cell-commented-active {
-  background: rgba(250, 204, 21, 0.34);
-  outline: 1.5px solid rgba(250, 204, 21, 0.95);
+  background: color-mix(in srgb, var(--ptx-comment) 34%, transparent);
+  outline: 1.5px solid color-mix(in srgb, var(--ptx-comment) 95%, transparent);
 }
 
 .palimtex-table thead th {
@@ -610,9 +612,9 @@ html,
 }
 
 .palimtex-struct-suggestion {
-  border-left: 3px solid #3b82f6;
+  border-left: 3px solid var(--ptx-added);
   padding-left: 8px;
-  background: rgba(59, 130, 246, 0.08);
+  background: color-mix(in srgb, var(--ptx-added) 8%, transparent);
 }
 
 .palimtex-struct-badge {
@@ -622,14 +624,14 @@ html,
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  background: #1d4ed8;
+  background: color-mix(in srgb, var(--ptx-added) 72%, #000000);
   color: #ffffff;
 }
 
 .palimtex-rev-del {
   text-decoration: line-through;
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.24);
+  color: var(--ptx-deleted-ink);
+  background: var(--ptx-deleted-soft);
   border-radius: 2px;
   padding: 0;
 }
@@ -641,14 +643,14 @@ html,
 .palimtex-rev-del .palimtex-chip-macro,
 .palimtex-rev-del .palimtex-chip-escape {
   opacity: 0.72;
-  border-color: rgba(239, 68, 68, 0.55);
-  background: rgba(239, 68, 68, 0.16);
+  border-color: color-mix(in srgb, var(--ptx-deleted) 55%, transparent);
+  background: var(--ptx-deleted-soft);
 }
 
 .palimtex-rev-ins {
-  background: rgba(34, 197, 94, 0.24);
-  color: #86efac;
-  border-bottom: 2px solid #22c55e;
+  background: var(--ptx-added-soft);
+  color: var(--ptx-added-ink);
+  border-bottom: 2px solid var(--ptx-added);
   border-radius: 2px;
   padding: 0;
   margin: 0;
@@ -660,22 +662,55 @@ html,
   background: transparent;
 }
 
-/* The person's own words the agent's correction replaced (KF D118): struck in amber. */
-.palimtex-rev-was {
-  text-decoration: line-through;
-  color: #fcd34d;
-  background: rgba(245, 158, 11, 0.2);
+/*
+ * Words of a change by whoever wrote each part of it (KF D132): the parts have the colours, and the
+ * mark around them none.
+ */
+.palimtex-rev-ins:has(.ptx-by-person, .ptx-by-agent),
+.palimtex-rev-del:has(.ptx-by-person, .ptx-by-agent) {
+  background: transparent;
+  border-bottom-color: transparent;
+  text-decoration: none;
+}
+
+.palimtex-rev-ins :is(.ptx-by-person, .ptx-by-agent):not(.palimtex-rev-gone) {
+  background: var(--ptx-added-soft);
+  color: var(--ptx-added-ink);
+  border-bottom: 2px solid var(--ptx-added);
   border-radius: 2px;
-  margin: 0 0.2em;
+}
+
+.palimtex-rev-del :is(.ptx-by-person, .ptx-by-agent) {
+  text-decoration: line-through;
+  background: var(--ptx-deleted-soft);
+  color: var(--ptx-deleted-ink);
+  border-radius: 2px;
+}
+
+/*
+ * Words one had put in and another took out again: struck by whoever took them out. So are the
+ * person's own words that the agent's correction replaced (KF D118).
+ */
+.palimtex-rev-was,
+.palimtex-rev-gone {
+  text-decoration: line-through;
+  color: var(--ptx-deleted-ink);
+  background: var(--ptx-deleted-soft);
+  border-radius: 2px;
   padding: 0;
 }
 
+.palimtex-rev-was {
+  margin: 0 0.2em;
+}
+
+.palimtex-view-clean .palimtex-rev-gone,
 .palimtex-view-clean .palimtex-rev-was {
   display: none;
 }
 
 .palimtex-rev-clean-ins {
-  border-bottom: 1px dotted rgba(34, 197, 94, 0.55);
+  border-bottom: 1px dotted color-mix(in srgb, var(--ptx-added) 55%, transparent);
 }
 
 .palimtex-view-clean .palimtex-rev-del {
@@ -683,10 +718,21 @@ html,
 }
 
 .palimtex-view-clean .palimtex-rev-ins {
-  background: rgba(16, 185, 129, 0.14);
-  border-bottom: 1px dotted rgba(16, 185, 129, 0.7);
+  background: color-mix(in srgb, var(--ptx-added) 12%, transparent);
+  border-bottom: 1px dotted color-mix(in srgb, var(--ptx-added) 70%, transparent);
   color: inherit;
   font-weight: inherit;
+}
+
+.palimtex-view-clean .palimtex-rev-ins:has(.ptx-by-person, .ptx-by-agent) {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
+.palimtex-view-clean .palimtex-rev-ins :is(.ptx-by-person, .ptx-by-agent) {
+  background: color-mix(in srgb, var(--ptx-added) 12%, transparent);
+  border-bottom: 1px dotted color-mix(in srgb, var(--ptx-added) 70%, transparent);
+  color: inherit;
 }
 
 .palimtex-rev-conflict {
@@ -698,23 +744,21 @@ html,
   margin: 8px 0;
   padding: 8px 12px;
   border-radius: 6px;
-  border: 1px solid rgba(34, 197, 94, 0.45);
-  border-left: 3px solid #22c55e;
-  background: rgba(34, 197, 94, 0.1);
+  border: 1px solid color-mix(in srgb, var(--ptx-added) 45%, transparent);
+  border-left: 3px solid var(--ptx-added);
+  background: color-mix(in srgb, var(--ptx-added) 10%, transparent);
   overflow-x: auto;
 }
 
 .palimtex-rev-eq-block.palimtex-rev-eq-clean {
-  border-color: rgba(16, 185, 129, 0.45);
-  border-left-color: #10b981;
-  background: rgba(16, 185, 129, 0.09);
+  background: color-mix(in srgb, var(--ptx-added) 7%, transparent);
 }
 
 .palimtex-rev-eq-head {
   font-size: 11px;
   font-weight: 600;
   margin-bottom: 4px;
-  color: #86efac;
+  color: var(--ptx-added-ink);
 }
 
 .palimtex-rev-eq-body {
@@ -727,16 +771,16 @@ html,
 }
 
 .palimtex-pending-block {
-  border-left: 3px solid #22c55e;
+  border-left: 3px solid var(--ptx-added);
   padding-left: 8px;
-  background: rgba(34, 197, 94, 0.06);
+  background: color-mix(in srgb, var(--ptx-added) 6%, transparent);
 }
 
 .palimtex-pending-del-block {
-  border-color: rgba(239, 68, 68, 0.45);
-  border-left: 3px solid #ef4444;
+  border-color: color-mix(in srgb, var(--ptx-deleted) 45%, transparent);
+  border-left: 3px solid var(--ptx-deleted);
   padding-left: 8px;
-  background: rgba(239, 68, 68, 0.08);
+  background: color-mix(in srgb, var(--ptx-deleted) 8%, transparent);
   opacity: 0.85;
 }
 
@@ -760,30 +804,20 @@ html,
 }
 
 .palimtex-clean-proposed-block {
-  border-left: 3px solid #10b981;
+  border-left: 3px solid var(--ptx-added);
   padding-left: 8px;
 }
 
 .palimtex-comment-highlight {
-  background: rgba(234, 179, 8, 0.2);
-  border-bottom: 2px solid rgba(234, 179, 8, 0.7);
+  background: color-mix(in srgb, var(--ptx-comment) 20%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--ptx-comment) 70%, transparent);
   border-radius: 2px;
   cursor: pointer;
 }
 
-.palimtex-comment-agent {
-  background: rgba(99, 102, 241, 0.22);
-  border-bottom: 2px solid #818cf8;
-}
-
 .palimtex-comment-active {
-  background: rgba(234, 179, 8, 0.34);
-  outline: 1px solid rgba(234, 179, 8, 0.8);
-}
-
-.palimtex-comment-agent.palimtex-comment-active {
-  background: rgba(99, 102, 241, 0.34);
-  outline: 1px solid #818cf8;
+  background: color-mix(in srgb, var(--ptx-comment) 34%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--ptx-comment) 80%, transparent);
 }
 
 .palimtex-draft-selection {
@@ -798,7 +832,7 @@ html,
   width: 2px;
   height: 1.15em;
   vertical-align: text-bottom;
-  background: #eab308;
+  background: var(--ptx-comment);
   cursor: ew-resize;
   user-select: none;
   -webkit-user-select: none;
@@ -813,7 +847,7 @@ html,
   width: 10px;
   height: 10px;
   border-radius: 999px;
-  background: #eab308;
+  background: var(--ptx-comment);
   border: 1.5px solid #18181b;
 }
 
@@ -823,11 +857,6 @@ html,
 
 .palimtex-comment-handle-end::before {
   bottom: -5px;
-}
-
-.palimtex-comment-handle-agent,
-.palimtex-comment-handle-agent::before {
-  background: #818cf8;
 }
 
 .palimtex-popover button,
@@ -1198,7 +1227,7 @@ html,
 .palimtex-figure-compare-label {
   font-size: 11px;
   font-weight: 600;
-  color: #16a34a;
+  color: var(--ptx-added-ink);
   margin-bottom: 4px;
 }
 
@@ -1206,9 +1235,9 @@ html,
 .palimtex-figure-suggestion {
   margin: 8px 0;
   padding: 8px 10px;
-  border: 1px dashed #22c55e;
+  border: 1px dashed var(--ptx-added);
   border-radius: 6px;
-  background: rgba(34, 197, 94, 0.08);
+  background: color-mix(in srgb, var(--ptx-added) 8%, transparent);
   font-size: 13px;
   line-height: 1.4;
 }
@@ -1221,7 +1250,7 @@ html,
 .palimtex-figure-suggestion-head {
   font-size: 11px;
   font-weight: 600;
-  color: #16a34a;
+  color: var(--ptx-added-ink);
   margin-bottom: 6px;
 }
 
@@ -1238,20 +1267,29 @@ html,
 
 /* A comment on a whole figure, table or equation outlines the block (#1). */
 .palimtex-block-commented {
-  outline: 2px solid rgba(234, 179, 8, 0.75);
+  outline: 2px solid color-mix(in srgb, var(--ptx-comment) 75%, transparent);
   outline-offset: 2px;
   background: transparent;
 }
 
 .palimtex-block-commented.palimtex-comment-active {
-  outline-color: #eab308;
-  box-shadow: 0 0 0 4px rgba(234, 179, 8, 0.25);
+  outline-color: var(--ptx-comment);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ptx-comment) 25%, transparent);
 }
 
-/* To-dos: a green underline, a box in the left margin, cards with a checkbox. */
+/* To-dos: a purple underline, a box in the left margin, cards with a checkbox. */
 .palimtex-todo-highlight {
-  background: rgba(34, 197, 94, 0.16);
-  border-bottom: 2px solid rgba(34, 197, 94, 0.8);
+  background: color-mix(in srgb, var(--ptx-todo) 16%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--ptx-todo) 80%, transparent);
+}
+
+.palimtex-todo-highlight.palimtex-comment-active {
+  background: color-mix(in srgb, var(--ptx-todo) 28%, transparent);
+  outline-color: var(--ptx-todo);
+}
+
+.palimtex-block-commented.palimtex-todo-highlight {
+  outline-color: color-mix(in srgb, var(--ptx-todo) 75%, transparent);
 }
 
 .palimtex-todo-marker {
@@ -1259,7 +1297,7 @@ html,
   left: 6px;
   font-size: 14px;
   line-height: 1.72;
-  color: var(--vscode-charts-green, #22c55e);
+  color: var(--ptx-todo);
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
@@ -1345,12 +1383,12 @@ html,
 
 .palimtex-editor-pane .palimtex-table-cell-commented.palimtex-lit {
   box-shadow:
-    inset 0 -2px 0 rgba(250, 204, 21, 0.72),
+    inset 0 -2px 0 color-mix(in srgb, var(--ptx-comment) 72%, transparent),
     inset 0 0 0 2px var(--palimtex-lit-ink);
 }
 
 .palimtex-editor-pane .palimtex-math-block-commented.palimtex-lit {
   box-shadow:
-    inset 0 -2px 0 rgba(234, 179, 8, 0.72),
+    inset 0 -2px 0 color-mix(in srgb, var(--ptx-comment) 72%, transparent),
     var(--palimtex-lit);
 }

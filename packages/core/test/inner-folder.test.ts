@@ -10,6 +10,7 @@ import {
   type ConsolidateResult,
   type HistoryMode,
   acceptRevisions,
+  amendPendingRevision,
   captureDocumentVersion,
   applyProjectLayout,
   captureSession,
@@ -354,6 +355,35 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
       anchor: { relPath: outer.section, from: 0, to: 9 },
     });
     expect(next.commentId).toBe('C-mira-006');
+  });
+
+  it('words taken out of a suggestion stay as they are, a number or a file’s name too (KF-D132 v34)', () => {
+    const { outer, inner } = twoFolders();
+    fill(outer, ['comment']);
+    const text = fs.readFileSync(path.join(inner.root, inner.section), 'utf8');
+    const from = text.indexOf('Collaborative');
+    const change = (put: string) => [
+      makeOp(text, inner.section, from, from + 'Collaborative'.length, put, 'replace'),
+    ];
+    const { revisions } = proposeRevisions(inner.root, agent('reviewer'), {
+      batchName: 'Names',
+      agentName: 'reviewer',
+      revisions: [{ explanation: 'Says where', sourceOps: change('Shared C001 main.tex') }],
+    });
+    const first = amendPendingRevision(inner.root, person('mira'), revisions[0]!.revisionId, {
+      sourceOps: change('Shared C001 '),
+    });
+    amendPendingRevision(inner.root, person('mira'), first.revision.revisionId, {
+      sourceOps: change('Shared '),
+    });
+    const takenOut = () =>
+      [...readCurrentState(outer.root).revisions.values()]
+        .filter(({ status }) => status === 'pending')
+        .flatMap(({ writtenBy }) => writtenBy?.edits.flatMap(({ put }) => put) ?? [])
+        .flatMap((words) => ('words' in words ? [words.words] : []));
+
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(takenOut().join('')).toBe('C001 main.tex');
   });
 
   it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {

@@ -28,6 +28,7 @@ import {
 import type { LitPlace } from '@palimtex/webview-doc';
 import type { PdfChangeMark, PdfOverlayPin } from '@palimtex/webview-pdf';
 import { decidedTogether } from './sidebar/model.js';
+import { changesOf } from './sidebar/writers.js';
 
 /** What was said on a comment, and which of it is by `me` (KF D98). */
 export function pinWords(
@@ -445,6 +446,15 @@ async function suggestionChanges(
     !inserted ? 'delete' : !deleted ? 'insert' : 'replace';
   const byId = new Map(revisions.map((revision) => [revision.revisionId, revision]));
   const out: SuggestionChange[] = [];
+  /** Whose the words of one of its edits are, so the mark has their colours. */
+  const writersAt = (
+    revision: Revision,
+    isEdit: (op: Revision['sourceOps'][number]) => boolean,
+  ) => {
+    const changes = changesOf(revision, opts.state.batches.get(revision.batchId));
+    const { writers } = changes[revision.sourceOps.findIndex(isEdit)] ?? {};
+    return writers ? { writers } : {};
+  };
   if (opts.proposed) {
     for (const span of opts.proposed.spans) {
       const revision = byId.get(span.revisionId);
@@ -457,6 +467,13 @@ async function suggestionChanges(
         kind: span.kind,
         ...(span.inserted ? { inserted: span.inserted } : {}),
         ...(span.deleted ? { deleted: span.deleted } : {}),
+        ...writersAt(
+          revision,
+          (edit) =>
+            edit.relPath === span.relPath &&
+            edit.replacement === span.inserted &&
+            edit.expectedOriginal === span.deleted,
+        ),
         answers: answers(revision),
         ...(together.has(revision.revisionId) ? { alsoOthers: true } : {}),
       };
@@ -478,6 +495,7 @@ async function suggestionChanges(
         kind: kindOf(op.replacement, op.expectedOriginal),
         ...(op.replacement ? { inserted: op.replacement } : {}),
         ...(op.expectedOriginal ? { deleted: op.expectedOriginal } : {}),
+        ...writersAt(revision, (edit) => edit === op),
         answers: answers(revision),
         ...(together.has(revision.revisionId) ? { alsoOthers: true } : {}),
       };

@@ -1,3 +1,5 @@
+@import '../../../webview-doc/src/change-colors.css';
+
 :root {
   color-scheme: light dark;
 }
@@ -233,7 +235,7 @@ body,
 }
 
 .ptx-sb-todo {
-  border-left: 3px solid var(--vscode-charts-green, #22c55e);
+  border-left: 3px solid var(--ptx-todo);
 }
 
 .ptx-sb-todo.done > div:not(.ptx-sb-card-head) {
@@ -267,7 +269,7 @@ body,
 .ptx-sb-make-todo.suggested {
   padding: 3px 4px;
   border-radius: 3px;
-  background: rgba(34, 197, 94, 0.12);
+  background: color-mix(in srgb, var(--ptx-todo) 12%, transparent);
 }
 
 .ptx-sb-card[data-note-id] {
@@ -399,13 +401,19 @@ body,
   margin-right: 3px;
 }
 
-.ptx-sb-also del {
-  color: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
+/* A change's words, in the colours of whoever wrote them (KF D132). */
+:is(.ptx-sb-also, .ptx-sb-change, .ptx-sb-thread-change, .ptx-sb-diff) del {
+  color: var(--ptx-deleted-ink);
 }
 
-.ptx-sb-also ins {
+:is(.ptx-sb-also, .ptx-sb-change, .ptx-sb-thread-change, .ptx-sb-diff) ins {
   text-decoration: none;
-  color: var(--vscode-gitDecoration-addedResourceForeground, #4ade80);
+  color: var(--ptx-added-ink);
+}
+
+/* The lines of a suggestion's change as the file has them: struck would hide what they say. */
+.ptx-sb-diff del {
+  text-decoration: none;
 }
 
 /* Edit on a suggestion card: the text it puts in (rich or raw LaTeX) and its explanation. */
@@ -653,18 +661,12 @@ body,
   border-radius: 4px;
 }
 
-.ptx-sb-thread-change del {
-  color: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
-}
-
 .ptx-sb-thread-arrow {
   color: var(--vscode-descriptionForeground, #9ca3af);
 }
 
 .ptx-sb-thread-change ins {
-  text-decoration: none;
-  color: var(--vscode-gitDecoration-addedResourceForeground, #4ade80);
-  background: rgba(74, 222, 128, 0.12);
+  background: var(--ptx-added-soft);
 }
 
 /* Send to Agent's list (KF D31). */

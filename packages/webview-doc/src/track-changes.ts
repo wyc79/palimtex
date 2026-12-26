@@ -1314,49 +1314,58 @@ export function planSuggestingSync(
     if (nearest) takenBy.set(rev.revisionId, nearest);
   }
 
+  /** Whether an edit takes the place of a suggestion, or of one of its changes. */
+  const replaces = (run: ExtractedTrackedRun, { revisionId, sourceOps }: Revision): boolean => {
+    if (run.touchedRevisionIds.includes(revisionId)) return true;
+    if (takenBy.has(revisionId)) return takenBy.get(revisionId) === run.op;
+    // One only drawn over the text stays with a word typed at it, or in it: it is replaced by an
+    // edit that has all of it.
+    const isReplaced = ({ from, to }: SourceOp) =>
+      ownedIds.has(revisionId)
+        ? rangesTouchOrOverlap(from, to, run.op.from, run.op.to)
+        : from < to && run.op.from <= from && to <= run.op.to;
+    return sourceOps.some((op) => op.relPath === relPath && isReplaced(op));
+  };
+  const planned = new Set(
+    extractedRuns.filter((run) => stored.some((op) => isSameEdit(op, run.op))),
+  );
   for (const run of extractedRuns) {
-    if (stored.some((op) => isSameEdit(op, run.op))) continue;
-    const matches = candidateRevs.filter(({ revisionId, sourceOps }) => {
-      if (matchedRevIds.has(revisionId)) return false;
-      if (run.touchedRevisionIds.includes(revisionId)) return true;
-      if (takenBy.has(revisionId)) return takenBy.get(revisionId) === run.op;
-      // One only drawn over the text stays with a word typed at it, or in it: it is replaced by an
-      // edit that has all of it.
-      const isReplaced = ({ from, to }: SourceOp) =>
-        ownedIds.has(revisionId)
-          ? rangesTouchOrOverlap(from, to, run.op.from, run.op.to)
-          : from < to && run.op.from <= from && to <= run.op.to;
-      return sourceOps.some((op) => op.relPath === relPath && isReplaced(op));
-    });
-
-    for (const m of matches) {
-      matchedRevIds.add(m.revisionId);
+    if (planned.has(run)) continue;
+    planned.add(run);
+    const runs = [run];
+    const matches: Revision[] = [];
+    for (const one of runs) {
+      for (const rev of candidateRevs) {
+        if (matchedRevIds.has(rev.revisionId) || !replaces(one, rev)) continue;
+        matchedRevIds.add(rev.revisionId);
+        matches.push(rev);
+        // The other changes of a suggestion that makes several stay in it, whose they are (KF D132).
+        if (rev.sourceOps.length === 1) continue;
+        for (const other of extractedRuns) {
+          const isOfIt = opsOf(rev).some((op) => isSameEdit(op, other.op)) || replaces(other, rev);
+          if (!isOfIt || planned.has(other)) continue;
+          planned.add(other);
+          runs.push(other);
+        }
+      }
     }
+    const ops = runs.map(({ op }) => op).sort((a, b) => a.from - b.from);
 
     editCounter += 1;
+    const explanation = `Suggested ${run.op.kind} in ${relPath}`;
     if (matches.length >= 1) {
       syncOps.push({
         action: 'supersede',
         oldRevisionIds: matches.map((m) => m.revisionId),
         batchName: `Suggesting edit (${matches.map((m) => m.revisionId).join('+')})`,
-        revisions: [
-          {
-            sourceOps: [run.op],
-            explanation: `Suggested ${run.op.kind} in ${relPath}`,
-          },
-        ],
+        revisions: [{ sourceOps: ops, explanation }],
         reason: 'Updated in Suggesting mode',
       });
     } else {
       syncOps.push({
         action: 'propose',
         batchName: `Suggesting edit #${editCounter}`,
-        revisions: [
-          {
-            sourceOps: [run.op],
-            explanation: `Suggested ${run.op.kind} in ${relPath}`,
-          },
-        ],
+        revisions: [{ sourceOps: ops, explanation }],
       });
     }
   }

@@ -21,6 +21,7 @@ import {
   draftPreview,
   dropDraft,
   findDraft,
+  followColors,
   forgetSaved,
   hasCalmLook,
   hasDraftText,
@@ -31,6 +32,7 @@ import {
   parseDrafts,
   putDraft,
   settleSaving,
+  writerClass,
 } from '@palimtex/webview-doc';
 import {
   type ScreenBox,
@@ -52,10 +54,11 @@ import {
   samePdfDraftAnchor,
 } from './drafts.js';
 import {
-  type TintedBox,
+  type PinBox,
   evenTints,
   groupOverlaysByPage,
   orderLineBoxes,
+  othersWords,
   overlapping,
   pinPreview,
 } from './overlays.js';
@@ -187,6 +190,7 @@ const pinTagText = (pin: PdfOverlayPin) =>
 
 export function mountPdfWebview(mountEl: HTMLElement): void {
   const transport = createHostTransport<PdfHostToWebviewMessage, PdfWebviewToHostMessage>();
+  followColors();
 
   let currentPdfDoc: PDFDocumentProxy | null = null;
   let currentMode: PdfMode = 'proposed';
@@ -1787,12 +1791,22 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       const pins = marksHidden ? [] : (grouped.get(pState.pageNumber) ?? []);
       const chosenChanges = pins.filter((pin) => pin.change && isChosen(pin));
       // Words two changes are on have one even tint (KF D131); a deletion's mark is none.
+      const boxesOf = new Map<PdfOverlayPin, PinBox[]>();
       const tinted = pins
         .filter((pin) => pin.kind === 'revision' && !pin.isPoint && pin.change?.kind !== 'delete')
-        .map((pin) => ({ pin, rects: pinPlace(pin), chosen: isChosen(pin) }));
-      const boxesOf = new Map(
-        [...evenTints(tinted)].map(([{ pin }, boxes]) => [pin, boxes] as const),
-      );
+        .flatMap((pin) => {
+          const [rects, chosen] = [pinPlace(pin), isChosen(pin)];
+          const by = pin.change?.writers?.by;
+          // Words others put in it have their own colours (KF D132), its writer's all around them.
+          const others = othersWords(pin).flatMap(({ text, by: other }) => {
+            const found = narrowRectsToQuote(pState.textItems, pState.pageWidthPt, rects, text);
+            return found ? [{ pin, rects: found, chosen, by: other }] : [];
+          });
+          return [...others, { pin, rects, chosen, by }];
+        });
+      for (const [{ pin, by }, boxes] of evenTints(tinted)) {
+        boxesOf.set(pin, [...(boxesOf.get(pin) ?? []), ...boxes.map((box) => ({ ...box, by }))]);
+      }
       for (const pin of pins) {
         // A change opened on its comment's card: on the words of both, its mark lights them alone.
         const stoodInFor = chosenChanges.some(
@@ -1833,12 +1847,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           continue;
         }
 
-        const boxes: readonly TintedBox[] = boxesOf.get(pin) ?? rects.map((rect) => ({ rect }));
-        boxes.forEach(({ rect, under }, idx) => {
+        const struckBy = pin.change?.writers?.struck?.[0]?.by ?? pin.change?.writers?.by;
+        const boxes = boxesOf.get(pin) ?? rects.map((rect): PinBox => ({ rect, by: struckBy }));
+        boxes.forEach(({ rect, under, by }, idx) => {
           const px = pdfPtRectToViewportPx(rect, pState.scale);
           const box = document.createElement('div');
           box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}${pin.change ? ` change-${pin.change.kind}` : ''}`;
           if (under) box.classList.add('under');
+          if (by) box.classList.add(writerClass(by));
           if (chosen) box.classList.add('pulse');
           if (pin.kind === 'comment' && answered.has(pin.id)) box.classList.add('answered');
           box.style.left = `${px.x}px`;

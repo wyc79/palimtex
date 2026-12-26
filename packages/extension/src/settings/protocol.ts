@@ -1,5 +1,5 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
-import type { SubmissionProfile } from '@palimtex/core';
+import type { ChosenColors, SubmissionProfile } from '@palimtex/core';
 import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
@@ -118,6 +118,8 @@ export interface SettingsState {
     /** Each send starts a new session; asked only in the desktop app, which has one to go on with. */
     newSession?: boolean;
   };
+  /** The colours the person chose for changes, comments and to-dos; the others are the usual ones. */
+  colors: ChosenColors;
   /**
    * TeX is not installed, so PDFs cannot be rendered: what to install and where to get it. Only
    * the desktop app says (KF D119); VS Code's page never has it.
@@ -174,6 +176,8 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.changeRenderFolder' }
   | { type: 'settings.notesFolder'; folder: string }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
+  /** The colours of changes, comments and to-dos: all that are not the usual ones. */
+  | { type: 'settings.colors'; colors: ChosenColors }
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.openVsCodeSettings' }

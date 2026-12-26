@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PdfTextItem } from '@palimtex/core/browser';
+import type { PdfTextItem, WrittenWords } from '@palimtex/core/browser';
 import {
   type PdfOverlayPin,
   clampRegionRect,
@@ -11,6 +11,7 @@ import {
   makePointAnchorRect,
   mergeLineRects,
   orderLineBoxes,
+  othersWords,
   pdfPtPointToViewportPx,
   pinPreview,
   pdfPtRectToViewportPx,
@@ -157,6 +158,35 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
       [{ rect: line(100, 80), under: true }, { rect: line(100, 40) }],
       [{ rect: line(140, 100) }],
     ]);
+  });
+
+  it('KF-D132 v33: finds the words others put in a suggestion, each whole and only where there once', () => {
+    const [claude, ana] = [
+      { kind: 'agent' as const, name: 'claude' },
+      { kind: 'human' as const, name: 'ana' },
+    ];
+    const pin = (inserted: string, put: WrittenWords[]): PdfOverlayPin => ({
+      id: 'REV-001',
+      kind: 'revision',
+      page: 1,
+      rects: [],
+      status: 'pending',
+      label: '',
+      change: { kind: 'insert', inserted, writers: { by: claude, struck: [], put } },
+    });
+    const put = [
+      { text: 'a slow walk', by: claude },
+      { text: 's', by: ana },
+      { text: ' and ', by: claude },
+      { text: 'older', by: claude, takenOutBy: ana },
+      { text: 'dull days', by: ana },
+      { text: ' and ', by: ana },
+      { text: 'nights', by: claude },
+    ];
+    expect(othersWords(pin('a slow walks and dull days and nights', put))).toEqual([
+      { text: 'dull days', by: ana },
+    ]);
+    expect(othersWords({ ...pin('', []), change: { kind: 'delete' } })).toEqual([]);
   });
 
   it("previews a pin on hover: its author and first line, a suggestion's explanation, a highlight", () => {

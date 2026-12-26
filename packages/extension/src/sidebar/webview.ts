@@ -6,11 +6,14 @@ import {
   type LitPlace,
   createDiscardPrompt,
   createDocSnippetEditor,
+  drawChange,
+  followColors,
   hasCalmLook,
   hasDraftText,
   keepEditHistoryInTextFields,
   mergeDrafts,
   parseDrafts,
+  writerClass,
 } from '@palimtex/webview-doc';
 import { drawAlsoChanges } from './also-changes.js';
 import {
@@ -34,6 +37,7 @@ import {
   actionButton,
   drawCalmComment,
   drawCalmRevision,
+  editedWords,
   moreButton,
 } from './calm-view.js';
 import type {
@@ -164,6 +168,7 @@ interface AmendBox {
 
 export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
+  followColors();
   /** PalimTeX: Review Threads, every thread on one page in the editor area (request 4). */
   const threadsPage = mountEl.dataset.mode === 'threads';
   /** History, the desktop app's tab (KF D118): what was accepted or rejected, to put back. */
@@ -1167,6 +1172,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const instructing = openEditor?.card === key ? openEditor : null;
     const open = isOpen(key) || editing;
     const batch = snapshot?.pendingBatches.find((b) => b.batchId === rev.batchId);
+    const by = rev.suggestedBy;
     const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
     const card = document.createElement('div');
     card.className = `ptx-sb-card${batch ? '' : ' ptx-sb-settled'}${conflicting ? ' conflict' : ''}${open ? ' active' : ''}`;
@@ -1185,8 +1191,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     drawCalmRevision(card, rev, {
       open,
       toggle,
-      who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
-      byAgent: batch?.origin.startsWith('agent_') ?? false,
+      who: by?.name ?? batch?.provenance.agentName ?? batch?.provenance.author ?? '',
+      byAgent: by?.agent ?? batch?.origin.startsWith('agent_') ?? false,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
       actions: batch ? revisionActions(rev, commentId) : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
@@ -1451,7 +1457,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         revisionId: place.revisionId,
         ...(calm ? { inFront: true } : {}),
       });
-    return drawAlsoChanges(otherPlaces(revisionId), goTo, brief);
+    return drawAlsoChanges(otherPlaces(revisionId), goTo, brief, snapshot?.me);
   }
 
   /** Reject a suggestion and those it goes together with. */
@@ -1579,6 +1585,34 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
+   * A suggestion's change in VS Code's list: its lines as the file has them, in the colours of
+   * whoever wrote it; one that several people changed, word by word, by whose each is (KF D132).
+   */
+  function drawDiff(rev: SidebarRevisionItem): HTMLElement[] {
+    if (rev.changes?.some((change) => change.writers?.struck)) {
+      return rev.changes.map((change) => {
+        const words = document.createElement('div');
+        words.className = 'ptx-sb-change';
+        words.title = change.relPath;
+        drawChange(words, change, undefined, snapshot?.me);
+        return words;
+      });
+    }
+    if (!rev.diffPreview) return [];
+    const pre = document.createElement('pre');
+    pre.className = 'ptx-sb-diff';
+    const by = rev.changes?.[0]?.writers?.by;
+    if (by) pre.classList.add(writerClass(by));
+    rev.diffPreview.split('\n').forEach((text, i) => {
+      const isLine = /^[-+](?![-+]{2})/.test(text);
+      const line = document.createElement(isLine ? (text.startsWith('-') ? 'del' : 'ins') : 'span');
+      line.textContent = text;
+      pre.append(...(i > 0 ? ['\n'] : []), line);
+    });
+    return [pre];
+  }
+
+  /**
    * A pending suggestion's card: what it changes and why, the other places changed with it,
    * Accept and Reject for all of them, Edit, and where to see it.
    */
@@ -1645,12 +1679,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         rBox.appendChild(note);
       }
     }
-    if (rev.diffPreview) {
-      const pre = document.createElement('pre');
-      pre.className = 'ptx-sb-diff';
-      pre.textContent = rev.diffPreview;
-      rBox.appendChild(pre);
+    const edited = editedWords(rev.editedBy, snapshot?.me);
+    if (edited) {
+      const by = document.createElement('div');
+      by.className = 'ptx-sb-meta ptx-sb-edited';
+      by.textContent = edited;
+      rBox.appendChild(by);
     }
+    rBox.append(...drawDiff(rev));
     if (rev.status === 'already_applied') {
       const note = document.createElement('div');
       note.className = 'ptx-sb-meta';
@@ -1717,12 +1753,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       reason.textContent = `Reason: ${rev.decisionReason}`;
       card.appendChild(reason);
     }
-    if (rev.diffPreview) {
-      const pre = document.createElement('pre');
-      pre.className = 'ptx-sb-diff';
-      pre.textContent = rev.diffPreview;
-      card.appendChild(pre);
-    }
+    card.append(...drawDiff(rev));
     if (rev.relPath) {
       const actions = document.createElement('div');
       actions.className = 'ptx-sb-actions';
