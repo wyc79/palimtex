@@ -58,7 +58,6 @@ import {
   seenDay,
   stalledFileError,
 } from '../snapshots/daily.js';
-import { tidyStoredHere } from '../snapshots/stored-here.js';
 import {
   activeProposalRevisions,
   applyRevisionsToFileBytes,
@@ -119,12 +118,11 @@ import {
   type BroughtBack,
   type HeldTally,
   afterItsLast,
-  bringBack,
+  bringBackAndLook,
   deleteDue,
   forGoodSteps,
   heldTally,
   isPdfHeld,
-  isStoredOrHeld,
   lookAtPdfs,
   lookWithHeld,
   versionsHeld,
@@ -2300,8 +2298,8 @@ function cleanOrphanedSnapshots(
     root,
     () => {
       const use = runFileSteps(versionsInUse(root, basis, versions, plan.notChecked ?? [], now));
-      const goneBefore = versionsHeld(readHeld(root));
-      const unused = runFileSteps(unusedVersions(root, basis, use, now, { gone: goneBefore }));
+      const heldBefore = () => versionsHeld(readHeld(root));
+      const unused = runFileSteps(unusedVersions(root, basis, use, now, { gone: heldBefore }));
       result.notChecked = unused.notChecked;
       result.isFirst = unused.isFirst;
       rememberCleanup(root, basis, plan, use, unused, now);
@@ -2361,10 +2359,6 @@ function cleanOrphanedSnapshots(
           (memory.days[document] ??= {})[dayName(day)] = seenDay(day);
         }
       });
-      if (result.removedSnapshotIds.length > 0) {
-        const held = readHeld(root);
-        tidyStoredHere(root, (snapshotId) => isStoredOrHeld(root, held, snapshotId));
-      }
       result.removedSnapshotIds.sort();
       result.removedDailyVersions.sort(
         (a, b) => a.rootTex.localeCompare(b.rootTex) || a.date.localeCompare(b.date),
@@ -2457,12 +2451,14 @@ export function cleanupPdfArchive(
   });
   if (options.asItIs) goAsItIs(absRoot, actor, normalizeNow(options.now));
   const verified = new Set<string>();
-  const broughtBack = bringBack(absRoot, actor, {
+  const { back: broughtBack, look } = bringBackAndLook(absRoot, actor, {
     now: normalizeNow(options.now),
     startedAt,
     verified,
   });
-  const initialPlan = runFileSteps(cleanupPlanSteps(absRoot, { now: options.now }, verified));
+  const initialPlan: Pick<PdfArchiveCleanupPlan, 'eligibleBuilds' | 'notChecked'> = look
+    ? { ...look.plan, notChecked: look.unused.notChecked }
+    : runFileSteps(cleanupPlanSteps(absRoot, { now: options.now }, verified));
   const initialCandidates = new Set(initialPlan.eligibleBuilds.map((item) => item.buildId));
   for (const buildId of options.forceBuildIds ?? []) initialCandidates.add(buildId);
 

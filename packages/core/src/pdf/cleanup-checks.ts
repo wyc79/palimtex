@@ -200,8 +200,8 @@ export interface CleanupBasis {
    * when there is no history at all; empty when nothing is missing.
    */
   gaps?: string[];
-  /** The PDFs' folders in the archive, unless the history is in doubt (absolute). */
-  inArchive: ReadonlySet<string>;
+  /** The PDFs' folders in the archive (absolute); undefined when they were not looked at. */
+  inArchive?: ReadonlySet<string>;
   /** Because of these nothing can be judged: every PDF and every version is kept. */
   held: CleanupNotChecked[];
 }
@@ -261,11 +261,12 @@ export function* cleanupBasis(
   const otherCopies = splitHistories(memory?.histories ?? [], log.files).others;
   const others = new Set(otherCopies.flatMap(({ keeps }) => keeps));
   const mainState = check.main && projectState(check.main);
-  const inArchive = new Set<string>();
+  let inArchive: Set<string> | undefined;
   if (held.every((item) => item.what !== 'history')) {
     const states = [state, ...(mainState ? [mainState] : [])];
     const known = new Set([...aside, ...others, ...accepted]);
-    const { problems, unnamed } = yield* unnamedPdfs(root, states, known, inArchive);
+    const { problems, unnamed, folders } = yield* unnamedPdfs(root, states, known);
+    inArchive = folders;
     held.push(...problems);
     if (problems.length > 0) gaps.push(unnamed.length > 0 ? unnamed : undefined);
   }
@@ -282,7 +283,7 @@ export function* cleanupBasis(
     lastNamed: once(() =>
       lastNamedBy([...log.files.flatMap((file) => file.entries), ...check.aside]),
     ),
-    inArchive,
+    ...(inArchive ? { inArchive } : {}),
     ...(log.events.length > 0 && gaps.every((names) => names !== undefined)
       ? { gaps: gaps.flat() }
       : {}),
@@ -416,14 +417,14 @@ function gapNamer(root: string, { files }: EventLogRead) {
 /**
  * PDFs in the archive that no history names: a part of the history that is not here made them (an
  * older copy, another git branch), and may keep PDFs and versions this one shows as unused. One
- * problem is said for all. `inArchive` gets the folder of each PDF there.
+ * problem is said for all. `folders`: the folder of each PDF there.
  */
 function* unnamedPdfs(
   root: string,
   states: readonly ProjectedState[],
   elsewhere: ReadonlySet<string>,
-  inArchive: Set<string>,
-): FileSteps<{ problems: CleanupNotChecked[]; unnamed: string[] }> {
+): FileSteps<{ problems: CleanupNotChecked[]; unnamed: string[]; folders?: Set<string> }> {
+  const folders = new Set<string>();
   const archive = path.join(root, 'palimtex', 'build', 'archive');
   const recorded = new Set(
     states.flatMap((state) =>
@@ -444,7 +445,7 @@ function* unnamedPdfs(
     }
     for (const { name } of answer.value) {
       const dir = path.join(day, name);
-      inArchive.add(dir);
+      folders.add(dir);
       if (!BUILD_FOLDER.test(name) || recorded.has(dir) || elsewhere.has(name)) continue;
       if (yield* isBeingPublished(root, states[0]!, name)) continue;
       unnamed.push(dir);
@@ -455,7 +456,7 @@ function* unnamedPdfs(
     path: relativeTo(root, dir),
     why: 'entries are missing',
   }));
-  return { problems, unnamed: unnamed.map((dir) => path.basename(dir)) };
+  return { problems, unnamed: unnamed.map((dir) => path.basename(dir)), folders };
 }
 
 /** Whether another process is publishing the build right now: its entry comes last. */

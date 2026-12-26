@@ -19,6 +19,7 @@ import {
   type HeldCopy,
   NOTHING_HELD,
   deleteForGood,
+  bundleNames,
   isOnItsWay,
   putInPlace,
   readHeld,
@@ -193,6 +194,7 @@ function* pdfsSeen(
   root: string,
   builds: readonly PdfBuildRecord[],
   held: Held,
+  inArchive: ReadonlySet<string> | undefined,
 ): FileSteps<Array<{ build: PdfBuildRecord; lacks: string[] }>> {
   if (held.bundles.length === 0) return [];
   const listed = new Set(
@@ -201,11 +203,19 @@ function* pdfsSeen(
   const seen = builds.filter((build) =>
     partsOf(build).some((part) => held.copies.has(part) || listed.has(part)),
   );
-  const files = seen.flatMap((build) => filesOf(build).map((file) => ({ build, file })));
-  const there = yield* tryLooks(files.map(({ file }) => lstatLook(fromProjectRel(root, file))));
-  const missing = new Set(files.filter((_file, index) => !there[index]).map(({ file }) => file));
+  // Nothing is asked for in a folder that is known not to be there.
+  const isGone = (file: string) => {
+    const folder = path.dirname(fromProjectRel(root, file));
+    return inArchive !== undefined && isInArchive(file) && !inArchive.has(folder);
+  };
+  const files = seen.flatMap(filesOf);
+  const asked = files.filter((file) => !isGone(file));
+  const there = yield* tryLooks(asked.map((file) => lstatLook(fromProjectRel(root, file))));
+  const missing = new Set([...files.filter(isGone), ...asked.filter((_file, i) => !there[i])]);
   return seen.map((build) => ({ build, lacks: partsLacking(build, (file) => missing.has(file)) }));
 }
+
+const isInArchive = (file: string) => file.startsWith('palimtex/build/archive/');
 
 const filesOf = ({ artifacts }: PdfBuildRecord): string[] =>
   [artifacts.manifestRelPath, artifacts.pdfRelPath, artifacts.synctexRelPath].filter(
@@ -236,7 +246,7 @@ export function* lookAtPdfs(
 ): FileSteps<PdfLook> {
   const { state, mainState } = basis;
   const builds = [...state.pdfBuilds.values()];
-  const seen = yield* pdfsSeen(root, builds, held);
+  const seen = yield* pdfsSeen(root, builds, held, basis.inArchive);
   const canBeWhole = seen.filter(({ lacks }) => lacks.every((part) => held.copies.has(part)));
   const sizes = new Map(bytes);
   for (const { build, lacks } of canBeWhole.filter((item) => item.lacks.length > 0)) {
@@ -323,7 +333,8 @@ export function* lookAtPdfs(
   // The history says that these went, and their files are still in place: a removal that was
   // stopped half way, or a co-author's. They go now, unless something keeps them.
   const isInPlace = (build: PdfBuildRecord) =>
-    bytes.get(build.buildId)! > 0 || basis.inArchive.has(fromProjectRel(root, folderOf(build)));
+    bytes.get(build.buildId)! > 0 ||
+    basis.inArchive?.has(fromProjectRel(root, folderOf(build))) === true;
   const lying = builds.filter(
     (build) => isRemoved(build) && !returned.has(build.buildId) && isInPlace(build),
   );
@@ -425,7 +436,13 @@ export function* lookWithHeld(
   const { named, plan } = pdfs;
   const also = held.bundles.length > 0 ? asIf : undefined;
   const use = yield* versionsInUse(root, pdfs.basis, named, plan.notChecked ?? [], now, also);
-  const unused = yield* unusedVersions(root, pdfs.basis, use, now, also && { held: also });
+  const unused = yield* unusedVersions(
+    root,
+    pdfs.basis,
+    use,
+    now,
+    also && { held: also, gone: () => also.versions },
+  );
   return { ...pdfs, use, unused, asIf, days: [...new Set([...use.daysBack, ...wantedDays])] };
 }
 
@@ -435,6 +452,8 @@ export interface BroughtBack {
     buildIds: string[];
     snapshotIds: string[];
     dailyVersions: Array<{ rootTex: string; date: string }>;
+    /** How many text versions that is, for people: without the text that belongs to a PDF. */
+    versions: number;
     /** Stored files. */
     files: number;
   };
@@ -449,17 +468,32 @@ export interface BroughtBack {
  * there again; so whatever is in place has what it needs, and one that is stopped is gone on with
  * by the next. Nothing in place is written over but a day's record by a later one.
  */
-export function bringBack(
+export const bringBack = (
   root: string,
   actor: EventActor,
-  options: { now: string; startedAt?: string; verified?: Set<string>; wanted?: Wanted },
-): BroughtBack {
+  options: LookOptions & { wanted?: Wanted },
+): BroughtBack => bringBackAndLook(root, actor, options).back;
+
+interface LookOptions {
+  now: string;
+  startedAt?: string;
+  verified?: Set<string>;
+}
+
+/** {@link bringBack}, and how the paper looked, unless that changed it. */
+export function bringBackAndLook(
+  root: string,
+  actor: EventActor,
+  options: LookOptions & { wanted?: Wanted },
+): { back: BroughtBack; look?: HeldLook } {
   const { wanted } = options;
-  if (readHeld(root).bundles.length === 0) return {};
+  if (bundleNames(root).length === 0) return { back: {} };
+  let looked: HeldLook | undefined;
   const cameBack = {
     buildIds: [] as string[],
     snapshotIds: [] as string[],
     dailyVersions: [] as Array<{ rootTex: string; date: string }>,
+    versions: 0,
     files: 0,
   };
   const notBack: NotBack[] = [];
@@ -489,6 +523,7 @@ export function bringBack(
   const putBack = (): string[] => {
     const held = readHeld(root);
     const look = lookNow(root, options, held, wanted);
+    looked = look;
     notBack.push(...look.cannot);
 
     for (const digest of look.unused.comesBack.files) {
@@ -509,6 +544,7 @@ export function bringBack(
     rememberBack(root, cameBack.snapshotIds, days);
 
     const entries: string[] = [];
+    const ofPdfs = new Set<string>();
     for (const { buildId, build, folder, needsEntry } of look.back) {
       const isMissing = (file: string) => !fs.existsSync(fromProjectRel(root, file));
       const lacks = build ? partsLacking(build, isMissing) : [folder];
@@ -531,9 +567,14 @@ export function bringBack(
       if (why) notBack.push({ what: 'pdf', path: folder, why });
       else {
         cameBack.buildIds.push(buildId);
+        for (const snapshotId of build ? versionsOf(build) : []) ofPdfs.add(snapshotId);
         if (needsEntry) entries.push(buildId);
       }
     }
+    cameBack.versions = new Set([
+      ...cameBack.snapshotIds.filter((snapshotId) => !ofPdfs.has(snapshotId)),
+      ...days.map(({ version }) => version.snapshotId),
+    ]).size;
     isAway = isStillAway(root, look.basis.state, held, wanted);
     return entries;
   };
@@ -562,10 +603,14 @@ export function bringBack(
   const isAny = Object.values(cameBack).some((items) =>
     typeof items === 'number' ? items > 0 : items.length > 0,
   );
+  const isSame = !isAny && notBack.length === 0 && !wanted;
   return {
-    ...(isAny ? { cameBack } : {}),
-    ...(notBack.length > 0 ? { notBack } : {}),
-    ...(isAway ? { isOnItsWay: true } : {}),
+    back: {
+      ...(isAny ? { cameBack } : {}),
+      ...(notBack.length > 0 ? { notBack } : {}),
+      ...(isAway ? { isOnItsWay: true } : {}),
+    },
+    ...(isSame && looked ? { look: looked } : {}),
   };
 }
 
@@ -794,10 +839,14 @@ function* countSteps(root: string): FileSteps<HeldCount | undefined> {
 }
 
 /** The count with the time since the last look added. A last look later than now is not trusted. */
-function countedTo(now: string, held: Held, count: HeldCount | undefined): HeldCount {
+function countedTo(
+  now: string,
+  bundles: readonly string[],
+  count: HeldCount | undefined,
+): HeldCount {
   const since = Date.parse(now) - Date.parse(count?.lastLook ?? now);
   const passed = Math.min(Math.max(since, 0), COUNTED_AT_MOST_MS);
-  const waited = held.bundles.map(({ name }) => {
+  const waited = bundles.map((name) => {
     const before = count?.waited[name];
     return [name, before === undefined ? 0 : before + passed] as const;
   });
@@ -805,22 +854,21 @@ function countedTo(now: string, held: Held, count: HeldCount | undefined): HeldC
 }
 
 /** Count this look at the holding folder, once an hour. Never throws. */
-export function countLook(root: string, now: string, held = readHeld(root)): HeldCount {
+export function countLook(root: string, now: string, bundles = bundleNames(root)): HeldCount {
   const before = runFileSteps(countSteps(root));
-  const count = countedTo(now, held, before);
+  const count = countedTo(now, bundles, before);
   const since = Date.parse(now) - Date.parse(before?.lastLook ?? now);
-  const isSame = Object.keys(count.waited).sort().join() === names(before).sort().join();
+  const known = Object.keys(before?.waited ?? {});
+  const isSame = [...bundles].sort().join() === known.sort().join();
   if (isSame && since >= 0 && since < LOOK_EVERY_MS) return count;
   try {
-    if (held.bundles.length > 0) writeFileAtomicSync(countPath(root), `${JSON.stringify(count)}\n`);
+    if (bundles.length > 0) writeFileAtomicSync(countPath(root), `${JSON.stringify(count)}\n`);
     else fs.rmSync(countPath(root), { force: true });
   } catch {
     // Counted the next time.
   }
   return count;
 }
-
-const names = (count: HeldCount | undefined) => Object.keys(count?.waited ?? {});
 
 const dueIn = (held: Held, { waited }: HeldCount): HeldBundle[] =>
   held.bundles.filter(({ name }) => waited[name]! >= HELD_FOR_MS);
@@ -934,7 +982,8 @@ export function* forGoodSteps(
   held: Held,
 ): FileSteps<HeldTally | undefined> {
   if (held.bundles.length === 0) return undefined;
-  const due = dueIn(held, countedTo(now, held, yield* countSteps(root)));
+  const names = held.bundles.map(({ name }) => name);
+  const due = dueIn(held, countedTo(now, names, yield* countSteps(root)));
   if (due.length === 0) return undefined;
   const goes = yield* goesForGood(look, held, due);
   if (goes.length === 0) return undefined;
@@ -943,7 +992,8 @@ export function* forGoodSteps(
 
 /** About how many days a bundle's things are still held, by this computer's count. */
 export function daysLeft(root: string, held: Held): (bundle: HeldBundle) => number {
-  const { waited } = countedTo(new Date().toISOString(), held, runFileSteps(countSteps(root)));
+  const names = held.bundles.map(({ name }) => name);
+  const { waited } = countedTo(new Date().toISOString(), names, runFileSteps(countSteps(root)));
   const DAY_MS = 24 * 3_600_000;
   return ({ name }) => Math.max(0, Math.ceil((HELD_FOR_MS - waited[name]!) / DAY_MS));
 }
@@ -961,13 +1011,14 @@ export function* heldTally(look: HeldLook, held: Held): FileSteps<HeldTally | un
 export function deleteDue(
   root: string,
   actor: EventActor,
-  options: { now: string; startedAt?: string; verified?: Set<string> },
+  options: LookOptions,
 ): HeldTally | undefined {
   const { now } = options;
-  const due = dueIn(readHeld(root), countLook(root, now));
-  if (due.length === 0) return undefined;
+  const { waited } = countLook(root, now);
+  const chosen = Object.keys(waited).filter((name) => waited[name]! >= HELD_FOR_MS);
+  if (chosen.length === 0) return undefined;
   // Of a bundle all of which came back only the list is left: nothing to tell.
-  const { tally: deleted, copies } = deleteHeld(root, actor, options, { chosen: due });
+  const { tally: deleted, copies } = deleteHeld(root, actor, options, { chosen });
   return copies > 0 ? deleted : undefined;
 }
 
@@ -994,12 +1045,12 @@ interface DeletedHeld {
 function deleteHeld(
   root: string,
   actor: EventActor,
-  options: { now: string; startedAt?: string; verified?: Set<string> },
+  options: LookOptions,
   {
     chosen,
     evenInDoubt = false,
     isPlan = false,
-  }: { chosen?: readonly HeldBundle[]; evenInDoubt?: boolean; isPlan?: boolean },
+  }: { chosen?: readonly string[]; evenInDoubt?: boolean; isPlan?: boolean },
 ): DeletedHeld {
   let deleted: DeletedHeld = {
     tally: { pdfs: 0, versions: 0, bytes: 0 },
@@ -1009,9 +1060,7 @@ function deleteHeld(
   const remove = () => {
     const held = readHeld(root);
     if (held.bundles.length === 0) return;
-    const bundles = held.bundles.filter(
-      ({ name }) => !chosen || chosen.some((item) => item.name === name),
-    );
+    const bundles = held.bundles.filter(({ name }) => !chosen || chosen.includes(name));
     const look = lookNow(root, options, held);
     const goes = runFileSteps(goesForGood(look, held, bundles, evenInDoubt));
     const emptied = emptiedBy(held, bundles, goes);
@@ -1028,7 +1077,7 @@ function deleteHeld(
     deleteForGood(goes, emptied);
     const left = readHeld(root);
     tidyStoredHere(root, (snapshotId) => isStoredOrHeld(root, left, snapshotId));
-    countLook(root, options.now, left);
+    countLook(root, options.now);
   };
   if (isPlan) {
     remove();
@@ -1078,7 +1127,7 @@ export function tendHeld(
   actor: EventActor,
 ): BroughtBack & { deletedForGood?: HeldTally } {
   const absRoot = path.resolve(root);
-  if (readHeld(absRoot).bundles.length === 0) return {};
+  if (bundleNames(absRoot).length === 0) return {};
   const options = { now: new Date().toISOString(), startedAt: new Date().toISOString() };
   return withEventLock(
     absRoot,

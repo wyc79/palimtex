@@ -274,6 +274,7 @@ describe('what is needed after all comes back by itself', () => {
       buildIds: [old.buildId],
       snapshotIds: [old.sourceSnapshotId],
       dailyVersions: [],
+      versions: 0,
       files: 1,
     });
     expect(contentsOf(dir)).toEqual(before);

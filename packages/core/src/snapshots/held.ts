@@ -149,6 +149,12 @@ export function* heldSteps(root: string): FileSteps<Held> {
     })
     .sort((a, b) => b.at.localeCompare(a.at) || b.name.localeCompare(a.name));
 
+  const listedIn = new Map(
+    bundles.map(({ name, list }) => [
+      name,
+      new Map(list?.things.map((thing) => [thing.path, thing]) ?? []),
+    ]),
+  );
   const copies = new Map<string, HeldCopy[]>();
   /** Folders to look in, by their place in the project: what a list names lies in these. */
   let next = bundles.flatMap((bundle) => {
@@ -171,7 +177,7 @@ export function* heldSteps(root: string): FileSteps<Held> {
         const relPath = folder ? `${folder}/${entry.name}` : entry.name;
         const what = heldWhat(relPath);
         if (what) {
-          const listed = bundle.list?.things.find((thing) => thing.path === relPath);
+          const listed = listedIn.get(bundle.name)!.get(relPath);
           const file = path.join(fromProjectRel(bundle.dir, folder), entry.name);
           const copy = { what, path: relPath, file, bundle, ...(listed ? { listed } : {}) };
           copies.set(relPath, [...(copies.get(relPath) ?? []), copy]);
@@ -188,6 +194,15 @@ export function* heldSteps(root: string): FileSteps<Held> {
 }
 
 export const readHeld = (root: string): Held => runFileSteps(heldSteps(root));
+
+/** The names of the bundles, also of those of which only the list is left: one look. */
+export function bundleNames(root: string): string[] {
+  try {
+    return fs.readdirSync(heldDir(root)).filter((name) => BUNDLE.test(name));
+  } catch {
+    return [];
+  }
+}
 
 /** The bundles whose list names a thing that is not (yet) among their files, and not elsewhere. */
 export const isOnItsWay = ({ bundles, copies }: Held, relPath: string): boolean =>

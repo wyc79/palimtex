@@ -424,7 +424,7 @@ export function* unusedVersions(
   basis: CleanupBasis,
   use: VersionsInUse,
   now: string,
-  { held, gone = held?.versions }: { held?: AsIfThere; gone?: AsIfThere['versions'] } = {},
+  { held, gone }: { held?: AsIfThere; gone?: () => AsIfThere['versions'] } = {},
 ): FileSteps<UnusedVersions> {
   const { memory, others, aside } = basis;
   const nowMs = Date.parse(now);
@@ -518,7 +518,8 @@ export function* unusedVersions(
   const unreferenced = blobs.filter(({ sha256: digest }) => !referenced.has(digest));
   let ofGone: ReadonlySet<string> = released;
   if (last && gone && unreferenced.some(({ sha256: digest }) => !released.has(digest))) {
-    const versions = yield* heldManifests(gone, [...gone.keys()]);
+    const ids = gone();
+    const versions = yield* heldManifests(ids, [...ids.keys()]);
     ofGone = new Set([...released, ...[...versions.values()].flatMap(digestsOf)]);
   }
   // The first time, whatever is not in use was left by versions gone before.
