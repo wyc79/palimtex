@@ -44,6 +44,7 @@ import {
 } from '@palimtex/core';
 import { stampOf } from '../src/transactions/index.js';
 import { type HistoryMode, asMadeBy01, ownFile } from './support/history.js';
+import { surroundings } from '../src/util/lock-file.js';
 
 const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -1371,8 +1372,8 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
       const { dir, batchId, ids } = newPaper(undefined, madeBy01);
       const before = paperFiles(dir);
       const lock = path.join(stateDir(dir), 'events.lock');
-      // Left empty by a program killed as it made it: in the way for half a minute.
-      fs.writeFileSync(lock, '');
+      // Held by a program that runs: this one.
+      fs.writeFileSync(lock, JSON.stringify(thisProgram()));
       const refused = failure(() => acceptBatch(dir, PERSON, batchId));
       expect(refused).toMatchObject({ code: 'LOCK_TIMEOUT', exitCode: 3 });
       expect(refused.message).toMatch(/Nothing was changed\. Try again in a minute\.$/);
@@ -1388,14 +1389,19 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
     const before = paperFiles(dir);
     stopAccept(dir, ids, 'sources_applied');
     const lock = path.join(stateDir(dir), 'events.lock');
-    fs.writeFileSync(lock, '');
+    fs.writeFileSync(lock, JSON.stringify(thisProgram()));
     expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
     for (let n = 0; n < 2; n += 1) {
       expect(failure(() => acceptRevisions(dir, PERSON, ids)).code).toBe('LOCK_TIMEOUT');
       expect(paperFiles(dir)).toEqual(before);
     }
-    fs.rmSync(lock);
+    // Left empty, as by one killed while it made it: in the way for a moment only (KF-D141).
+    fs.writeFileSync(lock, '');
+    let clock = 0;
+    vi.spyOn(surroundings, 'now').mockImplementation(() => clock);
+    vi.spyOn(surroundings, 'sleep').mockImplementation((ms) => void (clock += ms));
     expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+    vi.restoreAllMocks();
   });
 
   it('a file, or the history, that cannot be written: put back by itself, and said in words', () => {

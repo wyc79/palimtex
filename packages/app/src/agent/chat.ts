@@ -186,6 +186,7 @@ export class Chat {
           text: next.text,
           ...(next.request ? { request: next.request } : {}),
           ...(passage ? { passage } : {}),
+          ...(next.pictures ? { pictures: next.pictures } : {}),
         });
         this.deps.changed();
         this.request = next.request;

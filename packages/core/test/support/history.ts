@@ -18,7 +18,7 @@ import {
 } from '@palimtex/core';
 import { type IdKind, formatId, idKindOf, idNamePartOf, idNumberOf } from '../../src/events/ids.js';
 import { given } from '../../src/events/twice.js';
-import { fileAboutFolder } from '../../src/util/this-computer.js';
+import { MACHINE_DIR_ENV, fileAboutFolder } from '../../src/util/this-computer.js';
 
 export const START = Date.parse('2026-06-01T10:00:00.000Z');
 export const MINUTE = 60_000;
@@ -49,6 +49,17 @@ export function ownFile(root: string): string {
   const files = filesOfComputers(root);
   if (files.length !== 1) throw new Error(`Not one file of a computer: ${files.join(', ')}`);
   return files[0]!;
+}
+
+/** What somebody does at another computer, whose PalimTeX folder is `machineDir`. */
+export function atComputer<T>(machineDir: string, act: () => T): T {
+  const own = process.env[MACHINE_DIR_ENV];
+  process.env[MACHINE_DIR_ENV] = machineDir;
+  try {
+    return act();
+  } finally {
+    process.env[MACHINE_DIR_ENV] = own;
+  }
 }
 
 /** The history as it is now; returned: puts it back, as going to a git branch does. */

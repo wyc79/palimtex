@@ -28,8 +28,9 @@ const PLACES: readonly (Pick<LookIn, 'words' | 'held' | 'skip'> & { words: strin
     held: '.ptx-pdf-popover-quote',
     skip: '.ptx-pdf-overlay-layer',
   },
-  // The other places a suggestion changes are its words, though each is pressed to go there.
-  { words: '.ptx-sb-body', skip: 'button:not(.ptx-sb-also-place)' },
+  // The other places a suggestion changes are its words, though each is pressed to go there. The
+  // pictures of a box one writes in belong to what is typed there, which is not looked through.
+  { words: '.ptx-sb-body', skip: 'button:not(.ptx-sb-also-place), .palimtex-pictures' },
 ];
 
 /**

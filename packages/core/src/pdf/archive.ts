@@ -25,11 +25,10 @@ import { computeProposalFingerprint } from '../revisions/index.js';
 import {
   type LeftoverBuildFolder,
   leftoverBuildFolderSteps,
-  listLeftoverBuildFolders,
   removeLeftoverBuildFolders,
+  removeLeftoverBuildFoldersAsync,
 } from '../project/scratch.js';
 import {
-  SNAPSHOTS_LOCK,
   computeBuildInputInventory,
   computeSourceSnapshotIdentity,
   computeSourceStateHashForInputs,
@@ -47,11 +46,13 @@ import {
   readHeld,
   setAside,
   sizeOnDisk,
+  sizesOnDisk,
   takeBack,
   versionPath,
 } from '../snapshots/held.js';
 import { checkpointHoldings } from '../snapshots/checkpoints.js';
 import {
+  type DailyTextVersion,
   dailyVersionsDir,
   dayFile,
   dayName,
@@ -115,13 +116,27 @@ import {
   saidNotChecked,
   seenRules,
 } from './cleanup-checks.js';
-import { goAsItIs, mayGoAsItIs } from './as-it-is.js';
+import { goAsItIsSteps, mayGoAsItIs } from './as-it-is.js';
+import {
+  type CleanupLaterOptions,
+  type CleanupSteps,
+  atOnce,
+  eitherWay,
+  laterOptions,
+  look,
+  oneCleanup,
+  oneCleanupLater,
+  part,
+  runLater,
+  runNow,
+} from './cleanup-parts.js';
 import {
   type BroughtBack,
   type HeldTally,
+  type ForGood,
   afterItsLast,
-  bringBackAndLook,
-  deleteDue,
+  bringBackSteps,
+  deleteDueSteps,
   forGoodSteps,
   heldTally,
   isPdfHeld,
@@ -1209,7 +1224,7 @@ export function readViewerLeases(root: string): ViewerLeases {
   return runFileSteps(viewerLeaseSteps(root));
 }
 
-function* viewerLeaseSteps(root: string): FileSteps<ViewerLeases> {
+export function* viewerLeaseSteps(root: string): FileSteps<ViewerLeases> {
   const dir = viewerLeaseDir(root);
   const files = (yield* oneLook(readDirIfThereLook(dir)))
     .filter(({ name }) => /^[0-9a-f-]{36}\.json$/i.test(name))
@@ -2131,13 +2146,6 @@ function managedArchiveDir(root: string, build: PdfBuildRecord): string | null {
   return archiveDir;
 }
 
-function recoverRenderFolderMoveForCleanup(root: string, actor: EventActor): void {
-  withEventLock(root, () => finishCommittedRenderMoveLocked(root, actor), {
-    lockName: 'build-publish.lock',
-    timeoutMs: 10_000,
-  });
-}
-
 /**
  * The PDF to delete alongside a build's metadata when it lives outside the metadata directory:
  * undefined when the PDF sits in the metadata directory (deleted with it), null when its path is
@@ -2278,107 +2286,144 @@ function wasKeptByName(
   );
 }
 
-/**
- * Remove what no kept build and no kept daily text version uses: daily versions past their window
- * (each document keeps its newest), snapshot manifests, then blobs no remaining manifest names.
- */
-function cleanOrphanedSnapshots(
+/** What of the stored versions goes, as it was looked at. */
+interface VersionsLook {
+  basis: CleanupBasis;
+  plan: PdfArchiveCleanupPlan;
+  use: VersionsInUse;
+  unused: UnusedVersions;
+  /** The size on disk of what goes, by its place in the project. */
+  sizes: ReadonlyMap<string, number>;
+}
+
+/** Undefined when nothing is stored. */
+function* versionsLookSteps(
   root: string,
-  basis: CleanupBasis,
-  { plan, versions }: { plan: PdfArchiveCleanupPlan; versions: NamedVersions },
   now: string,
-  aside: Aside,
-): SnapshotCleanup & { notChecked: CleanupNotChecked[]; isFirst: boolean } {
-  const result = {
-    removedSnapshotIds: [] as string[],
-    removedDailyVersions: [] as SnapshotCleanup['removedDailyVersions'],
-    removedBlobs: 0,
-    removedBlobBytes: 0,
-    notChecked: plan.notChecked ?? [],
-    isFirst: false,
-  };
+  options: { verified: Set<string>; startedAt: string },
+): FileSteps<VersionsLook | undefined> {
+  const basis = yield* cleanupBasis(root, Date.parse(now), options);
+  const leases = yield* viewerLeaseSteps(root);
+  const { plan, versions } = yield* buildPlanSteps(root, now, basis, leases, [], new Map());
   const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
-  if (!fs.existsSync(snapshotsDir)) return result;
+  if (!fs.existsSync(snapshotsDir)) return undefined;
   const realSnapshotsDir = assertManagedStorageRoot(root, snapshotsDir);
   for (const dir of [dailyVersionsDir(root), blobsDir(root)]) {
     if (fs.existsSync(dir) && !isContained(realSnapshotsDir, fs.realpathSync(dir))) {
       throw new Error(`Snapshot path escapes managed storage: ${dir}`);
     }
   }
-  // Under the snapshots lock, so no snapshot is being written while its blobs are judged.
-  return withEventLock(
-    root,
-    () => {
-      const use = runFileSteps(versionsInUse(root, basis, versions, plan.notChecked ?? [], now));
-      const heldBefore = () => versionsHeld(readHeld(root));
-      const unused = runFileSteps(unusedVersions(root, basis, use, now, { gone: heldBefore }));
-      result.notChecked = unused.notChecked;
-      result.isFirst = unused.isFirst;
-      rememberCleanup(root, basis, plan, use, unused, now);
-      for (const { name } of unused.blobs.filter((blob) => !blob.sha256)) {
-        fs.rmSync(path.join(blobsDir(root), name), { force: true });
-      }
-      for (const snapshotId of unused.snapshotIds) {
-        const target = path.join(snapshotsDir, snapshotId);
-        if (!isContained(realSnapshotsDir, fs.realpathSync(target))) {
-          throw new Error(`Snapshot path escapes managed storage: ${target}`);
-        }
-      }
-      // A stored file is still needed when a version that lists it could not be moved.
-      const moves = aside.open([
-        ...unused.snapshotIds.map((snapshotId) => {
-          const relPath = versionPath(snapshotId);
-          const bytes = sizeOnDisk(fromProjectRel(root, relPath));
-          return { what: 'version', path: relPath, bytes, why: 'unused' } as const;
-        }),
-        ...unused.expired.map((day) => {
-          const relPath = projectRelative(root, dayFile(root, day));
-          const bytes = sizeOnDisk(fromProjectRel(root, relPath));
-          return { what: 'day', path: relPath, bytes, why: 'rules' } as const;
-        }),
-        ...unused.blobs
-          .filter((blob) => blob.sha256)
-          .map(({ name, bytes }) => {
-            const relPath = `palimtex/snapshots/blobs/${name}`;
-            return { what: 'file', path: relPath, bytes, why: 'unused' } as const;
-          }),
-      ]);
-      result.removedSnapshotIds = unused.snapshotIds.filter((id) => moves.take(versionPath(id)));
-      const stays = unused.snapshotIds.filter((id) => !result.removedSnapshotIds.includes(id));
-      const goneDays = unused.expired.filter((day) =>
-        moves.take(projectRelative(root, dayFile(root, day))),
-      );
-      result.removedDailyVersions = goneDays.map(({ rootTex, date }) => ({ rootTex, date }));
-      const listed = new Set(stays.flatMap((id) => digestsOf(use.asked.get(id)?.manifest)));
-      const mayGo = stays.every((id) => use.asked.get(id)?.manifest);
-      const goneBlobs = unused.blobs.filter(
-        ({ sha256: digest, name }) =>
-          digest && mayGo && !listed.has(digest) && moves.take(`palimtex/snapshots/blobs/${name}`),
-      );
-      result.removedBlobs = goneBlobs.length;
-      result.removedBlobBytes = goneBlobs.reduce((sum, blob) => sum + blob.bytes, 0);
-      const gone = new Set(goneBlobs.map((blob) => blob.sha256));
-      const left = unused.expired.filter((day) => !goneDays.includes(day));
-      rememberForCleanup(root, (memory) => {
-        // What stays is still on its way out.
-        const leaving = Object.entries(memory.leaving ?? {}).filter(([id]) => stays.includes(id));
-        if (leaving.length > 0) memory.leaving = Object.fromEntries(leaving);
-        else delete memory.leaving;
-        if (memory.loose) memory.loose = memory.loose.filter((digest) => !gone.has(digest));
-        for (const day of left) {
-          const document = rootStorageKey(day.rootTex);
-          delete memory.removedDays?.[document]?.[dayName(day)];
-          (memory.days[document] ??= {})[dayName(day)] = seenDay(day);
-        }
-      });
-      result.removedSnapshotIds.sort();
-      result.removedDailyVersions.sort(
-        (a, b) => a.rootTex.localeCompare(b.rootTex) || a.date.localeCompare(b.date),
-      );
-      return result;
+  const use = yield* versionsInUse(root, basis, versions, plan.notChecked ?? [], now);
+  const unused = yield* unusedVersions(root, basis, use, now, {
+    *gone() {
+      return versionsHeld(yield* heldSteps(root));
     },
-    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
-  );
+  });
+  const folders = [
+    ...unused.snapshotIds.map(versionPath),
+    ...unused.expired.map((day) => projectRelative(root, dayFile(root, day))),
+  ];
+  const sizes = yield* sizesOnDisk(folders.map((relPath) => fromProjectRel(root, relPath)));
+  return {
+    basis,
+    plan,
+    use,
+    unused,
+    sizes: new Map(folders.map((relPath, index) => [relPath, sizes[index]!])),
+  };
+}
+
+/**
+ * Remove what no kept build and no kept daily text version uses: daily versions past their window
+ * (each document keeps its newest), snapshot manifests, then blobs no remaining manifest names.
+ * Under the snapshots lock, so no snapshot is being written while its blobs are judged.
+ */
+function* removeVersions(
+  root: string,
+  { basis, plan, use, unused, sizes }: VersionsLook,
+  now: string,
+  aside: Aside,
+  removed: SnapshotCleanup,
+): Generator<undefined, void> {
+  const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
+  const realSnapshotsDir = fs.realpathSync(snapshotsDir);
+  for (const snapshotId of unused.snapshotIds) {
+    const target = path.join(snapshotsDir, snapshotId);
+    if (!isContained(realSnapshotsDir, fs.realpathSync(target))) {
+      throw new Error(`Snapshot path escapes managed storage: ${target}`);
+    }
+    yield;
+  }
+  rememberCleanup(root, basis, plan, use, unused, now);
+  for (const { name } of unused.blobs.filter((blob) => !blob.sha256)) {
+    fs.rmSync(path.join(blobsDir(root), name), { force: true });
+  }
+  const pathOfDay = (day: DailyTextVersion) => projectRelative(root, dayFile(root, day));
+  // A stored file is still needed when a version that lists it could not be moved.
+  const moves = aside.open([
+    ...unused.snapshotIds.map((snapshotId) => {
+      const relPath = versionPath(snapshotId);
+      return { what: 'version', path: relPath, bytes: sizes.get(relPath)!, why: 'unused' } as const;
+    }),
+    ...unused.expired.map((day) => {
+      const relPath = pathOfDay(day);
+      return { what: 'day', path: relPath, bytes: sizes.get(relPath)!, why: 'rules' } as const;
+    }),
+    ...unused.blobs
+      .filter((blob) => blob.sha256)
+      .map(({ name, bytes }) => {
+        const relPath = `palimtex/snapshots/blobs/${name}`;
+        return { what: 'file', path: relPath, bytes, why: 'unused' } as const;
+      }),
+  ]);
+  const gone = { versions: new Set<string>(), days: new Set<DailyTextVersion>() };
+  const goneFiles = new Set<string>();
+  try {
+    // In this order whatever is in place has what it needs.
+    for (const day of unused.expired) {
+      if (moves.take(pathOfDay(day))) gone.days.add(day);
+      yield;
+    }
+    for (const snapshotId of unused.snapshotIds) {
+      // Not one that was stored again since it was looked at.
+      const { changedAt } = use.asked.get(snapshotId)!;
+      const { mtimeMs } = fs.statSync(path.join(snapshotsDir, snapshotId));
+      if (mtimeMs === changedAt && moves.take(versionPath(snapshotId))) {
+        gone.versions.add(snapshotId);
+      }
+      yield;
+    }
+    const stays = unused.snapshotIds.filter((id) => !gone.versions.has(id));
+    const listed = new Set(stays.flatMap((id) => digestsOf(use.asked.get(id)?.manifest)));
+    const mayGo = stays.every((id) => use.asked.get(id)?.manifest);
+    for (const { sha256: digest, name, bytes } of mayGo ? unused.blobs : []) {
+      if (!digest || listed.has(digest)) continue;
+      if (moves.take(`palimtex/snapshots/blobs/${name}`)) {
+        goneFiles.add(digest);
+        removed.removedBlobs += 1;
+        removed.removedBlobBytes += bytes;
+      }
+      yield;
+    }
+  } finally {
+    removed.removedSnapshotIds.push(...gone.versions);
+    removed.removedDailyVersions.push(
+      ...[...gone.days].map(({ rootTex, date }) => ({ rootTex, date })),
+    );
+    rememberForCleanup(root, (memory) => {
+      // What stays is still on its way out.
+      const stays = new Set(unused.snapshotIds.filter((id) => !gone.versions.has(id)));
+      const leaving = Object.entries(memory.leaving ?? {}).filter(([id]) => stays.has(id));
+      if (leaving.length > 0) memory.leaving = Object.fromEntries(leaving);
+      else delete memory.leaving;
+      if (memory.loose) memory.loose = memory.loose.filter((digest) => !goneFiles.has(digest));
+      for (const day of unused.expired.filter((item) => !gone.days.has(item))) {
+        const document = rootStorageKey(day.rootTex);
+        delete memory.removedDays?.[document]?.[dayName(day)];
+        (memory.days[document] ??= {})[dayName(day)] = seenDay(day);
+      }
+    });
+  }
 }
 
 /** Why a PDF a person named is not removed, when it is not for a checkpoint. */
@@ -2442,224 +2487,259 @@ function rememberCleanup(
   markMemory(root);
 }
 
-/** A history cut short is not made whole first: whether it is all there decides what may go. */
-export const AS_IT_LIES = { asItLies: true } as const;
-
 export function cleanupPdfArchive(
   root: string,
   actor: EventActor,
   options: PdfArchiveCleanupOptions = {},
 ): PdfArchiveCleanupResult {
   const absRoot = path.resolve(root);
+  return oneCleanup(absRoot, () => runNow(cleanupSteps(absRoot, actor, options)));
+}
+
+/**
+ * {@link cleanupPdfArchive} without holding up the caller's thread (the extension host): it looks
+ * without the locks, and takes them for a few files at a time (`cleanup-parts.ts`). What is
+ * written to the paper meanwhile counts; written to all the time, what is left goes the next time.
+ */
+export function cleanupPdfArchiveAsync(
+  root: string,
+  actor: EventActor,
+  options: PdfArchiveCleanupOptions & CleanupLaterOptions = {},
+): Promise<PdfArchiveCleanupResult> {
+  const absRoot = path.resolve(root);
+  return oneCleanupLater(absRoot, () =>
+    runLater(cleanupSteps(absRoot, actor, options), laterOptions(absRoot, options)),
+  );
+}
+
+const NOT_FINISHED =
+  'The paper was being worked on, so not all of it was cleaned up. The next cleanup goes on with it.';
+
+/** A PDF that goes, where its files are. */
+interface PdfRemoval {
+  item: PdfArchiveCleanupItem;
+  parts: Array<{ path: string; bytes: number }>;
+  bytes: number;
+  /** The history has it as gone already: only its files were left. */
+  isTold: boolean;
+}
+
+function* cleanupSteps(
+  absRoot: string,
+  actor: EventActor,
+  options: PdfArchiveCleanupOptions,
+): CleanupSteps<PdfArchiveCleanupResult> {
   assertNameIsFree(absRoot, actor);
   // Whatever is stored from here on is left alone: its entry comes after.
   const startedAt = new Date().toISOString();
-  recoverRenderFolderMoveForCleanup(absRoot, actor);
-  if (fs.existsSync(archiveRoot(absRoot))) assertManagedStorageRoot(absRoot, archiveRoot(absRoot));
-  const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');
-  if (fs.existsSync(snapshotsRoot)) assertManagedStorageRoot(absRoot, snapshotsRoot);
-  withEventLock(absRoot, () => withEventLock(absRoot, () => takeInMemoryCopies(absRoot)), {
-    lockName: 'build-publish.lock',
-    timeoutMs: 10_000,
+  const now = normalizeNow(options.now);
+  yield* atOnce(absRoot, () => {
+    finishCommittedRenderMoveLocked(absRoot, actor);
+    const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');
+    for (const dir of [archiveRoot(absRoot), snapshotsRoot]) {
+      if (fs.existsSync(dir)) assertManagedStorageRoot(absRoot, dir);
+    }
+    withEventLock(absRoot, () => takeInMemoryCopies(absRoot));
   });
-  if (options.asItIs) goAsItIs(absRoot, actor, normalizeNow(options.now));
+  let isFinished = true;
+  if (options.asItIs) isFinished = yield* goAsItIsSteps(absRoot, actor, now);
   const verified = new Set<string>();
-  const { back: broughtBack, look } = bringBackAndLook(absRoot, actor, {
-    now: normalizeNow(options.now),
-    startedAt,
-    verified,
-  });
-  const initialPlan: Pick<PdfArchiveCleanupPlan, 'eligibleBuilds' | 'notChecked'> = look
-    ? { ...look.plan, notChecked: look.unused.notChecked }
-    : runFileSteps(cleanupPlanSteps(absRoot, { now: options.now }, verified));
-  const initialCandidates = new Set(initialPlan.eligibleBuilds.map((item) => item.buildId));
-  for (const buildId of options.forceBuildIds ?? []) initialCandidates.add(buildId);
+  const seen = { now, startedAt, verified };
+  const { back: broughtBack, look: before } = yield* bringBackSteps(absRoot, actor, seen);
+  const initialPlan: PdfArchiveCleanupPlan = before
+    ? { ...before.plan, notChecked: before.unused.notChecked }
+    : yield* look('the plan', () => cleanupPlanSteps(absRoot, { now }, verified));
+  const force = new Set(options.forceBuildIds ?? []);
+  /** Less those that have gone. */
+  const candidates = new Set([...initialPlan.eligibleBuilds.map((item) => item.buildId), ...force]);
+  yield* atOnce(absRoot, () => options.beforeFinalEligibilityCheck?.());
 
-  return withEventLock(
-    absRoot,
-    () => {
-      options.beforeFinalEligibilityCheck?.();
-      const now = normalizeNow(options.now);
-      const force = new Set(options.forceBuildIds ?? []);
-      const removedBuildIds: string[] = [];
-      const skippedBuilds: PdfArchiveCleanupItem[] = [];
-      const forcedImpact: PdfArchiveCleanupItem[] = [];
-      let removedBytes = 0;
-      const aside = new Aside(absRoot, actor, now, options.asItIs ? 'as_it_is' : undefined);
-      let plan!: PdfArchiveCleanupPlan;
-      let isHeld = true;
-      const refused: NonNullable<PdfArchiveCleanupResult['refused']> = [];
-      const removals: Array<{
-        buildId: string;
-        archiveDir: string;
-        renderedPdf?: string;
-        bytes: number;
-        /** The history has it as gone already: only its files were left. */
-        isTold: boolean;
-        forced: boolean;
-      }> = [];
+  const removedBuildIds: string[] = [];
+  const skippedBuilds = new Map<string, PdfArchiveCleanupItem>();
+  const forcedImpact = new Map<string, PdfArchiveCleanupItem>();
+  let removedBytes = 0;
+  const aside = new Aside(absRoot, actor, now, options.asItIs ? 'as_it_is' : undefined);
+  /** As it was when the first of them went, and what it says after the last look. */
+  let plan: PdfArchiveCleanupPlan | undefined;
+  let notCheckedNow: readonly CleanupNotChecked[] = [];
+  let isHeld = true;
+  let refused: NonNullable<PdfArchiveCleanupResult['refused']> = [];
+  const leftovers = yield* look('leftover folders', () => leftoverBuildFolderSteps(absRoot));
 
-      const leftovers = listLeftoverBuildFolders(absRoot);
-      transact(
-        absRoot,
-        actor,
-        (state, events) => {
-          const basis = runFileSteps(
-            cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }),
-          );
-          const bytes = runFileSteps(artifactByteSteps(absRoot, [...state.pdfBuilds.values()]));
-          const leases = readViewerLeases(absRoot);
-          ({ plan } = runFileSteps(
-            lookAtPdfs(absRoot, now, basis, leases, leftovers, bytes, NOTHING_HELD),
-          ));
-          isHeld = basis.held.length > 0;
-          const planById = new Map(plan.builds.map((item) => [item.buildId, item]));
-          for (const buildId of initialCandidates) {
-            const item = planById.get(buildId);
-            const build = state.pdfBuilds.get(buildId);
-            if (!item || !build) continue;
-            const isTold = build.artifactLifecycle !== 'retained';
-            if (isTold && !item.eligible) continue;
-            // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted, and
-            // only the whole history says which PDFs are a checkpoint's.
-            const isKeptFor = (reason: PdfBuildProtectionReason['kind']) =>
-              item.reasons.some(({ kind }) => kind === reason);
-            const isCheckpoints = isKeptFor('checkpoint');
-            const mayGo = !isHeld && !isCheckpoints && !isKeptFor('other_history');
-            if (!item.eligible && (!force.has(buildId) || !mayGo)) {
-              skippedBuilds.push(item);
-              // One of a checkpoint in the list of checkpoints says so in its reasons.
-              if (force.has(buildId) && !isCheckpoints)
-                refused.push({ buildId, why: whyKept(isHeld) });
-              continue;
-            }
-            if (!item.eligible) forcedImpact.push(item);
-            const archiveDir = managedArchiveDir(absRoot, build);
-            if (!archiveDir) {
-              throw new Error(`Refusing to remove unmanaged archive path for ${buildId}`);
-            }
-            const renderedPdf = managedRenderedPdf(absRoot, build, archiveDir);
-            if (renderedPdf === null) {
-              // In the render folder of an earlier setting, as when it was put back there.
-              const why = "it is not in the project's render folder";
-              aside.notRemoved.push({ what: 'pdf', path: build.artifacts.pdfRelPath!, why });
-              continue;
-            }
-            removals.push({
-              buildId,
-              archiveDir,
-              ...(renderedPdf ? { renderedPdf } : {}),
-              bytes: artifactBytes(absRoot, build),
-              isTold,
-              forced: !item.eligible,
+  const removePdfs = part(absRoot, actor, {
+    name: 'PDFs',
+    look: function* () {
+      const basis = yield* cleanupBasis(absRoot, Date.parse(now), { verified, startedAt });
+      const bytes = yield* artifactByteSteps(absRoot, [...basis.state.pdfBuilds.values()]);
+      const leases = yield* viewerLeaseSteps(absRoot);
+      const found = lookAtPdfs(absRoot, now, basis, leases, leftovers, bytes, NOTHING_HELD);
+      return { basis, bytes, planNow: (yield* found).plan };
+    },
+    act: function* ({ basis, bytes, planNow }, history) {
+      plan ??= planNow;
+      notCheckedNow = planNow.notChecked ?? [];
+      isHeld = basis.held.length > 0;
+      skippedBuilds.clear();
+      refused = [];
+      const planById = new Map(planNow.builds.map((item) => [item.buildId, item]));
+      const removals: PdfRemoval[] = [];
+      for (const buildId of candidates) {
+        const item = planById.get(buildId);
+        const build = basis.state.pdfBuilds.get(buildId);
+        if (!item || !build) continue;
+        const isTold = build.artifactLifecycle !== 'retained';
+        if (isTold && !item.eligible) continue;
+        // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted, and
+        // only the whole history says which PDFs are a checkpoint's.
+        const isKeptFor = (reason: PdfBuildProtectionReason['kind']) =>
+          item.reasons.some(({ kind }) => kind === reason);
+        const isCheckpoints = isKeptFor('checkpoint');
+        const mayGo = !isHeld && !isCheckpoints && !isKeptFor('other_history');
+        if (!item.eligible && (!force.has(buildId) || !mayGo)) {
+          skippedBuilds.set(buildId, item);
+          // One of a checkpoint in the list of checkpoints says so in its reasons.
+          if (force.has(buildId) && !isCheckpoints) refused.push({ buildId, why: whyKept(isHeld) });
+          continue;
+        }
+        if (!item.eligible) forcedImpact.set(buildId, item);
+        const archiveDir = managedArchiveDir(absRoot, build);
+        if (!archiveDir) {
+          throw new Error(`Refusing to remove unmanaged archive path for ${buildId}`);
+        }
+        const renderedPdf = managedRenderedPdf(absRoot, build, archiveDir);
+        if (renderedPdf === null) {
+          // In the render folder of an earlier setting, as when it was put back there.
+          const why = "it is not in the project's render folder";
+          aside.notRemoved.push({ what: 'pdf', path: build.artifacts.pdfRelPath!, why });
+          continue;
+        }
+        const parts = [renderedPdf, archiveDir]
+          .filter((file): file is string => file !== undefined && fs.existsSync(file))
+          .map((file) => ({ path: projectRelative(absRoot, file), bytes: sizeOnDisk(file) }));
+        removals.push({ item, parts, bytes: bytes.get(buildId)!, isTold });
+        yield;
+      }
+      const moves = aside.open(
+        removals.flatMap(({ item, parts }) =>
+          parts.map((at) => ({
+            what: 'pdf' as const,
+            ...at,
+            why: force.has(item.buildId) ? ('asked' as const) : ('rules' as const),
+          })),
+        ),
+      );
+      for (const { item, parts, bytes: size, isTold } of removals) {
+        const { buildId } = item;
+        // Moved first, then told: the history never says that a PDF went which is still there.
+        if (moves.take(...parts.map((at) => at.path))) {
+          for (const at of parts) {
+            removeEmptyDayFolder(path.dirname(fromProjectRel(absRoot, at.path)));
+          }
+          candidates.delete(buildId);
+          removedBytes += size;
+          removedBuildIds.push(buildId);
+          if (!isTold) {
+            history.tell({
+              type: 'pdf.build_artifacts_removed',
+              payload: { buildId, bytes: item.bytes, forced: !item.eligible },
+              at: afterItsLast(history.events, buildId, now),
             });
           }
-          // Moved first, then told: the history never says that a PDF went which is still there.
-          const partsOfRemoval = ({ renderedPdf, archiveDir }: (typeof removals)[number]) =>
-            [renderedPdf, archiveDir]
-              .filter((file): file is string => file !== undefined && fs.existsSync(file))
-              .map((file) => projectRelative(absRoot, file));
-          const moves = aside.open(
-            removals.flatMap((removal) =>
-              partsOfRemoval(removal).map((relPath) => ({
-                what: 'pdf' as const,
-                path: relPath,
-                bytes: sizeOnDisk(fromProjectRel(absRoot, relPath)),
-                why: force.has(removal.buildId) ? ('asked' as const) : ('rules' as const),
-              })),
-            ),
-          );
-          const gone = removals.filter((removal) => moves.take(...partsOfRemoval(removal)));
-          for (const removal of gone) {
-            for (const file of [removal.renderedPdf, removal.archiveDir]) {
-              if (file) removeEmptyDayFolder(path.dirname(file));
-            }
-            removedBytes += removal.bytes;
-            removedBuildIds.push(removal.buildId);
-          }
-          return gone
-            .filter((removal) => !removal.isTold)
-            .map(({ buildId, forced }) => ({
-              type: 'pdf.build_artifacts_removed',
-              payload: { buildId, bytes: planById.get(buildId)!.bytes, forced },
-              at: afterItsLast(events, buildId, now),
-            }));
-        },
-        AS_IT_LIES,
-      );
-
-      const state = projectState(readEvents(absRoot).events);
-      const unreadPaths = new Set(plan.notChecked?.map((item) => item.path));
-      for (const stream of state.pdfBuildStreams.values()) {
-        const target = pointerPath(absRoot, stream.rootTex, stream.buildType);
-        // Not without the whole history, nor over a record that may still name an older PDF.
-        if (isHeld || unreadPaths.has(projectRelative(absRoot, target))) continue;
-        // Nor over one of a PDF that only another copy of the history knows.
-        const current = readPdfBuildPointer(absRoot, stream.rootTex, stream.buildType);
-        if (current && !state.pdfBuilds.has(current.buildId)) continue;
-        const latest = newestRetained([...state.pdfBuilds.values()], stream.streamKey);
-        if (!latest) fs.rmSync(target, { force: true });
-        // With the newest PDF's file gone, the record names an older one that is there.
-        else if (current?.buildId !== latest.buildId && runFileSteps(pdfIsThere(absRoot, latest))) {
-          writePointer(absRoot, latest);
         }
+        yield;
       }
-      let snapshotCleanup!: SnapshotCleanup;
-      let unchecked: CleanupNotChecked[] = [];
-      let isFirst = false;
-      transact(
-        absRoot,
-        actor,
-        () => {
-          const basis = runFileSteps(
-            cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }),
-          );
-          const leases = readViewerLeases(absRoot);
-          const kept = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, [], new Map()));
-          const cleaned = cleanOrphanedSnapshots(absRoot, basis, kept, now, aside);
-          ({ notChecked: unchecked, isFirst, ...snapshotCleanup } = cleaned);
-          return [];
-        },
-        AS_IT_LIES,
-      );
-      aside.close();
-      // Scratch folders builds left behind; checked again here, so a build started meanwhile
-      // keeps its folder.
-      const removedWork = removeLeftoverBuildFolders(absRoot);
-      const { deletedForGood, heldBack } = deleteDue(absRoot, actor, { now, startedAt, verified });
-      const removedWorkBytes = removedWork.reduce((sum, folder) => sum + folder.bytes, 0);
-      // Also what could be read again by the time it was looked at once more.
-      const byPath = new Map(
-        [
-          ...(initialPlan.notChecked ?? []),
-          ...(plan.notChecked ?? []),
-          ...unchecked,
-          ...heldBack,
-        ].map((item) => [item.path, item]),
-      );
-      const items = [...byPath.values()];
-      const said = saidNotChecked(items, isFirst, refused, aside.notRemoved);
-      return {
-        plan: { ...plan, ...saidNotChecked(items, isFirst) },
-        removedBuildIds: removedBuildIds.sort(),
-        ...snapshotCleanup,
-        removedBytes,
-        removedWorkFolders: removedWork.map((folder) => folder.path),
-        removedWorkBytes,
-        heldBytes: aside.bytes,
-        freedBytes: removedWorkBytes + (deletedForGood?.bytes ?? 0),
-        ...(deletedForGood ? { deletedForGood } : {}),
-        ...broughtBack,
-        ...(aside.notRemoved.length > 0 ? { notRemoved: aside.notRemoved } : {}),
-        skippedBuilds,
-        forcedImpact,
-        ...said,
-        ...(isFirst ? { firstTime: true as const } : {}),
-        ...(refused.length > 0 ? { refused } : {}),
-      };
     },
-    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  });
+  if (isFinished) isFinished = yield* removePdfs;
+
+  yield* atOnce(absRoot, () => {
+    if (!plan) return;
+    const state = projectState(readEvents(absRoot).events);
+    const unreadPaths = new Set(notCheckedNow.map((item) => item.path));
+    for (const stream of state.pdfBuildStreams.values()) {
+      const target = pointerPath(absRoot, stream.rootTex, stream.buildType);
+      // Not without the whole history, nor over a record that may still name an older PDF.
+      if (isHeld || unreadPaths.has(projectRelative(absRoot, target))) continue;
+      // Nor over one of a PDF that only another copy of the history knows.
+      const current = readPdfBuildPointer(absRoot, stream.rootTex, stream.buildType);
+      if (current && !state.pdfBuilds.has(current.buildId)) continue;
+      const latest = newestRetained([...state.pdfBuilds.values()], stream.streamKey);
+      if (!latest) fs.rmSync(target, { force: true });
+      // With the newest PDF's file gone, the record names an older one that is there.
+      else if (current?.buildId !== latest.buildId && runFileSteps(pdfIsThere(absRoot, latest))) {
+        writePointer(absRoot, latest);
+      }
+    }
+  });
+
+  const versions: SnapshotCleanup = {
+    removedSnapshotIds: [],
+    removedDailyVersions: [],
+    removedBlobs: 0,
+    removedBlobBytes: 0,
+  };
+  let unchecked: CleanupNotChecked[] = [];
+  let isFirst = false;
+  if (isFinished) {
+    isFinished = yield* part(absRoot, actor, {
+      name: 'versions',
+      isSilent: true,
+      look: () => versionsLookSteps(absRoot, now, { verified, startedAt }),
+      act: function* (found) {
+        if (!found) return;
+        unchecked = found.unused.notChecked;
+        isFirst ||= found.unused.isFirst;
+        yield* removeVersions(absRoot, found, now, aside, versions);
+      },
+    });
+  }
+  versions.removedSnapshotIds.sort();
+  versions.removedDailyVersions.sort(
+    (a, b) => a.rootTex.localeCompare(b.rootTex) || a.date.localeCompare(b.date),
   );
+  yield* atOnce(absRoot, () => aside.close());
+  // Scratch folders builds left behind; checked again here, so a build started meanwhile
+  // keeps its folder.
+  const removedWork = yield* eitherWay(
+    () => removeLeftoverBuildFolders(absRoot),
+    (run) => removeLeftoverBuildFoldersAsync(absRoot, run),
+  );
+  const { deletedForGood, heldBack }: ForGood = isFinished
+    ? yield* deleteDueSteps(absRoot, actor, seen)
+    : { heldBack: [] };
+
+  const removedWorkBytes = removedWork.reduce((sum, folder) => sum + folder.bytes, 0);
+  // Also what could be read again by the time it was looked at once more.
+  const byPath = <T extends { path: string }>(items: readonly T[]) => [
+    ...new Map(items.map((item) => [item.path, item])).values(),
+  ];
+  const items = byPath([
+    ...(initialPlan.notChecked ?? []),
+    ...notCheckedNow,
+    ...unchecked,
+    ...heldBack,
+  ]);
+  const notRemoved = byPath(aside.notRemoved);
+  const said = saidNotChecked(items, isFirst, refused, notRemoved);
+  return {
+    plan: { ...(plan ?? initialPlan), ...saidNotChecked(items, isFirst) },
+    removedBuildIds: removedBuildIds.sort(),
+    ...versions,
+    removedBytes,
+    removedWorkFolders: removedWork.map((folder) => folder.path),
+    removedWorkBytes,
+    heldBytes: aside.bytes,
+    freedBytes: removedWorkBytes + (deletedForGood?.bytes ?? 0),
+    ...(deletedForGood ? { deletedForGood } : {}),
+    ...broughtBack,
+    ...(notRemoved.length > 0 ? { notRemoved } : {}),
+    skippedBuilds: [...skippedBuilds.values()],
+    forcedImpact: [...forcedImpact.values()],
+    ...said,
+    ...(isFinished ? {} : { note: [said.note, NOT_FINISHED].filter(Boolean).join(' ') }),
+    ...(isFirst ? { firstTime: true as const } : {}),
+    ...(refused.length > 0 ? { refused } : {}),
+  };
 }
 
 /** The record a PDF's folder keeps of itself, wherever it lies; undefined when it is damaged. */

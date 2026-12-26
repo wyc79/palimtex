@@ -9,18 +9,26 @@ import type {
   AgentRequestItem,
   AgentRequestRecord,
   Comment,
-  CommentReply,
   CommentStatus,
   Revision,
   RevisionBatch,
   SessionRecord,
   UnplacedEntry,
 } from '../revisions/types.js';
-import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
+import { type CommentPicture, picturesIn } from '../revisions/picture-rules.js';
+import {
+  isActiveRevision,
+  isClosedComment,
+  isSettledRevision,
+  replyIn,
+} from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
-import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
-import { hasEnded, isProcessAlive, thisProgram } from '../util/program.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { plural } from '../util/format.js';
+import { heldForMinutes, takeLockFile } from '../util/lock-file.js';
+import { isProcessAlive } from '../util/program.js';
+import { computerName } from '../util/this-computer.js';
 import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
   type IdKind,
@@ -45,7 +53,6 @@ import { given, tellApart } from './twice.js';
 import {
   type HistoryWriter,
   type NumbersGiven,
-  computerName,
   historyWriter,
   noteWritten,
   ownHistoryFiles,
@@ -220,6 +227,7 @@ export class EventLogError extends Error {
 
 export interface LockOptions {
   timeoutMs?: number;
+  /** How long a lock that nobody on this computer holds is watched before it is taken over. */
   staleMs?: number;
   lockName?: string;
 }
@@ -236,6 +244,12 @@ export interface TransactOptions extends LockOptions {
    * file cut short is made whole only when there is an entry to write.
    */
   asItLies?: boolean;
+  /**
+   * It is one of the steps of something that asked for the person's name when it began
+   * (`assertNameIsFree`), and has moved files since. Of a name that another computer took
+   * meanwhile it is as of any that two took before they saw each other: both go on (`names.ts`).
+   */
+  isNameAsked?: boolean;
 }
 
 export interface RoundRecord {
@@ -302,54 +316,6 @@ export function computeEventHash(recordWithoutHash: Omit<PalimtexEvent, 'hash'>)
   return sha256(recordWithoutHash.prevHash + canonicalJson(recordWithoutHash));
 }
 
-function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(lockPath, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return true;
-    }
-    return false;
-  }
-
-  let isStale = false;
-  try {
-    const parsed = JSON.parse(raw) as { pid?: unknown; at?: unknown };
-    if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-      isStale = !isProcessAlive(parsed.pid) || hasEnded(parsed);
-    } else if (typeof parsed.at === 'string') {
-      const age = Date.now() - Date.parse(parsed.at);
-      if (Number.isFinite(age) && age > staleMs) {
-        isStale = true;
-      }
-    }
-  } catch {
-    // Unparseable lock file: only break if mtime is stale.
-    try {
-      const st = fs.statSync(lockPath);
-      if (Date.now() - st.mtimeMs > staleMs) {
-        isStale = true;
-      }
-    } catch {
-      return true;
-    }
-  }
-
-  if (!isStale) {
-    return false;
-  }
-
-  try {
-    fs.unlinkSync(lockPath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      return false;
-    }
-  }
-  return true;
-}
-
 /**
  * Execute `fn` while holding `palimtex/state/events.lock`.
  */
@@ -361,10 +327,10 @@ export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = 
 const HELD = new Set<string>();
 
 /**
- * Execute `fn` while holding the lock file `lockPath` (created with its folder): one process at
- * a time, a lock left by a process that is gone (or older than `staleMs`) broken. Asked for again
- * inside `fn`, it is held already. The event log's lock, and the records of PDFs PalimTeX does not
- * track on this computer.
+ * Execute `fn` while holding the lock file `lockPath` (created with its folder): one program of
+ * this computer at a time; one that nobody here holds is taken over (`../util/lock-file.ts`). Asked
+ * for again inside `fn`, it is held already. The event log's lock, and the records of PDFs PalimTeX
+ * does not track on this computer.
  */
 export function withLockFile<T>(
   lockPath: string,
@@ -374,62 +340,25 @@ export function withLockFile<T>(
 ): T {
   const heldAs = path.resolve(lockPath);
   if (HELD.has(heldAs)) return fn();
-  const timeoutMs = opts.timeoutMs ?? 3000;
-  const staleMs = opts.staleMs ?? 30_000;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-
-  const deadline = Date.now() + timeoutMs;
-  let backoffMs = 10;
-  let acquired = false;
-
-  while (true) {
-    try {
-      // Worked out first: what goes wrong here must not leave an empty lock in everybody's way.
-      const payload = JSON.stringify(thisProgram());
-      const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeSync(fd, payload, undefined, 'utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
-      break;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      const isWindowsLockContention =
-        process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES');
-      if (code !== 'EEXIST' && !isWindowsLockContention) {
-        throw err;
-      }
-      if (tryBreakStaleLock(lockPath, staleMs)) {
-        continue;
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new LockError(
-          `Another program is working on ${opts.what ?? 'this paper'}, or was cut off while it did. Try again in a minute.`,
-          lockPath,
-        );
-      }
-      const waitMs = Math.min(backoffMs, remaining);
-      sleepSync(waitMs);
-      backoffMs = Math.min(backoffMs * 2, 250);
-    }
-  }
+  const giveBack = takeLockFile(heldAs, opts.timeoutMs ?? 3000, opts.staleMs);
+  if (!giveBack) throw new LockError(whyLocked(heldAs, opts.what ?? 'this paper'), lockPath);
 
   HELD.add(heldAs);
   try {
     return fn();
   } finally {
     HELD.delete(heldAs);
-    if (acquired) {
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-        // Best-effort unlock; stale lock detection handles any leftover file.
-      }
-    }
+    giveBack();
   }
+}
+
+/** Why a lock was not to be had, and what to do, for whoever waited for it. */
+function whyLocked(lockPath: string, what: string): string {
+  const minutes = heldForMinutes(lockPath);
+  return minutes === undefined
+    ? `Another program is working on ${what}, or was cut off while it did. Try again in a minute.`
+    : `Another PalimTeX window or command on this computer has been working on ${what} for ${plural(minutes, 'minute')}. Wait until it is done, or quit it, and try again.`;
 }
 
 export function parseJsonlEventsFile(filePath: string): {
@@ -634,6 +563,10 @@ function stringsOf(value: unknown): string[] {
 
 const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
   mergedFrom ? { mergedFrom: mergedFrom as MergedFrom } : {};
+
+/** The pictures of an entry, only as they can be: nothing of a field that has another shape. */
+const withPictures = ({ pictures }: { pictures?: unknown }): { pictures?: CommentPicture[] } =>
+  pictures === undefined ? {} : { pictures: picturesIn(pictures) };
 
 function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   const batch = state.batches.get(batchId);
@@ -892,6 +825,7 @@ const REDUCERS: Record<string, Reducer> = {
       requestedBy: event.actor,
       ...(checks.length > 0 ? { checks } : {}),
       ...mergedFromOf(event.payload),
+      ...withPictures(event.payload),
     });
   },
   // The person took comments of a request back before the agent answered them (KF D106), and
@@ -1018,9 +952,13 @@ const REDUCERS: Record<string, Reducer> = {
     const comment: Comment = {
       ...raw,
       ...(raw.anchor ? { anchor: normalizeLegacyAnchor(raw.anchor) } : {}),
-      replies: [...(raw.replies ?? [])],
+      replies: [...(raw.replies ?? [])].flatMap((value) => {
+        const reply = replyIn(value);
+        return reply ? [{ ...reply, ...withPictures(reply) }] : [];
+      }),
       linkedRevisionIds: [...(raw.linkedRevisionIds ?? [])],
       conflictsWithCommentIds: [...(raw.conflictsWithCommentIds ?? [])],
+      ...withPictures(raw),
     };
     state.comments.set(comment.commentId, comment);
     if (comment.anchor?.anchorId) {
@@ -1036,12 +974,15 @@ const REDUCERS: Record<string, Reducer> = {
   },
   'comment.replied': (state, event) => {
     const commentId = event.payload.commentId;
-    const reply = event.payload.reply as CommentReply | undefined;
+    const reply = replyIn(event.payload.reply);
     if (typeof commentId !== 'string' || !reply) return;
     const comment = state.comments.get(commentId);
     if (!comment) return;
     const mayBeOn = event.unsure?.[commentId];
-    comment.replies.push(mayBeOn ? { ...reply, mayBeOn } : reply);
+    comment.replies.push({
+      ...{ ...reply, ...withPictures(reply) },
+      ...(mayBeOn ? { mayBeOn } : {}),
+    });
     comment.updatedAt = event.at;
     if (event.payload.needsClarification === true) {
       comment.status = 'needs_clarification';
@@ -1680,7 +1621,7 @@ export function transact(
         const drafts = fn(state, events);
         if (drafts.length === 0) return [];
         const named =
-          drafts[0]!.type === 'writer.named' ? undefined : namedBefore(root, actor, files);
+          drafts[0]!.type === 'writer.named' ? undefined : namedBefore(root, actor, files, opts);
         const streamId = streamOfCode(writer.code);
         written = fileOfStream(streamId);
         before = files.find(({ name }) => name === written)?.entries ?? [];

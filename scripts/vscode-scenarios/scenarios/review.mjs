@@ -76,15 +76,11 @@ scenario(
       'the sidebar to list the batch',
       async () => {
         await clickSidebarButton('↻');
-        return inWebview(
-          SIDEBAR,
-          (doc, id) => doc.body.innerText.includes(`${id} · Wording pass`),
-          batch.batchId,
-        );
+        return inWebview(SIDEBAR, (doc) => doc.body.innerText.includes('Wording pass'));
       },
       { interval: 250 },
     );
-    check(await clickSidebarButton('Accept Batch', `${batch.batchId} ·`), 'no Accept Batch button');
+    check(await clickSidebarButton('Accept Batch', 'Wording pass'), 'no Accept Batch button');
 
     const statuses = () => {
       const state = readCurrentState(root);

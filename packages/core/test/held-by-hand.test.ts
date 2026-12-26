@@ -3,7 +3,9 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
+  changeDisplayName,
   cleanupPdfArchive,
+  createComment,
   deleteCheckpoint,
   emptyHeld,
   getPdfBuildStatus,
@@ -16,6 +18,7 @@ import {
   putBackHeld,
   readCurrentState,
   recordDailyTextVersions,
+  setDisplayName,
   setPdfBuildPinned,
   updatePdfArchiveSettings,
   type DailyTextVersion,
@@ -29,6 +32,7 @@ import { rootStorageKey } from '../src/util/paths.js';
 import { asMadeEarlier } from './support/damage.js';
 import {
   asMadeBy01,
+  atComputer,
   fileOfTheOther,
   filesOfComputers,
   historyNow,
@@ -123,6 +127,57 @@ describe('what cleanups removed, listed', () => {
     });
     // Looking at it changes nothing, and is not asked for by a plan that nobody wants it of.
     expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('held');
+  });
+
+  it('by whom, by the name of now, whichever computer it was on', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const [desk, laptop] = [tempDir(), tempDir()];
+    const cleanUpAt = (computer: string, by: EventActor, words: string) =>
+      atComputer(computer, () => {
+        if (by.kind === 'human') setDisplayName(by.name);
+        write(dir, words);
+        publish(dir);
+        cleanupPdfArchive(dir, by, { now: later() });
+      });
+    const claude: EventActor = { kind: 'agent', name: 'claude' };
+    const removedBy = () => listHeld(dir).map((item) => item.removedBy);
+    write(dir, 'The first.');
+    publish(dir);
+    cleanUpAt(desk, { kind: 'human', name: 'Ann' }, 'The second.');
+    cleanUpAt(laptop, { kind: 'human', name: 'Ben' }, 'The third.');
+    cleanUpAt(laptop, claude, 'The fourth.');
+    atComputer(desk, () =>
+      createComment(dir, claude, {
+        body: 'Here too.',
+        anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [] } },
+      }),
+    );
+    expect(removedBy()).toEqual(['claude (Ben)', 'Ben', 'Ann']);
+    atComputer(laptop, () => changeDisplayName(dir, 'Benno'));
+    expect(removedBy()).toEqual(['claude (Benno)', 'Benno', 'Ann']);
+
+    // As the lists were written before, with the beginning of the computer's code; of one that
+    // wrote nothing here; and of one that has no code.
+    const rewrite = (change: (computer: string) => string | undefined) => {
+      for (const bundle of readHeld(dir).bundles) {
+        const file = path.join(bundle.dir, 'list.json');
+        const list = { ...bundle.list!, computer: change(bundle.list!.computer!) };
+        fs.writeFileSync(file, JSON.stringify(list));
+      }
+    };
+    rewrite((computer) => computer.slice(0, 8));
+    expect(removedBy()).toEqual(['claude (Benno)', 'Benno', 'Ann']);
+    rewrite(() => '01234567');
+    expect(removedBy()).toEqual(['claude', 'Ben', 'Ann']);
+    rewrite(() => undefined);
+    expect(removedBy()).toEqual(['claude', 'Ben', 'Ann']);
+    // Somebody else's, with nobody in it.
+    for (const bundle of readHeld(dir).bundles) {
+      const list = { ...bundle.list!, by: {}, computer: 7 };
+      fs.writeFileSync(path.join(bundle.dir, 'list.json'), JSON.stringify(list));
+    }
+    expect(removedBy()).toEqual([undefined, undefined, undefined]);
   });
 
   it('its size is the size on disk', () => {

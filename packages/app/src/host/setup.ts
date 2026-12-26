@@ -11,7 +11,9 @@ import {
   PROJECT_SKIP_DIRS,
   isBackupLikeDir,
   toPosix,
+  pictureAddress,
   type AsyncProjectFileReader,
+  type PictureKind,
 } from '@palimtex/core';
 import { currentPlatform, texMissing } from '../platform/index.js';
 import { appContributions, type Contributions } from '../shared/contributions.js';
@@ -123,6 +125,14 @@ export function setUpHost(
     texMissing(process.env, currentPlatform()),
   );
   registerReferences(services, init);
+  // Asked by the review side, which is too narrow to show one large (the extension's
+  // comment-pictures.ts): a picture of a comment, or of a box one is written in.
+  services.commands.registerBuiltin('palimtex.app.showPicture', (given) => {
+    const { file, label } = given as { file: string; label: string };
+    const kind = path.extname(file).slice(1) as PictureKind;
+    const src = pictureAddress(fs.readFileSync(file), { kind });
+    return services.commands.execute('palimtex.app.pictureOverWindow', src, label);
+  });
   // The right side's tabs: the Settings page asks for them, and it and a right click on them set
   // them. They are the person's, never a project's; every open window hears of a change.
   const { configuration } = services;

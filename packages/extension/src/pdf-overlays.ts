@@ -26,11 +26,18 @@ import {
   resolveSourceOffsetsToPdfBoxesAsync,
   suggestedTodoTypeOf,
   todoTypeLabel,
+  wordsWithPictures,
 } from '@palimtex/core';
 import type { LitPlace } from '@palimtex/webview-doc';
 import type { PdfChangeMark, PdfOverlayPin } from '@palimtex/webview-pdf';
 import { decidedTogether } from './sidebar/model.js';
 import { changesOf } from './sidebar/writers.js';
+
+/** Someone's words, and that pictures go with them: the note beside a mark has no room for those. */
+function wordsAndPictures({ body, pictures = [] }: Pick<Comment, 'body' | 'pictures'>): string {
+  const many = wordsWithPictures('', pictures.length);
+  return !many || body === many ? body : `${body}\n${many}`;
+}
 
 /** What was said on a comment, and which of it is by `me` (KF D98). */
 export function pinWords(
@@ -41,10 +48,10 @@ export function pinWords(
 ): Pick<PdfOverlayPin, 'mine' | 'replies'> {
   const mine = (actor: EventActor) =>
     me !== undefined && isPersonHere(state, actor, me) ? { mine: true as const } : {};
-  const replies = comment.replies.map(({ actor, body }) => ({
-    author: names?.who(actor) ?? actor.name,
-    text: body,
-    ...mine(actor),
+  const replies = comment.replies.map((reply) => ({
+    author: names?.who(reply.actor) ?? reply.actor.name,
+    text: wordsAndPictures(reply),
+    ...mine(reply.actor),
   }));
   return {
     // One imported from another PDF is by whoever that PDF names.
@@ -277,7 +284,7 @@ export async function resolvePdfOverlaysForState(
       anchorStatus: comment.anchor.current.status,
       confidence: comment.anchor.current.confidence,
       candidateCount: comment.anchor.current.candidateCount,
-      label: comment.body,
+      label: wordsAndPictures(comment),
       author: comment.externalPdfProvenance?.externalAuthor ?? names.who(comment.author),
       ...pinWords(comment, opts.me, opts.state, names),
       ...(relPath ? { relPath } : {}),

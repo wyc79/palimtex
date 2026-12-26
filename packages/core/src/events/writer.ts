@@ -3,7 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { renameWithWindowsRetrySync, temporaryName } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
-import { computerNumber, fileAboutFolder, realFolder } from '../util/this-computer.js';
+import {
+  computerName,
+  computerNumber,
+  fileAboutFolder,
+  realFolder,
+} from '../util/this-computer.js';
 import { type IdKind, idKindOf, idNamePartOf, idNumberOf } from './ids.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 import { given } from './twice.js';
@@ -70,12 +75,6 @@ const fileOfCode = (code: string): string => `users/${streamOfCode(code)}.jsonl`
 export const codeOfStream = (streamId: string | undefined): string | undefined =>
   /^w-([a-z0-9]+)$/.exec(streamId ?? '')?.[1];
 
-/** What a computer is called where others can read it: its number itself stays with it. */
-export function computerName(): string | undefined {
-  const number = computerNumber();
-  return number && sha256(number).slice(0, 12);
-}
-
 /**
  * What stands for the computer in the name of the note where its number cannot be had, as in a
  * sandbox: how the system knows the two folders. Another computer in a synced folder, whose path
@@ -99,7 +98,8 @@ function notePaths(root: string): string[] {
 
 /**
  * What stands for the paper's folder in a note: a synced folder shares `palimtex/state/`, and the
- * path itself names this computer's user. The same for the same folder on the same computer only.
+ * path itself names this computer's user, which its number keeps from being guessed. The same for
+ * the same folder on the same computer only.
  */
 const folderMark = (root: string): string =>
   sha256(`${computerNumber() ?? ''} ${realFolder(root)}`).slice(0, 24);

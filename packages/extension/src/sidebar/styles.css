@@ -1,4 +1,5 @@
 @import '../../../webview-doc/src/change-colors.css';
+@import '../../../webview-doc/src/pictures.css';
 
 :root {
   color-scheme: light dark;
@@ -202,6 +203,10 @@ body,
   display: flex;
   gap: 8px;
   padding: 8px 10px;
+}
+
+.ptx-todo-new .palimtex-pictures {
+  padding: 0 10px 8px;
 }
 
 .ptx-sb-search,

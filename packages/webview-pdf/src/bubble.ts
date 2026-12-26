@@ -1,4 +1,5 @@
 import { drawChange } from '@palimtex/webview-doc';
+import { pinName } from './change-marks.js';
 import type { PdfOverlayPin } from './protocol.js';
 
 /** A box on screen, in CSS pixels of the view. */
@@ -113,7 +114,7 @@ export function peekContent(
     line.append(part('span', 'ptx-pdf-peek-who', who), ...more);
     return line;
   };
-  const id = part('span', 'ptx-pdf-peek-id', pin.id);
+  const id = part('span', 'ptx-pdf-peek-id', pinName(pin));
   if (pin.kind === 'revision') {
     return [
       head('Suggested change', id),

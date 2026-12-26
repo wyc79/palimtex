@@ -24,6 +24,7 @@ import {
   readCurrentState,
   rejectRevision,
   resolveComment,
+  shownNamesNow,
 } from '@palimtex/core';
 import {
   AUTHOR,
@@ -174,7 +175,8 @@ scenario(
         `deletion marks: ${deleteMarks?.join(' | ')}`,
       );
 
-      // The replacement's card: its REV id, the change, the comment it answers; Reject there.
+      // The replacement's card: what it is called, the change, the comment it answers; Reject there.
+      const names = shownNamesNow(root);
       const card = await inWebview(
         PDF_VIEW,
         (doc, id) => {
@@ -188,9 +190,9 @@ scenario(
         replaced,
       );
       for (const line of [
-        `${replaced} · Say by how much`,
+        `${names.of(replaced)}: Say by how much`,
         `Replaced “${REPLACED}” with “${REPLACEMENT}”`,
-        `Answers ${commentId} · ${AUTHOR}: Say by how much.`,
+        `Answers ${names.of(commentId)}: Say by how much.`,
       ]) {
         check(card?.includes(line), `the card does not say "${line}": ${card}`);
       }

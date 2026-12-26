@@ -3,12 +3,21 @@ import type {
   AnchorStatus,
   BatchConflict,
   BatchOrigin,
+  CommentPicture,
   CommentReply,
   HistorySearchHit,
   RoundRecord,
   VerifyReport,
 } from '@palimtex/core';
-import type { ChangeWriters, CommentDraft, LitPlace } from '@palimtex/webview-doc';
+import type {
+  ChangeWriters,
+  CommentDraft,
+  LitPlace,
+  PictureAddMessage,
+  PictureAnswer,
+  PictureOpenMessage,
+  PictureView,
+} from '@palimtex/webview-doc';
 import type { AgentLaunchMode } from '../agent-launch.js';
 import type { BulkReviewAction } from '../bulk-review.js';
 
@@ -61,6 +70,8 @@ export interface SidebarThreadEntry {
   requestId?: string;
   /** What a request took (`sent` entries): the comment by its ID, replies by their entry's. */
   sends?: string[];
+  /** Pictures that go with a reply. */
+  attached?: PictureView[];
 }
 
 /** Whether a comment has gone to an agent: something unsent, sent and waiting, or answered. */
@@ -76,6 +87,8 @@ export interface SidebarUnsentItem {
   at: string;
   /** The documents that list its comment (the list narrowed to one document). */
   documents: string[];
+  /** How many pictures go with it. */
+  attached?: number;
 }
 
 /**
@@ -169,6 +182,8 @@ export interface SidebarCommentItem {
   lastRequestId?: string;
   /** The agent had the last word and changed nothing, so the person decides (KF D71). */
   agentSaid?: SidebarAgentSaid;
+  /** Pictures that go with its words. */
+  attached?: PictureView[];
 }
 
 /**
@@ -401,7 +416,11 @@ export interface SidebarCardRef {
   pdfNote?: boolean;
 }
 
+/** The pictures of the box a message is from, which the host keeps with the drafts. */
+type PictureScope = { pictures?: readonly CommentPicture[] };
+
 export type SidebarHostToWebviewMessage =
+  | PictureAnswer
   | SidebarDraftsToWebviewMessage
   /** `projectUri`: the project's folder as this webview loads files from it. */
   | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot; projectUri?: string }
@@ -462,13 +481,17 @@ export type SidebarWebviewToHostMessage =
   /** `sections`: the view lists by the paper's sections (the calm look), so it is sent them. */
   | { type: 'sidebar.ready'; sections?: true }
   | SidebarDraftsToHostMessage
+  | PictureAddMessage
+  | PictureOpenMessage
   | { type: 'sidebar.refresh'; searchQuery?: string }
   | ({ type: 'round.start'; name?: string } & RequestScope)
   | { type: 'round.complete'; roundId?: string }
   | { type: 'verify.run' }
   | { type: 'pdf.open' }
   | { type: 'pdf.importAnnotations' }
-  | ({ type: 'comment.reply'; commentId: string; body: string } & NoteScope & RequestScope)
+  | ({ type: 'comment.reply'; commentId: string; body: string } & NoteScope &
+      PictureScope &
+      RequestScope)
   /** New words for a comment, or for the person's own reply on it (`replyId`, KF D96). */
   | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope &
       RequestScope)
@@ -479,7 +502,7 @@ export type SidebarWebviewToHostMessage =
   | { type: 'comment.supersede'; commentId: string; body?: string }
   | ({ type: 'comment.delete'; commentId: string } & NoteScope & RequestScope)
   /** A to-do typed on the To-dos page: about the paper as a whole. */
-  | ({ type: 'todo.add'; body: string } & RequestScope)
+  | ({ type: 'todo.add'; body: string } & RequestScope & PictureScope)
   /** Make To-do (a person approving a suggestion), or change a to-do's type. */
   | ({ type: 'comment.makeTodo'; commentId: string; todoType?: string } & NoteScope)
   /**
@@ -512,7 +535,8 @@ export type SidebarWebviewToHostMessage =
       reason?: string;
       resolve?: true;
       instruct?: string;
-    } & RequestScope)
+    } & RequestScope &
+      PictureScope)
   | { type: 'revision.reject'; revisionId: string; reason?: string }
   /**
    * Reject suggestions and say what to do instead, in the comment they answer: `commentId`, the
@@ -523,7 +547,8 @@ export type SidebarWebviewToHostMessage =
       revisionIds: string[];
       instruct: string;
       commentId?: string;
-    } & RequestScope)
+    } & RequestScope &
+      PictureScope)
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
@@ -587,12 +612,14 @@ export type SidebarWebviewToHostMessage =
       /** Where it goes, for this send alone (KF D128); where Settings say without it. */
       to?: AgentLaunchMode;
       chat?: 'current' | 'new';
-    } & RequestScope)
+    } & RequestScope &
+      PictureScope)
   /**
    * Answer the agent on a comment (KF D71), for the next send (KF D87): the person's words, or
    * without `body` their approval of what it last said (`entryId`, so nothing newer is approved).
    */
-  | ({ type: 'agent.answer'; commentId: string; entryId?: string; body?: string } & RequestScope)
+  | ({ type: 'agent.answer'; commentId: string; entryId?: string; body?: string } & RequestScope &
+      PictureScope)
   /** Open PalimTeX: Review Threads, every thread on one page in the editor area. */
   | { type: 'threads.open' };
 

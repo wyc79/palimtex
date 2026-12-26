@@ -5,7 +5,6 @@ import {
   type PalimtexEvent,
   type ProjectedState,
   historyDir,
-  isProcessAlive,
   projectState,
   readEvents,
   withEventLock,
@@ -21,6 +20,7 @@ import {
   splitHistories,
 } from '../events/memory.js';
 import { putAsideSteps } from '../events/history-files.js';
+import { NameError } from '../events/names.js';
 import { missingParts } from '../events/seen.js';
 import { type HistoryCheck, checkHistory } from '../events/whole.js';
 import {
@@ -45,6 +45,7 @@ import {
 import { whyNotWritten } from '../util/atomic-file.js';
 import { errorMessage, listed, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
+import { isHeldByAnother } from '../util/lock-file.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
 /**
@@ -472,9 +473,8 @@ function* isBeingPublished(
   const journal = path.join(root, 'palimtex', 'build', 'publication-journal.json');
   const [locked, publishing] = yield* tryLooks([readTextLook(lock), readTextLook(journal)]);
   try {
-    const { pid } = JSON.parse(locked!) as { pid: number };
     const { buildId: published } = JSON.parse(publishing!) as { buildId: string };
-    return published === buildId && pid !== process.pid && isProcessAlive(pid);
+    return published === buildId && isHeldByAnother(locked!);
   } catch {
     return false;
   }
@@ -561,6 +561,9 @@ export function describeStopped(
       note: `Old versions were not cleaned up this time: ${whyNotWritten(error)}.`,
       problem,
     };
+  }
+  if (error instanceof NameError) {
+    return { note: `Old versions were not cleaned up this time. ${error.message}`, problem };
   }
   if (file) {
     const what = isContained(historyDir(root), file) ? 'history' : 'folder';

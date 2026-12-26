@@ -1,0 +1,299 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 900px;
+        height: 700px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="picture-host.js"></script>
+    <script>
+      // As after a reload: a draft with a picture and no words, kept by the view.
+      window.__kept = { sha256: 'a'.repeat(64), kind: 'png', name: 'kept.png' };
+      window.__vscodeState = {
+        commentDrafts: [
+          {
+            anchor: { relPath: 'sections/results.tex', from: 0, to: 9, exactText: 'Lanterns ' },
+            body: '',
+            pictures: [window.__kept],
+            updatedAt: 1,
+          },
+        ],
+      };
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Pictures in a comment made in Document View, with the desktop app's stylesheet.
+      await wait(300);
+      const text = [
+        'Lanterns hang above the quay in winter.',
+        '',
+        'The second layout shortened the slowest station by four minutes.',
+        '',
+        'Error rates by shift are reported in the supplement.',
+        '',
+      ].join('\n');
+      window.postMessage(
+        {
+          type: 'document.load',
+          relPath: 'sections/results.tex',
+          text,
+          baseSha256: 'x',
+          mode: 'suggesting',
+          viewMode: 'redline',
+          outline: [],
+          comments: [],
+          revisions: [],
+        },
+        '*',
+      );
+      await wait(600);
+      const editor = document.querySelector('.ProseMirror');
+      const popover = document.querySelector('.palimtex-popover');
+      const field = popover.querySelector('textarea');
+      const boxShown = () => getComputedStyle(popover).display !== 'none';
+      const problem = () => popover.querySelector('.palimtex-picture-problem');
+      const drafts = () => window.__vscodeState.commentDrafts;
+      const select = async (words) => {
+        editor.focus();
+        // The same words again are a new selection only after another one.
+        getSelection().collapse(editor.lastElementChild, 0);
+        await wait(60);
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        while (node && !node.data.includes(words)) node = walker.nextNode();
+        const range = document.createRange();
+        range.setStart(node, node.data.indexOf(words));
+        range.setEnd(node, node.data.indexOf(words) + words.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        await wait(150);
+      };
+      const type = async (words) => {
+        field.focus();
+        await typeKeys(words);
+      };
+      /** The host has recorded what was sent last. */
+      const recorded = async () => {
+        const { requestId } = posted('comment.create').at(-1);
+        window.postMessage({ type: 'comment.saved', requestId }, '*');
+        await wait(60);
+      };
+      const discard = async () => {
+        button(popover, 'Close').click();
+        button(popover, 'Discard')?.click();
+        await wait(60);
+      };
+
+      scenario('Pictures v1: one pasted goes with the comment, words and all', async () => {
+        await select('shortened');
+        check(popover.querySelector('.palimtex-pictures').hidden, 'a tray before there is any');
+        await type('As drawn here.');
+        // What the browser calls a picture that never was a file is no name.
+        check(await pasteInto(field, [pictureFile('image.png')]), 'the paste was left to the page');
+        check(picturesIn(popover).join() === 'Picture', picturesIn(popover).join());
+        check(
+          popover.innerText.includes(
+            'Pictures go to co-authors with the paper, with the details a photo carries, such as where and when it was taken.',
+          ),
+          'who gets it is not said',
+        );
+        check(posted('figure.dropImage').length === 0, 'it became a figure of the paper');
+        clearPosted();
+        button(popover, 'Save Comment').click();
+        await wait(40);
+        const [sent] = posted('comment.create');
+        check(sent.body === 'As drawn here.', sent.body);
+        check(sent.pictures.length === 1, JSON.stringify(sent.pictures));
+        check(sent.pictures[0].sha256 === __pictures.added.at(-1).sha256, 'another picture');
+        check(!JSON.stringify(sent).includes('base64'), 'the file itself went with the comment');
+        await recorded();
+        check(!boxShown(), 'the box stayed');
+        await select('shortened');
+        check(picturesIn(popover).length === 0, 'still in the box');
+      });
+
+      scenario('Pictures v2: text pasted stays text, also with a picture of it', async () => {
+        await select('Error rates');
+        check(!(await pasteInto(field, [], 'some words')), 'words were taken');
+        const both = await pasteInto(field, [pictureFile('image.png')], 'some words');
+        check(!both, 'words copied from a word processor became a picture');
+        check(picturesIn(popover).length === 0, picturesIn(popover).join());
+        // A file copied in the Finder has its name as words.
+        check(await pasteInto(field, [pictureFile('quay.png')], 'quay.png'), 'the file was left');
+        check(picturesIn(popover).join() === 'quay.png', picturesIn(popover).join());
+        await discard();
+      });
+
+      scenario('Pictures v3: dropped and chosen, taken out again, the words stay', async () => {
+        await select('Error rates');
+        await type('Two of them');
+        check(await dropOn(popover, [pictureFile('one.png', 'red')]), 'the drop was left');
+        await chooseFor(popover, [pictureFile('two.png', 'green'), pictureFile('one.png', 'red')]);
+        check(picturesIn(popover).join() === 'one.png,two.png', picturesIn(popover).join());
+        check(document.activeElement === field, 'the cursor left the words');
+        popover.querySelector('[aria-label="Remove one.png"]').click();
+        check(picturesIn(popover).join() === 'two.png', picturesIn(popover).join());
+        check(field.value === 'Two of them', field.value);
+        await discard();
+        check(!drafts().some(({ body }) => body === 'Two of them'), 'the draft is still there');
+      });
+
+      scenario('Pictures v4: ⌘Z takes back words and never a picture', async () => {
+        await select('Error rates');
+        await type('ab');
+        await pasteInto(field, [pictureFile('quay.png')]);
+        await type('cd');
+        const mod = { mod: true };
+        for (let n = 0; n < 6; n++) await pressKey('z', mod);
+        check(field.value === '', `left: ${field.value}`);
+        check(picturesIn(popover).join() === 'quay.png', 'the picture went with the words');
+        await discard();
+      });
+
+      scenario('Pictures v5: one that is refused is said why, and all else stays', async () => {
+        await select('Error rates');
+        await type('Words that stay');
+        await pasteInto(field, [pictureFile('good.png')]);
+        __pictures.refuse = '“drawing.png” is not a PNG, JPEG, GIF or WebP picture.';
+        await chooseFor(popover, [pictureFile('drawing.png', 'navy')]);
+        check(/drawing\.png” is not a PNG/.test(problem().innerText), problem().innerText);
+        check(problem().getAttribute('role') === 'alert', 'not said to a screen reader');
+        // Too large is known before it is sent anywhere.
+        clearPosted();
+        const large = new File([new Uint8Array(5 * 1024 * 1024)], 'photo.jpg', {
+          type: 'image/jpeg',
+        });
+        await dropOn(field, [large]);
+        check(/“photo\.jpg” is 5 MB\..*up to 4 MB/.test(problem().innerText), problem().innerText);
+        check(posted('picture.add').length === 0, 'a file of 5 MB was sent');
+        const many = Array.from({ length: 7 }, (_, n) =>
+          pictureFile(`${n}.png`, `rgb(${n * 30}, 9, 9)`),
+        );
+        await chooseFor(popover, many);
+        await wait(200);
+        check(picturesIn(popover).length === 6, `${picturesIn(popover).length} pictures`);
+        check(/up to 6 pictures/.test(problem().innerText), problem().innerText);
+        check(field.value === 'Words that stay', field.value);
+        await discard();
+      });
+
+      scenario('Pictures v6: a picture still on its way is waited for', async () => {
+        await select('Error rates');
+        __pictures.hold = true;
+        await pasteInto(field, [pictureFile('slow.png', 'olive')]);
+        check(popover.innerText.includes('Adding…'), 'nothing says that it is coming');
+        clearPosted();
+        button(popover, 'Save Comment').click();
+        await wait(40);
+        check(posted('comment.create').length === 0, 'the comment went without it');
+        await __pictures.release();
+        const [sent] = posted('comment.create');
+        check(sent?.pictures.length === 1, JSON.stringify(sent));
+        check(sent.body === '', sent.body);
+        await recorded();
+      });
+
+      scenario('Pictures v7: one that arrives late is where it was added', async () => {
+        await select('Error rates');
+        await type('Here');
+        __pictures.hold = true;
+        await pasteInto(field, [pictureFile('late.png', 'teal')]);
+        await select('slowest');
+        check(boxShown() && field.value === '', 'not another box');
+        await __pictures.release();
+        check(picturesIn(popover).length === 0, 'it is in the wrong box');
+        await select('Error rates');
+        check(field.value === 'Here', field.value);
+        check(picturesIn(popover).join() === 'late.png', picturesIn(popover).join());
+        await discard();
+      });
+
+      scenario(
+        'Pictures v8: a draft of a picture alone is kept, asked about, and back',
+        async () => {
+          const pin = [...editor.querySelectorAll('.palimtex-draft-pin')][0];
+          check(pin, 'no pin for the draft from before the reload');
+          check(pin.title.endsWith('1 picture'), pin.title);
+          pin.click();
+          await wait(150);
+          check(picturesIn(popover).join() === 'kept.png', picturesIn(popover).join());
+          button(popover, 'Close').click();
+          check(button(popover, 'Keep as draft').checkVisibility(), 'closed without asking');
+          button(popover, 'Keep as draft').click();
+          await wait(60);
+          check(drafts()[0].pictures[0].sha256 === __kept.sha256, JSON.stringify(drafts()));
+          check(
+            posted('drafts.changed').at(-1).drafts[0].pictures.length === 1,
+            'the host forgot it',
+          );
+        },
+      );
+
+      scenario('Pictures v9: large on a click; Escape and a click beside it close it', async () => {
+        await select('Error rates');
+        await pasteInto(field, [pictureFile('quay.png')]);
+        const small = popover.querySelector('.palimtex-picture');
+        const large = () => document.querySelector('.palimtex-picture-large');
+        small.focus();
+        small.click();
+        check(large().getAttribute('role') === 'dialog', 'no dialog');
+        check(large().getAttribute('aria-label') === 'quay.png', large().ariaLabel);
+        await pressKey('Escape');
+        check(!large(), 'Escape left it open');
+        check(boxShown(), 'Escape closed the comment box under it');
+        check(document.activeElement === small, 'the focus did not go back');
+        small.click();
+        const { width, height } = large().getBoundingClientRect();
+        check(width >= innerWidth && height >= innerHeight, `${width} by ${height}`);
+        large().querySelector('img').click();
+        check(large(), 'a click on the picture closed it');
+        await clickAt(8, 8);
+        check(!large(), 'a click beside it left it open');
+        check(boxShown(), 'the click went through to the page');
+        await discard();
+      });
+
+      scenario('Pictures v10: Ask takes them along', async () => {
+        await select('Error rates');
+        await type('What is this?');
+        await pasteInto(field, [pictureFile('quay.png')]);
+        clearPosted();
+        button(popover, 'Ask').click();
+        await wait(60);
+        const [asked] = posted('agent.ask');
+        check(asked.question === 'What is this?', asked.question);
+        check(asked.pictures.map(({ name }) => name).join() === 'quay.png', JSON.stringify(asked));
+      });
+
+      scenario(
+        'Pictures v21: dropped beside the open box it is the box’s, not the paper’s',
+        async () => {
+          await select('Error rates');
+          clearPosted();
+          const beside = editor.querySelector('p');
+          check(await dropOn(beside, [pictureFile('near-miss.png')]), 'the drop was left');
+          check(posted('figure.dropImage').length === 0, 'it became a figure of the paper');
+          check(picturesIn(popover).join() === 'near-miss.png', picturesIn(popover).join());
+          await discard();
+          // With no box open it is a figure, as ever.
+          check(!boxShown(), 'the box is still open');
+          await dropOn(beside, [pictureFile('figure.png')]);
+          const [figure] = posted('figure.dropImage');
+          check(figure?.fileName === 'figure.png', JSON.stringify(figure));
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

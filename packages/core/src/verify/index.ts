@@ -12,12 +12,16 @@ import {
 import { putAsideFromHistory } from '../events/history-files.js';
 import {
   type PdfArchiveCleanupResult,
+  type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
+  cleanupPdfArchiveAsync,
   keepFailedBuildLog,
   keepUnrecordedBuildOutput,
   planPdfArchiveCleanup,
+  planPdfArchiveCleanupAsync,
   publishPdfBuild,
 } from '../pdf/archive.js';
+import { type CleanupLaterOptions, CleanupRunningError } from '../pdf/cleanup-parts.js';
 import {
   type CleanupNotChecked,
   describeStopped,
@@ -28,10 +32,12 @@ import {
 } from '../pdf/cleanup-checks.js';
 import {
   type BroughtBack,
+  type ForGood,
   type HeldTally,
   countLook,
   openHeld,
   tendHeld,
+  tendHeldAsync,
 } from '../pdf/give-back.js';
 import {
   activeProposalRevisions,
@@ -328,7 +334,12 @@ export interface RenderPdfOptions {
   draftRevisions?: Revision[];
   /** Write the PDF here (its SyncTeX beside it, `<name>.synctex.gz`) and record nothing. */
   outputPdfPath?: string;
+  /** The cleanup after it is the caller's (`cleanUpArchiveAfterRenderAsync`), the PDF shown first. */
+  withoutCleanup?: boolean;
 }
+
+/** Who a build is recorded as when nobody is named. */
+export const RENDER_ACTOR: EventActor = { kind: 'system', name: 'palimtex-render' };
 
 /** A build step, as `RenderPdfOptions.onProgress` reports it. */
 export type RenderProgress =
@@ -1799,7 +1810,7 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
     : useRenderFolder
       ? resolveRenderDir(absProjectRoot, projectRenderDir(absProjectRoot))
       : path.join(absProjectRoot, 'rendered_pdfs');
-  const actor = opts.actor ?? { kind: 'system', name: 'palimtex-render' };
+  const actor = opts.actor ?? RENDER_ACTOR;
   // A document set to keep only its latest PDF (e.g. a one-off tailored copy) is not archived.
   let latestOnly = false;
   if (projectInitialized) {
@@ -2515,7 +2526,7 @@ function finalizeRenderResult(
   exitCode: number,
   durationMs: number,
   combinedOutput: string,
-  extra: { cancelled?: boolean; compiled?: CompiledWith } = {},
+  extra: { cancelled?: boolean; compiled?: CompiledWith; withoutCleanup?: boolean } = {},
   onProgress?: ProgressListener,
 ): RenderPdfResult {
   const engineFields = engineReport(job, extra.compiled);
@@ -2676,7 +2687,7 @@ function finalizeRenderResult(
         archiveFailure = `Managed PDF publication failed: ${errorMessage(error)}`;
         warningsSummary = archiveFailure;
       }
-      if (archiveRecord) {
+      if (archiveRecord && !extra.withoutCleanup) {
         try {
           archiveCleanup = cleanUpArchiveAfterRender(job.projectRoot, job.actor);
         } catch (error) {
@@ -2890,28 +2901,58 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
   };
 }
 
+type CleanupAfterRender = NonNullable<RenderPdfResult['archiveCleanup']>;
+
 /**
  * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
  * identical copies) and scratch folders builds left behind. Returns what was removed and what
  * could not be checked, if anything. Never throws: a cleanup that fails is no fault of the render.
+ * Nothing is done, or said, while another cleanup of the paper runs.
  */
 export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
   const { cleanup } = ensureProjectIdentity(projectRoot).retention!;
-  let done: CleanupAfterRender;
   try {
-    done = (cleanup === 'automatic' ? cleanUpWhatCanGo : lookAfterRender)(projectRoot, actor);
+    return toldAfterRender(
+      projectRoot,
+      (cleanup === 'automatic' ? cleanUpWhatCanGo : lookAfterRender)(projectRoot, actor),
+    );
   } catch (error) {
-    done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
+    return stoppedAfterRender(projectRoot, error);
   }
+}
+
+/** {@link cleanUpArchiveAfterRender} without holding up the caller's thread. */
+export async function cleanUpArchiveAfterRenderAsync(
+  projectRoot: string,
+  actor: EventActor,
+  options: CleanupLaterOptions = {},
+): Promise<RenderPdfResult['archiveCleanup']> {
+  try {
+    const { cleanup } = ensureProjectIdentity(projectRoot).retention!;
+    const act = cleanup === 'automatic' ? cleanUpWhatCanGoAsync : lookAfterRenderAsync;
+    return toldAfterRender(projectRoot, await act(projectRoot, actor, options));
+  } catch (error) {
+    return stoppedAfterRender(projectRoot, error);
+  }
+}
+
+function toldAfterRender(
+  projectRoot: string,
+  done: CleanupAfterRender,
+): CleanupAfterRender | undefined {
   if (!done.note) forgetTold(projectRoot);
   if (saysNothing(done)) return undefined;
   return { ...done, ...(isNews(projectRoot, done) ? { noteIsNew: true } : {}) };
 }
 
-type CleanupAfterRender = NonNullable<RenderPdfResult['archiveCleanup']>;
+function stoppedAfterRender(projectRoot: string, error: unknown): CleanupAfterRender | undefined {
+  if (error instanceof CleanupRunningError) return undefined;
+  const done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
+  return toldAfterRender(projectRoot, done);
+}
 
 const saysNothing = (done: CleanupAfterRender) =>
   done.removedBuildIds.length === 0 &&
@@ -2927,19 +2968,43 @@ const saysNothing = (done: CleanupAfterRender) =>
  * deleted for good, and what is needed after all comes back.
  */
 function lookAfterRender(projectRoot: string, actor: EventActor): CleanupAfterRender {
-  const nothing = { removedBuildIds: [], removedBytes: 0 };
   try {
-    const { heldBack, cameBack, notBack, deletedForGood } = tendHeld(projectRoot, actor);
-    return {
-      ...nothing,
-      ...only({ cameBack, notBack, deletedForGood }),
-      ...saidNotChecked(heldBack),
-    };
+    return broughtBack(tendHeld(projectRoot, actor));
   } catch (error) {
-    // The next look goes on with it.
-    return { ...nothing, problem: describeStopped(projectRoot, error).problem };
+    return notTended(projectRoot, error);
   }
 }
+
+async function lookAfterRenderAsync(
+  projectRoot: string,
+  actor: EventActor,
+  options: CleanupLaterOptions,
+): Promise<CleanupAfterRender> {
+  try {
+    return broughtBack(await tendHeldAsync(projectRoot, actor, options));
+  } catch (error) {
+    return notTended(projectRoot, error);
+  }
+}
+
+const broughtBack = ({
+  heldBack,
+  cameBack,
+  notBack,
+  deletedForGood,
+}: BroughtBack & ForGood): CleanupAfterRender => ({
+  removedBuildIds: [],
+  removedBytes: 0,
+  ...only({ cameBack, notBack, deletedForGood }),
+  ...saidNotChecked(heldBack),
+});
+
+/** The next look goes on with it. */
+const notTended = (projectRoot: string, error: unknown): CleanupAfterRender => ({
+  removedBuildIds: [],
+  removedBytes: 0,
+  problem: describeStopped(projectRoot, error).problem,
+});
 
 /** The fields that have a value. */
 const only = <T extends object>(fields: T): Partial<T> =>
@@ -2952,7 +3017,28 @@ const MUCH = 5;
 
 function cleanUpWhatCanGo(projectRoot: string, actor: EventActor): CleanupAfterRender {
   const plan = planPdfArchiveCleanup(projectRoot);
-  if (
+  return nothingCanGo(projectRoot, plan) ?? whatWent(cleanupPdfArchive(projectRoot, actor));
+}
+
+async function cleanUpWhatCanGoAsync(
+  projectRoot: string,
+  actor: EventActor,
+  options: CleanupLaterOptions,
+): Promise<CleanupAfterRender> {
+  const stallMs = options.stallMs ?? DEFAULT_COPY_STALL_MS;
+  const plan = await planPdfArchiveCleanupAsync(projectRoot, { stallMs });
+  return (
+    nothingCanGo(projectRoot, plan) ??
+    whatWent(await cleanupPdfArchiveAsync(projectRoot, actor, options))
+  );
+}
+
+/** What there is to say when the plan has nothing to do; undefined when it has. */
+function nothingCanGo(
+  projectRoot: string,
+  plan: PdfArchiveCleanupPlan,
+): CleanupAfterRender | undefined {
+  const isNothing =
     plan.eligibleBuilds.length === 0 &&
     plan.leftoverWorkFolders.length === 0 &&
     !plan.unusedSnapshots &&
@@ -2962,12 +3048,13 @@ function cleanUpWhatCanGo(projectRoot: string, actor: EventActor): CleanupAfterR
     !plan.forGood &&
     !plan.firstTime &&
     // The first look notes what there is, and the rules it is kept by.
-    hasCleanupNotes(projectRoot)
-  ) {
-    countLook(projectRoot, new Date().toISOString());
-    return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
-  }
-  const result = cleanupPdfArchive(projectRoot, actor);
+    hasCleanupNotes(projectRoot);
+  if (!isNothing) return undefined;
+  countLook(projectRoot, new Date().toISOString());
+  return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
+}
+
+function whatWent(result: PdfArchiveCleanupResult): CleanupAfterRender {
   const { cameBack, notBack, deletedForGood, removedDailyVersions } = result;
   const isMuch = Math.max(result.removedBuildIds.length, removedDailyVersions.length) > MUCH;
   return {
@@ -3032,7 +3119,7 @@ export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): Ren
       res.exitCode,
       durationMs,
       res.output,
-      { compiled },
+      { compiled, withoutCleanup: opts.withoutCleanup },
       opts.onProgress,
     );
   } finally {
@@ -3110,14 +3197,17 @@ export async function renderPdfAsync(
     // A cancel that arrives as TeX finishes still records nothing.
     const result = compiled.result;
     const cancelled = result.cancelled === true || opts.signal?.aborted === true;
-    return finalizeRenderResult(
+    const rendered = finalizeRenderResult(
       job,
       result.exitCode,
       Math.round(performance.now() - t0),
       result.output,
-      { compiled, ...(cancelled ? { cancelled: true } : {}) },
+      { compiled, withoutCleanup: true, ...(cancelled ? { cancelled: true } : {}) },
       opts.onProgress,
     );
+    if (!rendered.recorded || opts.withoutCleanup) return rendered;
+    const archiveCleanup = await cleanUpArchiveAfterRenderAsync(job.projectRoot, job.actor);
+    return archiveCleanup ? { archiveCleanup, ...rendered } : rendered;
   } finally {
     await removeBuildJobDirAsync(job.jobDir);
   }

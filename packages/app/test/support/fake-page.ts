@@ -156,8 +156,18 @@ export class FakeElement {
     if (!this.hidden) FakeElement.focused = this;
   }
 
-  private get hidden(): boolean {
-    return this.classes.includes('hidden') || (this.parent?.hidden ?? false);
+  private isHidden = false;
+
+  get hidden(): boolean {
+    return this.isHidden || this.classes.includes('hidden') || (this.parent?.hidden ?? false);
+  }
+
+  set hidden(on: boolean) {
+    this.isHidden = on;
+  }
+
+  get childElementCount(): number {
+    return this.children.filter((child) => child instanceof FakeElement).length;
   }
 
   get offsetParent(): FakeElement | null {

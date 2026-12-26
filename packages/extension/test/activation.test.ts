@@ -23,6 +23,7 @@ import {
   readEvents,
   recordDailyTextVersions,
   recoverIncompleteTransaction,
+  cleanUpArchiveAfterRenderAsync,
   renderPdfAsync,
   DEFAULT_SUBMISSION_PROFILE,
   SubmissionError,
@@ -90,6 +91,7 @@ vi.mock('../src/dictation.js', () => ({
 vi.mock('@palimtex/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@palimtex/core')>()),
   exportSubmission: vi.fn(),
+  cleanUpArchiveAfterRenderAsync: vi.fn(async () => undefined),
   renderPdfAsync: vi.fn(async (_root: string, opts: { rootTex?: string; mode?: string }) => ({
     ok: false,
     rootTex: opts.rootTex ?? '',
@@ -1749,6 +1751,10 @@ describe('a name that another computer has in the paper', () => {
 });
 
 describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)… stuck")', () => {
+  /** What follows a command without being waited for. */
+  const settled = async () => {
+    for (let n = 0; n < 5; n += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
   function renderProject() {
     const root = makeWorkspace();
     initProject(root, { rootTex: 'main.tex' });
@@ -1826,19 +1832,21 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
         exitCode: 0,
         durationMs: 5,
         logTail: '',
-        archiveCleanup: {
-          removedBuildIds: [],
-          removedBytes: 0,
-          notChecked: Array.from({ length: 12 }, (_, i) => ({
-            what: 'daily_version' as const,
-            path: day(10 + i),
-            why: 'not downloaded',
-          })),
-          note,
-          ...(noteIsNew ? { noteIsNew: true as const } : {}),
-        },
+        recorded: true,
       }));
+      vi.mocked(cleanUpArchiveAfterRenderAsync).mockResolvedValueOnce({
+        removedBuildIds: [],
+        removedBytes: 0,
+        notChecked: Array.from({ length: 12 }, (_, i) => ({
+          what: 'daily_version' as const,
+          path: day(10 + i),
+          why: 'not downloaded',
+        })),
+        note,
+        ...(noteIsNew ? { noteIsNew: true as const } : {}),
+      });
       await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+      await settled();
     };
     const told = () => vscodeState.infos.filter((info) => info.includes('Could not check'));
     const logged = () =>
@@ -1876,9 +1884,11 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
         exitCode: 0,
         durationMs: 5,
         logTail: '',
-        archiveCleanup,
+        recorded: true,
       }));
+      vi.mocked(cleanUpArchiveAfterRenderAsync).mockResolvedValueOnce(archiveCleanup);
       await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+      await settled();
     };
     const told = () => vscodeState.infos.filter((info) => info.includes('after this render'));
     const removedBuildIds = Array.from({ length: 9 }, (_, i) => `BLD-00000${i + 1}`);
@@ -1913,6 +1923,67 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
         'Deleted for good, a month after it was removed: 2 PDFs and 1 text version. 2.0 MB are free now.',
       ]),
     );
+  });
+
+  it('KF-D139 v15: the PDF of a render is there before the cleanup after it, which holds nothing up', async () => {
+    const { root, main } = renderProject();
+    vi.mocked(cleanUpArchiveAfterRenderAsync).mockClear();
+    vi.mocked(renderPdfAsync).mockImplementation(async (_root, opts = {}) => {
+      // It is not waited for with the render.
+      expect(opts.withoutCleanup).toBe(true);
+      return {
+        ok: true,
+        hasWarnings: false,
+        compileRoot: root,
+        rootTex: 'main.tex',
+        mode: 'proposed',
+        engine: 'pdflatex',
+        outputDir: root,
+        outDir: root,
+        exitCode: 0,
+        durationMs: 5,
+        logTail: '',
+        recorded: true,
+      };
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const ends: Array<(done: RenderPdfResult['archiveCleanup']) => void> = [];
+      vi.mocked(cleanUpArchiveAfterRenderAsync).mockImplementation(
+        () => new Promise((resolve) => ends.push(resolve)),
+      );
+      const cleaning = () =>
+        vscodeState.progress.filter(({ options }) => /Cleaning up/.test(JSON.stringify(options)))
+          .length;
+      const render = () => vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+      // The render is done, its cleanup only begun.
+      await render();
+      expect(ends).toHaveLength(1);
+      // Two more renders meanwhile: not one cleanup each beside it, but one more after it.
+      await render();
+      await render();
+      expect(ends).toHaveLength(1);
+      // Nothing is said of it at first; when it takes long, for as long as it does.
+      expect(cleaning()).toBe(0);
+      vi.advanceTimersByTime(1_000);
+      expect(cleaning()).toBe(1);
+      ends[0]!({ removedBuildIds: ['BLD-000001'], removedBytes: 2048 });
+      await settled();
+      expect(vscodeState.infos.at(-1)).toBe(
+        'PalimTeX: The cleanup after this render removed 1 PDF (2 KB). It can be put back for about a month, in Settings.',
+      );
+      expect(ends).toHaveLength(2);
+      const told = vscodeState.infos.length;
+      ends[1]!({ removedBuildIds: ['BLD-000002'], removedBytes: 2048 });
+      await settled();
+      vi.advanceTimersByTime(5_000);
+      // A short one that removed little says nothing, as before.
+      expect([vscodeState.infos.length, cleaning(), ends.length]).toEqual([told, 1, 2]);
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(cleanUpArchiveAfterRenderAsync).mockReset();
+      vi.mocked(cleanUpArchiveAfterRenderAsync).mockResolvedValue(undefined);
+    }
   });
 
   it('Put Back Removed Versions… puts back what the person chooses from the list', async () => {

@@ -278,6 +278,52 @@
         },
       );
 
+      scenario(
+        'Pictures v20: on the page too, a comment’s and a reply’s, in VS Code’s look',
+        async () => {
+          const kept = (letter) => ({ sha256: letter.repeat(64), kind: 'png' });
+          const file = 'palimtex/attachments/any.png';
+          const shown = {
+            ...snapshot,
+            openComments: [
+              item('C001', {
+                relPath: INTRO,
+                from: 12,
+                body: 'In the introduction.',
+                attached: [{ picture: kept('a'), label: 'quay.png', file }],
+                thread: [
+                  entry('E9', {
+                    kind: 'reply',
+                    summary: 'replied',
+                    text: 'Closer.',
+                    attached: [
+                      { picture: kept('b'), label: 'Picture 1 of 2', file },
+                      { picture: kept('c'), label: 'Picture 2 of 2' },
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          };
+          const pixel =
+            'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==#';
+          window.postMessage({ type: 'sidebar.snapshot', snapshot: shown, projectUri: pixel }, '*');
+          await wait(80);
+          for (const filter of ['round', 'sent']) await choose(filter, '');
+          const card = body.querySelector('[data-comment-id="C001"]');
+          const labels = [...card.querySelectorAll('.palimtex-picture > img')].map(
+            (img) => img.alt,
+          );
+          check(labels.join() === 'quay.png,Picture 1 of 2', labels.join());
+          check(card.innerText.includes('Picture 2 of 2: This picture is not in'), card.innerText);
+          const { width, height } = card.querySelector('.palimtex-picture').getBoundingClientRect();
+          check(width === 84 && height === 63, `${width} by ${height}`);
+          clearPosted();
+          card.querySelectorAll('.palimtex-picture')[1].click();
+          check(posted('picture.open')[0]?.label === 'Picture 1 of 2', 'not asked to open it');
+        },
+      );
+
       finish();
     </script>
   </body>

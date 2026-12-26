@@ -41,6 +41,7 @@ import { cleanupMemoryPath } from '../src/events/memory.js';
 import { readHeld, sizeOnDisk } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
+import { computerName } from '../src/util/this-computer.js';
 import { asMadeEarlier } from './support/damage.js';
 import {
   asMadeBy01,
@@ -165,7 +166,7 @@ describe('a cleanup sets aside what it removes', () => {
     );
     for (const list of lists) {
       expect(list).toMatchObject({ at: now, by: { kind: 'human', name: 'reviewer' } });
-      expect(list.computer).toMatch(/^[0-9a-f]{8}$/);
+      expect(list.computer).toBe(computerName());
     }
     // Git does not carry it, also in a paper whose own .gitignore is of before.
     expect(fs.readFileSync(storeFile(dir, 'held', '.gitignore'), 'utf8')).toBe('*\n');

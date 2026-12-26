@@ -1242,6 +1242,24 @@ describe('pdf archive held, put-back, empty and cleanup --as-it-is', () => {
     return { dir, run, day: day!, cleaned };
   }
 
+  it('KF-D139 v16: while the app cleans the paper up, a cleanup asked for here is refused in words', () => {
+    const { dir, run, day } = paperWithHeld();
+    const lock = path.join(dir, 'palimtex', 'state', 'cleanup.lock');
+    // The app is this program, which runs.
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    for (const args of [['cleanup'], ['put-back', day.date], ['empty', '--human-confirm']]) {
+      const refused = run(...args);
+      expect(refused.status, args[0]).toBe(3);
+      expect(refused.json.error, args[0]).toMatchObject({
+        code: 'LOCK_TIMEOUT',
+        message: 'A cleanup of this paper is running. Try again when it is done.',
+      });
+    }
+    expect(run('cleanup', '--dry-run').status).toBe(0);
+    fs.rmSync(lock);
+    expect(run('cleanup').status).toBe(0);
+  });
+
   it('lists what a cleanup removed, puts a day back as a checkpoint, and says what is not held', () => {
     const { dir, run, day, cleaned } = paperWithHeld();
     expect(cleaned).toMatchObject({

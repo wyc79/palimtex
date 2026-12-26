@@ -1,5 +1,11 @@
-import type { AnchorStatus, PdfRect } from '@palimtex/core';
-import type { ChangeWriters, LitPlace } from '@palimtex/webview-doc';
+import type { AnchorStatus, CommentPicture, PdfRect } from '@palimtex/core';
+import type {
+  ChangeWriters,
+  LitPlace,
+  PictureAddMessage,
+  PictureAnswer,
+  PictureOpenMessage,
+} from '@palimtex/webview-doc';
 import type { PdfCommentDraft } from './drafts.js';
 
 export type PdfMode = 'canonical' | 'proposed' | 'redline';
@@ -110,6 +116,7 @@ export type BulkReviewAction =
   'resolveComments' | 'deleteComments' | 'acceptSuggestions' | 'rejectSuggestions';
 
 export type PdfHostToWebviewMessage =
+  | PictureAnswer
   | {
       type: 'pdf.load';
       pdfUrl?: string;
@@ -202,6 +209,8 @@ export type PdfHostToWebviewMessage =
 export type PdfWebviewToHostMessage =
   | { type: 'pdf.ready' }
   | PdfDraftsToHostMessage
+  | PictureAddMessage
+  | PictureOpenMessage
   | { type: 'pdf.switchMode'; mode: PdfMode }
   | { type: 'pdf.refresh' }
   | {
@@ -249,6 +258,8 @@ export type PdfWebviewToHostMessage =
        * the host was busy adds no second comment (KF D8).
        */
       requestId?: string;
+      /** The box's pictures, which the host keeps with the drafts (`picture.add`). */
+      pictures?: readonly CommentPicture[];
     }
   | {
       type: 'pdf.createHighlight';
@@ -267,6 +278,8 @@ export type PdfWebviewToHostMessage =
       selectedText: string;
       isRegionSelection: boolean;
       question?: string;
+      /** Those added in the box go along with the question. */
+      pictures?: readonly CommentPicture[];
     }
   /**
    * Clicking a pin: show its card in the review sidebar (opening the sidebar if needed);

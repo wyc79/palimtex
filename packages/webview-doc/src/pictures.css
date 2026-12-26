@@ -1,0 +1,114 @@
+/*
+ * Pictures in comments (pictures.ts), imported by every page's styles and by the desktop app's
+ * window. A small picture's box has its size before the picture arrives, so nothing moves then.
+ */
+.palimtex-pictures[hidden],
+.palimtex-pictures > [hidden] {
+  display: none;
+}
+
+.palimtex-pictures {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.palimtex-picture-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.palimtex-picture-kept {
+  position: relative;
+}
+
+/* Two classes: over what a page says of all its buttons. */
+.palimtex-picture-row button.palimtex-picture {
+  box-sizing: border-box;
+  display: block;
+  width: 84px;
+  height: 63px;
+  padding: 2px;
+  overflow: hidden;
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border-radius: 4px;
+  background: var(--vscode-editor-background, #fff);
+  cursor: zoom-in;
+}
+
+button.palimtex-picture > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.palimtex-picture-row button.palimtex-picture:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, #0a84ff);
+  outline-offset: 1px;
+}
+
+.palimtex-picture-kept button.palimtex-picture-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border-radius: 50%;
+  background: var(--vscode-editorWidget-background, #fff);
+  color: var(--vscode-foreground, #333);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.palimtex-picture-note,
+.palimtex-picture-missing {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.palimtex-picture-problem {
+  font-size: 12px;
+  color: var(--vscode-errorForeground, #b3261e);
+}
+
+.palimtex-picture-over {
+  outline: 2px dashed var(--vscode-focusBorder, #0a84ff);
+  outline-offset: 2px;
+}
+
+.palimtex-picture-large {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.72);
+  cursor: zoom-out;
+}
+
+.palimtex-picture-large > img {
+  max-width: 100%;
+  max-height: calc(100% - 44px);
+  object-fit: contain;
+  background: #fff;
+  cursor: default;
+}
+
+.palimtex-picture-large > button {
+  padding: 4px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  cursor: pointer;
+}

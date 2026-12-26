@@ -3,11 +3,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
-import { machineDataDir } from '../util/this-computer.js';
+import { computerName, isSameComputer, machineDataDir } from '../util/this-computer.js';
 import type { Revision } from '../revisions/types.js';
 import { isActor } from './ids.js';
 import type { EventActor, HistoryFile, PalimtexEvent } from './index.js';
-import { codeOfStream, computerName, nameOnlyHere, ownCodes } from './writer.js';
+import { codeOfStream, nameOnlyHere, ownCodes } from './writer.js';
 
 /**
  * What the people of a paper are called. A name is a label: an entry is stored with the name of
@@ -429,6 +429,25 @@ export function readAsNamedNow(files: readonly HistoryFile[], root?: string): Re
   return { read, here };
 }
 
+/**
+ * Somebody that a file beside the history names, with the computer they were at (`computerName`):
+ * as what they wrote on it is read. As the file has it where that says no computer, or one that
+ * wrote nothing here.
+ */
+export function readAsAt(
+  computers: readonly HistoryComputer[],
+  { kind, name }: Pick<EventActor, 'kind' | 'name'>,
+  computer: string | undefined,
+): Pick<EventActor, 'kind' | 'name' | 'fromComputer'> {
+  const own =
+    computer === undefined
+      ? undefined
+      : computers.find(({ number }) => number !== undefined && isSameComputer(number, computer));
+  if (!own) return { kind, name };
+  const now = own.shown && own.names.includes(name) ? own.shown : told(name, own, computers);
+  return { kind, name: kind === 'human' ? now : name, fromComputer: own.key };
+}
+
 /** Never stored: which computer an entry is of, the file says that it is in. */
 export function withoutComputer<T>(value: T): T {
   if (!value || typeof value !== 'object') return value;
@@ -677,17 +696,19 @@ export function newlyNamed(
 
 /**
  * What has to be recorded before a person's entry: the name this computer writes under from now
- * on. Fails when it is another computer's: nothing is written under that.
+ * on. Fails when it is another computer's: nothing is written under that, but by what asked for
+ * the name when it began (`isNameAsked`).
  */
 export function namedBefore(
   root: string,
   actor: EventActor,
   files: readonly HistoryFile[],
+  { isNameAsked = false }: { isNameAsked?: boolean } = {},
 ): Named | undefined {
   if (actor.kind !== 'human') return undefined;
   const named = newlyNamed(root, files, actor.name);
   if (!named) return undefined;
-  const problem = nameProblemIn(root, files, actor.name);
+  const problem = isNameAsked ? undefined : nameProblemIn(root, files, actor.name);
   if (problem?.isTaken) throw NameError.taken(problem);
   return actor.name === nameHere(root) ? named : undefined;
 }

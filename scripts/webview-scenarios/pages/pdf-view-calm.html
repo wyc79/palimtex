@@ -412,6 +412,7 @@
           const said = () =>
             [...peek().querySelectorAll('.ptx-pdf-peek-who')].map((el) => el.textContent).join();
           check(said() === 'You', `who: ${said()}`);
+          checkNoNumbers(peek(), 'the bubble');
           check(/This is not done\./.test(peek().textContent), peek().textContent);
           check(!/Too wordy/.test(peek().textContent), 'all of it at once');
           const fold = () => peek().querySelector('button');

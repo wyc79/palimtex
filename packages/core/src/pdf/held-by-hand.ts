@@ -4,9 +4,11 @@ import {
   type ProjectedState,
   projectState,
   readEvents,
-  withEventLock,
+  readState,
 } from '../events/index.js';
+import { readAsAt } from '../events/names.js';
 import { listProjectRoots } from '../project/roots.js';
+import { ShownNames } from '../revisions/shown.js';
 import { CheckpointError, createCheckpoint } from '../snapshots/checkpoints.js';
 import {
   type Held,
@@ -23,6 +25,7 @@ import { rootStorageKey, toPosix } from '../util/paths.js';
 import { readManifestOf, setPdfBuildPinned, versionsOf, whyNotThere } from './archive.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
 import type { CleanupNotChecked } from './cleanup-checks.js';
+import { oneCleanup } from './cleanup-parts.js';
 import {
   type BroughtBack,
   type HeldTally,
@@ -55,6 +58,7 @@ export interface HeldItem {
   keptText?: { name: string; file: string };
   why: HeldWhy;
   removedAt: string;
+  /** What that person, or agent, is called now. */
   removedBy?: string;
   /** About how long it is still held, by this computer's count. */
   daysLeft: number;
@@ -70,17 +74,20 @@ export function listHeld(root: string): HeldItem[] {
   const absRoot = path.resolve(root);
   const held = readHeld(absRoot);
   if (held.bundles.length === 0) return [];
-  const state = projectState(readEvents(absRoot).events);
+  const state = readState(absRoot);
+  const names = new ShownNames(state);
   const left = daysLeft(absRoot, held);
   const from = (relPath: string) => {
     const [copy] = held.copies.get(relPath) ?? [];
     const lists = ({ list }: HeldBundle) => list?.things.find(({ path: at }) => at === relPath);
     const bundle = copy?.bundle ?? held.bundles.find(lists)!;
-    const by = bundle.list?.by.name;
+    const { by, computer } = bundle.list ?? {};
+    // Somebody else can have written the list.
+    const isNamed = typeof by?.name === 'string' && by.name !== '';
     return {
       why: lists(bundle)?.why ?? 'unused',
       removedAt: bundle.at,
-      ...(by ? { removedBy: by } : {}),
+      ...(isNamed ? { removedBy: names.who(readAsAt(state.computers, by, computer)) } : {}),
       daysLeft: left(bundle),
       ...(copy ? {} : { isOnItsWay: true as const }),
     };
@@ -186,6 +193,15 @@ export function putBackHeld(
   asked: { ids: readonly string[]; rootTex?: string } | 'all',
 ): PutBackResult {
   const absRoot = path.resolve(root);
+  // Begun by another program meanwhile, a cleanup would take away again what is not pinned yet.
+  return oneCleanup(absRoot, () => putBack(absRoot, actor, asked));
+}
+
+function putBack(
+  absRoot: string,
+  actor: EventActor,
+  asked: Parameters<typeof putBackHeld>[2],
+): PutBackResult {
   const items = listHeld(absRoot);
   const now = new Date().toISOString();
   if (asked === 'all') {
@@ -308,28 +324,24 @@ export function emptyHeld(
       ...saidHeldBack(heldBack),
     };
   }
-  return withEventLock(
-    absRoot,
-    () => {
-      const back = bringBack(absRoot, actor, { now });
-      const { notChecked, tally, bundles, heldBack } = deleteAll(absRoot, actor, now);
-      if (bundles.length > 0) {
-        try {
-          noteSaid(absRoot, actor, { said: 'empty', bundles, ...tally });
-        } catch {
-          // It is done, whether that can be written down or not.
-        }
+  return oneCleanup(absRoot, () => {
+    const back = bringBack(absRoot, actor, { now });
+    const { notChecked, tally, bundles, heldBack } = deleteAll(absRoot, actor, now);
+    if (bundles.length > 0) {
+      try {
+        noteSaid(absRoot, actor, { said: 'empty', bundles, ...tally });
+      } catch {
+        // It is done, whether that can be written down or not.
       }
-      return {
-        ...back,
-        deletedForGood: tally,
-        ...times,
-        ...(notChecked ? { notChecked } : {}),
-        ...saidHeldBack(heldBack),
-      };
-    },
-    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
-  );
+    }
+    return {
+      ...back,
+      deletedForGood: tally,
+      ...times,
+      ...(notChecked ? { notChecked } : {}),
+      ...saidHeldBack(heldBack),
+    };
+  });
 }
 
 function datesOf({ bundles }: Held): { from?: string; to?: string } {

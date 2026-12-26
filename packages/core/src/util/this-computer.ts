@@ -57,6 +57,7 @@ const NUMBERS = new Map<string, string>();
 /**
  * A number drawn at random for this computer when it is first asked for, and kept in its folder:
  * two computers can have one name. Undefined where none can be kept, as in an agent's sandbox.
+ * It stays there: what goes into a folder that others can have says {@link computerName}.
  */
 export function computerNumber(): string | undefined {
   try {
@@ -74,6 +75,33 @@ export function computerNumber(): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What this computer is called wherever others can read it: in the history, a lock, a list. */
+export function computerName(): string | undefined {
+  const number = computerNumber();
+  return number && sha256(number).slice(0, NAME_LENGTH);
+}
+
+const NAME_LENGTH = 12;
+/** As long as it was in the lists of the holding folder before. */
+const SHORT_NAME = /^[0-9a-f]{8}$/;
+
+/**
+ * Whether two such names are of one computer; one can be as it was written before 0.2 was
+ * released: only the beginning, in the lists of the holding folder.
+ */
+export const isSameComputer = (a: string, b: string): boolean =>
+  a === b || (SHORT_NAME.test(a) && b.startsWith(a)) || (SHORT_NAME.test(b) && a.startsWith(b));
+
+/**
+ * Whether what a file says of its computer is this one: also the number itself, as locks had it
+ * before. Undefined where this computer has no number to compare.
+ */
+export function isThisComputer(said: string): boolean | undefined {
+  const number = computerNumber();
+  if (number === undefined) return undefined;
+  return said === number || isSameComputer(said, computerName()!);
 }
 
 /** When this computer was started (ms); undefined where that may not be asked, as in a sandbox. */

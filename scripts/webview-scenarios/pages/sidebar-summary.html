@@ -133,7 +133,8 @@
           check(textOf(boxes()[0]) === SUMMARY_2, `text: ${textOf(boxes()[0])}`);
           const head = boxes()[0].querySelector('.ptx-sb-summary-head').textContent;
           check(head.includes('Summary of the agent’s changes'), head);
-          check(/review-agent · SEND-002 · 2 comments/.test(head), head);
+          check(/review-agent · Request 2 · 2 comments/.test(head), head);
+          checkNoNumbers(boxes()[0].querySelector('.ptx-sb-summary-head'), 'the summary’s head');
           const order = [...body.children].map((el) => el.className);
           check(
             order.indexOf('ptx-sb-summaries') < order.indexOf('ptx-sb-filters'),

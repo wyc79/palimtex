@@ -12,6 +12,7 @@ import {
 import { assertNameIsFree } from '../events/naming.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import {
+  ATTACHMENTS_DIR,
   BIB_PDFS_DIR,
   DEFAULT_RENDER_DIR,
   LEGACY_FILES_DIR,
@@ -34,6 +35,7 @@ const RESERVED_DIRS = [
   'palimtex/snapshots',
   'palimtex/staging',
   'palimtex/held',
+  ATTACHMENTS_DIR,
 ];
 export const JOURNAL_SCHEMA_VERSION = 1;
 /** Working folders older versions kept in palimtex/build (removed by tidying). */
@@ -166,7 +168,7 @@ export function normalizeRenderDir(root: string, renderDir: string): string {
   const rel = toPosix(path.relative(absRoot, resolved));
   if (rel === 'palimtex' || RESERVED_DIRS.some((reserved) => isInside(reserved, rel))) {
     throw new Error(
-      `Render folder ${rel} is reserved for PalimTeX; choose a folder not inside palimtex/build, state, history, snapshots, staging, or held.`,
+      `Render folder ${rel} is reserved for PalimTeX; choose a folder not inside palimtex/build, state, history, snapshots, staging, held, or attachments.`,
     );
   }
   if (isInside(BIB_PDFS_DIR, rel)) {

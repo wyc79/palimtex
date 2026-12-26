@@ -8,10 +8,11 @@ import {
   unplacedEntry,
 } from '../events/index.js';
 import { inReadingOrder } from '../events/order.js';
+import { type CommentPicture, picturesIn } from './picture-rules.js';
+import { replyIn } from './status.js';
 import type {
   AgentRequestItem,
   Comment,
-  CommentReply,
   CommentStatus,
   Revision,
   RevisionBatch,
@@ -41,7 +42,12 @@ interface ThreadEntryBase {
  * of its own (KF D49, D96).
  */
 export type ThreadEntry =
-  | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
+  | (ThreadEntryBase & {
+      kind: 'comment';
+      body: string;
+      quote?: string;
+      pictures?: CommentPicture[];
+    })
   | (ThreadEntryBase & {
       kind: 'reply';
       replyId: string;
@@ -49,6 +55,7 @@ export type ThreadEntry =
       ifApproved?: string;
       /** Other comments it may be on instead (`CommentReply.mayBeOn`). */
       mayBeOn?: string[];
+      pictures?: CommentPicture[];
     })
   /** What nothing says which of several things it is about: in the thread of each. */
   | (ThreadEntryBase & { kind: 'unplaced' } & Omit<UnplacedEntry, 'at' | 'actor'>)
@@ -83,6 +90,11 @@ const DECISIONS: Record<string, 'accepted' | 'rejected' | 'closed'> = {
   'revision.closed': 'closed',
 };
 const STATUS_EVENTS = new Set(['comment.status_changed', 'comment.reopened', 'comment.superseded']);
+
+const picturesOf = ({ pictures }: { pictures?: unknown }): { pictures?: CommentPicture[] } => {
+  const named = picturesIn(pictures);
+  return named ? { pictures: named } : {};
+};
 
 /** What a suggestion changes, place by place. */
 export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadChange[] {
@@ -134,9 +146,10 @@ export function buildCommentThreads(
         kind: 'comment',
         body: comment.body,
         ...(quote ? { quote } : {}),
+        ...picturesOf(comment),
       });
     } else if (event.type === 'comment.replied') {
-      const reply = p.reply as CommentReply | undefined;
+      const reply = replyIn(p.reply);
       if (typeof p.commentId !== 'string' || !reply) continue;
       push(p.commentId, {
         ...base,
@@ -146,6 +159,7 @@ export function buildCommentThreads(
         body: reply.body,
         ...(reply.ifApproved ? { ifApproved: reply.ifApproved } : {}),
         ...(event.unsure?.[p.commentId] ? { mayBeOn: event.unsure[p.commentId] } : {}),
+        ...picturesOf(reply),
       });
     } else if (event.type === 'comment.edited') {
       // Editing a comment changes its words, nothing more (KF D49).

@@ -7,6 +7,7 @@ import type {
   AgentRequestRecord,
   Comment,
   CommentAnnotationKind,
+  CommentReply,
   CommentStatus,
   Restores,
   Revision,
@@ -101,6 +102,13 @@ export function isSettledRevision(revision: { status: string } | undefined): boo
 /** Its change is already in the file: not a conflict, not in the Proposed text; close it. */
 export function isAlreadyApplied(revision: { status: string } | undefined): boolean {
   return revision?.status === 'already_applied';
+}
+
+/** A reply as an entry has it, which can come from anybody's folder; undefined for what is none. */
+export function replyIn(value: unknown): CommentReply | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as CommentReply)
+    : undefined;
 }
 
 export function isClosedComment(comment: { status: string } | undefined): boolean {

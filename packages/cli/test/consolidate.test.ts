@@ -614,6 +614,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     ['comments', 'list', '--round', 'R001'],
     ['comments', 'get', 'C001'],
     ['comments', 'thread', 'C001'],
+    ['comments', 'pictures', 'C001'],
     ['requests', 'show', 'SEND-001'],
     ['revisions', 'list', '--batch', 'BATCH-001'],
     ['revisions', 'show', 'REV-001'],

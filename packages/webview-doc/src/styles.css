@@ -1,4 +1,5 @@
 @import './change-colors.css';
+@import './pictures.css';
 
 :root {
   color-scheme: light dark;
@@ -912,6 +913,15 @@ html,
   border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
   border-radius: 4px;
   padding: 4px 6px;
+}
+
+/* To-do with its type, and Add Picture… at the end of the line. */
+.palimtex-popover-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .palimtex-popover-preview {

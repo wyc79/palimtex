@@ -26,6 +26,8 @@ import {
   setProjectRoots,
   sha256,
 } from '@palimtex/core';
+import { createBuildJobDir } from '../src/project/scratch.js';
+import { computerName } from '../src/util/this-computer.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const ACTOR = { kind: 'human' as const, name: 'reviewer' };
@@ -121,11 +123,13 @@ function deadPid(): number {
   return spawnSync(process.execPath, ['-e', '']).pid!;
 }
 
-function marker(dir: string, pid: number): void {
+/** As a build of this computer says whose the folder is; `before02`: as versions before 0.2 did. */
+function marker(dir: string, pid: number, { before02 = false } = {}): void {
   fs.mkdirSync(dir, { recursive: true });
+  const computer = before02 ? { host: os.hostname() } : { computer: computerName() };
   fs.writeFileSync(
     path.join(dir, '.palimtex-job.json'),
-    JSON.stringify({ pid, host: os.hostname(), startedAt: new Date().toISOString() }),
+    JSON.stringify({ pid, ...computer, startedAt: new Date().toISOString() }),
   );
 }
 
@@ -289,6 +293,14 @@ describe('D3 "palimtex/build/ held 606 MB in 48 work folders": builds leave noth
 });
 
 describe('D3: archive cleanup removes scratch folders that builds left behind', () => {
+  it('a build’s folder says which computer it is of as the history does, and names nobody', () => {
+    const job = createBuildJobDir(localProject());
+    const text = fs.readFileSync(path.join(job, '.palimtex-job.json'), 'utf8');
+    expect(JSON.parse(text)).toMatchObject({ pid: process.pid, computer: computerName() });
+    expect(text).not.toContain(os.hostname());
+    expect(text).not.toContain(os.userInfo().username);
+  });
+
   it('v8: stopped builds and older layouts are removed and measured; folders in use stay', () => {
     const dir = localProject();
     const work = path.join(dir, 'palimtex', 'build', 'work');
@@ -299,7 +311,7 @@ describe('D3: archive cleanup removes scratch folders that builds left behind', 
     age(legacy, stale);
     // A build whose process stopped (the stuck renders).
     const stopped = path.join(work, 'b2222222-2222-4222-8222-222222222222');
-    marker(stopped, deadPid());
+    marker(stopped, deadPid(), { before02: true });
     writeFile(path.join(stopped, 'proposed', 'main.tex'), 500);
     // A build running in this process, and an older version's build started a minute ago.
     const running = path.join(work, 'c3333333-3333-4333-8333-333333333333');

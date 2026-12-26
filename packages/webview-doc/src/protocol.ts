@@ -1,6 +1,7 @@
 import type {
   AssetOp,
   Comment,
+  CommentPicture,
   LatexProjectIndex,
   OutlineFile,
   OutlineHeading,
@@ -10,6 +11,7 @@ import type {
   Writer,
 } from '@palimtex/core';
 import type { CommentDraft, SourceDraftAnchor } from './comment-box.js';
+import type { PictureAddMessage, PictureAnswer, PictureOpenMessage } from './pictures.js';
 
 export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
@@ -69,6 +71,7 @@ export interface LitPlace {
 }
 
 export type HostToWebviewMessage =
+  | PictureAnswer
   | {
       type: 'document.load';
       relPath: string;
@@ -202,6 +205,8 @@ export type HostToWebviewMessage =
 export type WebviewToHostMessage =
   | { type: 'ready' }
   | DocDraftsToHostMessage
+  | PictureAddMessage
+  | PictureOpenMessage
   | { type: 'mode.changed'; mode: EditorMode }
   | { type: 'viewMode.changed'; viewMode: ViewMode }
   /** Edits of the file itself (Editing), each made on the text as the one before left it. */
@@ -238,6 +243,8 @@ export type WebviewToHostMessage =
        * the host was busy adds no second comment (KF D8).
        */
       requestId?: string;
+      /** The box's pictures, which the host keeps with the drafts (`picture.add`). */
+      pictures?: readonly CommentPicture[];
     }
   /**
    * Ask, which only the desktop app's view offers: its Agent tab opens with these words attached.
@@ -253,6 +260,8 @@ export type WebviewToHostMessage =
       words: string;
       suggested?: boolean;
       question?: string;
+      /** Those added in the box go along with the question. */
+      pictures?: readonly CommentPicture[];
     }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
   | { type: 'comment.dictate' }

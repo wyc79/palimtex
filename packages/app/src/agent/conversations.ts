@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { picturesIn, type CommentPicture } from '@palimtex/core';
 import {
   messageLine,
   type AgentConversationDto,
@@ -120,6 +121,14 @@ export class Conversation {
   }
 }
 
+/** What of a conversation has pictures: its messages that were sent. */
+export const picturesSentIn = ({
+  items,
+}: Pick<Conversation, 'items'>): { pictures?: CommentPicture[] }[] =>
+  items.flatMap((item) =>
+    item.kind === 'person' ? [{ pictures: picturesIn(item.pictures) }] : [],
+  );
+
 export class ConversationStore {
   private readonly folder: string;
   private readonly waitingFile: string;
@@ -158,6 +167,21 @@ export class ConversationStore {
       if (conversation) return conversation;
     }
     return undefined;
+  }
+
+  /**
+   * Those of these pictures' files that no conversation has. Looked for in each as it is written,
+   * so that one cut short counts too; throws when one cannot be read.
+   */
+  notIn(pictures: readonly string[]): string[] {
+    let left = [...pictures];
+    const isThere = fs.statSync(this.folder, { throwIfNoEntry: false }) !== undefined;
+    for (const name of isThere ? fs.readdirSync(this.folder) : []) {
+      if (left.length === 0) break;
+      const text = fs.readFileSync(path.join(this.folder, name), 'utf8');
+      left = left.filter((picture) => !text.includes(path.parse(picture).name));
+    }
+    return left;
   }
 
   open(id: string): Conversation | undefined {

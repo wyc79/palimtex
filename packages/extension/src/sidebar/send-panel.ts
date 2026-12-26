@@ -1,3 +1,6 @@
+import type { CommentPicture } from '@palimtex/core';
+import { plural } from '@palimtex/core/browser';
+import type { PictureTray } from '@palimtex/webview-doc';
 import { formatWords } from './format-card.js';
 import type {
   SendDestination,
@@ -15,6 +18,8 @@ export interface SendPanelState {
   /** Items the person left out (`C003`, or `C003:R002` for a reply). */
   unticked: Set<string>;
   note: string;
+  /** Those that go with the note. */
+  pictures: readonly CommentPicture[];
   /** Where it can go, the usual one first (KF D128). */
   destinations: readonly SendDestination[];
   /** Where this send goes. */
@@ -150,6 +155,8 @@ export interface SendPanelHandlers {
   changed(): void;
   send(items: SidebarUnsentItem[], checks: string[], button: HTMLButtonElement): void;
   cancel(): void;
+  /** What shows and takes the note's pictures in its box, known by `key`. */
+  tray(box: HTMLElement, key: string): PictureTray;
   /** Send is waiting for the host. */
   waiting: boolean;
 }
@@ -166,6 +173,9 @@ export function renderSendPanel(
   handlers: SendPanelHandlers,
 ): HTMLElement {
   const nameOf = (id: string) => snapshot.shown[id] ?? id;
+  /** What someone wrote, and how many pictures go with it. */
+  const itemWords = ({ body, attached }: SidebarUnsentItem) =>
+    attached ? `${excerpt(body)} · ${plural(attached, 'picture')}` : excerpt(body);
   const box = document.createElement('div');
   box.className = 'ptx-sb-send';
 
@@ -242,7 +252,7 @@ export function renderSendPanel(
     block.dataset.commentId = commentId;
     const own = group.find((item) => !item.replyId);
     if (own) {
-      block.appendChild(tick(own, `${nameOf(commentId)}: ${excerpt(own.body)}`));
+      block.appendChild(tick(own, `${nameOf(commentId)}: ${itemWords(own)}`));
     } else {
       // Only replies are new: the comment they answer, for context.
       const context = document.createElement('div');
@@ -252,7 +262,7 @@ export function renderSendPanel(
       block.appendChild(context);
     }
     for (const reply of group.filter((item) => item.replyId)) {
-      block.appendChild(tick(reply, `Reply · ${reply.author}: ${excerpt(reply.body)}`));
+      block.appendChild(tick(reply, `Reply · ${reply.author}: ${itemWords(reply)}`));
     }
     return block;
   });
@@ -315,7 +325,8 @@ export function renderSendPanel(
   note.addEventListener('input', () => {
     panel.note = note.value;
   });
-  noteBox.appendChild(note);
+  const tray = handlers.tray(noteBox, 'send:note');
+  noteBox.append(note, tray.element);
   box.appendChild(noteBox);
 
   if (panel.destinations.length > 0) box.appendChild(destinationChoice(panel, handlers.changed));
@@ -329,12 +340,14 @@ export function renderSendPanel(
   send.textContent = `Send ${count}`;
   send.disabled = count === 0 || handlers.waiting;
   send.addEventListener('click', () =>
-    handlers.send(chosenSendItems(snapshot, panel), chosenChecks(snapshot, panel), send),
+    tray.whenReady(() =>
+      handlers.send(chosenSendItems(snapshot, panel), chosenChecks(snapshot, panel), send),
+    ),
   );
   const cancel = document.createElement('button');
   cancel.textContent = 'Cancel';
   cancel.addEventListener('click', () => handlers.cancel());
-  actions.append(send, cancel);
+  actions.append(send, cancel, tray.button);
   box.appendChild(actions);
   return box;
 }

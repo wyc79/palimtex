@@ -4,6 +4,7 @@ import {
   type AnchorCurrent,
   type BatchConflict,
   type Comment,
+  type CommentPicture,
   type ContentsEntry,
   type FormatChange,
   type PalimtexEvent,
@@ -17,6 +18,7 @@ import {
   type ThreadEntry,
   type UnsavedTexts,
   type VerifyReport,
+  ATTACHMENTS_DIR,
   TODO_TYPES,
   TODO_TYPE_LABELS,
   picturesNamedIn,
@@ -69,6 +71,9 @@ import {
   isClosedComment,
   isHighlightComment,
   isSettledRevision,
+  pictureFile,
+  pictureFileName,
+  pictureLabel,
   searchHistory,
   selectCommentsForPdf,
   unsentAgentItems,
@@ -77,7 +82,11 @@ import {
   whereChangeIs,
   whereNow,
 } from '@palimtex/core';
-import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
+import {
+  type PictureView,
+  type RevisionCardModel,
+  buildRevisionCards,
+} from '@palimtex/webview-doc';
 import type {
   SidebarBatchItem,
   SidebarCheck,
@@ -211,6 +220,8 @@ interface CardPlacement {
   threadOf?: (
     c: Comment,
   ) => Pick<SidebarCommentItem, 'thread' | 'unsentCount' | 'sendState' | 'lastRequestId'>;
+  /** The pictures that go with its words, with their files. */
+  attachedOf?: (c: Comment) => PictureView[] | undefined;
 }
 
 /**
@@ -265,6 +276,29 @@ function anchorBadge(
   }
 }
 
+/** The pictures of every card. */
+export const picturesShown = ({
+  openComments,
+  historicalComments,
+}: SidebarSnapshot): PictureView[] =>
+  [...openComments, ...historicalComments].flatMap((c) =>
+    [c, ...(c.thread ?? [])].flatMap(({ attached }) => attached ?? []),
+  );
+
+/** An entry's pictures as a card shows them. */
+function pictureViews(
+  projectRoot: string,
+  pictures: readonly CommentPicture[] | undefined,
+): PictureView[] | undefined {
+  return pictures?.map((picture, index) => ({
+    picture,
+    label: pictureLabel(pictures, index),
+    ...(pictureFile(projectRoot, picture)
+      ? { file: `${ATTACHMENTS_DIR}/${pictureFileName(picture)}` }
+      : {}),
+  }));
+}
+
 /** What nothing says of which of several things it was done to, each in a sentence. */
 const doubtsOf = (
   thing: { unplaced?: UnplacedEntry[] },
@@ -295,6 +329,7 @@ function toSidebarComment(
   const suggestedTodoType = suggestedTodoTypeOf(c);
   const anchorCandidates = placement.candidatesOf?.(c) ?? [];
   const formerly = describeFormerNumber(c.commentId, c.mergedFrom);
+  const attached = placement.attachedOf?.(c);
   return {
     commentId: c.commentId,
     ...(formerly ? { formerly } : {}),
@@ -344,6 +379,7 @@ function toSidebarComment(
         }
       : {}),
     ...(suggestedTodoType ? { suggestedTodoType } : {}),
+    ...(attached ? { attached } : {}),
     ...placement.threadOf?.(c),
   };
 }
@@ -945,12 +981,14 @@ export function buildSidebarSnapshot(
   for (const item of unsent) {
     unsentCount.set(item.commentId, (unsentCount.get(item.commentId) ?? 0) + 1);
   }
+  const attachedTo = (pictures: readonly CommentPicture[] | undefined) =>
+    pictureViews(projectRoot, pictures);
   const threadOf = (c: Comment) => {
     const entries: readonly ThreadEntry[] = threads.get(c.commentId) ?? [];
     const count = unsentCount.get(c.commentId) ?? 0;
     const said = count === 0 ? agentSaidOn(c, entries, state) : undefined;
     const told = new Set<FormatChange>();
-    const thread = sidebarThread(c, entries, state, names).flatMap((entry) => {
+    const thread = sidebarThread(c, entries, state, names, attachedTo).flatMap((entry) => {
       // What is on one card is one entry too, that card's, whichever parts of it answer this.
       const format = entry.kind === 'proposed' && formatOf.get(entry.revisionId ?? '');
       if (!format) return [entry];
@@ -1016,6 +1054,7 @@ export function buildSidebarSnapshot(
     },
     candidatesOf: anchorCandidatesOf(projectRoot, opts.readText),
     threadOf,
+    attachedOf: ({ pictures }) => attachedTo(pictures),
   };
   const toItem = (c: Comment) => {
     const { follows, ...item } = toSidebarComment(c, placement, names);
