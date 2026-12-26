@@ -849,13 +849,15 @@ export function buildSidebarSnapshot(
     const entries: readonly ThreadEntry[] = threads.get(c.commentId) ?? [];
     const count = unsentCount.get(c.commentId) ?? 0;
     const said = count === 0 ? agentSaidOn(c, entries, state) : undefined;
+    const told = new Set<FormatChange>();
     const thread = sidebarThread(c, entries, state).flatMap((entry) => {
-      // What is on one card is one entry too.
+      // What is on one card is one entry too, that card's, whichever parts of it answer this.
       const format = entry.kind === 'proposed' && formatOf.get(entry.revisionId ?? '');
       if (!format) return [entry];
-      if (isOnAnother(entry.revisionId!)) return [];
+      if (told.has(format)) return [];
+      told.add(format);
       const text = [...format.what, format.explanation].filter(Boolean).join('\n');
-      return [{ ...entry, text, changes: [] }];
+      return [{ ...entry, revisionId: format.revisionIds[0], text, changes: [] }];
     });
     if (said?.kind === 'waits' && said.ifApproved) {
       const last = thread.find((entry) => entry.entryId === said.entryId);

@@ -21,6 +21,7 @@ import {
   ReviewError,
   type SessionRecord,
   assertMayReplace,
+  ownWaitingIn,
   readCurrentState,
   refuseAddedNoteMarkers,
   refuseSameWords,
@@ -34,7 +35,7 @@ import {
   paperTextTest,
   textChange,
 } from '../revisions/letters.js';
-import { formatApart } from '../revisions/format-changes.js';
+import { formatApart, formatGroupOf } from '../revisions/format-changes.js';
 import { changedMiddle, diffLinesInTime } from '../source/line-diff.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
@@ -851,8 +852,9 @@ export function captureSession(
       ...new Set([...commentIds, ...(opts.notes?.[rel]?.commentIds ?? [])]),
     ];
 
-    // Link incremental captures on the same file to the latest prior pending revision from this session.
-    const priorPendingByFile = new Map<string, string>();
+    // A later step is written on the text after every earlier one of this session: it needs all of
+    // those that wait on its file (a file's format and its words are two).
+    const priorPendingByFile = new Map<string, Set<string>>();
     for (const prevBatchId of session.capturedBatchIds) {
       const prevBatch = state.batches.get(prevBatchId);
       if (!prevBatch) continue;
@@ -860,7 +862,8 @@ export function captureSession(
         const prevRev = state.revisions.get(prevRevId);
         if (!prevRev || prevRev.status !== 'pending') continue;
         for (const op of prevRev.sourceOps) {
-          priorPendingByFile.set(op.relPath, prevRev.revisionId);
+          const prior = priorPendingByFile.get(op.relPath) ?? new Set();
+          priorPendingByFile.set(op.relPath, prior.add(prevRev.revisionId));
         }
       }
     }
@@ -874,7 +877,13 @@ export function captureSession(
     const looseNew = unattachedAssets.filter((aop) => aop.kind === 'import_new');
     // Another format of the paper is one change, apart from what is written in it: a picture its
     // class or style names goes with it.
-    const apart = formatApart(batchId, opsByFile, textAt);
+    const apart = formatApart(
+      batchId,
+      opsByFile,
+      textAt,
+      () => Object.keys(baseline.textSnapshots),
+      formatGroupOf(ownWaitingIn(state, actor, roundId, replaces)),
+    );
     const setting = [...(apart?.files.values() ?? [])];
     const isOfFormat =
       apart !== undefined &&
@@ -891,7 +900,7 @@ export function captureSession(
     for (const [rel, allOps] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       const { format = [], words = allOps } = apart?.files.get(rel) ?? {};
       const attachedAssets = assetsByFile.get(rel) ?? [];
-      const priorDep = priorPendingByFile.get(rel);
+      const priorDeps = [...(priorPendingByFile.get(rel) ?? [])];
       for (const [ops, assetOps, inGroup, why] of [
         [format, [], apart?.groupId, instruction ?? 'Sets the paper in another format.'],
         [words, attachedAssets, wordsGroup, describeFileChange(rel, words, attachedAssets)],
@@ -903,7 +912,7 @@ export function captureSession(
           roundId,
           ...(inGroup ? { groupId: inGroup } : {}),
           commentIds: linksFor(rel),
-          dependsOnRevisionIds: priorDep ? [priorDep] : [],
+          dependsOnRevisionIds: priorDeps,
           sourceOps: [...ops],
           assetOps: [...assetOps],
           status: 'pending',

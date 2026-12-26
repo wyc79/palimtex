@@ -1168,6 +1168,34 @@ They are old \\cite{ward2019}, and loud.
     expect(comment!.thread![0]!.text).toContain('Template: article to harbour');
   });
 
+  it('a comment that only a later part of it answers still has the answer, decided for all of it', () => {
+    const { dir, snapshot, first, second } = suggested();
+    const { commentId } = createComment(dir, human, {
+      body: 'And its margins?',
+      anchor: { relPath: 'main.tex', from: 24, to: 40 },
+    });
+    const from = PAPER.indexOf('\\begin');
+    const margins = makeOp(PAPER, 'main.tex', from, from, '\\geometry{margin=2cm}\n', 'insert');
+    const [later] = proposeRevisions(dir, agent, {
+      revisions: [{ sourceOps: [margins], explanation: 'Its margins.', commentIds: [commentId] }],
+    }).revisions;
+    const comment = () => snapshot().openComments.find((c) => c.commentId === commentId)!;
+    expect(comment().status).toBe('proposed');
+    const [entry, ...others] = comment().thread!;
+    expect(others).toEqual([]);
+    // Its Accept and Reject are the card's: all of the format change.
+    expect(entry).toMatchObject({
+      kind: 'proposed',
+      revisionId: first,
+      canDecide: true,
+      changes: [],
+    });
+    expect(entry!.text).toContain('Settings of \\geometry: none to margin=2cm');
+    const card = snapshot().pendingBatches[0]!.revisions[0]!;
+    expect(card.format!.revisionIds).toEqual([first, second, later!.revisionId]);
+    expect(card.commentIds).toContain(commentId);
+  });
+
   it('rejecting all rejects its other parts too, also those of another round of suggestions', async () => {
     const { dir, first, words, second, cards } = suggested();
     const from = PAPER.indexOf('\\begin');

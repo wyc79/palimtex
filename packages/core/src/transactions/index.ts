@@ -32,7 +32,7 @@ import {
 import { assertLettersKept } from '../revisions/letters.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
-import { type SourceOp, transformOp } from '../source/ops.js';
+import { type SourceOp, transformOp, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -417,12 +417,21 @@ function carryOtherRevisions(
       });
       continue;
     }
+    // Written on the text after one accepted just now: only what came after that text moves it.
+    const isAfter = rev.dependsOnRevisionIds.some((id) => acceptedIds.has(id));
+    const stepsSince = (op: SourceOp): readonly PatchStep[] => {
+      const steps = stepsByFile.get(toPosix(op.relPath)) ?? [];
+      const on = steps
+        .map((step) => isAfter && validateOp(step.textAfter, op).ok)
+        .lastIndexOf(true);
+      return steps.slice(on + 1);
+    };
     let reason: string | undefined;
     const carried: SourceOp[] = [];
     for (const op of rev.sourceOps) {
       const rel = toPosix(op.relPath);
       let current: SourceOp | undefined = op;
-      for (const step of stepsByFile.get(rel) ?? []) {
+      for (const step of stepsSince(op)) {
         current = current && transformOp(current, step.ops, step.textAfter);
       }
       if (!current) {

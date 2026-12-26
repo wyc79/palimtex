@@ -5142,6 +5142,22 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
     data(propose(dir, 'helper', [{ original: 'put in by hand', replacement: 'typed' }]));
   });
 
+  it('v13: one whose own words are gone from the paper holds none: not those now in its old place', () => {
+    const dir = paper();
+    const at = fs.readFileSync(path.join(dir, FINDINGS), 'utf8').indexOf('the slowest station');
+    const tides = Array.from({ length: at }, (_, day) => `Tide ${day} was low.`);
+    const first = tides.join(' ');
+    edit(dir, FINDINGS, (text) => `${first}\n\n${text.replace('the slowest station', 'a queue')}`);
+    // Words of another paragraph, where the old suggestion was in the file before.
+    const original = first.slice(at - 10, at + 30);
+    data(
+      propose(dir, 'helper', [
+        { original, replacement: 'other words', before: first.slice(at - 50, at - 10) },
+      ]),
+    );
+    expect(readCurrentState(dir).revisions.size).toBe(2);
+  });
+
   it('v4: on a person’s words, or another agent’s, it may wait beside theirs', () => {
     const dir = paper();
     const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');

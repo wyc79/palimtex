@@ -49,7 +49,7 @@ import {
   writersOf,
   writtenEdits,
 } from './writers.js';
-import { tieFormatChanges } from './format-changes.js';
+import { formatGroupOf, paperFilesOf, tieFormatChanges } from './format-changes.js';
 import { readDecisionRule } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
@@ -1534,14 +1534,8 @@ function buildProposedDrafts(
   };
   noteWriters(root, state, actor, { batch, revisions }, replaces);
   if (actor.kind === 'agent') {
-    const waiting = [...state.revisions.values()].filter(
-      (rev) =>
-        isProposedRevision(rev) &&
-        rev.roundId === roundId &&
-        !replaces.includes(rev.revisionId) &&
-        state.batches.get(rev.batchId)?.provenance.author === actor.name,
-    );
-    tieFormatChanges(batchId, revisions, waiting, textReader(root));
+    const waiting = ownWaitingIn(state, actor, roundId, replaces);
+    tieFormatChanges(batchId, revisions, waiting, textReader(root), paperFilesOf(root));
   }
 
   const drafts: EventDraft[] = [
@@ -1559,6 +1553,25 @@ function buildProposedDrafts(
 
   batch.revisionIds = revisions.map((r) => r.revisionId);
   return { batch, revisions, drafts };
+}
+
+/** An agent's own suggestions that wait in a round, those a person has edited since too. */
+export function ownWaitingIn(
+  state: ProjectedState,
+  agent: EventActor,
+  roundId: string | undefined,
+  replaces: readonly string[],
+): Revision[] {
+  return [...state.revisions.values()].filter((rev) => {
+    const { author, agentName } = state.batches.get(rev.batchId)?.provenance ?? {};
+    const isOwn = author === agent.name || agentName === agent.name;
+    return (
+      isOwn &&
+      isProposedRevision(rev) &&
+      rev.roundId === roundId &&
+      !replaces.includes(rev.revisionId)
+    );
+  });
 }
 
 /**
@@ -1608,8 +1621,9 @@ function noteWriters(
 }
 
 /**
- * What a person's change of suggestions that wait keeps of them: the comments they answer, and why
- * they were made, in an agent's words or a person's note.
+ * What a person's change of suggestions that wait keeps of them: the comments they answer, why
+ * they were made, in an agent's words or a person's note, and that one is a part of a format change,
+ * none of which is accepted alone.
  */
 function keptOf(
   state: ProjectedState,
@@ -1623,8 +1637,10 @@ function keptOf(
   });
   const why = [...new Set(said.map((rev) => rev.explanation).filter(Boolean))].join(' ');
   const noteBy = item.noteBy ?? said.find((rev) => rev.noteBy)?.noteBy;
+  const groupId = item.groupId ?? formatGroupOf(old);
   return {
     ...item,
+    ...(groupId ? { groupId } : {}),
     commentIds: [...new Set([...(item.commentIds ?? []), ...old.flatMap((rev) => rev.commentIds)])],
     citedHistoryIds: [
       ...new Set([...(item.citedHistoryIds ?? []), ...old.flatMap((rev) => rev.citedHistoryIds)]),
@@ -1681,14 +1697,9 @@ export function ownSuggestionsOn(
       if (!isChangingRevision(rev)) return false;
       if (state.batches.get(rev.batchId)?.provenance.author !== author) return false;
       if (!rev.sourceOps.some((op) => files.has(toPosix(op.relPath)))) return false;
+      // One whose words are gone, or are only there after another's, holds none of these.
       const fit = fitRevisionOps(rev.sourceOps, textOf);
-      if ('applied' in fit) return false;
-      // One that builds on another is written against the text after that one.
-      const isOnFile = !rev.dependsOnRevisionIds.some((id) =>
-        isChangingRevision(state.revisions.get(id)),
-      );
-      const waiting = 'ops' in fit ? fit.ops : isOnFile ? rev.sourceOps : [];
-      return waiting.some((op) => ops.some((other) => isSameWords(op, other)));
+      return 'ops' in fit && fit.ops.some((op) => ops.some((other) => isSameWords(op, other)));
     })
     .map((rev) => rev.revisionId);
 }

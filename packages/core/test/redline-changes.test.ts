@@ -403,6 +403,25 @@ describe('applyRevisionOps: the one way suggestions are applied to a file', () =
     expect(out.steps.map((step) => step.textAfter)).toEqual([between, out.text]);
   });
 
+  it('puts one written on the same text as an earlier one where that one moved it', () => {
+    // Two of one step, and a third written on the text after both.
+    const first = rev('R1', replace(text, 'Alpha', 'Alphabet'));
+    const beside = rev('R2', replace(text, 'gamma', 'gammas'));
+    const between = 'Alphabet beta gammas delta.\n';
+    const later = rev('R3', replace(between, 'delta', 'epsilon'));
+    const out = applyRevisionOps(text, [first, beside, later], opsOf, { onFailure: 'stop' });
+    expect(out.failures).toEqual([]);
+    expect(out.text).toBe('Alphabet beta gammas epsilon.\n');
+    expect(out.steps.map((step) => step.textAfter)).toEqual([
+      'Alphabet beta gamma delta.\n',
+      between,
+      out.text,
+    ]);
+    // On the same words, only the first of them can be.
+    const same = rev('R4', replace(text, 'Alpha', 'Beta'));
+    expect(applyRevisionOps(text, [first, same], opsOf).failures).toHaveLength(1);
+  });
+
   it('leaves out a suggestion that no longer applies and applies the rest', () => {
     const out = applyRevisionOps(text, [stale, fits], opsOf);
     expect(out.text).toBe('Alpha beta gamma epsilon.\n');
