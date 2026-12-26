@@ -27,6 +27,7 @@ import {
   type MessageBoxParams,
   type TexDownload,
 } from '../shared/protocol.js';
+import { SAVING_SETTING } from '../shared/saving.js';
 import { SIDE_TABS_SETTING } from '../shared/side-tabs.js';
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
@@ -331,6 +332,7 @@ function registerIpc(): void {
     home: app.getPath('home'),
     newPapersIn: newPapersIn(),
     sideTabs: savedSetting(settingsFile(), SIDE_TABS_SETTING),
+    saving: savedSetting(settingsFile(), SAVING_SETTING),
   }));
   ipcMain.handle(IpcChannels.texNotice, (): TexDownload | undefined => {
     if (!texToInstall || texNoticeGiven) return undefined;

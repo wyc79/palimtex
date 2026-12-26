@@ -620,6 +620,33 @@
         check(chosen() === 'review,todos,threads off,agent', chosen());
       });
 
+      // 0.2 plan, "Saving by itself": a Saving section for the desktop app.
+      scenario(
+        'Saving v1: the desktop app’s choice to save by itself, and the minutes, which only count while it is on',
+        async () => {
+          const section = () =>
+            [...app.querySelectorAll('section')].find(
+              (one) => one.querySelector('h2').textContent === 'Saving',
+            );
+          const box = () => section().querySelector('input[type="checkbox"]');
+          const minutes = () => section().querySelector('input[type="number"]');
+          const sent = () => JSON.stringify(posted('settings.saving').at(-1)?.saving);
+          clearPosted();
+          show(baseState());
+          check(!section(), 'a Saving section in VS Code');
+          show({ ...baseState(), saving: { on: true, minutes: 1 } });
+          check(box().checked && minutes().value === '1' && !minutes().disabled, 'not as saved');
+          check(/Undo still takes it back/.test(section().innerText), section().innerText);
+          change(minutes(), '5');
+          check(sent() === '{"on":true,"minutes":5}', sent());
+          show({ ...baseState(), saving: { on: true, minutes: 5 } });
+          section().querySelector('label.ptx-toggle').click();
+          check(sent() === '{"on":false,"minutes":5}', sent());
+          show({ ...baseState(), saving: { on: false, minutes: 5 } });
+          check(!box().checked && minutes().disabled, 'the minutes can be set while it is off');
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

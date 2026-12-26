@@ -256,6 +256,8 @@ export class WebviewService {
     { provider: WebviewViewProvider; options: WebviewPanelOptions }
   >();
   private readonly resolvedViews = new Map<string, WebviewViewImpl>();
+  /** What a view sent, and when the extension is done with it. */
+  readonly onDidSend = new EventEmitter<{ message: unknown; handled: Promise<unknown> }>();
 
   createPanel(
     viewType: string,
@@ -324,7 +326,9 @@ export class WebviewService {
   }
 
   message(id: string, message: unknown): void {
-    (this.panels.get(id)?.webview ?? this.views.get(id)?.webview)?.messages.fire(message);
+    const webview = this.panels.get(id)?.webview ?? this.views.get(id)?.webview;
+    const handled = Promise.allSettled(webview?.messages.fire(message) ?? []);
+    this.onDidSend.fire({ message, handled });
   }
 
   closed(id: string): void {

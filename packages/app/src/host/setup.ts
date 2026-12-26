@@ -34,12 +34,14 @@ import {
   type WhoseText,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { SAVING_SETTING, savingChoice } from '../shared/saving.js';
 import { SIDE_TABS_SETTING, sideTabRows, sideTabs } from '../shared/side-tabs.js';
 import { movePlace } from '../shared/text-edits.js';
 import { PaperReader, folderReader, listedDocuments } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
 import { isOtherTextKept, keepOtherText } from './other-text.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
+import { SavingByItself } from './saving-by-itself.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
 import { DocumentRegistry, NotSavedError } from './vscode/documents.js';
@@ -66,6 +68,7 @@ export interface HostSetup {
   api: Record<string, unknown>;
   contributions: Contributions;
   manifest: Record<string, unknown>;
+  savingByItself: SavingByItself;
 }
 
 /** Build the services and the `vscode` module for one window's host. */
@@ -128,7 +131,42 @@ export function setUpHost(
     if (event.affectsConfiguration(SIDE_TABS_SETTING))
       workbench.notify(WorkbenchMethods.sideTabs, sideTabs(savedTabs()));
   });
-  return { services, api, contributions, manifest };
+  const savingByItself = setUpSaving(services, workbench);
+  return { services, api, contributions, manifest, savingByItself };
+}
+
+/**
+ * Saving by itself, told where the person goes and which suggestions are being stored. Whether and
+ * how often it saves is theirs, never a project's: the Settings page asks for it and sets it, and
+ * every open window hears of a change.
+ */
+function setUpSaving(
+  { commands, configuration, documents, webviews }: ApiServices,
+  workbench: RpcEndpoint,
+): SavingByItself {
+  const choice = () => savingChoice(configuration.inspect(SAVING_SETTING).globalValue);
+  const savingByItself = new SavingByItself(documents, (words) => tellOnce('warning', words));
+  savingByItself.set(choice());
+  commands.registerBuiltin('palimtex.app.saving', choice);
+  commands.registerBuiltin('palimtex.app.setSaving', (saving) =>
+    configuration.update(SAVING_SETTING, savingChoice(saving), ConfigurationTarget.Global),
+  );
+  configuration.onDidChange.event((event) => {
+    if (!event.affectsConfiguration(SAVING_SETTING)) return;
+    savingByItself.set(choice());
+    workbench.notify(WorkbenchMethods.saving, choice());
+  });
+  workbench.on(HostMethods.movedOn, () => savingByItself.movedOn());
+  workbench.handle(HostMethods.docSaveByItself, (p: { uri: UriDto }) => {
+    const doc = documents.get(uriFromDto(p.uri));
+    return doc ? savingByItself.save(doc) : false;
+  });
+  webviews.onDidSend.event(({ message, handled }) => {
+    const { type } = (message ?? {}) as { type?: unknown };
+    if (typeof type === 'string' && type.startsWith('suggest.'))
+      savingByItself.whileStoring(handled);
+  });
+  return savingByItself;
 }
 
 const toldNow = new Set<string>();

@@ -373,11 +373,15 @@ export const HostMethods = {
   docAttach: 'doc.attach',
   docPush: 'doc.push',
   docSave: 'doc.save',
+  /** Save a file as saving by itself does (`{ uri }`); answered with whether it has the text. */
+  docSaveByItself: 'doc.saveByItself',
   /** One of `AgentCalls`, by name with its arguments. */
   agentCall: 'agent.call',
   // workbench → host notifications
   tabsChanged: 'tabs.changed',
   editorSelection: 'editor.selection',
+  /** The person went somewhere else: a click, another view, another window. */
+  movedOn: 'editor.movedOn',
   webviewMessage: 'webview.message',
   webviewClosed: 'webview.closed',
   webviewViewState: 'webview.viewState',
@@ -429,6 +433,8 @@ export const WorkbenchMethods = {
   contextSet: 'context.set',
   /** Which tabs the right side has (`SideTabChoice[]`), when the person changed that. */
   sideTabs: 'side.tabs',
+  /** Saving by itself as the person has it now (`Saving`), when they changed that. */
+  saving: 'doc.savingChoice',
   filesChanged: 'files.changed',
   agentState: 'agent.state',
   agentItem: 'agent.item',
@@ -515,6 +521,8 @@ export interface AppInfo {
   newPapersIn: string;
   /** The person's choice of the right side's tabs, as saved (`sideTabs` reads it). */
   sideTabs?: unknown;
+  /** Saving by itself, as saved (`savingChoice` reads it). */
+  saving?: unknown;
 }
 
 /**

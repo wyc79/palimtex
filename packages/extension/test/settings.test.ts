@@ -61,6 +61,7 @@ const ui = vi.hoisted(() => ({
     | {
         tex?: { name: string; url: string };
         sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
+        saving?: { on: boolean; minutes: number };
       }
     | undefined,
   /** Pages opened in the browser. */
@@ -261,6 +262,11 @@ vi.mock('vscode', () => {
           if (command === 'palimtex.app.setSideTabs') {
             const chosen = args[0] as Array<{ id: string; on: boolean }>;
             ui.app.sideTabs = chosen.map((tab) => ({ ...tab, label: tab.id.toUpperCase() }));
+            return undefined;
+          }
+          if (command === 'palimtex.app.saving') return ui.app.saving;
+          if (command === 'palimtex.app.setSaving') {
+            ui.app.saving = args[0] as { on: boolean; minutes: number };
             return undefined;
           }
           return ui.app.sideTabs;
@@ -1047,6 +1053,41 @@ describe('the Layout section: the tabs of the desktop app’s right side (0.2, C
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(state().sideTabs).toBeUndefined();
     expect(state().error).toBeUndefined();
+  });
+});
+
+describe('the Saving section: saving by itself in the desktop app (0.2, Saving by itself)', () => {
+  it('shows how the person has it, saves a change, and follows one made in another window', async () => {
+    ui.app = { saving: { on: true, minutes: 1 } };
+    const { state, send } = await open(project());
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 1 }));
+    await send({ type: 'settings.saving', saving: { on: false, minutes: 5 } });
+    expect(state().saving).toEqual({ on: false, minutes: 5 });
+    // It is the app that keeps it, not a setting of the extension's.
+    expect(ui.updates).toEqual([]);
+    ui.app.saving = { on: true, minutes: 2 };
+    const affectsConfiguration = (section: string) => 'palimtex.app.saving'.startsWith(section);
+    for (const changed of ui.configChanged) changed({ affectsConfiguration });
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 2 }));
+  });
+
+  it('takes a whole number of minutes from 1 to 60, and says so of anything else', async () => {
+    const usual = { on: true, minutes: 1 };
+    ui.app = { saving: usual };
+    const { state, send } = await open(project());
+    for (const minutes of [0, 61, 1.5, Number.NaN]) {
+      await send({ type: 'settings.saving', saving: { on: true, minutes } });
+      expect(state().error).toBe('The minutes must be a whole number from 1 to 60.');
+      expect(ui.app.saving).toBe(usual);
+    }
+    await send({ type: 'settings.saving', saving: { on: true, minutes: 60 } });
+    expect([state().error, state().saving]).toEqual([undefined, { on: true, minutes: 60 }]);
+  });
+
+  it('VS Code has no such section: it has a setting of its own for this', async () => {
+    const { state } = await open(project());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([state().saving, state().error]).toEqual([undefined, undefined]);
   });
 });
 

@@ -66,6 +66,12 @@ export interface SettingsSideTab {
   always?: true;
 }
 
+/** Saving by itself in the desktop app: whether it is on, and after how many minutes at the most. */
+export interface SettingsSaving {
+  on: boolean;
+  minutes: number;
+}
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -125,6 +131,8 @@ export interface SettingsState {
   tex?: { name: string; url: string };
   /** The tabs of the right side, in order (the Layout section). Only the desktop app has them. */
   sideTabs?: SettingsSideTab[];
+  /** Only in the desktop app: VS Code has its own setting for this. */
+  saving?: SettingsSaving;
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -176,6 +184,7 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
+  | { type: 'settings.saving'; saving: SettingsSaving }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */
   | { type: 'settings.openTexDownload' };

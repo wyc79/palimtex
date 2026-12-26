@@ -68,11 +68,13 @@ import type { EditStep } from '../shared/edit-keys.js';
 import { editorKeys } from './editor-keys.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
 import { onlyRead } from './read-only.js';
-import { cursorInFile, sourceCursor, visitOf } from './source-cursor.js';
+import { cursorInFile, hasJumped, sourceCursor, visitOf } from './source-cursor.js';
 import { changeBack, sourceHistory } from './source-history.js';
 
 export interface TextEditorEvents {
   selection(editor: TextEditorView): void;
+  /** The cursor went to another place, not by a key that moves it. */
+  jumped(): void;
   save(editor: TextEditorView): void;
 }
 
@@ -162,6 +164,7 @@ export class TextEditorView {
       update: (update: ViewUpdate) => {
         if (update.docChanged) void this.push();
         if (update.selectionSet || update.docChanged) this.events.selection(this);
+        if (update.transactions.some(hasJumped)) this.events.jumped();
       },
     }));
     const language = LANGUAGES[doc.languageId];

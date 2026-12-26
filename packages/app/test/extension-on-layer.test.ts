@@ -4,7 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   anchorSpan,
   applyOps,
@@ -20,6 +20,7 @@ import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
 import { savedSetting } from '../src/main/new-paper.js';
+import { SAVING_SETTING, savingChoice, type Saving } from '../src/shared/saving.js';
 import {
   SIDE_TABS_SETTING,
   sideTabRows,
@@ -46,6 +47,7 @@ import {
   openedText,
   picked,
   root,
+  savingByItself,
   services,
   waitForNote,
   workbench,
@@ -239,6 +241,7 @@ describe('the extension on the app layer', () => {
     let editId = 0;
     return {
       uri,
+      send,
       doc: await services.documents.open(uri),
       /** Send `changes` made on `text` and wait for the answer; the text as the view has it then. */
       async edit(text: string, ...changes: [string, string][]) {
@@ -1002,4 +1005,113 @@ describe('the extension on the app layer', () => {
     expect(revisions.has(undone!)).toBe(false);
     expect(revisions.get(deleted!)?.status).toBe('rejected');
   }, 60_000);
+
+  describe('saving by itself (0.2)', () => {
+    afterEach(() => savingByItself.set({ on: false, minutes: 1 }));
+
+    it('a comment, a reply, a suggestion and a decision are in the paper’s folder at once, without a save', async () => {
+      const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+      const { sync, send } = await editingView('at-once.tex', start);
+      const file = path.join(folder, 'at-once.tex');
+      const review = await workbench.request<string>(HostMethods.resolveView, {
+        viewId: 'palimtex.reviewSidebar',
+      });
+      const card = (message: object) =>
+        workbench.notify(HostMethods.webviewMessage, { id: review, message });
+      /** What any other program finds in the folder. */
+      const stored = () => readCurrentState(folder);
+
+      const from = start.indexOf('timer');
+      send({
+        type: 'comment.create',
+        requestId: 'at-once',
+        relPath: 'at-once.tex',
+        from,
+        to: from + 'timer'.length,
+        body: 'Which one?',
+      });
+      const comment = () => [...stored().comments.values()].find((c) => c.body === 'Which one?');
+      await vi.waitFor(() => expect(comment()).toBeDefined(), 10_000);
+      card({ type: 'comment.reply', commentId: comment()!.commentId, body: 'The small one.' });
+      await vi.waitFor(() => expect(JSON.stringify(comment())).toContain('The small one.'), 10_000);
+
+      const suggest = (words: string, now: string) => {
+        const at = start.indexOf(words);
+        const op = makeOp(start, 'at-once.tex', at, at + words.length, now, 'replace');
+        return { action: 'propose', revisions: [{ sourceOps: [op], explanation: 'Suggested' }] };
+      };
+      const { created } = await sync(suggest('slow', 'old'), suggest('red', 'blue'));
+      const [slow, red] = created.map(({ revisionId }) => revisionId);
+      const status = (id?: string) => stored().revisions.get(id!)?.status;
+      expect([status(slow), status(red)]).toEqual(['pending', 'pending']);
+      expect(fs.readFileSync(file, 'utf8')).toBe(start);
+      card({ type: 'revision.accept', revisionIds: [slow] });
+      await vi.waitFor(() => expect(status(slow)).toBe('accepted'), 10_000);
+      expect(fs.readFileSync(file, 'utf8')).toBe(start.replace('slow', 'old'));
+      card({ type: 'revision.reject', revisionId: red });
+      await vi.waitFor(() => expect(status(red)).toBe('rejected'), 10_000);
+    }, 60_000);
+
+    it('words typed in Editing are saved once the person clicks elsewhere; a suggestion beside unsaved ones is stored with them', async () => {
+      const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+      const { edit, sync, doc } = await editingView('by-itself.tex', start);
+      const file = path.join(folder, 'by-itself.tex');
+      const due: (() => void)[] = [];
+      const { later } = savingByItself;
+      savingByItself.later = (ms, act) => (ms < 1000 && due.push(act), () => undefined);
+      try {
+        savingByItself.set({ on: true, minutes: 1 });
+        const first = await edit(start, ['slow', 'old']);
+        expect([fs.readFileSync(file, 'utf8'), doc.isDirty]).toEqual([start, true]);
+        workbench.notify(HostMethods.movedOn);
+        await vi.waitFor(() => expect(due).toHaveLength(1), 10_000);
+        due[0]!();
+        await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
+        expect(fs.readFileSync(file, 'utf8')).toBe(first);
+
+        const typed = await edit(first, ['kettle', 'very old kettle']);
+        const at = typed.indexOf('very');
+        const op = makeOp(typed, 'by-itself.tex', at, at + 'very'.length, 'not', 'replace');
+        const suggestion = {
+          action: 'propose',
+          revisions: [{ sourceOps: [op], explanation: 'S' }],
+        };
+        // Its words are in no file yet; they are right after, and the view sends it again.
+        expect(await sync(suggestion)).toMatchObject({ created: [], refused: [0] });
+        await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
+        expect(fs.readFileSync(file, 'utf8')).toBe(typed);
+        expect((await sync(suggestion)).created).toHaveLength(1);
+      } finally {
+        savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('is set on the Settings page, for every paper, and an open page follows', async () => {
+      await services.commands.execute('palimtex.openSettings');
+      const { id } = (await waitForNote(
+        WorkbenchMethods.webviewCreate,
+        (p) => p.viewType === 'palimtex.settings',
+      )) as { id: string };
+      const send = (message: object) =>
+        workbench.notify(HostMethods.webviewMessage, { id, message });
+      const shown = () =>
+        notes
+          .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+          .map((n) => (n.params.message as { state?: { saving?: Saving } }).state?.saving)
+          .filter((saving) => saving !== undefined)
+          .at(-1);
+      const told = () => notes.filter((n) => n.method === WorkbenchMethods.saving).at(-1)?.params;
+      send({ type: 'settings.ready' });
+      await vi.waitFor(() => expect(shown()).toEqual({ on: true, minutes: 1 }), 10_000);
+      for (const saving of [
+        { on: false, minutes: 1 },
+        { on: true, minutes: 5 },
+      ]) {
+        send({ type: 'settings.saving', saving });
+        await vi.waitFor(() => expect([told(), shown()]).toEqual([saving, saving]), 10_000);
+        const settings = path.join(init.userDataPath, 'settings.json');
+        expect(savingChoice(savedSetting(settings, SAVING_SETTING))).toEqual(saving);
+      }
+    }, 30_000);
+  });
 });
