@@ -85,12 +85,13 @@ const PAIRED =
 /** What an edit can put in or take out for a pair to lose one half; or it is in a command's name. */
 const PAIR_SIGNS = /[{}$%\n\\]/;
 const IN_COMMAND = /\\(?:[A-Za-z]*|(?:begin|end)\{[^{}\n]*)$/;
-const CLOSING = /^(?:\}|\\end\{|\\[)\]])/;
+const CLOSING = /^(?:\}|\\end\{.*\}|\\[)\]])$/s;
 const FORMAT = /^\\(?:textbf|emph|textit|underline)\{$/;
 const FORMULA = /^(?:\$|\\\()$/;
 
 const otherHalf = (opening: string): string => {
-  if (opening.startsWith('\\begin{')) return opening.replace('begin', 'end');
+  // Its name not yet whole, it is a brace as any other.
+  if (/^\\begin\{.*\}$/s.test(opening)) return opening.replace('begin', 'end');
   if (opening === '\\(' || opening === '\\[') return opening === '\\(' ? '\\)' : '\\]';
   return opening === '$' ? opening : '}';
 };

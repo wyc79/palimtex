@@ -382,6 +382,12 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     expect(view.shown.isHeld).toBe(false);
   });
 
+  it('KF-D144 v2: nor are the names of two environments, both cut short, a pair', () => {
+    const view = new Suggesting('It boiled over.\n').after('over').type('\\begin{ce\\end{cen');
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+  });
+
   it('KF-D144 v3: a sign alone stays on the page through a pull, and goes with ⌘Z', () => {
     const view = new Suggesting('It cost five.\n\nThe timer was red.\n')
       .after('cost')
