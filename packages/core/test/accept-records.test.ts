@@ -1399,7 +1399,7 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
       expect(failure(() => acceptRevisions(dir, PERSON, ids)).code).toBe('LOCK_TIMEOUT');
       expect(paperFiles(dir)).toEqual(before);
     }
-    // Left empty, as by one killed while it made it: in the way for a moment only (KF-D137).
+    // Left empty, as by one killed while it made it: in the way for a moment only (KF-D141).
     fs.writeFileSync(lock, '');
     let clock = 0;
     vi.spyOn(surroundings, 'now').mockImplementation(() => clock);

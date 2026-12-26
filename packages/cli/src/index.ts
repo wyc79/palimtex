@@ -2659,7 +2659,7 @@ export function createProgram(): Command {
                   renderPdf(root, { ...options, engine, withoutCleanup: true }),
                 )
               : [];
-          // Thing by thing: the app or VS Code can have the same paper open (KF D135).
+          // Thing by thing: the app or VS Code can have the same paper open (KF D139).
           const archiveCleanup = result.recorded
             ? await cleanUpArchiveAfterRenderAsync(root, RENDER_ACTOR)
             : undefined;
@@ -3198,7 +3198,7 @@ export function createProgram(): Command {
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           if (opts.dryRun) return planPdfArchiveCleanup(root);
-          // Thing by thing: the app or VS Code can have the same paper open (KF D135).
+          // Thing by thing: the app or VS Code can have the same paper open (KF D139).
           return cleanupPdfArchiveAsync(root, actorOf(opts), {
             forceBuildIds: opts.force,
             asItIs: opts.asItIs,

@@ -100,7 +100,7 @@ const ui = vi.hoisted(() => ({
 const archive = vi.hoisted(() => ({
   /** Runs inside the cleanup's final check, as another window protecting a PDF right then would. */
   duringCleanup: undefined as (() => void) | undefined,
-  /** Runs each time the cleanup lets others in (KF-D135). */
+  /** Runs each time the cleanup lets others in (KF-D139). */
   onRest: undefined as (() => void | Promise<void>) | undefined,
 }));
 
@@ -1802,7 +1802,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
   });
 
-  it('KF-D135 v13: while Clean Up Now runs the page and the paper are used on, and a second one is not begun', async () => {
+  it('KF-D139 v13: while Clean Up Now runs the page and the paper are used on, and a second one is not begun', async () => {
     const dir = project();
     for (let i = 0; i < 4; i += 1) publishCopy(dir);
     const { state, send, count } = await open(dir);
@@ -1852,7 +1852,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     );
   });
 
-  it('KF-D135 v14: begun elsewhere while the person is asked, it says that one is running', async () => {
+  it('KF-D139 v14: begun elsewhere while the person is asked, it says that one is running', async () => {
     const dir = project();
     publishCopy(dir);
     publishCopy(dir);

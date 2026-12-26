@@ -1791,7 +1791,7 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (â€¦)â€
     );
   });
 
-  it('KF-D135 v15: the PDF of a render is there before the cleanup after it, which holds nothing up', async () => {
+  it('KF-D139 v15: the PDF of a render is there before the cleanup after it, which holds nothing up', async () => {
     const { root, main } = renderProject();
     vi.mocked(cleanUpArchiveAfterRenderAsync).mockClear();
     vi.mocked(renderPdfAsync).mockImplementation(async (_root, opts = {}) => {

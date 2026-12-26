@@ -1232,7 +1232,7 @@ describe('pdf archive held, put-back, empty and cleanup --as-it-is', () => {
     return { dir, run, day: day!, cleaned };
   }
 
-  it('KF-D135 v16: while the app cleans the paper up, a cleanup asked for here is refused in words', () => {
+  it('KF-D139 v16: while the app cleans the paper up, a cleanup asked for here is refused in words', () => {
     const { dir, run, day } = paperWithHeld();
     const lock = path.join(dir, 'palimtex', 'state', 'cleanup.lock');
     // The app is this program, which runs.

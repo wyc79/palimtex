@@ -404,7 +404,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     const plan = await inspect(() => planPdfArchiveCleanup(copy, { now }));
     const planned = await inspect(() => planPdfArchiveCleanupAsync(copy, { now, stallMs: 10_000 }));
     expect(planned, name).toEqual(plan);
-    // Every other one as the app does it: thing by thing, letting others in between (KF-D135).
+    // Every other one as the app does it: thing by thing, letting others in between (KF-D139).
     const isLater = (cleanedUp += 1) % 2 === 0;
     const later = { restMs: 0, holdMs: 0 };
     await inspect(() => {

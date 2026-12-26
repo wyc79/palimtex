@@ -21,7 +21,7 @@ import {
 import { isHeldByAnother, lockMark, surroundings, takeLockFile } from '../src/util/lock-file.js';
 
 /**
- * Lock files that are in the way, by whoever left them (KF-D136, KF-D137). The clock, and which
+ * Lock files that are in the way, by whoever left them (KF-D140, KF-D141). The clock, and which
  * programs run, are the test's: nothing here waits.
  */
 const CORE_DIST = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -88,7 +88,7 @@ const waitedFor = (act: () => unknown): number => {
   return slept - before;
 };
 
-describe('KF-D136: a lock file left by another computer, naming a number in use here', () => {
+describe('KF-D140: a lock file left by another computer, naming a number in use here', () => {
   it('v1: a comment is written after two seconds, the next ones at once, none twice', () => {
     const dir = paper();
     remark(dir, 'Before.');
@@ -256,7 +256,7 @@ describe('a lock of this computer', () => {
   });
 });
 
-describe('KF-D137: a lock file with nothing in it, left by a command that was killed', () => {
+describe('KF-D141: a lock file with nothing in it, left by a command that was killed', () => {
   it('v1: an inner folder is merged after two seconds, whichever lock of either was left', () => {
     for (const [folder, name] of [
       ['', 'events.lock'],

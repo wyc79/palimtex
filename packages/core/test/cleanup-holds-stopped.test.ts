@@ -222,7 +222,7 @@ async function stopAtEveryChange(
 }
 
 describe('stopped before any single change to the disk, the next cleanup ends as an undisturbed one', () => {
-  /** At once, and as the app does it: one thing at a time, others let in between (KF-D135). */
+  /** At once, and as the app does it: one thing at a time, others let in between (KF-D139). */
   const LATER = { restMs: 0, holdMs: 0 };
   const WAYS = {
     'at once': cleanupPdfArchive,

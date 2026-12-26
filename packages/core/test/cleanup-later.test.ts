@@ -45,7 +45,7 @@ import {
 } from './support/stored-paper.js';
 
 /**
- * A cleanup that holds up nobody (KF-D135): the paper is worked on at each moment at which it lets
+ * A cleanup that holds up nobody (KF-D139): the paper is worked on at each moment at which it lets
  * others in, one after the other. `restMs: 0` and `holdMs: 0`: it does one thing at a time and
  * never waits, however fast the computer is.
  */
@@ -209,7 +209,7 @@ function expectWhole(where: string): void {
   expect(isCleanupRunning(dir), where).toBe(false);
 }
 
-describe('KF-D135: a cleanup does not hold up the paper', () => {
+describe('KF-D139: a cleanup does not hold up the paper', () => {
   it('v1: it does what the one that does (the command line’s) does, and says the same', async () => {
     const [old] = readCurrentState(dir).pdfBuilds.keys();
     for (const options of [{}, { forceBuildIds: [old!] }]) {
