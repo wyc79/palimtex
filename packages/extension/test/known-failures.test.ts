@@ -6241,6 +6241,8 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     };
     const type = (text: string) => {
       typed = text;
+      const { textDocuments } = vscode.workspace as unknown as { textDocuments: unknown[] };
+      textDocuments.splice(0, textDocuments.length, document);
       for (const listener of vscodeState.changeListeners) listener({ document });
     };
     await vi.waitFor(() => expect(lastPosted(doc.posted, 'document.load')).toBeDefined());
@@ -6315,6 +6317,103 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     // Nothing is left to do about it, so nothing is recorded for it either.
     const moves = readEvents(dir).events.filter((event) => event.type === 'comment.reanchored');
     expect(moves).toEqual([]);
+  });
+
+  /** Words the view shows, as it sends them: with the text their place is in. */
+  const wordsIn = (text: string, words: string) => ({
+    relPath: FINDINGS,
+    from: text.indexOf(words),
+    to: text.indexOf(words) + words.length,
+    baseSha256: sha256(text),
+  });
+  /** Saved in VS Code, which tells of the change of its unsaved mark too. */
+  const saveIn = async (document: { save(): Promise<boolean> }) => {
+    await document.save();
+    for (const listener of vscodeState.changeListeners) listener({ document, contentChanges: [] });
+    for (const listener of vscodeState.saveListeners) listener(document);
+  };
+  const errorsSaid = () => [...vscodeState.warnings, ...vscodeState.errors];
+
+  it('KF-D135 v18: in VS Code, a comment and a to-do on text not saved are on the words selected, and save nothing', async () => {
+    for (const words of [WORDS, 'of April', 'Supplementary Figure S2']) {
+      const dir = project();
+      const { doc, sidebar, marked, listed, type, document } = await open(dir);
+      const before = saved(dir);
+      const typed = before
+        .replace('The second layout', 'By then the second layout')
+        .replace(WORDS, `${WORDS} of April`);
+      type(typed);
+      const ids: string[] = [];
+      for (const todo of [undefined, { type: 'verify' }]) {
+        const requestId = `on-typed-${ids.length}`;
+        const known = new Set(readCurrentState(dir).comments.keys());
+        await doc.send({
+          type: 'comment.create',
+          requestId,
+          body: 'Which one?',
+          ...wordsIn(typed, words),
+          ...(todo ? { todo } : {}),
+        } as never);
+        expect(lastPosted(doc.posted, 'comment.saved')).toEqual({
+          type: 'comment.saved',
+          requestId,
+        });
+        const id = [...readCurrentState(dir).comments.keys()].find((one) => !known.has(one))!;
+        await vi.waitFor(() => expect(marked(id)).toBe(words));
+        await vi.waitFor(() => expect(listed(id)).toMatchObject({ quote: words }));
+        expect(listed(id).anchorStatus).toBe('valid');
+        ids.push(id);
+      }
+      expect([document.isDirty, saved(dir)]).toEqual([true, before]);
+      expect(errorsSaid()).toEqual([]);
+      // Another in the place of one, from its card: on the same words.
+      const known = new Set(readCurrentState(dir).comments.keys());
+      await sidebar.send({
+        type: 'comment.supersede',
+        commentId: ids[0]!,
+        body: 'Which of them?',
+      } as never);
+      ids[0] = [...readCurrentState(dir).comments.keys()].find((one) => !known.has(one))!;
+      await saveIn(document);
+      for (const id of ids) {
+        const { from, to } = readCurrentState(dir).comments.get(id)!.anchor.current;
+        expect(saved(dir).slice(from, to)).toBe(words);
+      }
+    }
+  });
+
+  it('KF-D136 v13: in VS Code, words suggested over text not saved are stored at once, save nothing, and wait as before once it is saved', async () => {
+    for (const words of [WORDS, 'of April', 'Supplementary Figure S2']) {
+      const dir = project();
+      const { doc, type, document } = await open(dir);
+      const before = saved(dir);
+      const typed = before.replace(WORDS, `${WORDS} of April`);
+      type(typed);
+      const { from, to } = wordsIn(typed, words);
+      const op = makeOp(typed, FINDINGS, from, to, 'Invented words', 'replace');
+      await doc.send({
+        type: 'suggest.sync',
+        syncId: 'sync-1',
+        ops: [{ action: 'propose', revisions: [{ explanation: 'Mine', sourceOps: [op] }] }],
+      } as never);
+      const reply = lastPosted(doc.posted, 'suggest.synced') as unknown as {
+        created: { revisionId: string }[];
+        refused?: number[];
+      };
+      expect([reply.created.length, reply.refused]).toEqual([1, undefined]);
+      const status = () =>
+        readCurrentState(dir).revisions.get(reply.created[0]!.revisionId)!.status;
+      expect([document.isDirty, saved(dir)]).toEqual([true, before]);
+      const more = typed.replace('The second layout', 'By then the second layout');
+      type(more);
+      expect(status()).toBe('pending');
+      expect(lastPosted(doc.posted, 'external.conflict')).toBeUndefined();
+      await saveIn(document);
+      expect(status()).toBe('pending');
+      expect(errorsSaid()).toEqual([]);
+      acceptRevisions(dir, HUMAN, [reply.created[0]!.revisionId]);
+      expect(saved(dir)).toBe(more.replace(words, 'Invented words'));
+    }
   });
 
   it('KF-D121 v4: one of a group edited in Document View: Accept on the others accepts them', async () => {

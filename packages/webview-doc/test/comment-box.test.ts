@@ -1,3 +1,4 @@
+import { textChanges } from '@palimtex/core';
 import { describe, expect, it } from 'vitest';
 import {
   type CommentDraft,
@@ -13,6 +14,7 @@ import {
   parseDrafts,
   parseSourceAnchor,
   putDraft,
+  carrySourceAnchor,
   relocateSourceAnchor,
   sameSourceAnchor,
   settleSaving,
@@ -91,6 +93,35 @@ describe('comment box drafts (KF D21)', () => {
     expect(relocateSourceAnchor(at(first, first + 14), shifted)).toEqual(at(first + 7, first + 21));
     expect(relocateSourceAnchor(at(second - 3, second + 11), shifted)?.from).toBe(second + 7);
     expect(relocateSourceAnchor(at(first, first + 14), 'Rewritten entirely.')).toBeUndefined();
+  });
+
+  it('KF-D135 v12: goes with its own copy of its words when the text changes, onto new ones, and back once put back', () => {
+    const source = 'The timer was red, the timer was old, and the timer stayed cold.\n';
+    const second = source.indexOf('timer', 10);
+    const anchor = at(second, second + 5, 'timer');
+    const on = (next: string, from = anchor, before = source) => {
+      const now = carrySourceAnchor(from, textChanges(before, next), next);
+      return [now.from, next.slice(now.from, now.to)];
+    };
+    // Words put in before it, as long as from one copy to the next: the nearest copy is another.
+    const step = source.indexOf('timer', second + 1) - second;
+    const longer = `${'x'.repeat(step - 1)} ${source}`;
+    expect(on(longer)).toEqual([second + step, 'timer']);
+    expect(on(source)).toEqual([second, 'timer']);
+    // Right beside it, on both sides: not in it.
+    expect(on(source.replace('the timer was old', 'the good timer there was old'))).toEqual([
+      second + 5,
+      'timer',
+    ]);
+    expect(on(source.replace('the timer was old', 'the clock was old'))).toEqual([second, 'clock']);
+    // Taken out: on nothing, not on another copy, and on it again once it is put back.
+    const gone = source.replace(', the timer was old', '');
+    const lost = carrySourceAnchor(anchor, textChanges(source, gone), gone);
+    expect([lost.to - lost.from, lost.exactText]).toEqual([0, 'timer']);
+    const more = `New. ${gone}`;
+    const still = carrySourceAnchor(lost, textChanges(gone, more), more);
+    expect([still.from, still.to]).toEqual([lost.from + 5, lost.from + 5]);
+    expect(on(`New. ${source}`, still, more)).toEqual([second + 5, 'timer']);
   });
 
   it('marks the draft sent with a save until its text changes, and settles it by the answer (v23–v26)', () => {

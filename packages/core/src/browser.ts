@@ -36,6 +36,7 @@ export {
   opsAfter,
   locateTextAnchor,
   makeOp,
+  mapThroughOps,
   placeAfter,
   partition,
   rangesOverlap,

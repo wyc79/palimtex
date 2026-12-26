@@ -4,6 +4,7 @@
  * and redo kept inside the box (KF D20), and the prompt asked before typed text is thrown away.
  * Pure list helpers, plus two small browser helpers; no host messages of their own.
  */
+import { type TextChange, mapThroughOps } from '@palimtex/core/browser';
 
 /** Text typed into a comment box and not sent yet, for one anchor. */
 export interface CommentDraft<A> {
@@ -212,6 +213,37 @@ export function relocateSourceAnchor(
     at = source.indexOf(anchor.exactText, at + 1);
   }
   return best < 0 ? undefined : { ...anchor, from: best, to: best + anchor.exactText.length };
+}
+
+/**
+ * A draft's place once `changes` made its text `next`: moved by what changed before its words,
+ * exactly, also where the same words are there twice, and on the new words where they were
+ * rewritten. Taken out, they mark nothing (an empty range where they were), are kept, and are
+ * found again when they are put back there.
+ */
+export function carrySourceAnchor(
+  anchor: SourceDraftAnchor,
+  changes: readonly TextChange[],
+  next: string,
+): SourceDraftAnchor {
+  const ops = changes.map(({ from, removed, inserted }) => ({
+    from,
+    to: from + removed.length,
+    replacement: inserted,
+  }));
+  if (ops.length === 0) return anchor;
+  if (anchor.from === anchor.to) {
+    const from = mapThroughOps(anchor.from, ops, 'before');
+    const putIn = next.slice(from, mapThroughOps(anchor.from, ops, 'after'));
+    const at = anchor.exactText ? putIn.indexOf(anchor.exactText) : -1;
+    if (at < 0) return { ...anchor, from, to: from };
+    return { ...anchor, from: from + at, to: from + at + anchor.exactText.length };
+  }
+  // A change over an edge of the words takes the edge with it; one beside them does not.
+  const cut = (at: number) => ops.some((op) => op.from < at && at < op.to);
+  const from = mapThroughOps(anchor.from, ops, cut(anchor.from) ? 'before' : 'after');
+  const to = Math.max(from, mapThroughOps(anchor.to, ops, cut(anchor.to) ? 'after' : 'before'));
+  return { ...anchor, from, to, ...(from < to ? { exactText: next.slice(from, to) } : {}) };
 }
 
 /** The keys of a key press, as a KeyboardEvent has them. */

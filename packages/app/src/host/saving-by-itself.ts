@@ -62,8 +62,8 @@ export class SavingByItself {
   }
 
   /**
-   * A suggestion is being stored, on the file as it is saved: nothing is saved by itself before
-   * that is over, and then at once, as one made beside unsaved words is only stored with them.
+   * A suggestion is being stored, on the file and what is typed in it: nothing is saved by itself
+   * before that is over, and then at once, as one made on unsaved words is in the file only then.
    */
   whileStoring(work: Promise<unknown>): void {
     const over = () => {

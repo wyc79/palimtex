@@ -528,6 +528,28 @@ function isBetween(
   );
 }
 
+/**
+ * An anchor on `from..to` of `shown`, a file's text as an editor holds it, not all of it `saved`
+ * (KF D135): on the same words in the saved file, for whoever reads that, when those lead back to
+ * these; else as they are shown, where they are found once the file has them.
+ */
+export function createUnsavedAnchor(
+  anchorId: string,
+  relPath: string,
+  { shown, saved }: { shown: string; saved: string },
+  from: number,
+  to: number,
+  opts: Parameters<typeof createSourceAnchor>[5] = {},
+): Anchor {
+  const anchor = createSourceAnchor(anchorId, relPath, shown, from, to, opts);
+  const { from: start, to: end } = followAnchor(anchor, saved).current;
+  if (start === undefined || end === undefined || start === end) return anchor;
+  const inFile = createSourceAnchor(anchorId, relPath, saved, start, end, opts);
+  const { current } = followAnchor(inFile, shown);
+  const isBack = current.from === anchor.current.from && current.to === anchor.current.to;
+  return isBack && inFile.current.quote === anchor.current.quote ? inFile : anchor;
+}
+
 /** One step of a change to a file: ops made on its text together, and the text after them. */
 export interface TextStep {
   ops: readonly SourceOp[];

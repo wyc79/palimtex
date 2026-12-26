@@ -19,6 +19,7 @@ import {
   listNotUtf8Files,
   listProjectRoots,
   makeTodo,
+  placeComments,
   promoteHighlightToComment,
   readCurrentState,
   readCommentThreads,
@@ -45,8 +46,10 @@ import {
   acceptBatchFromView,
   acceptRevisionsFromView,
   confirmBulkReview,
+  inPlainWords,
   saveFilesOfSuggestions,
   startDictation,
+  unsavedTextsOf,
 } from './review-prompts.js';
 import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
@@ -477,6 +480,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           ...(pdfNotes ? { pdfNotes } : {}),
           ...(fromUpdate ? { state: fromUpdate.state } : {}),
           readText,
+          unsavedTexts: unsavedTextsOf(root),
           notUtf8Files: this.notUtf8Files.get(root) ?? [],
           // Only the Review Threads page orders files as their document reads them.
           readingOrder: this.pages.has('threads'),
@@ -728,10 +732,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               value: oldComment.body,
             }));
           if (!newBody || !newBody.trim()) break;
-          const { relPath, from, to } = anchorSpan(oldComment.anchor);
+          const unsavedTexts = unsavedTextsOf(root);
+          const [placed] = placeComments(root, [oldComment], { unsavedTexts });
+          const { relPath, from, to } = anchorSpan(placed!.anchor);
           createComment(root, actor, {
             body: newBody.trim(),
             supersedesCommentIds: [msg.commentId],
+            unsavedTexts,
             anchor:
               relPath && from !== undefined && to !== undefined
                 ? { relPath, from, to }
@@ -828,6 +835,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             sourceOps: [{ ...op, replacement: msg.replacement }],
             ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
             reason: 'Amended pending proposal in the review sidebar',
+            unsavedTexts: unsavedTextsOf(root),
           });
           await this.callbacks.onStateMutated(root);
           break;
@@ -946,7 +954,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
-      fail(errorMessage(err));
+      fail(inPlainWords(err));
     }
   }
 

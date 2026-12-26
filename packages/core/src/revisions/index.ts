@@ -9,6 +9,7 @@ import {
   createPdfAnchor,
   createPdfOnlyAnchor,
   createSourceAnchor,
+  createUnsavedAnchor,
   type Anchor,
   type AnchorHistoricalPdf,
 } from '../anchors/index.js';
@@ -59,6 +60,7 @@ import {
   type SourceOp,
   type SourceOpKind,
 } from '../source/ops.js';
+import { opsAfter } from '../source/edit-history.js';
 import { linePatch } from '../source/line-diff.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
@@ -332,6 +334,8 @@ export interface CreateCommentInput {
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   historyMode?: 'single' | 'per-user';
+  /** As in `ProposeRevisionsInput`: the words of an anchor with a source range are in that text. */
+  unsavedTexts?: UnsavedTexts;
 }
 
 /** A to-do type as stored, or a ReviewError naming what is wrong with it. */
@@ -380,10 +384,13 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
     input.anchor.kind === 'pdf_region'
   ) {
     const absFile = resolveInsideRoot(root, input.anchor.relPath);
-    if (!fs.existsSync(absFile)) {
+    // Moved or deleted while an editor holds it: its text is there still.
+    preloadedText = fs.existsSync(absFile)
+      ? readPaperText(absFile)
+      : input.unsavedTexts?.[toPosix(input.anchor.relPath)];
+    if (preloadedText === undefined) {
       throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.anchor.relPath}`);
     }
-    preloadedText = readPaperText(absFile);
   }
 
   let createdComment: Comment | undefined;
@@ -436,18 +443,18 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       } else if (input.anchor.kind === 'document') {
         anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
       } else {
-        anchor = createSourceAnchor(
-          anchorId,
-          input.anchor.relPath,
-          preloadedText!,
-          input.anchor.from,
-          input.anchor.to,
-          {
-            kind: input.anchor.kind ?? 'source_range',
-            sectionId: input.anchor.sectionId,
-            fileId: input.anchor.fileId,
-          },
-        );
+        const { relPath, from, to } = input.anchor;
+        const saved = preloadedText!;
+        const shown = input.unsavedTexts?.[toPosix(relPath)] ?? saved;
+        const how = {
+          kind: input.anchor.kind ?? 'source_range',
+          sectionId: input.anchor.sectionId,
+          fileId: input.anchor.fileId,
+        };
+        anchor =
+          shown === saved
+            ? createSourceAnchor(anchorId, relPath, saved, from, to, how)
+            : createUnsavedAnchor(anchorId, relPath, { shown, saved }, from, to, how);
       }
 
       createdComment = {
@@ -865,7 +872,14 @@ export interface ProposeRevisionsInput {
   sessionId?: string;
   instruction?: string;
   revisions: ProposeRevisionItemInput[];
+  unsavedTexts?: UnsavedTexts;
 }
+
+/**
+ * The text of files open in an editor with unsaved changes, by project-relative path: what a
+ * person selects or types over there is on that text, which the saved file does not have yet.
+ */
+export type UnsavedTexts = Readonly<Record<string, string>>;
 
 /**
  * A source op as an agent writes it in a proposal file. Required: `relPath`, `expectedOriginal`
@@ -1039,6 +1053,40 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
       throw new ReviewError('INVALID_SOURCE_OP', (err as Error).message);
     }
   }
+}
+
+/**
+ * Source ops as they are recorded, once they are known to fit (KF D136). Ops on a file with unsaved
+ * text are on that text: recorded in the saved file, which renders and the CLI read, when their
+ * words are there and lead back to these; else as they were made, right once the file is saved.
+ */
+function opsToRecord(root: string, ops: SourceOp[], unsavedTexts: UnsavedTexts = {}): SourceOp[] {
+  const recorded = new Map(ops.map((op) => [op, op]));
+  const onDisk = new Set(ops);
+  for (const relPath of new Set(ops.map((op) => op.relPath))) {
+    const shown = unsavedTexts[toPosix(relPath)];
+    if (shown === undefined) continue;
+    const abs = resolveInsideRoot(root, relPath);
+    const saved = fs.existsSync(abs) ? readPaperText(abs) : undefined;
+    const inFile = ops.filter((op) => op.relPath === relPath);
+    const fit = fitRevisionOps(inFile, () => shown);
+    const isInPlace = inFile.every((op) => validateOp(shown, op).ok);
+    const here = isInPlace ? inFile : 'ops' in fit ? fit.ops : undefined;
+    // Its words are other ones in the editor, or the editor has the file as it is saved.
+    if (!here || shown === saved) continue;
+    const inSaved = saved === undefined ? undefined : opsAfter(here, shown, saved);
+    const back = inSaved && fitRevisionOps(inSaved, () => shown);
+    const isBack = back && 'ops' in back && back.ops.every((op, i) => op.from === here[i]!.from);
+    inFile.forEach((op, i) => {
+      recorded.set(op, (isBack ? inSaved : here)[i]!);
+      if (!isBack) onDisk.delete(op);
+    });
+  }
+  validateSourceOpsAgainstDisk(
+    root,
+    [...onDisk].map((op) => recorded.get(op)!),
+  );
+  return ops.map((op) => recorded.get(op)!);
 }
 
 /** An op that creates its file (made against empty text). */
@@ -1443,7 +1491,7 @@ function buildProposedDrafts(
       }
     }
 
-    const sourceOps = (item.sourceOps ?? []).map(withoutMarkInOp);
+    const given = (item.sourceOps ?? []).map(withoutMarkInOp);
     const assetOps = item.assetOps ?? [];
     const retainedBuildIds = [...new Set(item.retainedBuildIds ?? [])];
     for (const buildId of retainedBuildIds) {
@@ -1451,7 +1499,7 @@ function buildProposedDrafts(
         throw new ReviewError('PDF_BUILD_NOT_FOUND', `Retained PDF build not found: ${buildId}`);
       }
     }
-    validateSourceOpsAgainstDisk(root, sourceOps);
+    const sourceOps = opsToRecord(root, given, input.unsavedTexts);
 
     const revisionId = nextId(state, 'revision');
     revisions.push({
@@ -1840,6 +1888,7 @@ export function amendPendingRevision(
     sourceOps: SourceOp[];
     explanation?: string;
     reason?: string;
+    unsavedTexts?: UnsavedTexts;
   },
 ): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
   let result:
@@ -1870,6 +1919,7 @@ export function amendPendingRevision(
         agentName: oldBatch?.provenance.agentName,
         sessionId: oldBatch?.provenance.sessionId,
         instruction: oldBatch?.provenance.instruction,
+        unsavedTexts: input.unsavedTexts,
         revisions: [
           {
             commentIds: [...oldRev.commentIds],

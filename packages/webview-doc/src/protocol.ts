@@ -211,6 +211,8 @@ export type WebviewToHostMessage =
       relPath: string;
       from: number;
       to: number;
+      /** The text of the file they are places in, as it was shown: what is typed may not be saved. */
+      baseSha256?: string;
       body: string;
       /** Saved as a to-do (the comment box's To-do switch). */
       todo?: { type?: string };
@@ -229,6 +231,7 @@ export type WebviewToHostMessage =
       type: 'agent.ask';
       relPath: string;
       from: number;
+      baseSha256?: string;
       quote: string;
       words: string;
       suggested?: boolean;

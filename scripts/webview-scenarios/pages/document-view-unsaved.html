@@ -1,0 +1,217 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        answerAfter,
+        deliver,
+        drawn,
+        editor,
+        loadDoc,
+        reload,
+        select,
+        type,
+        typedElsewhere,
+        visible,
+      } from './suggesting-host.js';
+      import { sha256Pure } from '/core/util/sha256-pure.js';
+
+      // A comment, a to-do, Ask and a suggestion on text that is typed and not saved, or that
+      // changes while the comment box is open (KF D135, D136). Real keys. Invented content only.
+      await wait(300);
+      const START = [
+        'The slow kettle boiled over at noon.',
+        '',
+        'The timer was red, the timer was old, and the timer stayed cold.',
+        '',
+        'Nobody wrote the time down.',
+        '',
+      ].join('\n');
+      const popover = document.querySelector('.palimtex-popover');
+      const box = popover.querySelector('textarea');
+      const isShown = () => getComputedStyle(popover).display !== 'none';
+      const pins = () => [...document.querySelectorAll('.palimtex-draft-pin')];
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const said = () => (getComputedStyle(banner).display === 'none' ? '' : banner.textContent);
+      const modes = document.querySelector('[data-action="mode"]');
+      const choose = async (mode) => {
+        modes.value = mode;
+        modes.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(100);
+      };
+      /** The words of `text` the last message of a type is about, which must say it is that text. */
+      const wordsSent = (type, text) => {
+        const msg = posted(type).at(-1);
+        check(msg, `no ${type} sent`);
+        check(msg.baseSha256 === sha256Pure(text), `${type} is on another text`);
+        return [msg.from, text.slice(msg.from, msg.to ?? msg.from + msg.quote?.length)];
+      };
+      const isOn = (what, [from, words], [wantedFrom, wanted]) =>
+        check(
+          from === wantedFrom && words === wanted,
+          `${what} is on ${visible([from, words])}, not ${visible([wantedFrom, wanted])}`,
+        );
+      /** The second "timer", and where it is in a text. */
+      const selectSecond = async () => {
+        await select('timer was old');
+        for (let i = 0; i < ' was old'.length; i++)
+          getSelection().modify('extend', 'backward', 'character');
+        await wait(150);
+        check(getSelection().toString() === 'timer', `selected ${getSelection()}`);
+        check(isShown(), 'no comment box');
+      };
+      const second = (text) => text.indexOf('timer', text.indexOf('timer') + 1);
+      const write = (words) => {
+        box.focus();
+        document.execCommand('insertText', false, words);
+      };
+      /** Save what is in the box, and have it recorded. */
+      const save = async () => {
+        (button(popover, 'Save Comment') ?? button(popover, 'Save To-do')).click();
+        const { requestId } = posted('comment.create').at(-1);
+        deliver({ type: 'comment.saved', requestId });
+        await wait(100);
+      };
+
+      scenario(
+        'KF-D135 v13: a comment made beside words just typed says which text its words are in, a to-do too',
+        async () => {
+          for (const isTodo of [false, true]) {
+            await loadDoc('unsaved-comment.tex', START);
+            const typed = START.replace('slow', 'extraordinarily slow');
+            await typedElsewhere(() => typed);
+            await selectSecond();
+            if (isTodo) popover.querySelector('.palimtex-todo-switch').click();
+            write('Which one?');
+            await save();
+            isOn('the comment', wordsSent('comment.create', typed), [second(typed), 'timer']);
+            check(Boolean(posted('comment.create').at(-1).todo) === isTodo, 'to-do or not');
+          }
+        },
+      );
+
+      scenario(
+        'KF-D135 v14: while the box is open the text changes before its words, which are there three times: it stays on its own',
+        async () => {
+          await loadDoc('unsaved-moved.tex', START);
+          await selectSecond();
+          write('Which one?');
+          // As much is put in as there is from one of them to the next.
+          const step = second(START) - START.indexOf('timer');
+          const typed = START.replace('The timer', `${'So '.repeat(step).slice(0, step)}The timer`);
+          await typedElsewhere(() => typed);
+          check(isShown() && box.value === 'Which one?', `the box has "${box.value}"`);
+          await save();
+          isOn('the comment', wordsSent('comment.create', typed), [second(typed), 'timer']);
+        },
+      );
+
+      scenario(
+        'KF-D135 v15: its words rewritten while the box is open, it is on the new ones',
+        async () => {
+          await loadDoc('unsaved-reworded.tex', START);
+          await selectSecond();
+          write('Which one?');
+          const typed = START.replace('the timer was old', 'the clock was old');
+          await typedElsewhere(() => typed);
+          check(isShown() && box.value === 'Which one?', `the box has "${box.value}"`);
+          await save();
+          const at = typed.indexOf('clock');
+          isOn('the comment', wordsSent('comment.create', typed), [at, 'clock']);
+        },
+      );
+
+      scenario(
+        'KF-D135 v16: its words taken out while the box is open, what was written waits where they were, on no other words',
+        async () => {
+          await loadDoc('unsaved-gone.tex', START);
+          await selectSecond();
+          write('Which one?');
+          await typedElsewhere(() => START.replace(' the timer was old,', ''));
+          check(!isShown(), `the box is open on ${visible(popover.textContent)}`);
+          check(pins().length === 1, `${pins().length} pins`);
+          check(/words are gone.*Which one\?/.test(pins()[0].title), pins()[0].title);
+          // Put back: it is on them again, and opens with what was written.
+          await typedElsewhere(() => START);
+          check(pins().length === 1, `${pins().length} pins once they are back`);
+          pins()[0].click();
+          await wait(150);
+          check(isShown() && box.value === 'Which one?', `the box has "${box.value}"`);
+          await save();
+          isOn('the comment', wordsSent('comment.create', START), [second(START), 'timer']);
+        },
+      );
+
+      scenario(
+        'KF-D135 v17: a comment on a table of another file says which text of that file it is in',
+        async () => {
+          const rows = '\\begin{tabular}{ll}\nTimer & red \\\\\nLamp & cold \\\\\n\\end{tabular}\n';
+          const table = '\\begin{table}\n\\input{rows}\n\\caption{Colours}\n\\end{table}';
+          await loadDoc('unsaved-table.tex', START.replace('Nobody', `${table}\n\nNobody`), [], {
+            inputContents: { rows: { relPath: 'rows.tex', text: rows } },
+          });
+          const cell = [...document.querySelectorAll('.palimtex-table-cell')].find(
+            (el) => el.textContent.trim() === 'cold',
+          );
+          check(cell, 'no table');
+          for (const kind of ['pointerdown', 'pointerup'])
+            cell.dispatchEvent(new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 1 }));
+          await wait(150);
+          write('In which month?');
+          await save();
+          isOn('the comment', wordsSent('comment.create', rows), [rows.indexOf('cold'), 'cold']);
+          check(posted('comment.create').at(-1).relPath === 'rows.tex', 'in another file');
+        },
+      );
+
+      scenario(
+        'KF-D136 v12: words suggested over words just typed stay on the page, are stored without a word, and once the paper is saved too',
+        async () => {
+          const relPath = 'unsaved-suggested.tex';
+          await loadDoc(relPath, START);
+          await typedElsewhere((text) => text.replace('stayed cold', 'stayed very cold'));
+          const stop = answerAfter(20);
+          await select('very');
+          await type('rather');
+          const isThere = (when) => {
+            check(drawn().includes('[-very-]{+rather+}'), `${when}: ${visible(drawn())}`);
+            check(!said(), `${when}, said: ${said()}`);
+          };
+          await wait(2500);
+          isThere('stored');
+          const [op] = activeOn(relPath)[0]?.sourceOps ?? [];
+          check(op?.replacement === 'rather', `stored: ${visible(op)}`);
+          // More is typed elsewhere, still not saved, and then all of it is.
+          const { text } = await typedElsewhere((all) => all.replace('noon', 'midday'));
+          isThere('more typed');
+          await reload(text);
+          isThere('saved');
+          check(activeOn(relPath).length === 1, `${activeOn(relPath).length} suggestions`);
+          await choose('editing');
+          check(modes.value === 'editing', `the mode is ${modes.value}`);
+          await choose('suggesting');
+          isThere('back in Suggesting');
+          stop();
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

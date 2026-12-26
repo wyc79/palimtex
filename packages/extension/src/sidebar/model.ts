@@ -10,6 +10,7 @@ import {
   type ProjectedState,
   type Revision,
   type ThreadEntry,
+  type UnsavedTexts,
   type VerifyReport,
   TODO_TYPES,
   TODO_TYPE_LABELS,
@@ -61,6 +62,7 @@ import {
   selectCommentsForPdf,
   unsentAgentItems,
   verifyProject,
+  toPosix,
   whereChangeIs,
   whereNow,
 } from '@palimtex/core';
@@ -743,6 +745,8 @@ export function buildSidebarSnapshot(
     state?: ProjectedState;
     events?: PalimtexEvent[];
     readText?: ReadText;
+    /** The text of files open with unsaved changes: a comment made on words only they have. */
+    unsavedTexts?: UnsavedTexts;
     /** List the files each document reads, in order (for the Review Threads page). */
     readingOrder?: boolean;
     /** Also the sections with something in them (the calm list): a pass over the documents. */
@@ -794,18 +798,35 @@ export function buildSidebarSnapshot(
   const activeRound =
     (state.activeRoundId ? state.rounds.get(state.activeRoundId) : undefined) ?? null;
 
-  // Each on its words as its file is now, resolved ones too (KF D120).
-  const liveComments = placeComments(
+  // Each on its words as its file is now, resolved ones too (KF D120); on what is typed and not
+  // saved, one whose words the saved file does not have (KF D135).
+  const listed = [...state.comments.values()].filter((c) => c.status !== 'deleted');
+  const inSaved = placeComments(
     projectRoot,
-    [...state.comments.values()].filter((c) => c.status !== 'deleted'),
+    listed,
     opts.readText ? { readText: opts.readText } : {},
   );
+  const { unsavedTexts = {} } = opts;
+  const typedOnly = new Set<string>();
+  const liveComments = inSaved.map((c, i) => {
+    const { relPath, status } = c.anchor.current;
+    if (status !== 'orphaned' || !relPath || unsavedTexts[relPath] === undefined) return c;
+    const [typed] = placeComments(projectRoot, [listed[i]!], { unsavedTexts });
+    if (typed!.anchor.current.status === 'orphaned') return c;
+    typedOnly.add(c.commentId);
+    return typed!;
+  });
   const allComments = liveComments.filter((c) => !isHighlightComment(c));
   const roots = readRoots(projectRoot);
   const labelOf = documentLabels(roots);
   const knownDocuments = new Set(roots.map((root) => root.path));
+  const originOf = originLabeller(projectRoot, roots, opts.readText);
+  const originOfTyped = originLabeller(projectRoot, roots, (file) => {
+    const typed = unsavedTexts[toPosix(path.relative(projectRoot, file))];
+    return typed ?? (opts.readText ?? readPaperText)(file);
+  });
   const placement: CardPlacement = {
-    originOf: originLabeller(projectRoot, roots, opts.readText),
+    originOf: (c, surface) => (typedOnly.has(c.commentId) ? originOfTyped : originOf)(c, surface),
     documentsOf: documentsByComment(projectRoot, roots, liveComments, opts.readText),
     // A PDF comment whose PDF is no known document's (the From another PDF filter).
     isFromOtherPdf: (comment) => {
