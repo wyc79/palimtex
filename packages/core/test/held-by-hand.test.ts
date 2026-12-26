@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
   cleanupPdfArchive,
+  deleteCheckpoint,
   emptyHeld,
   getPdfBuildStatus,
   listCheckpoints,
@@ -35,6 +36,7 @@ import {
   publish,
   removeTempDirs,
   storeFile,
+  tempDir,
   write,
 } from './support/stored-paper.js';
 
@@ -308,6 +310,43 @@ describe('go by what is here', () => {
       notChecked: [{ what: 'history', why: 'entries are missing' }],
     });
   });
+
+  it.each([false, true])(
+    'entries missing before one of a conflict copy hold cleanups (others were settled before: %s)',
+    (isSettled) => {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { recentBuilds: 2, dailyCanonicalDays: 0 });
+      write(dir, 'Older text.');
+      const old = publish(dir);
+      addCheckpoint(dir, PERSON, { name: 'Sent out' });
+      write(dir, 'Newer text.');
+      publish(dir);
+      asMadeEarlier(dir);
+      if (isSettled) {
+        without(dir, (line) => line.includes('"checkpoint.created"'));
+        expect(asItIs(dir)).toMatchObject({ removedBuildIds: [] });
+      }
+      // A co-author pinned the older PDF. That entry has not arrived, and one after it has.
+      const theirs = tempDir();
+      fs.cpSync(dir, theirs, { recursive: true });
+      setPdfBuildPinned(theirs, PERSON, old.buildId, true);
+      addCheckpoint(theirs, PERSON, { name: 'Sent again' });
+      without(theirs, (line) => line.includes('"pdf.build_pin_changed"'));
+      fs.copyFileSync(eventsFile(theirs), storeFile(dir, 'history', 'events (1).jsonl'));
+      if (!isSettled) {
+        // Nothing else keeps it.
+        const { checkpointId } = listCheckpoints(dir)[0]!;
+        deleteCheckpoint(dir, PERSON, checkpointId);
+      }
+      write(dir, 'Newest text.');
+      publish(dir);
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).toMatchObject({
+        removedBuildIds: [],
+        notChecked: [{ what: 'history', why: 'entries are missing' }],
+      });
+      expect(kept(dir, old)).toBe(true);
+    },
+  );
 
   it('only a person can say so, and nothing is noted when an agent tries', () => {
     const { dir, old } = withGap();

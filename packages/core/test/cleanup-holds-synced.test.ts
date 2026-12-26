@@ -16,12 +16,13 @@ import {
   listPdfBuilds,
   publishPdfBuild,
   recordDailyTextVersions,
+  setPdfBuildPinned,
   updatePdfArchiveSettings,
   type EventActor,
   type PdfBuildRecord,
 } from '@palimtex/core';
 import { readBlob } from '../src/snapshots/blobs.js';
-import { readHeld, saidSteps } from '../src/snapshots/held.js';
+import { noteSaid, readHeld, saidSteps } from '../src/snapshots/held.js';
 import { runFileSteps } from '../src/util/file-steps.js';
 import { HOUR, daysAgo, removeTempDirs, tempDir } from './support/stored-paper.js';
 
@@ -324,5 +325,76 @@ describe('two computers, one synced folder', () => {
     expect(readHeld(ben.dir).copies.size).toBeGreaterThan(0);
     cleanUp(ann, 31 * 24);
     expect(readHeld(ann.dir).copies.size).toBe(0);
+  });
+});
+
+describe('"go by what is here" said about a co-author’s part of the history', () => {
+  /** His part as it arrives: cut short, or not at all while the readable copy beside it does. */
+  const ARRIVES: Record<string, { how: (data: Buffer) => Buffer | undefined; why: string }> = {
+    'cut short': {
+      how: (data) => data.subarray(0, data.length - 20),
+      why: 'its end is missing',
+    },
+    away: { how: () => undefined, why: "a person's part is missing" },
+  };
+  /** What he did arrives, but for his own notes for cleanups (palimtex/state/), which are late. */
+  const send = (ben: Computer, ann: Computer, how: (data: Buffer) => Buffer | undefined) => {
+    const changes = changesOn(ben).flatMap(({ name, data }): Change[] => {
+      const arrives = data && /ben\.jsonl$/.test(name) ? how(data) : data;
+      return arrives && !name.includes(`${path.sep}state${path.sep}`)
+        ? [{ name, data: arrives }]
+        : [];
+    });
+    arrive(changes, ann);
+    for (const { name, data } of changes) ann.synced.set(name, data!);
+  };
+  const asItIs = ({ who, dir }: Computer) =>
+    cleanupPdfArchive(dir, who, {
+      now: new Date(Date.now() + 2 * HOUR).toISOString(),
+      asItIs: true,
+    });
+
+  it.each(Object.keys(ARRIVES))(
+    '%s: it covers what is missing then, and not what he does later',
+    (state) => {
+      const { how, why } = ARRIVES[state]!;
+      const { ann, ben, old } = together();
+      on(ann, (dir) => updatePdfArchiveSettings(dir, { recentBuilds: 2 }));
+      syncAll(ann, ben);
+      on(ben, (dir) => addCheckpoint(dir, BEN, { name: 'Sent out' }));
+      send(ben, ann, how);
+      expect(cleanUp(ann).notChecked).toMatchObject([{ what: 'history', why }]);
+      expect(on(ann, () => asItIs(ann))).not.toHaveProperty('notChecked');
+      expect(cleanUp(ann)).not.toHaveProperty('notChecked');
+
+      // The older PDF is past the rules now, and he pins it: that arrives in the same way.
+      on(ann, (dir) => {
+        write(dir, 'Newest.');
+        publish(dir, ANN);
+      });
+      on(ben, (dir) => setPdfBuildPinned(dir, BEN, old.buildId, true));
+      send(ben, ann, how);
+      expect(cleanUp(ann)).toMatchObject({
+        removedBuildIds: [],
+        notChecked: [{ what: 'history', why }],
+      });
+      send(ben, ann, (data) => data);
+      expect(cleanUp(ann)).toMatchObject({ removedBuildIds: [] });
+      expect(getPdfBuildStatus(ann.dir, old.buildId)).toMatchObject({
+        artifactAvailability: 'available',
+        build: { pinned: true },
+      });
+    },
+  );
+
+  it('noted before each end had a name of its own, it covers none', () => {
+    const { ann, ben } = together();
+    noteSaid(ann.dir, ANN, { said: 'as_it_is', gaps: ['its end'] });
+    on(ben, (dir) => addCheckpoint(dir, BEN, { name: 'Sent out' }));
+    send(ben, ann, ARRIVES['cut short']!.how);
+    expect(cleanUp(ann)).toMatchObject({
+      removedBuildIds: [],
+      notChecked: [{ what: 'history', why: 'its end is missing' }],
+    });
   });
 });

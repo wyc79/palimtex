@@ -21,7 +21,7 @@ import {
   rememberForCleanup,
   splitHistories,
 } from '../events/memory.js';
-import { putAsideSteps } from '../events/history-files.js';
+import { putAsideSteps, readEveryHistoryEntry } from '../events/history-files.js';
 import { type HistoryCheck, checkHistory } from '../events/whole.js';
 import {
   type ArchiveRetentionSettings,
@@ -236,7 +236,8 @@ export function* cleanupBasis(
   /** Leaves out what a person said to go on without; `names`: undefined for what cannot be. */
   const gaps: Array<string[] | undefined> = [];
   const isAccepted = (names: string[] | undefined) => {
-    const left = names?.filter((name) => !accepted.has(name));
+    // Nobody can have said to go on without what has no name.
+    const left = names?.length ? names.filter((name) => !accepted.has(name)) : undefined;
     if (left?.length !== 0) gaps.push(left);
     return left?.length === 0;
   };
@@ -367,38 +368,42 @@ function missedMemory(
  * Names for each part of the history that a problem says is missing or damaged, so that a person
  * who goes on without it does so without this part, and not without what goes missing later: the
  * entry that others follow, the entry that is damaged, the PDF or checkpoint whose first entry is
- * gone, the file. Undefined when a file only could not be opened now, or all of them are gone.
+ * gone, and a file always with what it holds now. Undefined when a file only could not be opened
+ * now, or all of them are gone.
  */
 function gapNamer(root: string, { files }: EventLogRead) {
-  const entries = files.flatMap((file) => file.entries);
-  const hashes = new Set(entries.map(({ hash }) => hash));
-  const made = new Set(
-    entries.flatMap(({ type, payload }) => {
-      const { checkpointId, buildId } = (payload.checkpoint ?? payload.build ?? {}) as {
-        checkpointId?: unknown;
-        buildId?: unknown;
-      };
-      if (type === 'checkpoint.created') return [checkpointId];
-      return type === 'pdf.build_published' ? [buildId] : [];
-    }),
-  );
-  const subjectsOf = ({ type, payload }: PalimtexEvent): unknown[] => {
-    if (type.startsWith('checkpoint.')) return [payload.checkpointId];
-    if (/^pdf\.build_(pin_changed|artifacts_)/.test(type)) return [payload.buildId];
-    return type === 'pdf.artifacts_relocated' && Array.isArray(payload.builds)
-      ? payload.builds.map((build: { buildId?: unknown } | undefined) => build?.buildId)
-      : [];
-  };
-  return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
-    if (file) {
-      const absolute = path.join(historyDir(root), ...file.split('/'));
-      try {
-        // One that opens is damaged, or cut short.
-        return [`${file} ${sha256(fs.readFileSync(absolute))}`];
-      } catch (error) {
-        return isNotThere(error) && file !== 'users' ? [file] : undefined;
-      }
+  const read = (file: string) => fs.readFileSync(path.join(historyDir(root), ...file.split('/')));
+  const withContent = (file: string, data: Buffer) => `${file} ${sha256(data)}`;
+  const nameOfFile = (file: string): string => {
+    try {
+      // One that opens is damaged, or cut short.
+      return withContent(file, read(file));
+    } catch (error) {
+      if (!isNotThere(error)) throw error;
+      // A person's part is away: the readable copy beside it tells how far they had come.
+      return withContent(file, read(file.replace(/\.jsonl$/, '.diff.md')));
     }
+  };
+  const inEntries = once(() => {
+    const entries = readEveryHistoryEntry(root);
+    const hashes = new Set(entries.map(({ hash }) => hash));
+    const made = new Set(
+      entries.flatMap(({ type, payload }) => {
+        const { checkpointId, buildId } = (payload.checkpoint ?? payload.build ?? {}) as {
+          checkpointId?: unknown;
+          buildId?: unknown;
+        };
+        if (type === 'checkpoint.created') return [checkpointId];
+        return type === 'pdf.build_published' ? [buildId] : [];
+      }),
+    );
+    const subjectsOf = ({ type, payload }: PalimtexEvent): unknown[] => {
+      if (type.startsWith('checkpoint.')) return [payload.checkpointId];
+      if (/^pdf\.build_(pin_changed|artifacts_)/.test(type)) return [payload.buildId];
+      return type === 'pdf.artifacts_relocated' && Array.isArray(payload.builds)
+        ? payload.builds.map((build: { buildId?: unknown } | undefined) => build?.buildId)
+        : [];
+    };
     const missing = entries
       .filter(({ prevHash }) => prevHash && !hashes.has(prevHash))
       .map(({ prevHash }) => prevHash);
@@ -408,10 +413,23 @@ function gapNamer(root: string, { files }: EventLogRead) {
     const damaged = entries
       .filter(({ hash, ...rest }) => computeEventHash(rest) !== hash)
       .map(({ hash }) => hash);
-    if (/entries/.test(why)) return [...new Set([...missing, ...unmade])];
-    if (/damaged/.test(why)) return damaged;
-    // An end that was cut off: it gets a name when it is put aside. All of it gone: it has none.
-    return /its end/.test(why) ? ['its end'] : undefined;
+    return { missing: [...new Set([...missing, ...unmade])], damaged };
+  });
+  return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
+    try {
+      if (file) return [nameOfFile(file)];
+      if (/entries/.test(why)) return inEntries().missing;
+      if (/damaged/.test(why)) return inEntries().damaged;
+      // Which file is cut short is not said. All of them gone: that has no name.
+      return /its end/.test(why)
+        ? files
+            .map(({ name }) => ({ name, data: read(name) }))
+            .filter(({ data }) => data.at(-1) !== 0x0a)
+            .map(({ name, data }) => withContent(name, data))
+        : undefined;
+    } catch {
+      return undefined;
+    }
   };
 }
 
