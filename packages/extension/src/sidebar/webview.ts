@@ -415,9 +415,38 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     button?: HTMLButtonElement,
   ) => {
     if (waiting.has(key)) return;
-    const requestId = `${key}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const requestId = requestIdFor(key);
     waiting.set(key, requestId);
     if (button) button.disabled = true;
+    post(send(requestId));
+  };
+  /**
+   * What was sent from a box that closed with it, until the host answers: if it refuses (the
+   * person's name is taken here and they chose no other), the words are in their box again.
+   */
+  const sent = new Map<string, { about: string; putBack: () => void; isKept?: () => void }>();
+  const requestIdFor = (what: string) =>
+    `${what}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  /** Words sent from `box`, which closes. */
+  const sendFrom = (
+    box: OpenEditor,
+    body: string,
+    send: (requestId: string) => SidebarWebviewToHostMessage,
+  ) => {
+    const requestId = requestIdFor(box.mode);
+    const key = editorKey(box);
+    sent.set(requestId, {
+      about: `${box.mode}:${box.commentId}`,
+      putBack() {
+        // Something else may have been written there meanwhile: both stay.
+        const newer = drafts.get(key) ?? '';
+        drafts.set(key, hasDraftText(newer) ? `${body}\n\n${newer}` : body);
+        draftBoxes.set(key, { box, updatedAt: Date.now() });
+        storeDrafts();
+        if (openEditor) render();
+        else startEditor(box);
+      },
+    });
     post(send(requestId));
   };
   /** Messages from a reader-mode note's card go to its PDF (`pdfNote`). */
@@ -643,7 +672,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         return;
       }
       if (editor.mode === 'instruct') {
-        answerAgent(editor.commentId, { body: text });
+        const { commentId } = editor;
+        // An answer still on its way: the words wait in the box.
+        if (waiting.has(`answer:${commentId}`)) return;
+        sendFrom(editor, text, (requestId) => {
+          waiting.set(`answer:${commentId}`, requestId);
+          return { type: 'agent.answer', commentId, body: text, requestId };
+        });
         closeEditor();
         return;
       }
@@ -653,13 +688,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           : editor.mode === 'edit'
             ? 'comment.edit'
             : 'comment.promote';
-      post({
+      sendFrom(editor, text, (requestId) => ({
         type,
         commentId: editor.commentId,
         ...(editor.mode === 'edit' && editor.replyId ? { replyId: editor.replyId } : {}),
         body: text,
         ...noteScope(editor.pdfNote),
-      });
+        requestId,
+      }));
       closeEditor();
     };
     textarea.addEventListener('keydown', (ev) => {
@@ -799,7 +835,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     );
 
   /** The person's answer to the agent on a comment (KF D71), for the next send (KF D87). */
-  const answerAgent = (commentId: string, answer: { entryId?: string; body?: string }) =>
+  const answerAgent = (commentId: string, answer: { entryId?: string }) =>
     requestOnce(`answer:${commentId}`, (requestId) => ({
       type: 'agent.answer',
       commentId,
@@ -1384,14 +1420,29 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       const { latex, changed } = editor.getValue();
       if (!changed && !changedExplanation()) return;
       const why = explanation.value.trim();
+      const requestId = requestIdFor('amend');
+      const box = amendBox!;
+      sent.set(requestId, {
+        about: `amend:${rev.revisionId}`,
+        putBack() {
+          // Another suggestion is edited by now: this one keeps its text for its own Edit.
+          if (amendBox) return;
+          amendBox = box;
+          focusAmend = true;
+          render();
+        },
+        isKept: () => box.editor.destroy(),
+      });
+      amendBox = null;
+      render();
       post({
         type: 'revision.amend',
         revisionId: rev.revisionId,
         replacement: latex,
         // Left as it is, it stays as it was written: here it names things as people read them.
         ...(why && changedExplanation() ? { explanation: why } : {}),
+        requestId,
       });
-      closeAmend();
     };
     const editor = createDocSnippetEditor(editorHost, {
       onChange: (_latex, changed) => {
@@ -3115,6 +3166,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'sidebar.reveal') {
       reveal(msg);
     } else if (msg.type === 'sidebar.done') {
+      sent.get(msg.requestId)?.isKept?.();
+      sent.delete(msg.requestId);
       for (const [key, requestId] of waiting) {
         if (requestId !== msg.requestId) continue;
         waiting.delete(key);
@@ -3132,8 +3185,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'sidebar.error') {
       if (waiting.has('agent.send')) sendFailed = true;
       if (following) following.failed = true;
-      const request = [...waiting].find(([, requestId]) => requestId === msg.requestId)?.[0];
+      const back = msg.requestId === undefined ? undefined : sent.get(msg.requestId);
+      if (msg.requestId !== undefined) sent.delete(msg.requestId);
+      const request =
+        back?.about ?? [...waiting].find(([, requestId]) => requestId === msg.requestId)?.[0];
       refused = { message: msg.message, ...(request ? { request } : {}) };
+      back?.putBack();
       sayRefusal();
       body.querySelector('.ptx-sb-refused')?.scrollIntoView({ block: 'nearest' });
     } else if (msg.type === 'sidebar.sendPanel') {

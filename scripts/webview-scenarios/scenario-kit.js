@@ -17,6 +17,8 @@ const queue = [];
 window.scenario = (name, fn) => queue.push({ name, fn });
 window.wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 window.posted = (type) => window.__posted.filter((m) => m.type === type);
+/** Messages without the number each has for its answer. */
+window.unnumbered = (messages) => messages.map((message) => ({ ...message, requestId: undefined }));
 window.clearPosted = () => {
   window.__posted.length = 0;
 };

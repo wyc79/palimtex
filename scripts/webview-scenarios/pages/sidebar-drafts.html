@@ -181,6 +181,74 @@
       );
 
       scenario(
+        'names v6: what was sent under a name that is taken here, and no other was chosen, is in its box again',
+        async () => {
+          const taken =
+            '“Ann” is already used in this paper from another computer. Choose another name, such as “Ann 2”, under Display name in PalimTeX Settings. Nothing was written.';
+          /** The host's answer to what was sent last. */
+          const answer = async (type, message) => {
+            const { requestId } = posted(type).at(-1);
+            check(requestId, `${type} asks for no answer`);
+            if (message) await send({ type: 'sidebar.error', message, requestId });
+            await send({ type: 'sidebar.done', requestId });
+          };
+          for (const [opens, sends, type, words] of [
+            ['Reply', 'Send', 'comment.reply', 'A reply typed as the first entry'],
+            ['Edit', 'Save', 'comment.edit', 'Legend is cut off on the right.'],
+          ]) {
+            clearPosted();
+            button(cardOf('C002'), opens).click();
+            await wait(20);
+            const box = editorIn(cardOf('C002'));
+            box.select();
+            typeIn(box, words);
+            button(cardOf('C002'), sends).click();
+            await wait(20);
+            check(!editorIn(cardOf('C002')), `${opens}: the box is open while it is stored`);
+            await answer(type, taken);
+            check(
+              editorIn(cardOf('C002'))?.value === words,
+              `${opens}, refused: "${editorIn(cardOf('C002'))?.value}"`,
+            );
+            check(document.activeElement === editorIn(cardOf('C002')), `${opens}: not focused`);
+            check(cardOf('C002').innerText.includes(taken), `${opens}: not said why`);
+            check(
+              stateDrafts().some((d) => d.body === words),
+              `${opens}: kept over a reload: ${JSON.stringify(stateDrafts())}`,
+            );
+            // A name was chosen: sent again as it is.
+            button(cardOf('C002'), sends).click();
+            await answer(type);
+            check(posted(type).length === 2 && posted(type)[1].body === words, 'sent again');
+            check(!editorIn(cardOf('C002')), `${opens}: open once it is stored`);
+            check(stateDrafts().length === 0, `${opens}: still a draft`);
+          }
+          // Another box was opened meanwhile: that one stays, and the words are a draft of theirs.
+          button(cardOf('C002'), 'Reply').click();
+          await wait(20);
+          typeIn(editorIn(cardOf('C002')), 'First words');
+          button(cardOf('C002'), 'Send').click();
+          await wait(20);
+          button(cardOf('C001'), 'Reply').click();
+          await wait(20);
+          typeIn(editorIn(cardOf('C001')), 'Other words');
+          await answer('comment.reply', taken);
+          check(editorIn(cardOf('C001'))?.value === 'Other words', 'the other box is gone');
+          button(cardOf('C001'), 'Cancel').click();
+          await wait(20);
+          button(promptIn(cardOf('C001')), 'Discard').click();
+          await wait(20);
+          button(cardOf('C002'), 'Reply').click();
+          await wait(20);
+          check(editorIn(cardOf('C002'))?.value === 'First words', 'the words are lost');
+          button(cardOf('C002'), 'Cancel').click();
+          await wait(20);
+          button(promptIn(cardOf('C002')), 'Discard').click();
+          await wait(20);
+        },
+      );
+
+      scenario(
         'KF-D21 v22: a reload brings back the reply box that was open, with its text; drafts go to the host per project, and another project has its own',
         async () => {
           check(startup.text === 'Reply typed before a reload', `box had "${startup.text}"`);

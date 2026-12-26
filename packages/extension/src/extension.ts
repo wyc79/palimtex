@@ -2236,11 +2236,12 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (!(await ensureInitialized(targetRoot))) return;
+      // First: the round's name would be typed for nothing.
+      await askForName(targetRoot);
       const name = await vscode.window.showInputBox({
         prompt: 'Review Round name (optional)',
         placeHolder: 'e.g. Round 2 — Camera-Ready',
       });
-      await askForName(targetRoot);
       const created = startRound(targetRoot, authorIn(targetRoot), { ...(name ? { name } : {}) });
       provider.refreshAllForRoot(targetRoot);
       void vscode.window.showInformationMessage(

@@ -435,11 +435,12 @@ export type SidebarWebviewToHostMessage =
   | { type: 'verify.run' }
   | { type: 'pdf.open' }
   | { type: 'pdf.importAnnotations' }
-  | ({ type: 'comment.reply'; commentId: string; body: string } & NoteScope)
+  | ({ type: 'comment.reply'; commentId: string; body: string } & NoteScope & RequestScope)
   /** New words for a comment, or for the person's own reply on it (`replyId`, KF D96). */
-  | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope)
+  | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope &
+      RequestScope)
   /** Add Comment on a reading highlight: it becomes a comment with this text. */
-  | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope)
+  | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope & RequestScope)
   | ({ type: 'comment.resolve'; commentId: string } & NoteScope & RequestScope)
   | ({ type: 'comment.reopen'; commentId: string } & NoteScope)
   | { type: 'comment.supersede'; commentId: string; body?: string }
@@ -493,7 +494,12 @@ export type SidebarWebviewToHostMessage =
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
-  | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
+  | ({
+      type: 'revision.amend';
+      revisionId: string;
+      replacement: string;
+      explanation?: string;
+    } & RequestScope)
   | { type: 'batch.accept'; batchId: string; reason?: string; resolve?: true }
   | {
       type: 'reveal.doc';

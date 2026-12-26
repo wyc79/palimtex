@@ -492,7 +492,7 @@
           editor.dispatchEvent(new Event('input'));
           button(cardOf('C007'), 'Convert').click();
           check(
-            JSON.stringify(posted('comment.promote')[0]) ===
+            JSON.stringify(unnumbered(posted('comment.promote'))[0]) ===
               JSON.stringify({
                 type: 'comment.promote',
                 commentId: 'C007',
@@ -1020,7 +1020,7 @@
           editorIn(noteCard('pdf-note-1')).value = 'From table 2.';
           button(noteCard('pdf-note-1'), 'Send').click();
           check(
-            JSON.stringify(posted('comment.reply')[0]) ===
+            JSON.stringify(unnumbered(posted('comment.reply'))[0]) ===
               JSON.stringify({
                 type: 'comment.reply',
                 commentId: 'pdf-note-1',

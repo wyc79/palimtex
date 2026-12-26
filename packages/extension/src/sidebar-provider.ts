@@ -708,14 +708,17 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         case 'comment.reply':
           replyComment(root, actor, msg.commentId, msg.body);
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'comment.edit':
           editComment(root, actor, msg.commentId, msg.body, { replyId: msg.replyId });
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'comment.promote':
           promoteHighlightToComment(root, actor, msg.commentId, msg.body);
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'bulk':
@@ -846,6 +849,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
             reason: 'Amended pending proposal in the review sidebar',
           });
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         }

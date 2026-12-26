@@ -108,13 +108,17 @@ describe('the person’s name', () => {
     setDisplayName('Ann');
     const questions = answers(undefined, undefined);
     const sidebar = openSidebar(root, authorIn(root), { resolveAuthor: authorIn });
-    await sidebar.send({ type: 'comment.reply', commentId: id, body: 'A reply.' });
+    await sidebar.send({
+      ...{ type: 'comment.reply', commentId: id, body: 'A reply.', requestId: 'reply-1' },
+    });
     expect(questions).toHaveLength(1);
     expect(readCurrentState(root).comments.get(id)!.replies).toEqual([]);
     expect(sidebar.posted).toContainEqual(
       expect.objectContaining({
         type: 'sidebar.error',
-        message: expect.stringContaining('Nothing was written.'),
+        requestId: 'reply-1',
+        message:
+          '“Ann” is already used in this paper from another computer. Choose another name, such as “Ann 2”, under Display name in PalimTeX Settings. Nothing was written.',
       }),
     );
     // As they go on typing it is not asked again; a click asks.
