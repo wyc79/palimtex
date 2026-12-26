@@ -11,8 +11,9 @@ import { PdfNotReadError, openPdf } from '../pdf/page-text.js';
 import { plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
+import { realFolder } from '../util/this-computer.js';
 import { readFileWatched } from '../verify/shadow-tree.js';
-import { type PdfContent, type PdfFacts, keepFacts, keptFacts, realPath } from './kept.js';
+import { type PdfContent, type PdfFacts, keepFacts, keptFacts } from './kept.js';
 import { type FolderPdf, PdfMatcher } from './match.js';
 import { readPdfFacts } from './pdf-facts.js';
 import type {
@@ -63,7 +64,7 @@ export class FolderPlace implements ReferencePlace {
     readonly state: 'paper_folder' | 'shared_folder',
     readonly folder: string,
   ) {
-    this.root = realPath(folder);
+    this.root = realFolder(folder);
   }
 
   /** Every PDF in it. A folder that is not there now, as on a drive taken away, has none. */

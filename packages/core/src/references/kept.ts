@@ -9,7 +9,7 @@ import { withLockFile } from '../events/index.js';
 import { readProjectConfig } from '../project/index.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
-import { machineDataDir } from '../util/this-computer.js';
+import { fileAboutFolder, machineDataDir, realFolder } from '../util/this-computer.js';
 import type { ReferenceList } from './states.js';
 
 /** Raised when what a person said or chose changes its form: it is asked for again. */
@@ -20,19 +20,10 @@ const READ_VERSION = 2;
 const keptDir = (...parts: string[]) => path.join(machineDataDir(), 'references', ...parts);
 const settingsFile = () => keptDir('settings.json');
 
-/** A file's or folder's own path, whatever links lead to it. */
-export function realPath(file: string): string {
-  try {
-    return fs.realpathSync(file);
-  } catch {
-    return path.resolve(file);
-  }
-}
-
-const numberOf = (text: string) => sha256(text).slice(0, 24);
-const factsFile = (folder: string) => keptDir('pdfs', `${numberOf(realPath(folder))}.json`);
+const factsFile = (folder: string) =>
+  fileAboutFolder(folder, path.join('references', 'pdfs'), '.json');
 const answersFile = (projectRoot: string) =>
-  keptDir('papers', `${numberOf(realPath(projectRoot))}.json`);
+  fileAboutFolder(projectRoot, path.join('references', 'papers'), '.json');
 
 /** By the project's number, so that an answer holds when the paper's folder is moved. */
 function confirmedFile(projectRoot: string): string {
@@ -42,7 +33,8 @@ function confirmedFile(projectRoot: string): string {
   } catch {
     // Settings that cannot be read give no number.
   }
-  return keptDir('confirmed', `${numberOf(projectId ?? realPath(projectRoot))}.json`);
+  const about = sha256(projectId ?? realFolder(projectRoot)).slice(0, 24);
+  return keptDir('confirmed', `${about}.json`);
 }
 
 /** What a file here holds; undefined when there is none, or one of another form. */

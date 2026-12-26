@@ -16,6 +16,7 @@ import { type Comment, type CreateCommentInput, createComment } from '../revisio
 import { listed } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, resolveInsideRoot, toPosix } from '../util/paths.js';
+import { realFolder } from '../util/this-computer.js';
 import { FolderPlace } from './folder-place.js';
 import {
   type Confirmed,
@@ -24,7 +25,6 @@ import {
   keepAnswers,
   keepConfirmed,
   keptAnswers,
-  realPath,
   sharedReferenceFolders,
 } from './kept.js';
 import type { PlaceAnswer, PlaceLook, PlacePdf, ReferenceText } from './places.js';
@@ -248,14 +248,14 @@ function confirmedPdf(
 
 /** A path as shown and kept: in the paper's folder from there, else in full. */
 function shownPath(root: string, absPath: string): string {
-  for (const base of [root, realPath(root)]) {
+  for (const base of [root, realFolder(root)]) {
     if (isContained(base, absPath)) return toPosix(path.relative(base, absPath));
   }
   return absPath;
 }
 
 const fromShownPath = (root: string, shown: string): string =>
-  path.isAbsolute(shown) ? shown : fromProjectRel(realPath(root), shown);
+  path.isAbsolute(shown) ? shown : fromProjectRel(realFolder(root), shown);
 
 const pdfName = (root: string, id: string): ReferencePdfName => ({
   path: shownPath(root, id),
