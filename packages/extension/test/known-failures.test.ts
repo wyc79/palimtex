@@ -164,7 +164,7 @@ import { activate } from '../src/extension.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
-import type { SidebarSnapshot } from '../src/sidebar/protocol.js';
+import type { SendDestination, SidebarSnapshot } from '../src/sidebar/protocol.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 import { openSidebar } from './support/sidebar-view.js';
@@ -301,6 +301,13 @@ function comment(dir: string, rel: string, find: string, annotationKind?: 'highl
     anchor: { relPath: rel, from: at, to: at + find.length },
   }).commentId;
 }
+/** Where Send to Agent's list, opened last, says a send can go, the usual one first. */
+const destinationsIn = (sidebar: { posted: Array<{ type: string }> }) =>
+  (
+    lastPosted(sidebar.posted, 'sidebar.sendPanel') as unknown as {
+      destinations: SendDestination[];
+    }
+  ).destinations;
 
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -2568,6 +2575,41 @@ describe('KF-D22 "the agent changed the paper, and PDF View did not show what it
     expect(runs).toHaveLength(1);
     expect(vscodeState.panels).toHaveLength(1);
     expect(panel.reveals.at(-1)).toMatchObject({ preserveFocus: true });
+  });
+
+  it('KF-D126 v6: Accept and Reject on a mark are for all decided together, and the mark says there are others', async () => {
+    const dir = project();
+    const { m } = counted(dir, realBuild);
+    const update = tailEvents(dir, m);
+    const together = (...edits: Array<[string, string]>) => {
+      const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+      return proposeRevisions(dir, AGENT, {
+        batchName: 'One idea',
+        origin: 'agent_structured',
+        revisions: edits.map(([find, replacement]) => {
+          const at = text.indexOf(find);
+          return {
+            groupId: edits[0]![0],
+            explanation: 'The same word everywhere',
+            sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          };
+        }),
+      }).revisions.map((rev) => rev.revisionId) as [string, string];
+    };
+    const [first, second] = together(['second layout', 'later layout'], ['slowest', 'longest']);
+    const alone = agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    const panel = await opened();
+    const { overlays } = panel.last('pdf.load');
+    const says = (id: string) => pinsOf(overlays, id)[0]?.change?.alsoOthers;
+    expect([says(first), says(second), says(alone)]).toEqual([true, true, undefined]);
+
+    const statusOf = (id: string) => readCurrentState(dir).revisions.get(id)?.status;
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: second, action: 'reject' });
+    expect([first, second, alone].map(statusOf)).toEqual(['rejected', 'rejected', 'pending']);
+    const [third, fourth] = together(['shift', 'day'], ['are reported', 'are given']);
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: fourth, action: 'accept' });
+    expect([third, fourth, alone].map(statusOf)).toEqual(['accepted', 'accepted', 'pending']);
   });
 
   it('v10: a suggestion the person already typed in (D25) gets no mark and no Accept; a stale Accept on it is refused', async () => {
@@ -5396,11 +5438,11 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
     const { dir, commentId, sidebar } = sendable();
     const offered = async () => {
       await sidebar.send({ type: 'agent.openSend' });
-      return lastPosted(sidebar.posted, 'sidebar.sendPanel')?.chat;
+      return destinationsIn(sidebar)[0]?.chat;
     };
     expect(await offered()).toBe('current');
     await sidebar.provider.openSendPanel(dir);
-    expect(lastPosted(sidebar.posted, 'sidebar.sendPanel')?.chat).toBe('current');
+    expect(destinationsIn(sidebar)[0]?.chat).toBe('current');
     vscodeState.settings['app.agentRounds'] = 'new';
     expect(await offered()).toBe('new');
 
@@ -5415,7 +5457,7 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
     vscodeState.settings['agentLaunch'] = 'terminal';
     const offered = async () => {
       await sidebar.send({ type: 'agent.openSend' });
-      return lastPosted(sidebar.posted, 'sidebar.sendPanel')?.chat;
+      return destinationsIn(sidebar)[0]?.chat;
     };
     const send = (chat?: 'current' | 'new') =>
       sidebar.send({ type: 'agent.send', items: [{ commentId }], ...(chat ? { chat } : {}) });
@@ -5441,9 +5483,7 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
     for (const mode of ['claudeCode', 'clipboard', 'none']) {
       vscodeState.settings['agentLaunch'] = mode;
       await sidebar.send({ type: 'agent.openSend' });
-      expect(lastPosted(sidebar.posted, 'sidebar.sendPanel')).toEqual({
-        type: 'sidebar.sendPanel',
-      });
+      expect(destinationsIn(sidebar).filter(({ chat }) => chat)).toEqual([]);
     }
   });
 
@@ -5472,6 +5512,134 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
       ['document', dir, FINDINGS, op.from, op.to, undefined, revisionId],
       ['pdf', dir, revisionId],
     ]);
+  });
+});
+
+describe('KF-D128 which agent Send to Agent goes to, the app’s or the Terminal’s, is not clear', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const TERMINAL = 'An agent in the Terminal (claude)';
+
+  /** A paper with a comment to send: in the desktop app (whose own agent is `ready`), or not. */
+  function sendable(app?: { ready: boolean }) {
+    const told: Array<[string, unknown]> = [];
+    if (app) {
+      vscodeState.settingDefaults['agentLaunch'] = 'app';
+      const command = (name: string, answer: unknown) => ({
+        [`palimtex.app.${name}`]: (given: unknown) => {
+          told.push([name, given]);
+          return answer;
+        },
+      });
+      vscodeState.extensions.set('palimtex.app', {
+        isActive: true,
+        activations: 0,
+        commands: {
+          ...command('agentReady', app.ready),
+          ...command('sendToAgent', true),
+          ...command('takenBack', undefined),
+        },
+      });
+    }
+    const dir = project();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const commentId = comment(dir, FINDINGS, 'shortened the slowest station');
+    const sidebar = openSidebar(dir, HUMAN);
+    /** Where the list says a send can go, the usual one first. */
+    const offered = async () => {
+      await sidebar.send({ type: 'agent.openSend' });
+      return destinationsIn(sidebar).map(({ id, name }) => [id, name]);
+    };
+    return { dir, commentId, sidebar, told, offered };
+  }
+
+  it('original: the list says where it goes by name, and the other one can take that send alone', async () => {
+    const { dir, commentId, sidebar, told, offered } = sendable({ ready: true });
+    const inApp = [
+      ['app', 'PalimTeX’s agent'],
+      ['terminal', TERMINAL],
+    ];
+    expect(await offered()).toEqual(inApp);
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }], to: 'terminal' });
+    expect(told).toEqual([]);
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
+      [`claude '${agentRequestPrompt('SEND-001')}'`],
+    ]);
+    // The next one goes where Settings say again.
+    expect(await offered()).toEqual(inApp);
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(told.at(-1)).toEqual([
+      'sendToAgent',
+      { projectRoot: dir, requestId: 'SEND-002', itemCount: 1 },
+    ]);
+    expect(vscodeState.terminals).toHaveLength(1);
+  });
+
+  it('v1: with the Terminal chosen in Settings, PalimTeX’s agent is the other one; what it was sent can be taken back', async () => {
+    const { dir, commentId, sidebar, told, offered } = sendable({ ready: true });
+    vscodeState.settings['agentLaunch'] = 'terminal';
+    expect((await offered()).map(([id]) => id)).toEqual(['terminal', 'app']);
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }], to: 'app', chat: 'new' });
+    expect(told).toEqual([
+      ['agentReady', { projectRoot: dir }],
+      ['sendToAgent', { projectRoot: dir, requestId: 'SEND-001', itemCount: 1, chat: 'new' }],
+    ]);
+    expect(vscodeState.terminals).toEqual([]);
+    await sidebar.send({ type: 'agent.takeBack', commentIds: [commentId] });
+    expect(told.at(-1)).toEqual([
+      'takenBack',
+      { projectRoot: dir, requests: [{ id: 'SEND-001', items: 0 }] },
+    ]);
+  });
+
+  it('v2: nobody signed in to PalimTeX’s agent does not hold back a send to the Terminal', async () => {
+    const { commentId, sidebar, told } = sendable({ ready: false });
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }], to: 'terminal' });
+    expect(told).toEqual([]);
+    expect(vscodeState.terminals).toHaveLength(1);
+  });
+
+  it('v3: the agent in the Terminal goes by the command that starts it', async () => {
+    const { offered } = sendable({ ready: true });
+    const named = async (command: string) => {
+      vscodeState.settings['agentCommand'] = command;
+      return (await offered()).at(-1)![1];
+    };
+    expect(await named('codex --full-auto')).toBe('An agent in the Terminal (codex)');
+    expect(await named('/opt/tools/bin/gemini')).toBe('An agent in the Terminal (gemini)');
+    expect(await named('"/opt/my tools/helper" -p')).toBe('An agent in the Terminal (helper)');
+    expect(await named('  ')).toBe(TERMINAL);
+  });
+
+  it('v4: a new session with each send holds in the Terminal too, unless the current one is chosen', async () => {
+    const { commentId, sidebar } = sendable({ ready: true });
+    vscodeState.settings['agentLaunch'] = 'terminal';
+    vscodeState.settings['app.agentRounds'] = 'new';
+    const send = (more = {}) =>
+      sidebar.send({ type: 'agent.send', items: [{ commentId }], ...more });
+    await send();
+    await send();
+    expect(vscodeState.terminals).toHaveLength(2);
+    await sidebar.send({ type: 'agent.openSend' });
+    expect(destinationsIn(sidebar).map(({ id, chat }) => [id, chat])).toEqual([
+      ['terminal', 'new'],
+      ['app', 'new'],
+    ]);
+    await send({ to: 'terminal', chat: 'current' });
+    expect(vscodeState.terminals).toHaveLength(2);
+    expect(vscodeState.terminals[1]!.sentText).toHaveLength(2);
+  });
+
+  it('v5: in VS Code the list names Claude Code when it is there, and never the app’s agent', async () => {
+    const { offered } = sendable();
+    expect(await offered()).toEqual([['terminal', TERMINAL]]);
+    const claude = { isActive: true, activations: 0, commands: {} };
+    vscodeState.extensions.set('anthropic.claude-code', claude);
+    expect(await offered()).toEqual([
+      ['claudeCode', 'Claude Code, in a new chat'],
+      ['terminal', TERMINAL],
+    ]);
+    vscodeState.settings['agentLaunch'] = 'clipboard';
+    expect((await offered()).map(([id]) => id)).toEqual(['clipboard', 'claudeCode', 'terminal']);
   });
 });
 
@@ -6146,7 +6314,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(moves).toEqual([]);
   });
 
-  it('KF-D121 v4: one of a group edited in Document View: “Accept group” on the others accepts them', async () => {
+  it('KF-D121 v4: one of a group edited in Document View: Accept on the others accepts them', async () => {
     const dir = project();
     const [first, second, third] = suggest(
       dir,

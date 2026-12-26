@@ -277,7 +277,11 @@ describe('PalimTeX: Send to Agent… (the palette and the views’ title bars)',
     } as unknown as vscode.WebviewView);
     await handler!({ type: 'sidebar.ready' });
     expect(posted.filter((msg) => msg.type === 'sidebar.sendPanel')).toEqual([
-      { type: 'sidebar.sendPanel', frontDocument: SUPP },
+      {
+        type: 'sidebar.sendPanel',
+        frontDocument: SUPP,
+        destinations: [{ id: 'terminal', name: 'An agent in the Terminal (claude)' }],
+      },
     ]);
     const s = posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1) as {
       snapshot: SidebarSnapshot;

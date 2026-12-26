@@ -61,6 +61,7 @@ import {
   helperName,
   lookedLine,
   modelsLabel,
+  sendsTo,
   sessionLine,
   workingLine,
   type AgentAsk,
@@ -553,6 +554,14 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
     ]);
     // One button less to think about when everything runs.
     expect(labels(askAgainChoices({ everything: true, runs }))).toEqual(['Ask before every run']);
+  });
+
+  it('KF-D128 v11: the Sessions page says where Send to Agent goes, by name; it is chosen in Settings', () => {
+    expect(sendsTo(state({}))).toBe('Goes to PalimTeX’s agent, in the session you have open.');
+    expect(sendsTo(state({ rounds: 'new' }))).toBe(
+      'Goes to PalimTeX’s agent, in a new session each time.',
+    );
+    expect(sendsTo(state({ sendTo: 'terminal' }))).toBe('Goes to an agent in the Terminal.');
   });
 
   it('KF-D67 v10: a session says when it is from and what it is doing; one that ends is noticed', () => {
@@ -1457,6 +1466,30 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     list.scrollTop = 0;
     panel.setPaper(two());
     expect(list.scrollTop).toBe(0);
+  });
+
+  it('KF-D134 v7: a note just made is marked and in sight, also below a long list, with Notes folded, whichever is known first', () => {
+    const NOTE = 'notes/ideas/Reading list.md';
+    const withNote = () => ({ ...paper(), notes: [NOTE, 'notes/first.md'] });
+    for (const opensFirst of [true, false]) {
+      const { panel, list, active } = reading();
+      panel.setPaper({ ...paper(), notes: ['notes/first.md'] });
+      list.querySelector('[data-section="notes"]')!.querySelector('.section-toggle')!.click();
+      list.scrollTop = 0;
+      const steps = [
+        () => panel.setActive(NOTE, 16, Symbol('typing')),
+        () => panel.setPaper(withNote()),
+      ];
+      for (const step of opensFirst ? steps : steps.reverse()) step();
+      panel.showMade(NOTE);
+      expect(active().dataset.file).toBe(NOTE);
+      expect(active().offsetParent).not.toBeNull();
+      expect(list.inSight(active())).toBe(true);
+      // Only once: scrolled away, a redraw leaves the list there.
+      list.scrollTop = 0;
+      panel.setPaper(withNote());
+      expect(list.scrollTop).toBe(0);
+    }
   });
 
   it('v10: the list is left for Files or Settings and come back to: it is where it was', () => {

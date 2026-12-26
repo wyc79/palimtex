@@ -81,7 +81,7 @@ export {
   readPaperText,
   type PaperText,
 } from './util/paper-text.js';
-export { fromProjectRel, isContained, toPosix } from './util/paths.js';
+export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
 export { renameWithWindowsRetrySync } from './util/atomic-file.js';
 export {
   oneLook,
@@ -172,6 +172,7 @@ export {
   delegatedDecisionRule,
   readDecisionRule,
   settingsNotMadeAgain,
+  updateNotesDir,
   reviewSettings,
   stripComments,
   stripCommentsFromText,

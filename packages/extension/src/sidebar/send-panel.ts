@@ -1,4 +1,9 @@
-import type { SidebarRevisionItem, SidebarSnapshot, SidebarUnsentItem } from './protocol.js';
+import type {
+  SendDestination,
+  SidebarRevisionItem,
+  SidebarSnapshot,
+  SidebarUnsentItem,
+} from './protocol.js';
 
 /** Send to Agent's list while it is open in the sidebar. */
 export interface SendPanelState {
@@ -9,7 +14,11 @@ export interface SendPanelState {
   /** Items the person left out (`C003`, or `C003:R002` for a reply). */
   unticked: Set<string>;
   note: string;
-  /** The chat it goes to, where the person can choose (the desktop app, KF D101). */
+  /** Where it can go, the usual one first (KF D128). */
+  destinations: readonly SendDestination[];
+  /** Where this send goes. */
+  to?: SendDestination['id'];
+  /** The chat it goes to there, where the person can choose (the desktop app, KF D101). */
   chat?: 'current' | 'new';
   /** The person's own changes are listed too, to be checked (the desktop app, KF D116). */
   checks?: true;
@@ -20,27 +29,63 @@ const CHATS = [
   ['new', 'New session', 'The agent starts afresh, with what you send and the paper'],
 ] as const;
 
-/** Where Send sends it: one line, the usual one chosen. */
-function chatChoice(panel: SendPanelState): HTMLElement {
+/** One of a few, in a line that wraps when it must. */
+function choice(
+  name: string,
+  what: string,
+  options: ReadonlyArray<readonly [value: string, label: string, title?: string]>,
+  chosen: string | undefined,
+  choose: (value: string) => void,
+): HTMLElement {
   const row = document.createElement('div');
-  row.className = 'ptx-sb-send-chat';
+  row.className = name;
   row.setAttribute('role', 'radiogroup');
-  row.setAttribute('aria-label', 'Which session to send to');
-  for (const [value, name, title] of CHATS) {
+  row.setAttribute('aria-label', what);
+  for (const [value, text, title] of options) {
     const label = document.createElement('label');
-    label.title = title;
+    if (title) label.title = title;
     const input = document.createElement('input');
     input.type = 'radio';
-    input.name = 'ptx-sb-send-chat';
+    input.name = name;
     input.value = value;
-    input.checked = panel.chat === value;
-    input.addEventListener('change', () => {
-      panel.chat = value;
-    });
-    label.append(input, name);
+    input.checked = chosen === value;
+    input.addEventListener('change', () => choose(value));
+    label.append(input, text);
     row.appendChild(label);
   }
   return row;
+}
+
+/** Which session Send sends it to, the usual one chosen. */
+function chatChoice(panel: SendPanelState): HTMLElement {
+  return choice('ptx-sb-send-chat', 'Which session to send to', CHATS, panel.chat, (value) => {
+    panel.chat = value as 'current' | 'new';
+  });
+}
+
+/** Where Send sends it, by name, and the other one to send it to this time (KF D128). */
+function destinationChoice(panel: SendPanelState, changed: () => void): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'ptx-sb-send-to';
+  const goes = document.createElement('span');
+  goes.className = 'ptx-sb-send-context';
+  goes.textContent = 'Goes to';
+  box.appendChild(goes);
+  const [only, ...others] = panel.destinations;
+  if (others.length === 0) {
+    box.append(' ', only!.name);
+    return box;
+  }
+  const options = panel.destinations.map(({ id, name }) => [id, name] as const);
+  box.appendChild(
+    choice('ptx-sb-send-where', 'Where to send it', options, panel.to, (value) => {
+      const to = panel.destinations.find(({ id }) => id === value)!;
+      panel.to = to.id;
+      panel.chat = to.chat;
+      changed();
+    }),
+  );
+  return box;
 }
 
 export const sendItemKey = (item: { commentId: string; replyId?: string }): string =>
@@ -109,7 +154,8 @@ export interface SendPanelHandlers {
 /**
  * Send to Agent's list (KF D31): a dropdown (the whole project, or one document, the one in
  * front first), each new comment and each reply under the comment it answers, all ticked, a
- * note box, which chat when there is a choice, and Send. The note box is an inline editor box, so typing in it survives a redraw.
+ * note box, where it goes and which chat when there is a choice, and Send. The note box is an
+ * inline editor box, so typing in it survives a redraw.
  */
 export function renderSendPanel(
   snapshot: SidebarSnapshot,
@@ -242,6 +288,7 @@ export function renderSendPanel(
   noteBox.appendChild(note);
   box.appendChild(noteBox);
 
+  if (panel.destinations.length > 0) box.appendChild(destinationChoice(panel, handlers.changed));
   if (panel.chat) box.appendChild(chatChoice(panel));
 
   const count = chosenSendItems(snapshot, panel).length + chosenChecks(snapshot, panel).length;

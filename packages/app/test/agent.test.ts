@@ -365,7 +365,7 @@ process.stdout.write(run.stdout);
 
   it('starts a new conversation each round when asked to; typed messages stay in the open one', async () => {
     pi.say(...['One.', 'Two.', 'Three.'].map((answer) => fauxAssistantMessage(answer)));
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-011', items: 1 });
     await settled();
     service.send('And shorter.');
@@ -389,7 +389,7 @@ process.stdout.write(run.stdout);
     expect(words(await settled())).toEqual(['person: Sent 1 item from Review', 'agent: Two.']);
     expect(pi.requests[1]).not.toContain('eight pages');
 
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-012', items: 1 }, 'current');
     await settled();
     expect(pi.requests[2]).toContain('SEND-011');
@@ -591,7 +591,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
   it('v5: with a session for every Send to Agent, a second request does not wait for the first', async () => {
     const first = held('One.');
     pi.say(first.reply, fauxAssistantMessage('Two.'));
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-011', items: 1 });
     await asked(1);
     service.sendRequest({ id: 'SEND-012', items: 2 });
@@ -604,7 +604,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
   it('KF-D101 v6: a request for this session waits for it, and stays in it over a restart', async () => {
     const first = held('One.');
     pi.say(first.reply, fauxAssistantMessage('Two.'));
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.send('The limit is eight pages.');
     await asked(1);
     service.sendRequest({ id: 'SEND-011', items: 1 }, 'current');
@@ -650,7 +650,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     service.newConversation();
     service.send('Second');
     await asked(2);
-    await service.setRounds('new');
+    settings.rounds = 'new';
     const inView = await shownId();
     first.release();
     await expect.poll(othersNow).toContain('SEND-011, 1 item: finished');
@@ -1551,7 +1551,7 @@ describe('KF-D107 "I actually selected new chat, but it seems like it kind of ge
     const old = await answeredThenSignedOut();
     service.sendRequest({ id: 'SEND-011', items: 1 }, 'current');
     expect([await shownId(), await waitingHere()]).toEqual([old, ['SEND-011']]);
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-012', items: 1 });
     expect(await shownId()).not.toBe(old);
     expect(await waitingHere()).toEqual(['SEND-012']);
@@ -2369,6 +2369,23 @@ describe('signing in', () => {
     expect((await service.state()).waiting).toMatchObject([{ text: 'And a question.' }]);
     await service.setSendTo('chat');
     expect(toTerminal).toEqual(['SEND-001']);
+  });
+
+  it('KF-D128 v9: chosen on the Settings page, the Terminal gets the waiting requests too, once; one sent here on purpose stays through other settings', async () => {
+    toTerminal = [];
+    service.sendRequest({ id: 'SEND-001', items: 1 });
+    await settled();
+    settings = { ...settings, sendTo: 'terminal' };
+    told = [];
+    await service.settingsChanged();
+    expect(toTerminal).toEqual(['SEND-001']);
+    await expect.poll(() => told.at(-1)?.sendTo).toBe('terminal');
+    // Send to Agent's list named this agent for that send alone.
+    service.sendRequest({ id: 'SEND-002', items: 1 });
+    settings = { ...settings, rounds: 'new' };
+    await service.settingsChanged();
+    expect(toTerminal).toEqual(['SEND-001']);
+    expect((await service.state()).waiting).toMatchObject([{ request: { id: 'SEND-002' } }]);
   });
 
   it('takes a key, picks that provider’s model, and signs out again', async () => {

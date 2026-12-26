@@ -132,6 +132,8 @@ vi.mock('@palimtex/core', async (importOriginal) => {
 });
 
 vi.mock('vscode', () => {
+  /** Send to Agent goes to the desktop app's own agent there, unless the person says otherwise. */
+  const appDefault = (key: string) => (ui.app && key === 'agentLaunch' ? 'app' : undefined);
   const uri = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
   return {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
@@ -154,8 +156,11 @@ vi.mock('vscode', () => {
     workspace: {
       getConfiguration: () => ({
         get: <T>(key: string, fallback?: T) =>
-          (ui.config.has(key) ? ui.config.get(key) : fallback) as T,
-        inspect: (key: string) => (ui.config.has(key) ? { globalValue: ui.config.get(key) } : {}),
+          (ui.config.has(key) ? ui.config.get(key) : (appDefault(key) ?? fallback)) as T,
+        inspect: (key: string) => ({
+          ...(ui.config.has(key) ? { globalValue: ui.config.get(key) } : {}),
+          ...(appDefault(key) ? { defaultValue: appDefault(key) } : {}),
+        }),
         update: async (key: string, value: unknown, target: unknown) => {
           ui.updates.push({ key, value, target });
           if (value === undefined) ui.config.delete(key);
@@ -737,6 +742,87 @@ describe('PalimTeX Settings page', () => {
     );
     await send({ type: 'settings.openVsCodeSettings' });
     expect(ui.executed).toEqual(['workbench.action.openSettings']);
+  });
+
+  it('KF-D128 v6: in the app, the Agent section says where Send to Agent goes, the command and whether each send is a new session; each is saved for the person', async () => {
+    ui.app = {};
+    const { state, send } = await open(project());
+    const choices = [
+      { id: 'app', name: 'PalimTeX’s agent' },
+      { id: 'terminal', name: 'An agent in the Terminal' },
+    ];
+    expect(state().agent).toEqual({ launch: 'app', choices, command: 'claude', newSession: false });
+    await send({ type: 'settings.personal', key: 'agentLaunch', value: 'terminal' });
+    await send({ type: 'settings.personal', key: 'agentCommand', value: 'codex --full-auto' });
+    await send({ type: 'settings.personal', key: 'app.agentRounds', value: 'new' });
+    expect(ui.updates).toEqual([
+      { key: 'agentLaunch', value: 'terminal', target: 1 },
+      { key: 'agentCommand', value: 'codex --full-auto', target: 1 },
+      { key: 'app.agentRounds', value: 'new', target: 1 },
+    ]);
+    expect(state().agent).toEqual({
+      launch: 'terminal',
+      choices,
+      command: 'codex --full-auto',
+      newSession: true,
+    });
+  });
+
+  it('KF-D134 v8: in the app, Folder for new notes is kept with the paper; a place outside it is refused; VS Code, which makes no notes, does not ask', async () => {
+    const dir = project();
+    const vsCode = await open(dir);
+    expect(vsCode.state().notesFolder).toBeUndefined();
+    vsCode.panel.close();
+    ui.app = {};
+    const { state, send } = await open(dir);
+    expect(state().notesFolder).toBe('');
+    await send({ type: 'settings.notesFolder', folder: ' writing/ideas/ ' });
+    expect(state().notesFolder).toBe('writing/ideas');
+    expect(readProjectConfig(dir)?.notesDir).toBe('writing/ideas');
+    await send({ type: 'settings.notesFolder', folder: '../elsewhere' });
+    expect(state().error).toBe('Choose a folder inside the paper for new notes, such as notes.');
+    expect(state().notesFolder).toBe('writing/ideas');
+    await send({ type: 'settings.notesFolder', folder: '' });
+    expect(state().notesFolder).toBe('');
+  });
+
+  it('KF-D128 v7: in VS Code the section has Claude Code’s chats and not the app’s agent; an unknown place is refused', async () => {
+    const { state, send } = await open(project());
+    expect(state().agent.launch).toBe('claudeCode');
+    expect(state().agent.choices.map(({ id }) => id)).toEqual([
+      'claudeCode',
+      'terminal',
+      'clipboard',
+      'none',
+    ]);
+    // Claude Code opens a new chat each time: there is no session to go on with.
+    expect(state().agent.newSession).toBeUndefined();
+    await send({ type: 'settings.personal', key: 'agentLaunch', value: 'elsewhere' });
+    expect(state().error).toContain('agentLaunch must be one of');
+    expect(ui.updates).toEqual([]);
+  });
+
+  it('KF-D128 v8: opened from the Agent tab, the page goes to its Agent section, also when it is open already', async () => {
+    const dir = project();
+    const deps = {
+      extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
+      resolveAuthor: () => ({ kind: 'human' as const, name: 'reviewer' }),
+      authorFallback: () => 'os-user',
+    };
+    const goes = () =>
+      ui.panels.at(-1)!.posted.flatMap((msg, at) => (msg.type === 'settings.goTo' ? [at] : []));
+    openSettingsPanel(dir, deps, 'agent');
+    expect(goes()).toEqual([]);
+    await ui.panels.at(-1)!.send({ type: 'settings.ready' });
+    // Once the page has something to go to.
+    expect(goes()).toHaveLength(1);
+    expect(goes()[0]).toBeGreaterThan(
+      ui.panels.at(-1)!.posted.findIndex((msg) => msg.type === 'settings.state'),
+    );
+    openSettingsPanel(dir, deps);
+    expect(goes()).toHaveLength(1);
+    openSettingsPanel(dir, deps, 'agent');
+    expect(goes()).toHaveLength(2);
   });
 });
 

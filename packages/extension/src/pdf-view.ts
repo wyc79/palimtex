@@ -119,6 +119,7 @@ import {
   startDictation,
 } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { decidedTogether } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -1929,23 +1930,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.openBuildLog':
             await this.openBuildLog(entry);
             break;
-          case 'pdf.reviewSuggestion':
-            // A mark's Accept and Reject: the sidebar's own actions, this suggestion only.
+          case 'pdf.reviewSuggestion': {
+            // A mark's Accept and Reject: the sidebar's own actions, for this suggestion and those
+            // decided together with it (KF D126).
+            const ids = decidedTogether(readCurrentState(entry.projectRoot)).get(
+              msg.revisionId,
+            ) ?? [msg.revisionId];
             if (msg.action === 'accept') {
-              await acceptRevisionsFromView(entry.projectRoot, actor, [msg.revisionId], {
+              await acceptRevisionsFromView(entry.projectRoot, actor, ids, {
                 reason: 'Accepted on its mark in PDF View',
               });
               await this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
             } else {
-              rejectRevision(
-                entry.projectRoot,
-                actor,
-                msg.revisionId,
-                'Rejected on its mark in PDF View',
-              );
+              for (const id of ids) {
+                rejectRevision(entry.projectRoot, actor, id, 'Rejected on its mark in PDF View');
+              }
               await this.callbacks.onStateMutated(entry.projectRoot);
             }
             break;
+          }
           case 'pdf.openBuild':
             // History needs an initialized store; never create one implicitly (Q7).
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
@@ -2634,20 +2637,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    */
   async revealInFront(
     projectRoot: string,
-    card: { commentId: string } | { revisionId: string },
+    card: { commentId: string } | { revisionId: string; from?: number },
   ): Promise<boolean> {
     const entry = this.panelInFront(projectRoot);
     if (!entry) return false;
     const { overlays } = await this.pinsAndModes(entry, undefined, { recordOlderComments: false });
-    const pin = overlays
-      .filter((candidate) => !candidate.unmarked)
-      .find(
-        'revisionId' in card
-          ? (candidate) => candidate.id === card.revisionId && candidate.kind === 'revision'
-          : (candidate) => candidate.id === card.commentId && candidate.kind !== 'revision',
-      );
+    const pins = overlays.filter((candidate) => {
+      if (candidate.unmarked) return false;
+      return 'revisionId' in card
+        ? candidate.id === card.revisionId && candidate.kind === 'revision'
+        : candidate.id === card.commentId && candidate.kind !== 'revision';
+    });
+    // Of a suggestion with several changes, the one asked for.
+    const pin = pins.find((one) => 'from' in card && one.from === card.from) ?? pins[0];
     if (!pin) return false;
-    this.postReveal(entry, { page: pin.page, rects: pin.rects, ...card });
+    const { page, rects, id } = pin;
+    this.postReveal(entry, {
+      page,
+      rects,
+      ...('revisionId' in card ? { revisionId: id } : { commentId: id }),
+    });
     return true;
   }
 

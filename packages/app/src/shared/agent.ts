@@ -273,7 +273,6 @@ export interface AgentCalls {
   signOut(provider: string): Promise<void>;
   setModel(model: string): Promise<void>;
   setHelper(helper: string): Promise<void>;
-  setRounds(rounds: 'continue' | 'new'): Promise<void>;
   setSendTo(sendTo: 'chat' | 'terminal'): Promise<void>;
   /** Show a comment or suggestion in the paper; false when there is none of that id. */
   showItem(id: string): Promise<boolean>;
@@ -343,7 +342,6 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'signOut',
   'setModel',
   'setHelper',
-  'setRounds',
   'setSendTo',
   'showItem',
   'memory',

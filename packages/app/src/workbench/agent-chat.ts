@@ -70,6 +70,12 @@ export function workingLine(state: AgentStateDto): string | undefined {
   return 'Thinking';
 }
 
+/** Where Send to Agent goes, by name, on the Sessions page; it is chosen in Settings (KF D128). */
+export function sendsTo({ sendTo, rounds }: AgentStateDto): string {
+  if (sendTo === 'terminal') return 'Goes to an agent in the Terminal.';
+  return `Goes to PalimTeX’s agent, in ${rounds === 'new' ? 'a new session each time' : 'the session you have open'}.`;
+}
+
 const ASK_TITLES: Record<AgentAsk['what'], Record<AgentAsk['state'], string>> = {
   run: {
     asking: 'Run this on your computer?',

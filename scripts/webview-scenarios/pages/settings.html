@@ -119,6 +119,15 @@
           allowShellEscape: false,
           historyMode: 'per-user',
         },
+        agent: {
+          launch: 'app',
+          choices: [
+            { id: 'app', name: 'PalimTeX’s agent' },
+            { id: 'terminal', name: 'An agent in the Terminal' },
+          ],
+          command: 'claude',
+          newSession: false,
+        },
       });
       const show = (state) =>
         window.dispatchEvent(
@@ -233,7 +242,7 @@
           const name = user.querySelector('input[type="text"]');
           check(name.placeholder === 'reviewer', name.placeholder);
           change(name, '  Reviewer A  ');
-          const refresh = [...app.querySelectorAll('input[type="checkbox"]')][0];
+          const refresh = [...user.querySelectorAll('input[type="checkbox"]')][0];
           refresh.checked = false;
           refresh.dispatchEvent(new Event('change'));
           const sent = posted('settings.personal')
@@ -472,6 +481,77 @@
           );
           button(notice, 'Download MacTeX').click();
           check(posted('settings.openTexDownload').length === 1, 'download not asked for');
+        },
+      );
+
+      scenario(
+        'KF-D128 v13: the Agent section: where Send to Agent goes, the command that starts it in the Terminal, a new session with each send',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const section = document.getElementById('ptx-agent');
+          check(section?.querySelector('h2').textContent === 'Agent', 'no Agent section');
+          const goes = section.querySelector('select');
+          check(
+            [...goes.options].map((o) => o.textContent).join('|') ===
+              'PalimTeX’s agent|An agent in the Terminal',
+            goes.innerText,
+          );
+          check(goes.selectedOptions[0].value === 'app', goes.value);
+          change(goes, 'terminal');
+          const command = section.querySelector('input[type="text"]');
+          check(command.value === 'claude', command.value);
+          change(command, ' codex ');
+          const fresh = section.querySelector('input[type="checkbox"]');
+          check(!fresh.checked, 'a new session each time is on');
+          fresh.click();
+          check(
+            posted('settings.personal')
+              .map(({ key, value }) => `${key}=${value}`)
+              .join() === 'agentLaunch=terminal,agentCommand=codex,app.agentRounds=new',
+            JSON.stringify(posted('settings.personal')),
+          );
+          // VS Code has no session of its own to go on with: that is not asked.
+          const { newSession, ...inVsCode } = baseState().agent;
+          show({ ...baseState(), agent: inVsCode });
+          check(
+            !document.querySelector('#ptx-agent input[type="checkbox"]'),
+            'asked in VS Code too',
+          );
+        },
+      );
+
+      scenario('KF-D128 v14: pointed to from the Agent tab, the section comes into view', () => {
+        show(baseState());
+        window.scrollTo(0, 0);
+        const top = () => document.getElementById('ptx-agent').getBoundingClientRect().top;
+        check(top() > window.innerHeight, `it was in view already: ${top()}`);
+        window.dispatchEvent(
+          new MessageEvent('message', { data: { type: 'settings.goTo', section: 'agent' } }),
+        );
+        check(top() < window.innerHeight / 2, `not in view: ${top()}`);
+      });
+
+      scenario(
+        'KF-D134 v9: Folder for new notes: a path inside the paper, saved as it is changed; only where notes are made',
+        async () => {
+          clearPosted();
+          show({ ...baseState(), notesFolder: '' });
+          const field = [...app.querySelectorAll('.ptx-field')].find((el) =>
+            el.textContent.startsWith('Folder for new notes'),
+          );
+          check(field, 'no Folder for new notes');
+          const input = field.querySelector('input[type="text"]');
+          check(input.value === '', input.value);
+          check(/the “notes” folder if there is one/.test(field.textContent), field.textContent);
+          change(input, 'writing/ideas');
+          check(
+            JSON.stringify(posted('settings.notesFolder')) ===
+              JSON.stringify([{ type: 'settings.notesFolder', folder: 'writing/ideas' }]),
+            JSON.stringify(posted('settings.notesFolder')),
+          );
+          show(baseState());
+          check(!app.textContent.includes('Folder for new notes'), 'asked in VS Code');
         },
       );
 

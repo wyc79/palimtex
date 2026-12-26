@@ -201,6 +201,8 @@ export interface QuickInputState {
   busy?: boolean;
   enabled?: boolean;
   ignoreFocusOut?: boolean;
+  /** A second box under an input's own, filled in; only the page's own inputs have one. */
+  second?: { label: string; value: string; placeholder?: string };
 }
 
 export type QuickInputEvent =

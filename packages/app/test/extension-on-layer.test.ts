@@ -490,11 +490,19 @@ describe('the extension on the app layer', () => {
       expect(await call('showItem', revision!.revisionId)).toBe(true);
       expect(await call('showItem', 'REV-999')).toBe(false);
       // What the person chooses is kept with their settings; nothing else can be called.
-      await call('setRounds', 'new');
+      await call('setSendTo', 'terminal');
       const settings = path.join(init.userDataPath, 'settings.json');
       expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toMatchObject({
-        'palimtex.app.agentRounds': 'new',
+        'palimtex.agentLaunch': 'terminal',
       });
+      // Changed on the Settings page, the tab hears of it (KF-D128 v10).
+      const said = () =>
+        notes.filter((n) => n.method === WorkbenchMethods.agentState).at(-1)?.params;
+      await expect.poll(() => said()?.sendTo).toBe('terminal');
+      const own = services.configuration.section('palimtex');
+      await own.update('app.agentRounds', 'new', true);
+      await own.update('agentLaunch', 'app', true);
+      await expect.poll(() => [said()?.sendTo, said()?.rounds]).toEqual(['chat', 'new']);
       await expect(call('dispose' as never)).rejects.toThrow('The agent has no dispose');
       // Another project than this window's paper is not this agent's: the terminal takes it.
       const elsewhere = { projectRoot: root, requestId: 'SEND-009', itemCount: 1 };

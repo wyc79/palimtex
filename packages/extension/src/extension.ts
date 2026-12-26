@@ -87,7 +87,13 @@ import {
 } from './root-documents.js';
 import { startDictation } from './review-prompts.js';
 import { syncArchiveSettings, tellAfterRender } from './archive-settings.js';
-import { openSettingsPanel, recountSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
+import {
+  type SettingsPanelDeps,
+  openSettingsPanel,
+  recountSettingsPanel,
+  refreshSettingsPanel,
+} from './settings/panel.js';
+import type { SettingsSection } from './settings/protocol.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
@@ -1627,8 +1633,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await pdfManager.runReaderNoteAction(readerMessageFor(msg));
     },
-    revealSuggestionInFront: async (root, revisionId) =>
-      frontView(root) === 'pdf' && pdfManager.revealInFront(root, { revisionId }),
+    revealSuggestionInFront: async (root, revisionId, from) =>
+      frontView(root) === 'pdf' && pdfManager.revealInFront(root, { revisionId, from }),
     // Clicking a card shows the comment in the view in front (KF D30): PDF View at its pin there,
     // Document View or the text editor at its words; else where it was made.
     locateComment: async (root, commentId) => {
@@ -1657,9 +1663,12 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   /** The Settings page for a project (the palette, the sidebar gear, both views' menus). */
-  async function openSettingsForRoot(targetRoot: string | null): Promise<void> {
+  async function openSettingsForRoot(
+    targetRoot: string | null,
+    section?: SettingsSection,
+  ): Promise<void> {
     if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
-    openSettingsPanel(targetRoot, {
+    const deps: SettingsPanelDeps = {
       extensionUri: context.extensionUri,
       resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
       authorFallback: fallbackAuthorName,
@@ -1667,7 +1676,8 @@ export function activate(context: vscode.ExtensionContext): void {
         sidebarProvider.refresh(root);
         if (renderFolder) provider.notifyOutputDirChanged(renderFolder);
       },
-    });
+    };
+    openSettingsPanel(targetRoot, deps, section);
   }
 
   const runConsolidate = async (targetRoot: string) => {
@@ -1893,8 +1903,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
     }),
-    vscode.commands.registerCommand('palimtex.openSettings', async () => {
-      await openSettingsForRoot(resolveActiveProjectRoot());
+    // `section`: the desktop app's Agent tab opens its own; a title bar's button passes others.
+    vscode.commands.registerCommand('palimtex.openSettings', async (section?: unknown) => {
+      await openSettingsForRoot(
+        resolveActiveProjectRoot(),
+        section === 'agent' ? section : undefined,
+      );
     }),
     // Right-click PalimTeX Settings… in Document View and PDF View: the view's own project.
     vscode.commands.registerCommand('palimtex.openSettingsHere', async () => {

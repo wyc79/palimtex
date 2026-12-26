@@ -1712,6 +1712,41 @@ body :is(.ptx-pdf-change-words, .ptx-sb-change) del.ptx-was {
   text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
 }
 
+/* The other places accepted or rejected with it (KF D126): named at rest, listed when opened. */
+body .ptx-sb-also {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-also {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+body .ptx-sb .ptx-sb-also-place {
+  height: auto;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 400;
+  white-space: normal;
+}
+
+body .ptx-sb button.ptx-sb-also-place:hover {
+  background: var(--hover);
+}
+
+body .ptx-sb-also :is(.ptx-sb-also-title, .ptx-sb-also-where) {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
 /* What the person wrote, where their words could not be placed in the agent's (KF D116). */
 body .ptx-sb-change.ptx-sb-was del {
   color: var(--text-3);

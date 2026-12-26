@@ -183,6 +183,23 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  const notesGroup = (notesFolder: string): HTMLElement => {
+    const folder = el('input', { type: 'text', value: notesFolder, spellcheck: false });
+    folder.addEventListener('change', () =>
+      send({ type: 'settings.notesFolder', folder: folder.value }),
+    );
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Notes' }),
+      field(
+        'Folder for new notes',
+        folder,
+        'A path inside the paper, such as notes; it is made when it is not there. Empty: the “notes” folder if there is one, else beside the main document.',
+      ),
+    );
+  };
+
   const number = (
     key: 'recentBuilds' | 'dailyTextVersionDays',
     value: number,
@@ -624,6 +641,58 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  /** Where Send to Agent goes, and how it starts there (KF D128). */
+  const agentSection = ({ agent }: SettingsState): HTMLElement => {
+    const command = el('input', {
+      type: 'text',
+      value: agent.command,
+      placeholder: 'claude',
+      spellcheck: false,
+    });
+    command.addEventListener('change', () =>
+      send({ type: 'settings.personal', key: 'agentCommand', value: command.value.trim() }),
+    );
+    const newSession = el('input', { type: 'checkbox', checked: agent.newSession === true });
+    newSession.addEventListener('change', () =>
+      send({
+        type: 'settings.personal',
+        key: 'app.agentRounds',
+        value: newSession.checked ? 'new' : 'continue',
+      }),
+    );
+    const section = el(
+      'section',
+      { id: 'ptx-agent' },
+      el('h2', { textContent: 'Agent' }),
+      el('p', { className: 'ptx-hint', textContent: 'Not saved to the project folder.' }),
+      field(
+        'Send to Agent goes to',
+        select(
+          agent.choices.map(({ id, name }): [typeof id, string] => [id, name]),
+          agent.launch,
+          'Send to Agent goes to',
+          (value) => send({ type: 'settings.personal', key: 'agentLaunch', value }),
+        ),
+        'You can choose the other one for a single send in Send to Agent’s list.',
+      ),
+      field(
+        'Command that starts an agent in the Terminal',
+        command,
+        'For example claude or codex. It is given what you send as its first message.',
+      ),
+    );
+    if (agent.newSession !== undefined) {
+      section.append(
+        toggle(
+          'Start a new session with each send',
+          newSession,
+          'Off: the agent goes on in the session it has, and remembers what was said there.',
+        ),
+      );
+    }
+    return section;
+  };
+
   /** TeX is missing, so PDFs cannot be rendered, with where to get it (the app only, KF D119). */
   const texNotice = (tex: NonNullable<SettingsState['tex']>): HTMLElement => {
     const download = el('button', { type: 'button', textContent: `Download ${tex.name}` });
@@ -658,11 +727,13 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         }),
         documentsGroup(state),
         outputGroup(state),
+        ...(state.notesFolder === undefined ? [] : [notesGroup(state.notesFolder)]),
         archiveGroup(state),
         textVersionsGroup(state),
         submissionGroup(state),
         fixedGroup(state),
       ),
+      agentSection(state),
       userSection(state),
     );
   };
@@ -671,6 +742,9 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
     else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
+    else if (msg?.type === 'settings.goTo') {
+      document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
+    }
   });
   mountEl.replaceChildren(el('p', { className: 'ptx-hint', textContent: 'Loading…' }));
   send({ type: 'settings.ready' });

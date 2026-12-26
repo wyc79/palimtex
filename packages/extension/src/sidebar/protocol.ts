@@ -10,6 +10,7 @@ import type {
   VerifyReport,
 } from '@palimtex/core';
 import type { CommentDraft, LitPlace } from '@palimtex/webview-doc';
+import type { AgentLaunchMode } from '../agent-launch.js';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
@@ -242,6 +243,24 @@ export interface SidebarBatchItem {
   revisions: SidebarRevisionItem[];
 }
 
+/**
+ * A place changed by a suggestion that is accepted and rejected together with others: what the
+ * others' cards list under Also changes (KF D126).
+ */
+export interface SidebarGroupPlace {
+  revisionId: string;
+  /** Its section, or the file it is in when that is in none; for a picture or other file, its name. */
+  where: string;
+  relPath?: string;
+  from?: number;
+  to?: number;
+  /** The words it takes out and puts in; none for a file. */
+  removed?: string;
+  inserted?: string;
+  /** A picture or other file it adds, or replaces. */
+  file?: 'new' | 'replaced';
+}
+
 /** A section of a document with what waits in it, in reading order (the calm list's order). */
 export interface SidebarSection {
   /** Comments, highlights and pending suggestions by ID, in reading order. */
@@ -265,6 +284,8 @@ export interface SidebarSnapshot {
   /** Open reading highlights, listed apart from the comments. */
   highlights: SidebarCommentItem[];
   pendingBatches: SidebarBatchItem[];
+  /** Every place of the pending suggestions decided together, as the paper is read (KF D126). */
+  groupPlaces?: SidebarGroupPlace[];
   conflicts: BatchConflict[];
   unsavedDirtyPaths: string[];
   /** The paper's files that can be read and commented on and not changed; absent when none. */
@@ -354,8 +375,16 @@ export type SidebarHostToWebviewMessage =
    * Open Send to Agent's list (the command, a view's title bar, the sidebar's button): the whole
    * project, with the document in front first among the documents it can be narrowed to.
    */
-  /** `chat`: where Send would go, when the person can choose (KF D101). */
-  | { type: 'sidebar.sendPanel'; frontDocument?: string; chat?: 'current' | 'new' };
+  | { type: 'sidebar.sendPanel'; frontDocument?: string; destinations: SendDestination[] };
+
+/** Where a send can go (KF D128): the usual one, as Settings have it, is the first of the list. */
+export interface SendDestination {
+  id: AgentLaunchMode;
+  /** As the person reads it: `PalimTeX’s agent`. */
+  name: string;
+  /** The session it would go to there, when the person can choose one (KF D101). */
+  chat?: 'current' | 'new';
+}
 
 /** Card actions also taken by a reader-mode PDF's notes: `pdfNote` sends them to that PDF. */
 type NoteScope = { pdfNote?: boolean };
@@ -495,6 +524,8 @@ export type SidebarWebviewToHostMessage =
       note?: string;
       document?: string;
       resolve?: true;
+      /** Where it goes, for this send alone (KF D128); where Settings say without it. */
+      to?: AgentLaunchMode;
       chat?: 'current' | 'new';
     } & RequestScope)
   /**

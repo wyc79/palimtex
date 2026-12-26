@@ -361,6 +361,45 @@ body,
   color: #f59e0b;
 }
 
+/* Also changes: the other places accepted or rejected with it, each going there (KF D126). */
+.ptx-sb-also {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11px;
+}
+
+.ptx-sb-also-title,
+.ptx-sb-also-where {
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb .ptx-sb-also-place {
+  padding: 2px 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ptx-sb button.ptx-sb-also-place:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.14));
+}
+
+.ptx-sb-also-where {
+  margin-right: 3px;
+}
+
+.ptx-sb-also del {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
+}
+
+.ptx-sb-also ins {
+  text-decoration: none;
+  color: var(--vscode-gitDecoration-addedResourceForeground, #4ade80);
+}
+
 /* Edit on a suggestion card: the text it puts in (rich or raw LaTeX) and its explanation. */
 .ptx-sb-amend {
   display: flex;
@@ -652,19 +691,27 @@ body,
   color: var(--vscode-descriptionForeground, #9ca3af);
 }
 
-.ptx-sb-send-chat {
+/* Where it goes, by name, and in which session (KF D101, D128). */
+.ptx-sb-send-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+:is(.ptx-sb-send-chat, .ptx-sb-send-where) {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 16px;
 }
 
-.ptx-sb-send-chat label {
+:is(.ptx-sb-send-chat, .ptx-sb-send-where) label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.ptx-sb-send-chat input {
+:is(.ptx-sb-send-chat, .ptx-sb-send-where) input {
   margin: 0;
 }
 
