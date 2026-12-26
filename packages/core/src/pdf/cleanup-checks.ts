@@ -19,6 +19,7 @@ import {
   rememberForCleanup,
   splitHistories,
 } from '../events/memory.js';
+import { putAsideSteps } from '../events/history-files.js';
 import { type HistoryCheck, checkHistory } from '../events/whole.js';
 import {
   type ArchiveRetentionSettings,
@@ -199,6 +200,10 @@ export function* cleanupBasis(
     path: ['palimtex/history', problem.path].filter(Boolean).join('/'),
     why: problem.why,
   }));
+  // It was cut short, and the next write put the unfinished entry aside.
+  if (!log.truncatedTail && (yield* putAsideSteps(root))) {
+    held.push({ what: 'history', path: 'palimtex/history', why: 'its end is missing' });
+  }
   const recalled = yield* recallCleanup(root);
   const memory = 'memory' in recalled ? recalled.memory : undefined;
   const doubt = doubtedRules(config.retention!, memory?.rules);

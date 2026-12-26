@@ -7,6 +7,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
+import {
+  type FileSteps,
+  readDirIfThereLook,
+  readTextLook,
+  runFileSteps,
+  tryLooks,
+} from '../util/file-steps.js';
 import { localClock } from '../util/format.js';
 // Called only at run time, so this import cycle with index.ts is safe.
 import { HistoryArrivingError, type PalimtexEvent } from './index.js';
@@ -187,24 +194,28 @@ function placeAside(root: string, file: string): string {
  * What was put aside (`mendHistoryFile`) and is not in the history, for the person who may miss it:
  * undefined when nothing is. One whose entries the history has by now is not named.
  */
-export function putAsideFromHistory(root: string): string | undefined {
+export const putAsideFromHistory = (root: string): string | undefined =>
+  runFileSteps(putAsideSteps(root));
+
+/** {@link putAsideFromHistory} as file steps (the cleanup's count, which must not block). */
+export function* putAsideSteps(root: string): FileSteps<string | undefined> {
   const folder = path.join(path.resolve(root), ...PUT_ASIDE.split('/'));
-  let names: string[];
-  try {
-    names = fs.readdirSync(folder).filter((name) => name.endsWith('.jsonl'));
-  } catch {
-    return undefined; // None was ever put aside.
-  }
-  if (names.length === 0) return undefined;
+  const [entries = []] = yield* tryLooks([readDirIfThereLook(folder)]);
+  const names = entries
+    .map(({ name }) => name)
+    .filter((name) => name.endsWith('.jsonl'))
+    .sort();
+  if (names.length === 0) return undefined; // None was ever put aside.
   let inHistory = new Set<string>();
   try {
     inHistory = new Set(readEveryHistoryEntry(root).map(({ hash }) => hash));
   } catch {
     // It cannot be read just now: each is named.
   }
-  const missing = names.sort().filter((name) =>
-    fs
-      .readFileSync(path.join(folder, name), 'utf8')
+  const texts = yield* tryLooks(names.map((name) => readTextLook(path.join(folder, name))));
+  // One that cannot be read just now is named too.
+  const missing = names.filter((_name, index) =>
+    (texts[index] ?? 'unread')
       .split('\n')
       .some((line) => line.trim() !== '' && !inHistory.has(entryOf(line)?.hash ?? '')),
   );
