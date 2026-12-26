@@ -94,7 +94,8 @@ export function chosenSendItems(
   );
 }
 
-const excerpt = (text: string, max = 90) =>
+/** The start of longer words. */
+export const excerpt = (text: string, max = 90) =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 export interface SendPanelHandlers {
@@ -211,21 +212,37 @@ export function renderSendPanel(
   } else {
     // The app: the person's own changes first, for the agent to check their spelling, grammar
     // and facts (KF D116), then the comments, as the list below has them (KF D117).
-    const group = (title: string, keys: string[], rows: HTMLElement[], className: string) => {
+    const group = (
+      title: string,
+      what: string,
+      keys: string[],
+      rows: HTMLElement[],
+      className: string,
+    ) => {
       if (rows.length === 0) return;
       const block = document.createElement('div');
       block.className = `ptx-sb-send-group ${className}`;
-      block.appendChild(groupHead(title, keys, panel, handlers));
+      block.appendChild(groupHead(title, what, keys, panel, handlers));
       block.append(...rows);
       list.appendChild(block);
     };
     group(
       'Your changes, to be checked',
+      'change',
       changes.map((rev) => checkKey(rev.revisionId)),
       changes.map((rev) => tickRow(checkKey(rev.revisionId), changeWords(rev))),
       'ptx-sb-send-checks',
     );
-    group('Comments', items.map(sendItemKey), commentBlocks, 'ptx-sb-send-comments');
+    // To-dos apart: Review does not list them, so here a person sees which would go.
+    for (const [title, what, todos, className] of [
+      ['Comments', 'comment and reply', false, 'ptx-sb-send-comments'],
+      ['To-dos', 'to-do and reply', true, 'ptx-sb-send-todos'],
+    ] as const) {
+      const here = (id: string | undefined) => (comments.get(id ?? '')?.isTodo === true) === todos;
+      const keys = items.filter((item) => here(item.commentId)).map(sendItemKey);
+      const blocks = commentBlocks.filter((block) => here(block.dataset.commentId));
+      group(title, what, keys, blocks, className);
+    }
   }
   box.appendChild(list);
 
@@ -264,10 +281,11 @@ export function renderSendPanel(
 
 /**
  * A group's heading in the app's list (KF D117): its name, and with two or more to tick, All and
- * None, each off while it would change nothing.
+ * None, each off while it would change nothing. `what`: one of what it lists.
  */
 function groupHead(
   title: string,
+  what: string,
   keys: string[],
   panel: SendPanelState,
   handlers: SendPanelHandlers,
@@ -279,7 +297,6 @@ function groupHead(
   name.textContent = title;
   head.appendChild(name);
   if (keys.length < 2) return head;
-  const what = title === 'Comments' ? 'comment and reply' : 'change';
   const ticked = keys.filter((key) => !panel.unticked.has(key)).length;
   for (const [label, tickAll, said] of [
     ['All', true, `Tick every ${what} here`],

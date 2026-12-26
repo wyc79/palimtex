@@ -19,6 +19,7 @@ import {
   calmFilters,
   calmParts,
   calmThread,
+  clashWords,
   isAboutThePaper,
   openTodos,
   picturesLine,
@@ -1111,6 +1112,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           : undefined;
     const { entries, more, sentAt } = calmThread(c, answering, open);
     const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
+    const clash = todosPage && snapshot ? clashWords(c, snapshot) : undefined;
     const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
     drawCalmComment(card, c, {
       open,
@@ -1123,6 +1125,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
       ...(editing?.mode === 'edit' && !replyEdited ? { edit: renderEditor(editing, c.body) } : {}),
       ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
+      ...(clash ? { clash } : {}),
       ...(!pdfNote && !isHistory && c.anchorCandidates?.length
         ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
         : {}),
@@ -2188,7 +2191,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (threadsPage) renderThreadsPage(snapshot);
     else if (historyPage) renderChangeHistory(snapshot);
     else if (todosPage) renderTodosPage(snapshot);
-    else if (calm) renderCalmBody(reviewList(snapshot));
+    else if (calm) renderCalmBody(snapshot);
     else renderBody(snapshot);
     sayRefusal();
     tellOpenPlaces();
@@ -2438,11 +2441,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const alerts: string[] = [];
     const count = (n: number, one: string, several = `${one}s`) =>
       `${n} ${n === 1 ? one : several}`;
+    // In the app only those about what Review lists.
+    const { conflicts } = calm ? reviewList(s) : s;
     // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13); an
     // agent's follow-up on a comment is related to it, not a conflict either (KF D28).
-    const duplicates = s.conflicts.filter((c) => c.kind === 'duplicate_comments');
-    const related = s.conflicts.filter((c) => c.kind === 'related_comments');
-    const conflictCount = s.conflicts.length - duplicates.length - related.length;
+    const duplicates = conflicts.filter((c) => c.kind === 'duplicate_comments');
+    const related = conflicts.filter((c) => c.kind === 'related_comments');
+    const conflictCount = conflicts.length - duplicates.length - related.length;
     if (conflictCount > 0) {
       alerts.push(calm ? count(conflictCount, 'conflict') : `${conflictCount} conflict(s)`);
     }
@@ -2746,10 +2751,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /**
    * The calm list (KF D58): comments and suggestions together, what goes with the next send
    * first, then what waits for the person and what the agent has in the paper's order (KF D88);
-   * what is empty is not drawn.
+   * what is empty is not drawn. `all`: the to-dos Review leaves out too, which a send takes.
    */
-  function renderCalmBody(s: SidebarSnapshot): void {
-    renderAlerts(s);
+  function renderCalmBody(all: SidebarSnapshot): void {
+    const s = reviewList(all);
+    renderAlerts(all);
     const listed = filteredComments(s);
     const batches = listedBatches(s);
     const ids = new Set(listed.map((c) => c.commentId));
@@ -2767,7 +2773,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (activeTab === 'verify') return renderVerify(s);
     if (activeTab === 'history') return renderHistory(s);
 
-    if (sendPanel) body.appendChild(renderSendBox(s, sendPanel));
+    if (sendPanel) body.appendChild(renderSendBox(all, sendPanel));
     const summaries = renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render, true);
     if (summaries) body.appendChild(summaries);
     const notesGroup = renderPdfNotes(s);

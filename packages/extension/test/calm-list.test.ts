@@ -1,3 +1,4 @@
+import type { BatchConflict } from '@palimtex/core';
 import { describe, expect, it } from 'vitest';
 import {
   type CalmItem,
@@ -5,6 +6,7 @@ import {
   calmNotice,
   calmParts,
   calmThread,
+  clashWords,
   isAboutThePaper,
   openTodos,
   placeWords,
@@ -148,9 +150,57 @@ describe('the calm review list (KF D58)', () => {
         todo('C008', [], { canReopen: true, done: true }),
         todo('C009', [entry('reply', '1', byAgent)], { canReopen: true, done: true }),
       ],
+      conflicts: [],
     });
     expect(list.openComments.map((c) => c.commentId)).toEqual(['C001', 'C004', 'C005']);
     expect(list.historicalComments.map((c) => c.commentId)).toEqual(['C007', 'C009']);
+  });
+
+  it('leaves a conflict with a to-do to the to-do’s card, and keeps those about what Review lists', () => {
+    const clash = (kind: BatchConflict['kind'], ...commentIds: string[]): BatchConflict => ({
+      kind,
+      revisionIds: [],
+      commentIds,
+      message: '',
+    });
+    const answer = entry('reply', '1', { byAgent: true });
+    const openComments = [
+      comment('C001', { body: `Which\n one? ${'And how long did it take? '.repeat(6)}` }),
+      comment('C002', { isTodo: true }),
+      comment('C003', { isTodo: true, thread: [answer] }),
+      comment('C004'),
+      comment('C005', { isTodo: true }),
+    ];
+    const suggestions = {
+      ...clash('pending_op_overlap', 'C002'),
+      revisionIds: ['REV-001', 'REV-002'],
+    };
+    const s = {
+      openComments,
+      historicalComments: [],
+      conflicts: [
+        clash('contradictory_comments', 'C001', 'C002'),
+        clash('duplicate_comments', 'C002', 'C005'),
+        clash('related_comments', 'C002', 'C004'),
+        clash('contradictory_comments', 'C001', 'C003'),
+        clash('duplicate_comments', 'C001', 'C004'),
+        // Both of its suggestions are Review's, whatever they answer.
+        suggestions,
+      ],
+    };
+    expect(reviewList(s).conflicts).toEqual(s.conflicts.slice(3));
+    const says = (id: string, conflicts = s.conflicts) =>
+      clashWords(
+        openComments.find((c) => c.commentId === id)!,
+        { openComments, conflicts },
+      );
+    expect(says('C002')).toBe('2 others are on these words too');
+    expect(says('C002', [s.conflicts[0]!])).toMatch(
+      /^Another comment is on these words too: “Which one\? And how .{20,60}…”$/,
+    );
+    expect(says('C005')).toBe('Another to-do on these words says the same');
+    // An agent's follow-up is about it, and suggestions that overlap are Review's to say.
+    expect(says('C002', [s.conflicts[2]!, suggestions])).toBeUndefined();
   });
 
   it('lists the open to-dos: about the whole paper first, the newest on top, then in its order', () => {

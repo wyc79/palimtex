@@ -342,6 +342,30 @@
         await show();
       });
 
+      scenario(
+        'To-dos v14: a to-do on the words of another comment says so on its card, with what that says',
+        async () => {
+          const clash = (kind, ...commentIds) => ({
+            kind,
+            relPath: FINDINGS,
+            revisionIds: [],
+            commentIds,
+            message: 'Overlapping comments',
+          });
+          const notices = (id) =>
+            [...cardOf(id).querySelectorAll('.ptx-sb-notice')].map((line) => line.textContent);
+          await show({ conflicts: [clash('contradictory_comments', 'C001', 'C002')] });
+          check(
+            notices('C002').join() === 'Another comment is on these words too: “C001 is to do.”',
+            notices('C002').join(),
+          );
+          check(cardOf('C002').querySelector('.ptx-sb-notice').checkVisibility(), 'not at rest');
+          check(notices('C003').length === 0, notices('C003').join());
+          check(!/conflict/i.test(app.innerText), app.innerText);
+          await show();
+        },
+      );
+
       finish();
     </script>
   </body>

@@ -25,7 +25,7 @@ import {
 import { activate } from '../src/extension.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 import type { LitPlace } from '@palimtex/webview-doc';
-import { openTodos } from '../src/sidebar/calm-list.js';
+import { clashWords, openTodos, reviewList } from '../src/sidebar/calm-list.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 import type {
   SidebarCommentItem,
@@ -303,6 +303,19 @@ describe('the To-dos page (the desktop app’s To-dos tab)', () => {
     await send({ type: 'todo.add', body: '  ', requestId: 'ui-2' });
     expect(posted().filter((msg) => msg.type === 'sidebar.error')).toHaveLength(1);
     expect(readCurrentState(dir).comments.size).toBe(4);
+  });
+
+  it('a comment and a to-do on the same words: said on the to-do’s card, not over Review', () => {
+    const dir = project();
+    const quote = 'shortened the slowest station';
+    const id = todo(dir, quote, 'Check by how much.');
+    comment(dir, FINDINGS, quote, 'Which station?');
+    const s = snap(dir);
+    expect(s.conflicts.map((conflict) => conflict.kind)).toEqual(['contradictory_comments']);
+    expect(reviewList(s).conflicts).toEqual([]);
+    expect(clashWords(cardOf(s, id), s)).toBe(
+      'Another comment is on these words too: “Which station?”',
+    );
   });
 
   it('a to-do’s mark clicked in the paper shows its card there, without taking the focus', async () => {

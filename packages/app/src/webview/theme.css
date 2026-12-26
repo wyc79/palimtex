@@ -2268,7 +2268,7 @@ body .ptx-sb-send button.primary {
   color: var(--page);
 }
 
-/* Send to Agent's groups (KF D117): the person's changes, then the comments; All and None at the end of each heading. */
+/* Send to Agent's groups (KF D117): the person's changes, the comments, then the to-dos; All and None at the end of each heading. */
 body .ptx-sb-send-group {
   display: flex;
   flex-direction: column;

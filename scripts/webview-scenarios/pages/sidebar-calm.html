@@ -596,6 +596,151 @@
         },
       );
 
+      const mainTodo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+      const written = (commentId, words, replyId) => ({
+        commentId,
+        kind: replyId ? 'reply' : 'comment',
+        ...(replyId ? { replyId } : {}),
+        author: 'reviewer',
+        body: words,
+        at: '2026-12-01T00:00:00Z',
+        documents: [MAIN],
+      });
+      const openSendList = async () => {
+        window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+        await wait(50);
+        return body.querySelector('.ptx-sb-send');
+      };
+
+      scenario(
+        'To-dos v11: a reply on a to-do the agent already has is sent under the to-do’s own words',
+        async () => {
+          const sent = entry('1', 'sent', { sends: ['C001'] });
+          await snapshot({
+            openComments: [
+              mainTodo('C001', {
+                body: 'Check this number against the table.',
+                sendState: 'unsent',
+                unsentCount: 1,
+                thread: [sent, entry('2', 'reply', { text: 'Table 2, not Table 1.' })],
+              }),
+            ],
+            pendingBatches: [],
+            unsent: [written('C001', 'Table 2, not Table 1.', 'R001')],
+          });
+          check(!cardOf('C001'), 'the to-do is in Review');
+          const list = await openSendList();
+          const lines = [...list.querySelectorAll('.ptx-sb-send-comment > *')].map(
+            (line) => line.textContent,
+          );
+          check(
+            lines.join(' / ') ===
+              'C001 · reviewer: Check this number against the table. / Reply · reviewer: Table 2, not Table 1.',
+            lines.join(' / '),
+          );
+          button(list, 'Cancel').click();
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'To-dos v12: Send to Agent has the to-dos under a heading of their own, after the comments',
+        async () => {
+          const unsentOne = { sendState: 'unsent', unsentCount: 1 };
+          await snapshot({
+            openComments: [
+              mainTodo('C001', unsentOne),
+              item('C002', unsentOne),
+              mainTodo('C003', unsentOne),
+            ],
+            pendingBatches: [],
+            unsent: [
+              written('C001', 'Check it.'),
+              written('C002', 'Why?'),
+              written('C003', 'Ask Robin.'),
+            ],
+          });
+          await openSendList();
+          const groups = () =>
+            [...body.querySelectorAll('.ptx-sb-send-group')].map((group) => ({
+              group,
+              name: group.querySelector('.ptx-sb-send-context').textContent,
+              keys: [...group.querySelectorAll('input')].map((i) => i.dataset.key).join(),
+            }));
+          const said = groups()
+            .map(({ name, keys }) => `${name}: ${keys}`)
+            .join(' / ');
+          check(said === 'Comments: C002 / To-dos: C001,C003', said);
+          const go = () => body.querySelector('.ptx-sb-send-go');
+          check(go().textContent === 'Send 3', go().textContent);
+          // Left out in one press, the comment still goes.
+          const none = button(groups()[1].group, 'None');
+          check(none.title === 'Untick every to-do and reply here', none.title);
+          none.click();
+          await wait(20);
+          clearPosted();
+          go().click();
+          const [asked] = posted('agent.send');
+          check(asked.items.map((i) => i.commentId).join() === 'C002', JSON.stringify(asked.items));
+          await send({ type: 'sidebar.done', requestId: asked.requestId });
+          // With to-dos only, there is no empty heading.
+          await snapshot({
+            openComments: [mainTodo('C001', unsentOne)],
+            pendingBatches: [],
+            unsent: [written('C001', 'Check it.')],
+          });
+          await openSendList();
+          check(
+            groups()
+              .map(({ name }) => name)
+              .join() === 'To-dos',
+            'other headings',
+          );
+          button(body.querySelector('.ptx-sb-send'), 'Cancel').click();
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'To-dos v13: Review counts no conflict with a to-do it does not list, also after a refusal',
+        async () => {
+          const alert = () => {
+            const strip = document.querySelector('.ptx-sb-alert');
+            return strip.style.display === 'none' ? '' : strip.textContent;
+          };
+          const clash = (...commentIds) => ({
+            kind: 'contradictory_comments',
+            relPath: FINDINGS,
+            revisionIds: [],
+            commentIds,
+            message: 'Overlapping comments',
+          });
+          const answer = entry('1', 'reply', { who: 'claude', byAgent: true, text: 'A third.' });
+          const shownIn = (conflicts) =>
+            snapshot({
+              openComments: [
+                item('C001'),
+                mainTodo('C002'),
+                mainTodo('C003', { thread: [answer] }),
+              ],
+              pendingBatches: [],
+              conflicts,
+            });
+          await shownIn([clash('C001', 'C002')]);
+          check(cardOf('C001') && !cardOf('C002'), 'the cards');
+          check(alert() === '', alert());
+          await send({ type: 'sidebar.error', message: 'The review log is in use.' });
+          check(alert() === 'The review log is in use.', alert());
+          button(top, 'More').click();
+          await choose('Import comments from a PDF…');
+          check(alert() === '', `after the refusal: ${alert()}`);
+          // One it does list still counts.
+          await shownIn([clash('C001', 'C002'), clash('C001', 'C003')]);
+          check(alert() === '1 conflict', alert());
+          await snapshot();
+        },
+      );
+
       // What the agent left to the person (owner, 2026-12-19: "maybe an approve with default
       // button, or a further instruction button").
       const offered = (over = {}) =>
