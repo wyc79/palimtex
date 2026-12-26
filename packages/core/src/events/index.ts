@@ -1315,6 +1315,8 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev || isSettledRevision(rev)) return;
+    // Written where nobody had heard of the accept yet: what that made conflict stays so.
+    if (rev.status === 'conflicting' && !rev.conflictsWithFile) return;
     rev.status = 'pending';
     if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
     delete rev.appliedReason;
