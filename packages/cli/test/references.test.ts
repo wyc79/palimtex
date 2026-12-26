@@ -4,8 +4,22 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { putPdf } from '../../core/test/support/invented-pdfs.js';
+import { createProgram } from '../src/index.js';
+
+/** The person writes on and saves while a command reads a PDF: only where it runs in this process. */
+const meanwhile = vi.hoisted(() => ({ save: undefined as (() => void) | undefined }));
+vi.mock('@palimtex/core', async (importOriginal) => {
+  const core = await importOriginal<typeof import('@palimtex/core')>();
+  return {
+    ...core,
+    createCommentQuoting: (...args: Parameters<typeof core.createCommentQuoting>) => {
+      meanwhile.save?.();
+      return core.createCommentQuoting(...args);
+    },
+  };
+});
 
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-refs-cli-')));
@@ -136,5 +150,50 @@ describe('palimtex comments add, quoting a cited paper', () => {
     );
     expect(add().data.body).toBe('The cited paper found the opposite.');
     expect(comments()).toHaveLength(2);
+  });
+
+  it('puts it on its words though the text above was changed and saved while the PDF was read', async () => {
+    const file = path.join(paper, 'main.tex');
+    const machine = process.env.PALIMTEX_MACHINE_DIR;
+    process.env.PALIMTEX_MACHINE_DIR = path.join(temp, 'machine');
+    const addHere = async (where: string[]) => {
+      let said = '';
+      const log = vi.spyOn(console, 'log').mockImplementation((line: string) => void (said = line));
+      try {
+        await createProgram().parseAsync([
+          ...['node', 'palimtex', '--project', paper, 'comments', 'add', '--file', 'main.tex'],
+          ...[...where, '--body', 'It found the opposite.', '--actor-kind', 'agent'],
+          ...['--cites', 'lanterns', '--cited-page', '2'],
+          ...['--cited-words', 'The lanterns made no difference'],
+        ]);
+      } finally {
+        log.mockRestore();
+        process.exitCode = 0;
+      }
+      return JSON.parse(said) as Envelope<{ anchor: { historical: { quote: string } } }>;
+    };
+    const changing = (change: (text: string) => string) => () =>
+      fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+    try {
+      meanwhile.save = changing((text) => text.replace(SENTENCE, `One more line.\n${SENTENCE}`));
+      const at = () => fs.readFileSync(file, 'utf8').indexOf(SENTENCE);
+      const line = () => fs.readFileSync(file, 'utf8').slice(0, at()).split('\n').length;
+      for (const where of [
+        () => ['--quote', SENTENCE],
+        () => ['--line', String(line())],
+        () => ['--from', String(at()), '--to', String(at() + SENTENCE.length)],
+      ]) {
+        const { data } = await addHere(where());
+        expect(data.anchor.historical.quote).toBe(SENTENCE);
+      }
+      const before = comments().length;
+      // Words that are gone by then are nobody's to guess.
+      meanwhile.save = changing((text) => text.replace(SENTENCE, 'Lanterns help nobody.'));
+      expect((await addHere(['--line', String(line())])).error?.code).toBe('TARGET_NOT_FOUND');
+      expect(comments()).toHaveLength(before);
+    } finally {
+      meanwhile.save = undefined;
+      process.env.PALIMTEX_MACHINE_DIR = machine;
+    }
   });
 });

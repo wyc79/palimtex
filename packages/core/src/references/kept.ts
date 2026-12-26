@@ -12,8 +12,10 @@ import { sha256 } from '../util/hash.js';
 import { machineDataDir } from '../util/this-computer.js';
 import type { ReferenceList } from './states.js';
 
-/** Raised when what is kept changes its form, so that older files are made again. */
-const VERSION = 1;
+/** Raised when what a person said or chose changes its form: it is asked for again. */
+const SAID_VERSION = 1;
+/** Raised when what is read of PDFs, or how references are matched, changes: it is read again. */
+const READ_VERSION = 2;
 
 const keptDir = (...parts: string[]) => path.join(machineDataDir(), 'references', ...parts);
 const settingsFile = () => keptDir('settings.json');
@@ -44,24 +46,24 @@ function confirmedFile(projectRoot: string): string {
 }
 
 /** What a file here holds; undefined when there is none, or one of another form. */
-function readKept<T>(file: string): T | undefined {
+function readKept<T>(file: string, version = SAID_VERSION): T | undefined {
   try {
     const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: number; kept?: T };
-    return kept.version === VERSION ? kept.kept : undefined;
+    return kept.version === version ? kept.kept : undefined;
   } catch {
     return undefined;
   }
 }
 
-function writeKept(file: string, kept: unknown): void {
+function writeKept(file: string, kept: unknown, version = SAID_VERSION): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomicSync(file, `${JSON.stringify({ version: VERSION, kept })}\n`);
+  writeFileAtomicSync(file, `${JSON.stringify({ version, kept })}\n`);
 }
 
-/** The same where it is only to save time: an agent's sandbox may not let anything be kept. */
-function tryWriteKept(file: string, kept: unknown): boolean {
+/** The same for what is kept to save time: an agent's sandbox may not let anything be kept. */
+function keepRead(file: string, kept: unknown): boolean {
   try {
-    writeKept(file, kept);
+    writeKept(file, kept, READ_VERSION);
     return true;
   } catch {
     return false;
@@ -110,6 +112,7 @@ export interface PdfFacts {
   mtimeMs: number;
   /** Whether any page has text. */
   readable: boolean;
+  pages: number;
   /** The numbers it gives as its own, `doi:…` and `arxiv:…`: in its description, or arXiv's stamp. */
   own: string[];
   /** Those on its first page, each as it may read (a line's end can cut one). */
@@ -121,11 +124,11 @@ export interface PdfFacts {
 }
 
 export const keptFacts = (folder: string): Record<string, PdfFacts> =>
-  readKept<Record<string, PdfFacts>>(factsFile(folder)) ?? {};
+  readKept<Record<string, PdfFacts>>(factsFile(folder), READ_VERSION) ?? {};
 
 /** False when nothing can be kept here. */
 export const keepFacts = (folder: string, facts: Record<string, PdfFacts>): boolean =>
-  tryWriteKept(factsFile(folder), facts);
+  keepRead(factsFile(folder), facts);
 
 // ---------------------------------------------------------------------------------------------
 // Each paper's answers.
@@ -136,19 +139,29 @@ export interface KeptAnswers {
   bib: string;
   /** What the places held, and what the person had confirmed. */
   places: string;
+  /** Each reference's PDF as it was then (`PlacePdf.stamp`), by the reference's key. */
+  stamps: Record<string, string>;
   list: ReferenceList;
 }
 
 export const keptAnswers = (projectRoot: string): KeptAnswers | undefined =>
-  readKept<KeptAnswers>(answersFile(projectRoot));
+  readKept<KeptAnswers>(answersFile(projectRoot), READ_VERSION);
 
 export const keepAnswers = (projectRoot: string, answers: KeptAnswers): boolean =>
-  tryWriteKept(answersFile(projectRoot), answers);
+  keepRead(answersFile(projectRoot), answers);
+
+/** What a PDF holds, by which it is known again. */
+export interface PdfContent {
+  size: number;
+  sha256: string;
+  /** Its first page's words and how many pages it has: the same after a note is put in it. */
+  words?: string;
+}
 
 /** What a person said of a reference nobody was sure of. */
 export interface Confirmed {
-  /** This is its PDF: in the paper's folder by its path there, else in full. */
-  pdf?: { path: string; size: number; sha256: string };
+  /** This is its PDF: said of what it holds; `path` is where it was, in the paper's folder from there. */
+  pdf?: PdfContent & { path: string };
   /** These are not. */
   not?: string[];
 }

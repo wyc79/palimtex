@@ -12,7 +12,7 @@ import { plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
 import { readFileWatched } from '../verify/shadow-tree.js';
-import { type PdfFacts, keepFacts, keptFacts, realPath } from './kept.js';
+import { type PdfContent, type PdfFacts, keepFacts, keptFacts, realPath } from './kept.js';
 import { type FolderPdf, PdfMatcher } from './match.js';
 import { readPdfFacts } from './pdf-facts.js';
 import type {
@@ -28,8 +28,9 @@ import type { ReferenceFolder } from './states.js';
 const MAX_DEPTH = 12;
 /** A cloud folder's file that sends nothing for as long is taken not to be on this computer. */
 const STALL_MS = 10_000;
-/** After as many in a row the drive is taken not to answer, and the rest is left for next time. */
+/** After as many such files in a row, each next one is given less time: a file that is here answers at once. */
 const MOST_SILENT = 3;
+const SHORT_STALL_MS = 1000;
 /** What was read is kept after as many PDFs, should the program be ended meanwhile. */
 const KEEP_AFTER = 50;
 
@@ -38,6 +39,15 @@ const PROBLEMS: Record<NonNullable<PdfFacts['problem']>, string> = {
   locked: 'It opens only with a password.',
   'not-here': 'It could not be read. It may not be downloaded to this computer.',
 };
+
+/** A file of a cloud folder sent nothing. */
+class NoAnswer extends Error {}
+
+const stampOf = ({ size, mtimeMs }: Pick<fs.Stats, 'size' | 'mtimeMs'>) => `${size} ${mtimeMs}`;
+
+/** What of a PDF stays the same when a reader app puts a highlight in it. */
+const wordsOf = (facts: PdfFacts | undefined): string | undefined =>
+  facts?.readable ? sha256(JSON.stringify([facts.pages, facts.start, facts.named])) : undefined;
 
 interface PdfFile extends FolderPdf {
   size: number;
@@ -137,10 +147,12 @@ export class FolderPlace implements ReferencePlace {
         this.folder,
         Object.fromEntries(files.flatMap((f) => (f.facts ? [[f.relPath, f.facts]] : []))),
       );
-    const unread = files.filter((file) => !file.facts);
+    // Those that failed before come last: they cost the most, and the others were never read.
+    const unread = files
+      .filter((file) => !file.facts)
+      .sort((a, b) => Number(a.relPath in kept) - Number(b.relPath in kept));
     if (unread.length === 0 && Object.keys(kept).length === files.length) return files.length;
     for (const [index, file] of unread.entries()) {
-      if (this.silent >= MOST_SILENT) break;
       // Where nothing can be kept, looks that end early would never come to an end.
       if (timeIsUp?.() && keep()) return files.length - (unread.length - index);
       file.facts = await this.read(file);
@@ -153,15 +165,16 @@ export class FolderPlace implements ReferencePlace {
   private async read(file: PdfFile): Promise<PdfFacts> {
     const { size, mtimeMs } = file;
     const absFile = this.absolute(file.relPath);
+    const stallMs = this.silent >= MOST_SILENT ? SHORT_STALL_MS : STALL_MS;
     try {
-      const bytes = await readFileWatched(absFile, STALL_MS, () => new Error('No answer.'));
+      const bytes = await readFileWatched(absFile, stallMs, () => new NoAnswer());
       this.silent = 0;
       return { size, mtimeMs, ...(await readPdfFacts(bytes, absFile)) };
     } catch (error) {
       if (error instanceof PdfNotReadError) throw error;
-      this.silent += 1;
+      if (error instanceof NoAnswer) this.silent += 1;
       return {
-        ...{ size, mtimeMs, readable: false, own: [], named: [], start: [] },
+        ...{ size, mtimeMs, readable: false, pages: 0, own: [], named: [], start: [] },
         problem: 'not-here',
       };
     }
@@ -181,26 +194,39 @@ export class FolderPlace implements ReferencePlace {
     }
   }
 
-  private placePdf({ relPath, facts }: PdfFile): PlacePdf {
+  private placePdf(file: PdfFile): PlacePdf {
+    const problem = file.facts ? file.facts.problem : 'not-here';
     return {
-      id: this.absolute(relPath),
-      readable: facts?.readable ?? false,
-      ...(facts?.problem ? { problem: PROBLEMS[facts.problem] } : {}),
+      id: this.absolute(file.relPath),
+      stamp: stampOf(file),
+      readable: file.facts?.readable ?? false,
+      ...(problem ? { problem: PROBLEMS[problem] } : {}),
     };
   }
 
-  /** Any of its PDFs, by its path: one a person confirmed. */
-  pdf(id: string): PlacePdf | undefined {
-    const file = this.files().find(({ relPath }) => this.absolute(relPath) === id);
-    return file && this.placePdf(file);
+  /** What the PDF at `id` holds, as far as it was read when last looked at. */
+  contentOf(id: string): PdfContent {
+    const bytes = fs.readFileSync(id);
+    const relPath = toPosix(path.relative(this.root, id));
+    const facts = keptFacts(this.folder)[relPath];
+    const words = facts && stampOf(facts) === this.stampOf(id) ? wordsOf(facts) : undefined;
+    return { size: bytes.length, sha256: sha256(bytes), ...(words ? { words } : {}) };
   }
 
-  /** The PDF with this content, wherever it was moved to in the folder. */
-  withContent({ size, hash }: { size: number; hash: string }): PlacePdf | undefined {
-    const file = this.files().find((candidate) => {
-      if (candidate.size !== size) return false;
+  /**
+   * The PDF with this content: at `id`, there also with notes put in it since, or without one
+   * anywhere. Another PDF at the same path is not it.
+   */
+  withContent(content: PdfContent, id?: string): PlacePdf | undefined {
+    const file = this.files().find((one) => {
+      const isThere = this.absolute(one.relPath) === id;
+      if (id !== undefined && !isThere) return false;
+      if (isThere && content.words && wordsOf(one.facts) === content.words) return true;
+      if (one.size !== content.size) return false;
+      // It cannot be read now, so nothing else can be read for it either.
+      if (one.facts?.problem === 'not-here') return isThere;
       try {
-        return sha256(fs.readFileSync(this.absolute(candidate.relPath))) === hash;
+        return sha256(fs.readFileSync(this.absolute(one.relPath))) === content.sha256;
       } catch {
         return false;
       }
@@ -208,16 +234,16 @@ export class FolderPlace implements ReferencePlace {
     return file && this.placePdf(file);
   }
 
-  /** As when it was listed: not a link that was put in its place since. */
-  has(id: string): boolean {
+  /** As when it was listed: a link that was put in its place since is not there. */
+  stampOf(id: string): string | undefined {
     try {
-      return (
+      const isHere =
         isContained(this.root, id) &&
-        (this.state === 'shared_folder' || isContained(this.root, fs.realpathSync(id))) &&
-        fs.statSync(id).isFile()
-      );
+        (this.state === 'shared_folder' || isContained(this.root, fs.realpathSync(id)));
+      const stat = isHere ? fs.statSync(id) : undefined;
+      return stat?.isFile() ? stampOf(stat) : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -237,10 +263,7 @@ export class FolderPlace implements ReferencePlace {
 
   describe(): ReferenceFolder {
     const files = this.files();
-    const gaveUp = this.silent >= MOST_SILENT;
-    const notRead = files.filter(({ facts }) =>
-      facts ? facts.problem === 'not-here' : gaveUp,
-    ).length;
+    const notRead = files.filter(({ facts }) => facts?.problem === 'not-here').length;
     const problem = this.listed!.missing
       ? 'This folder is not there now.'
       : notRead > 0

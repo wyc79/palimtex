@@ -6,11 +6,12 @@
  */
 import { expandLigatures } from '../pdf/text-utils.js';
 
-/** A hyphen at a line's end: of the word, or only of the line. */
+/** A hyphen between letters at a line's end: of the word, or only of the line. */
 const LINE_HYPHEN = '\u0001';
 const DASH = '–';
 const CJK = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]`;
 const WORD = String.raw`[\p{L}\p{N}\p{M}]`;
+const LETTER = String.raw`[\p{L}\p{M}]`;
 
 /** A text as compared, on one line. */
 function plain(text: string): string {
@@ -20,9 +21,15 @@ function plain(text: string): string {
       .replace(/[‚‛′]/g, "'")
       .replace(/[„‟″]|''|``/g, '"')
       .replace(
-        new RegExp(String.raw`(?<=${WORD})[-‐‑\u00AD][ \t]*\r?\n\s*(?=${WORD})`, 'gu'),
+        new RegExp(
+          String.raw`(?<=${LETTER})(?:[-‐‑\u00AD][ \t]*\r?\n\s*|\u00AD)(?=${LETTER})`,
+          'gu',
+        ),
         LINE_HYPHEN,
       )
+      // Beside a number it is no line's: 18-25 is not 1825. Some PDFs write it as a soft one.
+      .replace(new RegExp(String.raw`(?<=${WORD})[-‐‑\u00AD][ \t]*\r?\n\s*(?=${WORD})`, 'gu'), '-')
+      .replace(new RegExp(String.raw`(?<=${WORD})\u00AD(?=${WORD})`, 'gu'), '-')
       .replace(/\u00AD/g, '')
       .replace(/[‐‑−]/g, '-')
       .replace(/\s+/g, ' ')
@@ -48,7 +55,7 @@ function finder(words: string, flags: string, wholeWords: boolean): RegExp | und
       // Copied with its line's end: "exam- ple".
       pattern += ` ?`;
     } else {
-      if (before && isWord(char) && isWord(before)) pattern += `${LINE_HYPHEN}?`;
+      if (before && isLetter(char) && isLetter(before)) pattern += `${LINE_HYPHEN}?`;
       pattern += char.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
     }
     before = char;
@@ -57,6 +64,7 @@ function finder(words: string, flags: string, wholeWords: boolean): RegExp | und
 }
 
 const isWord = (char: string) => new RegExp(WORD, 'u').test(char);
+const isLetter = (char: string) => new RegExp(LETTER, 'u').test(char);
 const isDigit = (char: string) => /\p{N}/u.test(char);
 
 /** Not a part of a longer word, compound or number: 5 is not quoted from 0.5, 2.5 or −5. */

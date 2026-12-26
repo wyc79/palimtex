@@ -27,13 +27,20 @@ export function doisIn(text: string): string[][] {
   });
 }
 
-const ARXIV_NUMBER = String.raw`(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?`;
+const ARXIV_PAPER = String.raw`(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})`;
+const ARXIV_NUMBER = String.raw`${ARXIV_PAPER}(?:v\d+)?`;
 const NAMED_ARXIV = new RegExp(
   String.raw`(?:arxiv(?:\.org\/(?:abs|pdf)\/|[:.\s]\s*)|\babs\/)${ARXIV_NUMBER}(?!\d)`,
   'gi',
 );
-/** As arXiv prints it in the margin of a first page: the number, then its subject. */
-const ARXIV_STAMP = new RegExp(String.raw`arxiv:${ARXIV_NUMBER}\s*\[[a-z-]+(?:\.[a-z-]+)?\]`, 'i');
+/**
+ * As arXiv prints it in the margin of a first page, and no list of references does: the number with
+ * its version, the subject (not in the oldest) and the day.
+ */
+const ARXIV_STAMP = new RegExp(
+  String.raw`arxiv:${ARXIV_PAPER}v\d+\s*(?:\[[a-z-]+(?:\.[a-z-]+)?\]\s*)?\d{1,2}\s+[a-z]{3}\s+\d{4}\b`,
+  'i',
+);
 
 /** The arXiv numbers a text names, without their version. */
 export function arxivNumbersIn(text: string): string[] {

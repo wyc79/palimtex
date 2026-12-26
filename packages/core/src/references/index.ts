@@ -6,7 +6,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { EventActor } from '../events/index.js';
+import { type EventActor, withHistoryHeld } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import type { BibEntry } from '../latex/commands.js';
 import { discoverProjectBibliography } from '../latex/index.js';
@@ -19,6 +19,7 @@ import { fromProjectRel, isContained, resolveInsideRoot, toPosix } from '../util
 import { FolderPlace } from './folder-place.js';
 import {
   type Confirmed,
+  type KeptAnswers,
   confirmedPdfs,
   keepAnswers,
   keepConfirmed,
@@ -46,6 +47,7 @@ export type ReferencePdfErrorCode =
   | 'PDF_WITHOUT_TEXT'
   | 'STILL_LOOKING'
   | 'NOTHING_TO_CONFIRM'
+  | 'PDF_CHANGED'
   | 'PAGE_NOT_FOUND'
   | 'QUOTE_NOT_FOUND';
 
@@ -133,7 +135,14 @@ export async function lookForReferences(
   projectRoot: string,
   options: LookForReferencesOptions = {},
 ): Promise<ReferenceList> {
-  const root = path.resolve(projectRoot);
+  return (await look(path.resolve(projectRoot), options)).list;
+}
+
+/** The list, and each reference's PDF as it was when it was looked at. */
+async function look(
+  root: string,
+  options: LookForReferencesOptions,
+): Promise<Pick<KeptAnswers, 'list' | 'stamps'>> {
   const { entries, stamp } = entriesOf(root);
   const places = placesOf(root);
   const confirmed = confirmedPdfs(root);
@@ -141,16 +150,20 @@ export async function lookForReferences(
     JSON.stringify([confirmed, ...(await Promise.all(places.map((place) => place.stamp())))]),
   );
   const kept = keptAnswers(root);
-  if (!options.again && kept?.bib === stamp && kept.places === placesStamp) return kept.list;
+  if (!options.again && kept?.bib === stamp && kept.places === placesStamp) return kept;
 
   const looks: PlaceLook[] = [];
   for (const place of places) looks.push(await place.look(entries, options));
-  const read = looks.reduce((sum, look) => sum + look.read, 0);
-  const of = looks.reduce((sum, look) => sum + look.of, 0);
+  const read = looks.reduce((sum, one) => sum + one.read, 0);
+  const of = looks.reduce((sum, one) => sum + one.of, 0);
   const finished = read === of;
+  const stamps: Record<string, string> = {};
   const references = entries.map((entry) => {
-    const answers = looks.map((look) => look.answers.get(entry.key)!);
-    return row(root, entry, places, answers, confirmed[entry.key] ?? {}, finished);
+    const answers = looks.map((one) => one.answers.get(entry.key)!);
+    const said = confirmed[entry.key] ?? {};
+    const [reference, pdf] = row(root, entry, places, answers, said, finished);
+    if (pdf) stamps[entry.key] = pdf.stamp;
+    return reference;
   });
   const counts: Record<string, number> = {};
   for (const { inWords } of references) counts[inWords] = (counts[inWords] ?? 0) + 1;
@@ -166,15 +179,16 @@ export async function lookForReferences(
     lookedAt: new Date().toISOString(),
   };
   // An unfinished look leaves the last answer to be shown, but not to be taken for this one.
-  if (finished) keepAnswers(root, { bib: stamp, places: placesStamp, list });
+  if (finished) keepAnswers(root, { bib: stamp, places: placesStamp, stamps, list });
   else if (kept) keepAnswers(root, { ...kept, bib: '' });
-  return list;
+  return { list, stamps };
 }
 
 /** The answer of the last look, without looking at any folder; undefined when there is none. */
 export const referencesAsLastSeen = (projectRoot: string): ReferenceList | undefined =>
   keptAnswers(path.resolve(projectRoot))?.list;
 
+/** A reference as listed, and its PDF when it has one. */
 function row(
   root: string,
   { key, title, shortAuthor, year, bibFile }: BibEntry,
@@ -182,7 +196,7 @@ function row(
   answers: readonly PlaceAnswer[],
   confirmed: Confirmed,
   finished: boolean,
-): ReferenceRow {
+): [reference: ReferenceRow, pdf?: PlacePdf] {
   const about = { key, title, authors: shortAuthor, year, bibFile };
   const inState = (
     state: ReferenceState,
@@ -196,11 +210,15 @@ function row(
         answer.sure ? [{ pdf: answer.sure, state: places[index]!.state }] : [],
       );
   const toRead = sure.find(({ pdf }) => pdf.readable);
-  if (toRead) return inState(toRead.state, { pdf: pdfName(root, toRead.pdf.id) });
-  if (!finished) return { ...about, inWords: STILL_LOOKING };
+  if (toRead) {
+    return [inState(toRead.state, { pdf: pdfName(root, toRead.pdf.id) }), toRead.pdf];
+  }
+  if (!finished) return [{ ...about, inWords: STILL_LOOKING }];
   if (sure[0]) {
-    const { id, problem } = sure[0].pdf;
-    return inState('no_text', { pdf: pdfName(root, id), ...(problem ? { problem } : {}) });
+    const { pdf } = sure[0];
+    const { problem } = pdf;
+    const shown = pdfName(root, pdf.id);
+    return [inState('no_text', { pdf: shown, ...(problem ? { problem } : {}) }), pdf];
   }
   // One place at a time, in order: the next one's are asked about when the person says no.
   const possible = answers
@@ -210,22 +228,18 @@ function row(
         .filter(({ path: shown }) => !confirmed.not?.includes(shown)),
     )
     .find((ofPlace) => ofPlace.length > 0);
-  return possible ? inState('not_sure', { possible }) : inState('no_pdf');
+  return [possible ? inState('not_sure', { possible }) : inState('no_pdf')];
 }
 
-/** The PDF a person said it is: where it was, else the same file wherever it was moved to. */
+/** The PDF a person said it is, where it was or wherever it was moved to: not another in its place. */
 function confirmedPdf(
   root: string,
   places: readonly FolderPlace[],
-  { path: shown, size, sha256: hash }: NonNullable<Confirmed['pdf']>,
+  { path: shown, ...content }: NonNullable<Confirmed['pdf']>,
 ): { pdf: PlacePdf; state: FolderPlace['state'] } | undefined {
-  const id = fromShownPath(root, shown);
-  for (const find of [
-    (place: FolderPlace) => place.pdf(id),
-    (place: FolderPlace) => place.withContent({ size, hash }),
-  ]) {
+  for (const id of [fromShownPath(root, shown), undefined]) {
     for (const place of places) {
-      const pdf = find(place);
+      const pdf = place.withContent(content, id);
       if (pdf) return { pdf, state: place.state };
     }
   }
@@ -261,7 +275,7 @@ export async function confirmReference(
   answer: { pdf?: string; none?: boolean },
 ): Promise<ReferenceRow> {
   const root = path.resolve(projectRoot);
-  const { possible = [], inWords } = await rowOf(root, key);
+  const { possible = [], inWords } = (await answerFor(root, key)).reference;
   if (possible.length === 0) {
     throw new ReferencePdfError(
       'NOTHING_TO_CONFIRM',
@@ -287,39 +301,56 @@ export async function confirmReference(
           : `${answer.pdf} is not one of the PDFs that may be ${key}: ${names}.`,
       );
     }
-    const bytes = fs.readFileSync(fromShownPath(root, chosen.path));
-    keepConfirmed(root, key, () => ({
-      pdf: { path: chosen.path, size: bytes.length, sha256: sha256(bytes) },
-    }));
+    const id = fromShownPath(root, chosen.path);
+    const place = placeOf(root, id);
+    if (!place) throw pdfChanged(key);
+    const content = place.contentOf(id);
+    keepConfirmed(root, key, () => ({ pdf: { path: chosen.path, ...content } }));
   }
-  return rowOf(root, key);
+  return (await answerFor(root, key)).reference;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Reading.
 
-async function rowOf(root: string, key: string, timeIsUp?: TimeIsUp): Promise<ReferenceRow> {
+/** A reference's state, and its PDF as it was when that was found out. */
+async function answerFor(
+  root: string,
+  key: string,
+  timeIsUp?: TimeIsUp,
+): Promise<{ reference: ReferenceRow; stamp?: string }> {
+  const isIt = (reference: ReferenceRow) => reference.key === key;
   const kept = keptAnswers(root);
-  // As kept while the .bib files are the same and its PDF is there: no folder is looked through.
-  const known =
-    kept?.bib === entriesOf(root).stamp
-      ? kept.list.references.find((reference) => reference.key === key && reference.pdf)
-      : undefined;
-  if (known && known.state !== 'no_text' && placeOf(root, known.pdf!)) return known;
-  const { references } = await lookForReferences(root, { ...(timeIsUp ? { timeIsUp } : {}) });
-  const found = references.find((reference) => reference.key === key);
+  // As kept while the .bib files are the same and so is its PDF: no folder is looked through.
+  const known = kept?.bib === entriesOf(root).stamp ? kept.list.references.find(isIt) : undefined;
+  if (known?.pdf && known.state !== 'no_text') {
+    const id = fromShownPath(root, known.pdf.path);
+    const stamp = kept!.stamps[key];
+    if (stamp && placeOf(root, id)?.stampOf(id) === stamp) return { reference: known, stamp };
+  }
+  const { list, stamps } = await look(root, { ...(timeIsUp ? { timeIsUp } : {}) });
+  const found = list.references.find(isIt);
   if (!found) {
     throw new ReferencePdfError(
       'REFERENCE_NOT_FOUND',
       `There is no reference ${key} in the .bib files this paper reads.`,
     );
   }
-  return found;
+  return { reference: found, ...(stamps[key] ? { stamp: stamps[key] } : {}) };
 }
 
 /** The folder a PDF is in, while both are there and the folder is still used. */
-const placeOf = (root: string, pdf: ReferencePdfName): FolderPlace | undefined =>
-  placesOf(root).find((place) => place.has(fromShownPath(root, pdf.path)));
+const placeOf = (root: string, id: string): FolderPlace | undefined =>
+  placesOf(root).find((place) => place.stampOf(id) !== undefined);
+
+const pdfChanged = (key: string) =>
+  new ReferencePdfError(
+    'PDF_CHANGED',
+    `The PDF of ${key} is being changed right now. Try again in a moment.`,
+  );
+
+/** How often a PDF may be changed while it is opened, before that is said. */
+const MOST_TRIES = 3;
 
 /** Opens a reference's PDF; refused, with what to do instead, in every state without a text. */
 async function withText<T>(
@@ -329,8 +360,24 @@ async function withText<T>(
   use: (text: ReferenceText, reference: ReferenceRow) => Promise<T>,
 ): Promise<T> {
   const root = path.resolve(projectRoot);
-  const reference = await rowOf(root, key, timeIsUp);
-  const { state, pdf, possible, problem } = reference;
+  for (let tries = 0; tries < MOST_TRIES; tries++) {
+    const { reference, stamp } = await answerFor(root, key, timeIsUp);
+    const id = pdfToRead(root, reference);
+    const place = placeOf(root, id);
+    if (!place) continue;
+    const text = await place.open(id);
+    try {
+      // Only the PDF the state was given for: another can be put in its place at any time.
+      if (place.stampOf(id) === stamp) return await use(text, reference);
+    } finally {
+      await text.close();
+    }
+  }
+  throw pdfChanged(key);
+}
+
+/** Where the PDF of a reference is, or why there is none to read. */
+function pdfToRead(root: string, { key, state, pdf, possible, problem }: ReferenceRow): string {
   if (state === 'no_pdf') {
     throw new ReferencePdfError(
       'NO_PDF',
@@ -349,19 +396,13 @@ async function withText<T>(
       `${pdf!.name}, the PDF of ${key}, has no readable text${problem ? `. ${problem}` : ': it is a scan.'} Report the citation as not checked.`,
     );
   }
-  const place = pdf && placeOf(root, pdf);
-  if (!place) {
+  if (!pdf) {
     throw new ReferencePdfError(
       'STILL_LOOKING',
       `The folders with PDFs are still being looked through. List the references again until it is finished, then ask for ${key}.`,
     );
   }
-  const text = await place.open(fromShownPath(root, pdf.path));
-  try {
-    return await use(text, reference);
-  } finally {
-    await text.close();
-  }
+  return fromShownPath(root, pdf.path);
 }
 
 export interface ReferencePages {
@@ -480,17 +521,22 @@ export function checkCitedQuote(
 /**
  * A comment that gives a cited paper's own words: they are checked first, and nothing is saved
  * when they are not on that page. The words, the reference and the page end the comment.
+ * `input` is asked for once they were checked, as the comment is written: reading a PDF takes a
+ * while, and the person writes on, so a place in the text worked out before may be another by then.
  */
 export async function createCommentQuoting(
   projectRoot: string,
   actor: EventActor,
-  input: CreateCommentInput,
+  input: () => CreateCommentInput,
   quote: CitedQuote,
   timeIsUp?: TimeIsUp,
 ): Promise<Comment> {
   const cited = await checkCitedQuote(projectRoot, quote, timeIsUp);
-  return createComment(projectRoot, actor, {
-    ...input,
-    body: `${input.body.trimEnd()}\n\n${cited}`,
+  return withHistoryHeld(projectRoot, actor, () => {
+    const comment = input();
+    return createComment(projectRoot, actor, {
+      ...comment,
+      body: `${comment.body.trimEnd()}\n\n${cited}`,
+    });
   });
 }

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fc from 'fast-check';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ReferenceRow,
   checkCitedQuote,
@@ -29,9 +29,35 @@ import {
 } from '@palimtex/core';
 import { pathsIn } from '../src/references/match.js';
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
-import { findWords } from '../src/references/quote.js';
+import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
 import { putPdf } from './support/invented-pdfs.js';
+
+/** How a cloud drive or another program meets the reading of a PDF, by the file's name. */
+const drive = vi.hoisted(() => ({
+  /** Files that send nothing, and how long each was waited for. */
+  silent: new Set<string>(),
+  waited: [] as number[],
+  /** Done once, just before a file is read. */
+  before: undefined as ((file: string) => Promise<void> | void) | undefined,
+}));
+vi.mock('../src/verify/shadow-tree.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/verify/shadow-tree.js')>();
+  return {
+    ...actual,
+    readFileWatched: async (...args: Parameters<typeof actual.readFileWatched>) => {
+      const [file, stallMs, onStall] = args;
+      const first = drive.before;
+      drive.before = undefined;
+      await first?.(file);
+      if (![...drive.silent].some((name) => file.endsWith(name))) {
+        return actual.readFileWatched(...args);
+      }
+      drive.waited.push(stallMs);
+      throw onStall();
+    },
+  };
+});
 
 const temporary: string[] = [];
 let machineBefore: string | undefined;
@@ -52,6 +78,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  drive.silent.clear();
+  drive.waited.length = 0;
+  drive.before = undefined;
   process.env.PALIMTEX_MACHINE_DIR = machineBefore;
   for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -151,7 +180,7 @@ describe('which references have a PDF', () => {
     const own = path.join(paper, 'bib_pdfs');
     await putPdf(own, 'QX81/holm.pdf', { pages: [['A first page of plain words']] });
     await putPdf(own, 'one.pdf', {
-      pages: [['A paper on harbours', 'https://doi.org/10.5555/harbour.', '2031.7']],
+      pages: [['Named', 'Otherwise', 'https://doi.org/10.5555/harbour.', '2031.7']],
     });
     await putPdf(own, 'two.pdf', {
       pages: [['Words that say nothing at all']],
@@ -252,6 +281,159 @@ describe('which references have a PDF', () => {
     });
     expect((await told('own'))[0]).toBe("In this paper's folder");
     expect((await told('mentioned'))[0]).toBe('No PDF found');
+  });
+
+  const BRIDGES = 'A Short Note on Bridges';
+  const DOI = '  doi = {10.5555/lanterns.1},\n';
+  const shareLibrary = () => setSharedReferenceFolders([library]);
+
+  it('goes by the path of a file field; by the file’s name alone it is not sure', async () => {
+    const from = (key: string, name = 'Full Text.pdf') =>
+      `  file = {/Users/bo/Zotero/storage/${key}/${name}},\n`;
+    paperWith(
+      [
+        entry('withdoi', LANTERNS, `${DOI}${from('AAAA1111')}`),
+        entry('nameonly', HARBOUR, from('BBBB2222')),
+        entry('samepath', 'Old Maps', from('CCCC3333')),
+        entry('jabref', 'New Maps', '  file = {:holm maps.pdf:PDF},\n'),
+        entry('downloads', 'Lost Maps', `  file = {/Users/bo/${path.basename(library)}/a.pdf},\n`),
+      ].join('\n'),
+    );
+    const other = await putPdf(library, 'CCCC3333/Full Text.pdf', { pages: [[BRIDGES]] });
+    const right = await putPdf(library, 'DDDD4444/x.pdf', {
+      pages: [['An early copy of it']],
+      doi: '10.5555/lanterns.1',
+    });
+    const maps = await putPdf(library, 'holm maps.pdf', { pages: [['Words about new maps']] });
+    const lost = await putPdf(library, 'a.pdf', { pages: [['Words about something']] });
+    shareLibrary();
+    expect(await told('withdoi')).toEqual(['In the shared folder', right]);
+    expect(await told('nameonly')).toEqual(['Not sure', [other]]);
+    expect(await told('samepath')).toEqual(['In the shared folder', other]);
+    expect(await told('jabref')).toEqual(['In the shared folder', maps]);
+    expect(await told('downloads')).toEqual(['Not sure', [lost]]);
+  });
+
+  it('is not sure of a number a page only names, also when it is the one number there', async () => {
+    paperWith(
+      [
+        entry('cited', LANTERNS, DOI),
+        entry('extended', HARBOUR, '  eprint = {2131.00417},\n  archivePrefix = {arXiv},\n'),
+        entry('whole', 'The Patience of Small Rooms', '  doi = {10.5555/patience.1},\n'),
+        entry('broken', 'Old Maps of the Sea', '  doi = {10.5555/maps.1},\n'),
+      ].join('\n'),
+    );
+    const cited = await putPdf(library, 'note.pdf', {
+      pages: [[BRIDGES, 'References', '[1] Holm, A. Quiet lanterns. doi:10.5555/lanterns.1']],
+    });
+    const extended = await putPdf(library, 'arxiv.pdf', {
+      pages: [[BRIDGES, 'We extend a result (arXiv:2131.00417 [cs.HC]) of Holm.']],
+    });
+    // The reference list gives the title too, but not as the page's own.
+    const whole = await putPdf(library, 'list.pdf', {
+      pages: [[BRIDGES, '[1] Holm, A. The Patience of Small Rooms. doi:10.5555/patience.1']],
+    });
+    // Broken so that the title is a line of its own there.
+    const broken = await putPdf(library, 'z.pdf', {
+      pages: [
+        [BRIDGES, '7 References', '[1] Holm, A.', 'Old Maps of the Sea', 'doi:10.5555/maps.1'],
+      ],
+    });
+    shareLibrary();
+    expect(await told('broken')).toEqual(['Not sure', [broken]]);
+    expect(await told('cited')).toEqual(['Not sure', [cited]]);
+    expect(await told('extended')).toEqual(['Not sure', [extended]]);
+    expect(await told('whole')).toEqual(['Not sure', [whole]]);
+    await expect(
+      checkCitedQuote(paper, { key: 'cited', page: 1, words: BRIDGES }),
+    ).rejects.toMatchObject({ code: 'PDF_NOT_CONFIRMED' });
+  });
+
+  it('is sure of a number on the page under the entry’s own title, over any lines', async () => {
+    paperWith(
+      [entry('a', LANTERNS, DOI), entry('b', HARBOUR, DOI.replace('lanterns', 'b'))].join('\n'),
+    );
+    const a = await putPdf(library, 'a1.pdf', {
+      pages: [
+        [
+          'Journal of Rooms 12 (2031)',
+          'Quiet Lanterns:',
+          'Measuring Atten-',
+          'tion in Small Rooms',
+          'Ada Holm',
+          'doi:10.5555/lanterns.1, see also doi:10.5555/other.4',
+        ],
+      ],
+    });
+    const b = await putPdf(library, 'b1.pdf', {
+      pages: [[HARBOUR.toUpperCase(), 'https://doi.org/10.5555/b.1']],
+    });
+    shareLibrary();
+    expect(await told('a')).toEqual(['In the shared folder', a]);
+    expect(await told('b')).toEqual(['In the shared folder', b]);
+  });
+
+  it('is not sure of a file named after the key, or at its path, that is another paper by its own number', async () => {
+    paperWith(
+      [
+        entry('holm2031', LANTERNS, DOI),
+        entry('rivers2031', HARBOUR, '  doi = {10.5555/b.1},\n  file = {:K1/r.pdf:PDF},\n'),
+        entry('plain2031', 'Old Maps'),
+      ].join('\n'),
+    );
+    const doi = '10.5555/bridges.9';
+    const holm = await putPdf(library, 'holm2031.pdf', { pages: [[BRIDGES]], doi });
+    const rivers = await putPdf(library, 'K1/r.pdf', { pages: [['Two notes on bridges']], doi });
+    const plainOne = await putPdf(library, 'plain2031.pdf', {
+      pages: [['Maps, and all of them old']],
+      doi,
+    });
+    shareLibrary();
+    expect(await told('holm2031')).toEqual(['Not sure', [holm]]);
+    expect(await told('rivers2031')).toEqual(['Not sure', [rivers]]);
+    // The entry gives no number, so nothing speaks against the name.
+    expect(await told('plain2031')).toEqual(['In the shared folder', plainOne]);
+  });
+
+  it('reads every PDF it can, however many before them cannot be read', async () => {
+    paperWith([entry('p4', LANTERNS), entry('p5', HARBOUR), entry('p1', 'Old Maps')].join('\n'));
+    for (const n of [1, 2, 3, 4, 5]) {
+      await putPdf(library, `p${n}.pdf`, { pages: [[`The words of number ${n} of five`]] });
+    }
+    for (const n of [1, 2, 3]) fs.chmodSync(path.join(library, `p${n}.pdf`), 0o000);
+    shareLibrary();
+    const states = async (again: boolean) =>
+      (await lookForReferences(paper, { again })).references.map(({ inWords }) => inWords);
+    const all = ['In the shared folder', 'In the shared folder', 'PDF without readable text'];
+    const seen = [await states(false), await states(true)];
+    const folderSays = referencesAsLastSeen(paper)!.folders[0]!.problem;
+    const refusal = await readReferencePages(paper, 'p1').catch((error: Error) => error.message);
+    for (const n of [1, 2, 3]) fs.chmodSync(path.join(library, `p${n}.pdf`), 0o600);
+    if (process.getuid?.() === 0) return; // root reads everything
+    expect(seen).toEqual([all, all]);
+    expect(folderSays).toMatch(/^3 PDFs could not be read/);
+    expect(refusal).toMatch(/could not be read/);
+    expect(refusal).not.toMatch(/scan/);
+  });
+
+  it('waits less for a drive that is silent, and still reads what it has', async () => {
+    paperWith([entry('p6', LANTERNS), entry('p2', HARBOUR)].join('\n'));
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      await putPdf(library, `p${n}.pdf`, { pages: [[`The words of number ${n} of six`]] });
+      if (n < 6) drive.silent.add(`p${n}.pdf`);
+    }
+    shareLibrary();
+    expect((await told('p6'))[0]).toBe('In the shared folder');
+    expect((await told('p2'))[0]).toBe('PDF without readable text');
+    expect(drive.waited).toHaveLength(5);
+    expect(drive.waited.at(-1)).toBeLessThan(drive.waited[0]!);
+
+    // Asked again, those never read come before those that failed.
+    await putPdf(library, 'p7.pdf', { pages: [['The words of number 7, put in later']] });
+    fs.appendFileSync(path.join(paper, 'refs.bib'), entry('p7', 'Old Maps'));
+    let asked = 0;
+    const again = await lookForReferences(paper, { again: true, timeIsUp: () => ++asked > 1 });
+    expect(again.references[2]!.inWords).toBe('In the shared folder');
   });
 
   it('asks about the paper’s own folder first, then about a shared one', async () => {
@@ -426,6 +608,89 @@ describe('remembering', () => {
   });
 });
 
+describe('another PDF put in the place of one', () => {
+  const DOI = '  doi = {10.5555/lanterns.1},\n';
+  const lanterns = { pages: [[LANTERNS, 'Ada Holm']] };
+  const bridges = {
+    pages: [['A Short Note on Bridges', 'Its words are of bridges only.']],
+    doi: '10.5555/bridges.9',
+  };
+  const quote = () =>
+    checkCitedQuote(paper, { key: 'lanterns', page: 1, words: 'Its words are of bridges only' });
+
+  it('ends what a person confirmed: that was said of the PDF, not of its place', async () => {
+    paperWith(entry('lanterns', LANTERNS));
+    const own = path.join(paper, 'bib_pdfs');
+    const file = await putPdf(own, 'download.pdf', lanterns);
+    await confirmReference(paper, 'lanterns', {});
+    expect((await told('lanterns'))[0]).toBe("In this paper's folder");
+
+    await putPdf(own, 'download.pdf', bridges);
+    expect((await told('lanterns'))[0]).toBe('No PDF found');
+    await expect(quote()).rejects.toMatchObject({ code: 'NO_PDF' });
+    // One that has the title as well is asked about anew.
+    await putPdf(own, 'download.pdf', { pages: [[LANTERNS, 'A reply by Bo Rivers']] });
+    expect((await told('lanterns'))[0]).toBe('Not sure');
+
+    // The PDF itself is known again, here or elsewhere, also with a highlight in it.
+    await putPdf(own, 'moved.pdf', lanterns);
+    expect(await told('lanterns')).toEqual(["In this paper's folder", 'bib_pdfs/moved.pdf']);
+    await putPdf(own, 'download.pdf', { ...lanterns, highlight: true });
+    fs.rmSync(path.join(own, 'moved.pdf'));
+    expect(fs.existsSync(file)).toBe(true);
+    expect(await told('lanterns')).toEqual(["In this paper's folder", 'bib_pdfs/download.pdf']);
+  });
+
+  it('is not what a confirmed PDF is taken for while it cannot be read', async () => {
+    paperWith(entry('lanterns', LANTERNS));
+    await putPdf(library, 'cloud.pdf', lanterns);
+    setSharedReferenceFolders([library]);
+    await confirmReference(paper, 'lanterns', {});
+    drive.silent.add('cloud.pdf');
+    fs.utimesSync(path.join(library, 'cloud.pdf'), new Date(), new Date('2031-01-05T10:00:00Z'));
+    expect((await told('lanterns'))[0]).toBe('PDF without readable text');
+    drive.silent.clear();
+    const again = await lookForReferences(paper, { again: true });
+    expect(again.references[0]!.inWords).toBe('In the shared folder');
+  });
+
+  it('is not read or quoted for the one that was there', async () => {
+    paperWith(entry('lanterns', LANTERNS, DOI));
+    const own = path.join(paper, 'bib_pdfs');
+    await putPdf(own, 'x.pdf', { ...lanterns, doi: '10.5555/lanterns.1' });
+    expect((await told('lanterns'))[0]).toBe("In this paper's folder");
+    await putPdf(own, 'x.pdf', bridges);
+    await expect(quote()).rejects.toMatchObject({ code: 'NO_PDF' });
+    await expect(readReferencePages(paper, 'lanterns')).rejects.toMatchObject({ code: 'NO_PDF' });
+    await expect(searchReference(paper, 'lanterns', 'bridges')).rejects.toMatchObject({
+      code: 'NO_PDF',
+    });
+  });
+
+  it('is noticed by one paper when another paper’s list has seen it first', async () => {
+    paperWith(entry('lanterns', LANTERNS, DOI));
+    await putPdf(library, 'x.pdf', { ...lanterns, doi: '10.5555/lanterns.1' });
+    setSharedReferenceFolders([library]);
+    await lookForReferences(paper);
+    await putPdf(library, 'x.pdf', bridges);
+    const first = paper;
+    paper = folder('refs-second-paper');
+    paperWith(entry('other', HARBOUR));
+    await lookForReferences(paper);
+    paper = first;
+    await expect(quote()).rejects.toMatchObject({ code: 'NO_PDF' });
+  });
+
+  it('is noticed when it is put there while the PDF is being opened', async () => {
+    paperWith(entry('lanterns', LANTERNS, DOI));
+    const own = path.join(paper, 'bib_pdfs');
+    await putPdf(own, 'x.pdf', { ...lanterns, doi: '10.5555/lanterns.1' });
+    await lookForReferences(paper);
+    drive.before = async () => void (await putPdf(own, 'x.pdf', bridges));
+    await expect(quote()).rejects.toMatchObject({ code: 'NO_PDF' });
+  });
+});
+
 describe('the paper’s own folder for PDFs', () => {
   beforeEach(async () => {
     paperWith(entry('main', LANTERNS));
@@ -550,10 +815,10 @@ describe('reading a reference', () => {
 
   it('saves a comment that quotes it with the words and the page, or not at all', async () => {
     const actor = { kind: 'agent', name: 'Test agent' } as const;
-    const input = {
+    const input = () => ({
       body: 'It says the opposite. ',
       anchor: { relPath: 'main.tex', from: 0, to: 5 },
-    };
+    });
     const saved = await createCommentQuoting(paper, actor, input, {
       ...{ key: 'lanterns', page: 2, words: 'lanterns made no difference' },
     });
@@ -566,6 +831,25 @@ describe('reading a reference', () => {
       }),
     ).rejects.toThrow(/was not saved/);
     expect([...readCurrentState(paper).comments.keys()]).toEqual([saved.commentId]);
+  });
+
+  it('puts such a comment on its words, wherever they are once the PDF has been read', async () => {
+    const file = path.join(paper, 'main.tex');
+    drive.before = () => {
+      const text = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, text.replace('Hello.', 'A new first sentence. Hello.'));
+    };
+    const place = () => {
+      const from = fs.readFileSync(file, 'utf8').indexOf('Hello.');
+      return { body: 'Hm.', anchor: { relPath: 'main.tex', from, to: from + 6 } };
+    };
+    const { anchor } = await createCommentQuoting(
+      paper,
+      { kind: 'agent', name: 'Test agent' },
+      place,
+      { key: 'lanterns', page: 2, words: 'lanterns made no difference' },
+    );
+    expect(anchor.historical.quote).toBe('Hello.');
   });
 });
 
@@ -599,6 +883,31 @@ describe('words on a page', () => {
       expect(findWords(page, other), other).toBe(false);
     }
     expect(findWords('这个结果并不\n显著，我们', '结果并不显著')).toBe(true);
+  });
+
+  it('takes no hyphen from between numbers, or a number and a word, at a line’s end', () => {
+    const page =
+      'They were aged 18-\n25 years, with COVID-\n19 or B-\n12, in a 3-\nyear study, ids 7\u00AD\n9 and 4\u00AD5.';
+    for (const same of [
+      'aged 18-25 years',
+      'COVID-19 or B-12',
+      'a 3-year study',
+      'ids 7-9 and 4-5',
+    ]) {
+      expect(findWords(page, same), same).toBe(true);
+    }
+    for (const other of [
+      'aged 1825 years',
+      'COVID19 or',
+      'or B12',
+      'a 3year study',
+      'ids 79',
+      '45',
+    ]) {
+      expect(findWords(page, other), other).toBe(false);
+    }
+    expect(passagesWith(page, 'years')).toEqual([expect.stringContaining('aged 18-25 years')]);
+    expect(passagesWith(page, 'ids')[0]).toContain('ids 7-9 and 4-5');
   });
 
   it('finds any passage of a page however its lines are broken, and none with a word changed', () => {

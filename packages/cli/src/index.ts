@@ -420,6 +420,55 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
   };
 }
 
+/**
+ * Where a new comment goes, by the words, lines or offsets given for the text `asked`. When the
+ * file holds another text `now`, it goes on the same words there: refused when they are gone, or
+ * there more than once.
+ */
+function placeOfComment(
+  opts: { file: string; line?: string; quote?: string; from?: string; to?: string },
+  asked: string,
+  now = asked,
+): CreateCommentInput['anchor'] {
+  const { file } = opts;
+  if (opts.line) {
+    const parts = opts.line.split(':');
+    const startLine = Number.parseInt(parts[0] ?? '', 10);
+    const endLine = parts[1] ? Number.parseInt(parts[1], 10) : startLine;
+    if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) {
+      throw new CliError('INVALID_LINE_RANGE', `Invalid --line value: ${opts.line}`);
+    }
+    const anchor = anchorFromLineRange('ANC-TEMP', file, asked, startLine, endLine);
+    if (now === asked) return { kind: 'prebuilt', anchor };
+    const words = anchor.historical.quote ?? '';
+    const at = findUniqueSubstringOffset(now, words, file);
+    const lineAt = (offset: number) => offsetToLineCol(now, offset).line + 1;
+    return {
+      kind: 'prebuilt',
+      anchor: anchorFromLineRange('ANC-TEMP', file, now, lineAt(at), lineAt(at + words.length)),
+    };
+  }
+  if (opts.quote !== undefined) {
+    const from = findUniqueSubstringOffset(now, opts.quote, file);
+    return { relPath: file, from, to: from + opts.quote.length };
+  }
+  if (opts.from !== undefined && opts.to !== undefined) {
+    const from = Number.parseInt(opts.from, 10);
+    const to = Number.parseInt(opts.to, 10);
+    if (!Number.isFinite(from) || !Number.isFinite(to)) {
+      throw new CliError('INVALID_RANGE', 'Invalid --from/--to offsets.');
+    }
+    if (now === asked) return { relPath: file, from, to };
+    const words = asked.slice(from, to);
+    const at = findUniqueSubstringOffset(now, words, file);
+    return { relPath: file, from: at, to: at + words.length };
+  }
+  throw new CliError(
+    'ANCHOR_REQUIRED',
+    'Specify --line, --quote, or --from/--to to anchor the comment.',
+  );
+}
+
 /** A cited paper's words that a comment gives (`--cites`), when it gives any; checked when asked for. */
 function citedQuote(opts: {
   cites?: string;
@@ -1412,76 +1461,39 @@ export function createProgram(): Command {
         citedWords?: string;
       }) => {
         const quote = citedQuote(opts);
-        const add = (root: string, actor: EventActor, input: CreateCommentInput) =>
-          quote
-            ? createCommentQuoting(root, actor, input, quote(), timeLimit())
-            : createComment(root, actor, input);
         const prepare = () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
             throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
           }
           const actor = { kind: opts.actorKind as 'human' | 'agent', name: opts.author };
-          const absFile = path.resolve(root, opts.file);
-          if (!fs.existsSync(absFile)) {
-            throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
-          }
-          const text = readPaperText(absFile);
-          const supersedesCommentIds = opts.supersedes
-            ? opts.supersedes
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : undefined;
-          const suggestedTodoType = opts.suggestTodo;
-
-          if (opts.line) {
-            const parts = opts.line.split(':');
-            const startLine = Number.parseInt(parts[0] ?? '', 10);
-            const endLine = parts[1] ? Number.parseInt(parts[1], 10) : startLine;
-            if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) {
-              throw new CliError('INVALID_LINE_RANGE', `Invalid --line value: ${opts.line}`);
+          const readSource = () => {
+            const absFile = path.resolve(root, opts.file);
+            if (!fs.existsSync(absFile)) {
+              throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
             }
-            const prebuilt = anchorFromLineRange('ANC-TEMP', opts.file, text, startLine, endLine);
-            return add(root, actor, {
-              body: opts.body,
-              roundId: opts.round,
-              anchor: { kind: 'prebuilt', anchor: prebuilt },
-              supersedesCommentIds,
-              suggestedTodoType,
-            });
-          }
+            return readPaperText(absFile);
+          };
+          const input = (anchor: CreateCommentInput['anchor']): CreateCommentInput => ({
+            body: opts.body,
+            roundId: opts.round,
+            anchor,
+            supersedesCommentIds: opts.supersedes
+              ? opts.supersedes
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : undefined,
+            suggestedTodoType: opts.suggestTodo,
+          });
+          if (!quote) return createComment(root, actor, input(placeOfComment(opts, readSource())));
 
-          if (opts.quote !== undefined) {
-            const idx = findUniqueSubstringOffset(text, opts.quote, opts.file);
-            return add(root, actor, {
-              body: opts.body,
-              roundId: opts.round,
-              anchor: { relPath: opts.file, from: idx, to: idx + opts.quote.length },
-              supersedesCommentIds,
-              suggestedTodoType,
-            });
-          }
-
-          if (opts.from !== undefined && opts.to !== undefined) {
-            const from = Number.parseInt(opts.from, 10);
-            const to = Number.parseInt(opts.to, 10);
-            if (!Number.isFinite(from) || !Number.isFinite(to)) {
-              throw new CliError('INVALID_RANGE', 'Invalid --from/--to offsets.');
-            }
-            return add(root, actor, {
-              body: opts.body,
-              roundId: opts.round,
-              anchor: { relPath: opts.file, from, to },
-              supersedesCommentIds,
-              suggestedTodoType,
-            });
-          }
-
-          throw new CliError(
-            'ANCHOR_REQUIRED',
-            'Specify --line, --quote, or --from/--to to anchor the comment.',
-          );
+          // Refused before a PDF is read when there is no such place, and worked out again after:
+          // the file may have been saved meanwhile.
+          const asked = readSource();
+          placeOfComment(opts, asked);
+          const comment = () => input(placeOfComment(opts, asked, readSource()));
+          return createCommentQuoting(root, actor, comment, quote(), timeLimit());
         };
         // Reading a PDF takes a moment; any other comment is added as ever, at once.
         return quote ? runAsyncAction(async () => prepare()) : runAction(prepare);
@@ -1656,7 +1668,7 @@ export function createProgram(): Command {
         if (!opts.humanConfirm) {
           throw new CliError(
             'HUMAN_CONFIRM_REQUIRED',
-            'Which PDF a reference is, a person says: ask them, and pass --human-confirm with their answer.',
+            'Which PDF a reference is, a person says: they run this command themselves, with --human-confirm.',
             EXIT_CODES.VALIDATION,
           );
         }

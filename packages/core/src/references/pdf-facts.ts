@@ -63,7 +63,7 @@ export async function readPdfFacts(
   bytes: Uint8Array,
   file: string,
 ): Promise<Omit<PdfFacts, 'size' | 'mtimeMs'>> {
-  const nothing = { readable: false, own: [], named: [], start: [] };
+  const nothing = { readable: false, pages: 0, own: [], named: [], start: [] };
   try {
     const pdf = await openPdf(bytes, file);
     try {
@@ -74,12 +74,13 @@ export async function readPdfFacts(
         const stamp = arxivStamp(text);
         return {
           readable: true,
+          pages: pdf.pageCount,
           own: [...new Set([...own, ...(stamp ? [`arxiv:${stamp}`] : [])])],
           named: numbersNamed(text),
           start: text.slice(0, START_CHARACTERS).split('\n').map(lettersOf).filter(Boolean),
         };
       }
-      return { ...nothing, own };
+      return { ...nothing, pages: pdf.pageCount, own };
     } finally {
       await pdf.close();
     }

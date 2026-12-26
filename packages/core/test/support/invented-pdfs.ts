@@ -10,10 +10,13 @@ export interface InventedPdf {
   doi?: string;
   /** Pages that are a picture only, as a scanner makes them. */
   scannedPages?: number;
+  /** A highlight on the first page, as a reader app puts one in. */
+  highlight?: boolean;
 }
 
-export async function inventedPdf({ pages = [], doi, scannedPages = 0 }: InventedPdf) {
-  const pdf = await PDFDocument.create();
+export async function inventedPdf({ pages = [], doi, scannedPages = 0, highlight }: InventedPdf) {
+  // The same bytes for the same paper: nothing in them of when they were made.
+  const pdf = await PDFDocument.create({ updateMetadata: false });
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const lines of pages) {
     const page = pdf.addPage([595, 842]);
@@ -26,12 +29,21 @@ export async function inventedPdf({ pages = [], doi, scannedPages = 0 }: Invente
       .addPage([595, 842])
       .drawRectangle({ x: 60, y: 60, width: 400, height: 600, color: rgb(0.5, 0.5, 0.5) });
   }
+  if (highlight) {
+    const mark = pdf.context.obj({
+      Type: 'Annot',
+      Subtype: 'Highlight',
+      Rect: [60, 776, 300, 792],
+      QuadPoints: [60, 792, 300, 792, 60, 776, 300, 776],
+      C: [1, 1, 0],
+    });
+    pdf.getPage(0).node.addAnnot(pdf.context.register(mark));
+  }
   if (doi) {
     const info = pdf.context.obj({});
     info.set(PDFName.of('doi'), PDFString.of(doi));
     pdf.context.trailerInfo.Info = pdf.context.register(info);
   }
-  // The same bytes for the same paper: nothing in them of when they were made.
   return pdf.save({ useObjectStreams: false });
 }
 

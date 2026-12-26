@@ -10,6 +10,8 @@ import type { ReferenceFolder, ReferenceState } from './states.js';
 export interface PlacePdf {
   /** What the place knows it by; a folder's file in full. */
   id: string;
+  /** Changes when another PDF, or another version, is put in its place. */
+  stamp: string;
   /** Whether any of it can be read as text, and why not when it is not a scan. */
   readable: boolean;
   problem?: string;
@@ -50,8 +52,8 @@ export interface ReferencePlace {
   /** Changes whenever a look could give another answer. */
   stamp(): Promise<string>;
   look(entries: readonly BibEntry[], options: LookOptions): Promise<PlaceLook>;
-  /** The PDF is still there, as `id`. */
-  has(id: string): boolean;
+  /** The {@link PlacePdf.stamp} of the PDF there now; undefined when it is no longer there. */
+  stampOf(id: string): string | undefined;
   open(id: string): Promise<ReferenceText>;
   /** What the person is told of the place. */
   describe(): ReferenceFolder;
