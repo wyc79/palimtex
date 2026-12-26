@@ -598,6 +598,37 @@ describe('a conflicting suggestion whose words are back in its file is pending a
     expect(eventsOf(dir)).toEqual(events);
   });
 
+  it('an agent’s own, beside one it made there meanwhile: both wait and say so, and one change takes their place', () => {
+    const { dir, save } = paper();
+    const agent = { kind: 'agent' as const, name: 'helper' };
+    const changing = (text: string, words: string, by: string) => {
+      const from = text.indexOf(words);
+      const sourceOps = [makeOp(text, rel, from, from + words.length, by, 'replace')];
+      return { batchName: 'Reword', revisions: [{ sourceOps, explanation: 'Reword' }] };
+    };
+    const suggest = (text: string, words: string, by: string) =>
+      proposeRevisions(dir, agent, changing(text, words, by)).revisions[0]!.revisionId;
+    const first = suggest(START, 'slow old kettle sings, and the small lamp', 'red kettle sings');
+    const typed = START.replace('slow old', 'blue');
+    save(typed);
+    const second = suggest(typed, 'the small lamp', 'a lamp');
+    expect(save(START).reactivatedRevisionIds).toEqual([first]);
+    const waiting = () =>
+      [...readCurrentState(dir).revisions.values()].filter((rev) => rev.status === 'pending');
+    expect(waiting().map((rev) => rev.revisionId)).toEqual([first, second]);
+    expect(detectRevisionConflicts(waiting())).toMatchObject([
+      { kind: 'pending_op_overlap', revisionIds: [first, second] },
+    ]);
+    expect(() => suggest(START, 'the small', 'the large')).toThrow(`--replaces ${first},${second}`);
+    const whole = changing(
+      START,
+      'slow old kettle sings, and the small lamp',
+      'red kettle and a lamp',
+    );
+    const { revisions } = supersedeRevisions(dir, agent, [first, second], whole);
+    expect(waiting().map((rev) => rev.revisionId)).toEqual([revisions[0]!.revisionId]);
+  });
+
   it('one rejected or taken back while its words were gone is not brought back', () => {
     const { dir, ids, save } = paper(['slow', 'red'], ['small', 'large']);
     save(GONE);
