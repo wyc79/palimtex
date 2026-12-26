@@ -1,7 +1,7 @@
 /** The keys of Source and of a note (no DOM, tested): CodeMirror's, ⌘S, and undo and redo. */
 import { defaultKeymap, indentWithTab } from '@codemirror/commands';
-import { searchKeymap } from '@codemirror/search';
 import type { KeyBinding } from '@codemirror/view';
+import { sourceFindKeys } from './find-in-source.js';
 import { changeBack } from './source-history.js';
 
 export function editorKeys(save: () => void): KeyBinding[] {
@@ -17,7 +17,7 @@ export function editorKeys(save: () => void): KeyBinding[] {
     { key: 'Mod-y', run: changeBack('redo') },
     { key: 'Mod-Shift-z', run: changeBack('redo') },
     ...defaultKeymap,
-    ...searchKeymap,
+    ...sourceFindKeys,
     indentWithTab,
   ];
 }

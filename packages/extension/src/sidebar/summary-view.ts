@@ -64,6 +64,8 @@ export function renderChangeSummaries(
   folds: SummaryFolds,
   redraw: () => void,
   preview = false,
+  /** Whether a text has the words looked for (⌘F in the app): it is open then. */
+  isFound: (text: string) => boolean = () => false,
 ): HTMLElement | null {
   if (summaries.length === 0) return null;
   const section = document.createElement('section');
@@ -73,9 +75,9 @@ export function renderChangeSummaries(
     folds.open.set(summary.requestId, !open);
     redraw();
   };
-  const newestOpen = folds.open.get(newest!.requestId) ?? !preview;
+  const newestOpen = isFound(newest!.text) || (folds.open.get(newest!.requestId) ?? !preview);
   const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen), preview);
-  if (preview && !folds.open.has(newest!.requestId)) {
+  if (preview && !newestOpen && !folds.open.has(newest!.requestId)) {
     const start = document.createElement('div');
     start.className = 'ptx-sb-summary-text preview';
     start.textContent = newest!.text;
@@ -83,19 +85,20 @@ export function renderChangeSummaries(
   }
   section.appendChild(box);
   if (earlier.length > 0) {
+    const isEarlierShown = folds.earlier || earlier.some(({ text }) => isFound(text));
     const more = document.createElement('button');
     more.className = 'ptx-sb-summary-earlier';
-    more.textContent = folds.earlier
+    more.textContent = isEarlierShown
       ? 'Hide earlier summaries'
       : `${earlier.length} earlier summar${earlier.length === 1 ? 'y' : 'ies'}`;
     more.addEventListener('click', () => {
-      folds.earlier = !folds.earlier;
+      folds.earlier = !isEarlierShown;
       redraw();
     });
     section.appendChild(more);
-    if (folds.earlier) {
+    if (isEarlierShown) {
       for (const summary of earlier) {
-        const open = folds.open.get(summary.requestId) ?? false;
+        const open = isFound(summary.text) || (folds.open.get(summary.requestId) ?? false);
         section.appendChild(summaryBox(summary, open, toggle(summary, open), preview));
       }
     }

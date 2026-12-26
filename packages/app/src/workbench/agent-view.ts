@@ -16,6 +16,7 @@ import type {
   AgentWaiting,
 } from '../shared/agent.js';
 import { listed, NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
+import { PageFind } from '../shared/find-in-page.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
 import { AskCard } from './agent-ask.js';
@@ -41,7 +42,7 @@ import { SkillsPage } from './agent-skills.js';
 import { h, icon } from './dom.js';
 import { count } from './labels.js';
 import { parseInline, renderInline, renderMarkdown } from './markdown.js';
-import type { SidePage } from './side-panel.js';
+import type { SidePage, ToFind } from './side-panel.js';
 
 /** One of the host's agent calls; what went wrong is the caller's to show. */
 export type AgentClient = <K extends keyof AgentCalls>(
@@ -238,6 +239,12 @@ export class AgentView implements SidePage {
 
   focus(): void {
     if (this.page === 'chat' && !this.composer.classList.contains('hidden')) this.input.focus();
+  }
+
+  /** ⌘F: the conversation, or the page shown in its place. */
+  find(): ToFind {
+    const lookIn = { page: this.body, skip: 'button:not(.row)' };
+    return { key: 'agent', findIn: (tell) => new PageFind(window, lookIn, tell) };
   }
 
   /** Any session, in view or not. */

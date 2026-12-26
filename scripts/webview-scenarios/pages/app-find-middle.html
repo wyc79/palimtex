@@ -1,0 +1,228 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module" src="app-find-kit.js"></script>
+    <script type="module">
+      // ⌘F finds in the part of the window last clicked (0.2 plan, "The basic keys"): the middle.
+      // The app's real window with its real views, pressed and clicked as a person does.
+      await appWindow(await stationPaper());
+      const DOC = 'palimtex.documentView';
+      const PDF = 'palimtex.pdfPanel';
+      const view = (name) =>
+        clickOn([...document.querySelectorAll('.view-option')].find((b) => b.textContent === name));
+      const rangeOf = (page, root, words) => {
+        const walk = page.document.createTreeWalker(page.document.querySelector(root), 4);
+        for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+          const at = node.data.indexOf(words);
+          if (at < 0) continue;
+          const range = page.document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + words.length);
+          return range;
+        }
+        throw new Error(`"${words}" is not in ${root}`);
+      };
+      const inView = (type) =>
+        document.activeElement === document.querySelector(`iframe[title="${type}"]`);
+      const written = () =>
+        window.__asked.filter(
+          ([what, type]) =>
+            what === 'typed in' ||
+            what === 'doc.save' ||
+            (what === 'posted' && /^(edit|suggest|comment)\./.test(type)),
+        );
+      const doc = await viewPage(DOC, '.ProseMirror p');
+      await wait(300);
+      const paper = () => doc.document.querySelector('.ProseMirror');
+      const clickInPaper = (words = 'timed over') =>
+        clickOn(rangeOf(doc, '.ProseMirror', words), { x: 3, y: 5 });
+
+      scenario('⌘F v1: in Document View', async () => {
+        const before = paper().innerHTML;
+        await findsIn({
+          click: clickInPaper,
+          over: 'editor',
+          words: 'station',
+          count: 3,
+          now: () => marked(doc).now,
+          hasKeys: () => inView('timing.tex') && doc.document.activeElement === paper(),
+        });
+        check(paper().innerHTML === before, 'the text was drawn differently after it');
+        check(written().length === 0, `written: ${JSON.stringify(written())}`);
+      });
+
+      scenario('⌘F v2: what is typed after Escape goes on where the cursor was', async () => {
+        await clickInPaper();
+        await press('f', { mod: true });
+        await typeWords('caf');
+        // Typed without its accent, far down: it is brought into sight.
+        await until(() => findBox().says === '1 of 1', 'not found without its accent');
+        const pane = doc.document.querySelector('.palimtex-editor-pane').getBoundingClientRect();
+        const [found] = doc.CSS.highlights.get('found-now');
+        const at = found.startContainer.parentElement.getBoundingClientRect();
+        check(at.top > pane.top && at.bottom < pane.bottom, 'the place found is out of sight');
+        await escape();
+        await wait(80);
+        check(doc.getSelection().anchorNode.data.startsWith('Each'), 'the cursor moved');
+      });
+
+      scenario('⌘F v3: words inside a waiting suggestion, new, struck and across it', async () => {
+        await clickInPaper();
+        await press('f', { mod: true });
+        for (const [words, says] of [
+          ['second', '1 of 1'],
+          ['quick', '1 of 1'],
+          ['the second layout', '1 of 1'],
+          ['the quick layout', '1 of 1'],
+          ['the', '1 of 4'],
+          ["owner's clock", '1 of 1'],
+          ['nowhere', 'No matches'],
+        ]) {
+          await pressKey('a', { mod: true });
+          await typeWords(words);
+          await until(() => findBox().says === says, `"${words}" should say ${says}`);
+        }
+        await escape();
+        check(written().length === 0, `written: ${JSON.stringify(written())}`);
+      });
+
+      scenario('⌘F v4: a comment box keeps its words and what it is about', async () => {
+        const range = rangeOf(doc, '.ProseMirror', 'timed over one week');
+        bringUp(range);
+        const { x, y, width, height } = placeOf(range);
+        await dragOver(x + 1, y + height / 2, x + width - 1, y + height / 2);
+        await wait(300);
+        const popover = doc.document.querySelector('.palimtex-popover');
+        check(popover.checkVisibility(), 'no comment box');
+        await clickOn(popover.querySelector('textarea'));
+        await typeWords('how');
+        const said = popover.querySelector('.palimtex-popover-preview').textContent;
+        await press('f', { mod: true });
+        await until(
+          () => findBox().words === 'timed over one week',
+          'its words are not in the box',
+        );
+        await until(() => findBox().says === '1 of 1', 'not found');
+        await pressKey('a', { mod: true });
+        await typeWords('station');
+        await until(() => findBox().says === '2 of 3' || findBox().says === '1 of 3', 'not found');
+        await escape();
+        await wait(100);
+        check(popover.checkVisibility(), 'the comment box closed');
+        check(popover.querySelector('textarea').value === 'how', 'its words are gone');
+        const after = popover.querySelector('.palimtex-popover-preview').textContent;
+        check(after === said, `it is about something else now: ${after}`);
+        await typeWords('?');
+        check(popover.querySelector('textarea').value === 'how?', 'the keys are not in it again');
+        await pressKey('a', { mod: true });
+        await pressKey('Backspace');
+        await escape();
+      });
+
+      scenario('⌘F v5: the box is a text field as every other', async () => {
+        await clickInPaper();
+        await press('f', { mod: true });
+        await pressKey('a', { mod: true });
+        await typeWords('week');
+        await until(() => findBox().says === '1 of 1', 'not found');
+        await pressKey('z', { mod: true });
+        check(findBox().words !== 'week', '⌘Z takes nothing back in the box');
+        await pressKey('z', { mod: true, shift: true });
+        check(findBox().words === 'week', `⇧⌘Z: ${findBox().words}`);
+        await until(() => findBox().says === '1 of 1', 'not found again');
+        await pressKey('a', { mod: true });
+        const input = document.querySelector('.find-input');
+        check(input.selectionEnd - input.selectionStart === 4, '⌘A does not select its words');
+        await escape();
+        check(written().length === 0, `written: ${JSON.stringify(written())}`);
+      });
+
+      scenario('⌘F v6: in PDF View, on pages far from the one in sight', async () => {
+        await view('PDF');
+        const pdf = await viewPage(PDF, '.textLayer span');
+        const layers = () => pdf.document.querySelectorAll('.textLayer .endOfContent').length;
+        await until(() => layers() === 40, 'the pages are not there');
+        await findsIn({
+          click: () => clickOn(rangeOf(pdf, '.textLayer', 'layout'), { x: 3, y: 3 }),
+          over: 'editor',
+          words: 'Page',
+          count: 40,
+          now: () => marked(pdf).now,
+          hasKeys: () => inView('station.pdf'),
+        });
+        await press('f', { mod: true });
+        await pressKey('a', { mod: true });
+        await typeWords('Figure 31');
+        await until(() => findBox().says === '1 of 1', 'not found');
+        const viewport = pdf.document.querySelector('.ptx-pdf-viewport');
+        check(viewport.scrollTop > 10_000, `still at ${viewport.scrollTop}`);
+        // Its words are in the page's own order, over the picture of them.
+        check(marked(pdf).now === 'Figure 31', marked(pdf).now);
+        const layer = () => pdf.getComputedStyle(pdf.document.querySelector('.textLayer')).opacity;
+        check(layer() === '1', `its marks are ${layer()} seen`);
+        await escape();
+        check(layer() === '0.25', `the page looks different after it: ${layer()}`);
+      });
+
+      scenario('⌘F v7: another view shown closes the box and takes the keys', async () => {
+        await press('f', { mod: true });
+        await until(() => findBox().hasCursor, 'no box');
+        await view('Source');
+        await until(() => document.querySelector('.cm-content')?.checkVisibility(), 'no Source');
+        await wait(150);
+        check(!findBox().open, 'the box is still there');
+        check(keysAre() === 'middle', keysAre());
+      });
+
+      const text = () => document.querySelector('.view-pane.active .cm-content');
+      scenario('⌘F v8: in Source, with the cursor at the words found', async () => {
+        const shown = () => document.querySelector('.cm-searchMatch-selected')?.textContent;
+        await findsIn({
+          click: () =>
+            clickOn(rangeOf(window, '.view-pane.active .cm-content', 'timed'), { x: 1, y: 5 }),
+          over: 'editor',
+          words: 'station',
+          count: 3,
+          first: 2,
+          now: shown,
+          hasKeys: () => document.activeElement === text(),
+        });
+        check(getSelection().toString() === 'station', `chosen: ${getSelection()}`);
+        check(!document.querySelector('.cm-search, .cm-panels')?.checkVisibility(), 'a second box');
+        check(written().length === 0, `written: ${JSON.stringify(written())}`);
+        // The words chosen are what it looks for next.
+        await press('f', { mod: true });
+        await until(
+          () => findBox().words === 'station' && findBox().says === '2 of 3',
+          'not filled',
+        );
+        await escape();
+      });
+
+      scenario('⌘F v9: in a formatted note', async () => {
+        await clickOn(document.querySelector('.row[data-file="reading.md"]'));
+        await until(() => text()?.textContent.includes('Reading notes'), 'no note');
+        await wait(150);
+        await findsIn({
+          click: () =>
+            clickOn(rangeOf(window, '.view-pane.active .cm-content', 'Reading'), { x: 1, y: 8 }),
+          over: 'editor',
+          words: 'station',
+          count: 2,
+          hasKeys: () => document.activeElement === text(),
+        });
+        check(written().length === 0, `written: ${JSON.stringify(written())}`);
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,292 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module" src="app-find-kit.js"></script>
+    <script type="module">
+      // ⌘F finds in the part of the window last clicked (0.2 plan, "The basic keys"): the left
+      // side's lists and every tab of the right side, and the sign of which part has the keys.
+      await appWindow(await stationPaper());
+      const doc = await viewPage('palimtex.documentView', '.ProseMirror p');
+      await wait(300);
+      const rows = () =>
+        [...document.querySelectorAll('.paper-lists .row')].filter((row) => row.checkVisibility());
+      const row = (label) =>
+        rows().find((r) => r.querySelector('.row-label').textContent === label);
+      const tab = (name) => clickOn(document.querySelector(`.side-tab-${name}`));
+      const left = (name) =>
+        clickOn(
+          [...document.querySelectorAll('.sidebar .view-option')].find(
+            (b) => b.textContent === name,
+          ),
+        );
+      /** Low in the part, where there is nothing. */
+      const besideAll = (part) => {
+        const { x, y, width, height } = placeOf(document.querySelector(part));
+        return clickAt(x + width - 12, y + height - 6).then(() => wait(80));
+      };
+      const shows = (type) => viewPage(type, '.ptx-sb-card, .ptx-history-row');
+
+      scenario('⌘F v10: in the Paper list, row by row, also those behind "Show more"', async () => {
+        const figures = () => rows().filter((r) => /\.png$/.test(r.textContent)).length;
+        check(figures() === 6, `${figures()} figures listed`);
+        await findsIn({
+          click: () => besideAll('.sidebar'),
+          over: 'sidebar',
+          words: 'station',
+          count: 3,
+          now: () => marked().now,
+          hasKeys: () => document.querySelector('.sidebar').contains(document.activeElement),
+        });
+        check(figures() === 6, 'the list stays long');
+        check(keysAre() === 'left', keysAre());
+      });
+
+      scenario('⌘F v11: a folded section opens for what is in it, then folds again', async () => {
+        const heading = () => document.querySelector('[data-section="contents"] .section-toggle');
+        await clickOn(heading());
+        check(!row('Timing'), 'not folded');
+        await press('f', { mod: true });
+        await pressKey('a', { mod: true });
+        await typeWords('last');
+        await until(() => findBox().says === '1 of 1' && row('The last station'), 'not found');
+        await pressKey('a', { mod: true });
+        await typeWords('chart-2');
+        await until(() => findBox().says === '1 of 1', 'not found');
+        check(!row('Timing'), 'it stays open with nothing in it');
+        await pressKey('a', { mod: true });
+        await typeWords('results');
+        await until(() => findBox().says === '1 of 1', 'not found');
+        await escape();
+        await wait(60);
+        check(row('Results'), 'the row found is folded away again');
+        check(!row('chart-8.png') && figuresFolded(), 'another section stays open');
+      });
+      const figuresFolded = () => Boolean(row('Show 3 more'));
+
+      scenario('⌘F v12: in the Files list, in folders that are folded', async () => {
+        await left('Files');
+        await until(() => row('data'), 'no files');
+        check(!row('station.py'), 'the folder is open');
+        await findsIn({
+          click: () => besideAll('.sidebar'),
+          over: 'sidebar',
+          words: 'station',
+          count: 2,
+          now: () => marked().now,
+          hasKeys: () => document.querySelector('.sidebar').contains(document.activeElement),
+        });
+        // Found last, it stays in sight; the other folder is as before.
+        check(row('station-times.csv'), 'the file found is folded away again');
+        await left('Paper');
+      });
+
+      scenario('⌘F v12b: a section chosen in the list takes the keys to the paper', async () => {
+        await clickOn(row('Results'));
+        await until(() => keysAre() === 'middle', 'the keys stay in the list');
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'editor', 'not in the paper');
+        await escape();
+      });
+
+      scenario('⌘F v13: in Review, the comments: all their words, folded or not', async () => {
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const page = review.document;
+        const lit = () =>
+          window.__asked.filter(([what, type]) => what === 'posted' && type === 'review.lit')
+            .length;
+        const before = lit();
+        check(!page.body.textContent.includes('packing station'), 'an earlier reply is shown');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          // A comment, an earlier reply of another, and one behind Resolved.
+          count: 3,
+          now: () => marked(review).now,
+          hasKeys: () => document.activeElement === review.frameElement,
+        });
+        check(!page.body.textContent.includes('packing station'), 'the card stays unfolded');
+        check(!page.body.textContent.includes('has no name'), 'Resolved stays open');
+        check(lit() === before, 'finding lit something in the paper');
+        check(keysAre() === 'right', keysAre());
+      });
+
+      scenario('⌘F v14: buttons are no words; a card is found by who wrote on it', async () => {
+        const review = await shows('palimtex.reviewSidebar');
+        await besideAll('.side-bodies');
+        await press('f', { mod: true });
+        for (const [words, says] of [
+          ['Resolve', 'No matches'],
+          ['More', 'No matches'],
+          ['painting', '1 of 1'],
+        ]) {
+          await pressKey('a', { mod: true });
+          await typeWords(words);
+          await until(() => findBox().says === says, `"${words}" should say ${says}`);
+        }
+        check(marked(review).now === 'painting', marked(review).now);
+        await escape();
+      });
+
+      scenario('⌘F v15: in the Agent’s conversation, not in what one is writing', async () => {
+        await tab('agent');
+        await until(() => document.querySelector('.agent-says')?.checkVisibility(), 'no session');
+        await clickOn(document.querySelector('.agent-input'));
+        await typeWords('station?');
+        const input = document.querySelector('.agent-input');
+        await findsIn({
+          click: () => clickOn(input),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked().now,
+          hasKeys: () => document.activeElement === input,
+        });
+        check(input.value === 'station?', 'its message changed');
+      });
+
+      scenario('⌘F v16: in To-dos, also those done', async () => {
+        await tab('todos');
+        const todos = await shows('palimtex.todos');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked(todos).now,
+          hasKeys: () => document.activeElement === todos.frameElement,
+        });
+      });
+
+      scenario('⌘F v17: in History', async () => {
+        await tab('history');
+        const history = await shows('palimtex.history');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked(history).now,
+          hasKeys: () => document.activeElement === history.frameElement,
+        });
+      });
+
+      scenario('⌘F v18: in the Terminal, from its end', async () => {
+        await tab('terminal');
+        await until(() => document.querySelector('.xterm-screen'), 'no terminal');
+        await wait(300);
+        const typed = () => window.__asked.filter(([what]) => what === 'shell').length;
+        const before = typed();
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          first: 2,
+          hasKeys: () => document.activeElement?.className === 'xterm-helper-textarea',
+        });
+        check(typed() === before, 'something was typed in the shell');
+      });
+
+      scenario('⌘F v19: in Threads and in Output', async () => {
+        await window.__palimtexWorkbench.run('palimtex.openReviewThreads');
+        const threads = await shows('palimtex.reviewThreads');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 5,
+          now: () => marked(threads).now,
+          hasKeys: () => document.activeElement === threads.frameElement,
+        });
+        hostTells('output.append', { name: 'PalimTeX', text: 'station 1\nother\nstation 2\n' });
+        hostTells('output.show', { name: 'PalimTeX', preserveFocus: false });
+        await until(() => document.querySelector('.output-text')?.checkVisibility(), 'no Output');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked().now,
+          hasKeys: () => document.querySelector('.auxbar').contains(document.activeElement),
+        });
+        // More comes in while one looks.
+        await press('f', { mod: true });
+        await until(() => findBox().says === '2 matches', 'the words looked for last are gone');
+        hostTells('output.append', { name: 'PalimTeX', text: 'station 3\n' });
+        await until(() => findBox().says === '3 matches', 'what came in is not counted');
+        await escape();
+      });
+
+      scenario('⌘F v20: a click anywhere in a part gives it the keys, and that shows', async () => {
+        const lines = () =>
+          Object.fromEntries(
+            ['sidebar', 'center', 'auxbar'].map((part) => [
+              part,
+              getComputedStyle(document.querySelector(`.${part} .column-header`)).borderBottomColor,
+            ]),
+          );
+        const isShown = (part) => {
+          const { [part]: its, ...others } = lines();
+          return !Object.values(others).includes(its) && !/, 0(\.0\d*)?\)$/.test(its);
+        };
+        await tab('review');
+        for (const [click, keys, part, over] of [
+          [() => besideAll('.sidebar'), 'left', 'sidebar', 'sidebar'],
+          [
+            () => clickOn(doc.document.querySelector('.ProseMirror p')),
+            'middle',
+            'center',
+            'editor',
+          ],
+          [() => besideAll('.side-bodies'), 'right', 'auxbar', 'auxbar'],
+          [() => besideAll('.sidebar'), 'left', 'sidebar', 'sidebar'],
+          [() => besideAll('.editor-area'), 'middle', 'center', 'editor'],
+        ]) {
+          await click();
+          await wait(250);
+          check(keysAre() === keys, `${keysAre()} has them, not ${keys}`);
+          check(isShown(part), `${part} does not show it: ${JSON.stringify(lines())}`);
+          await press('f', { mod: true });
+          await until(() => findBox().over === over && findBox().hasCursor, `no box over ${over}`);
+          check(keysAre() === keys, 'the box took them elsewhere');
+          await escape();
+          await wait(60);
+          check(keysAre() === keys, 'they went elsewhere after it');
+        }
+      });
+
+      scenario('⌘F v21: a part hidden gives the keys to the middle, and its box goes', async () => {
+        await besideAll('.sidebar');
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'sidebar', 'no box');
+        await clickOn(document.querySelector('.sidebar .column-header button'));
+        await wait(100);
+        check(!findBox().open, 'the box is still there');
+        check(keysAre() === 'middle', keysAre());
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'editor', 'not in the middle');
+        await escape();
+        await clickOn(document.querySelector('.show-sidebar'));
+        // Another tab: what was looked through is not there any more.
+        await tab('todos');
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'auxbar', 'no box');
+        await tab('agent');
+        await wait(100);
+        check(!findBox().open, 'the box of another tab is still there');
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -65,15 +65,34 @@ window.pressKey = async (key, mods = {}) => {
   };
   const text = mods.mod ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
   const command = mods.mod && MENU[(shift ? 'shift+' : '') + key.toLowerCase()];
+  lastKey = undefined;
   await devtools('Input.dispatchKeyEvent', {
     ...params,
     type: text ? 'keyDown' : 'rawKeyDown',
     ...(text ? { text } : {}),
     ...(command ? { commands: [command] } : {}),
   });
-  const taken = lastKey.defaultPrevented;
+  // One pressed in a frame is not heard here.
+  const taken = lastKey?.defaultPrevented ?? false;
   await devtools('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
   return taken;
+};
+/** Click with the mouse at a place of the window. */
+window.clickAt = async (x, y) => {
+  const at = { x, y, button: 'left', clickCount: 1 };
+  for (const type of ['mousePressed', 'mouseReleased'])
+    await devtools('Input.dispatchMouseEvent', { ...at, type });
+};
+/** Press at one place, move to another and let go there. */
+window.dragOver = async (x1, y1, x2, y2) => {
+  const move = (type, x, y) =>
+    devtools('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, clickCount: 1 });
+  await move('mousePressed', x1, y1);
+  for (let i = 1; i <= 5; i++) {
+    await move('mouseMoved', x1 + ((x2 - x1) * i) / 5, y1 + ((y2 - y1) * i) / 5);
+    await window.wait(20);
+  }
+  await move('mouseReleased', x2, y2);
 };
 /** Type words key by key, `gap` ms apart. */
 window.typeKeys = async (words, gap = 0) => {

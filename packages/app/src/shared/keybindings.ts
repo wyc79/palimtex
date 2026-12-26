@@ -167,6 +167,10 @@ export const APP_KEYBINDINGS: readonly Omit<Keybinding & { key: string }, 'chord
   { key: 'cmdorctrl+l', command: 'palimtex.app.toggleAgent', inMenu: true },
   { key: 'cmdorctrl+j', command: 'workbench.action.terminal.toggleTerminal', inMenu: true },
   { key: 'cmdorctrl+f', command: 'actions.find', inMenu: true },
+  { key: 'cmdorctrl+g', command: 'palimtex.app.findNext', inMenu: true },
+  { key: 'cmdorctrl+shift+g', command: 'palimtex.app.findPrevious', inMenu: true },
+  { key: 'f3', command: 'palimtex.app.findNext' },
+  { key: 'shift+f3', command: 'palimtex.app.findPrevious' },
   ...PAPER_VIEWS.map(({ key, command }) => ({ key, command, inMenu: true })),
   // Typora's key for the same.
   {

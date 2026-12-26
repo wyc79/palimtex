@@ -332,6 +332,8 @@ export interface CalmRevisionParts {
   also?: HTMLElement;
   /** Where the project's files are loaded from; without it new pictures are only named. */
   projectUri?: string;
+  /** Its words in full, though it is not open: something is looked for in them. */
+  whole?: boolean;
 }
 
 /** A suggestion's new picture beside the one it replaces (KF D81): seen before it is accepted. */
@@ -402,7 +404,7 @@ export function drawCalmRevision(
   (rev.changes ?? []).forEach((change, index) => {
     const words = el('div', 'ptx-sb-change');
     const theirs = yours?.[index];
-    const most = parts.open ? undefined : 240;
+    const most = parts.open || parts.whole ? undefined : 240;
     if (theirs != null) drawCorrection(words, change.removed, theirs, change.inserted, most);
     else drawChange(words, change.removed, change.inserted, most);
     card.append(words);

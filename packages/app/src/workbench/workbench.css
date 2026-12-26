@@ -267,9 +267,24 @@ select {
   justify-content: flex-end;
 }
 
-.center .column-header,
-.auxbar .column-header {
+.column-header {
   border-bottom: 1px solid var(--hairline);
+}
+
+.sidebar .column-header {
+  border-bottom-color: transparent;
+}
+
+/* The part that has the keys: what one types and presses is for it. */
+[data-keys='left'] .sidebar .column-header,
+[data-keys='middle'] .center .column-header,
+[data-keys='right'] .auxbar .column-header {
+  border-bottom-color: var(--accent);
+}
+
+/* It has them, also after a click beside everything in it: the line above says so. */
+.part:focus {
+  outline: none;
 }
 
 .show-sidebar,
@@ -466,11 +481,18 @@ select {
 
 .editor-area {
   flex: 1;
+  display: flex;
+  flex-direction: column;
   position: relative;
   min-height: 0;
 }
 
-.views,
+.views {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+
 .view-pane {
   position: absolute;
   inset: 0;
@@ -1240,43 +1262,6 @@ select {
 .dragging .webview-layer,
 .dragging .webview-host {
   pointer-events: none;
-}
-
-.find-bar {
-  position: absolute;
-  top: 12px;
-  right: 24px;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 12px;
-  background: var(--card);
-  box-shadow:
-    0 0 0 1px var(--hairline),
-    var(--shadow);
-}
-
-.find-input {
-  width: 224px;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 6px;
-  background: var(--raised);
-  color: var(--text);
-  font: inherit;
-}
-
-.find-status {
-  padding: 0 4px;
-  font-size: 12px;
-  color: var(--text-3);
-}
-
-.find-status:empty {
-  display: none;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -2614,4 +2599,78 @@ textarea.field {
     animation-duration: 1ms !important;
     transition-duration: 1ms !important;
   }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The find box (⌘F): over what it looks through, the same in every part */
+
+.find-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* In the left side's own margins. */
+.sidebar .find-bar {
+  margin-top: 8px;
+  padding: 4px 0 8px;
+}
+
+.find-input {
+  flex: 1 1 128px;
+  min-width: 0;
+  max-width: 320px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+}
+
+/* Its room is kept while it is empty, so that nothing moves as one types. */
+.find-status {
+  flex: none;
+  min-width: 72px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+/* Too narrow for one line. */
+.sidebar .find-input {
+  flex-basis: 100%;
+}
+
+.sidebar .find-status {
+  flex: 1;
+  padding-left: 8px;
+}
+
+.find-buttons {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+/* What it found: every place, and the one shown. The views' pages have the same (theme.css). */
+::highlight(found),
+.text-editor .cm-editor .cm-searchMatch {
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+::highlight(found-now),
+.text-editor .cm-editor .cm-searchMatch-selected {
+  background-color: var(--accent);
+  color: var(--page);
+}
+
+/* CodeMirror marks matches while its own panel is open: an empty one. */
+.text-editor .cm-panels:has(> .hidden:only-child) {
+  display: none;
 }
