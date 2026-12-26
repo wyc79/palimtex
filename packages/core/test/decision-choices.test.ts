@@ -279,6 +279,33 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
     expect(atComputer(tempDir(), () => readDecisionRule(dir))).toEqual({ rule: 'allowed' });
   });
 
+  it('v11: Off is written down also where it was off: somebody may have allowed it meanwhile', () => {
+    for (const hasBensSettings of [true, false]) {
+      const { dir, agentAccepts } = paper();
+      choose(dir, 'off');
+      const there = tempDir();
+      fs.cpSync(dir, there, { recursive: true });
+      // Ben knows that Ann turned it off, and allows it.
+      atComputer(tempDir(), () => choose(there, 'allowed', BEN));
+      const bens = fileOfTheOther(there, dir);
+      // His settings are here before his history, or nothing of his is.
+      if (hasBensSettings) {
+        fs.copyFileSync(settingsFile(there), settingsFile(dir));
+        expect(readDecisionRule(dir)).toMatchObject({ rule: 'last-off', last: { by: 'ann' } });
+      }
+      choose(dir, 'off', { kind: 'human', name: 'cleo' });
+      expect(choicesIn(dir)).toEqual([
+        ['human', 'off', false],
+        ['human', 'off', false],
+      ]);
+      fs.copyFileSync(bens, store(dir, `history/users/${path.basename(bens)}`));
+      expect(choicesIn(dir)).toHaveLength(3);
+      fs.copyFileSync(settingsFile(there), settingsFile(dir));
+      expect(readDecisionRule(dir)).toMatchObject({ rule: 'last-off', last: { by: 'cleo' } });
+      expect(agentAccepts().code).toBe('DELEGATED_DECISIONS_UNKNOWN');
+    }
+  });
+
   it('v8: a paper that never touched it, also one of 0.1, writes nothing of it and is as before', () => {
     for (const madeBy01 of [undefined, 'single', 'per-user'] as const) {
       const { dir } = paper();

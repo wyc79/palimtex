@@ -183,7 +183,11 @@ export function lastChoice(root: string, projectId?: string): ChoiceRead {
   return read;
 }
 
-/** Write a person's choice into the history, unless it is the last one there already. */
+/**
+ * Write a person's choice into the history. Off every time: somebody can have allowed agents
+ * meanwhile whose choice has not come here yet, and would then be the last. Allowed only where it is
+ * not the last one there already.
+ */
 export function recordChoice(
   root: string,
   person: EventActor,
@@ -191,7 +195,8 @@ export function recordChoice(
   projectId?: string,
 ): void {
   const { last, isUnsure } = lastChoice(root, projectId);
-  if (last?.rule === rule && last.by !== undefined && !last.isAway && !isUnsure) return;
+  const isThere = last?.rule === rule && last.by !== undefined && !last.isAway && !isUnsure;
+  if (rule === 'allowed' && isThere) return;
   const [entry] = transact(root, person, () => [
     {
       type: AGENT_DECISIONS_SET,
