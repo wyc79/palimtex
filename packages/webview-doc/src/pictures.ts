@@ -183,7 +183,7 @@ export class PictureTray {
     this.chooser.addEventListener('change', () => {
       const files = [...(this.chooser.files ?? [])];
       this.chooser.value = ''; // The same file can be chosen again.
-      void this.add(files);
+      this.give(files);
       this.field()?.focus();
     });
     this.element.append(this.shown, this.note, this.problem, this.chooser);
@@ -219,8 +219,13 @@ export class PictureTray {
       if (!hasFiles(ev)) return;
       ev.preventDefault();
       ev.stopPropagation();
-      void this.add([...ev.dataTransfer!.files]);
+      this.give([...ev.dataTransfer!.files]);
     });
+  }
+
+  /** Add files that were dropped where the page heard of them itself: beside the box. */
+  give(files: readonly File[]): void {
+    void this.add(files);
   }
 
   /** Nothing is added or taken out while the box is being saved. */

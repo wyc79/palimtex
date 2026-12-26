@@ -273,6 +273,24 @@
         check(asked.pictures.map(({ name }) => name).join() === 'quay.png', JSON.stringify(asked));
       });
 
+      scenario(
+        'Pictures v21: dropped beside the open box it is the box’s, not the paper’s',
+        async () => {
+          await select('Error rates');
+          clearPosted();
+          const beside = editor.querySelector('p');
+          check(await dropOn(beside, [pictureFile('near-miss.png')]), 'the drop was left');
+          check(posted('figure.dropImage').length === 0, 'it became a figure of the paper');
+          check(picturesIn(popover).join() === 'near-miss.png', picturesIn(popover).join());
+          await discard();
+          // With no box open it is a figure, as ever.
+          check(!boxShown(), 'the box is still open');
+          await dropOn(beside, [pictureFile('figure.png')]);
+          const [figure] = posted('figure.dropImage');
+          check(figure?.fileName === 'figure.png', JSON.stringify(figure));
+        },
+      );
+
       await finish();
     </script>
   </body>

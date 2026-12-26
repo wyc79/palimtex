@@ -3225,12 +3225,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   };
 
+  // While a comment is being written a picture dropped anywhere is meant for it: one that lands
+  // beside the box must not go into the paper.
+  for (const type of ['dragover', 'drop'] as const) {
+    window.addEventListener(type, (e: DragEvent) => {
+      if (!docBoxShown() || !e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      if (type === 'drop') popPictures.give([...e.dataTransfer.files]);
+    });
+  }
   editorHost.addEventListener('dragover', (e: DragEvent) => {
     if (e.dataTransfer?.types.includes('Files')) {
       e.preventDefault();
     }
   });
   editorHost.addEventListener('drop', (e: DragEvent) => {
+    if (docBoxShown()) return;
     const file = [...(e.dataTransfer?.files ?? [])].find((f) => f.type.startsWith('image/'));
     if (file) {
       e.preventDefault();
