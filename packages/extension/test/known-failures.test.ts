@@ -2771,9 +2771,12 @@ describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)
     return revisions.map((r) => r.revisionId);
   }
   /** The person types the passage in and saves, as in the editor. */
-  function typeInAndSave(dir: string) {
+  function typeInAndSave(
+    dir: string,
+    typeIn = (text: string) => text.replace(AFTER, `${AFTER}${PASSAGE}`),
+  ) {
     const abs = path.join(dir, FINDINGS);
-    const typed = fs.readFileSync(abs, 'utf8').replace(AFTER, `${AFTER}${PASSAGE}`);
+    const typed = typeIn(fs.readFileSync(abs, 'utf8'));
     fs.writeFileSync(abs, typed);
     for (const listener of vscodeState.saveListeners) {
       listener({ uri: vscode.Uri.file(abs), getText: () => typed });
@@ -2818,6 +2821,37 @@ describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)
     });
     expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
   });
+
+  it.each<[string, 'end' | 'start', string]>([
+    ['end', 'end', '\nMore trials follow.\n'],
+    ['start', 'start', 'More trials follow.\n\n'],
+  ])(
+    'KF-D142 v1: a few words suggested at the very %s of a file, typed there and saved: the card says they are in the file, and Close closes it',
+    async (_name, where, words) => {
+      const dir = project();
+      activated(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+      const at = where === 'end' ? text.length : 0;
+      const [rev] = proposeRevisions(dir, agent, {
+        batchName: 'Findings',
+        revisions: [
+          { sourceOps: [makeOp(text, FINDINGS, at, at, words, 'insert')], explanation: 'Go on' },
+        ],
+      }).revisions;
+      const id = rev!.revisionId;
+      expect(cardOf(dir, id)).toMatchObject({ status: 'pending' });
+      const typed = where === 'end' ? text + words : words + text;
+      typeInAndSave(dir, () => typed);
+      expect(cardOf(dir, id)).toMatchObject({
+        status: 'already_applied',
+        appliedReason: `Its insertion is already in ${FINDINGS}.`,
+      });
+      await sidebar.send({ type: 'revision.close', revisionId: id });
+      expect(readCurrentState(dir).revisions.get(id)!.status).toBe('closed_as_applied');
+      expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8')).toBe(typed);
+    },
+  );
 
   it('v1: Accept all accepts the rest and says the one already in the file is skipped', async () => {
     const dir = project();

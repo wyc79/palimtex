@@ -1165,6 +1165,70 @@ function changeAlreadyThere(text: string, op: SourceOp): boolean {
   );
 }
 
+/** Whether `text` is the very text the op was made on, but for its change (KF D142). */
+function isOnlyItsChange(text: string, op: SourceOp): boolean {
+  const { from, replacement, expectedOriginal, contextSuffix } = op;
+  if (!text.startsWith(replacement + contextSuffix, from)) return false;
+  const before = text.slice(0, from) + expectedOriginal + text.slice(from + replacement.length);
+  return before !== text && sha256(before) === op.baseSha256;
+}
+
+const LETTER = /[\p{L}\p{N}]/u;
+
+/** Whether `words` stand in `text` at `at` as they are, not as a part of longer words. */
+function standsWhole(text: string, words: string, at: number): boolean {
+  if (at < 0 || !text.startsWith(words, at)) return false;
+  const end = at + words.length;
+  return ![at, end].some(
+    (edge) => LETTER.test(text[edge - 1] ?? '') && LETTER.test(text[edge] ?? ''),
+  );
+}
+
+/** Whether an op's old words, found at `place`, are there as a part of its longer new ones. */
+function standsLonger(text: string, op: SourceOp, place: SourceOp): boolean {
+  const { expectedOriginal: old, replacement } = op;
+  if (old === '' || replacement.length <= old.length) return false;
+  return findAllOccurrences(replacement, old).some((within) =>
+    standsWhole(text, replacement, place.from - within),
+  );
+}
+
+/**
+ * Whether the words an op puts in were put in at its place (`found`) by hand, where the file began
+ * or ended when it was suggested (KF D142). An op keeps the text beside it to be found again; where
+ * the file ended there is none, or only its last line break, so anything typed there fits, its own
+ * words too. All that stands there now was added since: its words are among that, or, a short word
+ * that others may have too, may be.
+ */
+function putInAtTheEdge(text: string, op: SourceOp, found: SourceOp): 'there' | 'maybe' | 'no' {
+  const { expectedOriginal: old, replacement, contextPrefix, contextSuffix } = op;
+  const isAfter = contextSuffix.trim() === '' && replacement.startsWith(old);
+  const isBefore = contextPrefix.trim() === '' && replacement.endsWith(old);
+  let answer: 'maybe' | 'no' = 'no';
+  for (const side of [isAfter && 'after', isBefore && 'before']) {
+    if (!side) continue;
+    const putIn =
+      side === 'after'
+        ? replacement.slice(old.length)
+        : replacement.slice(0, replacement.length - old.length);
+    const added = side === 'after' ? text.slice(found.to) : text.slice(0, found.from);
+    const beside = side === 'after' ? contextSuffix : contextPrefix;
+    const words = putIn.trim();
+    if (words === '') {
+      const isThere = side === 'after' ? added.startsWith(putIn) : added.endsWith(putIn);
+      if (putIn !== '' && beside === '' && isThere) return 'there';
+      continue;
+    }
+    for (const at of findAllOccurrences(added, words)) {
+      if (!standsWhole(added, words, at)) continue;
+      const between = side === 'after' ? added.slice(0, at) : added.slice(at + words.length);
+      if (words.length >= APPLIED_CONTEXT || between.trim() === '') return 'there';
+      if (beside === '') answer = 'maybe';
+    }
+  }
+  return answer;
+}
+
 /** One op against its file's text: where it goes now, already made there, or why neither. */
 type OpFit = { op: SourceOp; moved: boolean } | { applied: string } | { reason: string };
 
@@ -1174,7 +1238,7 @@ function fitOp(text: string | undefined, recorded: SourceOp, siblings: readonly 
     return createsFile(op) ? { op, moved: false } : { reason: `${op.relPath} no longer exists.` };
   }
   if (createsFile(op) && text.length > 0) {
-    return text === withoutMark(op.replacement)
+    return text === withoutMark(op.replacement) || putInAtTheEdge(text, op, op) === 'there'
       ? { applied: `${op.relPath}, which it creates, already has its text.` }
       : { reason: `${op.relPath}, which it creates, already exists.` };
   }
@@ -1182,13 +1246,20 @@ function fitOp(text: string | undefined, recorded: SourceOp, siblings: readonly 
     return { applied: `The passage it inserts is already in ${op.relPath}.` };
   }
   const rebased = rebaseOp(text, op);
-  // In place, or found again with all its context: it still applies.
-  if (rebased.status === 'valid' || (rebased.status === 'rebased' && rebased.confidence >= 0.95)) {
+  // In place, or found again with all its context.
+  const isFound =
+    rebased.status === 'valid' || (rebased.status === 'rebased' && rebased.confidence >= 0.95);
+  const putIn = isFound ? putInAtTheEdge(text, op, rebased.op!) : 'no';
+  // Nothing was typed in a file that is as it was: what stands there stood there before.
+  const isTyped = putIn !== 'no' && sha256(text) !== op.baseSha256;
+  const isMade = (isTyped && putIn === 'there') || isOnlyItsChange(text, op);
+  if (isFound && !isTyped && !isMade) {
     return { op: rebased.op!, moved: rebased.status === 'rebased' || op !== recorded };
   }
+  const isLonger = !isFound && !!rebased.op && standsLonger(text, op, rebased.op);
   // Its new text already stands between its old surroundings, also when it extends the old text
   // (which would otherwise be found inside it, and applied twice).
-  if (changeAlreadyThere(text, op)) {
+  if (isMade || isLonger || changeAlreadyThere(text, op)) {
     return {
       applied:
         op.expectedOriginal === ''
@@ -1196,7 +1267,7 @@ function fitOp(text: string | undefined, recorded: SourceOp, siblings: readonly 
           : `Its change is already in ${op.relPath}.`,
     };
   }
-  if (rebased.status === 'rebased') return { op: rebased.op!, moved: true };
+  if (rebased.status === 'rebased' && !isFound) return { op: rebased.op!, moved: true };
   if (op.expectedOriginal === '') {
     return {
       reason: `The text around its insertion point in ${op.relPath} changed after it was suggested.`,

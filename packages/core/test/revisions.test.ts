@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type CommentStatus,
+  type EventActor,
   type RevisionStatus,
   type SourceOp,
   ReviewError,
@@ -26,6 +27,7 @@ import {
   detectRevisionConflicts,
   editComment,
   findAddedInvisibleCharacters,
+  fitRevisionOps,
   getDependencyGroup,
   initProject,
   isActiveRevision,
@@ -1654,6 +1656,253 @@ describe('D25: a suggestion whose change is already in the file is already_appli
     const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }], other);
     acceptRevisions(dir, person, [first]);
     expect(statusOf(dir, second).status).toBe('already_applied');
+  });
+});
+
+describe('words a suggestion proposes typed by hand before it is decided (KF-D142)', () => {
+  const person = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'helper' };
+  const rel = 'ends.tex';
+  const BODY = 'The kettle was slow.\n\nNobody wrote the time down.';
+  const onDisk = (dir: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+
+  /** A file with `text`, and a suggestion there to put `by` in the place of `from..to`. */
+  function paper(text: string, from: number, to: number, by: string, who: EventActor = agent) {
+    const dir = copyBasicPaper();
+    fs.writeFileSync(path.join(dir, rel), text);
+    const op = makeOp(text, rel, from, to, by, from === to ? 'insert' : 'replace');
+    const id = proposeRevisions(dir, who, {
+      batchName: 'Suggestion',
+      revisions: [{ sourceOps: [op], explanation: 'x' }],
+    }).revisions[0]!.revisionId;
+    const now = () => readCurrentState(dir).revisions.get(id)!;
+    /** Typed by hand and saved: every save looks at the file. */
+    const save = (typed: string) => {
+      fs.writeFileSync(path.join(dir, rel), typed);
+      checkRevisionsAgainstDisk(dir, { relPaths: [rel] });
+      return now().status;
+    };
+    return { dir, id, now, save };
+  }
+
+  const END = BODY.length;
+  const PAST = `${BODY}\n`.length;
+  /** Where it is, the file, the suggestion, and the file with its words typed by hand. */
+  const typedByHand: [string, string, [number, number, string], string][] = [
+    ['at the end', `${BODY}\n`, [PAST, PAST, 'It was noon.\n'], `${BODY}\nIt was noon.\n`],
+    ['at the end, no last break', BODY, [END, END, ' It was noon.'], `${BODY} It was noon.`],
+    ['at the end, a last break too', BODY, [END, END, ' It was noon.'], `${BODY} It was noon.\n`],
+    [
+      'at the end, more after it',
+      BODY,
+      [END, END, ' It was noon.'],
+      `${BODY} It was noon. So hot!`,
+    ],
+    [
+      'at the end, other line breaks',
+      `${BODY}\n`,
+      [PAST, PAST, '\nIt was noon.\n'],
+      `${BODY}\n\n\nIt was noon.`,
+    ],
+    [
+      'at the end, after other words',
+      `${BODY}\n`,
+      [PAST, PAST, '\nThe lamp stayed cold.\n'],
+      `${BODY}\n\nThe cup broke.\n\nThe lamp stayed cold.\n`,
+    ],
+    [
+      'before the last break, more after it',
+      `${BODY}\n`,
+      [END, END, '\n\nIt was noon.'],
+      `${BODY}\n\nIt was noon. So hot!\n`,
+    ],
+    [
+      'before the last break, which is gone',
+      `${BODY}\n`,
+      [END, END, '\n\nIt was noon.'],
+      `${BODY}\n\nIt was noon.`,
+    ],
+    [
+      'the last words, longer',
+      BODY,
+      [END - 5, END, 'down here.'],
+      BODY.replace('down.', 'down here.'),
+    ],
+    ['the last words, more after', BODY, [END - 1, END, '. Ever.'], `${BODY} Ever.\n`],
+    ['at the start', BODY, [0, 0, 'It was noon. '], `It was noon. ${BODY}`],
+    ['at the start, more before', BODY, [0, 0, 'It was noon. '], `% Draft\nIt was noon. ${BODY}`],
+    ['the first word, longer', BODY, [0, 3, 'Then the old The'], `Then the old ${BODY}`],
+    ['in an empty file', '', [0, 0, 'It was noon.'], 'It was noon.'],
+    ['in an empty file, a last break too', '', [0, 0, 'It was noon.'], 'It was noon.\n'],
+    ['in a short file', 'Hi.\n', [4, 4, 'Bye.\n'], 'Hi.\nBye.\n'],
+    ['in the middle of a short file', 'Hi. Bye.', [3, 3, ' So.'], 'Hi. So. Bye.'],
+    ['in the middle', BODY, [20, 20, ' It sang.'], BODY.replace('slow.', 'slow. It sang.')],
+    [
+      'words made longer in the middle, more after them',
+      BODY,
+      [0, 10, 'The kettle and the lamp'],
+      BODY.replace('The kettle was slow', 'The kettle and the lamp were red'),
+    ],
+    [
+      'words made longer in the middle, before and after',
+      BODY,
+      [4, 14, 'old kettle was'],
+      `Here ${BODY.replace('The kettle was slow', 'one old kettle was hot')}`,
+    ],
+    [
+      'one more of equal rows',
+      `Rows:\n${'a & b \\\\\n'.repeat(12)}`,
+      [60, 60, 'a & b \\\\\n'],
+      `Rows:\n${'a & b \\\\\n'.repeat(13)}`,
+    ],
+  ];
+
+  it.each(typedByHand)('%s: already in the file, and closed without changing it', (...row) => {
+    const [, text, [from, to, by], typed] = row;
+    for (const who of [agent, person]) {
+      const { dir, id, now, save } = paper(text, from, to, by, who);
+      expect(save(text)).toBe('pending');
+      expect(save(typed)).toBe('already_applied');
+      expect(now().appliedReason).toContain(`already`);
+      expect(() => acceptRevisions(dir, person, [id])).toThrow(/already in the file/);
+      expect(onDisk(dir)).toBe(typed);
+      // Taken out again it waits as before; put in again, it is closed and nothing changes.
+      expect(save(text)).toBe('pending');
+      expect(save(typed)).toBe('already_applied');
+      expect(closeAppliedRevision(dir, person, id).status).toBe('closed_as_applied');
+      expect(onDisk(dir)).toBe(typed);
+    }
+  });
+
+  const stillApplies: [string, string, [number, number, string], string, string][] = [
+    ['nothing typed', BODY, [END, END, ' Yes.'], BODY, `${BODY} Yes.`],
+    [
+      'other words before it',
+      BODY,
+      [END, END, ' Yes.'],
+      `% Draft\n${BODY}`,
+      `% Draft\n${BODY} Yes.`,
+    ],
+    ['other words after it', BODY, [END, END, ' Yes.'], `${BODY} No.`, `${BODY} Yes. No.`],
+    ['a longer word', BODY, [END, END, ' We'], `${BODY} Western`, `${BODY} We Western`],
+    ['a longer word before it', BODY, [0, 0, 'on '], `Salon ${BODY}`, `Salon on ${BODY}`],
+    [
+      'a new paragraph after it with a word of it',
+      `${BODY}\n`,
+      [END, END, ' Yes.'],
+      `${BODY}\n\nWho knows? Yes. Perhaps.\n`,
+      `${BODY} Yes.\n\nWho knows? Yes. Perhaps.\n`,
+    ],
+    ['a last break', BODY, [END, END, ' Yes.'], `${BODY}\n`, `${BODY} Yes.\n`],
+    [
+      'words taken out at the end',
+      BODY,
+      [END - 6, END, '.'],
+      `% Draft\n${BODY}`,
+      `% Draft\n${BODY.slice(0, -6)}.`,
+    ],
+    [
+      'the words said before',
+      `Yes. ${BODY}`,
+      [END + 5, END + 5, ' Yes.'],
+      `Yes. ${BODY}\n`,
+      `Yes. ${BODY} Yes.\n`,
+    ],
+    [
+      'one more of equal rows',
+      `Rows:\n${'a & b \\\\\n'.repeat(12)}`,
+      [60, 60, 'a & b \\\\\n'],
+      `Many:\n${'a & b \\\\\n'.repeat(12)}`,
+      `Many:\n${'a & b \\\\\n'.repeat(13)}`,
+    ],
+  ];
+
+  it.each(stillApplies)('with %s it waits, and accepting puts its words in once', (...row) => {
+    const [, text, [from, to, by], typed, accepted] = row;
+    const { dir, id, save } = paper(text, from, to, by);
+    expect(save(typed)).toBe('pending');
+    acceptRevisions(dir, person, [id]);
+    expect(onDisk(dir)).toBe(accepted);
+  });
+
+  it('a short word of it among others typed there: it no longer fits, and says so', () => {
+    const { dir, id, now, save } = paper(BODY, END, END, ' Yes.');
+    const typed = `${BODY} Who knows? Yes. Perhaps.`;
+    expect(save(typed)).toBe('conflicting');
+    expect(now().conflictReason).toMatch(/around its insertion point/);
+    expect(() => acceptRevisions(dir, person, [id])).toThrow(/conflicting/);
+    expect(onDisk(dir)).toBe(typed);
+    expect(save(BODY)).toBe('pending');
+  });
+
+  it('an op given without the text beside it waits while its file is as it was', () => {
+    const dir = copyBasicPaper();
+    const text = 'It was a very good kettle.\n';
+    fs.writeFileSync(path.join(dir, rel), text);
+    const op = {
+      ...makeOp(text, rel, 9, 9, 'very ', 'insert'),
+      contextPrefix: '',
+      contextSuffix: '',
+    };
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Suggestion',
+      revisions: [{ sourceOps: [op], explanation: 'x' }],
+    });
+    checkRevisionsAgainstDisk(dir);
+    acceptRevisions(dir, person, [revisions[0]!.revisionId]);
+    expect(onDisk(dir)).toBe('It was a very very good kettle.\n');
+  });
+
+  it('one accepted makes another with the same words at the end already in the file', () => {
+    const { dir, now } = paper(BODY, END, END, ' It was noon.');
+    const op = makeOp(BODY, rel, END, END, ' It was noon. So hot!', 'insert');
+    const { revisions } = proposeRevisions(dir, person, {
+      batchName: 'Suggestion',
+      revisions: [{ sourceOps: [op], explanation: 'x' }],
+    });
+    acceptRevisions(dir, person, [revisions[0]!.revisionId]);
+    expect(now().status).toBe('already_applied');
+    expect(onDisk(dir)).toBe(`${BODY} It was noon. So hot!`);
+  });
+
+  it('typed while it is not saved, it is told once the file is saved', () => {
+    const { dir, id, now, save } = paper(BODY, END, END, ' It was noon.');
+    const typed = `${BODY} It was noon.`;
+    checkRevisionsAgainstDisk(dir, { relPaths: [rel], unsavedTexts: { [rel]: typed } });
+    expect(now().status).toBe('pending');
+    expect(save(typed)).toBe('already_applied');
+    expect(now().appliedReason).toBe(`Its insertion is already in ${rel}.`);
+    expect(readCurrentState(dir).revisions.get(id)?.conflictReason).toBeUndefined();
+  });
+
+  it('accepting never puts words in twice, whatever the file, the place and the words', () => {
+    const word = fc.constantFrom(
+      'a',
+      'on',
+      'noon',
+      'Yes.',
+      ' ',
+      '\n',
+      '\n\n',
+      'a & b \\\\\n',
+      '% x\n',
+    );
+    const words = (min: number, max: number) =>
+      fc.array(word, { minLength: min, maxLength: max }).map((list) => list.join(''));
+    fc.assert(
+      fc.property(words(0, 30), words(1, 6), fc.nat(), fc.nat(), (text, by, a, b) => {
+        const [from, to] = [a % (text.length + 1), b % (text.length + 1)].sort((x, y) => x - y);
+        const op = makeOp(text, rel, from!, to!, by, 'replace');
+        const typed = text.slice(0, from) + by + text.slice(to);
+        fc.pre(typed !== text);
+        // As it was made on, it applies there.
+        const fresh = fitRevisionOps([op], () => text);
+        if (!('applied' in fresh)) expect(fresh).toEqual({ ops: [op], moved: false });
+        // Made by hand, and nothing else: never once more.
+        expect(fitRevisionOps([op], () => typed)).not.toHaveProperty('ops');
+      }),
+      { numRuns: 2000 },
+    );
   });
 });
 
