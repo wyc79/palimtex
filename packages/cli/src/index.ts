@@ -156,10 +156,15 @@ import {
   withLocalDates,
   listTextVersions,
   recordDailyTextVersions,
-  resolveTextVersion,
+  findTextVersion,
+  openHeld,
+  emptyHeld,
+  listHeld,
+  putBackHeld,
   resolveRedlineAgainst,
   type RedlineAgainst,
   CheckpointError,
+  HeldError,
   SubmissionError,
   checkSubmissionCopy,
   exportSubmission,
@@ -683,6 +688,7 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof BuildCopyError ||
     err instanceof TextVersionError ||
     err instanceof CheckpointError ||
+    err instanceof HeldError ||
     err instanceof SubmissionError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
@@ -2407,7 +2413,12 @@ export function createProgram(): Command {
             if (!document) {
               throw new CliError('ROOT_REQUIRED', 'Name the document with --root.');
             }
-            const resolved = resolveTextVersion(root, document, opts.fromVersion);
+            const resolved = findTextVersion(
+              root,
+              { kind: 'system', name: 'palimtex-render' },
+              document,
+              opts.fromVersion,
+            );
             storedVersion = {
               snapshotId: resolved.snapshotId,
               ...(resolved.date ? { date: resolved.date } : {}),
@@ -2573,6 +2584,8 @@ export function createProgram(): Command {
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           const actor = actorOf(opts);
+          const why = opts.fromBuild && openHeld(root, actor, { buildIds: [opts.fromBuild] });
+          if (why) throw new CliError('VERSION_NOT_HERE', why);
           const added = opts.fromBuild
             ? checkpointFromBuild(root, actor, { buildId: opts.fromBuild, name, note: opts.note })
             : addCheckpoint(root, actor, { name, note: opts.note });
@@ -2915,10 +2928,13 @@ export function createProgram(): Command {
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const plan = planPdfArchiveCleanup(root, { withHeld: true });
         return {
           settings: ensureProjectIdentity(root).retention,
           stats: getPdfArchiveStats(root),
-          plan: planPdfArchiveCleanup(root),
+          // Removed by cleanups and not deleted yet (`pdf archive held` lists it).
+          heldBytes: plan.held?.bytes ?? 0,
+          plan,
         };
       }),
     );
@@ -2930,7 +2946,10 @@ export function createProgram(): Command {
       '--daily-days <count>',
       'UTC days retaining one daily canonical build (PDFs built before daily text versions)',
     )
-    .option('--text-days <count>', 'Days each document keeps its daily text versions')
+    .option(
+      '--text-days <count>',
+      'Days each document keeps its daily text versions, back from the last day of work on the paper',
+    )
     .option(
       '--cleanup <mode>',
       'automatic (remove unprotected archived PDFs after each render) or manual',
@@ -2963,21 +2982,85 @@ export function createProgram(): Command {
     );
   pdfArchiveCmd
     .command('cleanup')
-    .description('Plan or remove retention-eligible PDF artifacts')
+    .description(
+      'Plan or remove retention-eligible PDF artifacts; what is removed can be put back for about a month, and its space is freed then',
+    )
     .option('--dry-run', 'Return the cleanup plan without removing files', false)
     .option('--force <buildIds...>', 'Explicit protected build IDs to remove')
+    .option(
+      '--as-it-is',
+      'Go by what is here, without the parts of the history that are missing or damaged now, and what only another copy of it keeps (people only)',
+      false,
+    )
     .option('--author <name>', 'Actor name', 'human')
-    .action((opts: { dryRun: boolean; force?: string[]; author: string }) =>
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action(
+      (
+        opts: { dryRun: boolean; force?: string[]; asItIs: boolean } & {
+          author: string;
+          actorKind: string;
+        },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (opts.dryRun) return planPdfArchiveCleanup(root);
+          return cleanupPdfArchive(root, actorOf(opts), {
+            forceBuildIds: opts.force,
+            asItIs: opts.asItIs,
+          });
+        }),
+    );
+  pdfArchiveCmd
+    .command('held')
+    .description(
+      'List what cleanups removed and what is not deleted yet: PDFs and text versions, when they were removed and about how many days are left',
+    )
+    .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        if (opts.dryRun) return planPdfArchiveCleanup(root);
-        return cleanupPdfArchive(
-          root,
-          { kind: 'human', name: opts.author },
-          {
-            forceBuildIds: opts.force,
-          },
-        );
+        const { held } = planPdfArchiveCleanup(root, { withHeld: true });
+        return { bytes: held?.bytes ?? 0, things: listHeld(root) };
+      }),
+    );
+  pdfArchiveCmd
+    .command('put-back [ids...]')
+    .description(
+      'Put back what a cleanup removed: BLD-… (it is pinned), SRC-… or a day (it becomes a checkpoint)',
+    )
+    .option('--root <relPath>', 'The document whose text version of a day is meant')
+    .option('--all', 'Everything that is held; nothing is pinned or made a checkpoint', false)
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action(
+      (ids: string[], opts: { root?: string; all: boolean; author: string; actorKind: string }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (opts.all === ids.length > 0) {
+            throw new CliError('INVALID_OPTIONS', 'Name what to put back, or pass --all.');
+          }
+          return putBackHeld(
+            root,
+            actorOf(opts),
+            opts.all ? 'all' : { ids, ...(opts.root ? { rootTex: opts.root } : {}) },
+          );
+        }),
+    );
+  pdfArchiveCmd
+    .command('empty')
+    .description(
+      'Delete for good what cleanups removed, to free its space now (people only); without --human-confirm it only says what would go',
+    )
+    .option('--human-confirm', "The person's own confirmation", false)
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((opts: { humanConfirm: boolean; author: string; actorKind: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const isPlan = !opts.humanConfirm;
+        const { deletedForGood, ...rest } = emptyHeld(root, actorOf(opts), { isPlan });
+        return isPlan
+          ? { wouldDelete: deletedForGood, ...rest }
+          : { deletedForGood, freedBytes: deletedForGood.bytes, ...rest };
       }),
     );
 
