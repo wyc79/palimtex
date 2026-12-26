@@ -132,6 +132,14 @@ describe('whose each word of a suggestion is, edit after edit (KF D132)', () => 
     );
   });
 
+  it('a percent sign is one sign, never its backslash alone', () => {
+    const agents = first(after('pace', ' by 50\\% more'));
+    const by = (typed: string) => put(then(agents, [after('pace', typed), ana])[0]!);
+    expect(by(' by 50\\$ more')).toBe('[claude] by 50[-claude by ana]\\%[ana]\\$[claude] more');
+    expect(by(' by 50 more')).toBe('[claude] by 50[-claude by ana]\\%[claude] more');
+    expect(by(' by 50\\%\\% more')).toBe('[claude] by 50\\%[ana]\\%[claude] more');
+  });
+
   it('two of an agent’s edits joined by the person’s typing between them', () => {
     const agents = editsAfter([], [edit('slowest', 'longest'), edit('pace', 'speed')], claude);
     const [joined, apart] = editsAfter(
@@ -297,6 +305,49 @@ describe('a suggestion records who wrote each part of it (KF D132)', () => {
       sourceOps: [{ ...agents.sourceOps[0]!, replacement: 'the longest daily walk' }],
     });
     expect(read(dir, revision.revisionId)).toEqual(['[claude]the longest [ana]daily [claude]walk']);
+  });
+
+  it('v36: with text typed and not saved, only what the person reworded is theirs', () => {
+    const FROM = 'the slowest station';
+    // Where the new words are typed, and what an agent put in the place of them.
+    const typings: Record<string, (was: string) => string> = {
+      'a paragraph above': (was) => `A paragraph typed above, not saved yet.\n\n${was}`,
+      'a few words above': (was) => was.replace(/\S/, 'Oh. $&'),
+      'right beside it': (was) => was.replace(FROM, `only ${FROM}`),
+      'the same words above': (was) => `Once more ${FROM}, typed again.\n\n${was}`,
+      'nothing yet': (was) => was,
+    };
+    for (const [where, type] of Object.entries(typings)) {
+      for (const how of ['in the text', 'in the Edit box'] as const) {
+        const dir = paper();
+        const agents = suggest(dir, claude, 'the busiest one of the whole line');
+        const typed = type(text(dir));
+        const unsavedTexts = { [FINDINGS]: typed };
+        const from = typed.lastIndexOf(FROM);
+        const reworded = 'the busiest one of the entire line';
+        const seen = makeOp(typed, FINDINGS, from, from + FROM.length, reworded, 'replace');
+        const mine =
+          how === 'in the text'
+            ? supersedeRevisions(dir, ana, [agents.revisionId], {
+                revisions: [{ explanation: 'Typed', sourceOps: [seen] }],
+                unsavedTexts,
+              }).revisions[0]!
+            : amendPendingRevision(dir, ana, agents.revisionId, {
+                sourceOps: [{ ...agents.sourceOps[0]!, replacement: reworded }],
+                unsavedTexts,
+              }).revision;
+        const whose =
+          '[claude]the busiest one of the [-claude by ana]whole[ana]entire[claude] line';
+        expect(read(dir, mine.revisionId), `${where}, ${how}`).toEqual([whose]);
+        // Recorded in the saved file, where it was; accepted once that is saved, it is where it was seen.
+        expect(mine.sourceOps[0]).toMatchObject({ from: agents.sourceOps[0]!.from });
+        fs.writeFileSync(path.join(dir, FINDINGS), typed);
+        acceptRevisions(dir, ana, [mine.revisionId]);
+        expect(text(dir), `${where}, ${how}`).toBe(
+          `${typed.slice(0, from)}${reworded}${typed.slice(from + FROM.length)}`,
+        );
+      }
+    }
   });
 
   it('v4: a person’s own suggestion, and one of a co-author’s, by name', () => {

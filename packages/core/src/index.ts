@@ -90,6 +90,7 @@ export {
   readPaperText,
   type PaperText,
 } from './util/paper-text.js';
+export { comparableLetters } from './util/encoding.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
 export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
@@ -219,6 +220,8 @@ export {
   type InitProjectOptions,
   type InitProjectResult,
   type PalimtexConfig,
+  type DecisionRule,
+  type DelegatedDecisionRule,
   type ProjectErrorCode,
   type ReviewContextSettings,
   type ReviewSettings,
@@ -357,6 +360,15 @@ export {
   type NewCheckpointInput,
   type PendingCheckpointPdf,
 } from './snapshots/checkpoints.js';
+export {
+  KEPT_TEXT_WORDS,
+  keptTextDiff,
+  keptTextName,
+  listKeptTexts,
+  readKeptText,
+  type KeptText,
+  type KeptTextFrom,
+} from './snapshots/kept-texts.js';
 export {
   TextVersionError,
   listTextVersions,
@@ -552,6 +564,7 @@ export {
   type CreateCommentInput,
   type ProposeRevisionItemInput,
   type ProposeRevisionsInput,
+  type UnsavedTexts,
   type ReanchorCommentInput,
   type Restores,
   type Revision,
@@ -627,6 +640,7 @@ export {
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
+export { putKeptTextBack, type KeptTextPutBack } from './transactions/put-back.js';
 export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
 export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
 export {
@@ -848,6 +862,7 @@ export {
   describeOtherHistory,
   describeStopped,
   findTextVersion,
+  findKeptText,
   openHeld,
   type BroughtBack,
   type HeldTally,

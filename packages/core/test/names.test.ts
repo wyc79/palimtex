@@ -34,6 +34,7 @@ import {
   supersedeRevisions,
   transact,
   verifyChain,
+  writtenEdits,
 } from '@palimtex/core';
 import { historyFiles } from '../src/events/history-files.js';
 import { idNamePartOf } from '../src/events/ids.js';
@@ -1061,6 +1062,55 @@ describe('who wrote a part of a suggestion, and its note', () => {
       expect.objectContaining({ code: 'NOT_YOUR_SUGGESTION' }),
     );
     expect(inPlaceOf(root, hers).revisions).toHaveLength(1);
+  });
+
+  it('the same beside words that are typed and not saved: each part is found there, and is of its computer', () => {
+    const root = paper();
+    on('desk', 'Ann');
+    comment(root, 'When is noon?');
+    const agents = suggest(root, 'at noon', 'at twelve sharp', claude);
+    // The paper is open on the laptop, with a sentence typed above and the words once more.
+    on('laptop', 'Ben');
+    comment(root, 'Which boats?');
+    const typed = fs
+      .readFileSync(path.join(root, 'main.tex'), 'utf8')
+      .replace('Boats', 'They leave at noon, too. Boats');
+    const unsavedTexts = { 'main.tex': typed };
+    const from = typed.lastIndexOf('at noon');
+    const inTyped = (words: string) => [
+      makeOp(typed, 'main.tex', from, from + 'at noon'.length, words, 'replace'),
+    ];
+    // The laptop's agent has none of its own there; the desk's would be refused.
+    const own = { explanation: 'Mine.', sourceOps: inTyped('at midday') };
+    const propose = () =>
+      proposeRevisions(root, claude, { revisions: [own], unsavedTexts }).revisions[0]!.revisionId;
+    const beside = propose();
+    expect(propose).toThrow(expect.objectContaining({ code: 'OWN_SUGGESTION_WAITS' }));
+    expect(() =>
+      supersedeRevisions(root, claude, [agents], { revisions: [own], unsavedTexts }),
+    ).toThrow(expect.objectContaining({ code: 'NOT_YOUR_SUGGESTION' }));
+    rejectRevision(root, me(root), beside, 'One is enough.');
+
+    const sourceOps = inTyped('at twelve on the dot');
+    const { revision } = amendPendingRevision(root, me(root), agents, { sourceOps, unsavedTexts });
+    const { writtenBy } = readCurrentState(root).revisions.get(revision.revisionId)!;
+    expect(writtenBy!.writers).toEqual([
+      { kind: 'agent', name: 'claude', fromComputer: idNamePartOf(agents) },
+      { kind: 'human', name: 'Ben', fromComputer: idNamePartOf(revision.revisionId) },
+    ]);
+    const words = writtenEdits(revision).flatMap(({ put }) =>
+      put.map(({ text, by, takenOutBy }) => [text, by.name, takenOutBy?.name]),
+    );
+    expect(words).toEqual([
+      ['at twelve ', 'claude', undefined],
+      ['sharp', 'claude', 'Ben'],
+      ['on the dot', 'Ben', undefined],
+    ]);
+    // A note on it is the desk's no more than the change is.
+    on('desk');
+    const noted = () =>
+      noteRevision(root, me(root), revision.revisionId, 'Mine.', { unsavedTexts });
+    expect(noted).toThrow(expect.objectContaining({ code: 'NOT_YOUR_SUGGESTION' }));
   });
 
   it('an agent goes on from what it suggested with 0.1, where the file does not say on which computer', () => {

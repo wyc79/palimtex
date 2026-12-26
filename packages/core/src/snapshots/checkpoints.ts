@@ -482,7 +482,14 @@ export async function documentsOfFile(
 export async function keepFileText(
   root: string,
   actor: EventActor,
-  input: { file: string; data: Buffer; name: string; now?: Date; limitMs?: number },
+  input: {
+    file: string;
+    data: Buffer;
+    name: string;
+    note?: string;
+    now?: Date;
+    limitMs?: number;
+  },
 ): Promise<CheckpointSummary | undefined> {
   const absRoot = path.resolve(root);
   const file = path.resolve(input.file);
@@ -517,6 +524,7 @@ export async function keepFileText(
   const create = (name: string) =>
     createCheckpoint(absRoot, actor, {
       name,
+      ...(input.note ? { note: input.note } : {}),
       documents,
       keptFile: toPosix(path.relative(absRoot, file)),
       lockTimeoutMs: timeLeft(),

@@ -13,6 +13,7 @@ import {
   setDisplayName,
   usualName,
 } from '@palimtex/core';
+import { inPlainWords } from './review-prompts.js';
 
 /**
  * Who the person at this computer is in a paper, in VS Code and in the desktop app: one name for
@@ -119,7 +120,7 @@ export const nameTaken = (error: unknown): string | undefined =>
 /** Why something was not recorded, for whoever asked for it in a view. */
 export const whyRefused = (error: unknown): string => {
   const taken = nameTaken(error);
-  return taken ? `${taken} Nothing was written.` : errorMessage(error);
+  return taken ? `${taken} Nothing was written.` : inPlainWords(error);
 };
 
 /**

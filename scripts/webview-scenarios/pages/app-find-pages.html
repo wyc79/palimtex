@@ -65,6 +65,23 @@
           'tidied',
         ),
       });
+      // Two texts kept of the file shown, under Compare with.
+      const FILE = 'sections/timing.tex';
+      const KEPT = ['CKP-002', 'CKP-003'];
+      const now = invented.texts[FILE].split('\n');
+      const lines = now.map((line) => line.replace('the quick layout', 'the steady layout'));
+      invented.paper.documents[0].versions = [
+        'timing.tex as typed here, not saved, 2026-12-20 09:05',
+        'timing.tex as another program wrote it, 2026-12-19 17:40',
+      ].map((name, i) => ({
+        ...{ against: KEPT[i], kind: 'checkpoint', name, savedAt: '2026-12-20T09:05:00Z' },
+        isKeptText: true,
+      }));
+      const whyReadOnly =
+        'This is a kept text of timing.tex: what another program wrote in it, on 2026-12-19 at 17:40. It is not the file itself and can only be read and copied.';
+      const text = { version: 0, lines, eol: '\n', dirty: false, languageId: 'latex', whyReadOnly };
+      const [, keptName] = invented.paper.documents[0].versions.map(({ name }) => name);
+      invented.keptTexts = { [KEPT[1]]: { file: FILE, name: keptName, text, now } };
       await appWindow(invented);
       await viewPage('palimtex.documentView', '.ProseMirror p');
       await settled();
@@ -131,6 +148,63 @@
           hasKeys: () => inView('What Tidying Moved'),
         });
         check(keysAre() === 'middle', keysAre());
+      });
+
+      scenario(
+        '⌘F v39: the kept texts on the left, each a row of its own, also folded away',
+        async () => {
+          const section = () => document.querySelector('.paper-section[data-section="versions"]');
+          const rows = () =>
+            [...section().querySelectorAll('.row.kept-text')].filter((row) =>
+              row.checkVisibility(),
+            );
+          check(rows().length === 2, `${rows().length} listed`);
+          await clickOn(section().querySelector('.section-toggle'));
+          check(rows().length === 0, 'not folded');
+          await press('f', { mod: true });
+          await until(() => findBox().over === 'sidebar', 'not over the list');
+          await lookFor('timing.tex as', '1 of 2');
+          await pressKey('Enter');
+          await until(() => findBox().says === '2 of 2', 'not at the other one');
+          const [found] = window.CSS.highlights.get('found-now');
+          const row = found.startContainer.parentElement.closest('.row');
+          check(row.textContent.includes('another program'), row.textContent);
+          await escape();
+          check(rows().length === 2, 'the one found is folded away again');
+          const titles = rows().map((each) => each.title);
+          check(new Set(titles).size === 2, titles.join(' | '));
+        },
+      );
+
+      scenario('⌘F v40: in a kept text, to be read only: its words, and no Replace', async () => {
+        await clickOn([...document.querySelectorAll('.row.kept-text')][1]);
+        const shown = () => document.querySelector('.view-pane.active .text-editor');
+        await until(() => shown()?.querySelector('.kept-bar')?.checkVisibility(), 'no kept text');
+        await settled();
+        const words = () => document.querySelector('.cm-searchMatch-selected')?.textContent;
+        await findsIn({
+          click: () => clickOn(shown().querySelector('.cm-line'), { x: 4, y: 8 }),
+          over: 'editor',
+          words: 'station',
+          count: 3,
+          now: words,
+          hasKeys: () => shown().contains(document.activeElement),
+        });
+        check(keysAre() === 'middle', keysAre());
+        await press('f', { mod: true });
+        await lookFor('the steady layout', '1 of 1');
+        const bar = document.querySelector('.find-bar');
+        check(bar.textContent.includes('Match case'), 'not looked through as a source text');
+        check(
+          !bar.textContent.includes('Replace') && !bar.querySelector('.find-replace'),
+          'Replace',
+        );
+        check(shown().querySelector('.kept-bar').checkVisibility(), 'its own bar is gone');
+        const put = [...shown().querySelectorAll('button')].map((b) => b.textContent);
+        check(put.includes('Put This Text Back'), put.join());
+        await escape();
+        const typed = window.__asked.filter(([what]) => what === 'typed in' || what === 'doc.save');
+        check(typed.length === 0, JSON.stringify(typed));
       });
 
       finish();

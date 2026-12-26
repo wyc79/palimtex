@@ -97,6 +97,7 @@ window.settingsState = () => ({
       },
     ],
   },
+  agentDecisions: { chosen: 'allowed' },
   fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
   personal: {
     displayName: '',

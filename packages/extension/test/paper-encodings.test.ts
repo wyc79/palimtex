@@ -92,7 +92,10 @@ const last = (panel: RecordingPanel, type: string) =>
 const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)?.status;
 
 /** The extension on the paper, its results file in Document View and the review list beside it. */
-async function open(dir: string, opts: { dirty?: boolean; file?: string } = {}) {
+async function open(
+  dir: string,
+  opts: { dirty?: boolean; file?: string; read?: BufferEncoding } = {},
+) {
   vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
   const context = {
     extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
@@ -108,7 +111,7 @@ async function open(dir: string, opts: { dirty?: boolean; file?: string } = {}) 
     uri: vscode.Uri.file(file),
     fileName: file,
     isDirty: opts.dirty === true,
-    getText: () => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''),
+    getText: () => fs.readFileSync(file, opts.read ?? 'utf8').replace(/^\uFEFF/, ''),
     save,
   };
   const { textDocuments } = vscode.workspace as unknown as { textDocuments: unknown[] };
@@ -188,6 +191,27 @@ describe('Document View on a file that is not UTF-8', () => {
     }
     expect(applyEdit).not.toHaveBeenCalled();
     expect(everyFile(dir)).toEqual(before);
+  });
+
+  it('takes a comment on its words, also where the editor reads letters that core cannot (KF-D135)', async () => {
+    for (const read of ['utf8', 'latin1'] as const) {
+      const { dir } = paper('latin1');
+      const { doc, text } = await open(dir, { read });
+      const shown = text();
+      const from = shown.search(/[^\0-\x7f]/) - 2;
+      await doc.send({
+        type: 'comment.create',
+        requestId: `on-${read}`,
+        relPath: FILE,
+        from,
+        to: from + 9,
+        baseSha256: last(doc, 'document.load')!.baseSha256,
+        body: 'Which one?',
+      } as never);
+      expect(vscodeState.errors).toEqual([]);
+      const [comment] = readCurrentState(dir).comments.values();
+      expect(comment!.anchor.current).toMatchObject({ from, to: from + 9, status: 'valid' });
+    }
   });
 
   it('an accented letter typed into a plain file of such a paper is refused, other text is not', async () => {

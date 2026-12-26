@@ -171,7 +171,7 @@ class TabImpl {
   }
   get input(): unknown {
     const uri = this.dto.uri ? uriFromDto(this.dto.uri) : undefined;
-    if (this.dto.kind === 'picture') return undefined;
+    if (this.dto.kind === 'picture' || this.dto.kind === 'keptText') return undefined;
     if (this.dto.kind === 'text' && uri) return new TabInputText(uri);
     if (this.dto.kind === 'customEditor' && uri)
       return new TabInputCustom(uri, this.dto.viewType ?? '');

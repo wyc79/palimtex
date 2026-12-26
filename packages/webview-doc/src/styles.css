@@ -1286,6 +1286,24 @@ html,
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--ptx-comment) 25%, transparent);
 }
 
+/*
+ * A comment on part of a block that draws its LaTeX its own way (KF D138): the words are marked in
+ * there; the block has a ring while they are not on the page (a label, a note, a folded preamble).
+ */
+.palimtex-part-commented:not(.palimtex-words-marked) {
+  outline: 2px solid rgba(234, 179, 8, 0.75);
+  outline-offset: 2px;
+}
+
+.palimtex-part-active:not(.palimtex-words-marked) {
+  outline-color: #eab308;
+}
+
+.palimtex-figure-grid textarea.palimtex-comment-highlight {
+  background: rgba(234, 179, 8, 0.14);
+  border-bottom: 2px solid rgba(234, 179, 8, 0.7);
+}
+
 /* To-dos: a purple underline, a box in the left margin, cards with a checkbox. */
 .palimtex-todo-highlight {
   background: color-mix(in srgb, var(--ptx-todo) 16%, transparent);

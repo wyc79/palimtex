@@ -528,7 +528,7 @@
         await goesOnIn(review, noteBox);
       });
 
-      scenario('⌘F v40: a card by what it is called, in a part that is folded too', async () => {
+      scenario('⌘F v44: a card by what it is called, in a part that is folded too', async () => {
         // Beside it a comment with the agent: the list has two parts.
         const [asked, ...comments] = snapshot.openComments;
         const { review, cardOf } = await reviewWith([{ ...suggested, revisionId: 'REV-050' }], {

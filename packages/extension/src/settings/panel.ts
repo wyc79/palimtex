@@ -41,6 +41,7 @@ import {
   updateNotesDir,
   updatePdfArchiveSettings,
   updateProjectRoot,
+  updateReviewSettings,
 } from '@palimtex/core';
 import { agentSettings, inApp } from '../agent-launch.js';
 import {
@@ -61,6 +62,7 @@ import {
   initialDocumentChoices,
   rootsFromChoices,
 } from '../root-documents.js';
+import { agentDecisions, whyNotRead } from './agent-decisions.js';
 import { palimtexOutputChannel } from '../render-progress.js';
 import { asShown } from '../shown.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
@@ -250,6 +252,7 @@ function buildState(projectRoot: string): SettingsState {
       profiles: submissionProfiles(config),
       recorded: (config.submission?.profiles?.length ?? 0) > 0,
     },
+    agentDecisions: agentDecisions(projectRoot),
     fixed: { gitPolicy: config.gitPolicy },
     personal: {
       ...nameSettings(projectRoot),
@@ -407,6 +410,9 @@ export function openSettingsPanel(
       state = timeStep('Settings page', () => buildState(projectRoot));
     } catch (err) {
       error = errorMessage(err);
+      const why = whyNotRead(projectRoot, err);
+      const projectName = path.basename(projectRoot);
+      if (why) await send({ type: 'settings.notRead', projectName, why });
       // The row of a page already shown says why, rather than "Counting…" for good.
       await countIfDue();
       return;
@@ -643,6 +649,13 @@ export function openSettingsPanel(
       case 'settings.displayName':
         saveDisplayName(projectRoot, msg.name, msg.onlyHere === true);
         deps.onProjectChanged?.(projectRoot);
+        return;
+      case 'settings.agentDecisions':
+        updateReviewSettings(
+          projectRoot,
+          { delegatedDecisions: msg.value },
+          { removing: msg.removes },
+        );
         return;
       case 'settings.personal': {
         const allowed =

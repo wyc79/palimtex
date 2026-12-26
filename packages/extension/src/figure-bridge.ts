@@ -26,6 +26,7 @@ import {
   stageAsset,
   stripCommentsFromText,
   toPosix,
+  type UnsavedTexts,
 } from '@palimtex/core';
 import {
   type EditorMode,
@@ -118,6 +119,8 @@ export interface InsertFigureOptions {
     dataBase64: string;
   };
   targetRelPath?: string;
+  /** What editors hold and have not saved: `insertOffset` is a place in that text of the file. */
+  unsavedTexts?: UnsavedTexts;
 }
 
 export interface InsertFigureResult {
@@ -150,7 +153,7 @@ export function insertFigureTransaction(
     throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.relPath}`);
   }
   assertUtf8Files(absRoot, [opts.relPath]);
-  const sourceText = readPaperText(absTex);
+  const sourceText = opts.unsavedTexts?.[toPosix(opts.relPath)] ?? readPaperText(absTex);
   const graphicsPaths = getGraphicsPaths(absRoot, absTex);
 
   let assetOp: AssetOp;
@@ -196,6 +199,7 @@ export function insertFigureTransaction(
         explanation: `Insert figure ${assetOp.targetRelPath}`,
       },
     ],
+    unsavedTexts: opts.unsavedTexts,
   });
 
   const rev = proposed.revisions[0]!;

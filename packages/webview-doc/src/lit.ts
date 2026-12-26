@@ -19,13 +19,19 @@ interface Span {
 const LIT = { class: 'palimtex-lit' };
 const blank = (text: string) => ' '.repeat(text.length);
 
+/** Where some of a span of the source is on the page: words of a block, or a whole block. */
+export interface DrawnPlace extends Span {
+  node: PMNode;
+  isWords: boolean;
+}
+
 /** The part of a span in a block's words; undefined when the span is on none of them. */
-function wordsLit(
+function wordsDrawn(
   doc: PMNode,
   proj: ProjectionResult,
   entry: ProjectedBlockEntry,
   span: Span,
-): Decoration | undefined {
+): Span | undefined {
   const within = (at: number) => Math.min(Math.max(at, entry.contentFrom), entry.contentTo);
   const mapped = resolveSourceRangeToPmRange(proj, within(span.from), within(span.to), doc);
   if (!mapped) return undefined;
@@ -33,14 +39,13 @@ function wordsLit(
   doc.nodesBetween(mapped.from, mapped.to, (node) => {
     shown ||= node.isInline;
   });
-  if (shown) return Decoration.inline(mapped.from, mapped.to, LIT);
+  if (shown) return mapped;
   // Only on a command that is not drawn: the words it opens (`\emph{`, `\item`, `\section{`), or
   // those a brace closes.
   const { nodeAfter } = doc.resolve(mapped.to);
   const { nodeBefore } = doc.resolve(mapped.from);
-  const after = nodeAfter && Decoration.inline(mapped.to, mapped.to + nodeAfter.nodeSize, LIT);
-  const before =
-    nodeBefore && Decoration.inline(mapped.from - nodeBefore.nodeSize, mapped.from, LIT);
+  const after = nodeAfter && { from: mapped.to, to: mapped.to + nodeAfter.nodeSize };
+  const before = nodeBefore && { from: mapped.from - nodeBefore.nodeSize, to: mapped.from };
   return (startsAtBrace(proj, span.from) ? (before ?? after) : (after ?? before)) ?? undefined;
 }
 
@@ -78,43 +83,55 @@ export function cellsDrawnIn(node: PMNode): Span[] {
 const overlap = (a: Span, b: Span) => a.from < b.to && b.from < a.to;
 
 /**
- * Lights spans of the source (KF D127), block by block: the words of theirs in a block that has
+ * Where a span of the source is on the page, block by block: the words of it in a block that has
  * words, else the block, and its caption and the rest of a figure or table each for itself. The
- * cells of a table are the view's to light, so a span on some of them lights no block. What is not
- * drawn (a comment, a label) lights its block only when the span is on nothing else, so every span
- * of a block lights something.
+ * cells of a table are the view's to find (`cells`), so a span on some of them is on no block. What
+ * is not drawn (a comment, a label) is on its block only when the span is on nothing else, so every
+ * span of a block is somewhere.
  */
+export function placesDrawn(
+  doc: PMNode,
+  proj: ProjectionResult,
+  span: Span,
+): { places: DrawnPlace[]; cells: boolean } {
+  const drawn: DrawnPlace[] = [];
+  const undrawn: DrawnPlace[] = [];
+  let cells = false;
+  doc.forEach((node, pos) => {
+    const id = String(node.attrs.blockId ?? '');
+    const entry = proj.entryById.get(id);
+    if (!entry || entry.block.kind === 'blank') return;
+    const { from, to } = entry.command ?? { from: entry.contentFrom, to: entry.contentTo };
+    if (to <= span.from || from >= span.to) return;
+    const whole = { node, from: pos, to: pos + node.nodeSize, isWords: false };
+    const allOfIt = from >= span.from - 1 && to <= span.to + 2;
+    if (inlineRuns(node).length > 0) {
+      const onWords = span.from < entry.contentTo && span.to > entry.contentFrom;
+      const asBlock = entry.command && (allOfIt || !onWords);
+      const words = asBlock ? undefined : wordsDrawn(doc, proj, entry, span);
+      drawn.push(words ? { node, from: words.from, to: words.to, isWords: true } : whole);
+      return;
+    }
+    const inBlock = { from: Math.max(0, span.from - from), to: span.to - from };
+    const source = drawnSource(node, entry, proj.entryById.get(captionBlockId(id))?.command);
+    if (!source.slice(inBlock.from, inBlock.to).trim()) undrawn.push(whole);
+    else if (!allOfIt && cellsDrawnIn(node).some((cell) => overlap(cell, inBlock))) cells = true;
+    else drawn.push(whole);
+  });
+  return { places: cells || drawn.length > 0 ? drawn : undrawn, cells };
+}
+
+/** Lights spans of the source (KF D127) where they are on the page (`placesDrawn`). */
 export function litDecorations(
   doc: PMNode,
   proj: ProjectionResult,
   spans: readonly Span[],
 ): Decoration[] {
-  return spans.flatMap((span) => {
-    const lit: Decoration[] = [];
-    const undrawn: Decoration[] = [];
-    let cells = false;
-    doc.forEach((node, pos) => {
-      const id = String(node.attrs.blockId ?? '');
-      const entry = proj.entryById.get(id);
-      if (!entry) return;
-      const { from, to } = entry.command ?? { from: entry.contentFrom, to: entry.contentTo };
-      if (to <= span.from || from >= span.to) return;
-      const whole = Decoration.node(pos, pos + node.nodeSize, LIT);
-      const allOfIt = from >= span.from - 1 && to <= span.to + 2;
-      if (inlineRuns(node).length > 0) {
-        const onWords = span.from < entry.contentTo && span.to > entry.contentFrom;
-        const asBlock = entry.command && (allOfIt || !onWords);
-        lit.push((asBlock ? undefined : wordsLit(doc, proj, entry, span)) ?? whole);
-        return;
-      }
-      const inBlock = { from: Math.max(0, span.from - from), to: span.to - from };
-      const drawn = drawnSource(node, entry, proj.entryById.get(captionBlockId(id))?.command);
-      if (!drawn.slice(inBlock.from, inBlock.to).trim()) undrawn.push(whole);
-      else if (!allOfIt && cellsDrawnIn(node).some((cell) => overlap(cell, inBlock))) cells = true;
-      else lit.push(whole);
-    });
-    return cells || lit.length > 0 ? lit : undrawn;
-  });
+  return spans.flatMap((span) =>
+    placesDrawn(doc, proj, span).places.map(({ from, to, isWords }) =>
+      isWords ? Decoration.inline(from, to, LIT) : Decoration.node(from, to, LIT),
+    ),
+  );
 }
 
 /**

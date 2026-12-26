@@ -44,6 +44,10 @@ const ATOMIC_INLINE_NAMES = new Set([
   'escape_char',
 ]);
 
+/** A percent sign among words: one character to a reader, taken out by one key as any other. */
+const isPercentSign = (node: PMNode | null): boolean =>
+  node?.type.name === 'escape_char' && node.attrs.raw === '\\%';
+
 const PROTECTED_BLOCK_NAMES = new Set(['raw_latex_block', 'figure_block', 'caption_block']);
 
 function findBlockBeforePos(doc: PMNode, pos: number): PMNode | null {
@@ -86,6 +90,10 @@ export const safeBackspace: Command = (state, dispatch) => {
   }
 
   const nodeBefore = $cursor.nodeBefore;
+  if (isPercentSign(nodeBefore)) {
+    dispatch?.(state.tr.delete($cursor.pos - 1, $cursor.pos).scrollIntoView());
+    return true;
+  }
   if (nodeBefore && ATOMIC_INLINE_NAMES.has(nodeBefore.type.name)) {
     if (dispatch) {
       const atomPos = $cursor.pos - nodeBefore.nodeSize;
@@ -120,6 +128,10 @@ export const safeDelete: Command = (state, dispatch) => {
   }
 
   const nodeAfter = $cursor.nodeAfter;
+  if (isPercentSign(nodeAfter)) {
+    dispatch?.(state.tr.delete($cursor.pos, $cursor.pos + 1).scrollIntoView());
+    return true;
+  }
   if (nodeAfter && ATOMIC_INLINE_NAMES.has(nodeAfter.type.name)) {
     if (dispatch) {
       dispatch(state.tr.setSelection(NodeSelection.create(state.doc, $cursor.pos)));
@@ -179,20 +191,20 @@ export function createPalimtexInputRules(): InputRule[] {
 
   const bulletRule = wrappingInputRule(/^\s*([-*])\s$/, palimtexSchema.nodes.bullet_list);
   const orderedRule = wrappingInputRule(/^(\d+)\.\s$/, palimtexSchema.nodes.ordered_list);
-  const inlineMathRule = new InputRule(
-    /(?:^|[^\\$])\$([^$\n]+)\$$/,
-    (state, match, _start, end) => {
-      const inner = match[1] ?? '';
-      if (!inner.trim()) return null;
-      const fullMath = `$${inner}$`;
-      const mathStart = end - fullMath.length;
-      return state.tr.replaceWith(
-        mathStart,
-        end,
-        palimtexSchema.nodes.inline_math.create({ raw: fullMath }),
-      );
-    },
-  );
+  const inlineMathRule = new InputRule(/(?:^|[^\\$])\$([^$\n]+)\$$/, (state, match, start, end) => {
+    if (!match[1]!.trim()) return null;
+    // The letter before the first `$` is not part of it.
+    const from = start + match[0].indexOf('$');
+    let isMath = true;
+    const written = state.doc.textBetween(from, end, '', (leaf) => {
+      isMath &&= leaf.type.name === 'escape_char';
+      return String(leaf.attrs.raw);
+    });
+    if (!isMath) return null;
+    // The last `$` is not in the text yet when it is typed.
+    const raw = end - start < match[0].length ? `${written}$` : written;
+    return state.tr.replaceWith(from, end, palimtexSchema.nodes.inline_math.create({ raw }));
+  });
 
   const refRule = new InputRule(
     /\\(ref|eqref|cref|Cref|autoref|pageref)\{([^{}\s]+)\}$/,
@@ -272,6 +284,25 @@ export function createReviewingGuardPlugin(getMode: () => EditorMode): Plugin {
   });
 }
 
+/** Where in the document they make these transactions put something in, typed or pasted. */
+function placesPutIn(transactions: readonly Transaction[]): Array<[number, number]> {
+  let ranges: Array<[number, number]> = [];
+  for (const tr of transactions) {
+    // What an input method is still composing is left alone.
+    const skip =
+      !tr.docChanged || tr.getMeta('history$') || tr.getMeta('composition') !== undefined;
+    for (const step of tr.steps) {
+      const map = step.getMap();
+      ranges = ranges.map(([from, to]) => [map.map(from, -1), map.map(to, 1)]);
+      if (skip) continue;
+      map.forEach((_oldFrom, _oldTo, newFrom, newTo) => {
+        if (newTo > newFrom) ranges.push([newFrom, newTo]);
+      });
+    }
+  }
+  return ranges;
+}
+
 const NO_BREAK_SPACE = '\u00a0';
 
 /**
@@ -283,20 +314,7 @@ const NO_BREAK_SPACE = '\u00a0';
 export function createTypedSpacePlugin(): Plugin {
   return new Plugin({
     appendTransaction(transactions, _oldState, newState) {
-      // Ranges of the new document that these transactions inserted.
-      let ranges: Array<[number, number]> = [];
-      for (const tr of transactions) {
-        const skip =
-          !tr.docChanged || tr.getMeta('history$') || tr.getMeta('composition') !== undefined;
-        for (const step of tr.steps) {
-          const map = step.getMap();
-          ranges = ranges.map(([from, to]) => [map.map(from, -1), map.map(to, 1)]);
-          if (skip) continue;
-          map.forEach((_oldFrom, _oldTo, newFrom, newTo) => {
-            if (newTo > newFrom) ranges.push([newFrom, newTo]);
-          });
-        }
-      }
+      const ranges = placesPutIn(transactions);
       const spaces: Array<{ pos: number; node: PMNode }> = [];
       for (const [from, to] of ranges) {
         newState.doc.nodesBetween(from, to, (node, pos) => {
@@ -321,11 +339,59 @@ export function createTypedSpacePlugin(): Plugin {
   });
 }
 
+/** Whether the character at `at` stands behind a backslash of its own: `\%`, and not `\\%`. */
+const isEscaped = (text: string, at: number): boolean =>
+  /\\*$/.exec(text.slice(0, at))![0].length % 2 === 1;
+
+/** Words as LaTeX has them, for a field they are typed in: a `%` is the sign, `\%`. */
+export const percentInWords = (words: string): string =>
+  words.replace(/%/g, (sign, at: number) => (isEscaped(words, at) ? sign : `\\${sign}`));
+
+/**
+ * The percent signs put in at `ranges` as the sign a reader sees, `\%` in the file. LaTeX's own
+ * `%` starts a note: it would leave the rest of the line out of the PDF, and take the brace that
+ * closes a heading or a caption with it (KF D137). One typed as `\%` is that already.
+ */
+export function percentSigns(
+  state: EditorState,
+  ranges: ReadonlyArray<readonly [number, number]>,
+): Transaction | null {
+  const signs = new Map<number, { from: number; to: number; node: PMNode }>();
+  for (const [start, end] of ranges)
+    state.doc.nodesBetween(start, end, (node, pos, parent) => {
+      if (!node.isText) return;
+      const before = parent!.textBetween(0, pos - state.doc.resolve(pos).start(), '', '\ufffc');
+      for (const { index } of node.text!.matchAll(/%/g)) {
+        const at = pos + index;
+        if (at < start || at >= end) continue;
+        const escaped = isEscaped(before + node.text!, before.length + index);
+        // Its backslash in other formatting: the two are `\%` in the file as they are.
+        if (escaped && index === 0) continue;
+        signs.set(at, { from: escaped ? at - 1 : at, to: at + 1, node });
+      }
+    });
+  if (signs.size === 0) return null;
+  const { tr } = state;
+  const sign = palimtexSchema.nodes.escape_char.create({ raw: '\\%' });
+  for (const { from, to, node } of [...signs.values()].sort((a, b) => b.from - a.from))
+    tr.replaceWith(from, to, sign.mark(node.marks));
+  return tr;
+}
+
+/** A `%` typed or pasted among words is the sign (`percentSigns`). */
+export function createPercentSignPlugin(): Plugin {
+  return new Plugin({
+    appendTransaction: (transactions, _oldState, newState) =>
+      percentSigns(newState, placesPutIn(transactions)),
+  });
+}
+
 export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } = {}): Plugin[] {
   const getMode = opts.getMode ?? (() => 'editing');
   return [
     createReviewingGuardPlugin(getMode),
     createTypedSpacePlugin(),
+    createPercentSignPlugin(),
     inputRules({ rules: createPalimtexInputRules() }),
     history(),
     keymap({

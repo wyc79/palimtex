@@ -13,6 +13,7 @@ import { rememberForCleanup } from '../events/memory.js';
 import { assertNameIsFree } from '../events/naming.js';
 import type { LeftoverBuildFolder } from '../project/scratch.js';
 import { blobDigest, findBlob, isWholeBlob } from '../snapshots/blobs.js';
+import { CheckpointError, findCheckpoint } from '../snapshots/checkpoints.js';
 import { DAY_FILE, parseDayRecord, seenDay } from '../snapshots/daily.js';
 import {
   type Held,
@@ -29,6 +30,7 @@ import {
   versionPath,
 } from '../snapshots/held.js';
 import { SNAPSHOTS_LOCK, getSourceSnapshot, parseSnapshotManifest } from '../snapshots/index.js';
+import { readKeptText } from '../snapshots/kept-texts.js';
 import { tidyStoredHere } from '../snapshots/stored-here.js';
 import {
   type ResolvedTextVersion,
@@ -820,6 +822,26 @@ export function findTextVersion(
     // The day's record is back; its text may not be.
     open({ snapshotIds: [found.snapshotId] });
     return found;
+  }
+}
+
+/** {@link readKeptText}, also for one whose text a cleanup set aside. */
+export function findKeptText(
+  root: string,
+  actor: EventActor,
+  idOrName: string,
+): ReturnType<typeof readKeptText> {
+  try {
+    return readKeptText(root, idOrName);
+  } catch (error) {
+    if (!(error instanceof CheckpointError) || error.code !== 'KEPT_TEXT_NOT_HERE') throw error;
+    const state = projectState(readEvents(path.resolve(root)).events);
+    const { documents } = findCheckpoint(state, idOrName)!;
+    const why = openHeld(root, actor, {
+      snapshotIds: documents.map(({ snapshotId }) => snapshotId),
+    });
+    if (why) throw new CheckpointError('KEPT_TEXT_NOT_HERE', why);
+    return readKeptText(root, idOrName);
   }
 }
 

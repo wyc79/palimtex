@@ -13,6 +13,8 @@ import {
   createComment,
   initProject,
   listCheckpoints,
+  keepFileText,
+  keptTextName,
   listDailyTextVersions,
   listNativePdfNotes,
   makeOp,
@@ -2154,6 +2156,33 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
       rootTex: 'supplement.tex',
       against: { kind: 'path', label: 'as-sent', path: sent },
     });
+  });
+
+  it('a text kept of one file is compared in a Redline as any version; the app’s own view of it is not asked for', async () => {
+    const root = makeWorkspace();
+    initProject(root, { rootTex: 'main.tex' });
+    const now = new Date(2026, 10, 20, 9, 5);
+    const name = keptTextName('main.tex', 'other-program', now);
+    const kept = await keepFileText(
+      root,
+      { kind: 'system', name: 'palimtex' },
+      { file: path.join(root, 'main.tex'), data: Buffer.from('Theirs.\n'), name, now },
+    );
+    updateCheckpointSettings(root, { automaticAfterDays: 0 });
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    vi.mocked(renderPdfAsync).mockClear();
+    vscodeState.quickPickChoices.push(name);
+    await vscodeState.commands.get('palimtex.redlineAgainst')!(
+      vscode.Uri.file(path.join(root, 'main.tex')),
+    );
+    expect(vi.mocked(renderPdfAsync).mock.calls.map(([, opts]) => opts?.against)).toEqual([
+      expect.objectContaining({
+        kind: 'version',
+        snapshotId: kept!.documents[0]!.snapshotId,
+      }),
+    ]);
+    expect(vscodeState.executed.filter((id) => id.startsWith('palimtex.app.'))).toEqual([]);
   });
 
   it('lists the checkpoints and stored versions, then Original and Proposed builds (no Redline), then a folder or file', () => {

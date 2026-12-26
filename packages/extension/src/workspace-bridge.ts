@@ -3,6 +3,8 @@ import {
   type SourceOp,
   applyOps,
   checkRevisionsAgainstDisk,
+  comparableLetters,
+  makeOp,
   offsetToLineCol,
   opsAfter,
   sha256,
@@ -53,22 +55,53 @@ export function sourceOpsToLineColEdits(text: string, ops: SourceOp[]): LineColE
 /** As many as can be on their way at once: each text sent and each edit made adds one. */
 const TEXTS_KEPT = 20;
 
+/** Words a view shows: `from` to `to` in the text of a file as it had it, told by its hash. */
+export interface ShownWords {
+  relPath: string;
+  from: number;
+  to: number;
+  baseSha256?: string;
+}
+
 /**
  * The texts a view had lately. An edit says which one it was made on; others may have changed the
  * file since (a suggestion accepted, a pull), and it is placed around what they did (KF D133).
  */
 export class ViewTexts {
   private readonly byHash = new Map<string, string>();
+  /** The other files it shows a table of, as it was last sent them. */
+  private others: readonly string[] = [];
 
   add(text: string): void {
-    this.byHash.set(sha256(text), text);
+    const hash = sha256(text);
+    this.byHash.delete(hash); // The newest again, not the next to go.
+    this.byHash.set(hash, text);
     if (this.byHash.size > TEXTS_KEPT) this.byHash.delete(this.byHash.keys().next().value!);
+  }
+
+  showsAlso(texts: readonly string[]): void {
+    this.others = texts;
   }
 
   /** `ops` in the text as it is now; undefined when the words they change were edited meanwhile. */
   placed(ops: SourceOp[], live: string): SourceOp[] | undefined {
     const made = this.byHash.get(ops[0]?.baseSha256 ?? '') ?? live;
     return opsAfter(ops, made, live);
+  }
+
+  /** `words` in the text of their file as it is now; undefined when they were edited meanwhile. */
+  wordsIn({ relPath, from, to, baseSha256 = '' }: ShownWords, live: string) {
+    const made =
+      this.byHash.get(baseSha256) ??
+      this.others.find((text) => sha256(text) === baseSha256) ??
+      live;
+    if (to > made.length) return undefined;
+    // An editor may read the accented letters of a file that is not UTF-8, and core does not.
+    const letters = comparableLetters(live, made);
+    const shown = letters(made);
+    const kept = makeOp(shown, relPath, from, to, shown.slice(from, to), 'replace');
+    const [now] = opsAfter([kept], shown, letters(live)) ?? [];
+    return now && { relPath, from: now.from, to: now.to };
   }
 
   /** The view has made `ops`: its next edits are on what they leave. */

@@ -1,0 +1,164 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        both,
+        editor,
+        host,
+        isFile,
+        isShown,
+        load,
+        open,
+        pause,
+        press,
+        saveComment,
+        select,
+        type,
+        visible,
+        write,
+      } from './editing-host.js';
+      import { makeOp } from '/core/source/ops.js';
+
+      // Where comments and suggestions are marked while one types in Editing: before the host has
+      // answered, and on words with a percent sign (KF D137, D138). Real keys. Invented content.
+      await wait(300);
+      const PAPER = [
+        'The slow kettle boiled over at noon.',
+        '',
+        'The timer was red, the timer was old, and the timer stayed cold.',
+        '',
+        'Nobody wrote the time down.',
+        '',
+      ].join('\n');
+      const second = (text) => text.indexOf('timer', text.indexOf('timer') + 1);
+      const comment = (id, text, words, from = text.indexOf(words)) => {
+        const at = { relPath: 'kettle.tex', from, to: from + words.length, quote: words };
+        return {
+          commentId: id,
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: at,
+            current: { ...at, status: 'valid', confidence: 1 },
+          },
+          body: `About ${words}`,
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        };
+      };
+      const marked = (id) =>
+        [...editor().querySelectorAll(`.palimtex-comment-highlight[data-comment-id="${id}"]`)]
+          .map((el) => el.textContent)
+          .join('');
+
+      both(
+        'KF-D138 v12: comments and suggestions stay on their words while one types, and the host answers late',
+        async () => {
+          await open(PAPER);
+          host.comments = (text) => [
+            comment('C1', text, 'old'),
+            comment('C2', text, 'timer', second(text)),
+            comment('C3', text, 'Nobody wrote'),
+          ];
+          host.revisions = (text) => {
+            const at = text.indexOf('cold');
+            const op = makeOp(text, 'kettle.tex', at, at + 4, 'warm', 'replace');
+            return [
+              {
+                ...{ revisionId: 'R1', batchId: 'B1', status: 'pending', sourceOps: [op] },
+                ...{ commentIds: [], dependsOnRevisionIds: [], assetOps: [], explanation: '' },
+                ...{ citedHistoryIds: [], verificationFindings: [] },
+                ...{ createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+              },
+            ];
+          };
+          load();
+          await wait(150);
+          const are = (when) => {
+            for (const [id, words] of [
+              ['C1', 'old'],
+              ['C2', 'timer'],
+              ['C3', 'Nobody wrote'],
+            ])
+              check(marked(id) === words, `${when}, ${id} marks ${visible(marked(id))}`);
+            const struck = [...editor().querySelectorAll('.palimtex-rev-del')];
+            const words = struck.map((el) => el.textContent).join('|');
+            check(words === 'cold', `${when}, the suggestion strikes ${visible(words)}`);
+          };
+          are('opened');
+          host.delay = 100;
+          await select('noon.', { after: true });
+          for (const key of ' Then it sang.') {
+            await type(key);
+            are(`at “${key}”`);
+          }
+          await window.pressKey('Enter');
+          are('after Enter');
+          await type('One more.');
+          for (let i = 0; i < 12; i++) {
+            await wait(100);
+            are(`${i} later`);
+          }
+          await pause();
+          are('answered');
+          await press('z');
+          are('after ⌘Z');
+          await press('y');
+          await pause();
+          are('after ⌘Y');
+          await isFile(PAPER.replace('noon.', 'noon. Then it sang.\n\nOne more.'), 'typed');
+        },
+      );
+
+      both(
+        'KF-D137 v25: a comment on words with a percent sign just typed is on them, and marks them as they read',
+        async () => {
+          await open(PAPER);
+          host.delay = 100;
+          await select('noon', { after: true });
+          await type(' 50% more');
+          await select('50');
+          for (let i = 0; i < '% more'.length; i++)
+            getSelection().modify('extend', 'forward', 'character');
+          await wait(100);
+          check(getSelection().toString() === '50% more', `selected ${getSelection()}`);
+          check(isShown(), 'no comment box');
+          write('Of what?');
+          const made = await saveComment();
+          check(made.words === '50\\% more', `on ${visible(made.words)}`);
+          await isFile(PAPER.replace('noon', 'noon 50\\% more'), 'typed');
+          host.comments = (text) => [comment('C1', text, '50\\% more')];
+          load();
+          await wait(150);
+          check(marked('C1') === '50% more', `marked ${visible(marked('C1'))}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

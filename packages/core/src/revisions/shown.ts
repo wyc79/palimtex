@@ -135,6 +135,16 @@ export class ShownNames {
     return `${name} (${this.personAt(computers.find(({ key }) => key === fromComputer)).join(', ')})`;
   }
 
+  /**
+   * Whose computer an entry was written on, where that was not this one: `Ann`, or nobody's name
+   * yet. Undefined for one written here, and for one of 0.1, which does not say.
+   */
+  elsewhere({ fromComputer }: Pick<Writer, 'fromComputer'>): { person?: string } | undefined {
+    if (!fromComputer || fromComputer === this.state.here?.key) return undefined;
+    const person = this.state.computers.find(({ key }) => key === fromComputer)?.shown;
+    return person ? { person } : {};
+  }
+
   /** Whose a computer is, for people: `Ann`, and her code while another one has that name. */
   private personAt(computer: ProjectedState['here']): string[] {
     const { here } = this.state;

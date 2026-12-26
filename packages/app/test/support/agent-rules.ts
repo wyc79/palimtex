@@ -64,6 +64,8 @@ export const SKILL_ONLY: Record<string, string> = {
     'The built-in agent is told what to do by the warning that comes back with its suggestion.',
   'keep-the-persons-words':
     'The built-in agent is not told who wrote which words of a suggestion, and cannot replace one the person reworded.',
+  'kept-texts':
+    'The built-in agent cannot change a file of the paper: the person opens a kept text in the app and puts it back there.',
   'local-dates':
     'Open: the built-in agent is given the same times and is not told to go by the local day.',
   'look-at-the-pages': 'The built-in agent has no tool that shows it the pages of a PDF.',

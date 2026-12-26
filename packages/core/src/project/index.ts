@@ -5,7 +5,7 @@ import { withEventLock } from '../events/index.js';
 import { recallCleanup, startMemory } from '../events/memory.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { runFileSteps } from '../util/file-steps.js';
-import { errorMessage } from '../util/format.js';
+import { errorMessage, listed } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
 // Called only at run time, so this import cycle with roots.ts is safe.
@@ -227,27 +227,65 @@ const saysOff = (value: unknown): boolean =>
     ? value.trim().toLowerCase() === 'off'
     : typeof value === 'object' && value !== null && Object.values(value).some(saysOff);
 
+/** What the names of a setting about agents' decisions have in common, one of its words misspelt. */
+const RULE_WORDS = /review|delegat|deci[sd]|agent|accept/i;
+
+/** Every name in a setting: its own, and those inside it. */
+const namesIn = (name: string, value: unknown): string[] => [
+  name,
+  ...(typeof value === 'object' && value !== null
+    ? Object.entries(value).flatMap(([inside, its]) => namesIn(inside, its))
+    : []),
+];
+
+/** An entry of the settings, in the group `review` or beside the ones PalimTeX knows. */
+interface SettingsEntry {
+  inReview: boolean;
+  name: string;
+  /** As people are told it, and as they name it back: `"agents": "off" in "review"`. */
+  shown: string;
+}
+
 /**
  * What stands in the settings where the rule on agents' decisions could have been meant, in a form
- * PalimTeX does not know: a person can turn agents off only by writing it in by hand.
+ * PalimTeX does not know: a person can turn agents off by writing it in by hand.
  */
-function misunderstoodRule(config: Record<string, unknown>): string | undefined {
-  const shown = (name: string, value: unknown) =>
-    `${JSON.stringify(name)}: ${JSON.stringify(value)}`;
-  const { review = {} } = config;
-  if (!isObject(review)) return shown('review', review);
-  const rule = review.delegatedDecisions;
-  if (rule !== undefined && rule !== 'allowed' && rule !== 'off') {
-    return `${shown('delegatedDecisions', rule)} in "review"`;
-  }
-  const inside = Object.keys(review).find((name) => !Object.hasOwn(REVIEW_NAMES, name));
-  if (inside !== undefined) return `${shown(inside, review[inside])} in "review"`;
-  const beside = Object.keys(config).find(
-    (name) =>
+interface RuleDoubts {
+  /** In the rule's own place, or in that of its whole group: whoever sets the rule writes over it. */
+  inItsPlace?: SettingsEntry;
+  /** Entries PalimTeX does not know that may be the rule: any in its group, or with a name like it. */
+  alike: SettingsEntry[];
+  /** Other settings that say "off" (of a newer PalimTeX, say): a doubt only while no rule is set. */
+  others: SettingsEntry[];
+}
+
+function ruleDoubts(config: Record<string, unknown>): RuleDoubts {
+  const entry = (name: string, value: unknown, inReview = false): SettingsEntry => ({
+    inReview,
+    name,
+    shown: `${JSON.stringify(name)}: ${JSON.stringify(value)}${inReview ? ' in "review"' : ''}`,
+  });
+  const beside = Object.entries(config).filter(
+    ([name, value]) =>
       !Object.hasOwn(SETTINGS_NAMES, name) &&
-      (/^(review|(review\.)?delegatedDecisions)$/i.test(name) || saysOff(config[name])),
+      (/^(review|(review\.)?delegatedDecisions)$/i.test(name) || saysOff(value)),
   );
-  return beside === undefined ? undefined : shown(beside, config[beside]);
+  const isAlike = ([name, value]: [string, unknown]) =>
+    namesIn(name, value).some((each) => RULE_WORDS.test(each));
+  const doubts: RuleDoubts = {
+    alike: beside.filter(isAlike).map(([name, value]) => entry(name, value)),
+    others: beside.filter((each) => !isAlike(each)).map(([name, value]) => entry(name, value)),
+  };
+  const { review = {} } = config;
+  if (!isObject(review)) return { ...doubts, inItsPlace: entry('review', review) };
+  const rule = review.delegatedDecisions;
+  const isRule = rule === undefined || rule === 'allowed' || rule === 'off';
+  const inside = Object.entries(review).filter(([name]) => !Object.hasOwn(REVIEW_NAMES, name));
+  return {
+    ...(isRule ? {} : { inItsPlace: entry('delegatedDecisions', rule, true) }),
+    alike: [...inside.map(([name, value]) => entry(name, value, true)), ...doubts.alike],
+    others: doubts.others,
+  };
 }
 
 /**
@@ -259,8 +297,25 @@ export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
   return readDecisionRule(root).rule;
 }
 
-/** The rule, and for one that is `not-understood` what stands in the settings instead. */
-export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; found?: string } {
+/** The paper's rule on agents' decisions, and what a person has to know to set it. */
+export interface DecisionRule {
+  rule: DelegatedDecisionRule;
+  /** For one that is `not-understood`: all that stands in the settings instead, in words. */
+  found?: string;
+  /** The part of it that is in the rule's own place: setting the rule writes over it. */
+  replaced?: string;
+  /**
+   * Entries that may turn agents off in a form PalimTeX does not know, each as a person is told it:
+   * to allow agents they have to go (`updateReviewSettings`). Under a plain `off` too.
+   */
+  inTheWay?: string[];
+  /** Other settings that say "off": they stay whatever is set, and are in no doubt after that. */
+  others?: string[];
+  /** Nobody turned it off here, PalimTeX did: it made lost settings again, or merged a folder. */
+  byPalimtex?: OffByPalimtex;
+}
+
+export function readDecisionRule(root: string): DecisionRule {
   const absRoot = path.resolve(root);
   const inHistory = (problem: DecisionRuleProblem) => ({
     rule: historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem,
@@ -279,9 +334,26 @@ export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; f
   }
   if (!isObject(config)) return inHistory('damaged');
   const rule = isObject(config.review) ? config.review.delegatedDecisions : undefined;
-  const found = rule === 'off' ? undefined : misunderstoodRule(config);
-  if (found !== undefined) return { ...inHistory('not-understood'), found };
-  if (rule === 'allowed' || rule === 'off') {
+  const { inItsPlace, alike, others } = ruleDoubts(config);
+  const inTheWay = alike.length > 0 ? { inTheWay: alike.map(({ shown }) => shown) } : {};
+  if (rule === 'off') {
+    noteDecisionRule(absRoot, rule);
+    const byPalimtex = offByPalimtex(absRoot);
+    return { rule, ...inTheWay, ...(byPalimtex ? { byPalimtex } : {}) };
+  }
+  // Once agents are allowed in so many words, another setting that says "off" is about itself.
+  const unsure = rule === 'allowed' ? [] : others;
+  const doubts = [...(inItsPlace ? [inItsPlace] : []), ...alike, ...unsure];
+  if (doubts.length > 0) {
+    return {
+      ...inHistory('not-understood'),
+      found: listed(doubts.map(({ shown }) => shown)),
+      ...(inItsPlace ? { replaced: inItsPlace.shown } : {}),
+      ...inTheWay,
+      ...(unsure.length > 0 ? { others: unsure.map(({ shown }) => shown) } : {}),
+    };
+  }
+  if (rule === 'allowed') {
     noteDecisionRule(absRoot, rule);
     return { rule };
   }
@@ -310,24 +382,61 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const decisionsOffNote = (absRoot: string): string =>
   path.join(absRoot, 'palimtex', 'state', 'agents-may-not-decide');
 
+/** Why PalimTeX turned it off by itself. */
+export type OffByPalimtex = 'made-again' | 'merged';
+
+/** What that note says when nobody turned it off here before PalimTeX did. */
+const OFF_BY_PALIMTEX: Record<OffByPalimtex, string> = {
+  'made-again': 'PalimTeX turned this off as it made lost settings again.\n',
+  merged: 'PalimTeX turned this off as it merged a folder whose settings did not tell.\n',
+};
+
+function offByPalimtex(absRoot: string): OffByPalimtex | undefined {
+  let note: string;
+  try {
+    note = fs.readFileSync(decisionsOffNote(absRoot), 'utf8');
+  } catch {
+    return undefined;
+  }
+  const reasons = Object.keys(OFF_BY_PALIMTEX) as OffByPalimtex[];
+  return reasons.find((reason) => OFF_BY_PALIMTEX[reason] === note);
+}
+
 /**
  * Note that the settings say `off`, or that a person has said `allowed` since. Settings that say
- * nothing leave the note: turning it off is always written down, so they are from before.
+ * nothing leave the note: turning it off is always written down, so they are from before. `by`:
+ * who has just turned it off, a person or PalimTeX, and why.
  */
-function noteDecisionRule(absRoot: string, rule?: ReviewSettings['delegatedDecisions']): void {
+function noteDecisionRule(
+  absRoot: string,
+  rule?: ReviewSettings['delegatedDecisions'],
+  by?: 'person' | OffByPalimtex,
+): void {
   const note = decisionsOffNote(absRoot);
   try {
     if (rule === 'allowed') fs.rmSync(note, { force: true });
-    if (rule === 'off' && !fs.existsSync(note)) {
+    if (rule === 'off' && (by === 'person' || !fs.existsSync(note))) {
       fs.mkdirSync(path.dirname(note), { recursive: true });
-      fs.writeFileSync(note, '');
+      fs.writeFileSync(note, by && by !== 'person' ? OFF_BY_PALIMTEX[by] : '');
     }
   } catch {
     // A folder that cannot be written to: an older copy of the settings is not noticed there.
   }
 }
 
-/** Change a project's review settings (people do, on the Settings page or in the config). */
+/**
+ * A merge has turned agents' decisions off in the settings, as those of the inner folder do not
+ * tell. Answers how to take the note of it back, for a merge that puts the settings back too.
+ */
+export function noteOffByMerge(root: string): () => void {
+  const absRoot = path.resolve(root);
+  const isNoted = fs.existsSync(decisionsOffNote(absRoot));
+  noteDecisionRule(absRoot, 'off', 'merged');
+  return () => {
+    if (!isNoted) fs.rmSync(decisionsOffNote(absRoot), { force: true });
+  };
+}
+
 /** Record the tidy answer (`layout.tidy`: ask, auto or off) in the project's config. */
 export function updateLayoutSettings(root: string, settings: { tidy: LayoutTidy }): LayoutTidy {
   if (!LAYOUT_TIDY_VALUES.includes(settings.tidy)) {
@@ -381,17 +490,40 @@ export function updateNotesDir(root: string, folder: string): string | undefined
   );
 }
 
+/**
+ * Change a project's review settings (people do, on the Settings page or in the config). Allowing
+ * agents takes those entries out of the settings that `removing` names, each as `readDecisionRule`
+ * says it is `inTheWay` and as the person was told: one they were not told of stays, and agents
+ * then still decide nothing. All else in the file stays as and where it is.
+ */
 export function updateReviewSettings(
   root: string,
   settings: Partial<ReviewSettings>,
+  { removing = [] }: { removing?: readonly string[] } = {},
 ): ReviewSettings {
   const absRoot = path.resolve(root);
   return withEventLock(
     absRoot,
     () => {
-      const config = ensureProjectIdentity(absRoot);
-      const earlier = isObject(config.review) ? config.review : {};
-      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...earlier, ...settings };
+      const config = ensureProjectIdentity(absRoot) as unknown as Record<string, unknown>;
+      const going =
+        settings.delegatedDecisions === 'allowed'
+          ? ruleDoubts(config).alike.filter(({ shown }) => removing.includes(shown))
+          : [];
+      const without = (group: Record<string, unknown>, inReview: boolean) =>
+        Object.fromEntries(
+          Object.entries(group).filter(
+            ([name]) => !going.some((each) => each.inReview === inReview && each.name === name),
+          ),
+        );
+      const review = isObject(config.review) ? without(config.review, true) : {};
+      const next = {
+        ...review,
+        delegatedDecisions:
+          settings.delegatedDecisions ??
+          (review.delegatedDecisions as ReviewSettings['delegatedDecisions'] | undefined) ??
+          DEFAULT_REVIEW.delegatedDecisions,
+      };
       if (next.delegatedDecisions !== 'allowed' && next.delegatedDecisions !== 'off') {
         throw new ProjectError(
           'invalid_config',
@@ -401,10 +533,10 @@ export function updateReviewSettings(
         );
       }
       writeConfigAtomic(path.join(absRoot, 'palimtex', 'config.json'), {
-        ...config,
+        ...without(config, false),
         review: next,
-      });
-      noteDecisionRule(absRoot, next.delegatedDecisions);
+      } as unknown as PalimtexConfig);
+      noteDecisionRule(absRoot, next.delegatedDecisions, 'person');
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
@@ -1102,6 +1234,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
+  if (config.review) noteDecisionRule(absDir, 'off', 'made-again');
   // With every rule from the start: one missing later was lost.
   const complete = ensureProjectIdentity(absDir);
   const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;

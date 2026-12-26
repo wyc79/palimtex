@@ -9,6 +9,7 @@ import {
   type ReferenceRow,
   acceptRevisions,
   checkCitedQuote,
+  checkRevisionsAgainstDisk,
   confirmReference,
   createCommentQuoting,
   discoverProjectBibliography,
@@ -855,6 +856,37 @@ describe('reading a reference', () => {
       { key: 'lanterns', page: 2, words: 'lanterns made no difference' },
     );
     expect(anchor.historical.quote).toBe('Hello.');
+  });
+
+  it('made while an editor holds the file with other text, it is on its words once that is saved', async () => {
+    const file = path.join(paper, 'main.tex');
+    const SENTENCE = 'Lamps helped \\cite{lanterns} in every room.';
+    const text = fs.readFileSync(file, 'utf8').replace('Hello.', `Hello.\n${SENTENCE}`);
+    fs.writeFileSync(file, text);
+    // Typed there and not saved: a line above, and the same first words again.
+    const typed = text.replace('Hello.', 'Hello. Lamps helped in none.\n\nMore words above.');
+    const note = path.join(paper, 'palimtex', 'state', 'editor-buffers.json');
+    fs.mkdirSync(path.dirname(note), { recursive: true });
+    fs.writeFileSync(note, JSON.stringify({ buffers: { 'main.tex': { isDirty: true } } }));
+    const from = text.indexOf('Lamps helped');
+    const { commentId } = await createCommentQuoting(
+      paper,
+      { kind: 'agent', name: 'Test agent' },
+      () => ({ body: 'Hm.', anchor: { relPath: 'main.tex', from, to: from + SENTENCE.length } }),
+      { key: 'lanterns', page: 2, words: 'lanterns made no difference' },
+    );
+    const on = () => {
+      const { from: start, to: end } =
+        readCurrentState(paper).comments.get(commentId)!.anchor.current;
+      return [start, fs.readFileSync(file, 'utf8').slice(start, end)];
+    };
+    expect(on()).toEqual([from, SENTENCE]);
+    // Another look at the paper moves nothing before the save.
+    expect(checkRevisionsAgainstDisk(paper)).not.toHaveProperty('followedCommentIds');
+    fs.writeFileSync(file, typed);
+    fs.rmSync(note);
+    checkRevisionsAgainstDisk(paper);
+    expect(on()).toEqual([typed.indexOf(SENTENCE), SENTENCE]);
   });
 
   it('keeps such a comment on its sentence while another citation format waits there, and once it is accepted', async () => {

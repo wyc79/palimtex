@@ -24,7 +24,7 @@ import {
 const READS = new Set([
   ...['comments list', 'comments get', 'comments thread', 'requests show'],
   ...['revisions list', 'revisions show', 'batch show', 'session status'],
-  ...['history get', 'context', 'verify', 'pdf info', 'pdf context'],
+  ...['history get', 'context', 'verify', 'pdf info', 'pdf context', 'kept-texts show'],
 ]);
 /** Arguments, and options, that are the number of a comment, a suggestion and the like. */
 const ARGUMENTS = new Set(['id', 'ids', 'revisionId', 'buildId']);
