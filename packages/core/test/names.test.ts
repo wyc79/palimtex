@@ -455,6 +455,32 @@ describe('a folder that a co-author wrote in with this version, merged', () => {
     return root;
   }
 
+  it('two computers that merge it write the same file, whatever either has not recorded yet', () => {
+    on('desk');
+    const root = paper();
+    const inner = path.join(root, 'papers', 'harbour');
+    fs.cpSync(paper(), inner, { recursive: true });
+    suggest(inner, 'noon', 'midday', person('annb'));
+    comment(inner, 'By 0.1.', person('annb'));
+    asMadeBy01(inner, 'single');
+    const there = copyOf(root);
+    fs.cpSync(inner, path.join(there, 'papers', 'harbour'), { recursive: true });
+    const [here, other] = [root, there].map((folder) => {
+      // Read here, what 0.1 wrote is by “Ann Berg”: that is this computer's reading only.
+      if (folder === root) on('desk', 'Ann Berg');
+      else on('laptop', 'Ben');
+      if (folder === root) {
+        expect(authors(path.join(root, 'papers', 'harbour'))).toEqual({ 'By 0.1.': 'Ann Berg' });
+      }
+      expect(consolidateNestedPalimtex(folder, { actor: me(folder) }).refused).toEqual([]);
+      const entries = Object.values(written(folder)).flatMap((text) => text.split('\n'));
+      return entries.filter((entry) => entry.includes('"origin"'));
+    });
+    expect(here).toHaveLength(3);
+    expect(here).toEqual(other);
+    expect(here!.join()).toContain('"annb"');
+  });
+
   it.each([undefined, 'a folder in between'] as const)(
     'nothing of theirs is mine, now or after my next entry (through: %s)',
     (through) => {
@@ -730,126 +756,140 @@ describe('two computers in one paper', () => {
     ]) as never;
   }
 
-  it('every entry of both is there after either changes its name, and back again; each is still whose it was', () => {
-    const root = paper();
-    const there = copyOf(root);
-    on('desk', 'Ann');
-    const asked = comment(root, 'Which boats?');
-    const change = suggest(root, 'noon', 'midday');
-    const rain = suggest(root, 'Rain falls', 'Rain stops');
-    const noted = noteRevision(root, me(root), rain, 'It is dry by then.');
-    exchange(root, there);
-    on('laptop', 'Ann');
-    chooseNameHere(there, 'Ann 2');
-    const { revisionId: reworded } = amendPendingRevision(there, me(there), noted.revisionId, {
-      sourceOps: [{ ...noted.sourceOps[0]!, replacement: 'Rain often stops' }],
-    }).revision;
-    replyComment(there, me(there), asked, 'The red ones.');
-    const theirs = comment(there, 'And the nets?');
-    rejectRevision(there, me(there), change, 'It is later than that.');
-    const later = suggest(there, 'dusk', 'nightfall');
-    exchange(root, there);
-    const [reply] = readCurrentState(root).comments.get(asked)!.replies;
-    const madeOn = {
-      desk: [
-        ...[asked, change, rain, `${rain} superseded`],
-        ...[noted.revisionId, `${noted.revisionId} note`],
-        ...[`${reworded} words 0`, `${reworded} note`],
-      ],
-      laptop: [
-        ...[`${asked} ${reply!.replyId}`, `${change} rejected`, theirs, later],
-        ...[`${noted.revisionId} superseded`, reworded, `${reworded} words 1`],
-      ],
-    };
-    const code = (id: string) => idNamePartOf(id);
-    const [desk, laptop] = [code(asked), code(theirs)];
-    /** Everything is still of the computer it was made on, also as either of the two sees it. */
-    const checkWhose = (names: { desk: string; laptop: string }) => {
-      for (const [folder, computer] of [
-        [root, 'desk'],
-        [there, 'laptop'],
+  it.each([
+    ['begun with this version', false],
+    ['with entries of 0.1, which each reads in its own way', true],
+  ])(
+    'every entry of both is there after either changes its name, and back again; each is still whose it was (%s)',
+    (_paper, hasOld) => {
+      const root = paper();
+      const byOld = hasOld ? comment(root, 'By 0.1.', person('annb')) : '';
+      const old = hasOld ? [asMadeBy01(root, 'per-user')(byOld)] : [];
+      const there = copyOf(root);
+      on('desk', 'Ann');
+      const asked = comment(root, 'Which boats?');
+      const change = suggest(root, 'noon', 'midday');
+      const rain = suggest(root, 'Rain falls', 'Rain stops');
+      const noted = noteRevision(root, me(root), rain, 'It is dry by then.');
+      exchange(root, there);
+      on('laptop', 'Ann');
+      chooseNameHere(there, 'Ann 2');
+      const { revisionId: reworded } = amendPendingRevision(there, me(there), noted.revisionId, {
+        sourceOps: [{ ...noted.sourceOps[0]!, replacement: 'Rain often stops' }],
+      }).revision;
+      replyComment(there, me(there), asked, 'The red ones.');
+      const theirs = comment(there, 'And the nets?');
+      rejectRevision(there, me(there), change, 'It is later than that.');
+      const later = suggest(there, 'dusk', 'nightfall');
+      exchange(root, there);
+      const [reply] = readCurrentState(root).comments.get(asked)!.replies;
+      const madeOn = {
+        desk: [
+          ...[...old, asked, change, rain, `${rain} superseded`],
+          ...[noted.revisionId, `${noted.revisionId} note`],
+          ...[`${reworded} words 0`, `${reworded} note`],
+        ],
+        laptop: [
+          ...[`${asked} ${reply!.replyId}`, `${change} rejected`, theirs, later],
+          ...[`${noted.revisionId} superseded`, reworded, `${reworded} words 1`],
+        ],
+      };
+      const code = (id: string) => idNamePartOf(id);
+      const [desk, laptop] = [code(asked), code(theirs)];
+      /** Everything is still of the computer it was made on, also as either of the two sees it. */
+      const checkWhose = (names: { desk: string; laptop: string }) => {
+        for (const [folder, computer] of [
+          [root, 'desk'],
+          [there, 'laptop'],
+        ] as const) {
+          on(computer);
+          expect(whose(folder)).toEqual(
+            Object.fromEntries([
+              ...madeOn.desk.map((id) => [id, [desk, names.desk, computer === 'desk']]),
+              ...madeOn.laptop.map((id) => [id, [laptop, names.laptop, computer === 'laptop']]),
+            ]),
+          );
+        }
+      };
+      checkWhose({ desk: 'Ann', laptop: 'Ann 2' });
+
+      const entries = (folder: string) =>
+        readEvents(folder).files.flatMap(({ entries: all }) =>
+          all.filter(({ type }) => type !== 'writer.named').map(({ hash }) => hash),
+        );
+      const counted = (folder: string) => {
+        const { comments, revisions } = readCurrentState(folder);
+        // Each is shown once, as it is read here.
+        const shown = readEvents(folder).events.filter(({ type }) => type !== 'writer.named');
+        expect(shown.map(({ hash }) => hash).sort()).toEqual(entries(folder).sort());
+        return {
+          entries: entries(folder).sort(),
+          comments: [...comments.values()].map(({ body }) => body).sort(),
+          replies: [...comments.values()].flatMap(({ replies }) => replies.map(({ body }) => body)),
+          suggestions: [...revisions.values()].map((r) => [
+            r.explanation,
+            r.status,
+            r.decision?.reason,
+          ]),
+        };
+      };
+      const all = counted(root);
+      expect(all).toMatchObject({
+        comments: ['And the nets?', ...(hasOld ? ['By 0.1.'] : []), 'Which boats?'],
+        replies: ['The red ones.'],
+        suggestions: [
+          ['midday', 'rejected', 'It is later than that.'],
+          ['Rain stops', 'superseded', 'Said what it is for'],
+          ['It is dry by then.', 'superseded', 'Amended pending proposal'],
+          ['It is dry by then.', 'pending', undefined],
+          ['nightfall', 'pending', undefined],
+        ],
+      });
+      let before = written(root);
+      const names = { desk: 'Ann', laptop: 'Ann 2' };
+      for (const [computer, folder, name] of [
+        ['desk', root, 'Ann Berg'],
+        ['laptop', there, 'Ann'],
+        ['desk', root, 'Berg'],
+        ['laptop', there, 'Ann Berg'],
+        ['laptop', there, 'Ann 2'],
+        ['desk', root, 'Ann'],
       ] as const) {
         on(computer);
-        expect(whose(folder)).toEqual(
-          Object.fromEntries([
-            ...madeOn.desk.map((id) => [id, [desk, names.desk, computer === 'desk']]),
-            ...madeOn.laptop.map((id) => [id, [laptop, names.laptop, computer === 'laptop']]),
-          ]),
-        );
+        changeDisplayName(folder, name);
+        exchange(root, there);
+        names[computer] = name;
+        checkWhose(names);
+        for (const each of [root, there]) expect(counted(each)).toEqual(all);
+        // Every byte that was there still is.
+        const after = written(root);
+        for (const [file, text] of Object.entries(before)) {
+          expect(after[file]!.startsWith(text)).toBe(true);
+        }
+        before = after;
       }
-    };
-    checkWhose({ desk: 'Ann', laptop: 'Ann 2' });
+      expect(authors(root)).toEqual({
+        ...{ 'Which boats?': 'Ann', 'And the nets?': 'Ann 2' },
+        ...(hasOld ? { 'By 0.1.': 'Ann' } : {}),
+      });
 
-    const entries = (folder: string) =>
-      readEvents(folder).files.flatMap(({ entries: all }) =>
-        all.filter(({ type }) => type !== 'writer.named').map(({ hash }) => hash),
-      );
-    const counted = (folder: string) => {
-      const { comments, revisions } = readCurrentState(folder);
-      return {
-        entries: entries(folder).sort(),
-        comments: [...comments.values()].map(({ body }) => body).sort(),
-        replies: [...comments.values()].flatMap(({ replies }) => replies.map(({ body }) => body)),
-        suggestions: [...revisions.values()].map((r) => [
-          r.explanation,
-          r.status,
-          r.decision?.reason,
-        ]),
-      };
-    };
-    const all = counted(root);
-    expect(all).toMatchObject({
-      comments: ['And the nets?', 'Which boats?'],
-      replies: ['The red ones.'],
-      suggestions: [
-        ['midday', 'rejected', 'It is later than that.'],
-        ['Rain stops', 'superseded', 'Said what it is for'],
-        ['It is dry by then.', 'superseded', 'Amended pending proposal'],
-        ['It is dry by then.', 'pending', undefined],
-        ['nightfall', 'pending', undefined],
-      ],
-    });
-    let before = written(root);
-    const names = { desk: 'Ann', laptop: 'Ann 2' };
-    for (const [computer, folder, name] of [
-      ['desk', root, 'Ann Berg'],
-      ['laptop', there, 'Ann'],
-      ['desk', root, 'Berg'],
-      ['laptop', there, 'Ann Berg'],
-      ['laptop', there, 'Ann 2'],
-      ['desk', root, 'Ann'],
-    ] as const) {
-      on(computer);
-      changeDisplayName(folder, name);
+      // From a clash: both take one name before they see each other's, then one takes another.
+      for (const [computer, folder] of [
+        ['desk', root],
+        ['laptop', there],
+      ] as const) {
+        on(computer);
+        changeDisplayName(folder, 'Rowan');
+      }
       exchange(root, there);
-      names[computer] = name;
-      checkWhose(names);
+      checkWhose({ desk: `Rowan (${desk})`, laptop: `Rowan (${laptop})` });
+      on('laptop');
+      chooseNameHere(there, 'Rowan 2');
+      exchange(root, there);
+      checkWhose({ desk: 'Rowan', laptop: 'Rowan 2' });
       for (const each of [root, there]) expect(counted(each)).toEqual(all);
-      // Every byte that was there still is.
-      const after = written(root);
-      for (const [file, text] of Object.entries(before)) {
-        expect(after[file]!.startsWith(text)).toBe(true);
-      }
-      before = after;
-    }
-    expect(authors(root)).toEqual({ 'Which boats?': 'Ann', 'And the nets?': 'Ann 2' });
-
-    // From a clash: both take one name before they see each other's, then one takes another.
-    for (const [computer, folder] of [
-      ['desk', root],
-      ['laptop', there],
-    ] as const) {
-      on(computer);
-      changeDisplayName(folder, 'Rowan');
-    }
-    exchange(root, there);
-    checkWhose({ desk: `Rowan (${desk})`, laptop: `Rowan (${laptop})` });
-    on('laptop');
-    chooseNameHere(there, 'Rowan 2');
-    exchange(root, there);
-    checkWhose({ desk: 'Rowan', laptop: 'Rowan 2' });
-    for (const each of [root, there]) expect(counted(each)).toEqual(all);
-  });
+    },
+  );
 });
 
 describe('who wrote a part of a suggestion, and its note', () => {
