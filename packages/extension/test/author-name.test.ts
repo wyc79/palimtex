@@ -11,6 +11,7 @@ import {
   MACHINE_DIR_ENV,
   createComment,
   displayName,
+  earlierNames,
   initProject,
   readCurrentState,
   setDisplayName,
@@ -75,6 +76,18 @@ describe('the person’s name', () => {
     takeOverAuthorName();
     expect(authorIn()).toEqual({ kind: 'human', name: 'Ann' });
     delete vscodeState.settings['authorName'];
+  });
+
+  it('is not taken from a folder’s shared settings: a co-author’s came with the folder', () => {
+    const settings = vscode.workspace.getConfiguration('palimtex');
+    vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
+      ...settings,
+      get: () => 'Co-author',
+      inspect: () => ({ key: 'authorName', workspaceValue: 'Co-author' }),
+    } as never);
+    takeOverAuthorName();
+    expect(displayName()).toBeUndefined();
+    expect(earlierNames()).not.toContain('Co-author');
   });
 
   it('taken by another computer: asked for before the first entry, a free one offered', async () => {

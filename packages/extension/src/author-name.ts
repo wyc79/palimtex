@@ -29,10 +29,13 @@ export const authorIn = (projectRoot?: string): EventActor => ({
 
 /**
  * The name set in `palimtex.authorName` before 0.2 is taken over as the display name where none
- * was set since. It is remembered in any case: what version 0.1 wrote here has it.
+ * was set since. It is remembered in any case: what version 0.1 wrote here has it. Only from this
+ * computer's own settings: a folder's come with it from a co-author, and have their name.
  */
 export function takeOverAuthorName(): void {
-  const before = vscode.workspace.getConfiguration('palimtex').get<string>('authorName', '');
+  const { globalValue } =
+    vscode.workspace.getConfiguration('palimtex').inspect<string>('authorName') ?? {};
+  const before = typeof globalValue === 'string' ? globalValue : '';
   if (!before.trim()) return;
   try {
     rememberEarlierNames(before);
