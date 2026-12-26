@@ -356,6 +356,25 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
     expect(whose(view.undo().undo().stored())).toEqual([agents]);
   });
 
+  it('v1: also when Enter twice ends a list in the middle, before a figure with one in its caption', () => {
+    const view = new Suggesting(PAPER).arrives(['small', 'tiny']).arrives(['round', 'flat']);
+    view.arrives(['one person', 'nobody at all']).arrives(['red', 'blue']);
+    const agents = whose(view);
+    // The places a random run found it with.
+    view.anywhere(336438145, 0).enter();
+    view.anywhere(187662307, 0).paste('One', 'two');
+    view.anywhere(1765819663, 0).enter().anywhere(0, 0).type('x y');
+    expect(view.paragraphs.slice(4, 8)).toEqual([
+      'One tiny cup',
+      'Two large pots',
+      '',
+      'Three flat lids',
+    ]);
+    expect(whose(view.stored()).slice(0, 4)).toEqual(agents);
+    for (let i = 0; i < 4; i++) view.undo();
+    expect(whose(view.stored())).toEqual(agents);
+  });
+
   it('v4: two agents’ words in one change of the person are each the agent’s again after ⌘Z', () => {
     const view = new Suggesting(PAPER).arrives(['slow', 'fast']).arrives(['noon', 'dusk']);
     view.across('fast', 'dusk').type('X').stored();

@@ -265,7 +265,10 @@ export class SuggestedText {
     const read = () => {
       const ops = group.map(({ run }) => run.op);
       const key = ops.map(keyOf).join('\n');
-      if (ops.length > 0 && !this.apart.has(key)) this.apart.set(key, this.tellApart(doc, ops));
+      if (ops.length > 0 && !this.apart.has(key)) {
+        const alone = runs.filter((one) => !group.includes(one)).map(({ run }) => run.op);
+        this.apart.set(key, this.tellApart(doc, ops, alone));
+      }
       const all = this.apart.get(key);
       if (all) group.forEach((one, i) => (one.ops = i === 0 ? all : []));
       group = [];
@@ -287,9 +290,13 @@ export class SuggestedText {
   /**
    * A change of whole blocks has every suggestion there in it. One whose words nobody touched stays
    * as it is, whose it is (KF D143): the change is read from the page without it, and each side of
-   * it by itself. Undefined when there is none.
+   * it by itself. Undefined when there is none. `alone`: the other changes, each by itself already.
    */
-  private tellApart(doc: PMNode, ops: readonly SourceOp[]): readonly SourceOp[] | undefined {
+  private tellApart(
+    doc: PMNode,
+    ops: readonly SourceOp[],
+    alone: readonly SourceOp[],
+  ): readonly SourceOp[] | undefined {
     const isStored = (op: SourceOp) =>
       this.stored().some((rev) => this.opsOf(rev).some((one) => isSameEdit(one, op)));
     if (ops.every(isStored)) return undefined;
@@ -331,12 +338,9 @@ export class SuggestedText {
         untouched = untouched.filter((one) => !touched.includes(one));
         continue;
       }
-      // Another change of the same blocks is one by itself already.
-      const isOther = (one: SourceOp) =>
-        read.some(({ op, isOfBlocks }) => !isOfBlocks && isSameEdit(op, one));
-      const all = [...sides.filter((one) => !isOther(one)), ...opsOf(inIt)].sort(
-        (a, b) => a.from - b.from || a.to - b.to,
-      );
+      const all = [...sides, ...opsOf(inIt)]
+        .filter((one) => !alone.some((other) => isSameEdit(one, other)))
+        .sort((a, b) => a.from - b.from || a.to - b.to);
       return this.sayTheSame(ops, all) ? all : undefined;
     }
     return undefined;
