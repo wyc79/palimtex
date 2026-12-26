@@ -254,6 +254,8 @@ describe('a whole file suggested before and accepted now', () => {
 describe('the rule itself', () => {
   /** How every PNG begins: its sign, and the length and name of its first part. */
   const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  /** The sign for a lost letter as UTF-16 has it, in either order. */
+  const SIGNS = [Buffer.from([0xff, 0xfd]), Buffer.from([0xfd, 0xff])];
   // No document there to read any of them.
   const nowhere = path.join(os.tmpdir(), 'palimtex-enc-nowhere');
   const kept = (file: string, before: Buffer | undefined, after: Buffer): boolean => {
@@ -293,11 +295,13 @@ describe('the rule itself', () => {
         words,
         save,
         (before, picture, pixels, text, to) => {
-          // Random bytes that happen to be proper text are no picture.
+          // Random bytes that happen to be proper text are no picture; and of a few that hold the
+          // sign as UTF-16 has it nobody can tell (see the last test but one).
           const isText = savedAsUtf8(picture).equals(picture);
-          if (!isText) expect(kept('photo.png', before, picture)).toBe(true);
-          // Nor when two bytes of it are the sign as UTF-16 has it.
-          const holds = Buffer.concat([PNG, Buffer.from([0xff, 0xfd, 0xfd, 0xff]), pixels]);
+          const holdsSign = SIGNS.some((sign) => picture.includes(sign));
+          if (!isText && !holdsSign) expect(kept('photo.png', before, picture)).toBe(true);
+          // A picture as long as one is taken with the sign in it, in either order.
+          const holds = Buffer.concat([PNG, ...SIGNS, pixels]);
           expect(kept('photo.png', before, holds)).toBe(true);
           expect(kept('photo.png', before, to(text))).toBe(true);
           expect(kept('new.csv', undefined, to(text))).toBe(true);
@@ -307,6 +311,33 @@ describe('the rule itself', () => {
       ),
       { numRuns: 300 },
     );
+  });
+
+  it('never refuses a few bytes that are the sign alone, a file filled with zeros, or numbers', () => {
+    const signs = Buffer.concat(SIGNS);
+    const numbers = (list: number[]) => Buffer.from(new Int16Array(list).buffer);
+    for (const [what, now] of Object.entries({
+      // Both found by the property above: with seed -324257791, and when it made that smaller.
+      'three bytes': Buffer.from([0xff, 0xfd, 0xe9]),
+      'a picture of zeros': Buffer.concat([PNG, signs, Buffer.alloc(199), Buffer.from([1, 0])]),
+      'one number': numbers([-3]),
+      'zeros and the sign': Buffer.concat([Buffer.alloc(400), signs, Buffer.alloc(400)]),
+      'mostly zeros': numbers([
+        ...Array<number>(60).fill(0),
+        65,
+        -3,
+        66,
+        ...Array<number>(9).fill(0),
+      ]),
+      'only zeros': Buffer.alloc(400),
+      nothing: Buffer.alloc(0),
+      'a table of numbers': numbers(
+        Array.from({ length: 200 }, (_, i) => ((i * 7919) % 2001) - 1003),
+      ),
+    })) {
+      expect(kept('photo.png', undefined, now), what).toBe(true);
+      expect(kept('counts.dat', undefined, now), what).toBe(true);
+    }
   });
 
   it('counts the signs a UTF-16 file already has, and finds them past a long beginning', () => {
@@ -341,8 +372,9 @@ describe('the rule itself', () => {
 
   it('cannot tell everything: what it takes though letters are lost, and refuses though none is', () => {
     const [, bare] = UTF16_FORMS;
-    // UTF-16 without a mark, mostly of other letters and without one plain letter, space or line end.
+    // UTF-16 without a mark and without one plain letter, space or line end.
     expect(kept('data.csv', undefined, encodeUtf16('灯笼研究\uFFFD', bare))).toBe(true);
+    expect(kept('data.csv', encodeAs('latin1', 'é'), encodeUtf16('\uFFFD', bare))).toBe(true);
     // Numbers of two bytes each, -3 among them, most of which could be plain letters.
     const numbers = (list: number[]) => Buffer.from(new Int16Array(list).buffer);
     expect(kept('counts.dat', undefined, numbers([65, -3, 66, 3]))).toBe(false);

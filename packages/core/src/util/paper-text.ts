@@ -42,41 +42,39 @@ function utf16Text(bytes: Buffer, order: ByteOrder): string {
 const NOT_IN_TEXT_RE = /(?![\0\t\n\v\f\r])[\p{Cc}\p{Co}\p{Cs}\p{Cn}]/u;
 const LOOKED_AT = 8192;
 
-/**
- * Whether bytes without a mark plainly are UTF-16 text in this order: every two of them are a
- * character a text can have, and one at least is plain ASCII, as a space or a line end is. The
- * numbers and pixels of other files soon are none; those of a few bytes can be taken for text.
- */
-function isUtf16Text(bytes: Buffer, order: ByteOrder): boolean {
+function isAllText(bytes: Buffer, order: ByteOrder): boolean {
   const highByte = order === 'big' ? 0 : 1;
-  let ascii = false;
   for (let at = 0; at < bytes.length;) {
     let end = Math.min(at + LOOKED_AT, bytes.length);
     // Not between the two halves of one character.
     if (end < bytes.length && bytes[end - 2 + highByte]! >> 2 === 0xd8 >> 2) end -= 2;
-    const text = utf16Text(bytes.subarray(at, end), order);
-    if (NOT_IN_TEXT_RE.test(text)) return false;
-    ascii ||= /[\t\n\r -~]/.test(text);
+    if (NOT_IN_TEXT_RE.test(utf16Text(bytes.subarray(at, end), order))) return false;
     at = end;
   }
-  return ascii;
+  return true;
 }
 
 /**
- * Or most of them are plain ASCII or the sign for a letter that was lost: what a program leaves
- * that read a picture, or a UTF-16 text, as UTF-8, a few control characters among them. The zeros
- * such a UTF-16 text is left with are half of it at most.
+ * Whether bytes without a mark plainly are UTF-16 text in this order. One pair at least is a plain
+ * letter, a space or a line end: a few bytes that are the sign alone may be anything. Zeros are half
+ * of it at most, as in a UTF-16 text that was read as UTF-8: a file filled with zeros is no text.
+ * And either every pair is a character a text can have, or most are plain letters or the sign, as
+ * when a program read a picture as UTF-8 and left control characters among them. The numbers and
+ * pixels of other files soon are neither; those of a few bytes can be taken for text.
  */
-function isMostlyPlain(bytes: Buffer, order: ByteOrder): boolean {
-  let [plain, zeros] = [0, 0];
+function isUtf16Text(bytes: Buffer, order: ByteOrder): boolean {
+  let [letters, signs, zeros] = [0, 0, 0];
   for (let at = 0; at < bytes.length; at += 2) {
     const pair = order === 'big' ? bytes.readUInt16BE(at) : bytes.readUInt16LE(at);
     if (pair === 0) zeros += 1;
-    else if ((pair >= 0x20 && pair < 0x7f) || pair === SIGN) plain += 1;
-    else if (pair === 0x09 || pair === 0x0a || pair === 0x0d) plain += 1;
+    else if (pair === SIGN) signs += 1;
+    else if ((pair >= 0x20 && pair < 0x7f) || pair === 0x09 || pair === 0x0a || pair === 0x0d) {
+      letters += 1;
+    }
   }
-  const others = bytes.length / 2 - zeros - plain;
-  return plain > others && zeros <= plain + others;
+  const pairs = bytes.length / 2;
+  if (letters === 0 || zeros > pairs / 2) return false;
+  return letters + signs > pairs - zeros - letters - signs || isAllText(bytes, order);
 }
 
 const UNREAD_UTF8 = Buffer.from(UNREAD, 'utf8');
@@ -100,9 +98,7 @@ function unreadInUtf16(bytes: Buffer): number {
   const counts = (['little', 'big'] as const).map((order) => {
     const count = countOf(pairs, UNREAD_UTF16[order], 2);
     const isThis =
-      marked.little || marked.big
-        ? marked[order]
-        : count > 0 && (isUtf16Text(pairs, order) || isMostlyPlain(pairs, order));
+      marked.little || marked.big ? marked[order] : count > 0 && isUtf16Text(pairs, order);
     return isThis ? count : 0;
   });
   return Math.max(...counts);
