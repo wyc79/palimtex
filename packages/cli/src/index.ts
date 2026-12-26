@@ -131,6 +131,12 @@ import {
   placeComments,
   proposeRevisions,
   readCurrentState,
+  KEPT_TEXT_WORDS,
+  type KeptText,
+  keptTextDiff,
+  listKeptTexts,
+  putKeptTextBack,
+  readKeptText,
   readEvents,
   recoverIncompleteTransaction,
   recoverRenderFolderMove,
@@ -2649,6 +2655,67 @@ export function createProgram(): Command {
         });
       }),
     );
+
+  // 12d. kept-texts
+  const keptCmd = program
+    .command('kept-texts')
+    .description(
+      'Kept texts: a text of one file that the file did not get (another program changed it under unsaved words) or that made room for another one',
+    );
+  const asListed = ({ from, ...kept }: KeptText) => ({
+    ...kept,
+    ...(from ? { whose: KEPT_TEXT_WORDS[from] } : {}),
+  });
+  keptCmd
+    .command('list')
+    .description('List the kept texts, newest first: which file, whose text, when')
+    .option('--file <relPath>', 'Only those of this file (project-relative)')
+    .action((opts: { file?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const file = opts.file === undefined ? {} : { file: normalizeProjectPath(root, opts.file) };
+        return { keptTexts: listKeptTexts(root, file).map(asListed) };
+      }),
+    );
+  keptCmd
+    .command('show <id>')
+    .description('Print one kept text, by its ID or name; changes nothing')
+    .option(
+      '--diff',
+      'What putting it back would change in the file as it is now, line by line',
+      false,
+    )
+    .action((id: string, opts: { diff: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const kept = readKeptText(root, id);
+        const { bytes, ...listed } = kept;
+        if (!opts.diff) return { ...asListed(listed), text: decodePaperText(bytes).text };
+        const diff = keptTextDiff(root, kept);
+        if (diff === undefined) {
+          throw new CliError('FILE_NOT_THERE', `There is no ${kept.file} in the paper now.`);
+        }
+        return { ...asListed(listed), diff };
+      }),
+    );
+  decisionOptions(
+    keptCmd
+      .command('put-back <id>')
+      .description(
+        "Put a kept text back into its file, the text it replaces kept first: a person's (--human-confirm), or an agent's on the person's quoted instruction",
+      )
+      .option('--human-confirm', "The person's own confirmation", false),
+  ).action((id: string, opts: DecisionCommandOptions) =>
+    runAsyncAction(async () => {
+      const actor = decisionActor(
+        opts,
+        'Refusing to change the file unguarded: pass --human-confirm to put the text back (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
+      );
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      const { file, putBack, replaced } = await putKeptTextBack(root, actor, id);
+      return { file, putBack: asListed(putBack), replaced: asListed(replaced) };
+    }),
+  );
 
   // 13. pdf
   const pdfCmd = program.command('pdf').description('PDF annotation import and inspection');

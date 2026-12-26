@@ -7,7 +7,14 @@ import type { EventActor } from '../events/index.js';
 import type { DelegatedDecisionRule } from '../project/index.js';
 import type { RevisionDecision } from './types.js';
 
-export type DecisionAction = 'accept' | 'reject' | 'close';
+export type DecisionAction = 'accept' | 'reject' | 'close' | 'put-back';
+
+const DECIDES: Record<DecisionAction, string> = {
+  accept: 'accept suggestions',
+  reject: 'reject suggestions',
+  close: 'close suggestions',
+  'put-back': 'put a kept text back into its file',
+};
 
 /** An agent acting on a person's request: the person named, their words quoted. */
 export function isDelegatedActor(actor: EventActor): boolean {
@@ -28,7 +35,7 @@ export function decisionActorProblem(
   actor: EventActor,
   action: DecisionAction,
 ): { code: string; message: string } | undefined {
-  const verb = action === 'close' ? 'close suggestions' : `${action} suggestions`;
+  const verb = DECIDES[action];
   if (actor.kind === 'human') {
     return actor.onBehalfOf !== undefined || actor.instruction !== undefined
       ? {

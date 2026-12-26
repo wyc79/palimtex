@@ -1,0 +1,345 @@
+/**
+ * A kept text of one file: named, listed, read and put back (0.2). The desktop app keeps one when
+ * another program changed a file under unsaved words; what it does with one is in the app's tests.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  addCheckpoint,
+  deleteCheckpoint,
+  initProject,
+  keepFileText,
+  keptTextName,
+  listCheckpoints,
+  listKeptTexts,
+  makeOp,
+  proposeRevisions,
+  putKeptTextBack,
+  readCurrentState,
+  readEvents,
+  readKeptText,
+  renameCheckpoint,
+  setProjectRoots,
+  updateReviewSettings,
+  type EventActor,
+  type KeptTextFrom,
+} from '@palimtex/core';
+
+const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
+const SYSTEM: EventActor = { kind: 'system', name: 'palimtex' };
+const PERSON: EventActor = { kind: 'human', name: 'mira' };
+const ON_REQUEST: EventActor = {
+  kind: 'agent',
+  name: 'helper-agent',
+  onBehalfOf: 'mira',
+  instruction: 'put my own words back',
+};
+const INTRO = 'src/sections/introduction.tex';
+const REFS = 'src/refs.bib';
+const tempDirs: string[] = [];
+
+/** A local time on a day of November 2026: names say the local day and time. */
+const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute);
+
+function paper(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kept-'));
+  tempDirs.push(dir);
+  fs.cpSync(FIXTURE, dir, { recursive: true });
+  initProject(dir, { rootTex: 'src/article.tex' });
+  setProjectRoots(dir, [
+    { path: 'src/article.tex', role: 'main' },
+    { path: 'src/supplement.tex', role: 'supplement' },
+  ]);
+  return dir;
+}
+
+async function keep(
+  dir: string,
+  file: string,
+  text: string | Buffer,
+  from: KeptTextFrom = 'other-program',
+  now = at(20, 9, 5),
+): Promise<string> {
+  const kept = await keepFileText(dir, SYSTEM, {
+    file: path.join(dir, file),
+    data: Buffer.from(text as string),
+    name: keptTextName(file, from, now),
+    now,
+  });
+  return kept!.checkpointId;
+}
+
+const bytesOf = (dir: string, file: string) => fs.readFileSync(path.join(dir, file));
+const textOf = (dir: string, file: string) => bytesOf(dir, file).toString('utf8');
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('the texts kept with a paper are listed', () => {
+  it('each by its file, whose text it is and when, newest first; checkpoints of the paper are not', async () => {
+    const dir = paper();
+    await keep(dir, INTRO, 'Theirs.\n', 'other-program', at(20, 9, 5));
+    await keep(dir, INTRO, 'Mine.\n', 'typed', at(21, 10, 30));
+    await keep(dir, REFS, '@misc{a}\n', 'replaced', at(22, 11));
+    addCheckpoint(dir, PERSON, { name: 'Sent', now: at(23, 12) });
+    expect(listKeptTexts(dir).map(({ file, from, name }) => [file, from, name])).toEqual([
+      [REFS, 'replaced', 'refs.bib as it was before a kept text was put back, 2026-11-22 11:00'],
+      [INTRO, 'typed', 'introduction.tex as typed here, not saved, 2026-11-21 10:30'],
+      [INTRO, 'other-program', 'introduction.tex as another program wrote it, 2026-11-20 09:05'],
+    ]);
+    const [newest, ...others] = listKeptTexts(dir, { file: INTRO });
+    expect(newest).toMatchObject({
+      keptAt: at(21, 10, 30).toISOString(),
+      documents: ['src/article.tex'],
+    });
+    expect(others).toHaveLength(1);
+  });
+
+  it('whose it is stays known when the person renames it or two are kept in one minute; a deleted one is gone', async () => {
+    const dir = paper();
+    const first = await keep(dir, INTRO, 'One.\n');
+    const second = await keep(dir, INTRO, 'Two.\n');
+    expect(listKeptTexts(dir)[0]!.name).toMatch(/ \(2\)$/);
+    renameCheckpoint(dir, PERSON, second, 'The version from the shared folder');
+    expect(listKeptTexts(dir).map(({ id, from }) => [id, from])).toEqual([
+      [second, 'other-program'],
+      [first, 'other-program'],
+    ]);
+    deleteCheckpoint(dir, PERSON, first);
+    expect(listKeptTexts(dir).map(({ id }) => id)).toEqual([second]);
+  });
+
+  it('a file’s own name is never taken for whose text it is', async () => {
+    const dir = paper();
+    const odd = 'src/sections/as typed here, not saved.tex';
+    fs.renameSync(path.join(dir, INTRO), path.join(dir, odd));
+    const main = path.join(dir, 'src/article.tex');
+    fs.writeFileSync(
+      main,
+      textOf(dir, 'src/article.tex').replace(
+        'sections/introduction',
+        'sections/as typed here, not saved',
+      ),
+    );
+    await keep(dir, odd, 'Theirs.\n', 'other-program');
+    expect(listKeptTexts(dir).map(({ from }) => from)).toEqual(['other-program']);
+  });
+});
+
+describe('a kept text is read', () => {
+  it('byte for byte, by its number or its name, a bibliography too', async () => {
+    const dir = paper();
+    const intro = Buffer.from('\uFEFFTheirs, é.\r\n');
+    const id = await keep(dir, INTRO, intro);
+    await keep(dir, REFS, '@misc{a, title={A}}\n', 'typed');
+    expect(readKeptText(dir, id).bytes).toEqual(intro);
+    const [refs] = listKeptTexts(dir, { file: REFS });
+    expect(readKeptText(dir, refs!.name)).toMatchObject({
+      id: refs!.id,
+      bytes: Buffer.from('@misc{a, title={A}}\n'),
+    });
+  });
+
+  it('or says why not: none of that name, a checkpoint of the paper, a text that is not here', async () => {
+    const dir = paper();
+    const id = await keep(dir, INTRO, 'Theirs.\n');
+    addCheckpoint(dir, PERSON, { name: 'Sent' });
+    expect(() => readKeptText(dir, 'CKP-099')).toThrow('There is no kept text CKP-099.');
+    expect(() => readKeptText(dir, 'Sent')).toThrow(
+      '“Sent” is a checkpoint of the whole paper, not a kept text of one file.',
+    );
+    fs.rmSync(path.join(dir, 'palimtex/snapshots/blobs'), { recursive: true });
+    expect(() => readKeptText(dir, id)).toThrow(/cannot be read here\. It may still be on its way/);
+  });
+});
+
+describe('a kept text is put back', () => {
+  it('into its file, the text it replaces kept first, so that putting that one back undoes it', async () => {
+    const dir = paper();
+    const original = bytesOf(dir, INTRO);
+    const others = bytesOf(dir, 'src/article.tex');
+    const id = await keep(dir, INTRO, 'Their words.\n');
+    const { file, putBack, replaced } = await putKeptTextBack(dir, PERSON, id, {
+      now: at(24, 8, 15),
+    });
+    expect([file, putBack.id, textOf(dir, INTRO)]).toEqual([INTRO, id, 'Their words.\n']);
+    expect(replaced).toMatchObject({
+      name: 'introduction.tex as it was before a kept text was put back, 2026-11-24 08:15',
+      from: 'replaced',
+      note: 'Put in its place: introduction.tex as another program wrote it, 2026-11-20 09:05',
+    });
+    expect(readKeptText(dir, replaced.id).bytes).toEqual(original);
+
+    const undone = await putKeptTextBack(dir, PERSON, replaced.id);
+    expect(bytesOf(dir, INTRO)).toEqual(original);
+    expect(readKeptText(dir, undone.replaced.id).bytes.toString()).toBe('Their words.\n');
+    expect(bytesOf(dir, 'src/article.tex')).toEqual(others);
+  });
+
+  it('in the form the file has: its byte-order mark and line ends, not the kept text’s', async () => {
+    for (const [file, kept, after] of [
+      ['\uFEFFOne\r\nTwo\r\n', 'Een\nTwee\n', '\uFEFFEen\r\nTwee\r\n'],
+      ['One\nTwo\n', '\uFEFFEen\r\nTwee\r\n', 'Een\nTwee\n'],
+      ['One\nTwo\n', 'Een\nTwee', 'Een\nTwee'],
+      // One line only: nothing to go by.
+      ['One', 'Een\r\nTwee\r\n', 'Een\r\nTwee\r\n'],
+    ]) {
+      const dir = paper();
+      const id = await keep(dir, INTRO, kept!);
+      fs.writeFileSync(path.join(dir, INTRO), file!);
+      await putKeptTextBack(dir, PERSON, id);
+      expect(textOf(dir, INTRO)).toBe(after);
+    }
+  });
+
+  it('by an agent only on the person’s quoted words, recorded as the agent’s on their behalf', async () => {
+    const dir = paper();
+    const before = bytesOf(dir, INTRO);
+    const id = await keep(dir, INTRO, 'Their words.\n');
+    for (const [actor, code] of [
+      [{ kind: 'agent', name: 'helper-agent' }, 'HUMAN_APPROVAL_REQUIRED'],
+      [{ ...ON_REQUEST, instruction: ' ' }, 'DELEGATION_INSTRUCTION_REQUIRED'],
+      [{ ...ON_REQUEST, onBehalfOf: '' }, 'DELEGATION_PERSON_REQUIRED'],
+      [SYSTEM, 'HUMAN_APPROVAL_REQUIRED'],
+    ] as const) {
+      await expect(putKeptTextBack(dir, actor, id)).rejects.toMatchObject({
+        code,
+        message: expect.stringContaining('put a kept text back into its file') as string,
+      });
+    }
+    updateReviewSettings(dir, { delegatedDecisions: 'off' });
+    await expect(putKeptTextBack(dir, ON_REQUEST, id)).rejects.toMatchObject({
+      code: 'DELEGATED_DECISIONS_OFF',
+    });
+    expect([bytesOf(dir, INTRO), listKeptTexts(dir).length]).toEqual([before, 1]);
+
+    updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
+    const { replaced } = await putKeptTextBack(dir, ON_REQUEST, id);
+    expect(textOf(dir, INTRO)).toBe('Their words.\n');
+    const made = readEvents(dir).events.find(
+      ({ payload }) =>
+        (payload.checkpoint as { checkpointId?: string })?.checkpointId === replaced.id,
+    );
+    expect(made!.actor).toEqual(ON_REQUEST);
+  });
+
+  it('or not at all, with the reason, nothing changed and nothing kept', async () => {
+    const cases: Array<[string, (dir: string, file: string) => void, string, RegExp]> = [
+      [
+        'the text is there already',
+        (_dir, file) => fs.writeFileSync(file, 'Their words.\n'),
+        'KEPT_TEXT_ALREADY_THERE',
+        /introduction\.tex has this text already\. Nothing was changed\./,
+      ],
+      [
+        'the file is gone',
+        (_dir, file) => fs.rmSync(file),
+        'FILE_NOT_THERE',
+        /There is no src\/sections\/introduction\.tex in the paper now\./,
+      ],
+      [
+        'the file is not UTF-8',
+        (_dir, file) => fs.writeFileSync(file, Buffer.from('Caf\xe9.\n', 'latin1')),
+        'FILE_NOT_UTF8',
+        /is not saved as UTF-8/,
+      ],
+      [
+        'it has unsaved text in an editor',
+        (dir) =>
+          fs.writeFileSync(
+            path.join(dir, 'palimtex/state/editor-buffers.json'),
+            JSON.stringify({ buffers: { [INTRO]: { isDirty: true } } }),
+          ),
+        'BLOCKED_UNSAVED_BUFFER',
+        /has changes in an open editor that are not saved yet/,
+      ],
+      [
+        'an accept was cut off',
+        (dir) => fs.writeFileSync(path.join(dir, 'palimtex/state/tx-journal.json'), '{}'),
+        'INCOMPLETE_TRANSACTION',
+        /An earlier accept was cut off/,
+      ],
+    ];
+    for (const [what, before, code, words] of cases) {
+      const dir = paper();
+      const id = await keep(dir, INTRO, 'Their words.\n');
+      const file = path.join(dir, INTRO);
+      before(dir, file);
+      const now = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
+      const said = await putKeptTextBack(dir, PERSON, id).then(
+        () => ({ code: 'put back', message: '' }),
+        (error: { code: string; message: string }) => error,
+      );
+      expect([what, said.code]).toEqual([what, code]);
+      expect(said.message).toMatch(words);
+      expect([what, fs.existsSync(file) ? fs.readFileSync(file) : undefined]).toEqual([what, now]);
+      expect(listCheckpoints(dir)).toHaveLength(1);
+    }
+  });
+
+  it('not a text that is not UTF-8, nor one another program read wrongly and saved so', async () => {
+    const dir = paper();
+    const before = bytesOf(dir, INTRO);
+    const latin = await keep(dir, INTRO, Buffer.from('Caf\xe9.\n', 'latin1'));
+    await expect(putKeptTextBack(dir, PERSON, latin)).rejects.toMatchObject({
+      code: 'KEPT_TEXT_NOT_UTF8',
+    });
+    const misread = await keep(dir, INTRO, 'Caf\uFFFD.\n');
+    await expect(putKeptTextBack(dir, PERSON, misread)).rejects.toMatchObject({
+      code: 'LETTER_NOT_READABLE',
+    });
+    expect(bytesOf(dir, INTRO)).toEqual(before);
+
+    // One the file itself had comes back whatever is in it.
+    fs.writeFileSync(path.join(dir, INTRO), 'Caf\uFFFD.\n');
+    const { replaced } = await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, 'Tea.\n'));
+    await putKeptTextBack(dir, PERSON, replaced.id);
+    expect(textOf(dir, INTRO)).toBe('Caf\uFFFD.\n');
+  });
+
+  it('nor over what another program writes at that moment', async () => {
+    const dir = paper();
+    const id = await keep(dir, INTRO, 'Their words.\n');
+    const putting = putKeptTextBack(dir, PERSON, id);
+    fs.writeFileSync(path.join(dir, INTRO), 'Written just now.\n');
+    await expect(putting).rejects.toMatchObject({
+      code: 'FILE_CHANGED_MEANWHILE',
+      message: `${INTRO} was changed by another program meanwhile. The text was not put back.`,
+    });
+    expect(textOf(dir, INTRO)).toBe('Written just now.\n');
+  });
+
+  it('not while the text the file has now cannot be kept: no document reads the file any more', async () => {
+    const dir = paper();
+    const id = await keep(dir, INTRO, 'Their words.\n');
+    const before = bytesOf(dir, INTRO);
+    const main = path.join(dir, 'src/article.tex');
+    fs.writeFileSync(
+      main,
+      fs.readFileSync(main, 'utf8').replace(/\\(input|include)\{sections\/introduction\}/, ''),
+    );
+    await expect(putKeptTextBack(dir, PERSON, id)).rejects.toMatchObject({
+      code: 'FILE_IN_NO_DOCUMENT',
+    });
+    expect(bytesOf(dir, INTRO)).toEqual(before);
+  });
+
+  it('and the suggestions on the file are compared with it as it is then', async () => {
+    const dir = paper();
+    const text = textOf(dir, INTRO);
+    const word = /\b[a-z]{6,}\b/.exec(text)!;
+    const op = makeOp(text, INTRO, word.index, word.index + word[0].length, 'different', 'replace');
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'helper-agent' },
+      { revisions: [{ sourceOps: [op], explanation: 'Another word.' }] },
+    );
+    await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, 'All other words.\n'));
+    const { status } = readCurrentState(dir).revisions.get(revisions[0]!.revisionId)!;
+    expect(status).toBe('conflicting');
+  });
+});
