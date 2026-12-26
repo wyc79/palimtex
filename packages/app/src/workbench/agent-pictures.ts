@@ -5,6 +5,7 @@
  */
 import { pictureLabel, type CommentPicture } from '@palimtex/core/browser';
 import { PictureTray, pictureRow, showPictureLarge } from '@palimtex/webview-doc/pictures';
+import { MESSAGE_PICTURES } from '../shared/agent.js';
 import type { AgentClient } from './agent-view.js';
 
 export class AgentPictures {
@@ -27,6 +28,7 @@ export class AgentPictures {
     };
     this.tray = new PictureTray(
       {
+        words: MESSAGE_PICTURES,
         add: async (data, name) => {
           const addId = String((count += 1));
           const answer = await call('addPicture', data, name).catch((error: unknown) => ({
@@ -70,6 +72,7 @@ export class AgentPictures {
       })),
       ({ picture }) => this.srcOf(picture),
       ({ label }, src) => showPictureLarge(src, label),
+      MESSAGE_PICTURES,
     );
   }
 

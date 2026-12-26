@@ -37,6 +37,12 @@ export const PICTURES_GO_ALONG = 'Pictures go to co-authors with the paper.';
 export const pictureFileName = ({ sha256, kind }: Pick<CommentPicture, 'sha256' | 'kind'>) =>
   `${sha256}.${kind}`;
 
+/** The picture that a file of this name is; undefined for any name {@link pictureFileName} gives none. */
+export function pictureOfFile(fileName: string): CommentPicture | undefined {
+  const dot = fileName.lastIndexOf('.');
+  return picturesIn([{ sha256: fileName.slice(0, dot), kind: fileName.slice(dot + 1) }])?.[0];
+}
+
 const DIGEST = /^[a-f0-9]{64}$/;
 
 /**

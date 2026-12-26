@@ -3,7 +3,7 @@
  * the engine. Each runs by itself, so one goes on while the person is in another (KF-D67).
  */
 import { randomUUID } from 'node:crypto';
-import { errorMessage, type CommentPicture } from '@palimtex/core';
+import { errorMessage } from '@palimtex/core';
 import type {
   AgentAlways,
   AgentConversationDto,
@@ -54,8 +54,6 @@ export interface ChatDeps {
   takesOver(chat: Chat, entry: Queued): boolean;
   /** A passage with what is so of its file now, when the question about it goes out. */
   passageNow(passage: AgentPassage): Promise<AgentPassage>;
-  /** The pictures of a message that goes out now are the paper's from here on. */
-  keepWithPaper(pictures: readonly CommentPicture[]): void;
   waitingChanged(): void;
   /** Something besides the items changed. */
   changed(): void;
@@ -181,7 +179,6 @@ export class Chat {
         this.waiting.shift();
         this.deps.waitingChanged();
         if (this.deps.takesOver(this, next)) continue;
-        if (next.pictures) this.deps.keepWithPaper(next.pictures);
         this.conversation.put({
           id: next.id,
           at: new Date().toISOString(),

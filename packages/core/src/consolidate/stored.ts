@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import type { EventActor } from '../events/index.js';
 import type { PdfArchiveManifest } from '../pdf/archive.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
-import { picturesIn } from '../revisions/picture-rules.js';
+import { pictureOfFile } from '../revisions/picture-rules.js';
 import { pictureShelf } from '../revisions/pictures.js';
 import { type BlobKind, blobsDir, findBlob, readBlob, storeBlob } from '../snapshots/blobs.js';
 import {
@@ -427,9 +427,7 @@ export function carryPictures(carrier: FileCarrier, slug: string): Map<string, s
 export function carryAttachments(carrier: FileCarrier): void {
   const [from, to] = [pictureShelf(carrier.innerRoot), pictureShelf(carrier.outerRoot)];
   for (const name of from.names()) {
-    const picture = picturesIn([
-      { sha256: path.parse(name).name, kind: path.extname(name).slice(1) },
-    ])?.[0];
+    const picture = pictureOfFile(name);
     if (!picture || !from.read(picture) || to.read(picture)) continue;
     const target = path.join(to.dir, name);
     const copy = () => carrier.copy(path.join(from.dir, name), target);

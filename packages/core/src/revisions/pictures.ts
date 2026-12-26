@@ -161,17 +161,18 @@ export type PictureForAgent = {
   name?: string;
 } & ({ path: string } | { missing: string });
 
-/** An entry's pictures as an agent reads them. */
+/** Pictures as an agent reads them; `pathOf` gives the path it is told, `missing` what is said else. */
 export function picturesForAgent(
-  projectRoot: string,
   pictures: readonly CommentPicture[],
+  pathOf: (picture: CommentPicture) => string | undefined,
+  missing = PICTURE_NOT_HERE,
 ): PictureForAgent[] {
   return pictures.map((picture, index) => {
-    const file = pictureFile(projectRoot, picture);
+    const path = pathOf(picture);
     return {
       picture: `${index + 1} of ${pictures.length}`,
       ...(picture.name ? { name: picture.name } : {}),
-      ...(file ? { path: file } : { missing: PICTURE_NOT_HERE }),
+      ...(path ? { path } : { missing }),
     };
   });
 }
@@ -196,7 +197,9 @@ export function withPictureFiles<T>(projectRoot: string, value: T): T {
       const pictures = key === 'pictures' ? picturesIn(item) : undefined;
       return [
         key,
-        pictures ? picturesForAgent(projectRoot, pictures) : withPictureFiles(projectRoot, item),
+        pictures
+          ? picturesForAgent(pictures, (picture) => pictureFile(projectRoot, picture))
+          : withPictureFiles(projectRoot, item),
       ];
     }),
   ) as T;

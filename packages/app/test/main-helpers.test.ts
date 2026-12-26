@@ -5,13 +5,16 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
+import { makePng } from '../../core/test/support/images.js';
+import { messagePictures } from '../src/agent/message-pictures.js';
 import { hostEnvironment } from '../src/main/host-environment.js';
 import { appDataFolder, withPathEntries } from '../src/platform/index.js';
 import { parseEnvOutput } from '../src/platform/posix.js';
 
 vi.mock('electron', () => ({ protocol: {} }));
 
-const { pictureToLookAt, pictureToShow, thumbnailSize } = await import('../src/main/thumbnails.js');
+const { mayLookAt, pictureToLookAt, pictureToShow, thumbnailSize } =
+  await import('../src/main/thumbnails.js');
 const { injectIntoHead, isInsideRoot, mimeType } = await import('../src/main/protocols.js');
 
 describe('the extension host', () => {
@@ -194,6 +197,36 @@ describe('a picture for the agent to look at (KF-D70)', () => {
       ).toBeUndefined();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('what the agent may look at', () => {
+  it('a file of the opened folder, a picture of a message typed to it, and nothing beside those', () => {
+    const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-may-look-')));
+    try {
+      const folder = path.join(temp, 'paper');
+      const agentData = path.join(temp, 'storage', 'agent');
+      const kept = messagePictures(agentData).put({ data: makePng({ width: 2, height: 2 }) });
+      const pictures = path.join(agentData, 'pictures');
+      const file = path.join(pictures, `${kept.sha256}.png`);
+      fs.copyFileSync(file, path.join(pictures, 'notes.png'));
+      fs.copyFileSync(file, path.join(agentData, `${kept.sha256}.png`));
+      const link = path.join(pictures, `${'a'.repeat(64)}.png`);
+      fs.symlinkSync(file, link);
+      const may = (asked: string) => mayLookAt(asked, { folder, agentData });
+      expect([path.join(folder, 'figures/plot.png'), file].map(may)).toEqual([true, true]);
+      expect(
+        [
+          path.join(pictures, 'notes.png'),
+          path.join(agentData, `${kept.sha256}.png`),
+          path.join(pictures, '..', 'waiting.json'),
+          path.join(pictures, `${'b'.repeat(64)}.png`),
+          link,
+        ].map(may),
+      ).toEqual([false, false, false, false, false]);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
     }
   });
 });

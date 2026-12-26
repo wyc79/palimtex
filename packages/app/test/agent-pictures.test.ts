@@ -11,7 +11,6 @@ import {
   type CommentPicture,
   createComment,
   pictureFile,
-  pictureShelf,
   readEvents,
   replyComment,
   requestAgent,
@@ -68,6 +67,7 @@ const steps = (items: AgentItem[]) =>
 /** The path of a picture as the agent is told it. */
 const told = (picture: CommentPicture) =>
   path.relative(paper, pictureFile(paper, picture)!).split(path.sep).join('/');
+const attachments = () => path.join(paper, 'palimtex', 'attachments');
 const added = (data: Buffer, name?: string): CommentPicture => {
   const kept = service.addPicture(base64(data), name);
   if ('refused' in kept) throw new Error(kept.refused);
@@ -165,22 +165,98 @@ describe('what agents are told of words in a picture', () => {
 });
 
 describe('a message typed in the Agent tab', () => {
-  it('takes pictures along: with the paper once it is sent, seen, and shown in the session', async () => {
+  it('takes pictures along: seen, shown in the session, and never the paper’s', async () => {
     const before = readEvents(paper).events.length;
     const picture = added(png(3), 'sketch.png');
-    expect(pictureFile(paper, picture)).toBeUndefined();
-    pi.say(look(`palimtex/attachments/${picture.sha256}.png`), fauxAssistantMessage('A lantern.'));
+    const toldAs = `conversation-pictures/${picture.sha256}.png`;
+    pi.say(look(toldAs), fauxAssistantMessage('A lantern.'));
     service.send('What is this?', SHOWN, undefined, [picture]);
     const items = await settled(service);
+    expect(steps(items)).toEqual(['done: Looked at the picture added']);
     expect(items[0]).toMatchObject({ kind: 'person', text: 'What is this?', pictures: [picture] });
-    expect(pictureShelf(paper).read(picture)).toEqual(png(3));
+    // The message stays on this computer, and so do its pictures.
+    expect(fs.existsSync(attachments())).toBe(false);
     expect(pi.requests[0]).toContain(`<pictures>`);
-    expect(pi.requests[0]).toContain(`palimtex/attachments/${picture.sha256}.png`);
+    expect(pi.requests[0]).toContain(toldAs);
     expect(pi.requests[0]).not.toContain(temp);
     expect(pi.requests[1]).toContain(`"data":"${base64(png(3))}"`);
     expect(service.picture(picture)).toBe(`data:image/png;base64,${base64(png(3))}`);
     // A message is no part of the paper's history.
     expect(readEvents(paper).events).toHaveLength(before);
+  });
+
+  it('leads the agent to the pictures of messages and to nothing beside them', async () => {
+    const picture = added(png(3));
+    fs.writeFileSync(path.join(dataDir, 'secret.png'), png(4));
+    const link = `${'a'.repeat(64)}.png`;
+    fs.symlinkSync(path.join(dataDir, 'secret.png'), path.join(dataDir, 'pictures', link));
+    const elsewhere = ['../secret.png', '../waiting.json', link, `${'b'.repeat(64)}.png`];
+    pi.say(
+      ...elsewhere.map((name) => look(`conversation-pictures/${name}`)),
+      look(`conversation-pictures/${picture.sha256}.svg`),
+      fauxAssistantMessage('I could not see them.'),
+    );
+    service.send('Look.', SHOWN, undefined, [picture]);
+    const seen = steps(await settled(service));
+    expect(seen).toHaveLength(elsewhere.length + 1);
+    expect(seen.every((step) => step.startsWith('failed'))).toBe(true);
+    expect(pi.requests.join()).not.toContain('"type":"image"');
+    expect(pi.requests.join()).toContain('This picture is no longer on this computer.');
+  });
+
+  it('loses none of its pictures while its conversation cannot be read', async () => {
+    if (process.platform === 'win32') return;
+    const picture = added(png(3));
+    pi.say(fauxAssistantMessage('One.'));
+    service.send('First.', SHOWN, undefined, [picture]);
+    await settled(service);
+    service.dispose();
+    const folder = path.join(dataDir, 'conversations');
+    const conversation = path.join(folder, fs.readdirSync(folder)[0]!);
+    const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    fs.utimesSync(path.join(dataDir, 'pictures', `${picture.sha256}.png`), old, old);
+    fs.chmodSync(conversation, 0);
+    try {
+      service = testService({ folder: paper, dataDir, loadEngine: pi.engine });
+    } finally {
+      fs.chmodSync(conversation, 0o600);
+    }
+    expect(service.picture(picture)).toBeDefined();
+  });
+
+  it('keeps its pictures as long as its conversation, unless another has the same', async () => {
+    const [both, one, typed] = [added(png(3)), added(png(4)), added(png(5))];
+    pi.say(fauxAssistantMessage('One.'), fauxAssistantMessage('Two.'));
+    service.send('First.', SHOWN, undefined, [both, one]);
+    await settled(service);
+    const first = (await service.state()).conversation.id;
+    service.newConversation();
+    service.send('Second.', SHOWN, undefined, [both]);
+    await settled(service);
+    const shelf = path.join(dataDir, 'pictures');
+    const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    for (const name of fs.readdirSync(shelf)) fs.utimesSync(path.join(shelf, name), old, old);
+
+    // Days later: what was sent is still there, what never was is not.
+    service.dispose();
+    service = testService({ folder: paper, dataDir, loadEngine: pi.engine });
+    expect([both, one, typed].map((picture) => Boolean(service.picture(picture)))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    // Just added to the message being written: not the deleted conversation's to take along.
+    const again = added(png(4));
+    await service.deleteConversation(first);
+    expect(service.picture(both)).toBeDefined();
+    expect(service.picture(again)).toBeDefined();
+    pi.say(fauxAssistantMessage('Three.'));
+    service.newConversation();
+    service.send('Third.', SHOWN, undefined, [again]);
+    await settled(service);
+    await service.deleteConversation((await service.state()).conversation.id);
+    expect(service.picture(again)).toBeUndefined();
+    expect(service.picture(both)).toBeDefined();
   });
 
   it('may be a picture alone; what is no picture is refused in words', async () => {
@@ -214,7 +290,7 @@ describe('a message typed in the Agent tab', () => {
     // Not sent after all: it never was the paper's.
     service.takeBack(waiting[0]!.id);
     expect((await service.state()).waiting).toEqual([]);
-    expect(fs.existsSync(path.join(paper, 'palimtex', 'attachments'))).toBe(false);
+    expect(fs.existsSync(attachments())).toBe(false);
   });
 
   it('does not set a paper up for review that was not', async () => {
@@ -224,8 +300,8 @@ describe('a message typed in the Agent tab', () => {
     pi.say(fauxAssistantMessage('A lantern.'));
     service.send('What is this?', SHOWN, undefined, [picture]);
     await settled(service);
-    expect(pictureFile(paper, picture)).toBeDefined();
-    expect(fs.readdirSync(path.join(paper, 'palimtex'))).toEqual(['attachments']);
+    expect(service.picture(picture)).toBeDefined();
+    expect(fs.existsSync(path.join(paper, 'palimtex'))).toBe(false);
   });
 });
 
@@ -289,7 +365,11 @@ describe('the message box', () => {
     draw();
     const box = body.querySelector('.agent-composer')!;
     expect(box.querySelectorAll('.palimtex-picture')).toHaveLength(1);
-    expect(box.textContent).toContain('Pictures go to co-authors with the paper.');
+    expect(box.textContent).toContain('Pictures stay on this computer, with the conversation.');
+    expect(box.textContent).not.toMatch(/co-authors/);
+    expect(
+      (box.querySelector('[data-action="add-picture"]') as unknown as { title: string }).title,
+    ).not.toMatch(/co-authors/);
     box.dispatch('submit');
     expect(calls.find(([name]) => name === 'send')).toEqual([
       'send',

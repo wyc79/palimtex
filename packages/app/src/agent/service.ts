@@ -18,10 +18,8 @@ import {
   isSameNote,
   pictureAddress,
   pictureFileName,
-  pictureShelf,
   picturesForAgent,
   picturesIn,
-  PictureShelf,
   readCommentThreads,
   readCurrentState,
   readPaperInstructions,
@@ -29,16 +27,17 @@ import {
   removePaperNote,
   savePaperNote,
   takeBackFromAgent,
-  toPosix,
   unansweredComments,
   updatePaperNote,
   wordsWithPictures,
   writePaperInstructions,
   type CommentPicture,
   type PaperNote,
+  type PictureShelf,
 } from '@palimtex/core';
 import {
   INSTRUCTIONS_FOR,
+  MESSAGE_PICTURES,
   NO_HELPERS,
   SAME_MODEL,
   type AgentAlways,
@@ -66,9 +65,10 @@ import {
 import { paperFolderName } from '../shared/new-paper.js';
 import { AllowedRuns } from './allowed-runs.js';
 import { Chat, type Queued, type Round } from './chat.js';
-import { ConversationStore, type Conversation } from './conversations.js';
+import { ConversationStore, picturesSentIn, type Conversation } from './conversations.js';
 import type { AgentEngine, AgentTool } from './engine.js';
 import { createDelegateTool } from './helpers.js';
+import { messagePictures, toldPath } from './message-pictures.js';
 import { agentMissing } from './missing.js';
 import {
   MAX_MEMORY_FILE_BYTES,
@@ -104,7 +104,12 @@ export interface AgentServiceOptions {
   /** The person's instructions for every paper (a plain file in the app's data). */
   instructionsFile: string;
   loadEngine(): Promise<AgentEngine>;
-  createTools(root: string, onNotesChanged: () => void): AgentTool[];
+  /** `messagePicture`: the file of a picture of a message, when it is there. */
+  createTools(
+    root: string,
+    onNotesChanged: () => void,
+    messagePicture: (picture: CommentPicture) => string | undefined,
+  ): AgentTool[];
   /** Set a paper up for review, asking the person first; false when they would rather not. */
   setUp(root: string): Promise<boolean>;
   /** Where skills are kept and found: the app's own folder, and the person's home. */
@@ -153,8 +158,10 @@ export class AgentService implements AgentCalls {
   /** The file opened last, and the instructions here the person was shown beside it. */
   private opened: { file: MemoryFile; here: AgentMemoryDto['instructions'] } | undefined;
   private readonly shelf: SkillShelf;
-  /** The pictures of messages not sent yet. */
-  private readonly unsentPictures: PictureShelf;
+  /** The pictures of its messages (./message-pictures.ts). */
+  private readonly pictures: PictureShelf;
+  /** Those added here and not sent: only the page knows which the message box still has. */
+  private readonly justAdded = new Set<string>();
   private readonly allowedRuns: AllowedRuns;
   /** The skills found behind the link asked about last. */
   private found: FoundSkill[] = [];
@@ -173,7 +180,7 @@ export class AgentService implements AgentCalls {
       root: this.root,
       onChanged: options.tellMemory,
     });
-    this.unsentPictures = new PictureShelf(path.join(options.dataDir, 'pictures'));
+    this.pictures = messagePictures(options.dataDir);
     const latest = this.store.latest();
     if (latest) this.chatOf(latest);
     const waiting = this.store.readWaiting();
@@ -194,7 +201,7 @@ export class AgentService implements AgentCalls {
             : messagePrompt(text, { passage, pictures: this.picturesForAgent(pictures) }),
       });
     }
-    this.tidyPictures(waiting);
+    this.tidyPictures();
   }
 
   /** The PalimTeX project: the window's folder, or the one it is in. */
@@ -303,6 +310,7 @@ export class AgentService implements AgentCalls {
     const message = wordsWithPictures(text.trim(), pictures?.length ?? 0);
     if (!message) return;
     this.chat.declineAsked();
+    for (const name of pictureNames([{ pictures }])) this.justAdded.delete(name);
     this.chat.add({
       id: randomUUID(),
       text: message,
@@ -322,54 +330,49 @@ export class AgentService implements AgentCalls {
 
   addPicture(data: string, name?: string): { picture: CommentPicture } | { refused: string } {
     try {
-      return { picture: this.unsentPictures.put({ data: Buffer.from(data, 'base64'), name }) };
+      const picture = this.pictures.put({ data: Buffer.from(data, 'base64'), name });
+      this.justAdded.add(pictureFileName(picture));
+      return { picture };
     } catch (error) {
       return { refused: errorMessage(error) };
     }
   }
 
   picture(picture: CommentPicture): string | undefined {
-    const data = pictureShelf(this.root).read(picture) ?? this.unsentPictures.read(picture);
+    const data = this.pictures.read(picture);
     return data && pictureAddress(data, picture);
   }
 
-  /** A message goes out: from here on its pictures are with the paper. */
-  private keepWithPaper(pictures: readonly CommentPicture[]): void {
-    for (const picture of pictures) {
-      const data = this.unsentPictures.read(picture);
-      try {
-        if (data) pictureShelf(this.root).put({ data });
-      } catch (error) {
-        // The message goes all the same; that the picture is not there is said in its place.
-        this.options.log(`A picture was not kept with the paper: ${errorMessage(error)}`);
-      }
-    }
-  }
-
-  /** As the CLI gives those of a comment, their files as the agent's tools name them. */
+  /** As the CLI gives those of a comment, with the path the agent's tools know them by. */
   private picturesForAgent(pictures: readonly CommentPicture[] | undefined) {
-    return (
-      pictures &&
-      picturesForAgent(this.root, pictures).map((picture) =>
-        'path' in picture
-          ? { ...picture, path: toPosix(path.relative(this.root, picture.path)) }
-          : picture,
-      )
-    );
+    const pathOf = (picture: CommentPicture) => this.pictures.file(picture) && toldPath(picture);
+    return pictures && picturesForAgent(pictures, pathOf, MESSAGE_PICTURES.missing);
   }
 
-  /** As the window starts: what no message that waits has, and is older than a day, goes. */
-  private tidyPictures(waiting: readonly AgentWaiting[]): void {
-    const named = new Set(waiting.flatMap(({ pictures = [] }) => pictures.map(pictureFileName)));
-    for (const name of this.unsentPictures.names()) {
-      const file = path.join(this.unsentPictures.dir, name);
-      try {
-        const isOld = Date.now() - fs.statSync(file).mtimeMs > 24 * 3600 * 1000;
-        if (isOld && !named.has(name)) fs.rmSync(file);
-      } catch {
-        // The next start's.
+  /**
+   * Remove those of `names` that no message has any more, sent or waiting, nor the message box.
+   * None while a conversation cannot be read: it may have them.
+   */
+  private forgetPictures(names: readonly string[]): void {
+    const waiting = pictureNames([...this.chats.values()].flatMap((chat) => chat.waiting));
+    const left = names.filter((name) => !this.justAdded.has(name) && !waiting.includes(name));
+    if (left.length === 0) return;
+    try {
+      for (const name of this.store.notIn(left)) {
+        fs.rmSync(path.join(this.pictures.dir, name), { force: true });
       }
+    } catch (error) {
+      this.options.log(`Pictures of messages were not removed: ${errorMessage(error)}`);
     }
+  }
+
+  /** As the window starts: what was added and never sent, but for what is younger than a day. */
+  private tidyPictures(): void {
+    const isOld = (name: string) => {
+      const stat = fs.statSync(path.join(this.pictures.dir, name), { throwIfNoEntry: false });
+      return stat !== undefined && Date.now() - stat.mtimeMs > 24 * 3600 * 1000;
+    };
+    this.forgetPictures(this.pictures.names().filter(isOld));
   }
 
   /** A Send to Agent request, recorded in the paper's history; goes out by itself. */
@@ -520,7 +523,11 @@ export class AgentService implements AgentCalls {
   /** What the agent can do: handing work to sub-agents too, unless the person turned them off. */
   private tools(engine: AgentEngine): AgentTool[] {
     this.ownTools ??= [
-      ...this.options.createTools(this.root, () => this.options.tellMemory()),
+      ...this.options.createTools(
+        this.root,
+        () => this.options.tellMemory(),
+        (picture) => this.pictures.file(picture),
+      ),
       ...this.shelf.tools(),
     ];
     const own = this.ownTools;
@@ -553,7 +560,6 @@ export class AgentService implements AgentCalls {
       allowedRuns: this.allowedRuns,
       takesOver: (from, entry) => this.takesOver(from, entry),
       passageNow: this.options.passageNow,
-      keepWithPaper: (pictures) => this.keepWithPaper(pictures),
       waitingChanged: () => this.keepWaiting(),
       changed: () => this.tell(),
       said: (from, item) => {
@@ -624,6 +630,7 @@ export class AgentService implements AgentCalls {
     this.chats.delete(id);
     this.store.remove(id);
     this.keepWaiting();
+    this.forgetPictures(pictureNames([...picturesSentIn(chat.conversation), ...unsent]));
     this.tell();
     const { ref } = chat.conversation;
     if (ref) (await this.loadEngine()).forget(ref);
@@ -1009,6 +1016,10 @@ function closeLeftovers(conversation: Conversation): void {
       conversation.put({ ...item, state: 'stopped', result: 'PalimTeX was closed.' }, false);
   }
 }
+
+/** The files of the pictures that messages have. */
+const pictureNames = (messages: readonly { pictures?: readonly CommentPicture[] }[]): string[] =>
+  messages.flatMap(({ pictures = [] }) => pictures.map(pictureFileName));
 
 const waitingDto = ({
   id,

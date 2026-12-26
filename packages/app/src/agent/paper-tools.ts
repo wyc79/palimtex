@@ -19,7 +19,6 @@ import {
   isContained,
   meaningsOf,
   pictureFile,
-  picturesIn,
   plural,
   readCommentThreads,
   readCurrentState,
@@ -32,10 +31,11 @@ import {
   uncheckedChanges,
   type CommentPicture,
 } from '@palimtex/core';
-import { REVIEW_IDS, idsAmong, wholeId } from '../shared/agent.js';
+import { MESSAGE_PICTURES, REVIEW_IDS, idsAmong, wholeId } from '../shared/agent.js';
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
+import { messagePictureAt, pictureIn } from './message-pictures.js';
 import { checkNames, wordsOf } from './real-names.js';
 import { CITES, citesOptions, createReferenceTools, referencePdfs } from './reference-tools.js';
 import { runCommandTool, type RunCommandOptions } from './run-command.js';
@@ -85,6 +85,8 @@ export interface PaperToolsOptions {
   findFiles(): Promise<ProjectFilesDto>;
   /** A picture file as a model can take it, made smaller if need be; undefined when it cannot be drawn. */
   readPicture(absFile: string): Promise<ToolPicture | undefined>;
+  /** The file of a picture of a message typed in the Agent tab, when it is there. */
+  messagePicture?(picture: CommentPicture): string | undefined;
   /** The notes changed (the Memory page shows them). */
   onNotesChanged(): void;
   /** What running a command needs of the window. */
@@ -267,14 +269,18 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       async run(args) {
         const added = addedPicture(args.file);
         if (added) {
-          const absFile = pictureFile(root, added);
+          const { picture, ofMessage } = added;
+          const absFile = ofMessage
+            ? options.messagePicture?.(picture)
+            : pictureFile(root, picture);
+          const missing = ofMessage ? MESSAGE_PICTURES.missing : PICTURE_NOT_HERE;
           const seen = absFile && (await options.readPicture(absFile));
           if (!seen) {
             throw new ToolProblem(
-              `${absFile ? 'This picture could not be drawn here.' : PICTURE_NOT_HERE} Do not guess what it shows; say you could not look at it.`,
+              `${absFile ? 'This picture could not be drawn here.' : missing} Do not guess what it shows; say you could not look at it.`,
             );
           }
-          const name = nameOfPicture(root, added);
+          const name = ofMessage ? undefined : nameOfPicture(root, picture);
           return {
             text: `The picture the person added${name ? `, “${name}”` : ''}.`,
             picture: seen,
@@ -887,11 +893,11 @@ function existingFile(
   return { relPath, absFile, size };
 }
 
-/** A picture people add to comments and messages, by the path the CLI gives of it. */
-function addedPicture(file: unknown): CommentPicture | undefined {
-  const { dir, name, ext } = path.posix.parse(path.posix.normalize(toPosix(String(file ?? ''))));
-  if (dir !== ATTACHMENTS_DIR) return undefined;
-  return picturesIn([{ sha256: name, kind: ext.slice(1) }])?.[0];
+/** A picture people add, by the path given with it: a comment's (the CLI's), or a message's. */
+function addedPicture(file: unknown): { picture: CommentPicture; ofMessage: boolean } | undefined {
+  const ofMessage = messagePictureAt(file);
+  const picture = ofMessage ?? pictureIn(ATTACHMENTS_DIR, file);
+  return picture && { picture, ofMessage: ofMessage !== undefined };
 }
 
 /** What a picture was called when it was added, where the review says so. */

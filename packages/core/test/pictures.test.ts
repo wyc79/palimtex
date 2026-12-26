@@ -247,7 +247,7 @@ describe('pictures in comments', () => {
     fs.rmSync(attachments(), { recursive: true });
     const comment = readCurrentState(paper).comments.get(commentId)!;
     expect(comment.body).toBe('The words.');
-    expect(picturesForAgent(paper, comment.pictures!)).toEqual([
+    expect(picturesForAgent(comment.pictures!, () => undefined)).toEqual([
       { picture: '1 of 1', name: 'quay.png', missing: PICTURE_NOT_HERE },
     ]);
   });

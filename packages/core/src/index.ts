@@ -587,6 +587,7 @@ export {
   pictureFileName,
   pictureLabel,
   pictureName,
+  pictureOfFile,
   picturesIn,
   pictureTooLarge,
   tooManyPictures,

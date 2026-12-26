@@ -173,6 +173,7 @@ export {
   type PicturePlace,
   type PictureSource,
   type PictureView,
+  type PictureWords,
 } from './pictures.js';
 export {
   createDiscardPrompt,

@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
 import { toPosix, watched, type NewPicture } from '@palimtex/core';
+import { agentDataDir } from '../agent/message-pictures.js';
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
 import type { AgentEngine, ToolPicture } from '../agent/engine.js';
@@ -90,11 +91,11 @@ export function setUpAgent(
   };
   const service = new AgentService({
     folder,
-    dataDir: path.join(init.workspaceStoragePath, 'agent'),
+    dataDir: agentDataDir(init.workspaceStoragePath),
     instructionsFile: path.join(init.userDataPath, 'agent', 'instructions.md'),
     loadEngine,
     setUp,
-    createTools(root, onNotesChanged) {
+    createTools(root, onNotesChanged, messagePicture) {
       const paper = new PaperReader(root);
       return createPaperTools({
         root,
@@ -109,6 +110,7 @@ export function setUpAgent(
         findFiles: () => findFiles(root, Infinity),
         readPicture: (absFile) =>
           main.request<ToolPicture | undefined>(MainMethods.picture, { path: absFile }),
+        messagePicture,
         onNotesChanged,
         commands: {
           env: process.env,
@@ -279,7 +281,7 @@ async function loadPi(init: HostInitParams, main: RpcEndpoint): Promise<AgentEng
     pathToFileURL(init.agentEnginePath).href
   )) as typeof import('../agent/pi-engine.js');
   return createPiEngine({
-    dataDir: path.join(init.workspaceStoragePath, 'agent'),
+    dataDir: agentDataDir(init.workspaceStoragePath),
     modelsFile: path.join(init.userDataPath, 'agent', 'models.json'),
     credentials: new MainCredentials(main),
     appVersion: init.appVersion,

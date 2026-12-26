@@ -11,7 +11,7 @@ export type AgentItem = { id: string; at: string } & (
       text: string;
       request?: AgentRequestRef;
       passage?: AgentPassage;
-      /** Kept with the paper, as a comment's are. */
+      /** Kept with the conversation, on this computer. */
       pictures?: readonly CommentPicture[];
     }
   | {
@@ -120,6 +120,12 @@ export interface AgentPassage {
   unsaved?: boolean;
 }
 
+/** What is said of a message's pictures, which stay with it. */
+export const MESSAGE_PICTURES = {
+  along: 'Pictures stay on this computer, with the conversation.',
+  missing: 'This picture is no longer on this computer.',
+} as const;
+
 /** As many characters of a passage go to the agent: about four pages. */
 export const PASSAGE_LIMIT = 12_000;
 
@@ -139,7 +145,7 @@ export interface AgentWaiting {
   id: string;
   text: string;
   passage?: AgentPassage;
-  /** Kept on this computer until it goes out. */
+  /** Kept with the conversation, as those of a message that was sent. */
   pictures?: readonly CommentPicture[];
   /** Chosen for this request (KF D101), whatever `rounds` says. */
   chat?: AgentRequestChat;

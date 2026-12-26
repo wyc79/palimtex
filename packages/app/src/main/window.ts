@@ -17,6 +17,7 @@ import {
   utilityProcess,
   type UtilityProcess,
 } from 'electron';
+import { agentDataDir } from '../agent/message-pictures.js';
 import { currentPlatform } from '../platform/index.js';
 import {
   HostControlMethods,
@@ -27,11 +28,10 @@ import {
 } from '../shared/protocol.js';
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { APP_SCHEME } from '../shared/webview-urls.js';
-import { isInsideRoot } from './protocols.js';
 import { hostEnvironment } from './host-environment.js';
 import type { CloseAnswer } from './quitting.js';
 import type { Secret, SecretStore } from './secrets.js';
-import { pictureToLookAt } from './thumbnails.js';
+import { mayLookAt, pictureToLookAt } from './thumbnails.js';
 
 export interface WindowEnvironment {
   distDir: string;
@@ -191,11 +191,7 @@ export class ProjectWindow {
       folders: [{ name: path.basename(folder), path: folder }],
       extensionPath: this.env.extensionPath,
       userDataPath: this.env.userDataPath,
-      workspaceStoragePath: path.join(
-        this.env.userDataPath,
-        'workspaceStorage',
-        createHash('sha256').update(folder).digest('hex').slice(0, 24),
-      ),
+      workspaceStoragePath: this.storageOf(folder),
       cliPath: this.env.cliPath,
       agentEnginePath: path.join(this.env.distDir, 'agent', 'pi-engine.mjs'),
       appVersion: this.env.appVersion,
@@ -226,6 +222,12 @@ export class ProjectWindow {
         host.kill();
       }),
     );
+  }
+
+  /** Where what is kept of a folder's window lies, in the app's data. */
+  private storageOf(folder: string): string {
+    const name = createHash('sha256').update(folder).digest('hex').slice(0, 24);
+    return path.join(this.env.userDataPath, 'workspaceStorage', name);
   }
 
   private handleNativeRequests(rpc: RpcEndpoint): void {
@@ -285,7 +287,11 @@ export class ProjectWindow {
     });
     rpc.handle(MainMethods.revealInOs, (p: { path: string }) => shell.showItemInFolder(p.path));
     rpc.handle(MainMethods.picture, (p: { path: string }) =>
-      this.folder && isInsideRoot(this.folder, p.path, process.platform)
+      this.folder &&
+      mayLookAt(p.path, {
+        folder: this.folder,
+        agentData: agentDataDir(this.storageOf(this.folder)),
+      })
         ? pictureToLookAt(p.path, (file, size) => nativeImage.createThumbnailFromPath(file, size))
         : undefined,
     );

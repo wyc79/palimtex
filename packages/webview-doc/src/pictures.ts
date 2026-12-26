@@ -49,8 +49,17 @@ export interface PictureView {
 /** A picture's address, or one that has to be asked for first (the desktop app's window). */
 export type PictureSource = string | Promise<string | undefined>;
 
+/** What is said of a page's pictures: where they go, and of one that is not there. */
+export interface PictureWords {
+  along: string;
+  missing: string;
+}
+const OF_COMMENTS: PictureWords = { along: PICTURES_GO_ALONG, missing: PICTURE_NOT_HERE };
+
 /** What a page does with pictures; one per page. */
 export interface PictureDesk {
+  /** When they are not a comment's, which goes to co-authors. */
+  readonly words?: PictureWords;
   /** Keep a file with the drafts. */
   add(data: string, name: string | undefined): Promise<PictureAnswer>;
   /** Where the page gets a picture of a box from; undefined when it is not there. */
@@ -165,7 +174,8 @@ export class PictureTray {
     this.shown.className = 'palimtex-picture-row';
     this.note = document.createElement('div');
     this.note.className = 'palimtex-picture-note';
-    this.note.textContent = PICTURES_GO_ALONG;
+    const { along } = this.words;
+    this.note.textContent = along;
     this.problem = document.createElement('div');
     this.problem.className = 'palimtex-picture-problem';
     this.problem.setAttribute('role', 'alert');
@@ -173,7 +183,7 @@ export class PictureTray {
     this.button.type = 'button';
     this.button.dataset.action = 'add-picture';
     this.button.textContent = 'Add Picture…';
-    this.button.title = `Choose a picture, or paste or drop one here. ${PICTURES_GO_ALONG}`;
+    this.button.title = `Choose a picture, or paste or drop one here. ${along}`;
     this.chooser = document.createElement('input');
     this.chooser.type = 'file';
     this.chooser.accept = PICTURE_TYPES;
@@ -189,6 +199,10 @@ export class PictureTray {
     this.element.append(this.shown, this.note, this.problem, this.chooser);
     // Empty until the page asks for what the box holds: it may still be being built.
     for (const part of [this.shown, this.note, this.problem, this.element]) part.hidden = true;
+  }
+
+  private get words(): PictureWords {
+    return this.desk.words ?? OF_COMMENTS;
   }
 
   /** Take what is pasted into or dropped on `area`, before the page around it does. */
@@ -293,7 +307,12 @@ export class PictureTray {
       this.field()?.focus();
     });
     box.append(
-      smallPicture({ label, src, open: (now) => this.desk.open(picture, label, now) }),
+      smallPicture({
+        label,
+        src,
+        open: (now) => this.desk.open(picture, label, now),
+        missing: this.words.missing,
+      }),
       remove,
     );
     return box;
@@ -367,10 +386,12 @@ function smallPicture({
   label,
   src,
   open,
+  missing,
 }: {
   label: string;
   src: PictureSource;
   open: (src: string) => void;
+  missing: string;
 }): HTMLElement {
   const button = document.createElement('button');
   button.type = 'button';
@@ -381,7 +402,7 @@ function smallPicture({
   img.alt = label;
   img.decoding = 'async';
   img.draggable = false;
-  const gone = () => button.replaceWith(notHere(label));
+  const gone = () => button.replaceWith(notHere(label, missing));
   img.addEventListener('error', gone);
   if (typeof src === 'string') img.src = src;
   else {
@@ -400,10 +421,10 @@ function smallPicture({
 }
 
 /** Said in a picture's place. */
-function notHere(label: string): HTMLElement {
+function notHere(label: string, why: string): HTMLElement {
   const words = document.createElement('span');
   words.className = 'palimtex-picture-missing';
-  words.textContent = `${label}: ${PICTURE_NOT_HERE}`;
+  words.textContent = `${label}: ${why}`;
   return words;
 }
 
@@ -412,16 +433,17 @@ export function pictureRow(
   pictures: readonly PictureView[],
   srcOf: (view: PictureView & { file: string }) => PictureSource,
   open: (view: PictureView, src: string) => void,
+  { missing }: Pick<PictureWords, 'missing'> = OF_COMMENTS,
 ): HTMLElement {
   const row = document.createElement('div');
   row.className = 'palimtex-picture-row';
   for (const view of pictures) {
     if (view.file === undefined) {
-      row.append(notHere(view.label));
+      row.append(notHere(view.label, missing));
       continue;
     }
     const src = srcOf({ ...view, file: view.file });
-    row.append(smallPicture({ label: view.label, src, open: (now) => open(view, now) }));
+    row.append(smallPicture({ label: view.label, src, open: (now) => open(view, now), missing }));
   }
   return row;
 }
