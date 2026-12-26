@@ -31,7 +31,7 @@ import { isProcessAlive } from '../util/program.js';
 import { computerName } from '../util/this-computer.js';
 // Called only at run time, so this import cycle with the project's settings is safe.
 import { statedDecisionRule } from '../project/index.js';
-import { AGENT_DECISIONS_SET, foundChoice } from './decision-choices.js';
+import { AGENT_DECISIONS_SET, foundChoice, rememberChoice } from './decision-choices.js';
 import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
   type IdKind,
@@ -497,7 +497,9 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
   for (const name of namesIn(path.join(historyDir(root), 'users'))) read(`users/${name}`);
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
-  return { ...asRead(files, isForAll ? undefined : root), truncatedTail, files };
+  const log = { ...asRead(files, isForAll ? undefined : root), truncatedTail, files };
+  if (!isForAll) rememberChoice(root, log);
+  return log;
 }
 
 /** The history that files make together: each entry once, things with one number told apart. */
@@ -1608,6 +1610,8 @@ export function transact(
       let written: string;
       let before: readonly PalimtexEvent[] = [];
       let created: PalimtexEvent[];
+      const isChoice = ({ type }: PalimtexEvent) => type === AGENT_DECISIONS_SET;
+      let hasChoice = false;
 
       if (opts.ownFile) {
         const { id, check } = opts.ownFile;
@@ -1623,6 +1627,7 @@ export function transact(
           id,
           undefined,
         );
+        hasChoice = created.some(isChoice);
         check?.(asRead([...files, { name: written, entries: created }]).events);
         writeFileAtomicSync(file, asLines(created));
       } else {
@@ -1656,6 +1661,7 @@ export function transact(
         const seen = readSince(files, written, before);
         const [first, ...rest] = entries;
         const all = inFile([{ ...first!, seen }, ...rest], streamId, last);
+        hasChoice = all.some(isChoice);
         if (opts.asItLies) mendOwnFiles(root);
         if (writer.isNew) noteWritten(root, writer, [], {});
         append(path.join(historyDir(root), ...written.split('/')), asLines(all));
@@ -1671,6 +1677,10 @@ export function transact(
       const isStored = (snapshotId: string) =>
         places.some((dir) => fs.existsSync(path.join(dir, 'palimtex', 'snapshots', snapshotId)));
       rememberForCleanup(root, (memory) => noteHistory(memory, after, isStored));
+      if (hasChoice) {
+        // Before anybody reads it: an older copy of the folder can come back first.
+        rememberChoice(root, { ...asRead(after, root), truncatedTail: false, files: after });
+      }
       return created;
     },
     opts,

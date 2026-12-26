@@ -93,7 +93,7 @@ function whyUnsure(read: DecisionRule): string {
 
 /** What the page shows, once the settings themselves can be read. */
 export function agentDecisions(projectRoot: string): SettingsAgentDecisions {
-  const read = readDecisionRule(projectRoot);
+  const read = readDecisionRule(projectRoot, { isToShow: true });
   const { rule, found, inTheWay = [], byPalimtex, last } = read;
   const isChosen =
     (rule === 'allowed' || rule === 'off') && found === undefined && !byPalimtex && !last;
@@ -118,7 +118,7 @@ const NOT_READ: Partial<Record<DelegatedDecisionRule, string>> = {
 
 /** Why the page has no settings to show, in words; undefined when `error` is about something else. */
 export function whyNotRead(projectRoot: string, error: unknown): string | undefined {
-  const { rule } = readDecisionRule(projectRoot);
+  const { rule } = readDecisionRule(projectRoot, { isToShow: true });
   // In a paper that nobody has reviewed yet there is nothing for agents to decide.
   const isDamaged = error instanceof ProjectError && error.code === 'invalid_config';
   const why = settingsNotMadeAgain(projectRoot) ?? NOT_READ[rule];

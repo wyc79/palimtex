@@ -3,6 +3,7 @@
  * (KF-D146): the settings, the history of one computer or all of `palimtex/` as an older copy,
  * choices made apart, and papers from before the history had them.
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -16,6 +17,7 @@ import {
   consolidateNestedPalimtex,
   createComment,
   initProject,
+  listKeptTexts,
   makeOp,
   projectState,
   proposeRevisions,
@@ -27,6 +29,7 @@ import {
 import { AGENT_DECISIONS_SET, readChoice } from '../src/events/decision-choices.js';
 import { asMadeBy01, atComputer, fileOfTheOther, historyNow, readAs01 } from './support/history.js';
 
+const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const INTRO = 'sections/introduction.tex';
 const ANN: EventActor = { kind: 'human', name: 'ann' };
@@ -306,6 +309,28 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
     }
   });
 
+  it('v13: an Off that another program here has read counts, for one that knew of Allowed', () => {
+    const { dir } = paper();
+    choose(dir, 'allowed');
+    const older = copyOf(store(dir));
+    // The app, say, which goes on running and has read the history more than once.
+    for (let n = 0; n < 3; n += 1) expect(readDecisionRule(dir)).toEqual({ rule: 'allowed' });
+    const script = `
+      import { updateReviewSettings } from ${JSON.stringify(CORE_DIST)};
+      updateReviewSettings(process.argv[1], { delegatedDecisions: 'off' }, { by: { kind: 'human', name: 'ann' } });`;
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script, dir], {
+      encoding: 'utf8',
+    });
+    expect([run.status, run.stderr]).toEqual([0, '']);
+    older();
+    for (const isToShow of [false, true]) {
+      expect(readDecisionRule(dir, { isToShow })).toMatchObject({
+        rule: 'last-off',
+        last: { by: 'ann', isAway: true },
+      });
+    }
+  });
+
   it('v8: a paper that never touched it, also one of 0.1, writes nothing of it and is as before', () => {
     for (const madeBy01 of [undefined, 'single', 'per-user'] as const) {
       const { dir } = paper();
@@ -315,6 +340,7 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
       expect(readDecisionRule(dir)).toEqual({ rule: 'allowed' });
       expect(choicesIn(dir)).toEqual([]);
       expect(fs.readFileSync(settingsFile(dir), 'utf8')).toBe(settings);
+      expect(fs.readdirSync(store(dir, 'state')).filter((name) => /choice/.test(name))).toEqual([]);
       // Also while a part of the history has not arrived.
       const bens = tempDir();
       const [own] = fs.readdirSync(store(dir, 'history/users')).filter((file) => /^w-/.test(file));
@@ -446,15 +472,30 @@ describe('KF-D146 the last choice is the same on every computer', () => {
               }
             }
           };
-          for (const each of steps) {
+          /** What was chosen, told from the steps alone: each Off, and who knows of which. */
+          const offs = new Set<number>();
+          const answered = new Set<number>();
+          const knows = people.map(() => new Set<number>());
+          // All that Ann has, as it was before one of the steps.
+          const annsCopy = path.join(home, 'as Ann had it');
+          for (const [at, each] of steps.entries()) {
+            if (at === cut % steps.length) {
+              fs.cpSync(store(people[0]!.dir), annsCopy, { recursive: true });
+            }
             if (each.do === 'sync') {
               sync(each.from, each.to);
+              for (const one of knows[each.from]!) knows[each.to]!.add(one);
               continue;
             }
             const { dir, machine, by } = people[each.who]!;
             atComputer(machine, () =>
               each.do === 'choose' ? choose(dir, each.rule, by) : comment(dir, by),
             );
+            if (each.do !== 'choose') continue;
+            if (each.rule === 'off') {
+              offs.add(at);
+              knows[each.who]!.add(at);
+            } else for (const one of knows[each.who]!) answered.add(one);
           }
           for (const [from, to] of [
             [1, 0],
@@ -470,10 +511,13 @@ describe('KF-D146 the last choice is the same on every computer', () => {
           const log = readEvents(people[0]!.dir);
           const turned = { ...log, files: [...log.files].reverse() };
           expect(readChoice(turned)).toEqual(reads[0]);
-          if (reads[0]!.last?.rule !== 'off') return;
+          const isOff = [...offs].some((one) => !answered.has(one));
+          expect(reads[0]!.last?.rule === 'off').toBe(isOff);
+          if (!isOff) return;
           off += 1;
 
-          // On a computer that has seen it off, one file goes back to any earlier state.
+          // On a computer that has read of it, whoever asked for what, one file goes back to any
+          // earlier state.
           const { dir, machine } = people[0]!;
           const text = fs.readFileSync(settingsFile(dir), 'utf8');
           const said = JSON.parse(text) as object;
@@ -482,7 +526,7 @@ describe('KF-D146 the last choice is the same on every computer', () => {
             JSON.stringify({ ...said, review: { delegatedDecisions: 'allowed' } }),
           );
           atComputer(machine, () => {
-            expect(readDecisionRule(dir).rule).toBe('last-off');
+            listKeptTexts(dir);
             const names = fs.readdirSync(users(0)).sort();
             const file = path.join(users(0), names[cut % names.length]!);
             const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
@@ -491,6 +535,10 @@ describe('KF-D146 the last choice is the same on every computer', () => {
             else fs.writeFileSync(file, `${left.join('\n')}\n`);
             if (left.length < lines.length) older += 1;
             expect(['last-off', 'history-away']).toContain(readDecisionRule(dir).rule);
+            // Then everything does, with the settings as they were then.
+            fs.rmSync(store(dir), { recursive: true });
+            fs.cpSync(annsCopy, store(dir), { recursive: true });
+            expect(['off', 'last-off', 'older']).toContain(readDecisionRule(dir).rule);
           });
         } finally {
           fs.rmSync(home, { recursive: true, force: true });

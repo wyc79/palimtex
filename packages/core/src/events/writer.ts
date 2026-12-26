@@ -9,7 +9,6 @@ import {
   fileAboutFolder,
   realFolder,
 } from '../util/this-computer.js';
-import type { DecisionChoice } from './decision-choices.js';
 import { type IdKind, idKindOf, idNamePartOf, idNumberOf } from './ids.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 import { given } from './twice.js';
@@ -50,13 +49,6 @@ interface WriterNote {
   told?: Record<string, string>;
   /** What the person here is called in this paper only, as another computer has their name. */
   name?: string;
-  /** The last choice seen here of whether agents may decide (`decision-choices.ts`). */
-  decisions?: SeenChoice;
-}
-
-export interface SeenChoice extends DecisionChoice {
-  /** The paper it is of, by its settings: another one can be in this folder since. */
-  projectId?: string;
 }
 
 export interface HistoryWriter {
@@ -95,13 +87,16 @@ function folderName(root: string): string {
   return `here-${sha256(known.join(' ')).slice(0, 12)}`;
 }
 
-/** Where the note is kept, the computer's own folder first; not there for one without a number. */
-function notePaths(root: string): string[] {
+/**
+ * Where the note is kept, the computer's own folder first; not there for one without a number.
+ * (`what`: another note kept so, of which this computer has one for each folder.)
+ */
+export function notePaths(root: string, what = 'writer'): string[] {
   const computer = computerName();
   const state = path.join(path.resolve(root), 'palimtex', 'state');
   return computer
-    ? [fileAboutFolder(root, 'writers', '.json'), path.join(state, `writer.${computer}.json`)]
-    : [path.join(state, `writer.${folderName(path.resolve(root))}.json`)];
+    ? [fileAboutFolder(root, `${what}s`, '.json'), path.join(state, `${what}.${computer}.json`)]
+    : [path.join(state, `${what}.${folderName(path.resolve(root))}.json`)];
 }
 
 /**
@@ -148,7 +143,7 @@ function readNotes(root: string): WriterNote[] {
 }
 
 /** Written whole or not at all; not forced to disk: an older one only knows of fewer entries. */
-function writeNote(file: string, note: WriterNote): void {
+export function writeNote(file: string, note: object): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const temporary = temporaryName(file);
@@ -326,13 +321,12 @@ function changeNote(root: string, change: (note: WriterNote) => void): void {
   for (const left of filesLeft(notes)) {
     note.files.push(left.reduce((a, b) => (b.entries > a.entries ? b : a)));
   }
-  for (const { numbers, told, name, decisions } of notes) {
+  for (const { numbers, told, name } of notes) {
     for (const [kind, number] of Object.entries(numbers) as Array<[IdKind, number]>) {
       note.numbers[kind] = Math.max(number, note.numbers[kind] ?? 0);
     }
     if (told) note.told = { ...told, ...note.told };
     if (name) note.name ??= name;
-    if (decisions) note.decisions ??= decisions;
   }
   change(note);
   for (const file of notePaths(root)) writeNote(file, note);
@@ -347,17 +341,5 @@ export function ownFilesNotAsLeft(root: string, files: readonly HistoryFile[]): 
     const name = fileOfCode(left[0]!.code);
     const entries = files.find((file) => file.name === name)?.entries ?? [];
     return isAsLeft(left, entries) ? [] : [name];
-  });
-}
-
-/** The last choice of whether agents may decide that was seen here, of the paper `projectId`. */
-export const choiceSeen = (root: string, projectId?: string): SeenChoice | undefined =>
-  readNotes(root)
-    .map(({ decisions }) => decisions)
-    .find((seen) => seen && (!projectId || !seen.projectId || seen.projectId === projectId));
-
-export function noteChoiceSeen(root: string, seen: SeenChoice): void {
-  changeNote(root, (note) => {
-    note.decisions = seen;
   });
 }

@@ -655,6 +655,49 @@ describe("an agent's decision when the paper's settings cannot be read as they s
     expect(read(dir, INTRO)).toContain('direct human approval');
   });
 
+  it('KF-D146 v12: all of `palimtex/` from before, where a co-author’s Off had only been read', () => {
+    const work: Record<string, (dir: string) => void> = {
+      'comments, status and verify': (dir) => {
+        for (const body of ['One', 'Two']) {
+          const about = ['--file', INTRO, '--line', '1', '--author', 'kim', '--body', body];
+          data(cli(dir, 'comments', 'add', ...about));
+        }
+        data(cli(dir, 'status'));
+        data(cli(dir, 'verify'));
+      },
+      'status alone': (dir) => void data(cli(dir, 'status')),
+      'a list of comments': (dir) => void data(cli(dir, 'comments', 'list')),
+    };
+    for (const [what, run] of Object.entries(work)) {
+      for (const before of ['allowed', undefined]) {
+        const { dir, ids } = paper();
+        if (before) data(cli(dir, 'agent-decisions', before, '--human-confirm'));
+        const older = tempDir('palimtex-older-');
+        fs.cpSync(path.join(dir, 'palimtex'), older, { recursive: true });
+        data(cli(dir, 'agent-decisions', 'off', '--human-confirm', '--author', 'sam'));
+        // It comes to a second computer, where nobody asks what the rule is.
+        const there = tempDir('palimtex-second-');
+        fs.cpSync(dir, there, { recursive: true });
+        const here = process.env[MACHINE_DIR_ENV];
+        process.env[MACHINE_DIR_ENV] = tempDir('palimtex-other-computer-');
+        try {
+          run(there);
+          fs.rmSync(path.join(there, 'palimtex'), { recursive: true });
+          fs.cpSync(older, path.join(there, 'palimtex'), { recursive: true });
+          const now = paperFiles(there);
+          const refused = cli(there, 'revisions', 'accept', ids[0]!, ...AS_AGENT);
+          expect([what, before, refused.json.error?.code]).toEqual([
+            ...[what, before, 'DELEGATED_DECISIONS_UNKNOWN'],
+          ]);
+          expect(refused.json.error?.message).toContain('last set to Off by sam on');
+          expect(paperFiles(there)).toEqual(now);
+        } finally {
+          process.env[MACHINE_DIR_ENV] = here;
+        }
+      }
+    }
+  });
+
   it('settings lost and the history closed: `status` says so, and makes none', () => {
     const { dir } = paper();
     expect(data(cli(dir, 'status'))).not.toHaveProperty('settingsProblem');

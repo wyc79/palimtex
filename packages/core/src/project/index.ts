@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { type EventActor, withEventLock } from '../events/index.js';
+import { type EventActor, readEvents, withEventLock } from '../events/index.js';
 import {
   type AgentDecisions,
   type DecisionChoice,
@@ -16,7 +16,8 @@ import { runFileSteps } from '../util/file-steps.js';
 import { errorMessage, listed } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
-// Called only at run time, so this import cycle with roots.ts is safe.
+// Called only at run time, so these import cycles are safe.
+import { historyNow } from '../revisions/shown-now.js';
 import { hasDocumentClass, scanRootCandidates, texRootMagicComment } from './roots.js';
 import { parseGraphicsPaths } from '../latex/commands.js';
 import { resolveInsideRoot, toPosix } from '../util/paths.js';
@@ -331,11 +332,17 @@ export interface DecisionRule {
   stated?: 'allowed';
 }
 
-export function readDecisionRule(root: string): DecisionRule {
+/**
+ * {@link delegatedDecisionRule} with all that a person has to know of it. Reads the settings and the
+ * history afresh. `isToShow`: for a page that shows it, the history as it was last read, looked at
+ * again when its files changed; nothing may be decided by that.
+ */
+export function readDecisionRule(root: string, { isToShow = false } = {}): DecisionRule {
   const absRoot = path.resolve(root);
   const inHistory = (problem: DecisionRuleProblem) => ({
     rule: historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem,
   });
+  const readLog = () => (isToShow ? historyNow(absRoot) : readEvents(absRoot));
   let text: string;
   try {
     text = fs.readFileSync(path.join(absRoot, 'palimtex', 'config.json'), 'utf8');
@@ -356,7 +363,7 @@ export function readDecisionRule(root: string): DecisionRule {
     noteDecisionRule(absRoot, rule);
     const byPalimtex = offByPalimtex(absRoot);
     if (byPalimtex) return { rule, ...inTheWay, byPalimtex };
-    const { last } = lastChoice(absRoot, projectIdOf(config));
+    const { last } = lastChoice(absRoot, projectIdOf(config), readLog);
     return { rule, ...inTheWay, ...(last?.rule === 'allowed' ? { last } : {}) };
   }
   // Once agents are allowed in so many words, another setting that says "off" is about itself.
@@ -372,7 +379,7 @@ export function readDecisionRule(root: string): DecisionRule {
     };
   }
   // The settings can be an older copy, or changed outside PalimTeX: the stricter of the two holds.
-  const { last, isUnsure } = lastChoice(absRoot, projectIdOf(config));
+  const { last, isUnsure } = lastChoice(absRoot, projectIdOf(config), readLog);
   const isNotedOff = fs.existsSync(decisionsOffNote(absRoot));
   if (last?.rule === 'off') {
     if (rule === 'allowed') return { rule: 'last-off', stated: rule, last };
@@ -392,9 +399,9 @@ export function readDecisionRule(root: string): DecisionRule {
 const projectIdOf = ({ projectId }: Record<string, unknown>): string | undefined =>
   typeof projectId === 'string' ? projectId : undefined;
 
-/** What a person chose last in this paper, as far as its history tells here. */
+/** What a person chose last in this paper, as far as its history tells here: to be shown. */
 export const lastDecisionChoice = (root: string): DecisionChoice | undefined =>
-  lastChoice(path.resolve(root)).last;
+  lastChoice(path.resolve(root), undefined, () => historyNow(path.resolve(root))).last;
 
 /**
  * What a paper's settings say of agents' decisions in so many words, for its history to have it
