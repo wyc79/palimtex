@@ -73,6 +73,7 @@ export type { CommentAnnotationKind } from './revisions/types.js';
 export {
   MAX_PICTURES,
   MAX_PICTURE_BYTES,
+  MAX_PICTURE_PIXELS,
   PICTURES_GO_ALONG,
   PICTURE_NOT_HERE,
   PICTURE_TYPES,

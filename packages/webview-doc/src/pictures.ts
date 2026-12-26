@@ -42,8 +42,10 @@ export type PictureAnswer = { addId: string } & (
 export interface PictureView {
   picture: CommentPicture;
   label: string;
-  /** Its file in the paper's folder; absent while it is not there. */
+  /** Its file in the paper's folder; absent while it is not there, or not to be drawn. */
   file?: string;
+  /** Why it is not drawn though it is there. */
+  problem?: string;
 }
 
 /** A picture's address, or one that has to be asked for first (the desktop app's window). */
@@ -439,7 +441,7 @@ export function pictureRow(
   row.className = 'palimtex-picture-row';
   for (const view of pictures) {
     if (view.file === undefined) {
-      row.append(notHere(view.label, missing));
+      row.append(notHere(view.label, view.problem ?? missing));
       continue;
     }
     const src = srcOf({ ...view, file: view.file });

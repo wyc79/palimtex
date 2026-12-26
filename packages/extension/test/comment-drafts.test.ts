@@ -11,6 +11,8 @@ import {
   initProject,
   pictureFile,
   readCurrentState,
+  sha256,
+  transact,
 } from '@palimtex/core';
 import type { PdfCommentDraft } from '@palimtex/webview-pdf';
 import { makePng } from '../../core/test/support/images.js';
@@ -554,6 +556,53 @@ describe('pictures in comments, from the box to the paper', () => {
     await side.send({ type: 'sidebar.refresh' } as never);
     expect(card()).toMatchObject({ body: 'As drawn here.', attached: [{ label: 'first.png' }] });
     expect(card().attached![0]!.file).toBeUndefined();
+  });
+
+  it('one that came with the paper’s folder and is too large to draw is named, not drawn', async () => {
+    const { dir, file } = docProject();
+    // As somebody else's folder can have it: no box of PalimTeX's takes it.
+    const wall = png(3);
+    wall.writeUInt32BE(30_000, 16);
+    wall.writeUInt32BE(30_000, 20);
+    const picture = { sha256: sha256(wall), kind: 'png' as const, name: 'wall.png' };
+    fs.mkdirSync(attachments(dir));
+    fs.writeFileSync(path.join(attachments(dir), `${picture.sha256}.png`), wall);
+    const author = { kind: 'human', name: 'ana' } as const;
+    const { commentId } = createComment(dir, author, {
+      body: 'As drawn here.',
+      anchor: { relPath: 'main.tex', from: 0, to: 5 },
+      pictures: [{ data: png(5), name: 'small.png' }],
+    });
+    transact(dir, author, (state) => [
+      {
+        type: 'comment.replied',
+        payload: {
+          commentId,
+          reply: {
+            replyId: 'REP-1',
+            actor: author,
+            body: 'And this.',
+            at: state.comments.get(commentId)!.createdAt,
+            pictures: [picture],
+          },
+        },
+      },
+    ]);
+    const { sidebar } = await startWindow(dir, file, fakeMemento(), { sidebar: true });
+    type Shown = { attached?: Array<{ file?: string; problem?: string }>; thread?: Shown[] };
+    const { openComments } = lastOf(sidebar!, 'sidebar.snapshot')!.snapshot as {
+      openComments: Shown[];
+    };
+    expect(openComments[0]!.attached![0]!.file).toBeDefined();
+    const [shown] = openComments[0]!.thread!.flatMap(({ attached }) => attached ?? []);
+    expect(shown!.file).toBeUndefined();
+    expect(shown!.problem).toMatch(/30,000 × 30,000 pixels/);
+    // Nor large.
+    const before = vscodeState.executed.length;
+    await sidebar!.send({ type: 'picture.open', picture, label: 'wall.png' } as never);
+    expect(vscodeState.executed.slice(before).map(({ command }) => command)).not.toContain(
+      'palimtex.app.showPicture',
+    );
   });
 
   it('is shown over the app’s window, and in VS Code in a tab named after it', async () => {

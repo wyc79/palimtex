@@ -265,10 +265,13 @@ function anchorBadge(
   }
 }
 
-/** Whether a card names a picture whose file is not in the paper's folder (yet). */
-export const missesPictures = ({ openComments, historicalComments }: SidebarSnapshot): boolean =>
-  [...openComments, ...historicalComments].some((c) =>
-    [c, ...(c.thread ?? [])].some(({ attached }) => attached?.some(({ file }) => !file)),
+/** The pictures of every card. */
+export const picturesShown = ({
+  openComments,
+  historicalComments,
+}: SidebarSnapshot): PictureView[] =>
+  [...openComments, ...historicalComments].flatMap((c) =>
+    [c, ...(c.thread ?? [])].flatMap(({ attached }) => attached ?? []),
   );
 
 /** An entry's pictures as a card shows them. */

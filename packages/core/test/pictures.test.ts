@@ -59,6 +59,25 @@ const picture = (size: number, name?: string): NewPicture => ({
   ...(name ? { name } : {}),
 });
 
+/** The head of a WebP picture in each of its three forms: enough to read, not to draw. */
+function webp(form: 'VP8 ' | 'VP8L' | 'VP8X', width: number, height: number): Buffer {
+  const data = Buffer.alloc(40);
+  data.write('RIFF', 0, 'latin1');
+  data.write(`WEBP${form}`, 8, 'latin1');
+  if (form === 'VP8 ') {
+    data.set([0x9d, 0x01, 0x2a], 23);
+    data.writeUInt16LE(width, 26);
+    data.writeUInt16LE(height, 28);
+  } else if (form === 'VP8L') {
+    data[20] = 0x2f;
+    data.writeUInt32LE((width - 1) | ((height - 1) << 14), 21);
+  } else {
+    data.writeUIntLE(width - 1, 24, 3);
+    data.writeUIntLE(height - 1, 27, 3);
+  }
+  return data;
+}
+
 let count = 0;
 let paper: string;
 
@@ -183,7 +202,7 @@ describe('pictures in comments', () => {
       [makePng({ width: 2, height: 2 }), 'png'],
       [makeJpeg({ width: 2, height: 2, components: 3 }), 'jpg'],
       [Buffer.from('GIF89a\x02\0\x02\0\0\0\0;', 'latin1'), 'gif'],
-      [Buffer.from('RIFF\x10\0\0\0WEBPVP8 \0\0\0\0', 'latin1'), 'webp'],
+      [webp('VP8X', 2, 2), 'webp'],
     ];
     for (const [data, kind] of taken) {
       const comment = createComment(paper, ana, {
@@ -227,6 +246,46 @@ describe('pictures in comments', () => {
     expect(files()).toEqual([]);
     expect(readCurrentState(paper).comments.size).toBe(0);
     expect(add(many.slice(1))().pictures).toHaveLength(MAX_PICTURES);
+  });
+
+  it('are refused when they would be too large once drawn, before anything draws them', () => {
+    const wide = (width: number, height: number) => {
+      const data = makePng({ width: 2, height: 2 });
+      data.writeUInt32BE(width, 16);
+      data.writeUInt32BE(height, 20);
+      return data;
+    };
+    const add = (data: Buffer, name: string) => () =>
+      createComment(paper, ana, { body: 'Words.', anchor: ON, pictures: [{ data, name }] });
+    expect(refusal(add(wide(30_000, 30_000), 'wall.png')).message).toBe(
+      '“wall.png” is 30,000 × 30,000 pixels. A picture can have up to 50 million pixels, such as 10,000 × 5,000. Take a screenshot of the part you mean and add that.',
+    );
+    const large: Array<[Buffer, string]> = [
+      [makeJpeg({ width: 65_000, height: 65_000, components: 3 }), 'wall.jpg'],
+      [Buffer.from('GIF89a\xff\xff\xff\xff\0\0\0;', 'latin1'), 'wall.gif'],
+      ...(['VP8 ', 'VP8L', 'VP8X'] as const).map((form): [Buffer, string] => [
+        webp(form, 16_000, 16_000),
+        'wall.webp',
+      ]),
+    ];
+    for (const [data, name] of large) {
+      expect([name, refusal(add(data, name)).code]).toEqual([name, 'PICTURE_TOO_LARGE']);
+    }
+    // One whose size nobody can read may be any.
+    for (const data of [wide(0, 0), webp('VP8X', 2, 2).subarray(0, 20)]) {
+      expect(refusal(add(data, 'odd.png')).message).toBe(
+        '“odd.png” cannot be read: it may be damaged. Take a screenshot of it and add that.',
+      );
+    }
+    expect(files()).toEqual([]);
+    // Two of the largest screens side by side, and a long page.
+    for (const [width, height] of [
+      [12_032, 3384],
+      [7680, 4320],
+      [2000, 20_000],
+    ] as const) {
+      expect(add(wide(width, height), 'screen.png')().pictures).toHaveLength(1);
+    }
   });
 
   it('are there before the entry that names them: one that cannot be stored records nothing', () => {

@@ -53,10 +53,10 @@ import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
-import { DraftPictures, PictureArrivals } from './comment-pictures.js';
+import { DraftPictures, PictureArrivals, PictureLooks } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { agentAnswered } from './sidebar/calm-list.js';
-import { buildSidebarSnapshot, missesPictures } from './sidebar/model.js';
+import { buildSidebarSnapshot, picturesShown } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
 import { agentSaidOn, approvalWords, sidebarThread } from './sidebar/threads.js';
 import type { LitPlace } from '@palimtex/webview-doc';
@@ -172,9 +172,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private readonly commentDrafts: CommentDraftStore;
   /** The pictures in them. */
   private readonly draftPictures: DraftPictures;
-  private readonly arrivals = new PictureArrivals((root) => {
+  private readonly showAgain = (root: string) => {
     if (root === this.shownRoot) this.refresh(root);
-  });
+  };
+  private readonly arrivals = new PictureArrivals(this.showAgain);
+  private readonly looks = new PictureLooks(this.showAgain);
   private readonly draftsRoot = new Map<Surface, string>();
   /**
    * The pages besides the sidebar: Review Threads, every thread of the project on one page
@@ -502,8 +504,14 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         }),
       ),
     );
+    const pictures = picturesShown(snapshot);
+    const looking = this.looks.look(root, pictures);
+    if (looking) await looking;
     this.shownRoot = root;
-    this.arrivals.watch(root, missesPictures(snapshot));
+    this.arrivals.watch(
+      root,
+      pictures.some(({ file, problem }) => !file && !problem),
+    );
     // How much waits for the next send (the desktop app says it on its Send to Agent button).
     void vscode.commands.executeCommand('setContext', 'palimtex.unsent', snapshot.unsent.length);
     // And the person's own changes it would send to be checked (KF D116).

@@ -14,6 +14,7 @@ import {
   readEvents,
   replyComment,
   requestAgent,
+  sha256,
 } from '@palimtex/core';
 import { makePng } from '../../core/test/support/images.js';
 import { BASE_INSTRUCTIONS, HELPER_INSTRUCTIONS } from '../src/agent/prompt.js';
@@ -129,6 +130,21 @@ describe('a comment’s pictures', () => {
     expect(pi.requests[1]).toContain('not in the paper’s folder on this computer');
     expect(pi.requests[1]).toContain('Do not guess what it shows');
     expect(pi.requests.join()).not.toContain('"type":"image"');
+  });
+
+  it('one too large to draw, as a folder can bring it, is not drawn for the agent either', async () => {
+    const wall = png(3);
+    wall.writeUInt32BE(30_000, 16);
+    wall.writeUInt32BE(30_000, 20);
+    fs.mkdirSync(attachments());
+    const name = `${sha256(wall)}.png`;
+    fs.writeFileSync(path.join(attachments(), name), wall);
+    pi.say(look(`palimtex/attachments/${name}`), fauxAssistantMessage('I could not see it.'));
+    service.send('Look.');
+    expect(steps(await settled(service))).toEqual(['failed: Looking at the picture added']);
+    expect(pi.requests[1]).toContain('30,000 × 30,000 pixels');
+    expect(pi.requests[1]).toContain('Do not guess what it shows');
+    expect(pi.requests[1]).not.toContain('"type":"image"');
   });
 
   it('a model that takes no pictures is told so, and so is the person', async () => {

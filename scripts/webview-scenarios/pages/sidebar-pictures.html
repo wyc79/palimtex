@@ -287,6 +287,23 @@
         },
       );
 
+      scenario('Pictures v23: one that cannot be drawn is named, with the reason', async () => {
+        const problem = 'This picture is 30,000 × 30,000 pixels, too many to show.';
+        const wall = { picture: picture('f', 'wall.png'), label: 'wall.png', problem };
+        const [first, ...others] = snapshot.openComments;
+        const openComments = [{ ...first, attached: [quay, wall] }, ...others];
+        await send({
+          type: 'sidebar.snapshot',
+          snapshot: { ...snapshot, openComments },
+          projectUri: __anyPicture,
+        });
+        const card = cardOf('C001');
+        check(picturesIn(card)[0] === 'quay.png', picturesIn(card).join());
+        check(!picturesIn(card).includes('wall.png'), 'it is drawn');
+        check(card.innerText.includes(`wall.png: ${problem}`), card.innerText);
+        await show();
+      });
+
       await finish();
     </script>
   </body>

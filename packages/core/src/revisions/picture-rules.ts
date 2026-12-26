@@ -23,6 +23,11 @@ export interface CommentPicture {
 
 /** A screenshot of a page fits; a camera's photograph need not. */
 export const MAX_PICTURE_BYTES = 4 * 1024 * 1024;
+/**
+ * A small file can be a very large picture, and drawing one takes memory by its pixels: two of the
+ * largest screens side by side fit.
+ */
+export const MAX_PICTURE_PIXELS = 50_000_000;
 /** In one comment, reply or message. */
 export const MAX_PICTURES = 6;
 const MAX_NAME_LENGTH = 120;
@@ -83,6 +88,32 @@ export function pictureTooLarge(bytes: number, name?: string): string | undefine
   // Rounded up: never “4 MB, up to 4 MB”.
   const megabytes = (size: number) => `${Math.ceil((size / (1024 * 1024)) * 10) / 10} MB`;
   return `${name ? `“${name}”` : 'This picture'} is ${megabytes(bytes)}. A picture can have up to ${megabytes(MAX_PICTURE_BYTES)}, so that the paper’s folder stays light. Take a screenshot of the part you mean and add that.`;
+}
+
+const inPixels = (width: number, height: number) =>
+  `${width.toLocaleString('en-US')} × ${height.toLocaleString('en-US')} pixels`;
+
+/** Why a picture of this size once drawn is not taken, and what to do; undefined when it is. */
+export function pictureTooWide(
+  { width = 0, height = 0 }: { width?: number; height?: number },
+  name?: string,
+): string | undefined {
+  if (width * height <= MAX_PICTURE_PIXELS) return undefined;
+  return `${name ? `“${name}”` : 'This picture'} is ${inPixels(width, height)}. A picture can have up to ${MAX_PICTURE_PIXELS / 1e6} million pixels, such as 10,000 × 5,000. Take a screenshot of the part you mean and add that.`;
+}
+
+/** Said of a picture that does not say how large it is. */
+export const pictureUnreadable = (name?: string): string =>
+  `${name ? `“${name}”` : 'This picture'} cannot be read: it may be damaged. Take a screenshot of it and add that.`;
+
+/**
+ * Said in place of a picture that is there and is not drawn. It came with the paper's folder, and
+ * no box of PalimTeX's would have taken it.
+ */
+export function pictureNotDrawn(info?: { width?: number; height?: number }): string {
+  return info && pictureTooWide(info)
+    ? `This picture is ${inPixels(info.width!, info.height!)}, too many to show.`
+    : 'This picture cannot be shown: it may be damaged, or none.';
 }
 
 /** Said of a file that is none of the kinds taken. */

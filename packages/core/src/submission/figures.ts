@@ -202,13 +202,29 @@ function readBmp(bytes: Buffer): FigureInfo {
   return info;
 }
 
+/** A WebP picture's size, as each of its three forms has it. */
+function webpSize(bytes: Buffer): Pick<FigureInfo, 'width' | 'height'> {
+  if (bytes.length < 30) return {};
+  if (startsWith(bytes, 'VP8X', 12)) {
+    return { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+  }
+  if (startsWith(bytes, 'VP8L', 12) && bytes[20] === 0x2f) {
+    const bits = bytes.readUInt32LE(21);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+  }
+  if (startsWith(bytes, 'VP8 ', 12) && startsWith(bytes, '\x9d\x01\x2a', 23)) {
+    return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+  }
+  return {};
+}
+
 function unknownFigure(): FigureInfo {
   return { type: 'unknown', vector: false, color: 'unknown' };
 }
 
 /**
  * A figure's type, pixel size, stored dpi and colour mode, read from its own bytes (PNG, JPEG,
- * TIFF, GIF, BMP headers). A vector PDF, EPS or SVG has no pixel size or dpi; what a file does
+ * TIFF, GIF, WebP, BMP headers). A vector PDF, EPS or SVG has no pixel size or dpi; what a file does
  * not state is left out rather than guessed.
  */
 export function readFigureInfo(bytes: Buffer): FigureInfo {
@@ -228,7 +244,7 @@ export function readFigureInfo(bytes: Buffer): FigureInfo {
   }
   if (startsWith(bytes, 'BM')) return readBmp(bytes);
   if (startsWith(bytes, 'RIFF') && startsWith(bytes, 'WEBP', 8)) {
-    return { type: 'webp', vector: false, color: 'unknown' };
+    return { type: 'webp', vector: false, color: 'unknown', ...webpSize(bytes) };
   }
   const head = bytes.toString('latin1', 0, Math.min(bytes.length, 1024));
   if (head.includes('%PDF-')) return { type: 'pdf', vector: true, color: 'unknown' };

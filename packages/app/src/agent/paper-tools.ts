@@ -29,6 +29,7 @@ import {
   toPosix,
   unansweredComments,
   uncheckedChanges,
+  whyNotDrawn,
   type CommentPicture,
 } from '@palimtex/core';
 import { MESSAGE_PICTURES, REVIEW_IDS, idsAmong, wholeId } from '../shared/agent.js';
@@ -274,10 +275,12 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             ? options.messagePicture?.(picture)
             : pictureFile(root, picture);
           const missing = ofMessage ? MESSAGE_PICTURES.missing : PICTURE_NOT_HERE;
-          const seen = absFile && (await options.readPicture(absFile));
+          // One a folder brought may be too large for this computer to draw.
+          const problem = absFile && (await whyNotDrawn(absFile));
+          const seen = absFile && !problem && (await options.readPicture(absFile));
           if (!seen) {
             throw new ToolProblem(
-              `${absFile ? 'This picture could not be drawn here.' : missing} Do not guess what it shows; say you could not look at it.`,
+              `${problem || (absFile ? 'This picture could not be drawn here.' : missing)} Do not guess what it shows; say you could not look at it.`,
             );
           }
           const name = ofMessage ? undefined : nameOfPicture(root, picture);

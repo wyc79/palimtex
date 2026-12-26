@@ -11,9 +11,17 @@ import {
   pictureFile,
   pictureLabel,
   pictureShelf,
+  watched,
+  whyNotDrawn,
 } from '@palimtex/core';
-import type { PictureAddMessage, PictureAnswer, PictureOpenMessage } from '@palimtex/webview-doc';
+import type {
+  PictureAddMessage,
+  PictureAnswer,
+  PictureOpenMessage,
+  PictureView,
+} from '@palimtex/webview-doc';
 import * as vscode from 'vscode';
+import { VIEW_FILE_STALL_MS } from './project-updates.js';
 
 /**
  * Pictures in comments, the host's side. One added to a box (Document View, PDF View, the review
@@ -68,7 +76,7 @@ export class DraftPictures {
     const file = draft
       ? this.shelf.file(picture)
       : projectRoot && pictureFile(projectRoot, picture);
-    if (file) return showPicture(file, label);
+    if (file) return draft ? showPicture(file, label) : showIfDrawn(file, label);
     void vscode.window.showInformationMessage(`PalimTeX: ${PICTURE_NOT_HERE}`);
     return Promise.resolve();
   }
@@ -117,6 +125,63 @@ export class DraftPictures {
         // The next start's.
       }
     }
+  }
+}
+
+/** One that came with the paper's folder: looked at before anything draws it. */
+async function showIfDrawn(file: string, label: string): Promise<void> {
+  const problem = await whyNotDrawn(file).catch(() => PICTURE_NOT_HERE);
+  if (!problem) return showPicture(file, label);
+  void vscode.window.showInformationMessage(`PalimTeX: ${label}: ${problem}`);
+}
+
+/**
+ * The pictures of the cards, each looked at once before a page draws it: a folder can bring one
+ * that is small as a file and would take all the memory there is. `looked` is told of a file that
+ * took so long to come that the cards went on without it.
+ */
+export class PictureLooks {
+  /** Why a file is not drawn, by the file and when it last changed. */
+  private readonly known = new Map<string, string | undefined>();
+
+  constructor(private readonly looked: (projectRoot: string) => void) {}
+
+  /** Leaves in `views` only the files that can be drawn; undefined when all are known by now. */
+  look(projectRoot: string, views: readonly PictureView[]): Promise<void> | undefined {
+    const unknown = views.flatMap((view) => {
+      const file = view.file && pictureFile(projectRoot, view.picture);
+      const stat = file && fs.statSync(file, { throwIfNoEntry: false });
+      if (!stat) return [];
+      const key = `${file}:${stat.size}:${stat.mtimeMs}`;
+      if (!this.known.has(key)) return [{ view, file, key }];
+      this.say(view, key);
+      return [];
+    });
+    if (unknown.length === 0) return undefined;
+    const looks = unknown.map(async ({ view, file, key }) => {
+      let isLate = false;
+      const looking = whyNotDrawn(file).then((problem) => {
+        this.known.set(key, problem);
+        if (isLate) this.looked(projectRoot);
+      });
+      try {
+        await watched(looking, VIEW_FILE_STALL_MS, () => new Error(`${file} does not answer`));
+        this.say(view, key);
+      } catch {
+        // Not on this computer yet, or it cannot be read: the card says so, and tries it again.
+        isLate = true;
+        looking.catch(() => undefined);
+        delete view.file;
+      }
+    });
+    return Promise.all(looks).then(() => undefined);
+  }
+
+  private say(view: PictureView, key: string): void {
+    const problem = this.known.get(key);
+    if (problem === undefined) return;
+    delete view.file;
+    view.problem = problem;
   }
 }
 

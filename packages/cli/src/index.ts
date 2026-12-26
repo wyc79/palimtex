@@ -440,7 +440,7 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
 }
 
 const PICTURE_HELP =
-  'A picture that goes with the words: a PNG, JPEG, GIF or WebP file of up to 4 MB. Give it again for each one, up to 6. It is kept with the paper in palimtex/attachments/ and goes to co-authors';
+  'A picture that goes with the words: a PNG, JPEG, GIF or WebP file of up to 4 MB and 50 million pixels. Give it again for each one, up to 6. It is kept with the paper in palimtex/attachments/ and goes to co-authors';
 
 const eachPicture = (file: string, before: string[] = []): string[] => [...before, file];
 

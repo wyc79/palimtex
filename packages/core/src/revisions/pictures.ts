@@ -9,14 +9,18 @@ import { ReviewError } from './index.js';
 import {
   type CommentPicture,
   MAX_PICTURES,
+  MAX_PICTURE_BYTES,
   PICTURE_KINDS,
   PICTURE_NOT_HERE,
   type PictureKind,
   notAPicture,
   pictureFileName,
   pictureName,
+  pictureNotDrawn,
   picturesIn,
   pictureTooLarge,
+  pictureTooWide,
+  pictureUnreadable,
   tooManyPictures,
 } from './picture-rules.js';
 
@@ -36,10 +40,35 @@ export interface NewPicture {
   name?: string;
 }
 
-/** What kind of picture these bytes are, by what they start with; undefined for anything else. */
-function kindOf(data: Uint8Array): PictureKind | undefined {
-  const { type } = readFigureInfo(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
-  return PICTURE_KINDS.find((kind) => kind === type);
+/** What a picture's header says: its kind, undefined for anything else, and its size once drawn. */
+function headerOf(data: Uint8Array): { kind?: PictureKind; width?: number; height?: number } {
+  const { type, width, height } = readFigureInfo(
+    Buffer.from(data.buffer, data.byteOffset, data.byteLength),
+  );
+  return { kind: PICTURE_KINDS.find((kind) => kind === type), width, height };
+}
+
+/** Enough of a file for its header, also behind a camera's notes. */
+const HEADER_BYTES = 512 * 1024;
+
+/**
+ * Why a picture that is there is not drawn, in words; undefined when it can be. For one that came
+ * with the paper's folder: no box of PalimTeX's has looked at it. Reads its header alone, without
+ * blocking.
+ */
+export async function whyNotDrawn(file: string): Promise<string | undefined> {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    if (size > MAX_PICTURE_BYTES) return pictureNotDrawn();
+    const head = Buffer.alloc(Math.min(size, HEADER_BYTES));
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    const header = headerOf(head.subarray(0, bytesRead));
+    const canBeDrawn = header.kind && header.width && header.height && !pictureTooWide(header);
+    return canBeDrawn ? undefined : pictureNotDrawn(header);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** What an entry keeps of a picture; a `ReviewError` in plain words for one that is not taken. */
@@ -47,8 +76,12 @@ export function describePicture({ data, name }: NewPicture): CommentPicture {
   const called = name === undefined ? undefined : pictureName(name);
   const tooLarge = pictureTooLarge(data.byteLength, called);
   if (tooLarge) throw new ReviewError('PICTURE_TOO_LARGE', tooLarge);
-  const kind = kindOf(data);
+  const { kind, ...size } = headerOf(data);
   if (!kind) throw new ReviewError('NOT_A_PICTURE', notAPicture(called));
+  if (!size.width || !size.height)
+    throw new ReviewError('NOT_A_PICTURE', pictureUnreadable(called));
+  const tooWide = pictureTooWide(size, called);
+  if (tooWide) throw new ReviewError('PICTURE_TOO_LARGE', tooWide);
   return { sha256: sha256(Buffer.from(data)), kind, ...(called ? { name: called } : {}) };
 }
 
