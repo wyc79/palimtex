@@ -364,8 +364,13 @@ export function* lookAtPdfs(
     );
     plan = withAlsoGoing(plan, goes);
   }
+  // Where two had one folder, what is there can be the other one.
+  const isOnlyOne = (build: PdfBuildRecord) =>
+    builds.filter((other) => folderOf(other) === folderOf(build)).length === 1;
   const whole = new Set(
-    seen.filter(({ lacks }) => lacks.length === 0).map(({ build }) => build.buildId),
+    seen
+      .filter(({ build, lacks }) => lacks.length === 0 && isOnlyOne(build))
+      .map(({ build }) => build.buildId),
   );
   return { basis: basisWith(returned), plan, named, back, cannot, reasons, doubted, whole };
 }

@@ -1021,7 +1021,13 @@ describe('two PDFs with one number, their histories joined', () => {
     return dir;
   };
   /** An older PDF and a checkpoint; with `isCleaned` a newer PDF too, and the older one removed. */
-  function work(dir: string, name: string, at: Date, isCleaned: boolean): PdfBuildRecord {
+  function work(
+    dir: string,
+    name: string,
+    at: Date,
+    isCleaned: boolean,
+    isByName = false,
+  ): PdfBuildRecord {
     write(dir, `Of ${name}.`);
     const old = publish(dir, MAIN, 'canonical', at.toISOString());
     addCheckpoint(dir, PERSON, { name });
@@ -1030,7 +1036,11 @@ describe('two PDFs with one number, their histories joined', () => {
     write(dir, `Newer, of ${name}.`);
     const next = new Date(at.getTime() + 1.5 * DAY);
     publish(dir, MAIN, 'canonical', next.toISOString());
-    expect(cleanupPdfArchive(dir, PERSON).removedBuildIds).toEqual([old.buildId]);
+    if (isByName) updatePdfArchiveSettings(dir, { recentBuilds: 9 });
+    const forceBuildIds = isByName ? [old.buildId] : [];
+    expect(cleanupPdfArchive(dir, PERSON, { forceBuildIds }).removedBuildIds).toEqual(
+      forceBuildIds.length > 0 ? forceBuildIds : [old.buildId],
+    );
     return old;
   }
   /** As it is read once both are there. */
@@ -1108,14 +1118,17 @@ describe('two PDFs with one number, their histories joined', () => {
     expect(inPlace(dir)).toEqual(after);
   });
 
-  it('made on two computers on one day, and so of one folder: neither is taken for the other', () => {
+  it.each([
+    ['by the rules', false],
+    ['by its name', true],
+  ])('made on two computers on one day, and so of one folder, his removed %s', (_how, isByName) => {
     const ann = newPaper();
     const ben = tempDir();
     fs.cpSync(ann, ben, { recursive: true });
     const before = read(ann);
     const day = daysAgo(6);
-    const hers = work(ann, 'one', day, false);
-    const his = work(ben, 'two', day, true);
+    const hers = work(ann, 'one', new Date(day.setHours(12, 0)), false);
+    const his = work(ben, 'two', new Date(day.setHours(12, 1)), true, isByName);
     expect(his.artifacts.manifestRelPath).toBe(hers.artifacts.manifestRelPath);
     const isHis = (dir: string) =>
       Object.values(held(dir)).includes(
@@ -1133,10 +1146,16 @@ describe('two PDFs with one number, their histories joined', () => {
       expect(states(ann, [now(ann, hers), now(ann, his)])).toEqual(['available', 'removed']);
       expect(isHis(ann)).toBe(true);
     }
-    // Her entries arrive at his, without her PDF: his comes back, and is not called hers.
-    fs.appendFileSync(historyOf(ben), annsEntries!);
+    // Her entries arrive at his, without her PDF. While his own are away (another git branch), his
+    // PDF is not put back as hers.
+    fs.writeFileSync(historyOf(ben), before + annsEntries!);
+    expect(cleanupPdfArchive(ben, PERSON)).not.toHaveProperty('cameBack');
+    expect([states(ben, [now(ben, hers)]), isHis(ben)]).toEqual([['missing'], true]);
+    fs.appendFileSync(historyOf(ben), bensEntries!);
     const { cameBack } = cleanupPdfArchive(ben, PERSON);
-    expect(cameBack!.buildIds).toEqual([now(ben, his).buildId]);
+    // By the rules it comes back, as itself; one that went by its name does so when asked for.
+    expect(cameBack!.buildIds).toEqual(isByName ? [] : [now(ben, his).buildId]);
+    expect(openHeld(ben, PERSON, { buildIds: [now(ben, his).buildId] })).toBeUndefined();
     expect(states(ben, [now(ben, his), now(ben, hers)])).toEqual(['available', 'corrupt']);
     expect(cleanupPdfArchive(ben, PERSON)).not.toHaveProperty('cameBack');
   });
