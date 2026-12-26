@@ -966,7 +966,7 @@ describe('an accept that was undone is not undone again', () => {
 });
 
 describe('an accept that only some file of the history knows of', () => {
-  it('its entry left out for another with the same number, in a conflict copy: it stays', () => {
+  it('its entry in a conflict copy, with the number of another one: it stays', () => {
     const { dir, ids } = newPaper(undefined, 'per-user');
     const [first] = ids as [string];
     stopAccept(dir, [first], 'sources_applied');
@@ -985,32 +985,41 @@ describe('an accept that only some file of the history knows of', () => {
       path.join(elsewhere, users, 'human-alice.jsonl'),
       path.join(dir, users, 'human-alice (conflicted copy).jsonl'),
     );
-    expect(statusOf(dir, first)).not.toBe('accepted');
+    // Versions before 0.2 read one entry of a number: this one, or the comment.
+    expect(statusOf(dir, first)).toBe('accepted');
+    expect([...readCurrentState(dir).comments.values()].at(-1)!.body).toBe('Shorter?');
     putStateBack(dir, older);
-    const { message } = recoverLeavingAlone(dir, 'accepted-in-another-copy');
-    expect(message).toMatch(/history here does not say .* a second copy of it does/);
+    const now = paperFiles(dir);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
+    expect(paperFiles(dir)).toEqual(now);
     expect(read(dir, INTRO)).toContain('direct human approval');
   });
 
-  it('only in a conflict copy of the one history file; and a file not on this computer yet', () => {
+  it('only in a conflict copy of the one history file, whole, damaged or not on this computer yet', () => {
     const { dir, ids } = newPaper();
     const history = path.join(dir, 'palimtex', 'history');
+    const copy = path.join(history, 'events 2.jsonl');
     stopAccept(dir, ids, 'sources_applied');
     const older = copyState(dir);
     const without = fs.readFileSync(path.join(history, 'events.jsonl'));
     recoverIncompleteTransaction(dir);
     acceptRevisions(dir, PERSON, ids);
-    fs.renameSync(path.join(history, 'events.jsonl'), path.join(history, 'events 2.jsonl'));
+    fs.renameSync(path.join(history, 'events.jsonl'), copy);
     fs.writeFileSync(path.join(history, 'events.jsonl'), without);
     putStateBack(dir, older);
-    recoverLeavingAlone(dir, 'accepted-in-another-copy');
-
-    fs.renameSync(
-      path.join(history, 'events 2.jsonl'),
-      path.join(history, '.events 2.jsonl.icloud'),
-    );
-    putStateBack(dir, older);
     const now = paperFiles(dir);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
+    expect(paperFiles(dir)).toEqual(now);
+
+    // With a line that cannot be read, the copy is no part of the history; it is looked at still.
+    fs.writeFileSync(copy, `not an entry\n${fs.readFileSync(copy, 'utf8')}`);
+    expect(statusOf(dir, ids[0]!)).not.toBe('accepted');
+    putStateBack(dir, older);
+    const { message } = recoverLeavingAlone(dir, 'accepted-in-another-copy');
+    expect(message).toMatch(/history here does not say .* a second copy of it does/);
+
+    fs.renameSync(copy, path.join(history, '.events 2.jsonl.icloud'));
+    putStateBack(dir, older);
     expect(() => recoverIncompleteTransaction(dir)).toThrowError(
       /history of the paper cannot be read/,
     );

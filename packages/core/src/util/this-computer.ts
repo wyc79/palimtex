@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { sha256 } from './hash.js';
 
 /** Overrides the folder (tests, and anyone who wants it elsewhere). */
 export const MACHINE_DIR_ENV = 'PALIMTEX_MACHINE_DIR';
@@ -30,6 +31,24 @@ export function machineDataDir(
     xdg && path.isAbsolute(xdg) ? xdg : path.join(home, '.local', 'share'),
     'palimtex',
   );
+}
+
+/** A project's folder as the system names it, whichever way it was reached. */
+export function realFolder(root: string): string {
+  const folder = path.resolve(root);
+  try {
+    return fs.realpathSync(folder);
+  } catch {
+    return folder;
+  }
+}
+
+/**
+ * The file in this computer's folder that is about one project folder: `<kind>/<key><ending>`. A
+ * copy of the project, the project moved, or another computer's in a synced folder has none of it.
+ */
+export function fileAboutFolder(root: string, kind: string, ending: string): string {
+  return path.join(machineDataDir(), kind, `${sha256(realFolder(root)).slice(0, 24)}${ending}`);
 }
 
 /** By the folder they are kept in. */

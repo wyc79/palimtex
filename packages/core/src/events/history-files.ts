@@ -1,8 +1,8 @@
 /**
  * The files of a paper's history as they lie on disk. `readEvents` gives the history they make
- * together, one entry for each number; here are the files themselves, for a question that no entry
- * may be missed for: whether there is a history at all, and whether any file of it holds an entry.
- * And one whose last line is unfinished is made whole here before the next entry is added.
+ * together; here are the files themselves, for a question that no entry may be missed for: whether
+ * there is a history at all, and whether any file of it holds an entry. And one whose last line is
+ * unfinished is made whole here before the next entry is added.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -22,7 +22,7 @@ import { HistoryArrivingError, type PalimtexEvent } from './index.js';
 const NOT_HERE_YET = /^\..*\.jsonl\.icloud$/;
 
 /** Every file of the history, conflict copies and empty ones too. Throws when unreadable. */
-function historyFiles(root: string): string[] {
+export function historyFiles(root: string): string[] {
   const folder = path.join(path.resolve(root), 'palimtex', 'history');
   return [folder, path.join(folder, 'users')].flatMap((dir) => {
     let names: string[];
@@ -55,9 +55,9 @@ export function historyPresence(root: string): 'there' | 'none' | 'unreadable' {
 }
 
 /**
- * Every entry of every file, also those `readEvents` leaves out: the second of two with one number
- * (two computers wrote at once), and those of a conflict copy of `events.jsonl`. Lines that are no
- * entry are left out. Throws when a file cannot be read or is not on this computer yet.
+ * Every entry of every file as it was written, also where `readEvents` fails or leaves a file out:
+ * lines that are no entry are left out, and nothing else. Throws when a file cannot be read or is
+ * not on this computer yet.
  */
 export function readEveryHistoryEntry(root: string): PalimtexEvent[] {
   return historyFiles(root).flatMap((file) => {

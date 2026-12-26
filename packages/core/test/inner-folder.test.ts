@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fc from 'fast-check';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
   type ConsolidateResult,
@@ -39,6 +39,7 @@ import {
   proposeRevisions,
   readCurrentState,
   readEvents,
+  readTidyReport,
   readPdfBuildPointer,
   readProjectConfig,
   readSnapshotFile,
@@ -152,6 +153,31 @@ function expectAll(before: Seen, root: string): void {
   expect(lost(after, before)).toEqual({});
 }
 
+/**
+ * The clock of the tests that clean up: noon of an invented day, here. Whole days are counted from
+ * it and two hours later is still that day, at whatever hour and in whatever time zone they run.
+ */
+function startAtNoon(): void {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 10, 20, 12));
+}
+
+/**
+ * A cleanup on that clock, a minute after what was stored last (what is stored while it runs is
+ * left alone), by default as if two hours later, when stored files are past their first hour.
+ */
+function cleanUp(root: string, hoursLater = 2): ReturnType<typeof cleanupPdfArchive> {
+  const stored = new Date();
+  // It goes by when the files were written, and the system wrote its own time.
+  const blobs = path.join(root, 'palimtex', 'snapshots', 'blobs');
+  for (const name of fs.readdirSync(blobs)) fs.utimesSync(path.join(blobs, name), stored, stored);
+  const now = stored.getTime() + 60_000;
+  vi.setSystemTime(now);
+  return cleanupPdfArchive(root, person('mira'), {
+    now: new Date(now + hoursLater * 3_600_000).toISOString(),
+  });
+}
+
 /** Where the one folder that was merged is now, project-relative. */
 const aside = (root: string): string =>
   path.join(readCurrentState(root).mergedFolders[0]!.setAside, 'palimtex');
@@ -195,7 +221,7 @@ describe('merging an inner PalimTeX folder loses nothing', () => {
       const [folder] = merged(consolidateNestedPalimtex(pair.outer.root));
 
       expectAll(before, pair.outer.root);
-      expect(verifyChain(readEvents(pair.outer.root).events)).toEqual({ ok: true });
+      expect(verifyChain(readEvents(pair.outer.root))).toEqual({ ok: true });
       // The old folder is put aside whole, and nothing takes it for a project any more.
       expect(findNestedPalimtexDirs(pair.outer.root)).toEqual([]);
       expect(tree(path.join(pair.outer.root, ...folder!.setAside.split('/'), 'palimtex'))).toEqual(
@@ -452,6 +478,8 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
 });
 
 describe('what is kept after merging an inner PalimTeX folder', () => {
+  beforeEach(startAtNoon);
+
   it('no cleanup removes what it would have kept in its own folder', () => {
     const { outer, inner } = twoFolders({ samePaper: true });
     const rules = { dailyCanonicalDays: 0 };
@@ -465,9 +493,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       }
     }
     // What each folder's own rules let go today, goes there first: the rest must stay.
-    for (const project of [outer, inner]) {
-      cleanupPdfArchive(project.root, person('mira'));
-    }
+    for (const project of [outer, inner]) cleanUp(project.root, 0);
     const before = expected({ outer, inner });
     expect(before.pdfs.filter((pdf) => pdf.includes('"kept":"retained"'))).toHaveLength(6);
 
@@ -478,9 +504,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       'A text version of each day is kept for 30 days, as in papers/harbour/ (it was 5).',
     ]);
     expect(planPdfArchiveCleanup(outer.root).eligibleBuilds).toEqual([]);
-    cleanupPdfArchive(outer.root, person('mira'), {
-      now: new Date(Date.now() + 2 * 3_600_000).toISOString(),
-    });
+    cleanUp(outer.root);
     expectAll(before, outer.root);
   });
 
@@ -495,7 +519,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
     const before = expected({ outer, inner });
     expect(before.versions).toHaveLength(2);
     merged(consolidateNestedPalimtex(outer.root));
-    cleanupPdfArchive(outer.root, person('mira'));
+    cleanUp(outer.root, 0);
     expectAll(before, outer.root);
   });
 
@@ -560,10 +584,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
 });
 
 describe('a cleanup after merging an inner PalimTeX folder', () => {
-  const cleanUp = (root: string) =>
-    cleanupPdfArchive(root, person('mira'), {
-      now: new Date(Date.now() + 2 * 3_600_000).toISOString(),
-    });
+  beforeEach(startAtNoon);
   const dayFiles = (root: string, doc: string) =>
     path.join(root, 'palimtex/snapshots/daily', rootStorageKey(doc));
 
@@ -1202,7 +1223,7 @@ describe('stored files that cannot be read when an inner PalimTeX folder is merg
 
   it('a PDF that was gone before is listed as before, and said', () => {
     const { outer, inner } = twoFolders();
-    const buildId = publish(inner, 'canonical', '2026-11-20T12:00:00.000Z');
+    const buildId = publish(inner, 'canonical', new Date(2026, 10, 20, 12).toISOString());
     const pdf = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
     fs.rmSync(path.join(inner.root, pdf));
     const before = expected({ outer, inner });
@@ -1946,6 +1967,89 @@ describe('who starts a merge', () => {
     expect(planProjectLayout(outer.root).matches).toBe(true);
   });
 
+  it('KF-D129 v7: the report says where a merged folder is and what the merge did, or that it was left and why', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    // Something else to tidy, so that there is a report without the merge too.
+    const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
+    fs.mkdirSync(day, { recursive: true });
+    const unasked = applyProjectLayout(outer.root, person('mira'), { mergeInnerFolders: false });
+    expect(unasked.report).toMatchObject({
+      merged: [],
+      left: [{ path: `${INNER}/palimtex`, why: 'inner-folder' }],
+      emptyFolders: ['palimtex/build/archive/2026-11-20'],
+    });
+    expect(unasked.report!.left[0]!.reason).toBeUndefined();
+
+    const { report } = applyProjectLayout(outer.root, person('mira'));
+    expect(report!.left).toEqual([]);
+    expect(report!.merged).toHaveLength(1);
+    const [merge] = report!.merged;
+    expect(merge!.from).toBe(`${INNER}/palimtex`);
+    expect(fs.existsSync(path.join(outer.root, merge!.from))).toBe(false);
+    expect(fs.existsSync(path.join(outer.root, merge!.to, 'config.json'))).toBe(true);
+    expect(merge!.lines.join(' ')).toContain('1 comment');
+    expect(readTidyReport(outer.root)).toEqual(report);
+  });
+
+  /** Nothing can be done in or to this file or folder while `fn` runs. */
+  const whileLocked = <T>(file: string, mode: number, fn: () => T): T => {
+    const { mode: was } = fs.statSync(file);
+    fs.chmodSync(file, mode);
+    try {
+      return fn();
+    } finally {
+      fs.chmodSync(file, was);
+    }
+  };
+
+  it('KF-D129 v25: stopped by a copy that cannot be deleted after a folder was merged, the report has the merge and what was deleted', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    const buildId = publish(outer, 'canonical', '2026-11-20T12:00:00.000Z');
+    const keptAt = readCurrentState(outer.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
+    for (const dir of ['rendered_main', 'rendered_supplementary']) {
+      fs.mkdirSync(path.join(outer.root, dir));
+      fs.copyFileSync(path.join(outer.root, keptAt), path.join(outer.root, dir, 'main.pdf'));
+    }
+    whileLocked(path.join(outer.root, 'rendered_supplementary'), 0o555, () => {
+      expect(() => applyProjectLayout(outer.root, person('mira'))).toThrow(
+        /rendered_supplementary/,
+      );
+    });
+    expect(fs.existsSync(path.join(outer.root, 'rendered_main', 'main.pdf'))).toBe(false);
+    expect(readTidyReport(outer.root)).toMatchObject({
+      merged: [{ from: `${INNER}/palimtex` }],
+      deleted: [{ path: 'rendered_main/main.pdf', what: 'copy', keptAt }],
+    });
+  });
+
+  it('KF-D129 v26: the report has no path of this computer, whatever the system said was wrong', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    const kept = () =>
+      fs.readFileSync(path.join(outer.root, 'palimtex', 'state', 'last-tidying.json'), 'utf8');
+    const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
+    // Its history cannot be opened: why it was left names the file, by its place in the project.
+    fs.mkdirSync(day, { recursive: true });
+    const history = path.join(inner.root, 'palimtex', 'history', 'events.jsonl');
+    const { report } = whileLocked(history, 0o000, () =>
+      applyProjectLayout(outer.root, person('mira')),
+    );
+    expect(report!.left[0]!.reason).toContain(`'${INNER}/palimtex/history/events.jsonl'`);
+    expect(JSON.stringify(report)).not.toContain(outer.root);
+    expect(kept()).not.toContain(outer.root);
+
+    // Its last step fails: the folder cannot be taken from its place.
+    const unfinished = whileLocked(inner.root, 0o555, () =>
+      applyProjectLayout(outer.root, person('mira')),
+    ).report!.merged[0]!;
+    expect(unfinished).toMatchObject({ unfinished: true });
+    expect(unfinished.lines.at(-1)).toContain(`'${INNER}/palimtex' -> 'palimtex/merged-folders/`);
+    expect(kept()).toContain('The merge is not finished');
+    expect(kept()).not.toContain(outer.root);
+  });
+
   it('one that cannot be merged is no reason to tidy again and again', () => {
     const { outer, inner } = twoFolders();
     fs.writeFileSync(path.join(inner.root, 'palimtex', 'config.json'), '{');
@@ -1954,9 +2058,17 @@ describe('who starts a merge', () => {
     expect(plan.innerFoldersLeft).toMatchObject([
       { folder: INNER, reason: expect.stringContaining('cannot be read') },
     ]);
-    expect(applyProjectLayout(outer.root, person('mira')).innerFoldersLeft).toEqual(
-      plan.innerFoldersLeft,
-    );
+    const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
+    fs.mkdirSync(day, { recursive: true });
+    const { innerFoldersLeft, report } = applyProjectLayout(outer.root, person('mira'));
+    expect(innerFoldersLeft).toEqual(plan.innerFoldersLeft);
+    expect(report!.left).toEqual([
+      {
+        path: `${INNER}/palimtex`,
+        why: 'inner-folder',
+        reason: plan.innerFoldersLeft[0]!.reason,
+      },
+    ]);
   });
 });
 

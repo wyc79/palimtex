@@ -7,6 +7,7 @@ import {
   createInitialState,
   errorMessage,
   eventsChangeProposedPdf,
+  historyPresence,
   readCurrentState,
   toPosix,
 } from '@palimtex/core';
@@ -159,10 +160,7 @@ export class ProjectUpdates {
   watch(projectRoot: string): boolean {
     const existing = this.tailers.get(projectRoot);
     if (existing) {
-      const logStarted = fs.existsSync(
-        path.join(projectRoot, 'palimtex', 'history', 'events.jsonl'),
-      );
-      if (existing.isWatching() || !logStarted) return false;
+      if (existing.isWatching() || historyPresence(projectRoot) === 'none') return false;
       existing.dispose();
       this.tailers.delete(projectRoot);
     }

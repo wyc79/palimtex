@@ -45,6 +45,7 @@ import {
   type AgentModelDto,
   type AgentNoteDto,
   type AgentPaperNotesDto,
+  type AgentPassage,
   type AgentRequestChat,
   type AgentRequestRef,
   type AgentShown,
@@ -104,6 +105,8 @@ export interface AgentServiceOptions {
   openPage(url: string): void;
   /** Show a comment or suggestion in the paper. */
   showItem(root: string, id: string): Promise<boolean>;
+  /** A passage with what is so of its file now (`AgentPassage.unsaved`). */
+  passageNow(passage: AgentPassage): Promise<AgentPassage>;
   /** Give a recorded request to an agent in the Terminal tab. */
   sendToTerminal(root: string, request: AgentRequestRef): Promise<void>;
   /** The system's dialogs: where to save a file of this name, and which to open. */
@@ -170,9 +173,10 @@ export class AgentService implements AgentCalls {
     this.chat = newest ? this.chatAgain(newest) : this.chatOf(this.store.start());
     for (const { conversation, ...entry } of waiting) {
       const chat = conversation ? this.chatAgain(conversation) : this.chat;
+      const { text, request } = entry;
       chat.waiting.push({
         ...entry,
-        prompt: entry.request ? requestPrompt(entry.request) : entry.text,
+        prompt: (passage) => (request ? requestPrompt(request) : messagePrompt(text, { passage })),
       });
     }
   }
@@ -272,12 +276,17 @@ export class AgentService implements AgentCalls {
   // -------------------------------------------------------------------------------------------
   // Sending.
 
-  /** A message typed in the chat. */
-  send(text: string, shown?: AgentShown): void {
+  /** A message typed in the chat, or a question picked there, with the passage it asks about. */
+  send(text: string, shown?: AgentShown, passage?: AgentPassage): void {
     const message = text.trim();
     if (!message) return;
     this.chat.declineAsked();
-    this.chat.add({ id: randomUUID(), text: message, prompt: messagePrompt(message, shown) });
+    this.chat.add({
+      id: randomUUID(),
+      text: message,
+      ...(passage ? { passage } : {}),
+      prompt: (now) => messagePrompt(message, { shown, passage: now }),
+    });
   }
 
   /** A Send to Agent request, recorded in the paper's history; goes out by itself. */
@@ -287,7 +296,7 @@ export class AgentService implements AgentCalls {
       text: requestText(request),
       request,
       ...(chat ? { chat } : {}),
-      prompt: requestPrompt(request),
+      prompt: () => requestPrompt(request),
     };
     // Which session it is for is settled now, whoever is signed in and whatever waits in the one
     // in view (KF D107): the person finds it where they sent it.
@@ -460,6 +469,7 @@ export class AgentService implements AgentCalls {
       added: () => this.added(),
       allowedRuns: this.allowedRuns,
       takesOver: (from, entry) => this.takesOver(from, entry),
+      passageNow: this.options.passageNow,
       waitingChanged: () => this.keepWaiting(),
       changed: () => this.tell(),
       said: (from, item) => {
@@ -916,9 +926,10 @@ function closeLeftovers(conversation: Conversation): void {
   }
 }
 
-const waitingDto = ({ id, text, request, chat }: AgentWaiting): AgentWaiting => ({
+const waitingDto = ({ id, text, passage, request, chat }: AgentWaiting): AgentWaiting => ({
   id,
   text,
+  ...(passage ? { passage } : {}),
   ...(chat ? { chat } : {}),
   ...(request ? { request } : {}),
 });

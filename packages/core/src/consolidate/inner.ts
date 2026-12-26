@@ -8,7 +8,9 @@ import {
   projectState,
   readEvents,
 } from '../events/index.js';
+import { historyFiles } from '../events/history-files.js';
 import { SCHEMA_VERSION } from '../index.js';
+import { isStoredUnderItsNumber } from '../pdf/builds.js';
 import { type PaperNote, readPaperInstructions, readPaperNotes } from '../project/agent-notes.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import { hasSessionCopy } from '../sessions/index.js';
@@ -99,14 +101,6 @@ export interface Inner {
   notes: string[];
 }
 
-const historyFiles = (root: string): string[] => {
-  const dir = path.join(root, 'palimtex', 'history');
-  return ['events.jsonl', ...readDir(path.join(dir, 'users')).map((name) => `users/${name}`)]
-    .filter((name) => name.endsWith('.jsonl'))
-    .map((name) => path.join(dir, ...name.split('/')))
-    .filter((file) => fs.existsSync(file));
-};
-
 /** A folder's names, none when there is no such folder; fails when it cannot be read. */
 export function readDir(dir: string): string[] {
   try {
@@ -135,7 +129,7 @@ export function readHistory(root: string, whose: string): PalimtexEvent[] {
   return read.events;
 }
 
-/** Entries in the files that reading leaves out (two with one number), which were not shown. */
+/** Lines of the files that reading leaves out: an entry that is not as it was, beside one that is. */
 function entriesNotShown(root: string, shown: number): number {
   const lines = historyFiles(root).flatMap((file) =>
     fs
@@ -199,10 +193,10 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
 
   const state = projectState(events);
   const odd = [...state.pdfBuilds.values()].find(
-    ({ artifacts, buildId }) =>
-      !new RegExp(`^palimtex/build/archive/[^/]+/${buildId}/manifest\\.json$`).test(
-        artifacts.manifestRelPath,
-      ),
+    (build) =>
+      !/^palimtex\/build\/archive\/[^/]+\/[^/]+\/manifest\.json$/.test(
+        build.artifacts.manifestRelPath,
+      ) || !isStoredUnderItsNumber(build),
   );
   if (odd) {
     throw new NotMerged(`the PDF ${odd.buildId} is kept in a place PalimTeX does not know`);

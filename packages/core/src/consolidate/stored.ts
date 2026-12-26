@@ -23,7 +23,13 @@ import {
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, rootStorageKey } from '../util/paths.js';
-import { type RemapContext, archivedPdf, pathFromOuter, remapRecord } from './remap.js';
+import {
+  type RemapContext,
+  archivedPdf,
+  manifestFromOuter,
+  pathFromOuter,
+  remapRecord,
+} from './remap.js';
 
 /** Whether two files hold the same bytes. */
 const sameBytes = (a: string, b: string): boolean =>
@@ -468,7 +474,12 @@ export function prepareBuild(carrier: FileCarrier, build: PdfBuildRecord): void 
 }
 
 /** The record beside a stored PDF, under the build's new number (left as it is when damaged). */
-function writeManifest(ctx: RemapContext, dir: string, actor: EventActor): void {
+function writeManifest(
+  ctx: RemapContext,
+  dir: string,
+  { buildId }: PdfBuildRecord,
+  actor: EventActor,
+): void {
   const file = path.join(dir, 'manifest.json');
   if (!fs.existsSync(file)) return;
   let manifest: PdfArchiveManifest;
@@ -478,7 +489,7 @@ function writeManifest(ctx: RemapContext, dir: string, actor: EventActor): void 
     return;
   }
   if (typeof manifest.build?.artifacts?.manifestRelPath !== 'string') return;
-  const build = remapRecord(ctx, manifest.build, actor);
+  const build = remapRecord(ctx, { ...manifest.build, buildId }, actor);
   fs.writeFileSync(file, `${JSON.stringify({ ...manifest, build }, null, 2)}\n`, 'utf8');
 }
 
@@ -486,7 +497,7 @@ function writeManifest(ctx: RemapContext, dir: string, actor: EventActor): void 
 export function buildCarried(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor): boolean {
   const files = buildFiles(ctx.innerRoot, build);
   if (!files) return true;
-  const manifest = pathFromOuter(ctx, build.artifacts.manifestRelPath, actor);
+  const manifest = manifestFromOuter(ctx, build, actor);
   const dir = path.dirname(fromProjectRel(ctx.outerRoot, manifest));
   const same = (from: string, to: string) => fs.existsSync(to) && sameBytes(from, to);
   return (
@@ -510,10 +521,10 @@ export function placeBuild(
 ): void {
   if (buildCarried(ctx, build, actor)) return;
   prepareBuild(carrier, build);
-  const manifest = pathFromOuter(ctx, build.artifacts.manifestRelPath, actor);
+  const manifest = manifestFromOuter(ctx, build, actor);
   const target = path.dirname(fromProjectRel(ctx.outerRoot, manifest));
   const ready = readyBuild(carrier, build);
-  writeManifest(ctx, ready, actor);
+  writeManifest(ctx, ready, build, actor);
   // Only a copy of this build that is not whole can be there: its number is in the history.
   fs.rmSync(target, { recursive: true, force: true });
   carrier.place(ready, target);

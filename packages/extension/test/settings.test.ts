@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addCheckpoint,
+  applyProjectLayout,
   captureSourceSnapshot,
   checkpointFromBuild,
   createComment,
@@ -36,6 +37,7 @@ import type {
   SettingsArchiveCounts,
   SettingsState,
   SettingsWebviewToHostMessage,
+  TidiedState,
 } from '../src/settings/protocol.js';
 
 const ui = vi.hoisted(() => ({
@@ -61,6 +63,7 @@ const ui = vi.hoisted(() => ({
     | {
         tex?: { name: string; url: string };
         sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
+        saving?: { on: boolean; minutes: number };
       }
     | undefined,
   /** Pages opened in the browser. */
@@ -71,6 +74,7 @@ const ui = vi.hoisted(() => ({
   >,
   /** Lines in the PalimTeX output. */
   output: [] as string[],
+  infos: [] as string[],
 }));
 
 const archive = vi.hoisted(() => ({
@@ -245,7 +249,10 @@ vi.mock('vscode', () => {
         ui.warnings.push(message);
         return ui.warningAnswers.shift();
       },
-      showInformationMessage: async () => undefined,
+      showInformationMessage: async (message: string) => {
+        ui.infos.push(message);
+        return undefined;
+      },
       showErrorMessage: async () => undefined,
       showOpenDialog: async () => undefined,
       createQuickPick: () => {
@@ -263,6 +270,11 @@ vi.mock('vscode', () => {
             ui.app.sideTabs = chosen.map((tab) => ({ ...tab, label: tab.id.toUpperCase() }));
             return undefined;
           }
+          if (command === 'palimtex.app.saving') return ui.app.saving;
+          if (command === 'palimtex.app.setSaving') {
+            ui.app.saving = args[0] as { on: boolean; minutes: number };
+            return undefined;
+          }
           return ui.app.sideTabs;
         }
         ui.executed.push(command);
@@ -277,11 +289,16 @@ import {
   recountSettingsPanel,
   refreshSettingsPanel,
 } from '../src/settings/panel.js';
+import { openTidiedPage } from '../src/settings/tidied-page.js';
 import { describeKept } from '../src/archive-settings.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
 const SUPP = 'src/supplement.tex';
+/** As the app's own menus say it. */
+const SHOW_LABEL =
+  { darwin: 'Show in Finder', win32: 'Show in File Explorer' }[process.platform as string] ??
+  'Show in Folder';
 const tempDirs: string[] = [];
 
 beforeEach(() => {
@@ -297,6 +314,7 @@ beforeEach(() => {
   ui.opened.length = 0;
   ui.configChanged.length = 0;
   ui.output.length = 0;
+  ui.infos.length = 0;
   ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
@@ -1047,6 +1065,121 @@ describe('the Layout section: the tabs of the desktop app’s right side (0.2, C
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(state().sideTabs).toBeUndefined();
     expect(state().error).toBeUndefined();
+  });
+});
+
+describe('KF-D129 tidying does not say where the files went (its page, and Settings)', () => {
+  const extensionUri = { fsPath: '/ext', toString: () => 'file:///ext' } as never;
+  const LOOSE = 'palimtex/rendered/article_20261130-080902.pdf';
+  /** An older version's folder with a PDF no record names, tidied. */
+  const tidied = (name = LOOSE) => {
+    const dir = project();
+    fs.mkdirSync(path.join(dir, 'palimtex', 'rendered'), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), '%PDF-1.4\nold\n');
+    return { dir, report: applyProjectLayout(dir, { kind: 'human', name: 'reviewer' }).report! };
+  };
+  const page = async (dir: string) => {
+    openTidiedPage(dir, extensionUri);
+    const panel = ui.panels.at(-1)!;
+    await panel.send({ type: 'tidied.ready' });
+    const state = () => panel.posted.at(-1)!.state as TidiedState;
+    return { panel, state };
+  };
+
+  it('KF-D129 v11: Settings says when the folders were last tidied and opens that page again; before, it says nothing', async () => {
+    const { state } = await open(project());
+    expect(state().tidiedAt).toBeUndefined();
+
+    const { dir, report } = tidied();
+    const settings = await open(dir);
+    expect(settings.state().tidiedAt).toBe(report.at);
+    await settings.send({ type: 'settings.showTidied' });
+    expect(ui.executed).toEqual(['palimtex.showTidied']);
+    expect(ui.executedArgs).toEqual([[dir]]);
+
+    const { panel, state: shown } = await page(dir);
+    expect(panel.html()).toContain('webview-settings.js');
+    expect(panel.html()).toContain('data-page="tidied"');
+    expect(shown()).toEqual({ projectName: path.basename(dir), report, showLabel: SHOW_LABEL });
+    expect(shown().report.moved).toMatchObject([{ from: LOOSE, what: 'set-aside' }]);
+  });
+
+  it('KF-D129 v12: each file is shown where it is now; one that is gone, or a place outside the project, is said', async () => {
+    const { dir, report } = tidied();
+    const { panel } = await page(dir);
+    const { to } = report.moved[0]!;
+    await panel.send({ type: 'tidied.show', path: to });
+    expect(ui.executed).toEqual(['revealFileInOS']);
+    expect(ui.executedArgs).toEqual([[path.join(dir, to)]]);
+
+    fs.rmSync(path.join(dir, to));
+    await panel.send({ type: 'tidied.show', path: to });
+    await panel.send({ type: 'tidied.show', path: '../elsewhere.pdf' });
+    expect(ui.executed).toHaveLength(1);
+    expect(ui.infos).toEqual(
+      [to, '../elsewhere.pdf'].map(
+        (file) =>
+          `PalimTeX: ${file} is not in this project any more. It was moved or removed after the folders were tidied.`,
+      ),
+    );
+  });
+
+  it('KF-D129 v13: one page per project: tidied again, the open page shows the new report', async () => {
+    const { dir } = tidied();
+    const { state } = await page(dir);
+    const pages = ui.panels.length;
+    const again = 'palimtex/rendered/article_20261201-101500.pdf';
+    fs.mkdirSync(path.join(dir, 'palimtex', 'rendered'), { recursive: true });
+    fs.writeFileSync(path.join(dir, again), '%PDF-1.4\nanother\n');
+    const { report } = applyProjectLayout(dir, { kind: 'human', name: 'reviewer' });
+    openTidiedPage(dir, extensionUri, report);
+    expect(ui.panels).toHaveLength(pages);
+    expect(state().report.moved.map(({ from }) => from)).toEqual([again]);
+  });
+
+  it('KF-D129 v14: with no report, or one that cannot be read, no empty page opens', async () => {
+    const { dir } = tidied();
+    fs.writeFileSync(path.join(dir, 'palimtex', 'state', 'last-tidying.json'), '{"moved":');
+    expect((await open(dir)).state().tidiedAt).toBeUndefined();
+    const pages = ui.panels.length;
+    openTidiedPage(dir, extensionUri);
+    expect(ui.panels).toHaveLength(pages);
+    expect(ui.infos[0]).toMatch(/^PalimTeX: nothing says what tidying /);
+  });
+});
+
+describe('the Saving section: saving by itself in the desktop app (0.2, Saving by itself)', () => {
+  it('shows how the person has it, saves a change, and follows one made in another window', async () => {
+    ui.app = { saving: { on: true, minutes: 1 } };
+    const { state, send } = await open(project());
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 1 }));
+    await send({ type: 'settings.saving', saving: { on: false, minutes: 5 } });
+    expect(state().saving).toEqual({ on: false, minutes: 5 });
+    // It is the app that keeps it, not a setting of the extension's.
+    expect(ui.updates).toEqual([]);
+    ui.app.saving = { on: true, minutes: 2 };
+    const affectsConfiguration = (section: string) => 'palimtex.app.saving'.startsWith(section);
+    for (const changed of ui.configChanged) changed({ affectsConfiguration });
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 2 }));
+  });
+
+  it('takes a whole number of minutes from 1 to 60, and says so of anything else', async () => {
+    const usual = { on: true, minutes: 1 };
+    ui.app = { saving: usual };
+    const { state, send } = await open(project());
+    for (const minutes of [0, 61, 1.5, Number.NaN]) {
+      await send({ type: 'settings.saving', saving: { on: true, minutes } });
+      expect(state().error).toBe('The minutes must be a whole number from 1 to 60.');
+      expect(ui.app.saving).toBe(usual);
+    }
+    await send({ type: 'settings.saving', saving: { on: true, minutes: 60 } });
+    expect([state().error, state().saving]).toEqual([undefined, { on: true, minutes: 60 }]);
+  });
+
+  it('VS Code has no such section: it has a setting of its own for this', async () => {
+    const { state } = await open(project());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([state().saving, state().error]).toEqual([undefined, undefined]);
   });
 });
 

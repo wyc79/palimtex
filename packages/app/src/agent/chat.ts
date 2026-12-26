@@ -8,6 +8,7 @@ import type {
   AgentAlways,
   AgentConversationDto,
   AgentItem,
+  AgentPassage,
   AgentRequestRef,
   AgentSessionState,
   AgentWaiting,
@@ -30,7 +31,8 @@ import { BASE_INSTRUCTIONS } from './prompt.js';
 const TELL_EVERY_MS = 40;
 
 export interface Queued extends AgentWaiting {
-  prompt: string;
+  /** What the agent is given, with the passage it asks about as it is when it goes out. */
+  prompt(passage?: AgentPassage): string;
 }
 
 /** What the next message runs on. */
@@ -50,6 +52,8 @@ export interface ChatDeps {
   allowedRuns: Pick<AllowedRuns, 'covers' | 'allow'>;
   /** Takes a request that is to begin a conversation of its own. */
   takesOver(chat: Chat, entry: Queued): boolean;
+  /** A passage with what is so of its file now, when the question about it goes out. */
+  passageNow(passage: AgentPassage): Promise<AgentPassage>;
   waitingChanged(): void;
   /** Something besides the items changed. */
   changed(): void;
@@ -166,8 +170,13 @@ export class Chat {
       while (this.waiting.length > 0 && !run.stopped) {
         const round = await this.deps.nextRound();
         if (!round || run.stopped) return; // it waits, and the state's `missing` says why
-        const next = this.waiting.shift();
+        const [next] = this.waiting;
         if (!next) return;
+        // It can have waited long: whether its file is saved is said as it is now.
+        const passage = next.passage && (await this.deps.passageNow(next.passage));
+        if (run.stopped) return;
+        if (this.waiting[0] !== next) continue; // taken back meanwhile
+        this.waiting.shift();
         this.deps.waitingChanged();
         if (this.deps.takesOver(this, next)) continue;
         this.conversation.put({
@@ -176,10 +185,11 @@ export class Chat {
           kind: 'person',
           text: next.text,
           ...(next.request ? { request: next.request } : {}),
+          ...(passage ? { passage } : {}),
         });
         this.deps.changed();
         this.request = next.request;
-        await this.runOne(round, next.prompt, run);
+        await this.runOne(round, next.prompt(passage), run);
       }
     } finally {
       this.run = undefined;

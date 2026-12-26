@@ -1,0 +1,185 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 900px;
+        height: 700px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Ask on words selected in Document View, with the desktop app's stylesheet: its Agent tab
+      // gets the words, and no comment is made. VS Code's view has no Ask (document-view.html).
+      await wait(300);
+      const text = [
+        'The second layout shortened the \\emph{slowest} station by $4$ minutes.',
+        '',
+        'Error rates by shift are reported in the supplement.',
+        '',
+        '\\begin{figure}',
+        '\\includegraphics{plots/stations}',
+        '\\caption{Assembly time per station.}',
+        '\\end{figure}',
+        '',
+      ].join('\n');
+      const load = async (revisions = []) => {
+        window.postMessage(
+          {
+            type: 'document.load',
+            relPath: 'sections/results.tex',
+            text,
+            baseSha256: 'x',
+            mode: 'suggesting',
+            viewMode: 'redline',
+            outline: [],
+            comments: [],
+            revisions,
+          },
+          '*',
+        );
+        await wait(600);
+      };
+      await load();
+      const editor = document.querySelector('.ProseMirror');
+      const popover = document.querySelector('.palimtex-popover');
+      const field = popover.querySelector('textarea');
+      const boxShown = () => getComputedStyle(popover).display !== 'none';
+      const nodeWith = (words) => {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode())
+          if (node.data.includes(words)) return node;
+        throw new Error(`text not found: ${words}`);
+      };
+      /** Select from the first words to the end of the last. */
+      const select = async (first, last) => {
+        editor.focus();
+        const [from, to] = [nodeWith(first), nodeWith(last)];
+        const range = document.createRange();
+        range.setStart(from, from.data.indexOf(first));
+        range.setEnd(to, to.data.indexOf(last) + last.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        await wait(150);
+      };
+      const type = (words) => {
+        field.value = words;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const pressAsk = async () => {
+        clearPosted();
+        button(popover, 'Ask').click();
+        await wait(60);
+        const recorded = window.__posted.filter(({ type: t }) =>
+          /^(comment|suggest|edit)\./.test(t),
+        );
+        check(recorded.length === 0, `something was recorded: ${JSON.stringify(recorded)}`);
+        check(posted('agent.ask').length === 1, `asked ${posted('agent.ask').length} times`);
+        check(!boxShown(), 'the box stayed open');
+        check(getSelection().toString() === '', `still selected: ${getSelection()}`);
+        return posted('agent.ask')[0];
+      };
+
+      scenario('Ask v1: the words selected go as they read and as the file has them', async () => {
+        await select('shortened', 'station');
+        check(boxShown(), 'no box for the words');
+        const asked = await pressAsk();
+        const quote = 'shortened the \\emph{slowest} station';
+        check(asked.relPath === 'sections/results.tex', asked.relPath);
+        check(asked.from === text.indexOf(quote), `from ${asked.from}`);
+        check(asked.quote === quote, asked.quote);
+        check(asked.words === 'shortened the slowest station', asked.words);
+        check(asked.question === undefined, asked.question);
+        check(!asked.suggested, 'a suggestion where there is none');
+      });
+
+      scenario('Ask v2: a selection over paragraphs goes whole', async () => {
+        await select('shortened', 'supplement');
+        const asked = await pressAsk();
+        const end = text.indexOf('supplement') + 'supplement'.length;
+        check(asked.quote === text.slice(text.indexOf('shortened'), end), asked.quote);
+        check(/minutes\.\n\nError rates/.test(asked.words), JSON.stringify(asked.words));
+      });
+
+      scenario('Ask v3: what was typed in the box goes along and leaves no draft', async () => {
+        await select('Error rates', 'shift');
+        type('Which shifts?');
+        const asked = await pressAsk();
+        check(asked.question === 'Which shifts?', asked.question);
+        await select('Error rates', 'shift');
+        check(field.value === '', `still a draft: ${field.value}`);
+        button(popover, 'Close').click();
+        await wait(60);
+        check(!boxShown(), 'the box asks about a draft');
+      });
+
+      scenario('Ask v4: a figure is asked about by its name', async () => {
+        const comment = [...editor.querySelectorAll('button')].find(
+          (b) => b.textContent === 'Comment',
+        );
+        comment.click();
+        await wait(150);
+        const asked = await pressAsk();
+        check(asked.words === 'Figure: plots/stations', asked.words);
+        check(asked.quote.includes('\\includegraphics{plots/stations}'), asked.quote);
+      });
+
+      scenario(
+        'Ask v9: with a suggestion among the words, says that they are not the file’s',
+        async () => {
+          const [removed, put] = ['are reported', 'by station are listed'];
+          const from = text.indexOf(removed);
+          const op = {
+            opId: 'op1',
+            relPath: 'sections/results.tex',
+            kind: 'replace',
+            from,
+            to: from + removed.length,
+            expectedOriginal: removed,
+            replacement: put,
+            baseSha256: 'x',
+            contextPrefix: '',
+            contextSuffix: '',
+          };
+          const revision = {
+            revisionId: 'REV-001',
+            batchId: 'BATCH-001',
+            commentIds: [],
+            dependsOnRevisionIds: [],
+            sourceOps: [op],
+            assetOps: [],
+            status: 'pending',
+            explanation: 'By station too',
+            citedHistoryIds: [],
+            verificationFindings: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          };
+          await load([revision]);
+          await select('Error rates', 'supplement');
+          const asked = await pressAsk();
+          const shown = 'Error rates by shift by station are listed in the supplement';
+          check(asked.words === shown, asked.words);
+          check(asked.quote === 'Error rates by shift are reported in the supplement', asked.quote);
+          check(asked.suggested === true, 'the suggestion is not said');
+
+          // Beside a suggestion and not of it, the words are the file's.
+          await select('Error rates', 'by shift');
+          const beside = await pressAsk();
+          check(beside.words === beside.quote && !beside.suggested, JSON.stringify(beside));
+          await load();
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

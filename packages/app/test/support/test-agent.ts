@@ -69,6 +69,7 @@ export function testService(
     }),
     writeSetting: () => Promise.resolve(),
     openPage: () => undefined,
+    passageNow: (passage) => Promise.resolve(passage),
     showItem: () => Promise.resolve(true),
     sendToTerminal: () => Promise.resolve(),
     askWhereToSave: () => Promise.resolve(undefined),

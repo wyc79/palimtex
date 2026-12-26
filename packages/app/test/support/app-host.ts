@@ -66,6 +66,11 @@ export const opened: string[] = [];
 main.handle(MainMethods.openExternal, (p: { url: string }) => {
   opened.push(p.url);
 });
+/** Files shown in the system's file manager. */
+export const revealed: string[] = [];
+main.handle(MainMethods.revealInOs, (p: { path: string }) => {
+  revealed.push(p.path);
+});
 main.handle(MainMethods.saveDialog, (params: Record<string, unknown>) => {
   fileDialogs.push({ method: MainMethods.saveDialog, params });
   return picked.file;
@@ -101,7 +106,9 @@ export const hostEnds = { workbench: workbenchForHost, main: new RpcEndpoint(hos
 const setup = setUpHost(init, hostEnds.workbench, hostEnds.main);
 registerWorkbenchHandlers(workbenchForHost, setup.services);
 
-export const { services, api, manifest } = setup;
+export const { services, api, manifest, savingByItself } = setup;
+// What is typed stays unsaved unless a test turns this on, whatever the time.
+savingByItself.set({ on: false, minutes: 1 });
 
 /** Wait until a recorded notification matches. */
 export async function waitForNote(

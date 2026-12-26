@@ -399,6 +399,15 @@
         },
       );
 
+      scenario('Ask v6: VS Code’s box offers no Ask: it has no Agent tab', async () => {
+        await drag(1, [200, 200], [400, 330]);
+        const buttons = [...document.querySelectorAll('.ptx-pdf-popover button')];
+        const labels = buttons.filter((b) => b.offsetHeight > 0).map((b) => b.textContent);
+        check(labels.includes('Comment'), `no box: ${labels}`);
+        check(!buttons.some((b) => b.textContent === 'Ask'), `Ask among ${labels}`);
+        button(document.querySelector('.ptx-pdf-popover'), 'Cancel').click();
+      });
+
       await finish();
     </script>
   </body>

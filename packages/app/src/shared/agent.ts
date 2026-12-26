@@ -4,7 +4,7 @@
  */
 
 export type AgentItem = { id: string; at: string } & (
-  | { kind: 'person'; text: string; request?: AgentRequestRef }
+  | { kind: 'person'; text: string; request?: AgentRequestRef; passage?: AgentPassage }
   | {
       kind: 'agent';
       text: string;
@@ -89,10 +89,47 @@ export interface AgentRequestRef {
 /** Which session a request goes to: the one it was sent from, or one of its own. */
 export type AgentRequestChat = 'current' | 'new';
 
+/** Words of the paper a message asks about (Ask on a selection), and where they are. */
+export interface AgentPassage {
+  /** As the person saw them, shortened. */
+  words: string;
+  /** As the file has them, in LaTeX. */
+  quote: string;
+  /** `quote` is as the PDF page has them: the file was not found to say just that. */
+  asOnPage?: boolean;
+  /** All of them as they were shown, where a suggestion among them makes that not the file's. */
+  shown?: string;
+  /** From the paper's folder. */
+  file?: string;
+  line?: number;
+  /** The PDF's, for words selected there. */
+  page?: number;
+  section?: string;
+  /** They selected more than `PASSAGE_LIMIT`: `quote` or `shown` is its beginning. */
+  cut?: boolean;
+  /** The file has changes that are not saved: the host's to say, once more as the question goes out. */
+  unsaved?: boolean;
+}
+
+/** As many characters of a passage go to the agent: about four pages. */
+export const PASSAGE_LIMIT = 12_000;
+
+/** The questions about a passage that are there to be picked. */
+export const PASSAGE_QUESTIONS = [
+  'Explain this',
+  'Question this',
+  'Read this as a reviewer',
+] as const;
+
+/** A message in one line: with the words it asks about, which “Explain this” needs to be told apart. */
+export const messageLine = (text: string, passage?: AgentPassage): string =>
+  passage ? `${text} “${passage.words}”` : text;
+
 /** Something to send once the agent is free, or once somebody has signed in. */
 export interface AgentWaiting {
   id: string;
   text: string;
+  passage?: AgentPassage;
   /** Chosen for this request (KF D101), whatever `rounds` says. */
   chat?: AgentRequestChat;
   request?: AgentRequestRef;
@@ -249,7 +286,7 @@ export interface AgentMemoryFileDto {
 /** What the Agent tab asks its host; each call answers when it is done. */
 export interface AgentCalls {
   state(): Promise<AgentStateDto>;
-  send(text: string, shown?: AgentShown): void;
+  send(text: string, shown?: AgentShown, passage?: AgentPassage): void;
   /** Not to be sent after all; what came from Review is next to send there again. */
   takeBack(id: string): void;
   sendWaiting(): void;

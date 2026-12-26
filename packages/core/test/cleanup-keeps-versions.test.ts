@@ -723,7 +723,7 @@ describe('a cleanup removes nothing the history might name while the history is 
     return dir;
   }
 
-  it('a conflict copy of it, with an entry that another one hides', () => {
+  it('a conflict copy of it, with an entry that has the number of another one', () => {
     const dir = perPerson();
     const mine = storeFile(dir, 'history', 'users', 'human-reviewer.jsonl');
     transact(dir, PERSON, () => [{ type: 'project.initialized', payload: { rootTex: MAIN } }]);
@@ -739,7 +739,8 @@ describe('a cleanup removes nothing the history might name while the history is 
     write(dir, 'Newer text.');
     recordDailyTextVersions(dir, { now: daysAgo(1) });
 
-    expect(readCurrentState(dir).checkpoints.size).toBe(0);
+    // Versions before 0.2 do not show it.
+    expect(readCurrentState(dir).checkpoints.size).toBe(1);
     const result = cleanupPdfArchive(dir, PERSON, { now: later() });
     expect(result).toMatchObject({ removedSnapshotIds: [] });
     expect(result).not.toHaveProperty('notChecked');
@@ -1762,7 +1763,7 @@ describe('the notes a cleanup goes by', () => {
     expectRestorable(dir, first.sourceSnapshotId, 'First text.');
   });
 
-  it('a PDF another side of a merge keeps is not removed even by name, and it says why', () => {
+  it('a PDF another side of a merge keeps is not removed even by name', () => {
     const dir = paper();
     updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
     write(dir, 'First text.');
@@ -1774,19 +1775,42 @@ describe('the notes a cleanup goes by', () => {
     addCheckpoint(dir, PERSON, { name: 'Sent out' });
     const side = fs.readFileSync(events, 'utf8').slice(common.length);
     fs.writeFileSync(events, common);
-    // Theirs has the same number, so the list shows this one only.
+    // Theirs has the same number; both are in the list, and theirs keeps its PDF.
     addCheckpoint(dir, PERSON, { name: 'Before the review' });
     const ours = fs.readFileSync(events, 'utf8').slice(common.length);
     fs.writeFileSync(events, common + side + ours);
-    expect(listCheckpoints(dir).map(({ name }) => name)).toEqual(['Before the review']);
+    expect(
+      listCheckpoints(dir)
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual(['Before the review', 'Sent out']);
     write(dir, 'Newest text.');
     publish(dir);
     const forced = { now: later(), forceBuildIds: [theirs.buildId] };
     const result = cleanupPdfArchive(dir, SYSTEM, forced);
     expect(result.removedBuildIds).not.toContain(theirs.buildId);
-    expect(result.refused).toMatchObject([{ buildId: theirs.buildId }]);
+    const kept = result.skippedBuilds.find(({ buildId }) => buildId === theirs.buildId)!;
+    expect(kept.reasons.map(({ kind }) => kind)).toContain('checkpoint');
+  });
+
+  it('a PDF another git branch keeps is not removed even by name, and it says why', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    write(dir, 'Text sent out.');
+    const sent = publish(dir);
+    const events = storeFile(dir, 'history', 'events.jsonl');
+    const common = fs.readFileSync(events, 'utf8');
+    addCheckpoint(dir, PERSON, { name: 'Sent out' });
+    fs.writeFileSync(events, common);
+    write(dir, 'Newest text.');
+    publish(dir);
+    expect(listCheckpoints(dir)).toEqual([]);
+    const forced = { now: later(), forceBuildIds: [sent.buildId] };
+    const result = cleanupPdfArchive(dir, SYSTEM, forced);
+    expect(result.removedBuildIds).not.toContain(sent.buildId);
+    expect(result.refused).toMatchObject([{ buildId: sent.buildId }]);
     expect(result.note).toBe(
-      'BLD-000002 was not removed: another copy of the history keeps it: another git branch, or the other side of a merge.',
+      'BLD-000001 was not removed: another copy of the history keeps it: another git branch, or the other side of a merge.',
     );
   });
 });

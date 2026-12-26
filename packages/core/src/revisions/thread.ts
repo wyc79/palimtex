@@ -6,6 +6,7 @@ import {
   projectState,
   readEvents,
 } from '../events/index.js';
+import { inReadingOrder } from '../events/order.js';
 import type {
   AgentRequestItem,
   Comment,
@@ -24,7 +25,7 @@ export interface ThreadChange {
 }
 
 interface ThreadEntryBase {
-  /** The event it comes from (with the comment, for an event naming several). */
+  /** The event it comes from, by its hash (with the comment, for an event naming several). */
   entryId: string;
   at: string;
   actor: EventActor;
@@ -82,7 +83,8 @@ export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadCh
 }
 
 /**
- * Every comment's thread, in the order its events were recorded: the comment and its replies
+ * Every comment's thread, in the order its events were recorded (those of several computers by
+ * time, `inReadingOrder`): the comment and its replies
  * (their words as last edited), the suggestions that answer it with what they change and how they were
  * decided, its status changes, and when it (or a reply on it) was sent to an agent and the agent
  * answered. `state` is the projection of `events` (a suggestion's status now, batch names).
@@ -100,8 +102,10 @@ export function buildCommentThreads(
   };
   const revisionComments = new Map<string, string[]>();
   const requestComments = new Map<string, string[]>();
-  for (const event of events) {
+  for (const event of inReadingOrder(events)) {
     const base = { at: event.at, actor: event.actor };
+    // Two entries can have one number: an entry is known by its hash.
+    const eventKey = event.hash || event.eventId;
     const p = event.payload;
     if (event.type === 'comment.created') {
       const comment = p.comment as Comment | undefined;
@@ -109,7 +113,7 @@ export function buildCommentThreads(
       const quote = comment.anchor ? anchorSpan(comment.anchor).quote : undefined;
       push(comment.commentId, {
         ...base,
-        entryId: event.eventId,
+        entryId: eventKey,
         kind: 'comment',
         body: comment.body,
         ...(quote ? { quote } : {}),
@@ -119,7 +123,7 @@ export function buildCommentThreads(
       if (typeof p.commentId !== 'string' || !reply) continue;
       push(p.commentId, {
         ...base,
-        entryId: event.eventId,
+        entryId: eventKey,
         kind: 'reply',
         replyId: reply.replyId,
         body: reply.body,
@@ -147,7 +151,7 @@ export function buildCommentThreads(
       if (!status) continue;
       push(p.commentId, {
         ...base,
-        entryId: event.eventId,
+        entryId: eventKey,
         kind: 'status',
         status,
         ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
@@ -166,7 +170,7 @@ export function buildCommentThreads(
       for (const commentId of raw.commentIds ?? []) {
         push(commentId, {
           ...base,
-          entryId: `${event.eventId}:${commentId}`,
+          entryId: `${eventKey}:${commentId}`,
           kind: 'proposed',
           revisionId: raw.revisionId,
           batchId: raw.batchId,
@@ -181,7 +185,7 @@ export function buildCommentThreads(
       for (const commentId of revisionComments.get(p.revisionId) ?? []) {
         push(commentId, {
           ...base,
-          entryId: `${event.eventId}:${commentId}`,
+          entryId: `${eventKey}:${commentId}`,
           kind: 'decided',
           revisionId: p.revisionId,
           decision: DECISIONS[event.type]!,
@@ -195,7 +199,7 @@ export function buildCommentThreads(
       for (const item of items) {
         push(item.commentId, {
           ...base,
-          entryId: `${event.eventId}:${item.commentId}:${item.replyId ?? ''}`,
+          entryId: `${eventKey}:${item.commentId}:${item.replyId ?? ''}`,
           kind: 'sent',
           requestId: p.requestId,
           ...(item.replyId ? { replyId: item.replyId } : {}),
@@ -215,7 +219,7 @@ export function buildCommentThreads(
       for (const commentId of requestComments.get(p.requestId) ?? []) {
         push(commentId, {
           ...base,
-          entryId: `${event.eventId}:${commentId}`,
+          entryId: `${eventKey}:${commentId}`,
           kind: 'answered',
           requestId: p.requestId,
           ...(typeof p.note === 'string' && p.note ? { note: p.note } : {}),

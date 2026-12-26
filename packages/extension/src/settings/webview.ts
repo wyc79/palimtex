@@ -1,19 +1,23 @@
 import './styles.css';
 import { formatBytes, plural } from '@palimtex/core/browser';
+import { el } from './dom.js';
 import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
   PdfHistoryChoice,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsSaving,
   SettingsSideTab,
   SettingsState,
   SettingsWebviewToHostMessage,
   SubmissionProfile,
+  TidiedWebviewToHostMessage,
 } from './protocol.js';
+import { mountTidiedPage } from './tidied-webview.js';
 
 interface VsCodeApiLike {
-  postMessage(msg: SettingsWebviewToHostMessage): void;
+  postMessage(msg: SettingsWebviewToHostMessage | TidiedWebviewToHostMessage): void;
 }
 declare function acquireVsCodeApi(): VsCodeApiLike;
 
@@ -40,17 +44,6 @@ const COLOR_OPTIONS: Array<[SubmissionProfile['figures']['color'], string]> = [
   ['rgb', 'RGB'],
   ['cmyk', 'CMYK'],
 ];
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {},
-  ...children: Array<Node | string>
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  Object.assign(node, props);
-  for (const child of children) node.append(child);
-  return node;
-}
 
 function select<T extends string>(
   options: Array<[T, string]>,
@@ -180,6 +173,25 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         el('span', { className: 'ptx-key', textContent: 'Render folder' }),
         el('code', { textContent: state.renderDir }),
         change,
+      ),
+    );
+  };
+
+  /** When the folders were last tidied, with the page of what was moved (KF D129). */
+  const tidiedGroup = (tidiedAt: string): HTMLElement => {
+    const show = el('button', { type: 'button', textContent: 'Show What Moved' });
+    show.dataset.action = 'show-tidied';
+    show.addEventListener('click', () => send({ type: 'settings.showTidied' }));
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Project Folders' }),
+      el(
+        'div',
+        { className: 'ptx-row' },
+        el('span', { className: 'ptx-key', textContent: 'Last tidied' }),
+        el('span', { textContent: new Date(tidiedAt).toLocaleString() }),
+        show,
       ),
     );
   };
@@ -741,6 +753,42 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  /** Saving: whether what is typed is saved by itself, and how often (the app only). */
+  const savingSection = (saving: SettingsSaving): HTMLElement => {
+    const on = el('input', { type: 'checkbox', checked: saving.on });
+    const minutes = el('input', {
+      type: 'number',
+      min: '1',
+      max: '60',
+      step: '1',
+      value: String(saving.minutes),
+      disabled: !saving.on,
+    });
+    const save = () =>
+      send({
+        type: 'settings.saving',
+        saving: { on: on.checked, minutes: Number(minutes.value) },
+      });
+    on.addEventListener('change', save);
+    minutes.addEventListener('change', save);
+    return el(
+      'section',
+      {},
+      el('h2', { textContent: 'Saving' }),
+      el('p', { className: 'ptx-hint', textContent: 'The same for every paper you open.' }),
+      toggle(
+        'Save by itself',
+        on,
+        'What you type is saved when you click somewhere else or go to another view or window. Undo still takes it back. Off: it is saved only when you save it. Comments, suggestions and what you accept or reject are always saved at once.',
+      ),
+      field(
+        'While you go on typing, save every (minutes)',
+        minutes,
+        'A whole number from 1 to 60.',
+      ),
+    );
+  };
+
   /** TeX is missing, so PDFs cannot be rendered, with where to get it (the app only, KF D119). */
   const texNotice = (tex: NonNullable<SettingsState['tex']>): HTMLElement => {
     const download = el('button', { type: 'button', textContent: `Download ${tex.name}` });
@@ -777,6 +825,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         }),
         documentsGroup(state),
         outputGroup(state),
+        ...(state.tidiedAt ? [tidiedGroup(state.tidiedAt)] : []),
         ...(state.notesFolder === undefined ? [] : [notesGroup(state.notesFolder)]),
         archiveGroup(state),
         textVersionsGroup(state),
@@ -785,6 +834,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       ),
       agentSection(state),
       userSection(state),
+      ...(state.saving ? [savingSection(state.saving)] : []),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
     if (moving) {
@@ -805,5 +855,9 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
 }
 
 if (typeof document !== 'undefined') {
-  mountSettingsWebview(document.getElementById('app') ?? document.body);
+  const app = document.getElementById('app') ?? document.body;
+  if (app.dataset.page === 'tidied') {
+    const vscode = acquireVsCodeApi();
+    mountTidiedPage(app, (msg) => vscode.postMessage(msg));
+  } else mountSettingsWebview(app);
 }

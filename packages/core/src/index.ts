@@ -121,7 +121,7 @@ export {
   type ProjectedState,
   type RoundRecord,
 } from './events/index.js';
-export { putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
+export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   AGENT_NOTES_DIR,
   AgentNotesError,
@@ -836,6 +836,11 @@ export {
   type LayoutChange,
   type ProjectLayoutPlan,
   type ProjectLayoutResult,
+  readTidyReport,
+  type TidiedDeletion,
+  type TidiedLeft,
+  type TidiedMove,
+  type TidyReport,
   activeProposalRevisions,
   applyRevisionOps,
   eventsChangeProposedPdf,

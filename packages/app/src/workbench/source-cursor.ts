@@ -3,7 +3,7 @@
  * host counts it, and whether they went there or only typed. No DOM, tested.
  */
 import { sendableUpdates } from '@codemirror/collab';
-import { StateField, type EditorState, type Text } from '@codemirror/state';
+import { StateField, type EditorState, type Text, type Transaction } from '@codemirror/state';
 
 /** Another one each time the cursor goes somewhere; text changed around it leaves it. */
 const visit = StateField.define<symbol>({
@@ -21,6 +21,16 @@ export const sourceCursor = visit;
 
 export function visitOf(state: EditorState): symbol {
   return state.field(visit);
+}
+
+/**
+ * The cursor was taken to another place: a click, a search, or a place gone to from another part
+ * of the window. The keys that move it are no jump, nor is typing.
+ */
+export function hasJumped(tr: Transaction): boolean {
+  if (tr.docChanged || visitOf(tr.startState) === visitOf(tr.state)) return false;
+  const isKey = tr.isUserEvent('select');
+  return !isKey || tr.isUserEvent('select.pointer') || tr.isUserEvent('select.search');
 }
 
 /**

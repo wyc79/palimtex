@@ -25,7 +25,7 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 - `skills.ts`: `SkillShelf` (KF-D82): skills installed here, other agents' and the paper's own (only read), which are on, the tools that read, find and install them; `skillParts`, `skillInFolder`. `skill-install.ts`: what is behind a link, read into memory (`parseSkillLink`, `findSkills`, `readTar`). `skill-file.ts`: the head of a SKILL.md (`skillHead`, `skillFolderName`)
 - `helpers.ts`: `createDelegateTool`: sub-agents: up to four reading jobs side by side on the model chosen for them, with the looking tools only, nothing kept
 - `memory-file.ts`: the file that takes instructions and notes to another computer (KF-D68): `memoryFileText`, `parseMemoryFile` (what is wrong with a file, in plain words); the service asks where, compares and loads
-- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the models at work (`modelsInUse`, KF-D65), the person's instructions and notes (`addedInstructions`), a request's prompt; a change or comment that puts an earlier one back (`restores`, KF-D118)
+- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the models at work (`modelsInUse`, KF-D65), the person's instructions and notes (`addedInstructions`), a request's prompt, a message's (`messagePrompt`: the passage it asks about in the form of a comment's, with what the person sees where the file says something else, and what each ready-made question wants: answered in the chat, nothing recorded); a change or comment that puts an earlier one back (`restores`, KF-D118)
 
 ## Depends on / used by
 
@@ -41,6 +41,6 @@ Runs in the window's extension host (a utility process). `pi-engine.ts` is bundl
 - A command's process is ended by the platform's `endCommand`, with everything it started, also when the window closes: nothing in that path may wait.
 - What records runs to its end once started (`record`): Stop must not leave the chat saying less than what Review shows.
 - Every tool says in plain words what it is doing and did (`doing`, `done`); `notable` ones stand alone in the chat.
-- A rule changed in `prompt.ts` that also holds for agents with a shell is changed in skills/palimtex-review-skill too.
+- Each rule in `prompt.ts` ends with its name, `${rule('…')}`, of which the model reads nothing; the skill (skills/palimtex-review-skill) has the same names. A rule changed in one fails `../../test/agent-rules.test.ts` until the other was looked at and the pair confirmed: the message gives the line to write in `../../test/support/agent-rules.ts`, which also says why a rule is on one side only.
 - Only sign-ins and plans a provider gives to PalimTeX or to any app; never another app's registration, nor a plan kept to the tools it names (Kimi Code, Z.AI's coding plan). A new way needs its key page, a model to start on (`DEFAULT_MODELS`) and its host in `../../test/agent-bundle.test.ts`.
 - Keys go to `MainCredentials` only: never into a log, a conversation, a setting or the page after they are typed.

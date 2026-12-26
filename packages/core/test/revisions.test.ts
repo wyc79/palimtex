@@ -356,7 +356,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(deleted.status).toBe('deleted');
     expect(detectOverlappingComments([deleted, c2])).toHaveLength(0);
     expect(() => editComment(dir, human, c.commentId, 'Nope')).toThrowError(ReviewError);
-    expect(verifyChain(readEvents(dir).events).ok).toBe(true);
+    expect(verifyChain(readEvents(dir)).ok).toBe(true);
   });
 
   it('atomically supersedes multiple active revisions into one consolidated revision without conflicts', () => {
@@ -413,7 +413,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(after.revisions.get(r2)?.status).toBe('superseded');
     expect(after.revisions.get(consolidated.revisions[0]!.revisionId)?.status).toBe('pending');
     expect(detectRevisionConflicts([...after.revisions.values()])).toHaveLength(0);
-    expect(verifyChain(readEvents(dir).events).ok).toBe(true);
+    expect(verifyChain(readEvents(dir)).ok).toBe(true);
   });
 });
 
@@ -509,6 +509,125 @@ describe('one check of suggestions against their files, saved or live (merged du
     });
     const op = readCurrentState(dir).revisions.get(revision.revisionId)!.sourceOps[0]!;
     expect((note + text).slice(op.from, op.to)).toBe(find);
+  });
+});
+
+describe('a conflicting suggestion whose words are back in its file is pending again', () => {
+  const person = { kind: 'human' as const, name: 'alice' };
+  const looking = { kind: 'system' as const, name: 'vscode-extension' };
+  const rel = 'moved.tex';
+  const KETTLE = 'The slow old kettle sings, and the small lamp beside it stays cold.\n\n';
+  const START = `A first invented paragraph.\n\n${KETTLE}A last invented paragraph.\n`;
+  const GONE = START.replace(KETTLE, '');
+  const revisionOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id);
+  const eventsOf = (dir: string) => readEvents(dir).events.map(({ type }) => type);
+
+  /** A paper with one suggestion for each pair of words, in the paragraph that is moved. */
+  function paper(...changes: [string, string][]) {
+    const dir = copyBasicPaper();
+    fs.writeFileSync(path.join(dir, rel), START);
+    const ids = changes.map(([words, by]) => {
+      const from = START.indexOf(words);
+      const op = makeOp(START, rel, from, from + words.length, by, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Reword' }];
+      return proposeRevisions(dir, person, { batchName: 'Reword', revisions }).revisions[0]!
+        .revisionId;
+    });
+    /** The file saved with this text, and looked at as after every save. */
+    const save = (text: string) => {
+      fs.writeFileSync(path.join(dir, rel), text);
+      return checkRevisionsAgainstDisk(dir, { relPaths: [rel], actor: looking });
+    };
+    return { dir, ids, id: ids[0]!, save };
+  }
+
+  it('its paragraph cut, saved, pasted somewhere else and saved: on its words there, and accepted', () => {
+    const { dir, id, save } = paper(['slow', 'red']);
+    expect(save(GONE).conflicted.map(({ revisionId }) => revisionId)).toEqual([id]);
+    expect(revisionOf(dir, id)?.status).toBe('conflicting');
+    const pasted = GONE + `\n${KETTLE}`;
+    expect(save(pasted)).toMatchObject({ conflicted: [], reactivatedRevisionIds: [id] });
+    const { status, sourceOps, conflictReason } = revisionOf(dir, id)!;
+    expect([status, conflictReason]).toEqual(['pending', undefined]);
+    expect(pasted.slice(sourceOps[0]!.from, sourceOps[0]!.to)).toBe('slow');
+    // Said once; the history stays whole.
+    const events = eventsOf(dir);
+    expect(events.slice(-2)).toEqual(['revision.conflicted', 'revision.reactivated']);
+    save(pasted);
+    expect(eventsOf(dir)).toEqual(events);
+    expect(verifyChain(readEvents(dir))).toEqual({ ok: true });
+    expect(acceptRevisions(dir, person, [id]).acceptedRevisionIds).toEqual([id]);
+    expect(fs.readFileSync(path.join(dir, rel), 'utf8')).toBe(pasted.replace('slow', 'red'));
+  });
+
+  it('its paragraph cut, saved, put back with undo and saved: as before, however often', () => {
+    const { dir, id, save } = paper(['slow', 'red']);
+    const { sourceOps } = revisionOf(dir, id)!;
+    for (let times = 0; times < 3; times++) {
+      save(GONE);
+      expect(revisionOf(dir, id)?.status).toBe('conflicting');
+      save(START);
+      expect(revisionOf(dir, id)).toMatchObject({ status: 'pending', sourceOps });
+    }
+  });
+
+  it('put back in an editor, it waits until that is saved', () => {
+    const { dir, id, save } = paper(['slow', 'red']);
+    save(GONE);
+    const typed = checkRevisionsAgainstDisk(dir, {
+      relPaths: [rel],
+      unsavedTexts: { [rel]: START },
+      actor: looking,
+    });
+    expect(typed.reactivatedRevisionIds).toEqual([]);
+    expect(revisionOf(dir, id)?.status).toBe('conflicting');
+    expect(save(START).reactivatedRevisionIds).toEqual([id]);
+  });
+
+  it('one whose words were truly changed stays conflicting, and nothing more is written about it', () => {
+    const { dir, id, save } = paper(['slow old kettle', 'red kettle']);
+    save(START.replace('slow old', 'blue'));
+    const events = eventsOf(dir);
+    for (const text of [START.replace('slow old', 'very blue'), GONE]) {
+      expect(save(text)).toMatchObject({ conflicted: [], reactivatedRevisionIds: [] });
+      expect(revisionOf(dir, id)?.status).toBe('conflicting');
+    }
+    expect(eventsOf(dir)).toEqual(events);
+  });
+
+  it('one rejected or taken back while its words were gone is not brought back', () => {
+    const { dir, ids, save } = paper(['slow', 'red'], ['small', 'large']);
+    save(GONE);
+    const [rejected, undone] = ids as [string, string];
+    rejectRevision(dir, person, rejected, 'Not needed');
+    rejectRevision(dir, person, undone, 'Reverted', { takenBack: true });
+    expect(save(START).reactivatedRevisionIds).toEqual([]);
+    expect(revisionOf(dir, rejected)?.status).toBe('rejected');
+    expect(revisionOf(dir, undone)).toBeUndefined();
+  });
+
+  it('one that conflicts with a suggestion accepted on the same words stays so, though its words are there', () => {
+    const { dir, ids, save } = paper(
+      ['The slow old kettle', 'One old kettle'],
+      ['old kettle', 'pot'],
+    );
+    const [accepted, beside] = ids as [string, string];
+    acceptRevisions(dir, person, [accepted]);
+    const now = fs.readFileSync(path.join(dir, rel), 'utf8');
+    expect(now).toContain('One old kettle');
+    const { conflictReason } = revisionOf(dir, beside)!;
+    expect(conflictReason).toMatch(/A suggestion accepted just now/);
+    const staysSo = () => {
+      for (const text of [now, START, now])
+        expect(save(text)).toMatchObject({ conflicted: [], reactivatedRevisionIds: [] });
+      expect(revisionOf(dir, beside)?.status).toBe('conflicting');
+    };
+    staysSo();
+    // A co-author's computer found the same by looking at the file, before it heard of the accept.
+    transact(dir, looking, () => [
+      { type: 'revision.conflicted', payload: { revisionId: beside, reason: 'Other text there.' } },
+    ]);
+    staysSo();
   });
 });
 

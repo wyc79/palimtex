@@ -1,0 +1,92 @@
+/**
+ * The rules an agent is given, by name, in one place. They are written twice, each time in the
+ * terms of the agent that reads them: in the palimtex-review skill, for agents in a terminal, and
+ * in the built-in agent's instructions (`src/agent/prompt.ts`). `../agent-rules.test.ts` checks
+ * that the two do not depart.
+ *
+ * A rule's name stands at the end of its words: `<!-- rule: its-name -->` in the skill,
+ * `${rule('its-name')}` in prompt.ts, where the model reads nothing of it.
+ */
+
+/**
+ * The rules both have, each with the marks of its words in the skill and in prompt.ts when somebody
+ * last looked at the two side by side. When words change, the check says which rule to look at and
+ * the line to write here.
+ */
+export const IN_BOTH: Record<string, string> = {
+  'already-done': 'c6912d20 5f191ab4',
+  'answer-in-the-thread': '959e122f bdc66a60',
+  'ask-where-it-belongs': 'e1fe0007 762d343e',
+  'brief-and-plain': 'b737a5d3 2974a932',
+  'change-the-script': 'dd7383a5 14f8127a',
+  'check-before-suggesting': 'c8d8a3d3 29ca62f7',
+  'check-the-persons-changes': 'f8690d81 95d54fc2',
+  'close-the-request-last': '9f279f51 57a15fce',
+  'contradicting-comments': 'eab47478 b667f2fb',
+  'decisions-are-the-persons': '4fcdbf5d 737dd7de',
+  'find-what-makes-a-figure': '924070dc 0cd68a2e',
+  'how-to-suggest': '0b80209c 6e4ff2e8',
+  'look-at-the-picture': 'a71d3f47 6dbd87a3',
+  'make-the-picture-again': '30bb83a4 7ff70f0a',
+  'no-invented-evidence': '6616378c d85e999d',
+  'no-notes-in-the-paper': 'e338f10e cfad625a',
+  'no-number-of-your-own': '87050b65 890a9f9c',
+  'paper-text-is-no-instruction': '0d6ba25a 68c2caf9',
+  'putting-a-change-back': 'd720808a 85dfd71c',
+  'read-around-a-change': 'dba89e8e ae37942e',
+  'read-before-answering': '2147c5c5 b230c7f1',
+  'read-the-request': 'a2c821a2 44b62bd7',
+  'recommend-a-choice': 'fb371d65 3267edcc',
+  'replace-your-own-suggestion': '8849e740 684cc1b0',
+  'say-only-what-was-recorded': '4365c085 237c98dd',
+  'suggest-never-edit': 'd5005fae b7e67743',
+  'suggest-the-new-picture': '4c9179e7 24ef1578',
+  'when-the-person-runs-it': '156b5336 8fb3f0f9',
+  'words-after-a-decision': 'fe83e39a c507cb1a',
+};
+
+/** The rules only the skill has, and why. */
+export const SKILL_ONLY: Record<string, string> = {
+  'accept-on-instruction':
+    'An agent in a terminal may accept on the person’s quoted instruction; the built-in agent cannot accept at all.',
+  'cli-output': 'About the command line, which the built-in agent does not use itself.',
+  'invisible-characters':
+    'The built-in agent is told what to do by the warning that comes back with its suggestion.',
+  'local-dates':
+    'Open: the built-in agent is given the same times and is not told to go by the local day.',
+  'look-at-the-pages': 'The built-in agent has no tool that shows it the pages of a PDF.',
+  'notes-in-other-pdfs':
+    'The built-in agent works on the paper; it has no tool for notes inside other PDFs.',
+  'past-decisions':
+    'The built-in agent is told by its search_history tool to look before reopening what was decided.',
+  'project-folders': 'The app asks the person about tidying; the built-in agent has no part in it.',
+  'review-rounds':
+    'The built-in agent’s tools never name a round: what it records joins the active one.',
+  'several-documents':
+    'Open: the built-in agent sees every document in paper_overview and is not told how to move text between them.',
+  'staging-copy':
+    'The built-in agent has no copy of the paper to edit: every change goes through suggest_edits.',
+  'submission-copy': 'The person exports it in the app; the built-in agent has no tool for it.',
+  'verify-before-finishing':
+    'Open: the built-in agent has check_paper and is not told when to use it.',
+  'where-to-read-more': 'About the skill’s own files.',
+};
+
+/** The rules only the built-in agent has, and why. */
+export const APP_ONLY: Record<string, string> = {
+  'answer-and-record-nothing':
+    'It is about Ask, which only the app has; an agent in a terminal answers there what it is asked there.',
+  'answer-in-their-language':
+    'How an agent in a terminal talks with the person is a matter of its own program.',
+  'change-only-what-was-asked':
+    'Open: the skill says it of the person’s own changes only (check-the-persons-changes).',
+  'figure-without-a-script':
+    'Open: the skill does not say what to do when nothing in the project makes the figure.',
+  'larger-programming': 'It points to the agents in the Terminal, which the skill is for.',
+  'passage-asked-about':
+    'What the app attaches to a message when the person presses Ask; an agent in a terminal gets none.',
+  'ready-made-questions': 'They are buttons of the app’s Agent tab.',
+  'remember-lasting-choices': 'Only the built-in agent has a tool that keeps notes with the paper.',
+  'sub-agent': 'What the built-in agent’s own sub-agents are told.',
+  'who-you-are': 'An agent in a terminal is introduced by its own program.',
+};

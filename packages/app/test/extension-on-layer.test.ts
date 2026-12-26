@@ -4,22 +4,32 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   anchorSpan,
   applyOps,
   createComment,
   makeOp,
+  proposeRevisions,
   readCurrentState,
+  readUnsentAgentItems,
   requestAgent,
 } from '@palimtex/core';
+import type { TidiedState } from '../../extension/src/settings/protocol.js';
 import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
-import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import {
+  PASSAGE_QUESTIONS,
+  type AgentCalls,
+  type AgentMemoryFileDto,
+  type AgentPassage,
+  type AgentStateDto,
+} from '../src/shared/agent.js';
 import { savedSetting } from '../src/main/new-paper.js';
+import { SAVING_SETTING, savingChoice, type Saving } from '../src/shared/saving.js';
 import {
   SIDE_TABS_SETTING,
   sideTabRows,
@@ -45,7 +55,9 @@ import {
   opened,
   openedText,
   picked,
+  revealed,
   root,
+  savingByItself,
   services,
   waitForNote,
   workbench,
@@ -67,6 +79,9 @@ afterAll(() => {
   disposeExtension(context, extension, services);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+/** What the window's host sets the agent up with. */
+const host = { ...services, savingByItself };
 
 describe('the extension on the app layer', () => {
   it('registers its commands, views and editors', () => {
@@ -221,11 +236,9 @@ describe('the extension on the app layer', () => {
     expect(messages.at(-1)).toMatchObject({ severity: 'error' });
   }, 60_000);
 
-  /** A paper open in Document View, Editing, and what its view sends for a change. */
-  async function editingView(name: string, start: string) {
-    const at = path.join(folder, name);
-    fs.writeFileSync(at, start);
-    const uri = Uri.file(at);
+  /** A file of the paper open in Document View, and what its view sends. */
+  async function openView(name: string) {
+    const uri = Uri.file(path.join(folder, ...name.split('/')));
     await workbench.request(HostMethods.openEditor, { uri: uriToDto(uri) });
     const { id } = (await waitForNote(
       WorkbenchMethods.webviewCreate,
@@ -236,9 +249,17 @@ describe('the extension on the app layer', () => {
       workbench.notify(HostMethods.webviewMessage, { id, message });
     send({ type: 'ready' });
     await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === id);
+    return { id, uri, send };
+  }
+
+  /** A paper open in Document View, Editing, and what its view sends for a change. */
+  async function editingView(name: string, start: string) {
+    fs.writeFileSync(path.join(folder, name), start);
+    const { id, uri, send } = await openView(name);
     let editId = 0;
     return {
       uri,
+      send,
       doc: await services.documents.open(uri),
       /** Send `changes` made on `text` and wait for the answer; the text as the view has it then. */
       async edit(text: string, ...changes: [string, string][]) {
@@ -436,7 +457,7 @@ describe('the extension on the app layer', () => {
 
   it('gives Send to Agent to the Agent tab, whose answer is a suggestion in the review (KF-D60)', async () => {
     const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
       workbench.request<T>(HostMethods.agentCall, { call: name, args });
     try {
@@ -520,12 +541,95 @@ describe('the extension on the app layer', () => {
     }
   }, 40_000);
 
+  it('Ask in Document View attaches the words with their section and place, and records nothing in the paper', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
+    const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+      workbench.request<T>(HostMethods.agentCall, { call: name, args });
+    const file = 'sections/introduction.tex';
+    const saved = fs.readFileSync(path.join(folder, ...file.split('/')), 'utf8');
+    const quote = 'editorial proposals from canonical source files';
+    const words = quote;
+    const { commentId } = createComment(
+      folder,
+      { kind: 'human', name: 'Ana' },
+      { body: 'Not sent yet.', anchor: { relPath: file, from: 0, to: 8 } },
+    );
+    /** Every file of the paper's records, with what is in it. */
+    const records = () =>
+      fs
+        .readdirSync(path.join(folder, 'palimtex'), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.join(entry.parentPath, entry.name))
+        .sort()
+        .map((name) => [name, fs.readFileSync(name, 'base64')]);
+    const attached = () =>
+      notes
+        .filter((n) => n.params.id === 'palimtex.app.attachPassage')
+        .map((n) => n.params.args as [AgentPassage, string | undefined]);
+    const view = await openView(file);
+    const ask = async (text: string, more: object = {}) => {
+      const before = attached().length;
+      view.send({
+        type: 'agent.ask',
+        relPath: file,
+        from: text.indexOf(quote),
+        quote,
+        words,
+        ...more,
+      });
+      await expect.poll(() => attached().length).toBe(before + 1);
+      return attached().at(-1)!;
+    };
+    try {
+      const unsent = readUnsentAgentItems(folder);
+      expect(unsent.map((item) => item.commentId)).toContain(commentId);
+      const before = records();
+      const passage = { words, quote, file, section: 'Introduction' };
+      expect(await ask(saved, { question: 'Who approves?' })).toEqual([
+        { ...passage, line: 4 },
+        'Who approves?',
+      ]);
+
+      for (const question of PASSAGE_QUESTIONS) {
+        pi.say(fauxAssistantMessage(`About “${question}”.`));
+        await call('send', question, undefined, attached().at(-1)![0]);
+        await expect
+          .poll(async () => (await call<AgentStateDto>('state')).items.slice(-2))
+          .toMatchObject([
+            { kind: 'person', text: question, passage },
+            { kind: 'agent', text: `About “${question}”.` },
+          ]);
+      }
+      expect(pi.requests).toHaveLength(PASSAGE_QUESTIONS.length);
+      expect(records()).toEqual(before);
+      expect(readUnsentAgentItems(folder)).toEqual(unsent);
+
+      // With a suggestion among them, the words as they are shown go along, however many.
+      const shown = `${'edited '.repeat(60)}proposals from canonical source files`;
+      const [suggested] = await ask(saved, { words: shown, suggested: true });
+      expect(suggested).toMatchObject({ quote, shown });
+      expect(suggested.words.length).toBeLessThan(shown.length);
+
+      // Typed and not saved: the words are where the person sees them, and it is said.
+      const edit = new WorkspaceEdit();
+      edit.insert(view.uri, new Position(0, 0), 'One more line.\n\n');
+      await services.documents.applyEdit(edit);
+      const text = `One more line.\n\n${saved}`;
+      expect(await ask(text)).toEqual([{ ...passage, line: 6, unsaved: true }, undefined]);
+      expect(fs.readFileSync(path.join(folder, ...file.split('/')), 'utf8')).toBe(saved);
+      await services.documents.revert(await services.documents.open(view.uri));
+    } finally {
+      agent.dispose();
+    }
+  }, 40_000);
+
   it('KF-D106 v16: Send to Agent with nobody there says so in a dialog, whose button sets one up', async () => {
     const pi = scriptedPi({
       dataDir: path.join(init.workspaceStoragePath, 'agent'),
       signedIn: false,
     });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const asked = dialogs.length;
     const shown = () =>
       notes.filter(
@@ -576,7 +680,7 @@ describe('the extension on the app layer', () => {
 
   it('saves and loads instructions through the system’s dialogs, the private ones outside the paper (KF-D68)', async () => {
     const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
       workbench.request<T>(HostMethods.agentCall, { call: name, args });
     const parts = { instructions: ['mine'], notes: false };
@@ -783,6 +887,37 @@ describe('the extension on the app layer', () => {
         expect.objectContaining({ keptBuilds: 0, keptBytes: 0, removableBuilds: 0 }),
       ]),
     );
+  });
+
+  it('KF-D129 v20: in the app, tidying opens the page of what was moved, whose button shows the file in the system’s file manager', async () => {
+    const older = path.join(folder, 'palimtex', 'rendered');
+    fs.mkdirSync(older, { recursive: true });
+    fs.writeFileSync(path.join(older, 'main_20261130-080902.pdf'), '%PDF-1.4\nan old one\n');
+    const asked = dialogs.length;
+    await services.commands.execute('palimtex.tidyProjectFolders');
+    expect(dialogs[asked]).toMatchObject({ modal: true, items: ['Tidy'] });
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.tidied',
+    );
+    expect(created).toMatchObject({
+      title: 'What Tidying Moved (paper)',
+      placement: { kind: 'editor' },
+    });
+    const id = created.id as string;
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'tidied.ready' } });
+    const { message } = await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === id);
+    const { report } = (message as { state: TidiedState }).state;
+    expect(report.moved).toMatchObject([
+      { from: 'palimtex/rendered/main_20261130-080902.pdf', what: 'set-aside' },
+    ]);
+    const { to: at } = report.moved[0]!;
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'tidied.show', path: at },
+    });
+    await vi.waitFor(() => expect(revealed).toEqual([path.join(folder, at)]));
+    expect(fs.existsSync(revealed[0]!)).toBe(true);
   });
 
   it('moves a comment to the words it was put on, or nowhere when saving first gave another text', async () => {
@@ -1002,4 +1137,239 @@ describe('the extension on the app layer', () => {
     expect(revisions.has(undone!)).toBe(false);
     expect(revisions.get(deleted!)?.status).toBe('rejected');
   }, 60_000);
+
+  describe('saving by itself (0.2)', () => {
+    afterEach(() => savingByItself.set({ on: false, minutes: 1 }));
+
+    it('a comment, a reply, a suggestion and a decision are in the paper’s folder at once, without a save', async () => {
+      const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+      const { sync, send } = await editingView('at-once.tex', start);
+      const file = path.join(folder, 'at-once.tex');
+      const review = await workbench.request<string>(HostMethods.resolveView, {
+        viewId: 'palimtex.reviewSidebar',
+      });
+      const card = (message: object) =>
+        workbench.notify(HostMethods.webviewMessage, { id: review, message });
+      /** What any other program finds in the folder. */
+      const stored = () => readCurrentState(folder);
+
+      const from = start.indexOf('timer');
+      send({
+        type: 'comment.create',
+        requestId: 'at-once',
+        relPath: 'at-once.tex',
+        from,
+        to: from + 'timer'.length,
+        body: 'Which one?',
+      });
+      const comment = () => [...stored().comments.values()].find((c) => c.body === 'Which one?');
+      await vi.waitFor(() => expect(comment()).toBeDefined(), 10_000);
+      card({ type: 'comment.reply', commentId: comment()!.commentId, body: 'The small one.' });
+      await vi.waitFor(() => expect(JSON.stringify(comment())).toContain('The small one.'), 10_000);
+
+      const suggest = (words: string, now: string) => {
+        const at = start.indexOf(words);
+        const op = makeOp(start, 'at-once.tex', at, at + words.length, now, 'replace');
+        return { action: 'propose', revisions: [{ sourceOps: [op], explanation: 'Suggested' }] };
+      };
+      const { created } = await sync(suggest('slow', 'old'), suggest('red', 'blue'));
+      const [slow, red] = created.map(({ revisionId }) => revisionId);
+      const status = (id?: string) => stored().revisions.get(id!)?.status;
+      expect([status(slow), status(red)]).toEqual(['pending', 'pending']);
+      expect(fs.readFileSync(file, 'utf8')).toBe(start);
+      card({ type: 'revision.accept', revisionIds: [slow] });
+      await vi.waitFor(() => expect(status(slow)).toBe('accepted'), 10_000);
+      expect(fs.readFileSync(file, 'utf8')).toBe(start.replace('slow', 'old'));
+      card({ type: 'revision.reject', revisionId: red });
+      await vi.waitFor(() => expect(status(red)).toBe('rejected'), 10_000);
+    }, 60_000);
+
+    it('words typed in Editing are saved once the person clicks elsewhere; a suggestion beside unsaved ones is stored with them', async () => {
+      const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+      const { edit, sync, doc } = await editingView('by-itself.tex', start);
+      const file = path.join(folder, 'by-itself.tex');
+      const due: (() => void)[] = [];
+      const { later } = savingByItself;
+      savingByItself.later = (ms, act) => (ms < 1000 && due.push(act), () => undefined);
+      try {
+        savingByItself.set({ on: true, minutes: 1 });
+        const first = await edit(start, ['slow', 'old']);
+        expect([fs.readFileSync(file, 'utf8'), doc.isDirty]).toEqual([start, true]);
+        workbench.notify(HostMethods.movedOn);
+        await vi.waitFor(() => expect(due).toHaveLength(1), 10_000);
+        due[0]!();
+        await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
+        expect(fs.readFileSync(file, 'utf8')).toBe(first);
+
+        const typed = await edit(first, ['kettle', 'very old kettle']);
+        const at = typed.indexOf('very');
+        const op = makeOp(typed, 'by-itself.tex', at, at + 'very'.length, 'not', 'replace');
+        const suggestion = {
+          action: 'propose',
+          revisions: [{ sourceOps: [op], explanation: 'S' }],
+        };
+        // Its words are in no file yet; they are right after, and the view sends it again.
+        expect(await sync(suggestion)).toMatchObject({ created: [], refused: [0] });
+        await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
+        expect(fs.readFileSync(file, 'utf8')).toBe(typed);
+        expect((await sync(suggestion)).created).toHaveLength(1);
+      } finally {
+        savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('a paragraph cut in Source, saved by a click elsewhere, and pasted or put back: its suggestion waits as before', async () => {
+      const kettle = 'The slow kettle boiled, and the small lamp beside it stayed cold.\n\n';
+      const start = `A first invented paragraph.\n\n${kettle}A last invented paragraph.\n`;
+      const gone = start.replace(kettle, '');
+      const due: (() => void)[] = [];
+      const { later } = savingByItself;
+      savingByItself.later = (ms, act) => (ms < 1000 && due.push(act), () => undefined);
+      savingByItself.set({ on: true, minutes: 1 });
+      try {
+        for (const [name, after] of [
+          ['pasted.tex', `${gone}\n${kettle}`],
+          ['undone.tex', start],
+        ] as const) {
+          const file = path.join(folder, name);
+          fs.writeFileSync(file, start);
+          const from = start.indexOf('slow');
+          const op = makeOp(start, name, from, from + 'slow'.length, 'red', 'replace');
+          const { revisionId } = proposeRevisions(
+            folder,
+            { kind: 'human', name: 'A. Writer' },
+            { batchName: 'Reword', revisions: [{ sourceOps: [op], explanation: 'Reword' }] },
+          ).revisions[0]!;
+          const status = () => readCurrentState(folder).revisions.get(revisionId)?.status;
+          // Open as text only: no Document View of it judges the text while it is typed.
+          const doc = await services.documents.open(Uri.file(file));
+          const typeThenClick = async (text: string) => {
+            const edit = new WorkspaceEdit();
+            edit.replace(
+              doc.uri,
+              new Range(new Position(0, 0), new Position(doc.lineCount, 0)),
+              text,
+            );
+            await services.documents.applyEdit(edit);
+            workbench.notify(HostMethods.movedOn);
+            await vi.waitFor(() => expect(due).toHaveLength(1), 10_000);
+            due.pop()!();
+            await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
+            expect(fs.readFileSync(file, 'utf8')).toBe(text);
+          };
+          await typeThenClick(gone);
+          await vi.waitFor(() => expect(status()).toBe('conflicting'), 10_000);
+          await typeThenClick(after);
+          await vi.waitFor(() => expect([name, status()]).toEqual([name, 'pending']), 10_000);
+        }
+      } finally {
+        savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('Ask says whether the words are in the saved file as it is when the question is sent', async () => {
+      const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent-ask') });
+      const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
+      const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+        workbench.request<T>(HostMethods.agentCall, { call: name, args });
+      const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+      const file = path.join(folder, 'asked.tex');
+      const { edit, send, doc } = await editingView('asked.tex', start);
+      const attached = () =>
+        notes
+          .filter((n) => n.params.id === 'palimtex.app.attachPassage')
+          .map((n) => (n.params.args as [AgentPassage])[0]);
+      const ask = async () => {
+        const before = attached().length;
+        const from = doc.getText().indexOf('timer');
+        send({ type: 'agent.ask', relPath: 'asked.tex', from, quote: 'timer', words: 'timer' });
+        await expect.poll(() => attached().length, { timeout: 10_000 }).toBe(before + 1);
+        return attached().at(-1)!;
+      };
+      let sent = 0;
+      /** Whether it says so over the question in the chat, and to the agent. */
+      const told = async (passage: AgentPassage) => {
+        const text = `Question ${++sent}`;
+        pi.say(fauxAssistantMessage(`Answer ${sent}`));
+        await call('send', text, undefined, passage);
+        await expect.poll(() => pi.requests.length, { timeout: 10_000 }).toBe(sent);
+        const { items } = await call<AgentStateDto>('state');
+        const item = items.find((one) => one.kind === 'person' && one.text === text);
+        const { messages } = JSON.parse(pi.requests.at(-1)!) as {
+          messages: { role: string; content: unknown }[];
+        };
+        const question = JSON.stringify(messages.filter(({ role }) => role === 'user').at(-1));
+        expect(question).toContain(text);
+        return [
+          (item as { passage: AgentPassage }).passage.unsaved ?? false,
+          question.includes('not saved'),
+        ];
+      };
+      const onDisk = () => fs.readFileSync(file, 'utf8');
+      const { later } = savingByItself;
+      // Nothing is saved by a click or as minutes pass: only what Ask and Send wait for.
+      savingByItself.later = () => () => undefined;
+      try {
+        // Off: said while it is so, and no longer once the person saved, or again once they typed.
+        let text = await edit(start, ['slow', 'old']);
+        const passage = await ask();
+        expect(passage).toMatchObject({ file: 'asked.tex', line: 3, unsaved: true });
+        expect(await told(passage)).toEqual([true, true]);
+        await services.documents.save(doc);
+        expect(await told(passage)).toEqual([false, false]);
+        const saved = await ask();
+        expect(saved).not.toHaveProperty('unsaved');
+        text = await edit(text, ['old', 'older']);
+        expect(await told(saved)).toEqual([true, true]);
+        expect(onDisk()).not.toBe(text);
+
+        // On: the words are saved by the click on Ask, and what is typed after it by Send.
+        savingByItself.set({ on: true, minutes: 1 });
+        expect(await ask()).not.toHaveProperty('unsaved');
+        expect(onDisk()).toBe(text);
+        text = await edit(text, ['older', 'oldest']);
+        expect(await told(saved)).toEqual([false, false]);
+        expect(onDisk()).toBe(text);
+
+        // Not saved by itself, as another program changed the file: then it is said.
+        await edit(text, ['oldest', 'new']);
+        fs.writeFileSync(file, 'By another program.\n');
+        expect(await ask()).toMatchObject({ unsaved: true });
+        expect(await told(passage)).toEqual([true, true]);
+        expect(onDisk()).toBe('By another program.\n');
+      } finally {
+        savingByItself.later = later;
+        agent.dispose();
+        await services.documents.revert(doc);
+      }
+    }, 60_000);
+
+    it('is set on the Settings page, for every paper, and an open page follows', async () => {
+      await services.commands.execute('palimtex.openSettings');
+      const { id } = (await waitForNote(
+        WorkbenchMethods.webviewCreate,
+        (p) => p.viewType === 'palimtex.settings',
+      )) as { id: string };
+      const send = (message: object) =>
+        workbench.notify(HostMethods.webviewMessage, { id, message });
+      const shown = () =>
+        notes
+          .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+          .map((n) => (n.params.message as { state?: { saving?: Saving } }).state?.saving)
+          .filter((saving) => saving !== undefined)
+          .at(-1);
+      const told = () => notes.filter((n) => n.method === WorkbenchMethods.saving).at(-1)?.params;
+      send({ type: 'settings.ready' });
+      await vi.waitFor(() => expect(shown()).toEqual({ on: true, minutes: 1 }), 10_000);
+      for (const saving of [
+        { on: false, minutes: 1 },
+        { on: true, minutes: 5 },
+      ]) {
+        send({ type: 'settings.saving', saving });
+        await vi.waitFor(() => expect([told(), shown()]).toEqual([saving, saving]), 10_000);
+        const settings = path.join(init.userDataPath, 'settings.json');
+        expect(savingChoice(savedSetting(settings, SAVING_SETTING))).toEqual(saving);
+      }
+    }, 30_000);
+  });
 });

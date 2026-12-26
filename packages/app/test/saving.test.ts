@@ -645,7 +645,7 @@ describe('a file another program changed too: the host', () => {
     expect(state(doc)).toEqual([`Mine. ${SAVED}`, `Again. ${THEIRS}`, true]);
   });
 
-  it('is asked about once for saves in quick succession, and once for those nobody asked for', async () => {
+  it('is asked about once for saves in quick succession, and not for those nobody asked for', async () => {
     const { doc, insert } = await changed();
     const asked = answering();
     const { documents } = host;
@@ -654,13 +654,40 @@ describe('a file another program changed too: the host', () => {
     await insert('More. ');
     for (let i = 0; i < 3; i++) expect(await documents.save(doc, { unasked: true })).toBe(false);
     expect(asked).toHaveLength(1);
-    // Another change of theirs is another question; and the person asks for a save of their own.
+    // Another change of theirs is another question, which waits for a save of the person's own.
     fs.writeFileSync(file, `Again. ${THEIRS}`);
-    for (let i = 0; i < 3; i++) await documents.save(doc, { unasked: true });
-    expect(asked).toHaveLength(2);
+    for (let i = 0; i < 3; i++) expect(await documents.save(doc, { unasked: true })).toBe(false);
+    expect(asked).toHaveLength(1);
+    expect(state(doc)).toEqual([`More. Mine. ${SAVED}`, `Again. ${THEIRS}`, true]);
     await documents.save(doc);
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(2);
     expect(onDisk()).toBe(`Again. ${THEIRS}`);
+  });
+
+  it('while a save nobody asked for looks at the file, or right before its write: left alone, unasked', async () => {
+    const { doc, insert } = await opened();
+    const asked = answering('mine');
+    await insert('Mine. ');
+    const reads = slowReads();
+    fs.writeFileSync(file, `First. ${SAVED}`);
+    const looking = host.documents.save(doc, { unasked: true });
+    const [read] = await reads();
+    fs.writeFileSync(file, THEIRS);
+    await read!.end();
+    vi.restoreAllMocks();
+    expect(await looking).toBe(false);
+    expect(state(doc)).toEqual([`Mine. ${SAVED}`, THEIRS, true]);
+    await host.documents.revert(doc);
+
+    await insert('Mine. ');
+    const writes = slowWrites();
+    const writing = host.documents.save(doc, { unasked: true });
+    const write = await writes.one();
+    fs.writeFileSync(file, `Again. ${THEIRS}`);
+    await write.done();
+    expect(await writing).toBe(false);
+    expect(state(doc)).toEqual([`Mine. ${THEIRS}`, `Again. ${THEIRS}`, true]);
+    expect(asked).toEqual([]);
   });
 
   it('gone, is made again by the person’s save, and by no other', async () => {
@@ -1123,6 +1150,26 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
       goOn();
       expect(await saving).toBe(true);
       expect([onDisk(), doc.getText(), asked]).toEqual([`More. ${SAVED}`, `More. ${SAVED}`, []]);
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+  });
+
+  it('while a late save may still come to the file, nothing is saved that nobody asked for', async () => {
+    fs.chmodSync(folder, 0o555);
+    try {
+      const { doc, insert } = await opened();
+      await insert('Mine. ');
+      const { goOn } = await refusedAt('half', doc);
+      const half = onDisk();
+      expect(half).not.toBe(SAVED);
+      expect(await host.documents.save(doc, { unasked: true })).toBe(false);
+      expect([onDisk(), doc.isDirty]).toEqual([half, true]);
+      goOn();
+      await vi.waitFor(async () => {
+        expect(await host.documents.save(doc, { unasked: true })).toBe(true);
+        expect([onDisk(), doc.isDirty]).toEqual([`Mine. ${SAVED}`, false]);
+      }, 10_000);
     } finally {
       fs.chmodSync(folder, 0o755);
     }
@@ -2139,6 +2186,8 @@ describe('text changed while its file is being saved: the page', () => {
     const asked: string[] = [];
     const notSaved: string[] = [];
     const nothing = () => {};
+    /** Whether files are saved by themselves, and how often the page said the person moved on. */
+    const byItself = { on: false, moves: 0 };
     const editors = new EditorArea(new FakeElement('div') as unknown as HTMLElement, {
       frames: {
         create: nothing,
@@ -2158,6 +2207,9 @@ describe('text changed while its file is being saved: the page', () => {
       picture: async () => undefined,
       focusState: () => 'editor',
       changed: nothing,
+      movedOn: () => byItself.moves++,
+      saveByItself: async (uri) =>
+        byItself.on && (await rpc.request<boolean>(HostMethods.docSaveByItself, { uri })),
     });
     connectLeftSide({
       rpc,
@@ -2183,7 +2235,7 @@ describe('text changed while its file is being saved: the page', () => {
     } as WebviewCreateParams)!;
     /** The files a closing window asks about, and Save All before it closes leaves unsaved. */
     const unsaved = () => editors.dirtyUris().map((uri) => path.basename(uri.path));
-    return { ...document, editors, view, asked, notSaved, unsaved };
+    return { ...document, editors, view, asked, notSaved, unsaved, byItself };
   }
 
   it('typed in Source during a save: still marked, and closing it or the window asks', async () => {
@@ -2344,6 +2396,57 @@ describe('text changed while its file is being saved: the page', () => {
     });
   });
 
+  it('saved by itself: a view closes with its text in the file, and nothing is asked', async () => {
+    const { insert, editors, view, asked, byItself } = await shown();
+    byItself.on = true;
+    const writes = slowWrites();
+    await insert('One. ');
+    await settled();
+    const closing = editors.close(view);
+    const write = await writes.one();
+    // Typed while it is saved: that is saved too before it closes.
+    await insert('Two. ');
+    await write.done();
+    expect(editors.view(view.id)).toBe(view);
+    await (await writes.one()).done();
+    expect(await closing).toBe(true);
+    expect([onDisk(), asked]).toEqual([`Two. One. ${SAVED}`, []]);
+  });
+
+  it('saved by itself, but for a change of another program: closing asks as before, and only Save asks whose text', async () => {
+    const { insert, editors, view, asked, unsaved, byItself } = await shown('cancel', 'save');
+    const questions = answering('mine');
+    byItself.on = true;
+    await insert('Mine. ');
+    await settled();
+    fs.writeFileSync(file, 'Theirs.\n');
+    expect(await editors.close(view)).toBe(false);
+    expect([onDisk(), unsaved(), asked, questions]).toEqual([
+      'Theirs.\n',
+      ['main.tex'],
+      ['main.tex'],
+      [],
+    ]);
+    expect(await editors.close(view)).toBe(true);
+    expect([onDisk(), questions]).toEqual([`Mine. ${SAVED}`, ['main.tex']]);
+  });
+
+  it('another view shown is going somewhere else; the same one again is not', async () => {
+    const { editors, view, byItself } = await shown();
+    expect(byItself.moves).toBe(1);
+    editors.activate(view, true);
+    expect(byItself.moves).toBe(1);
+    const pdf = editors.openWebview({
+      id: 'pdf',
+      viewType: 'palimtex.pdfPanel',
+      title: 'PDF',
+      placement: { kind: 'editor', group: 'active', preserveFocus: false },
+    } as WebviewCreateParams)!;
+    expect(byItself.moves).toBe(2);
+    await editors.close(pdf);
+    expect([editors.active, byItself.moves]).toEqual([view, 3]);
+  });
+
   it('a closing view whose save fails stays open, still marked, and it is said', async () => {
     const { insert, editors, view, asked, notSaved, unsaved } = await shown('save');
     const writes = slowWrites();
@@ -2365,7 +2468,7 @@ describe('a window closed while a file is being saved: the page', () => {
   afterEach(() => void vi.useRealTimers());
 
   /** The window as main.ts has it; the person's answers come when `answer` is called. */
-  function closing() {
+  function closing(saveFirst?: ConstructorParameters<typeof HeldWindow>[3]) {
     const shown: string[] = [];
     const files = new FilesBeingSaved((name) => {
       shown.push(name);
@@ -2381,6 +2484,7 @@ describe('a window closed while a file is being saved: the page', () => {
         return new Promise((resolve) => (answer = resolve));
       },
       () => closed++,
+      saveFirst,
     );
     return {
       files,
@@ -2541,6 +2645,51 @@ describe('a window closed while a file is being saved: the page', () => {
     expect([shown, files.has()]).toEqual([[], false]);
   });
 
+  /** Files saved by themselves as the window closes; the test says when each save is over. */
+  function savingFirst() {
+    const tried: string[][] = [];
+    let over = () => {};
+    const window = closing((unsaved) => {
+      tried.push(unsaved);
+      return new Promise<void>((resolve) => (over = resolve));
+    });
+    return { ...window, tried, over: () => over() };
+  }
+
+  it('saved by itself: its files are saved first, and it closes without a question', async () => {
+    const { files, held, asked, closed, tried, over } = savingFirst();
+    expect(held.closing([MAIN])).toBe('waits');
+    expect(held.closing([MAIN])).toBe('waits');
+    expect(tried).toEqual([[MAIN]]);
+    // The host says so itself, and then answers.
+    files.mark(MAIN, true);
+    files.mark(MAIN, false);
+    over();
+    await pass(0);
+    expect([closed(), held.closing([]), asked]).toEqual([1, 'closes', []]);
+  });
+
+  it('saved by itself, but for a file that cannot be: the person is asked about it, and it is tried again the next time', async () => {
+    const { held, closed, tried, over } = savingFirst();
+    for (let times = 1; times <= 2; times++) {
+      expect(held.closing([MAIN])).toBe('waits');
+      over(); // it was not saved, and the host never began to
+      await pass(0);
+      expect([closed(), tried.length]).toEqual([times, times]);
+      expect(held.closing([MAIN])).toBe('asks');
+    }
+  });
+
+  it('saved by itself on a host that hangs: asked after a while, and closed when the person says so', async () => {
+    const { held, asked, closed, answer } = savingFirst();
+    expect(held.closing([MAIN])).toBe('waits');
+    await pass(5000);
+    expect(asked).toEqual([['main.tex']]);
+    answer(true);
+    await pass(0);
+    expect([closed(), held.closing([MAIN])]).toEqual([1, 'closes']);
+  });
+
   it('is asked about in plain words, and Return and Esc keep waiting', async () => {
     let box: MessageBoxParams | undefined;
     const press = (button: number) => async (params: MessageBoxParams) => {
@@ -2568,6 +2717,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
     'erase',
     'save',
     'save',
+    'saved by itself',
     'saved by itself',
     'give up',
     'close and open',
@@ -2750,7 +2900,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
     // Its settings are watched too, which a window of a moment does not need.
     vi.spyOn(fsModule, 'watch').mockReturnValue({ on: () => {}, close: () => {} } as never);
     syncBuiltinESMExports();
-    const { documents, dispose } = windowHost(folder, hostEnd);
+    const { documents, savingByItself, dispose } = windowHost(folder, hostEnd);
     const page = new RpcEndpoint(pageEnd);
     vi.spyOn(documents as unknown as { watch(): void }, 'watch').mockReturnValue();
     documents.pause = async () => {
@@ -2759,7 +2909,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       // No program stops for that long in the middle of writing, but one that is said to.
       await drive.halfway;
     };
-    return { documents, page, dispose };
+    return { documents, savingByItself, page, dispose };
   }
 
   const windows: { mine?: ReturnType<typeof openWindow>; other?: ReturnType<typeof openWindow> } =
@@ -2864,7 +3014,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
     // A window for all orders, but a new one after its host has ended.
     windows.mine ??= openWindow();
     windows.other ??= openWindow();
-    const { documents, page } = windows.mine;
+    const { documents, savingByItself, page } = windows.mine;
     const { other } = windows;
     let doc = await documents.open(Uri.file(target));
     documents.retain(doc);
@@ -2968,9 +3118,12 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
     let question: Promise<unknown> | undefined;
     let taken = 0;
     let unanswered = 0;
+    /** Saves the person asked for, and not over yet. */
+    let own = 0;
     page.handle(WorkbenchMethods.docWhoseText, async () => {
       const asked = marksOf(doc.file.raw);
       expect(doc.hasOwnChanges).toBe(true);
+      expect(own).toBeGreaterThan(0);
       question = s.schedule(Promise.resolve(), 'the person answers');
       await question;
       question = undefined;
@@ -3006,7 +3159,10 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         givingUp--;
       }
     };
-    const save = () => ask(page.request(HostMethods.docSave, { uri }));
+    const save = () => {
+      own++;
+      return ask(page.request(HostMethods.docSave, { uri }).finally(() => own--));
+    };
 
     const type = (where: number, line = false) => {
       if (!source || isReadOnly) return;
@@ -3062,7 +3218,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         if (givingUp > 0) either.add(word);
       },
       save: () => void save(),
-      'saved by itself': () => void ask(documents.save(doc, { unasked: true })),
+      'saved by itself': () => void ask(savingByItself.save(doc)),
       'give up'() {
         givingUp++;
         void ask(page.request(HostMethods.docRevert, { uri })).then(() => {

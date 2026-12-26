@@ -297,6 +297,11 @@ export class TextDocumentImpl {
     return this.onDisk !== this.savedText && this.onDisk !== this.givenUp;
   }
 
+  /** The person was asked about the text the file has now, and left both as they are. */
+  get isLeftAsIs(): boolean {
+    return this.leftAsIs?.bytes.equals(this.file.bytes) ?? false;
+  }
+
   get lineCount(): number {
     return this.doc.lines;
   }
@@ -504,6 +509,7 @@ export class DocumentRegistry {
   private readonly left = new Promise<WhoseText>((resolve) => {
     this.leave = () => resolve('later');
   });
+  private isLeft = false;
   /** How time passes while a file is looked at; tests have their own. */
   pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
@@ -715,10 +721,13 @@ export class DocumentRegistry {
   /**
    * Save a document: true once the file has its text. A file another program changed is not
    * written over: without unsaved changes its text is taken, else the person is asked, and false
-   * says that both stay as they are. `unasked`: nobody asked for this save, so the person is not
-   * asked a second time about the same change, and a file that is gone is not made again.
+   * says that both stay as they are. `unasked`: nobody asked for this save, so nothing is asked
+   * either; where the person has to say something first, it is false: a file another program
+   * changed, one that is gone, or one a late write may still come to.
    */
   save(doc: TextDocumentImpl, { unasked = false } = {}): Promise<boolean> {
+    // What the person did not save before the window closed, they may have given up.
+    if (unasked && this.isLeft) return Promise.resolve(false);
     const nth = ++doc.savesAsked;
     if (doc.saving++ === 0) this.clients?.saving?.(doc.uri, true);
     const saved = this.inTurn(doc.uri.toString(), () => this.write(doc, nth, unasked))
@@ -743,6 +752,7 @@ export class DocumentRegistry {
 
   /** The window is gone: once every file being saved is, with nobody left to ask. */
   async finish(): Promise<void> {
+    this.isLeft = true;
     this.leave();
     await Promise.all(this.saves);
     // One the drive takes late may be half in its file; the window waits only so long.
@@ -752,6 +762,7 @@ export class DocumentRegistry {
   private async write(doc: TextDocumentImpl, nth: number, unasked: boolean): Promise<boolean> {
     // Of a save the drive takes late, the file can have anything until that is over.
     const late = isWrittenLate(doc.fileName);
+    if (late && unasked) return false;
     if (late) await onceWrittenLate(doc.fileName, late);
     let until = Date.now() + CHANGING_MS;
     let mayKeep = true;
@@ -765,9 +776,9 @@ export class DocumentRegistry {
         if (doc.isLossy) throw new LettersMissingError();
         if (!isExact(doc.file)) throw new NotUtf8Error(doc.fileName);
       }
+      if (unasked && (!isThere || doc.changedElsewhere)) return false;
       if (isThere && doc.changedElsewhere) {
-        const left = doc.leftAsIs;
-        if (left?.bytes.equals(doc.file.bytes) && (unasked || nth <= left.upTo)) return false;
+        if (doc.isLeftAsIs && nth <= doc.leftAsIs!.upTo) return false;
         const kept = mayKeep && ((await this.clients?.keepsText?.(doc.uri)) ?? false);
         const whose = await this.askWhose(doc, kept);
         if (whose === 'later') {
@@ -785,7 +796,6 @@ export class DocumentRegistry {
         until = Date.now() + CHANGING_MS;
         continue;
       }
-      if (!isThere && unasked) return false;
       if (!isThere || !doc.isOnDisk(text)) {
         const last = isThere ? doc.file : doc.savedFile;
         if (!doc.isLossy) doc.writing = { text, version };

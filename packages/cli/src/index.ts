@@ -916,10 +916,11 @@ export function createProgram(): Command {
         const dailyTextVersions = recordDailyTextVersions(root);
         const settingsProblem = settingsNotMadeAgain(root);
         // It says that the history cannot be read, too: nothing of it is told then.
-        const { events, truncatedTail } = settingsProblem
-          ? { events: [], truncatedTail: false }
+        const log = settingsProblem
+          ? { events: [], truncatedTail: false, files: [] }
           : readEvents(root);
-        const chain = verifyChain(events);
+        const { events, truncatedTail } = log;
+        const chain = verifyChain(log);
         const state = projectState(events);
         const txJournalPending = fs.existsSync(
           path.join(root, 'palimtex', 'state', 'tx-journal.json'),
