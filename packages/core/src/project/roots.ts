@@ -11,6 +11,7 @@ import {
   readProjectConfig,
 } from './index.js';
 import { stripCommentsFromText } from './strip-comments.js';
+import { readPaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 
 /** A top-level LaTeX document the project compiles on its own (e.g. main text, supplement). */
@@ -92,7 +93,7 @@ function configPathOf(projectRoot: string): string {
  */
 export function scanRootCandidates(
   projectRoot: string,
-  readText: (absFile: string) => string = (absFile) => fs.readFileSync(absFile, 'utf8'),
+  readText: (absFile: string) => string = readPaperText,
 ): RootCandidate[] {
   const absRoot = path.resolve(projectRoot);
   const found: Array<{ path: string; docClass: string }> = [];
@@ -211,7 +212,7 @@ function isFile(absPath: string): boolean {
 
 function readTexOrUndefined(
   absFile: string,
-  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+  readText: (absFile: string) => string = readPaperText,
 ): string | undefined {
   try {
     return isFile(absFile) ? readText(absFile) : undefined;

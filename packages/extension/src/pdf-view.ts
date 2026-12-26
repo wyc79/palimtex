@@ -73,6 +73,7 @@ import {
   listCheckpoints,
   type CheckpointSummary,
   computeProposalFingerprint,
+  decodePaperText,
   readFileWatched,
   FileNotReadYet,
   runSynctexEditAsync,
@@ -621,7 +622,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** A source file's text for a pin, read without blocking (none when it does not download). */
   private async sourceText(projectRoot: string, relPath: string): Promise<string | undefined> {
-    return (await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath)))?.toString('utf8');
+    const bytes = await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath));
+    return bytes && decodePaperText(bytes).text;
   }
 
   private async bytesOf(projectRoot: string, file: string): Promise<Buffer | undefined> {
@@ -699,7 +701,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const revisions = activeProposalRevisions(state);
     const texts = new Map<string, string | undefined>();
     for (const relPath of new Set(revisions.flatMap((r) => r.sourceOps.map((op) => op.relPath)))) {
-      texts.set(relPath, await this.sourceText(entry.projectRoot, relPath));
+      // The build leaves the suggestions on a file that is not UTF-8 out: nothing to mark (T28).
+      const file = path.resolve(entry.projectRoot, relPath);
+      const bytes = await this.bytesOf(entry.projectRoot, file);
+      const read = bytes && decodePaperText(bytes);
+      texts.set(relPath, read?.exact ? read.text : undefined);
     }
     return proposedChanges(entry.projectRoot, entry.compileRoot, revisions, (relPath) =>
       texts.get(relPath),

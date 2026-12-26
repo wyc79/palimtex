@@ -46,7 +46,7 @@ import {
 } from '../snapshots/daily.js';
 import {
   activeProposalRevisions,
-  applyRevisionsToFileText,
+  applyRevisionsToFileBytes,
   copyStagedAssets,
   groupRevisionsByCompileFile,
 } from './proposed-changes.js';
@@ -1307,8 +1307,7 @@ function suggestionOverlay(
           ? readFile(file).data
           : Buffer.alloc(0);
       if (!revs) return base;
-      const text = applyRevisionsToFileText(root, root, rel, base.toString('utf8'), revs);
-      return Buffer.from(text, 'utf8');
+      return applyRevisionsToFileBytes(root, root, rel, base, revs);
     },
   };
 }
@@ -1386,13 +1385,9 @@ function computeMaterializedProposalIdentity(
     for (const [relPath, revs] of groupRevisionsByCompileFile(root, root, revisions)) {
       const target = path.resolve(workspace, relPath);
       if (!isContained(workspace, target)) continue;
-      const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
+      const current = fs.existsSync(target) ? fs.readFileSync(target) : Buffer.alloc(0);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(
-        target,
-        applyRevisionsToFileText(root, root, relPath, current, revs),
-        'utf8',
-      );
+      fs.writeFileSync(target, applyRevisionsToFileBytes(root, root, relPath, current, revs));
     }
 
     const workspaceCompileRoot = path.resolve(workspace, compileRootRelPath);

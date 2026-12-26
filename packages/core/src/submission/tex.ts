@@ -9,9 +9,28 @@ import {
   resolveTexGraphPath,
 } from '../project/index.js';
 import { blankCommentsInText } from '../project/strip-comments.js';
+import { BYTE_ORDER_MARK } from '../util/encoding.js';
 import { isContained, toPosix } from '../util/paths.js';
 
+/**
+ * How a copy's files are held while it is put together: as UTF-8 text, or, for a paper that is not
+ * all UTF-8, one character per byte (`latin1`), so that every byte comes out as it went in.
+ */
+export type CopyLetters = 'utf8' | 'latin1';
+
+/** A file name as the paper writes it, from text held in `letters`. */
+export function nameFrom(letters: CopyLetters, text: string): string {
+  return letters === 'utf8' ? text : Buffer.from(text, 'latin1').toString('utf8');
+}
+
+/** Words of our own (a new file name) in `letters`, to put into such text. */
+export function wordsIn(letters: CopyLetters, words: string): string {
+  return letters === 'utf8' ? words : Buffer.from(words, 'utf8').toString('latin1');
+}
+
 export interface TexTreeOptions {
+  /** Default: `utf8`. The files returned, and what the callbacks take and give, are held so too. */
+  letters?: CopyLetters;
   /** Put every included file into the root file; otherwise each file stays where it is. */
   singleTex: boolean;
   /** An `\includegraphics` target, in document order: the new target, or undefined to keep it. */
@@ -92,12 +111,17 @@ export function transformTexTree(dir: string, rootTex: string, opts: TexTreeOpti
   const rootDirRel = path.posix.dirname(rootRel);
   const tree: TexTree = { files: new Map(), inlined: [], missing: [], notes: [] };
   const stack: string[] = [];
+  const letters = opts.letters ?? 'utf8';
+  // A byte-order mark belongs at the start of a file: not in the middle of the one .tex.
+  const mark = wordsIn(letters, BYTE_ORDER_MARK);
+  const withoutFileMark = (text: string) =>
+    text.startsWith(mark) ? text.slice(mark.length) : text;
 
   const read = (rel: string): string | undefined => {
     const abs = path.resolve(absDir, rel);
     if (!isContained(absDir, abs)) return undefined;
     try {
-      return fs.statSync(abs).isFile() ? fs.readFileSync(abs, 'utf8') : undefined;
+      return fs.statSync(abs).isFile() ? fs.readFileSync(abs, letters) : undefined;
     } catch {
       return undefined;
     }
@@ -137,7 +161,7 @@ export function transformTexTree(dir: string, rootTex: string, opts: TexTreeOpti
         continue;
       }
       const { include } = event;
-      const child = resolveTexGraphPath(absDir, rootDirRel, rel, include.target);
+      const child = resolveTexGraphPath(absDir, rootDirRel, rel, nameFrom(letters, include.target));
       if (stack.includes(child)) {
         const chain = [...stack.slice(stack.indexOf(child)), child].join(' → ');
         tree.notes.push(`${child} includes itself (${chain}); that command was kept.`);
@@ -150,7 +174,7 @@ export function transformTexTree(dir: string, rootTex: string, opts: TexTreeOpti
       }
       if (opts.singleTex) {
         tree.inlined.push(child);
-        const body = transform(child, readableBody(include.command, childText));
+        const body = transform(child, readableBody(include.command, withoutFileMark(childText)));
         edits.push({ from: include.from, to: include.to, text: inlineForm(include.command, body) });
       } else {
         const body = transform(child, childText);

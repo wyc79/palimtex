@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type EventActor, projectState, readEvents } from '../events/index.js';
@@ -48,7 +49,7 @@ import {
   normalizeFigureType,
   submissionProfileWarnings,
 } from './profiles.js';
-import { transformTexTree } from './tex.js';
+import { type CopyLetters, nameFrom, transformTexTree, wordsIn } from './tex.js';
 
 /** Where an export or a check is, for a progress notification. */
 export type SubmissionProgress =
@@ -393,7 +394,7 @@ function writeCopy(
   const base = rootTex.replace(/\.tex$/i, '');
   const warnings: string[] = [];
   const files: string[] = [];
-  const write = (rel: string, data: string | Buffer) => {
+  const write = (rel: string, data: Buffer) => {
     const target = path.resolve(folder, rel);
     if (target === folder || !isContained(folder, target)) {
       warnings.push(`Not copied: ${rel} would land outside the copy's folder.`);
@@ -413,6 +414,15 @@ function writeCopy(
 
   // The bibliography: what the profile asks, else what can honestly be done instead.
   const graph = buildTexGraph(sourceDir, rootTex);
+  const letters: CopyLetters = [
+    ...graph.files.map((file) => file.relPath),
+    ...graph.bibFiles,
+    `${base}.bbl`,
+  ].every((rel) => !isFile(fromSource(rel)) || isUtf8(fs.readFileSync(fromSource(rel))))
+    ? 'utf8'
+    : 'latin1';
+  const read = (file: string) => fs.readFileSync(file, letters);
+  const writeText = (rel: string, text: string) => write(rel, Buffer.from(text, letters));
   const requested = profile.bibliography;
   let done: SubmissionBibliography | 'none' = prepared.hasBibliography ? requested : 'none';
   let note: string | undefined;
@@ -426,7 +436,7 @@ function writeCopy(
     const bbl = fromSource(`${base}.bbl`);
     const status = prepared.bibtexStatus;
     if (status !== null && status !== undefined && status <= 1 && isFile(bbl)) {
-      bblText = fs.readFileSync(bbl, 'utf8');
+      bblText = read(bbl);
     } else {
       done = 'keep';
       const blg = readBlgErrorSummary(sourceDir, base);
@@ -436,11 +446,10 @@ function writeCopy(
   if (done === 'bib') {
     const bcf = fromSource(`${base}.bcf`);
     if (prepared.biblatex && isFile(bcf)) {
-      keys = citedKeysFromBcf(fs.readFileSync(bcf, 'utf8'));
+      keys = citedKeysFromBcf(read(bcf));
     } else {
       const aux = filesUnder(sourceDir).filter((rel) => rel.endsWith('.aux'));
-      if (aux.length > 0)
-        keys = citedKeysFromAux(aux.map((rel) => fs.readFileSync(fromSource(rel), 'utf8')));
+      if (aux.length > 0) keys = citedKeysFromAux(aux.map((rel) => read(fromSource(rel))));
     }
     if (!keys) {
       done = 'keep';
@@ -455,8 +464,10 @@ function writeCopy(
   const unresolved: string[] = [];
   const graphicsPaths = graph.graphicsPaths;
   const tree = transformTexTree(sourceDir, rootTex, {
+    letters,
     singleTex: profile.singleTex,
-    figure: (target, file) => {
+    figure: (written, file) => {
+      const target = nameFrom(letters, written);
       const resolved = resolveFigure(sourceDir, target, file, graphicsPaths, original.recorded);
       if (!resolved.file) {
         if (!resolved.exists) unresolved.push(target);
@@ -475,7 +486,7 @@ function writeCopy(
       }
       // Without an extension, as graphicx looks one up; a name with dots keeps its extension.
       const stem = name.replace(/\.[^.]+$/, '');
-      return stem.includes('.') ? name : stem;
+      return wordsIn(letters, stem.includes('.') ? name : stem);
     },
     bibliography: (command) => {
       if (done === 'bbl' && command.kind === 'bibliography' && firstBibCommand) {
@@ -486,15 +497,15 @@ function writeCopy(
       if (firstBibCommand) {
         firstBibCommand = false;
         return command.kind === 'bibliography'
-          ? `\\bibliography{${base}}`
-          : `\\addbibresource{${base}.bib}`;
+          ? `\\bibliography{${wordsIn(letters, base)}}`
+          : `\\addbibresource{${wordsIn(letters, base)}.bib}`;
       }
       // The one .bib holds every cited entry.
       return command.kind === 'addbibresource' ? '' : undefined;
     },
   });
 
-  for (const [rel, text] of tree.files) write(rel, text);
+  for (const [rel, text] of tree.files) writeText(rel, text);
   for (const [source, name] of figureNames) {
     const bytes = fs.readFileSync(fromSource(source));
     write(name, bytes);
@@ -513,13 +524,13 @@ function writeCopy(
   const bibliography: WrittenCopy['bibliography'] = { requested, done, files: [] };
   if (done === 'bib' && keys) {
     const subset = citedBibliography(
-      bibFiles.map((rel) => ({ file: rel, text: fs.readFileSync(fromSource(rel), 'utf8') })),
+      bibFiles.map((rel) => ({ file: rel, text: read(fromSource(rel)) })),
       keys,
     );
-    write(`${base}.bib`, subset.text);
+    writeText(`${base}.bib`, subset.text);
     bibliography.files.push(`${base}.bib`);
     bibliography.entries = subset.entries;
-    bibliography.missingKeys = subset.missing;
+    bibliography.missingKeys = subset.missing.map((key) => nameFrom(letters, key));
   } else if (done === 'keep') {
     for (const rel of bibFiles) {
       write(rel, fs.readFileSync(fromSource(rel)));

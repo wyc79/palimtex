@@ -17,9 +17,28 @@ import {
   readCurrentState,
   refuseAddedNoteMarkers,
 } from '../revisions/index.js';
+import {
+  assertWholeFilesKept,
+  assertWordsFit,
+  isTakenWhole,
+  notToBeConverted,
+  paperTextTest,
+  textChange,
+} from '../revisions/letters.js';
+import { changedMiddle, diffLinesInTime } from '../source/line-diff.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
+import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
+import { withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
+import {
+  NotUtf8Error,
+  SAVE_AS_UTF8,
+  assertUtf8Files,
+  decodePaperText,
+  isUtf8Text,
+  notUtf8Reason,
+} from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 
 export class SessionError extends Error {
@@ -42,6 +61,7 @@ export interface SessionFileEntry {
 
 export interface SessionBaseline {
   manifest: Record<string, SessionFileEntry>;
+  /** Each text file as read, its byte-order mark included. */
   textSnapshots: Record<string, string>;
 }
 
@@ -110,21 +130,6 @@ const TEX_BUILD_EXTS = new Set([
   '.xdv',
   '.dvi',
 ]);
-const BINARY_EXTS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.pdf',
-  '.eps',
-  '.tiff',
-  '.bmp',
-  '.ico',
-  '.zip',
-  '.gz',
-]);
-
 /** Every root document's PDF (project-relative): main and supplements alike. */
 function rootPdfPaths(absRoot: string): string[] {
   try {
@@ -142,14 +147,72 @@ function isIgnoredArtifact(relPosix: string): boolean {
   return TEX_BUILD_EXTS.has(ext);
 }
 
+/**
+ * Whether a file is taken whole, as bytes. The paper's own text files never are, in whatever form
+ * they are saved (capture refuses a change to one that is not UTF-8); another file is when its
+ * text would not give back its bytes, such as a table saved as Latin-1.
+ */
 function isBinaryContent(filePath: string, buf: Buffer): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  if (BINARY_EXTS.has(ext)) return true;
-  const sampleLen = Math.min(buf.length, 8192);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
+  if (isTakenWhole(filePath)) return true;
+  return !isTextInputFile(filePath) && !decodePaperText(buf).exact;
+}
+
+/** Whether a file's baseline text gives back the bytes the session started from. */
+function baselineIsUtf8(baseline: SessionBaseline, rel: string): boolean {
+  const text = baseline.textSnapshots[rel];
+  return (
+    text !== undefined && !text.includes('\0') && sha256(text) === baseline.manifest[rel]?.sha256
+  );
+}
+
+/** Whether only the byte-order mark is different, as some editors drop it: no change to the text. */
+function onlyMarkDiffers(baseline: SessionBaseline, rel: string, buf: Buffer): boolean {
+  if (!baselineIsUtf8(baseline, rel)) return false;
+  const { text, exact } = decodePaperText(buf);
+  return exact && text === withoutMark(baseline.textSnapshots[rel]!);
+}
+
+/**
+ * Refuse to capture what would damage letters: a change to a text file of the paper that is not
+ * UTF-8, in the paper or as the session's copy is saved now, and any file taken whole that lost
+ * letters on the way (`assertWholeFilesKept`). Nothing is captured.
+ */
+function assertCapturable(
+  absRoot: string,
+  stagingDir: string,
+  baseline: SessionBaseline,
+  diff: SessionStatusDiff,
+): void {
+  const isPaperText = paperTextTest(absRoot);
+  const inCopy = (rel: string) => fs.readFileSync(path.join(stagingDir, rel));
+  const nothing = 'Nothing was captured.';
+  const notUtf8 = (files: readonly string[]) =>
+    `${notUtf8Reason(files)} ${nothing} Put ${files.join(', ')} back as ${files.length === 1 ? 'it was' : 'they were'} in the session’s copy to capture the rest. ${SAVE_AS_UTF8}`;
+  const newNotUtf8 = (files: readonly string[]) =>
+    `The session’s copy of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} ${notToBeConverted(files) ?? 'Please save it as UTF-8 and capture again.'}`;
+
+  const asText = [
+    ...diff.modifiedText,
+    ...diff.addedText,
+    ...diff.deletedText,
+    ...diff.modifiedBinary.filter(isPaperText),
+    ...diff.addedBinary.filter(isTextInputFile),
+  ];
+  const inPaper = asText.filter(
+    (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
+  );
+  if (inPaper.length > 0) throw new NotUtf8Error(inPaper, notUtf8(inPaper));
+  assertUtf8Files(absRoot, asText);
+  const gone = new Set(diff.deletedText);
+  const saved = asText.filter((rel) => !gone.has(rel) && !isUtf8Text(inCopy(rel)));
+  if (saved.length > 0) throw new NotUtf8Error(saved, newNotUtf8(saved));
+
+  const whole = [...diff.modifiedBinary, ...diff.addedBinary].map((file) => {
+    const place = path.join(absRoot, file);
+    const before = fs.existsSync(place) ? { before: fs.readFileSync(place) } : {};
+    return { file, after: inCopy(file), ...before };
+  });
+  assertWholeFilesKept(whole, isPaperText, { nothing, notUtf8, newNotUtf8 });
 }
 
 function copyFileCoW(src: string, dst: string, binary: boolean): void {
@@ -422,7 +485,7 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     if (!prev) {
       if (binary) addedBinary.push(rel);
       else addedText.push(rel);
-    } else if (prev.sha256 !== digest) {
+    } else if (prev.sha256 !== digest && !onlyMarkDiffers(baseline, rel, buf)) {
       if (binary || prev.binary) modifiedBinary.push(rel);
       else modifiedText.push(rel);
     }
@@ -447,9 +510,22 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   };
 }
 
-/** A file's whole new text as edits to the lines that differ. */
-export function buildDiffSourceOps(oldText: string, newText: string, relPath: string): SourceOp[] {
-  const chunks = diffLines(oldText, newText);
+/**
+ * A file's whole new text as edits to the lines that differ. `inTime`, where a person waits for it:
+ * when more changed than can be compared at once, one edit from the first such line to the last.
+ */
+export function buildDiffSourceOps(
+  oldText: string,
+  newText: string,
+  relPath: string,
+  opts: { inTime?: boolean } = {},
+): SourceOp[] {
+  const chunks = opts.inTime ? diffLinesInTime(oldText, newText) : diffLines(oldText, newText);
+  if (!chunks) {
+    const { from, before, after } = changedMiddle(oldText, newText);
+    const kind = before === '' ? 'insert' : after === '' ? 'delete' : 'replace';
+    return [makeOp(oldText, relPath, from, from + before.length, after, kind)];
+  }
   const ops: SourceOp[] = [];
   let oldOffset = 0;
 
@@ -559,11 +635,15 @@ export function captureSession(
   const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, sessionRecord);
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
 
+  assertCapturable(absRoot, stagingDir, baseline, diff);
+
   const opsByFile = new Map<string, SourceOp[]>();
+  // Places are those of the text without a byte-order mark; accepting keeps the file's.
+  const textBefore = (rel: string) => withoutMark(baseline.textSnapshots[rel] ?? '');
 
   for (const rel of diff.modifiedText) {
-    const oldText = baseline.textSnapshots[rel] ?? '';
-    const newText = fs.readFileSync(path.join(stagingDir, rel), 'utf8');
+    const oldText = textBefore(rel);
+    const newText = decodePaperText(fs.readFileSync(path.join(stagingDir, rel))).text;
     const ops = buildDiffSourceOps(oldText, newText, rel);
     if (ops.length > 0) {
       opsByFile.set(rel, ops);
@@ -576,9 +656,13 @@ export function captureSession(
   }
 
   for (const rel of diff.deletedText) {
-    const oldText = baseline.textSnapshots[rel] ?? '';
+    const oldText = textBefore(rel);
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
+
+  assertWordsFit(absRoot, [...opsByFile.values()].flat().map(textChange), {
+    nothing: 'Nothing was captured.',
+  });
 
   // Notes for the author go on anchored comments, never into the manuscript.
   if (actor.kind === 'agent') refuseAddedNoteMarkers([...opsByFile.values()].flat());

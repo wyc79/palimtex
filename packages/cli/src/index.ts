@@ -22,7 +22,12 @@ import {
   uncheckedChanges,
   isEngineOption,
   LockError,
+  NotUtf8Error,
   OpError,
+  assertUtf8Files,
+  decodePaperText,
+  notUtf8Notice,
+  readPaperText,
   ProjectError,
   type ProposalOpInput,
   type ProposalPreview,
@@ -67,6 +72,7 @@ import {
   pruneStaleRenderedCopies,
   summarizeLayoutPlan,
   describeAnchorLocation,
+  listNotUtf8Files,
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
@@ -348,7 +354,7 @@ function normalizeProjectPath(root: string, value: string): string {
 /** A project file's text, or undefined when it does not exist. */
 function readProjectText(root: string, relPath: string): string | undefined {
   const abs = path.resolve(root, relPath);
-  return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
+  return fs.existsSync(abs) ? readPaperText(abs) : undefined;
 }
 
 /** A comment as listed: with its location and, when an agent suggested one, its to-do type. */
@@ -525,6 +531,16 @@ function layoutStatus(root: string): Record<string, unknown> {
   }
 }
 
+/** The paper's files that can be read and not changed, and why, for `status`; nothing when none. */
+function notUtf8Status(root: string): { notUtf8?: { files: string[]; message: string } } {
+  try {
+    const files = listNotUtf8Files(root, { styles: true });
+    return files.length > 0 ? { notUtf8: { files, message: notUtf8Notice(files) } } : {};
+  } catch {
+    return {}; // no document to look at; status says so elsewhere
+  }
+}
+
 /** After suggestions are decided: a document's Proposed and Redline copies go once none of its is pending. */
 function withCurrentCopies<T extends object>(
   root: string,
@@ -593,11 +609,17 @@ function normalizeProposalFile(
     throw new CliError('INVALID_PROPOSAL', 'Proposal JSON must contain a revisions[] array.');
   }
 
+  // First, or an op would be refused as not found in a file whose letters cannot be read.
+  assertUtf8Files(
+    root,
+    parsed.revisions.flatMap((item) => (item.sourceOps ?? []).map((op) => op.relPath)),
+  );
   const revisions: ProposeRevisionItemInput[] = parsed.revisions.map((item) => {
     const sourceOps = (item.sourceOps ?? []).map((rawOp) => {
-      const absTarget = path.resolve(root, rawOp.relPath);
-      const text = fs.existsSync(absTarget) ? fs.readFileSync(absTarget, 'utf8') : undefined;
-      return placeProposalOp(text, rawOp);
+      const abs = path.resolve(root, rawOp.relPath);
+      if (!fs.existsSync(abs)) return placeProposalOp(undefined, rawOp);
+      const { text, marked } = decodePaperText(fs.readFileSync(abs));
+      return placeProposalOp(text, rawOp, { marked });
     });
 
     return {
@@ -635,6 +657,7 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof TransactionError ||
     err instanceof SessionError ||
     err instanceof OpError ||
+    err instanceof NotUtf8Error ||
     err instanceof LockError ||
     err instanceof EventLogError ||
     err instanceof BuildCopyError ||
@@ -920,6 +943,7 @@ export function createProgram(): Command {
             unsavedBuffers,
           },
           revisionWarnings,
+          ...notUtf8Status(root),
           dailyTextVersions,
         };
       }),
@@ -1269,7 +1293,7 @@ export function createProgram(): Command {
           if (!fs.existsSync(absFile)) {
             throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
           }
-          const text = fs.readFileSync(absFile, 'utf8');
+          const text = readPaperText(absFile);
           const supersedesCommentIds = opts.supersedes
             ? opts.supersedes
                 .split(',')

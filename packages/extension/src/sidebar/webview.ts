@@ -25,6 +25,7 @@ import {
 } from './calm-list.js';
 import {
   type CardAction,
+  WHOLE_FILE,
   actionButton,
   drawCalmComment,
   drawCalmRevision,
@@ -1594,6 +1595,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         .map((file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`)
         .join(', ')}${rev.groupId ? ' · accepted together with its group' : ''}`;
       rBox.appendChild(files);
+      if (rev.assetFiles.some((file) => file.whole)) {
+        const note = document.createElement('div');
+        note.className = 'ptx-sb-meta';
+        note.textContent = WHOLE_FILE;
+        rBox.appendChild(note);
+      }
     }
     if (rev.diffPreview) {
       const pre = document.createElement('pre');
@@ -2410,6 +2417,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       const unsaved = s.unsavedDirtyPaths.length;
       alerts.push(calm ? `${count(unsaved, 'file')} not saved` : `${unsaved} unsaved buffer(s)`);
     }
+    if (s.notUtf8) {
+      const { files } = s.notUtf8;
+      const named = files.length <= 2 ? files.join(' and ') : `${files.length} files`;
+      alerts.push(`${named} can be read and commented on, not changed: not saved as UTF-8`);
+    }
+    alertStrip.title = s.notUtf8?.why ?? '';
     const errCount = s.verifyReport?.summary.errors ?? 0;
     if (errCount > 0) {
       alerts.push(

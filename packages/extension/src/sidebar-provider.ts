@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AsyncProjectFileReader,
   type Comment,
   type EventActor,
   type VerifyReport,
@@ -14,6 +15,7 @@ import {
   deleteComment,
   editComment,
   errorMessage,
+  listNotUtf8Files,
   makeTodo,
   promoteHighlightToComment,
   readCurrentState,
@@ -140,6 +142,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private building: Promise<void> = Promise.resolve();
   /** The project whose list the sidebar shows. */
   private shownRoot: string | undefined;
+  /** The project whose list was last asked for; it may still be being built. */
+  private wantedRoot: string | undefined;
+  /** Each project's files that are not UTF-8, as last looked at. */
+  private readonly notUtf8Files = new Map<string, readonly string[]>();
   /** Unsent reply and edit text per project (KF D21), and the project last given to each view. */
   private readonly commentDrafts: CommentDraftStore;
   private readonly draftsRoot = new Map<Surface, string>();
@@ -352,6 +358,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private render(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
+    this.wantedRoot =
+      projectRoot ?? this.queued?.root ?? this.callbacks.resolveProjectRoot() ?? undefined;
     if (this.queued) {
       this.queued.root = projectRoot ?? this.queued.root;
       if (update) this.queued.update = update;
@@ -371,6 +379,25 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     return job.done;
   }
 
+  /**
+   * Look for the paper's files that cannot be changed, once the list is shown: a file slow to
+   * download never holds it back. Found others than before, the list is shown again with them.
+   */
+  private async lookForNotUtf8(root: string, files: AsyncProjectFileReader): Promise<void> {
+    let found: readonly string[];
+    try {
+      found = await files.runText((readText) =>
+        listNotUtf8Files(root, { isUtf8: files.isUtf8, readText }),
+      );
+    } catch {
+      return; // No document to look at, or it cannot be read now.
+    }
+    if (found.join('\n') === (this.notUtf8Files.get(root) ?? []).join('\n')) return;
+    this.notUtf8Files.set(root, found);
+    // Not when the person has gone on to another project meanwhile.
+    if (this.shownRoot === root && this.wantedRoot === root) await this.render(root);
+  }
+
   private async renderNow(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
     if (!this.view && this.pages.size === 0) return;
     const root = projectRoot ?? this.callbacks.resolveProjectRoot();
@@ -388,6 +415,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           ...(pdfNotes ? { pdfNotes } : {}),
           ...(fromUpdate ? { state: fromUpdate.state } : {}),
           readText,
+          notUtf8Files: this.notUtf8Files.get(root) ?? [],
           // Only the Review Threads page orders files as their document reads them.
           readingOrder: this.pages.has('threads'),
           // Only a list grouped by the paper's sections needs them.
@@ -436,6 +464,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       };
       void webview.postMessage(msg);
     }
+    void this.lookForNotUtf8(root, files);
   }
 
   /** Tell the webview a request is done (its buttons wait for this). */

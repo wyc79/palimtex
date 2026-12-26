@@ -6,6 +6,7 @@ import { getProjectRootConfig, updateProjectRoot } from '../project/roots.js';
 import { ReviewError, proposeRevisions } from '../revisions/index.js';
 import type { Revision, RevisionBatch } from '../revisions/types.js';
 import { makeOp } from '../source/ops.js';
+import { readPaperText } from '../util/paper-text.js';
 
 interface BibCommand {
   relPath: string;
@@ -24,7 +25,7 @@ function findBibCommands(absRoot: string, rootTex: string): BibCommand[] {
   for (const file of buildTexGraph(absRoot, rootTex).files) {
     const abs = path.join(absRoot, file.relPath);
     if (!fs.existsSync(abs)) continue;
-    const text = fs.readFileSync(abs, 'utf8');
+    const text = readPaperText(abs);
     let lineStart = 0;
     for (const line of text.split('\n')) {
       // Comments only cut a line short, so offsets before them are unchanged.

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   OpError,
   applyOps,
+  buildDiffSourceOps,
   invertOp,
   makeOp,
   offsetToLineCol,
@@ -16,6 +17,8 @@ import {
   transformOp,
   validateOp,
 } from '@palimtex/core';
+import { applyPatch } from 'diff';
+import { changedMiddle, linePatch } from '../src/source/line-diff.js';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 
@@ -576,5 +579,73 @@ describe('suggestions checked against the text around them (KF-D1)', () => {
       'Alpha BETA gamma. Next. Delta epsilon zeta. Eta theta iota.\n',
     );
     expect(transformOp(same, [accepted], after)).toBeUndefined();
+  });
+});
+
+describe('comparing texts line by line', () => {
+  const lines = fc
+    .array(fc.constantFrom('a', 'b', 'ab', '', 'é', '\\item', '\r'), { maxLength: 12 })
+    .chain((list) => fc.constantFrom('', '\n').map((end) => list.join('\n') + end));
+  /** A table of numbers: `every`th row different from the one another `seed` gives. */
+  const table = (rows: number, seed: number, every = 1) =>
+    Array.from(
+      { length: rows },
+      (_, i) => `${i};${(i * 7919 + (i % every ? 1 : seed) * 104729) % 1000003}\n`,
+    ).join('');
+
+  it('the changed middle is whole lines, and all else is the same', () => {
+    fc.assert(
+      fc.property(lines, lines, (before, after) => {
+        const middle = changedMiddle(before, after);
+        const head = before.slice(0, middle.from);
+        const tail = before.slice(middle.from + middle.before.length);
+        expect(head + middle.before + tail).toBe(before);
+        expect(head + middle.after + tail).toBe(after);
+        expect(head).toMatch(/^$|\n$/);
+        if (tail) for (const part of [middle.before, middle.after]) expect(part).toMatch(/^$|\n$/);
+      }),
+    );
+    expect(changedMiddle('a\nb\n', 'a\nx\nb\n')).toEqual({ from: 2, before: '', after: 'x\n' });
+  });
+
+  it('too many changed lines are one edit and one patch from the first to the last, both right', () => {
+    const [head, tail] = ['x;y\n', 'end;1\n'];
+    for (const [rows, every] of [
+      [40, 2],
+      [2000, 1],
+      [6000, 3],
+    ] as const) {
+      const before = head + table(rows, 1, every) + tail;
+      const after = head + table(rows, 2, every) + tail;
+      const ops = buildDiffSourceOps(before, after, 'data.csv', { inTime: true });
+      expect(ops).toHaveLength(rows === 40 ? 20 : 1);
+      expect(applyOps(before, ops)).toBe(after);
+      expect(ops[0]!.from).toBe(head.length);
+      const patch = linePatch('data.csv', before, after, ['was', 'is']);
+      expect(applyPatch(before, patch)).toBe(after);
+      expect(patch).toMatch(/^Index: data\.csv\n=+\n--- data\.csv\twas\n\+\+\+ data\.csv\tis\n@@ /);
+    }
+    // Rows only added, and a text that does not end with a line end.
+    const more = buildDiffSourceOps(head + tail, head + table(3000, 1) + tail, 'data.csv', {
+      inTime: true,
+    });
+    expect(more).toMatchObject([{ kind: 'insert', from: head.length, expectedOriginal: '' }]);
+    const open = [table(3000, 1).trimEnd(), table(3000, 2).trimEnd()] as const;
+    expect(applyPatch(open[0], linePatch('data.csv', ...open, ['was', 'is']))).toBe(open[1]);
+  });
+
+  it('a long table does not hold anyone up, made anew or with many rows changed', () => {
+    // They took 10 s and 9 s; about 0.1 s and 0.3 s now.
+    for (const [rows, every, edits] of [
+      [9000, 1, 1],
+      [40_000, 82, 488],
+    ] as const) {
+      const [before, after] = [table(rows, 1, every), table(rows, 2, every)];
+      const started = performance.now();
+      const ops = buildDiffSourceOps(before, after, 'data.csv', { inTime: true });
+      linePatch('data.csv', before, after, ['was', 'is']);
+      expect(performance.now() - started, `${rows} rows`).toBeLessThan(3000);
+      expect(ops).toHaveLength(edits);
+    }
   });
 });

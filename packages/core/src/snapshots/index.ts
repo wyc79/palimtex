@@ -6,6 +6,7 @@ import { PROJECT_SKIP_DIRS, buildTexGraph, discoverRootTex } from '../project/in
 import { findIncludeGraphics } from '../latex/commands.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
+import { decodePaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 import { findBlob, readBlob, storeBlob } from './blobs.js';
 
@@ -304,7 +305,7 @@ function discoverGraphicInputs(
   for (const texPath of texPaths) {
     const absoluteTex = path.join(compileRoot, texPath);
     if (!fs.existsSync(absoluteTex)) continue;
-    const source = readFile(absoluteTex).data.toString('utf8');
+    const source = decodePaperText(readFile(absoluteTex).data).text;
     for (const { path: target } of findIncludeGraphics(source)) {
       const bases = [path.dirname(absoluteTex), compileRoot];
       for (const graphicsPath of graphicsPaths) {
@@ -329,8 +330,10 @@ function discoverGraphicInputs(
 
 /** What a document's .tex files are and name, read through `readFile`. */
 function texInputs(compileRoot: string, rootTex: string, readFile: ProjectFileReader) {
-  const { files, bibFiles, graphicsPaths } = buildTexGraph(compileRoot, rootTex, (absFile) =>
-    readFile(absFile).data.toString('utf8'),
+  const { files, bibFiles, graphicsPaths } = buildTexGraph(
+    compileRoot,
+    rootTex,
+    (absFile) => decodePaperText(readFile(absFile).data).text,
   );
   return { texPaths: files.map((file) => file.relPath), bibFiles, graphicsPaths };
 }
@@ -564,7 +567,8 @@ export function readSnapshotSource(
   const manifest = getSourceSnapshot(root, snapshotId);
   const entry = manifest?.files.find((file) => file.relPath === normalized);
   if (!manifest || !entry) return null;
-  return readStoredFile(root, manifest, entry)?.toString('utf8') ?? null;
+  const data = readStoredFile(root, manifest, entry);
+  return data && decodePaperText(data).text;
 }
 
 /**

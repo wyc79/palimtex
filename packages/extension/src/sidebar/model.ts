@@ -1,4 +1,3 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   type AnchorCandidate,
@@ -33,10 +32,12 @@ import {
   listCommentAnchorCandidates,
   listProjectRoots,
   needsAnchorChoice,
+  notUtf8Notice,
   offsetToLineCol,
   placeComments,
   projectState,
   readEvents,
+  readPaperText,
   restoreOf,
   revisionChanges,
   suggestedTodoTypeOf,
@@ -86,6 +87,7 @@ type ReadText = (absFile: string) => string;
 
 /** The pictures a webview can draw; a figure that is a PDF is named instead. */
 const DRAWN_PICTURE = /\.(png|jpe?g|gif|svg|webp)$/i;
+const PICTURE = /\.(png|jpe?g|gif|svg|webp|pdf|e?ps|tiff?|bmp|ico)$/i;
 
 function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
   if (comment.externalPdfProvenance) return 'external_pdf';
@@ -139,7 +141,7 @@ function originLabeller(
     if (!texts.has(relPath)) {
       try {
         const file = fromProjectRel(projectRoot, relPath);
-        texts.set(relPath, readText ? readText(file) : fs.readFileSync(file, 'utf8'));
+        texts.set(relPath, (readText ?? readPaperText)(file));
       } catch (error) {
         if (error instanceof FileNotReadYet) throw error;
         texts.set(relPath, undefined);
@@ -368,7 +370,15 @@ function toSidebarRevision(
     diffPreview,
     changes: revisionChanges(rev),
     ...(rev.assetOps.length > 0
-      ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
+      ? {
+          assetFiles: rev.assetOps.map((aop) => ({
+            relPath: aop.targetRelPath,
+            kind: aop.kind,
+            ...(waits && aop.kind === 'replace_asset' && !PICTURE.test(aop.targetRelPath)
+              ? { whole: true as const }
+              : {}),
+          })),
+        }
       : {}),
     ...(newPictures.length > 0 ? { newPictures } : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
@@ -638,6 +648,8 @@ export function buildSidebarSnapshot(
     me?: string;
     /** What the paper took and turned down (the History page, KF D118): reads the files. */
     history?: boolean;
+    /** The paper's files that are not UTF-8 (core's `listNotUtf8Files`): read, never changed. */
+    notUtf8Files?: readonly string[];
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -800,6 +812,9 @@ export function buildSidebarSnapshot(
     pendingBatches,
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,
+    ...(opts.notUtf8Files?.length
+      ? { notUtf8: { files: [...opts.notUtf8Files], why: notUtf8Notice(opts.notUtf8Files) } }
+      : {}),
     verifyReport,
     historicalComments,
     historicalRevisions,

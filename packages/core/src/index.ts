@@ -71,6 +71,15 @@ export {
   type LocalClock,
 } from './util/format.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
+export {
+  NotUtf8Error,
+  assertUtf8Files,
+  decodePaperText,
+  encodePaperText,
+  notUtf8Notice,
+  readPaperText,
+  type PaperText,
+} from './util/paper-text.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export { renameWithWindowsRetrySync } from './util/atomic-file.js';
 export {
@@ -319,6 +328,17 @@ export {
   type UntrackedPdfRecord,
   type UntrackedPdfSeen,
 } from './pdf/untracked-pdfs.js';
+export { documentTexts, listNotUtf8Files, type DocumentTexts } from './project/encodings.js';
+export {
+  assertLettersBelong,
+  assertLettersKept,
+  assertWholeFileFits,
+  isAscii,
+  notToBeConverted,
+  otherEncodingOf,
+  type OtherEncoding,
+  type PaperChange,
+} from './revisions/letters.js';
 export {
   findRootTexForFile,
   getProjectRootConfig,
@@ -616,6 +636,7 @@ export {
 export {
   checkMakeOriginal,
   makeProposedPdfOriginal,
+  recordProposedAsOriginal,
   planAcceptBeforeSending,
   proposedPdfSuggestions,
   type AcceptBeforeSending,

@@ -1,8 +1,9 @@
+import { withoutMark } from '../util/encoding.js';
 import { sha256Pure } from '../util/sha256-pure.js';
 
 const OP_EXIT_VALIDATION = 2 as const;
 
-// Checking many ops against one file hashes the same text again and again; keep the last one.
+// Making or checking many ops for one file hashes the same text again and again; keep the last one.
 let lastHashed: { text: string; hash: string } | undefined;
 function textHash(text: string): string {
   if (lastHashed?.text !== text) lastHashed = { text, hash: sha256Pure(text) };
@@ -78,7 +79,7 @@ export function makeOp(
   return {
     opId: `OP-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     relPath,
-    baseSha256: sha256Pure(text),
+    baseSha256: textHash(text),
     from,
     to,
     expectedOriginal: text.slice(from, to),
@@ -120,6 +121,22 @@ function nearContextMatches(
     text.slice(Math.max(0, from - prefix.length), from) === prefix &&
     text.slice(to, to + suffix.length) === suffix
   );
+}
+
+/**
+ * An op recorded by 0.1 on a file with a byte-order mark, which counted the mark as text: its words
+ * without it. Its place is one too far along, which `rebaseOp` finds.
+ */
+export function withoutMarkInOp(op: SourceOp): SourceOp {
+  const contextPrefix = withoutMark(op.contextPrefix);
+  const expectedOriginal = withoutMark(op.expectedOriginal);
+  const counted = op.expectedOriginal.length - expectedOriginal.length;
+  // At the start of a file that is there, its own mark comes first: a second one would be text.
+  const atStart = op.from === 0 && (op.to > 0 || contextPrefix + op.contextSuffix !== '');
+  const replacement = counted > 0 || atStart ? withoutMark(op.replacement) : op.replacement;
+  return contextPrefix === op.contextPrefix && counted === 0 && replacement === op.replacement
+    ? op
+    : { ...op, contextPrefix, expectedOriginal, replacement, to: op.to - counted };
 }
 
 /** The op moved to [from, to) of `text`, with its context and base hash taken from there. */

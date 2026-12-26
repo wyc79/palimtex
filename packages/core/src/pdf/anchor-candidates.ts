@@ -1,10 +1,10 @@
-import * as fs from 'node:fs';
 import { type Anchor, createPdfAnchor, rebaseAnchor } from '../anchors/index.js';
 import type { EventActor } from '../events/index.js';
 import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { ReviewError, readCurrentState, reanchorComment } from '../revisions/index.js';
 import type { Comment } from '../revisions/types.js';
 import { offsetToLineCol } from '../source/ops.js';
+import { readPaperText } from '../util/paper-text.js';
 import { fromProjectRel, readFileInsideRoot } from '../util/paths.js';
 import { collectProjectTexFiles } from './synctex.js';
 import { findQuotePassages } from './text-utils.js';
@@ -85,7 +85,7 @@ export function listCommentAnchorCandidates(
 ): AnchorCandidate[] {
   const quote = comment.anchor.historical.pdf?.selectedText;
   if (!quote) return [];
-  const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
+  const readText = opts.readText ?? readPaperText;
   const candidates: AnchorCandidate[] = [];
   for (const relPath of candidateFiles(projectRoot, comment, opts.readText)) {
     let text: string;
@@ -177,7 +177,7 @@ export function chooseCommentAnchorCandidate(
     );
   }
   const chosen = pickCandidate(candidates, choice);
-  const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
+  const readText = opts.readText ?? readPaperText;
   const text = readText(fromProjectRel(projectRoot, chosen.relPath));
   const built = createPdfAnchor('ANC-PENDING', 'pdf_region', pdf, {
     relPath: chosen.relPath,

@@ -1094,6 +1094,31 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
   conflictBanner.append(conflictBannerMsg, conflictDismiss);
 
+  // Why the file can only be read and commented on: said once, until dismissed.
+  let readOnly: string | null = null;
+  const readOnlyNote = document.createElement('div');
+  readOnlyNote.className = 'palimtex-read-only-note';
+  readOnlyNote.hidden = true;
+  const readOnlyWhy = document.createElement('span');
+  const readOnlyDismiss = document.createElement('button');
+  readOnlyDismiss.type = 'button';
+  readOnlyDismiss.textContent = 'Dismiss';
+  readOnlyDismiss.addEventListener('click', () => {
+    readOnlyNote.hidden = true;
+  });
+  readOnlyNote.append(readOnlyWhy, readOnlyDismiss);
+  /** A load says whether the file can be changed; the note comes back only when that is news. */
+  const setReadOnly = (why: string | null) => {
+    if (why !== readOnly) {
+      readOnlyWhy.textContent = why ?? '';
+      readOnlyNote.hidden = why === null;
+    }
+    readOnly = why;
+    modeSelect.disabled = why !== null;
+    modeSelect.title = why ?? 'Editing mode';
+    figBtn.disabled = why !== null;
+  };
+
   // Figure insertion dialog
   const figureDialog = document.createElement('div');
   figureDialog.className = 'palimtex-figure-dialog';
@@ -1200,7 +1225,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   cmdMenu.className = 'palimtex-cmd-menu';
   const parameterPicker = createParameterPicker(shell);
 
-  shell.append(toolbar, conflictBanner, figureDialog, workspace, popover, cmdMenu);
+  shell.append(toolbar, readOnlyNote, conflictBanner, figureDialog, workspace, popover, cmdMenu);
   container.appendChild(shell);
 
   let currentRelPath = '';
@@ -1961,7 +1986,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
     if (currentMode === 'reviewing') {
       showErrorBanner(
-        'Cannot edit citations or references in Reviewing mode; switch to Suggesting or Editing mode.',
+        readOnly ??
+          'Cannot edit citations or references in Reviewing mode; switch to Suggesting or Editing mode.',
       );
       return;
     }
@@ -3255,7 +3281,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRelPath = msg.relPath;
         currentSource = msg.text;
         currentBaseSha256 = msg.baseSha256;
-        currentMode = msg.mode;
+        setReadOnly(msg.readOnly ?? null);
+        currentMode = readOnly === null ? msg.mode : 'reviewing';
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
         currentRevisions = syncTracker.overlay(msg.revisions);
@@ -3273,7 +3300,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }
 
-        modeSelect.value = msg.mode;
+        modeSelect.value = currentMode;
         viewModeBtn.textContent =
           currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
         syncViewModeClass();
@@ -3366,6 +3393,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         cmdController.updateContext({ packages: msg.index.packages });
         parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
+        if (readOnly !== null) return;
         flushSuggestingNow();
         syncTracker.forgetTracked();
         currentMode = msg.mode;

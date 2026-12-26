@@ -756,6 +756,41 @@
         },
       );
 
+      scenario(
+        'T28: a table that waits as a whole file says what accepting does, a picture does not',
+        async () => {
+          const file = (id, assetFile) =>
+            revision(id, {
+              relPath: undefined,
+              changes: [],
+              assetFiles: [{ kind: 'replace_asset', ...assetFile }],
+            });
+          await send({
+            type: 'sidebar.snapshot',
+            projectUri: '/fixtures/basic-paper',
+            snapshot: {
+              ...base,
+              openComments: [],
+              sections: [],
+              pendingBatches: [
+                {
+                  ...base.pendingBatches[0],
+                  revisions: [
+                    file('REV-001', { relPath: 'plots/table.csv', whole: true }),
+                    file('REV-002', { relPath: 'figures/results.png' }),
+                  ],
+                },
+              ],
+            },
+          });
+          const words =
+            'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+          const says = (id) => revisionCard(id).innerText.includes(words);
+          check(says('REV-001'), revisionCard('REV-001').innerText);
+          check(!says('REV-002'), revisionCard('REV-002').innerText);
+        },
+      );
+
       // Owner, 2026-12-19: "there should be a apply and resolve and a apply and instruct … make a
       // drop-down arrow on the right side of apply and resolve".
       const answered = (over = {}) =>

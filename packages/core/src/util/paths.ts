@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sha256 } from './hash.js';
+import { readPaperText } from './paper-text.js';
 
 /** A platform path with forward slashes, the form project-relative paths are stored in. */
 export function toPosix(value: string): string {
@@ -68,7 +69,7 @@ export type InsideRootReadError = 'outside' | 'missing' | 'linked_outside';
 export function readFileInsideRoot(
   root: string,
   relPath: string,
-  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+  readText: (absFile: string) => string = readPaperText,
 ): { text: string } | { error: InsideRootReadError } {
   const absRoot = path.resolve(root);
   const absTarget = path.resolve(absRoot, relPath);
