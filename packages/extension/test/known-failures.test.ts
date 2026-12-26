@@ -55,6 +55,7 @@ import {
   updateCheckpointSettings,
   usualName,
 } from '@palimtex/core';
+import { idNamePartOf } from '../../core/src/events/ids.js';
 import { withoutComputer } from '../../core/src/events/names.js';
 import { nth } from '../../core/test/support/numbers.js';
 import {
@@ -6042,7 +6043,9 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
         changes: [
           {
             ...{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' },
-            writers: { by: expect.objectContaining({ kind: 'agent', name: agent.name }) },
+            writers: {
+              by: { kind: 'agent', name: agent.name, fromComputer: idNamePartOf(agents) },
+            },
           },
         ],
         simple: true,
@@ -6460,14 +6463,16 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     } as never);
     // Whoever is looking is known by what they wrote: from this on.
     const { me } = lastPosted(doc.posted, 'state.update') as unknown as { me: EventActor };
-    expect(me).toMatchObject({ kind: 'human', name: usualName() });
+    const synced = lastPosted(doc.posted, 'suggest.synced') as unknown as { created: Revision[] };
+    const { revisionId } = synced.created[0]!;
+    expect(me).toEqual({
+      ...{ kind: 'human', name: usualName(), fromComputer: idNamePartOf(revisionId) },
+    });
     const words = [
       { text: 'the longest ', by: agent },
       { text: 'daily ', by: me },
       { text: 'walk', by: agent },
     ];
-    const synced = lastPosted(doc.posted, 'suggest.synced') as unknown as { created: Revision[] };
-    const { revisionId } = synced.created[0]!;
     expect(synced.created[0]!.writtenBy!.writers).toEqual([agent, me]);
     const shown = () =>
       (lastPosted(sidebar.posted, 'sidebar.snapshot') as unknown as { snapshot: SidebarSnapshot })

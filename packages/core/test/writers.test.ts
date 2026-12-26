@@ -25,6 +25,7 @@ import {
   writersOf,
   writtenEdits,
 } from '@palimtex/core';
+import { idNamePartOf } from '../src/events/ids.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const FINDINGS = 'src/sections/findings.tex';
@@ -235,10 +236,11 @@ describe('a suggestion records who wrote each part of it (KF D132)', () => {
     const agents = suggest(dir, claude, 'the longest walk');
     expect(agents.writtenBy).toBeUndefined();
     const mine = typeIn(dir, ana, agents.revisionId, 'the longest daily walk');
-    expect(mine.writtenBy).toMatchObject({
+    const fromComputer = idNamePartOf(mine.revisionId);
+    expect(mine.writtenBy).toEqual({
       writers: [
-        { kind: 'agent', name: 'claude' },
-        { kind: 'human', name: 'ana' },
+        { kind: 'agent', name: 'claude', fromComputer },
+        { kind: 'human', name: 'ana', fromComputer },
       ],
       edits: [
         {

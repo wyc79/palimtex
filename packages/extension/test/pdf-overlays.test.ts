@@ -18,6 +18,7 @@ import {
   replyComment,
   type PdfRect,
 } from '@palimtex/core';
+import { idNamePartOf } from '../../core/src/events/ids.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type { LitPlace } from '@palimtex/webview-doc';
 import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
@@ -128,8 +129,8 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       quote: 'explicit human approval',
     });
     // Whose its words are, so the mark has their colours (KF D132).
-    expect(overlays.find((o) => o.id === nth(dir, 'REV-001'))?.change?.writers).toMatchObject({
-      by: { kind: 'agent', name: 'agent' },
+    expect(overlays.find((o) => o.id === nth(dir, 'REV-001'))?.change?.writers).toEqual({
+      by: { kind: 'agent', name: 'agent', fromComputer: idNamePartOf(nth(dir, 'REV-001')) },
     });
     expect(overlays.find((o) => o.id === nth(dir, 'C002'))?.approximate).toBeUndefined();
 
