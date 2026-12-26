@@ -39,6 +39,7 @@ import {
   proposeRevisions,
   readCurrentState,
   readEvents,
+  readTidyReport,
   readPdfBuildPointer,
   readProjectConfig,
   readSnapshotFile,
@@ -1946,6 +1947,31 @@ describe('who starts a merge', () => {
     expect(planProjectLayout(outer.root).matches).toBe(true);
   });
 
+  it('KF-D129 v7: the report says where a merged folder is and what the merge did, or that it was left and why', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    // Something else to tidy, so that there is a report without the merge too.
+    const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
+    fs.mkdirSync(day, { recursive: true });
+    const unasked = applyProjectLayout(outer.root, person('mira'), { mergeInnerFolders: false });
+    expect(unasked.report).toMatchObject({
+      merged: [],
+      left: [{ path: `${INNER}/palimtex`, why: 'inner-folder' }],
+      emptyFolders: ['palimtex/build/archive/2026-11-20'],
+    });
+    expect(unasked.report!.left[0]!.reason).toBeUndefined();
+
+    const { report } = applyProjectLayout(outer.root, person('mira'));
+    expect(report!.left).toEqual([]);
+    expect(report!.merged).toHaveLength(1);
+    const [merge] = report!.merged;
+    expect(merge!.from).toBe(`${INNER}/palimtex`);
+    expect(fs.existsSync(path.join(outer.root, merge!.from))).toBe(false);
+    expect(fs.existsSync(path.join(outer.root, merge!.to, 'config.json'))).toBe(true);
+    expect(merge!.lines.join(' ')).toContain('1 comment');
+    expect(readTidyReport(outer.root)).toEqual(report);
+  });
+
   it('one that cannot be merged is no reason to tidy again and again', () => {
     const { outer, inner } = twoFolders();
     fs.writeFileSync(path.join(inner.root, 'palimtex', 'config.json'), '{');
@@ -1954,9 +1980,17 @@ describe('who starts a merge', () => {
     expect(plan.innerFoldersLeft).toMatchObject([
       { folder: INNER, reason: expect.stringContaining('cannot be read') },
     ]);
-    expect(applyProjectLayout(outer.root, person('mira')).innerFoldersLeft).toEqual(
-      plan.innerFoldersLeft,
-    );
+    const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
+    fs.mkdirSync(day, { recursive: true });
+    const { innerFoldersLeft, report } = applyProjectLayout(outer.root, person('mira'));
+    expect(innerFoldersLeft).toEqual(plan.innerFoldersLeft);
+    expect(report!.left).toEqual([
+      {
+        path: `${INNER}/palimtex`,
+        why: 'inner-folder',
+        reason: plan.innerFoldersLeft[0]!.reason,
+      },
+    ]);
   });
 });
 

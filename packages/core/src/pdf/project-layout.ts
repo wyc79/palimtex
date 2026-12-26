@@ -8,7 +8,7 @@ import {
   readEvents,
   withEventLock,
 } from '../events/index.js';
-import { describeInnerFolder } from '../consolidate/describe.js';
+import { describeInnerFolder, describeMergedFolder } from '../consolidate/describe.js';
 import {
   type ConsolidateResult,
   type MergedInnerFolder,
@@ -39,6 +39,7 @@ import type { PdfBuildRecord } from './builds.js';
 import {
   BUILD_PUBLISH_LOCK,
   JOURNAL_SCHEMA_VERSION,
+  type RemovedCopy,
   type RenderMoveFile,
   type RenderMoveHooks,
   type RenderMoveJournal,
@@ -59,12 +60,20 @@ import {
   projectRenderDir,
   pruneStaleRenderedCopiesLocked,
   readJournal,
+  recordedBuildsByPdf,
   recordedRoots,
   renderStemForRoot,
   staleRenderedCopyPaths,
   suggestionsPendingFor,
   writeJournal,
 } from './render-folder.js';
+import {
+  type TidyReport,
+  hasTidied,
+  reportJournal,
+  saveTidyReport,
+  startTidyReport,
+} from './tidy-report.js';
 
 /** One change tidying makes, for people and agents. */
 export interface LayoutChange {
@@ -126,12 +135,14 @@ export interface ProjectLayoutResult {
   innerFoldersLeft: ConsolidateResult['refused'];
   copiedFiles: number;
   bytes: number;
+  /** Where everything went, for the page that shows it; absent when nothing was changed. */
+  report?: TidyReport;
 }
 
 interface LayoutWork {
   plan: ProjectLayoutPlan;
   files: RenderMoveFile[];
-  removeFiles: Array<{ path: string; sha256: string }>;
+  removeFiles: RemovedCopy[];
   staleDirs: string[];
   pruneRoots: string[];
   setsRenderDir: boolean;
@@ -270,7 +281,7 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
   const changes: LayoutChange[] = [];
   const keptFiles: string[] = [];
   const files: RenderMoveFile[] = [];
-  const removeFiles: Array<{ path: string; sha256: string }> = [];
+  const removeFiles: RemovedCopy[] = [];
   const taken = new Set<string>();
   let blockedBy: string | undefined;
 
@@ -308,14 +319,14 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
 
   // Recorded PDFs that live outside their build's archive folder (older render folders kept
   // Original and Redline PDFs in <render folder>/archive/<day>/).
-  const movedFrom = new Set<string>();
+  const movedFrom = new Map<string, string>();
   for (const build of state.pdfBuilds.values()) {
     const from = build.artifacts.pdfRelPath;
     const home = recordedPdfHome(build);
     if (build.artifactLifecycle !== 'retained' || !from || !home || from === home) continue;
     if (!exists(absRoot, from) || !isDirectory(absRoot, path.posix.dirname(home))) continue;
     files.push(describeFile(absRoot, from, home, build.buildId));
-    movedFrom.add(from);
+    movedFrom.set(from, home);
     taken.add(home);
     changes.push({
       kind: 'record-moved',
@@ -324,16 +335,7 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
       detail: `${build.buildId}'s PDF moves in with its record`,
     });
   }
-  const recordedHashes = new Set(
-    [...state.pdfBuilds.values()]
-      .filter(
-        (build) =>
-          build.artifactLifecycle === 'retained' &&
-          build.artifacts.pdfRelPath &&
-          exists(absRoot, build.artifacts.pdfRelPath),
-      )
-      .map((build) => build.pdfSha256),
-  );
+  const recorded = recordedBuildsByPdf(absRoot, state);
 
   // Older output folders, and the archive/ of a render folder that had one.
   const olderDirs = new Set<string>();
@@ -359,7 +361,8 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
   }
 
   const stems = documentStems(absRoot, state);
-  const removedPdfs = new Set<string>();
+  /** Each copy to remove, and the build whose PDF it is. */
+  const removedPdfs = new Map<string, PdfBuildRecord>();
   // A record's own PDF is never removed as a copy, even one that cannot move in with it.
   const recordPdfs = new Set(
     [...state.pdfBuilds.values()]
@@ -378,12 +381,16 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
     }
     const hash = hashFile(abs);
     const pairedPdf = name.endsWith(SYNCTEX) ? `${rel.slice(0, -SYNCTEX.length)}.pdf` : undefined;
-    if (
-      (name.endsWith('.pdf') && recordedHashes.has(hash)) ||
-      (pairedPdf && removedPdfs.has(pairedPdf))
-    ) {
-      removeFiles.push({ path: rel, sha256: hash });
-      if (name.endsWith('.pdf')) removedPdfs.add(rel);
+    const build = pairedPdf ? removedPdfs.get(pairedPdf) : recorded.get(hash);
+    if (build) {
+      if (!pairedPdf) removedPdfs.set(rel, build);
+      const { pdfRelPath, synctexRelPath } = build.artifacts;
+      const keptAt = !pairedPdf
+        ? (movedFrom.get(pdfRelPath!) ?? pdfRelPath)
+        : synctexRelPath && build.synctexSha256 === hash && exists(absRoot, synctexRelPath)
+          ? synctexRelPath
+          : undefined;
+      removeFiles.push({ path: rel, sha256: hash, ...(keptAt ? { keptAt } : {}) });
       changes.push({
         kind: 'copy-removed',
         path: rel,
@@ -627,6 +634,23 @@ export function applyProjectLayout(
   options: { hooks?: RenderMoveHooks; mergeInnerFolders?: boolean } = {},
 ): ProjectLayoutResult {
   const absRoot = path.resolve(root);
+  const report = startTidyReport(projectRenderDir(absRoot));
+  try {
+    const result = tidy(absRoot, actor, options, report);
+    return hasTidied(report) ? { ...result, report } : result;
+  } finally {
+    // Also when it stopped part way: what was done until then is said.
+    if (hasTidied(report)) saveTidyReport(absRoot, report);
+  }
+}
+
+/** {@link applyProjectLayout}, noting in `report` what is done as it is done. */
+function tidy(
+  absRoot: string,
+  actor: EventActor,
+  options: { hooks?: RenderMoveHooks; mergeInnerFolders?: boolean },
+  report: TidyReport,
+): ProjectLayoutResult {
   const applied: LayoutChange[] = [];
   let inner: Pick<ConsolidateResult, 'merged' | 'refused'> = { merged: [], refused: [] };
   if (options.mergeInnerFolders !== false && findNestedPalimtexDirs(absRoot).length > 0) {
@@ -641,11 +665,23 @@ export function applyProjectLayout(
       ...innerFoldersLeft.map(({ folder }) => `${folder}/palimtex`),
     ]);
     inner = { merged, refused: refused.filter(({ folder }) => named.has(`${folder}/palimtex`)) };
+    for (const folder of merged) {
+      report.merged.push({
+        from: `${folder.folder}/palimtex`,
+        to: `${folder.setAside}/palimtex`,
+        lines: describeMergedFolder(folder),
+        ...(folder.unfinished ? { unfinished: true } : {}),
+      });
+    }
   }
   return withEventLock(
     absRoot,
     () => {
-      finishCommittedRenderMoveLocked(absRoot, actor);
+      const unfinished = readJournal(absRoot);
+      const finished = finishCommittedRenderMoveLocked(absRoot, actor);
+      if (unfinished && finished && unfinished.kind !== 'move') {
+        reportJournal(report, unfinished, finished);
+      }
       const pending = readJournal(absRoot);
       if (pending?.kind === 'move') {
         throw new Error(
@@ -655,6 +691,8 @@ export function applyProjectLayout(
       // An unfinished tidying (or Organize from an older version) is planned again from scratch.
       if (pending) cancelRenderJournalLocked(absRoot);
       const work = planLayout(absRoot);
+      report.renderDir = work.plan.renderDir;
+      report.left.push(...leftAlone(work.plan, inner));
       const result: ProjectLayoutResult = {
         renderDir: work.plan.renderDir,
         applied,
@@ -694,6 +732,7 @@ export function applyProjectLayout(
         };
         writeJournal(absRoot, journal);
         const moved = executeJournal(absRoot, actor, journal, options.hooks);
+        reportJournal(report, journal, moved);
         result.copiedFiles = moved.copiedFiles;
         result.bytes = moved.bytes;
         result.keptChangedSources = moved.keptChangedSources;
@@ -707,36 +746,64 @@ export function applyProjectLayout(
         );
       }
       if (work.plan.changes.some((change) => change.kind === 'old-folder-removed')) {
-        const removed = new Set(
-          removeLeftoverBuildFolders(absRoot)
-            .filter((leftover) => !path.isAbsolute(leftover.path))
-            .map((leftover) => leftover.path),
-        );
+        const leftovers = removeLeftoverBuildFolders(absRoot).map((leftover) => leftover.path);
+        const removed = new Set(leftovers.filter((rel) => !path.isAbsolute(rel)));
+        report.deletedTempFolders = leftovers.length - removed.size;
+        for (const rel of removed) report.deleted.push({ path: rel, what: 'build-folder' });
         applied.push(
           ...work.plan.changes.filter(
             (change) => change.kind === 'old-folder-removed' && removed.has(change.path),
           ),
         );
       }
-      applied.push(...writeCurrentCopies(absRoot));
-      const pruned = work.sharesRenderDir
-        ? { removed: [], filed: [] }
-        : pruneStaleRenderedCopiesLocked(absRoot);
-      for (const rel of pruned.removed) {
-        applied.push({ kind: 'stale-copy-removed', path: rel, detail: 'nothing pending' });
+      applied.push(...writeCurrentCopies(absRoot, report));
+      const pruned = work.sharesRenderDir ? [] : pruneStaleRenderedCopiesLocked(absRoot);
+      for (const { path: rel, keptAt, setAside: to } of pruned) {
+        if (to) {
+          applied.push({ kind: 'set-aside', path: rel, to, detail: 'a copy with nothing pending' });
+          report.moved.push({ from: rel, to, what: 'set-aside' });
+        } else {
+          applied.push({ kind: 'stale-copy-removed', path: rel, detail: 'nothing pending' });
+          report.deleted.push({ path: rel, what: 'copy', ...(keptAt ? { keptAt } : {}) });
+        }
       }
-      for (const to of pruned.filed) {
-        applied.push({ kind: 'set-aside', path: to, to, detail: 'a copy with nothing pending' });
-      }
-      applied.push(...removeEmptyDayFolders(absRoot));
+      const emptied = removeEmptyDayFolders(absRoot);
+      applied.push(...emptied);
+      report.emptyFolders.push(...emptied.map((change) => change.path));
       return result;
     },
     BUILD_PUBLISH_LOCK,
   );
 }
 
+/** What a tidying leaves where it is, and why. */
+function leftAlone(
+  plan: ProjectLayoutPlan,
+  inner: Pick<ConsolidateResult, 'merged' | 'refused'>,
+): TidyReport['left'] {
+  const reasons = new Map<string, string | undefined>();
+  for (const { path: rel } of plan.changes.filter(({ kind }) => kind === 'store-merged')) {
+    reasons.set(rel, undefined);
+  }
+  // Why the merge refused one says more than the plan, which does not open every file.
+  for (const { folder, reason } of [...plan.innerFoldersLeft, ...inner.refused]) {
+    reasons.set(`${folder}/palimtex`, reason);
+  }
+  // A merge that is not finished is told of with the merges.
+  for (const { folder } of inner.merged) reasons.delete(`${folder}/palimtex`);
+  return [
+    ...plan.keptFiles.map((rel) => ({ path: rel, why: 'not-palimtex' as const })),
+    ...plan.outsidePdfBackups.map((rel) => ({ path: rel, why: 'other-pdf' as const })),
+    ...[...reasons].map(([rel, reason]) => ({
+      path: rel,
+      why: 'inner-folder' as const,
+      ...(reason ? { reason } : {}),
+    })),
+  ];
+}
+
 /** Write each document's current copies that are missing, from its newest records. */
-function writeCurrentCopies(absRoot: string): LayoutChange[] {
+function writeCurrentCopies(absRoot: string, report: TidyReport): LayoutChange[] {
   const state = projectState(readEvents(absRoot).events);
   const renderDir = normalizeRenderDir(absRoot, projectRenderDir(absRoot));
   const written: LayoutChange[] = [];
@@ -756,6 +823,11 @@ function writeCurrentCopies(absRoot: string): LayoutChange[] {
     const data = fs.readFileSync(fromProjectRel(absRoot, source));
     if (sha256(data) !== build.pdfSha256) continue;
     writeFileAtomicSync(fromProjectRel(absRoot, rel), data);
+    report.written.push({
+      path: rel,
+      document: build.projectRootTex ?? build.rootTex,
+      buildType: build.buildType,
+    });
     written.push({
       kind: 'copy-written',
       path: rel,

@@ -188,7 +188,10 @@ describe('Redline only when the Document View has pending changes', () => {
       }),
     ]);
 
-    applyProjectLayout(dir, ACTOR);
+    // Gone, and said to be, with where the same PDF is (KF D129).
+    expect(applyProjectLayout(dir, ACTOR).report!.deleted).toEqual([
+      { path: 'rendered_pdfs/main_redline.pdf', what: 'copy', keptAt: build.artifacts.pdfRelPath },
+    ]);
     expect(fs.existsSync(top)).toBe(false);
     expect(planProjectLayout(dir).matches).toBe(true);
 
