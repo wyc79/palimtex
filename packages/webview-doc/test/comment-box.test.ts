@@ -124,6 +124,31 @@ describe('comment box drafts (KF D21)', () => {
     expect(on(`New. ${source}`, still, more)).toEqual([second + 5, 'timer']);
   });
 
+  it('KF-D135 v21: two drafts whose paragraph is taken out stay two: one saved or thrown away leaves the other', () => {
+    const paragraph = 'The timer was red, and the lamp stayed cold.\n\n';
+    const source = `First.\n\n${paragraph}Last.\n`;
+    const next = source.replace(paragraph, '');
+    const on = (words: string) => {
+      const from = source.indexOf(words);
+      const anchor = at(from, from + words.length, words);
+      return carrySourceAnchor(anchor, textChanges(source, next), next);
+    };
+    const [timer, lamp] = [on('timer'), on('lamp')];
+    expect([timer.from, timer.to]).toEqual([lamp.from, lamp.to]);
+    const drafts = [draft(timer, 'About the timer'), draft(lamp, 'About the lamp')];
+    expect(findDraft(drafts, lamp, sameSourceAnchor)?.body).toBe('About the lamp');
+    expect(dropDraft(drafts, timer, sameSourceAnchor).map((d) => d.body)).toEqual([
+      'About the lamp',
+    ]);
+    const sent = markSaving(drafts, lamp, sameSourceAnchor, 'comment-1');
+    expect(settleSaving(sent, 'comment-1', true).map((d) => d.body)).toEqual(['About the timer']);
+    // Read back after a reload, and typed on: still two.
+    expect(mergeDrafts([], drafts, sameSourceAnchor)).toHaveLength(2);
+    expect(putDraft(drafts, draft(lamp, 'About the lamp, more', 2), sameSourceAnchor)).toHaveLength(
+      2,
+    );
+  });
+
   it('marks the draft sent with a save until its text changes, and settles it by the answer (v23–v26)', () => {
     const sent = markSaving(
       [draft(at(10, 24), 'Sent words'), draft(at(40, 54), 'Not sent')],

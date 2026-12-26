@@ -12,6 +12,7 @@ import {
   initProject,
   makeOp,
   proposeRevisions,
+  readCurrentState,
   rejectRevision,
   reopenComment,
   resolveComment,
@@ -1016,6 +1017,90 @@ describe('duplicate comments are shown apart from conflicts (KF D13)', () => {
       .flatMap((b) => b.revisions)
       .find((r) => r.revisionId === answer.revisionId);
     expect(card?.conflictReasons).toBeUndefined();
+  });
+});
+
+describe('marks beside text that is not saved are compared in one text (KF-D136 v14)', () => {
+  const human = { kind: 'human' as const, name: 'alice' };
+  const rel = 'typed.tex';
+  const SAVED = 'The kettle sings at noon today.\n\nThe lamp stays cold.\n';
+  const TYPED = `A new paragraph is typed here.\n\n${SAVED}`;
+
+  /** A paper with a paragraph typed at the top and not saved, and what its cards say. */
+  function paper() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-typed-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    fs.writeFileSync(path.join(dir, rel), SAVED);
+    const unsavedTexts = { [rel]: TYPED };
+    const place = (words: string) => {
+      const from = TYPED.indexOf(words);
+      return { relPath: rel, from, to: from + words.length };
+    };
+    return {
+      dir,
+      comment: (words: string, body: string) =>
+        createComment(dir, human, { body, anchor: place(words), unsavedTexts }).commentId,
+      suggest(words: string, by: string) {
+        const { from, to } = place(words);
+        const op = makeOp(TYPED, rel, from, to, by, 'replace');
+        const revisions = [{ sourceOps: [op], explanation: 'Reword' }];
+        return proposeRevisions(dir, human, { batchName: 'Reword', revisions, unsavedTexts })
+          .revisions[0]!.revisionId;
+      },
+      said(isSaved = false) {
+        const snap = buildSidebarSnapshot(dir, {
+          includeVerify: false,
+          ...(isSaved ? {} : { unsavedTexts }),
+        });
+        const cards = snap.pendingBatches.flatMap((batch) => batch.revisions);
+        return {
+          conflicts: snap.conflicts.map(({ kind, message }) => [kind, message]),
+          reasons: cards.map((card) => card.conflictReasons),
+        };
+      },
+    };
+  }
+
+  it('says nothing of those on different words, before the save and after it', () => {
+    const { dir, comment, suggest, said } = paper();
+    // Counted in the saved file and in the typed text, both pairs are at the same places.
+    suggest('kettle sings at noon', 'pot hums');
+    suggest('new paragraph is', 'line was');
+    comment('kettle sings at noon', 'Which kettle?');
+    comment('new paragraph is', 'Needed at all?');
+    const nothing = { conflicts: [], reasons: [undefined, undefined] };
+    expect(said()).toEqual(nothing);
+    fs.writeFileSync(path.join(dir, rel), TYPED);
+    checkRevisionsAgainstDisk(dir, { relPaths: [rel] });
+    expect(said(true)).toEqual(nothing);
+  });
+
+  it('says it of those on the same words, wherever they are recorded, and names no record by its number', () => {
+    const { dir, comment, suggest, said } = paper();
+    suggest('kettle sings at noon', 'pot hums');
+    // Begins in the words typed, and ends in the others.
+    suggest('typed here.\n\nThe kettle', 'here. The pot');
+    comment('kettle sings', 'Which kettle?');
+    comment('here.\n\nThe kettle', 'Join these?');
+    const words = 'Another suggestion changes the same words.';
+    expect(said()).toEqual({
+      conflicts: [
+        ['contradictory_comments', 'Two comments on the same words may ask for different things.'],
+        ['pending_op_overlap', words],
+      ],
+      reasons: [[words], [words]],
+    });
+    // One accepted: what core keeps as the reason names it by its number, and the card does not.
+    fs.writeFileSync(path.join(dir, rel), TYPED);
+    checkRevisionsAgainstDisk(dir, { relPaths: [rel] });
+    const [first] = [...readCurrentState(dir).revisions.keys()];
+    acceptRevisions(dir, human, [first!]);
+    expect([...readCurrentState(dir).revisions.values()][1]!.conflictReason).toMatch(/\(REV-/);
+    expect(said(true).reasons).toEqual([
+      [`A suggestion accepted just now changed the same text in ${rel}.`],
+    ]);
   });
 });
 

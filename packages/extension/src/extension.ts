@@ -1879,10 +1879,16 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     versionScheduler,
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
+      if (e.document.uri.scheme !== 'file') return;
       const root = resolveProjectRootForUri(e.document.uri);
-      if (!hasProjectConfig(root)) return;
-      resolveBufferRegistry(root).markDirty(e.document.uri.fsPath, e.document.getText());
+      const { fsPath } = e.document.uri;
+      const registry = resolveBufferRegistry(root);
+      if (e.document.isDirty) {
+        if (hasProjectConfig(root)) registry.markDirty(fsPath, e.document.getText());
+      } else if (registry.isDirty(fsPath)) {
+        // Changed back, not saved: what waits for a save (`filesNotSaved`) waits no longer.
+        registry.markClean(fsPath, e.document.getText());
+      }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;

@@ -187,7 +187,11 @@ export interface SourceDraftAnchor {
 }
 
 export const sameSourceAnchor: SameAnchor<SourceDraftAnchor> = (a, b) =>
-  a.relPath === b.relPath && a.from === b.from && a.to === b.to;
+  a.relPath === b.relPath &&
+  a.from === b.from &&
+  a.to === b.to &&
+  // Their words taken out together, several can be at one place: the words tell them apart.
+  (a.from < a.to || a.exactText === b.exactText);
 
 export function parseSourceAnchor(raw: unknown): SourceDraftAnchor | undefined {
   if (!raw || typeof raw !== 'object') return undefined;

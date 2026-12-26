@@ -36,7 +36,7 @@ import { type SourceOp, transformOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
-import { hasEnded } from '../util/program.js';
+import { checkUnsavedBuffers } from '../util/unsaved-buffers.js';
 // Called only at run time, so this import cycle with recover.ts is safe.
 import { recoverIncompleteTransaction } from './recover.js';
 import {
@@ -83,6 +83,8 @@ export class SimulatedCrashError extends Error {
   }
 }
 
+export { checkUnsavedBuffers, type UnsavedBufferCheckResult } from '../util/unsaved-buffers.js';
+
 /** Why a suggestion decided already cannot be accepted, in the words a person is shown. */
 const NOT_WAITING: Partial<Record<Revision['status'], string>> = {
   accepted: 'was already accepted',
@@ -91,11 +93,6 @@ const NOT_WAITING: Partial<Record<Revision['status'], string>> = {
   closed_as_applied: 'was already closed, as its change is in the file',
   draft: 'is still being written',
 };
-
-export interface UnsavedBufferCheckResult {
-  blocked: boolean;
-  dirtyPaths: string[];
-}
 
 /** What a file held before the accept and holds after it (absent in records by 0.1). */
 interface TxContents {
@@ -271,39 +268,6 @@ export function referenceExistingAsset(root: string, targetRelPath: string): Ass
     targetRelPath: normalizedTarget,
     sha256: sha256(data),
     bytes: data.length,
-  };
-}
-
-/**
- * Check `palimtex/state/editor-buffers.json` for text in open editors that is not saved. A note
- * signed by a program that has ended says nothing: only the desktop app signs its own, which holds
- * no text any more then. VS Code keeps unsaved text when it is quit, and brings it back.
- */
-export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBufferCheckResult {
-  const buffersFile = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
-  if (!fs.existsSync(buffersFile)) {
-    return { blocked: false, dirtyPaths: [] };
-  }
-
-  let parsed: { buffers?: Record<string, { isDirty?: boolean }>; writtenBy?: unknown };
-  try {
-    parsed = JSON.parse(fs.readFileSync(buffersFile, 'utf8')) as typeof parsed;
-  } catch {
-    return { blocked: false, dirtyPaths: [] };
-  }
-  if (hasEnded(parsed.writtenBy)) return { blocked: false, dirtyPaths: [] };
-
-  const normalizedSet = new Set(relPaths.map((p) => toPosix(p)));
-  const dirtyPaths: string[] = [];
-  for (const [p, info] of Object.entries(parsed.buffers ?? {})) {
-    if (info?.isDirty === true && normalizedSet.has(toPosix(p))) {
-      dirtyPaths.push(toPosix(p));
-    }
-  }
-
-  return {
-    blocked: dirtyPaths.length > 0,
-    dirtyPaths: dirtyPaths.sort(),
   };
 }
 

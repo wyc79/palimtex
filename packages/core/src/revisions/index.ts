@@ -67,6 +67,7 @@ import { withoutMark } from '../util/encoding.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
+import { filesNotSaved } from '../util/unsaved-buffers.js';
 import { assertLettersKept } from './letters.js';
 import type {
   AssetOp,
@@ -1246,6 +1247,7 @@ export interface RevisionDiskCheckOptions {
    * the file on disk. A suggestion that no longer fits it is marked conflicting; one whose text
    * only moved keeps its ops, which stay relative to the saved file that renders and acceptance
    * read, until the file is checked after saving. A text equal to the saved file is the file.
+   * Nothing on a file that an editor notes as unsaved (`filesNotSaved`) is judged without its text.
    */
   unsavedTexts?: Readonly<Record<string, string>>;
   /**
@@ -1287,6 +1289,11 @@ function planDiskCheck(
     const live = unsaved.get(toPosix(relPath));
     return live !== undefined && live !== savedText(relPath);
   };
+  // An editor holds another text of it, not given here: what is on it waits for the save. Looked
+  // for in the saved file, words typed since could be taken for the same ones elsewhere, for good.
+  let notSaved: ReadonlySet<string> | undefined;
+  const isUnknown = (relPath: string) =>
+    !unsaved.has(toPosix(relPath)) && (notSaved ??= filesNotSaved(absRoot)).has(toPosix(relPath));
   const drafts: EventDraft[] = [];
   const result = noDiskChanges();
   for (const rev of state.revisions.values()) {
@@ -1297,6 +1304,7 @@ function planDiskCheck(
     const wasConflicting = rev.status === 'conflicting';
     if (!isProposedRevision(rev) && !wasApplied && !wasConflicting) continue;
     if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosix(op.relPath)))) continue;
+    if (rev.sourceOps.some((op) => isUnknown(op.relPath))) continue;
     // Ops of a revision that builds on another active one are written against the text after
     // it, not the file on disk; they are checked once what they depend on is accepted (or is
     // already in the file).
@@ -1346,7 +1354,7 @@ function planDiskCheck(
   }
   const open = [...state.comments.values()].filter((comment) => {
     const { relPath } = comment.anchor.current;
-    if (!relPath || !isOpenComment(comment)) return false;
+    if (!relPath || !isOpenComment(comment) || isUnknown(relPath)) return false;
     return (!wanted || wanted.has(toPosix(relPath))) && !isUnsaved(relPath);
   });
   const followed = placeComments(absRoot, open, opts).flatMap((placed, i) =>

@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import {
   type AnchorCandidate,
   type AnchorCurrent,
+  type BatchConflict,
   type Comment,
   type ContentsEntry,
   type PalimtexEvent,
@@ -9,6 +10,7 @@ import {
   type ProjectRootConfig,
   type ProjectedState,
   type Revision,
+  type SourceOp,
   type ThreadEntry,
   type UnsavedTexts,
   type VerifyReport,
@@ -26,6 +28,7 @@ import {
   describeFormerNumber,
   documentContents,
   findRootTexForFile,
+  fitRevisionOps,
   followsRejected,
   fromProjectRel,
   groupByContents,
@@ -395,7 +398,9 @@ function toSidebarRevision(
     ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),
     ...(rev.appliedReason ? { appliedReason: rev.appliedReason } : {}),
     updatedAt: rev.updatedAt,
-    ...(card?.conflictReasons.length ? { conflictReasons: card.conflictReasons } : {}),
+    ...(card?.conflictReasons.length
+      ? { conflictReasons: card.conflictReasons.map(withoutNumbers) }
+      : {}),
     ...(card && card.revisionIds.length > 1 ? { group: card.revisionIds } : {}),
     ...(card && rev.sourceOps.length === 1 ? { editableText: rev.sourceOps[0]!.replacement } : {}),
     documents: documentsOf(rev),
@@ -621,6 +626,52 @@ function placesOfGroups(
   ];
 }
 
+/**
+ * Suggestions with their changes to files that are not saved where they are in the text as typed
+ * (`readTyped`). A change whose words are not there has no place, so nothing to be compared by.
+ */
+function placedInTyped(
+  projectRoot: string,
+  revisions: readonly Revision[],
+  notSaved: ReadonlySet<string>,
+  readTyped: ReadText,
+): Revision[] {
+  const textOf = (relPath: string) => {
+    try {
+      return readTyped(fromProjectRel(projectRoot, relPath));
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
+      return undefined;
+    }
+  };
+  const placed = (op: SourceOp): SourceOp[] => {
+    if (!notSaved.has(toPosix(op.relPath))) return [op];
+    const fit = fitRevisionOps([op], textOf);
+    return 'ops' in fit ? fit.ops : [];
+  };
+  return revisions.map((rev) =>
+    isChangingRevision(rev) ? { ...rev, sourceOps: rev.sourceOps.flatMap(placed) } : rev,
+  );
+}
+
+/** What is said of marks on the same words: core names them by their numbers, for agents. */
+function conflictWords({ kind }: BatchConflict): string {
+  switch (kind) {
+    case 'duplicate_comments':
+      return 'The same comment is on the same words twice.';
+    case 'related_comments':
+      return 'One comment takes another on the same words further.';
+    case 'contradictory_comments':
+      return 'Two comments on the same words may ask for different things.';
+    default:
+      return 'Another suggestion changes the same words.';
+  }
+}
+
+/** A reason core stored, without the numbers of the suggestions it names in brackets. */
+const withoutNumbers = (reason: string): string =>
+  reason.replace(/ \((?:REV-[\w-]+(?:, )?)+\)/g, '');
+
 /** The suggestions decided together with each pending one, itself among them, when there are any. */
 export function decidedTogether(
   state: Pick<ProjectedState, 'revisions' | 'batches'>,
@@ -821,10 +872,10 @@ export function buildSidebarSnapshot(
   const labelOf = documentLabels(roots);
   const knownDocuments = new Set(roots.map((root) => root.path));
   const originOf = originLabeller(projectRoot, roots, opts.readText);
-  const originOfTyped = originLabeller(projectRoot, roots, (file) => {
-    const typed = unsavedTexts[toPosix(path.relative(projectRoot, file))];
-    return typed ?? (opts.readText ?? readPaperText)(file);
-  });
+  const readTyped: ReadText = (file) =>
+    unsavedTexts[toPosix(path.relative(projectRoot, file))] ??
+    (opts.readText ?? readPaperText)(file);
+  const originOfTyped = originLabeller(projectRoot, roots, readTyped);
   const placement: CardPlacement = {
     originOf: (c, surface) => (typedOnly.has(c.commentId) ? originOfTyped : originOf)(c, surface),
     documentsOf: documentsByComment(projectRoot, roots, liveComments, opts.readText),
@@ -851,10 +902,20 @@ export function buildSidebarSnapshot(
     .map(toItem);
 
   const allRevs = [...state.revisions.values()];
-  const conflicts = [
-    ...detectOverlappingComments(allComments),
-    ...detectRevisionConflicts(allRevs),
+  const touchedFiles = [
+    ...new Set(allRevs.filter(isActiveRevision).flatMap((r) => r.sourceOps.map((o) => o.relPath))),
   ];
+  const unsaved = checkUnsavedBuffers(projectRoot, touchedFiles);
+  const notSaved = new Set([...unsaved.dirtyPaths, ...Object.keys(unsavedTexts)]);
+  // Some are recorded in the saved file, some in what is typed since: compared in one text.
+  const conflicts = [
+    ...detectOverlappingComments(
+      Object.keys(unsavedTexts).length === 0
+        ? allComments
+        : placeComments(projectRoot, listed, { readText: opts.readText, unsavedTexts }),
+    ),
+    ...detectRevisionConflicts(placedInTyped(projectRoot, allRevs, notSaved, readTyped)),
+  ].map((conflict) => ({ ...conflict, message: conflictWords(conflict) }));
   // The cards Document View's rail drew: suggestions linked by group or dependency share one.
   // A suggestion answering the same comment saved twice (KF D13), or a comment an agent's
   // follow-up is about (KF D28), does not conflict.
@@ -905,11 +966,6 @@ export function buildSidebarSnapshot(
     .filter(isSettledRevision)
     .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
     .reverse();
-
-  const touchedFiles = [
-    ...new Set(allRevs.filter(isActiveRevision).flatMap((r) => r.sourceOps.map((o) => o.relPath))),
-  ];
-  const unsaved = checkUnsavedBuffers(projectRoot, touchedFiles);
 
   let verifyReport: VerifyReport | null = opts.verifyReport ?? null;
   if (opts.includeVerify !== false) {

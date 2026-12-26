@@ -10,6 +10,7 @@ import {
   acceptRevisions,
   anchorSpan,
   applyOps,
+  checkRevisionsAgainstDisk,
   createComment,
   makeOp,
   proposeRevisions,
@@ -1235,6 +1236,7 @@ describe('the extension on the app layer', () => {
     const PLACES: [where: string, typed: [string, string], words: string][] = [
       ['elsewhere', ['The', 'Of all, the'], 'timer'],
       ['before', ['slow', 'extraordinarily slow'], 'timer'],
+      ['copied', ['Nobody', 'The timer was red, and nobody'], 'timer'],
       ['after', ['Nobody', 'Nobody at all'], 'timer'],
       ['beside', ['cold', 'very cold'], 'cold'],
       ['itself', ['cold', 'cold as a stone in winter'], 'as a stone'],
@@ -1257,6 +1259,7 @@ describe('the extension on the app layer', () => {
           }
           // The paper's file is as the person saved it: no comment writes in it.
           if (!on) expect(read(name)).toBe(START);
+          checkRevisionsAgainstDisk(folder); // as an agent's look at the paper meanwhile
           await services.documents.save(doc);
           for (const id of ids) expect([name, ...keptOn(id)]).toEqual([name, from, words]);
           expect(said()).toBe(before);
@@ -1355,6 +1358,7 @@ describe('the extension on the app layer', () => {
           if (!on) expect(read(name)).toBe(START);
           // More is typed somewhere else, and then saved.
           const more = await edit(shown, ['noon', 'midday']);
+          checkRevisionsAgainstDisk(folder);
           expect([name, status(revisionId)]).toEqual([name, 'pending']);
           await services.documents.save(doc);
           expect([name, status(revisionId)]).toEqual([name, 'pending']);
@@ -1367,6 +1371,25 @@ describe('the extension on the app layer', () => {
         }
       }
     }, 120_000);
+
+    it('KF-D136 v15: typed and changed back without a save, the file is not noted as unsaved any more', async () => {
+      const name = 'changed-back.tex';
+      fs.writeFileSync(path.join(folder, name), START);
+      // Open as text only: no Document View of it says so.
+      const doc = await services.documents.open(Uri.file(path.join(folder, name)));
+      const isNoted = () =>
+        (
+          JSON.parse(
+            fs.readFileSync(path.join(folder, 'palimtex', 'state', 'editor-buffers.json'), 'utf8'),
+          ) as { buffers: Record<string, { isDirty: boolean }> }
+        ).buffers[name]?.isDirty;
+      await services.documents.applyEdit(insertAt(doc.uri, new Position(0, 0), 'New. '));
+      expect([doc.isDirty, isNoted()]).toEqual([true, true]);
+      const back = new WorkspaceEdit();
+      back.delete(doc.uri, new Range(new Position(0, 0), new Position(0, 'New. '.length)));
+      await services.documents.applyEdit(back);
+      expect([doc.isDirty, isNoted()]).toEqual([false, false]);
+    }, 60_000);
 
     it('KF-D136 v8: accepted from its card with its words not saved yet, they are saved first', async () => {
       const name = 'accepted.tex';
