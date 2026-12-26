@@ -1259,6 +1259,11 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev || isSettledRevision(rev)) return;
+    // The check of the files writes as the system, an accept as who accepted. What an accept made
+    // so stays so, whatever a check says of it later (on a co-author's computer, say).
+    const isByAccept = rev.status === 'conflicting' && !rev.conflictsWithFile;
+    if (event.actor.kind === 'system' && !isByAccept) rev.conflictsWithFile = true;
+    else delete rev.conflictsWithFile;
     rev.status = 'conflicting';
     rev.conflictReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
@@ -1274,10 +1279,12 @@ const REDUCERS: Record<string, Reducer> = {
     rev.status = 'already_applied';
     rev.appliedReason = typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
     delete rev.conflictReason;
+    delete rev.conflictsWithFile;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },
-  // Its change is no longer in the file (taken out again): pending again, at these ops.
+  // Its change is no longer in the file (taken out again), or its words are back: pending again, at
+  // these ops.
   'revision.reactivated': (state, event) => {
     const { revisionId, sourceOps } = event.payload;
     if (typeof revisionId !== 'string') return;
@@ -1287,6 +1294,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
     delete rev.appliedReason;
     delete rev.conflictReason;
+    delete rev.conflictsWithFile;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },

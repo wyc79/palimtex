@@ -10,6 +10,7 @@ import {
   applyOps,
   createComment,
   makeOp,
+  proposeRevisions,
   readCurrentState,
   requestAgent,
 } from '@palimtex/core';
@@ -1081,6 +1082,55 @@ describe('the extension on the app layer', () => {
         await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
         expect(fs.readFileSync(file, 'utf8')).toBe(typed);
         expect((await sync(suggestion)).created).toHaveLength(1);
+      } finally {
+        savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('a paragraph cut in Source, saved by a click elsewhere, and pasted or put back: its suggestion waits as before', async () => {
+      const kettle = 'The slow kettle boiled, and the small lamp beside it stayed cold.\n\n';
+      const start = `A first invented paragraph.\n\n${kettle}A last invented paragraph.\n`;
+      const gone = start.replace(kettle, '');
+      const due: (() => void)[] = [];
+      const { later } = savingByItself;
+      savingByItself.later = (ms, act) => (ms < 1000 && due.push(act), () => undefined);
+      savingByItself.set({ on: true, minutes: 1 });
+      try {
+        for (const [name, after] of [
+          ['pasted.tex', `${gone}\n${kettle}`],
+          ['undone.tex', start],
+        ] as const) {
+          const file = path.join(folder, name);
+          fs.writeFileSync(file, start);
+          const from = start.indexOf('slow');
+          const op = makeOp(start, name, from, from + 'slow'.length, 'red', 'replace');
+          const { revisionId } = proposeRevisions(
+            folder,
+            { kind: 'human', name: 'A. Writer' },
+            { batchName: 'Reword', revisions: [{ sourceOps: [op], explanation: 'Reword' }] },
+          ).revisions[0]!;
+          const status = () => readCurrentState(folder).revisions.get(revisionId)?.status;
+          // Open as text only: no Document View of it judges the text while it is typed.
+          const doc = await services.documents.open(Uri.file(file));
+          const typeThenClick = async (text: string) => {
+            const edit = new WorkspaceEdit();
+            edit.replace(
+              doc.uri,
+              new Range(new Position(0, 0), new Position(doc.lineCount, 0)),
+              text,
+            );
+            await services.documents.applyEdit(edit);
+            workbench.notify(HostMethods.movedOn);
+            await vi.waitFor(() => expect(due).toHaveLength(1), 10_000);
+            due.pop()!();
+            await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
+            expect(fs.readFileSync(file, 'utf8')).toBe(text);
+          };
+          await typeThenClick(gone);
+          await vi.waitFor(() => expect(status()).toBe('conflicting'), 10_000);
+          await typeThenClick(after);
+          await vi.waitFor(() => expect([name, status()]).toEqual([name, 'pending']), 10_000);
+        }
       } finally {
         savingByItself.later = later;
       }

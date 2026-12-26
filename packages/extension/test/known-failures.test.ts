@@ -673,11 +673,14 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     });
     return { batchId: proposed.batch.batchId, ids: proposed.revisions.map((r) => r.revisionId) };
   }
-  /** Flag a suggestion as conflicting, as the extension does when its text is edited. */
+  /** A suggestion's text edited on disk, and found so: it conflicts. */
   function markConflicting(dir: string, revisionId: string) {
-    transact(dir, { kind: 'system', name: 'test' }, () => [
-      { type: 'revision.conflicted', payload: { revisionId, reason: 'edited on disk' } },
-    ]);
+    const [op] = readCurrentState(dir).revisions.get(revisionId)!.sourceOps;
+    const file = path.join(dir, op!.relPath);
+    const text = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, `${text.slice(0, op!.from)}Edited by hand.${text.slice(op!.to)}`);
+    checkRevisionsAgainstDisk(dir, { relPaths: [op!.relPath] });
+    expect(readCurrentState(dir).revisions.get(revisionId)?.status).toBe('conflicting');
   }
   const FINDINGS = 'src/sections/findings.tex';
 
