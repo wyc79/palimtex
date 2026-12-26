@@ -85,6 +85,8 @@
         );
       const isWords = (id, expected, where) =>
         check(words(id) === expected, `${where}: marked ${JSON.stringify(words(id))}`);
+      const same = (found, expected) =>
+        check(found === expected, `it says ${JSON.stringify(found)}`);
       const hasRing = (id, className, where) =>
         check(
           rings(id).length === 1 && rings(id)[0].classList.contains(className),
@@ -199,6 +201,8 @@
         editor().querySelector('.palimtex-collapsed-head button').click();
         isWords('C1', 'graphicx', 'the preamble unfolded');
         check(rings('C1').length === 0, 'the preamble unfolded has a ring too');
+        editor().querySelector('.palimtex-collapsed-head button').click();
+        hasRing('C1', 'palimtex-collapsed-block', 'the preamble folded again');
       });
 
       scenario(
@@ -211,15 +215,16 @@
             comment('C2', floats, 'Two lines'),
             comment('C3', floats, '\\label{fig:one}'),
           ]);
-          const mark = editor().querySelector('pre [data-comment-id="C1"]');
-          check(mark.classList.contains('palimtex-comment-agent'), 'not in the agent’s colour');
+          // Asked for each time: the marks are drawn anew when another comment is chosen.
+          const mark = () => editor().querySelector('pre [data-comment-id="C1"]');
+          check(mark().classList.contains('palimtex-comment-agent'), 'not in the agent’s colour');
           const asked = () =>
             posted('sidebar.revealCard')
               .map(({ id }) => id)
               .join();
-          mark.closest('pre').click();
+          mark().closest('pre').click();
           check(asked() === '', `the rest of the code asked for ${asked()}`);
-          mark.click();
+          mark().click();
           check(asked() === 'C1', `the words asked for ${asked()}`);
           await wait(50);
           check(
@@ -296,6 +301,40 @@
         const words = floats.slice(at, last);
         check(words === 'Move one task to the next station', JSON.stringify(words));
       });
+
+      scenario(
+        'KF-D138 v11: the hover text says what a field’s or a ring’s comment is on',
+        async () => {
+          await load(floats, [
+            comment('C1', floats, 'Two lines'),
+            comment('C2', floats, 'Two lines', 'between them.', {
+              author: { kind: 'agent', name: 'the agent' },
+            }),
+            comment('C3', floats, '\\label{fig:one}'),
+            comment('C4', floats, '0.5\\linewidth'),
+            comment('C5', floats, 'graphicx'),
+            comment('C6', floats, 'Move one task'),
+          ]);
+          const field = editor().querySelector('textarea[data-comment-id]');
+          const all = 'Two lines of words, % the second is new with a note between…';
+          same(
+            field.title,
+            `reviewer on “Two lines”: About Two lines\nthe agent on “${all}”: About Two lines`,
+          );
+          const ring = (words) =>
+            `reviewer on a part of this block that is not shown here, “${words}”: About ${words}`;
+          const card = editor().querySelector('.palimtex-figure-card');
+          same(card.title, `${ring('\\label{fig:one}')}\n${ring('0.5\\linewidth')}`);
+          const preamble = editor().querySelector('.palimtex-collapsed-block');
+          same(preamble.title, ring('graphicx'));
+          preamble.querySelector('button').click();
+          same(preamble.title, '');
+          // The words themselves are marked: the mark says whose it is, and the block nothing.
+          const code = editor().querySelector('pre [data-comment-id="C6"]');
+          check(code.title.endsWith(': About Move one task'), code.title);
+          same(code.closest('.palimtex-raw-block').title, '');
+        },
+      );
 
       finish();
     </script>

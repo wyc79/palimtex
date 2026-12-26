@@ -5,7 +5,8 @@
  * has none of its words on the page.
  */
 import type { Comment } from '@palimtex/core';
-import { anchorSpan, tokenizeInline } from '@palimtex/core/browser';
+import { anchorSpan, isTodoComment, todoTypeLabel, tokenizeInline } from '@palimtex/core/browser';
+import { draftPreview } from './comment-box.js';
 import { renderRichLatexSnippet } from './inline-views.js';
 import { commentMark } from './structural-decorations.js';
 
@@ -70,10 +71,23 @@ function unmark(element: HTMLElement): void {
   element.normalize();
 }
 
-/** Marks the open comments of a file (`relPath`) in what the page shows of it as code or a caption. */
+/**
+ * What is said under the mouse where the mark is not on a comment's own words: a field that holds
+ * them, or the ring of a block that does not show them.
+ */
+function saysOn(comment: Comment, words: string, isShown: boolean): string {
+  const { author, body, todoType } = comment;
+  const who = isTodoComment(comment) ? `To-do (${todoTypeLabel(todoType)})` : author.name;
+  const where = isShown ? '' : 'a part of this block that is not shown here, ';
+  const on = `${who} on ${where}“${draftPreview(words.replace(/\s+/g, ' '), 60)}”`;
+  // A to-do may be its kind alone.
+  return body ? `${on}: ${body}` : on;
+}
+
+/** Marks the open comments of a file (`relPath`, `source`) in what the page shows of it as code or a caption. */
 export function drawCommentMarks(
   page: HTMLElement,
-  relPath: string,
+  { relPath, source }: { relPath: string; source: string },
   comments: readonly Comment[],
   activeCommentId: string | null,
 ): void {
@@ -81,7 +95,7 @@ export function drawCommentMarks(
     const { relPath: where, from = 0, to = 0 } = anchorSpan(comment.anchor);
     const isActive = comment.commentId === activeCommentId;
     const mark = commentMark(comment, isActive, 'palimtex-comment-highlight');
-    return where === relPath && to > from ? [{ from, to, mark }] : [];
+    return where === relPath && to > from ? [{ comment, from, to, mark }] : [];
   });
   /** The comments on part of a block: one on all of it is the ring around it, as ever. */
   const onPartOf = ({ dataset }: HTMLElement) => {
@@ -95,7 +109,7 @@ export function drawCommentMarks(
     const here = onPartOf(element.closest<HTMLElement>('[data-block-from]')!).filter(
       ({ from, to }) => from < end && to > start,
     );
-    const marks = JSON.stringify(here);
+    const marks = JSON.stringify(here.map(({ from, to, mark }) => ({ from, to, mark })));
     // Drawn anew only when they changed: what is selected in it stays so.
     if (marks === (element.dataset.marks ?? '[]')) continue;
     element.dataset.marks = marks;
@@ -103,7 +117,11 @@ export function drawCommentMarks(
       // Words in a field cannot be marked: the field is.
       const { mark } = here.at(-1) ?? {};
       element.className = mark?.class ?? '';
-      element.title = mark?.title ?? '';
+      element.title = here
+        .map(({ comment, from, to }) =>
+          saysOn(comment, source.slice(Math.max(from, start), Math.min(to, end)), true),
+        )
+        .join('\n');
       if (mark) element.dataset.commentId = mark['data-comment-id'];
       else delete element.dataset.commentId;
       continue;
@@ -130,13 +148,22 @@ export function drawCommentMarks(
           // A field shows one mark for all that are on it.
           (from < Number(dataset.textTo) && to > Number(dataset.textFrom)),
       );
-    const unseen = onPartOf(block).find(
+    const unseen = onPartOf(block).filter(
       ({ from, to, mark }) => !isMarked(mark['data-comment-id'], from, to),
     );
-    block.classList.toggle('palimtex-words-marked', !unseen);
-    // The ring is of a comment that has no other mark, unless one is on the whole block.
-    if (!unseen || block.classList.contains('palimtex-block-commented')) continue;
-    block.dataset.commentId = unseen.mark['data-comment-id'];
-    block.title = unseen.mark.title;
+    block.classList.toggle('palimtex-words-marked', unseen.length === 0);
+    // The ring is of the comments that have no other mark, unless one is on the whole block.
+    if (block.classList.contains('palimtex-block-commented')) continue;
+    if (unseen[0]) block.dataset.commentId = unseen[0].mark['data-comment-id'];
+    const { blockFrom, blockTo } = block.dataset;
+    block.title = unseen
+      .map(({ comment, from, to }) => {
+        const words = source.slice(
+          Math.max(from, Number(blockFrom)),
+          Math.min(to, Number(blockTo)),
+        );
+        return saysOn(comment, words, false);
+      })
+      .join('\n');
   }
 }

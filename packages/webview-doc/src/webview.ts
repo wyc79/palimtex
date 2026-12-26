@@ -2828,7 +2828,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
           cell.classList.toggle('palimtex-lit', isLit);
         }
       });
-    drawCommentMarks(editorHost, currentRelPath, openComments, activeCommentId);
+    const file = { relPath: currentRelPath, source: currentSource };
+    drawCommentMarks(editorHost, file, openComments, activeCommentId);
   };
 
   /**
