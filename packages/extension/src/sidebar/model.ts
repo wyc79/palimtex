@@ -37,7 +37,9 @@ import {
   notUtf8Notice,
   offsetToLineCol,
   placeComments,
-  projectState,
+  isPersonHere,
+  nameShownHere,
+  readCurrentState,
   readEvents,
   readPaperText,
   restoreOf,
@@ -688,7 +690,7 @@ function checksOf(state: ProjectedState, me: string | undefined): Map<string, Si
   for (const id of changesToCheck(state, me)) checks.set(id, { state: 'toSend' });
   const words = correctedWords(state);
   for (const request of state.agentRequests.values()) {
-    if (request.requestedBy.name !== me) continue;
+    if (!isPersonHere(state.here, request.requestedBy, me)) continue;
     for (const id of request.checks ?? []) {
       const answer = request.checked?.find((checked) => checked.revisionId === id);
       if (!answer) {
@@ -746,7 +748,7 @@ export function buildSidebarSnapshot(
   }
   let state: ProjectedState;
   try {
-    state = opts.state ?? projectState(events);
+    state = opts.state ?? readCurrentState(projectRoot, { events });
   } catch {
     state = createInitialState();
   }
@@ -892,7 +894,7 @@ export function buildSidebarSnapshot(
 
   return {
     projectRoot,
-    ...(opts.me ? { me: opts.me } : {}),
+    ...(opts.me ? { me: nameShownHere(state.here, opts.me) } : {}),
     initialized: state.initialized || rounds.length > 0 || allComments.length > 0,
     activeRound,
     rounds,

@@ -21,6 +21,7 @@ import {
   setProjectRoots,
   updateReviewSettings,
 } from '@palimtex/core';
+import { withoutComputer } from '../../core/src/events/names.js';
 import { named, nth, short } from '../../core/test/support/numbers.js';
 import {
   fauxAssistantMessage,
@@ -1423,7 +1424,7 @@ describe('KF-D104: "allow all similar runs … Allow all executions": runs allow
     service.send('Larger labels.');
     service.answer((await question('asking')).id, true);
     await settled(service);
-    expect(suggestion('REV-001')!.decision!.actor).toEqual({
+    expect(withoutComputer(suggestion('REV-001')!.decision!.actor)).toEqual({
       kind: 'human',
       name: 'Ana',
     });
@@ -1457,7 +1458,7 @@ describe('KF-D104: "allow all similar runs … Allow all executions": runs allow
       expect(read('analysis/style.txt').toString()).toBe('results.png\n');
       service.answer(asked.id, true);
       await settled(service);
-      expect(suggestion('REV-001')!.decision!.actor).toEqual({
+      expect(withoutComputer(suggestion('REV-001')!.decision!.actor)).toEqual({
         kind: 'human',
         name: 'Ana',
       });

@@ -22,6 +22,7 @@ import {
   recordDailyTextVersions,
   setProjectRoots,
 } from '@palimtex/core';
+import { withoutComputer } from '../../core/src/events/names.js';
 import { nth } from '../../core/test/support/numbers.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
@@ -233,7 +234,7 @@ describe('PalimTeX: Add Checkpoint… (decision 5)', () => {
     // Every project file was read without blocking the extension host (KF D4).
     expect(projectFilesReadSync(dir, readsBefore)).toEqual([]);
     const { actor } = readEvents(dir).events.find((e) => e.type === 'checkpoint.created')!;
-    expect(actor).toEqual(PERSON);
+    expect(withoutComputer(actor)).toEqual(PERSON);
   });
 
   it('a name already used is refused in the box; Escape saves nothing', async () => {

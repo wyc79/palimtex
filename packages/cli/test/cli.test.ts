@@ -22,6 +22,7 @@ import {
   renewViewerLease,
   resolveComment,
   restoreSnapshotFiles,
+  setDisplayName,
   setProjectRoots,
   sha256,
   updateCheckpointSettings,
@@ -2101,5 +2102,44 @@ describe('placing what an agent anchors or proposes (D13)', () => {
       (runCli(['--project', dir, 'revisions', 'list', '--all']).json.data as { revisions: [] })
         .revisions,
     ).toEqual([]);
+  });
+});
+
+describe('the name a person writes under', () => {
+  it('is refused when another computer has it in this paper, with a free one; nothing is written', () => {
+    const dir = tempFolder('palimtex-name-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const here = process.env[MACHINE_DIR_ENV];
+    try {
+      process.env[MACHINE_DIR_ENV] = tempFolder('palimtex-their-data-');
+      setDisplayName('Ann');
+      expect(runCli(['--project', dir, 'init']).status).toBe(0);
+      const add = ['comments', 'add', '--file', 'main.tex', '--line', '1', '--body', 'Hm.'];
+      const first = runCli(['--project', dir, ...add, '--author', 'Ann']);
+      expect(first.json.data).toMatchObject({ author: { kind: 'human', name: 'Ann' } });
+      // Which computer it is of is for the program alone.
+      expect(
+        JSON.stringify(runCli(['--project', dir, 'comments', 'list', '--all']).json),
+      ).not.toContain('fromComputer');
+      const [file] = historyFilesOf(dir);
+      const before = fs.readFileSync(path.join(dir, 'palimtex', 'history', 'users', file!), 'utf8');
+
+      process.env[MACHINE_DIR_ENV] = here;
+      const refused = runCli(['--project', dir, ...add, '--author', 'ann']);
+      expect(refused.status).toBe(2);
+      expect(refused.json.error).toEqual({
+        code: 'NAME_TAKEN',
+        message:
+          '“ann” is already used in this paper from another computer. Nothing was written. Choose another name, such as “ann 2”.',
+        exitCode: 2,
+      });
+      expect(historyFilesOf(dir)).toEqual([file]);
+      expect(fs.readFileSync(path.join(dir, 'palimtex', 'history', 'users', file!), 'utf8')).toBe(
+        before,
+      );
+      expect(runCli(['--project', dir, ...add, '--author', 'ann 2']).status).toBe(0);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
   });
 });

@@ -42,6 +42,8 @@ interface WriterNote {
   numbers: NumbersGiven;
   /** What the person was told once, and when. */
   told?: Record<string, string>;
+  /** What the person here is called in this paper only, as another computer has their name. */
+  name?: string;
 }
 
 export interface HistoryWriter {
@@ -144,9 +146,12 @@ function filesLeft(notes: readonly WriterNote[]): LeftFile[][] {
   return [...byCode.values()];
 }
 
+/** The codes of the files this computer has written here. */
+export const ownCodes = (root: string): string[] =>
+  filesLeft(readNotes(root)).map(([file]) => file!.code);
+
 /** The names of this computer's files here, before the history is read: to be made whole first. */
-export const ownHistoryFiles = (root: string): string[] =>
-  filesLeft(readNotes(root)).map(([file]) => fileOfCode(file!.code));
+export const ownHistoryFiles = (root: string): string[] => ownCodes(root).map(fileOfCode);
 
 /** Whether a file can be gone on with: it holds what was left there, and time went on since. */
 function goesOn(left: readonly LeftFile[], entries: readonly PalimtexEvent[], now: number) {
@@ -268,6 +273,19 @@ export function noteTold(root: string, about: string, what: string): void {
   });
 }
 
+/** The name chosen for this paper only; undefined where the computer's own is used. */
+export const nameOnlyHere = (root: string): string | undefined =>
+  readNotes(root)
+    .map((note) => note.name)
+    .find((name) => typeof name === 'string');
+
+export function noteNameOnlyHere(root: string, name: string | undefined): void {
+  changeNote(root, (note) => {
+    if (name === undefined) delete note.name;
+    else note.name = name;
+  });
+}
+
 /** What every readable copy knows goes into both. */
 function changeNote(root: string, change: (note: WriterNote) => void): void {
   const folder = realFolder(root);
@@ -277,11 +295,12 @@ function changeNote(root: string, change: (note: WriterNote) => void): void {
   for (const left of filesLeft(notes)) {
     note.files.push(left.reduce((a, b) => (b.entries > a.entries ? b : a)));
   }
-  for (const { numbers, told } of notes) {
+  for (const { numbers, told, name } of notes) {
     for (const [kind, number] of Object.entries(numbers) as Array<[IdKind, number]>) {
       note.numbers[kind] = Math.max(number, note.numbers[kind] ?? 0);
     }
     if (told) note.told = { ...told, ...note.told };
+    if (name) note.name ??= name;
   }
   change(note);
   for (const file of notePaths(root)) writeNote(file, note);

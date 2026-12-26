@@ -212,6 +212,8 @@ export interface BatchProvenance {
   sessionId?: string;
   instruction?: string;
   createdAt: string;
+  /** Never stored: the computer it was made on (`EventActor.fromComputer`). */
+  fromComputer?: string;
 }
 
 export interface RevisionBatch {

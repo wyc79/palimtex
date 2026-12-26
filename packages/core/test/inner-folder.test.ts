@@ -83,6 +83,7 @@ import { readBlob } from '../src/snapshots/blobs.js';
 import { rootStorageKey, toPosix } from '../src/util/paths.js';
 import { isKnownField } from '../src/consolidate/remap.js';
 import { idKindOf } from '../src/events/index.js';
+import { withoutComputer } from '../src/events/names.js';
 import { checkHistory } from '../src/events/whole.js';
 
 const INNER = 'papers/harbour';
@@ -2031,7 +2032,7 @@ describe('for any two projects', () => {
     };
     // Whose a history file is stays with the file, and is not merged.
     for (const { type, payload } of readEvents(inner.root).events) {
-      if (!type.startsWith('writer.')) walk(payload, type);
+      if (!type.startsWith('writer.')) walk(withoutComputer(payload), type);
     }
     const unknown = [...strings].filter(
       ([key, value]) => !isKnownField(key) && !idKindOf(String(value)),

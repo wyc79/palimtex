@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type AnchorCurrent,
+  MACHINE_DIR_ENV,
   acceptRevisions,
   captureSession,
   completeRound,
@@ -12,9 +13,12 @@ import {
   initProject,
   makeOp,
   proposeRevisions,
+  readCurrentState,
   rejectRevision,
   reopenComment,
+  replyComment,
   resolveComment,
+  setDisplayName,
   setProjectRoots,
   startRound,
   startSession,
@@ -22,6 +26,7 @@ import {
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
 } from '@palimtex/core';
+import { pinWords } from '../src/pdf-overlays.js';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
 
@@ -1141,5 +1146,85 @@ describe("the calm list gets the paper's sections and each suggestion's words (K
     rejectRevision(dir, human, id, 'Keep it');
     const settled = buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions;
     expect(settled).toMatchObject([{ revisionId: id, changes }]);
+  });
+});
+
+describe('two computers whose people have one name in a paper', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+
+  it('“you” is only the one at this computer, in cards, replies, history and pins', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-two-computers-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const write = (body: string, words: string) => {
+      const from = text.indexOf(words);
+      const anchor = { relPath, from, to: from + words.length };
+      const { commentId } = createComment(dir, ann, { body, anchor });
+      const op = makeOp(text, relPath, from, from + words.length, body, 'replace');
+      const [change] = proposeRevisions(dir, ann, {
+        origin: 'manual_suggesting',
+        revisions: [{ sourceOps: [op], explanation: body }],
+      }).revisions;
+      return { commentId, revisionId: change!.revisionId };
+    };
+    // Each computer's own files; both take the name before they see each other's.
+    const [desk, laptop] = ['desk', 'laptop'].map((name) =>
+      path.join(dir, '..', `${path.basename(dir)}-${name}`),
+    ) as [string, string];
+    tempDirs.push(desk, laptop);
+    const on = (place: string) => (process.env[MACHINE_DIR_ENV] = place);
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    on(desk);
+    setDisplayName('Ann');
+    const mine = write('Mine', 'explicit human approval');
+    const [file] = fs.readdirSync(users) as [string];
+    fs.renameSync(path.join(users, file), path.join(dir, file));
+    on(laptop);
+    setDisplayName('Ann');
+    const theirs = write('Theirs', 'reconciling direct prose authoring');
+    fs.renameSync(path.join(dir, file), path.join(users, file));
+    replyComment(dir, ann, mine.commentId, 'A reply from the laptop');
+    rejectRevision(dir, ann, theirs.revisionId, 'No longer');
+
+    const seenOn = (place: string) => {
+      on(place);
+      const snapshot = buildSidebarSnapshot(dir, {
+        includeVerify: false,
+        me: 'Ann',
+        history: true,
+      });
+      const state = readCurrentState(dir);
+      const isYou = (name: string | undefined) => name === snapshot.me;
+      const card = snapshot.openComments.find((c) => c.commentId === mine.commentId)!;
+      return {
+        cards: snapshot.openComments.filter((c) => isYou(c.author)).map((c) => c.body),
+        reply: isYou(card.thread!.find((entry) => entry.kind === 'reply')!.name),
+        decided: isYou(snapshot.history![0]!.decidedBy.name),
+        toSend: snapshot.pendingBatches
+          .flatMap((batch) => batch.revisions)
+          .filter((revision) => revision.check)
+          .map((revision) => revision.revisionId),
+        pins: [...state.comments.values()]
+          .filter((c) => pinWords(c, 'Ann', state.here).mine)
+          .map((c) => c.body),
+        replyPin: pinWords(state.comments.get(mine.commentId)!, 'Ann', state.here).replies![0]!
+          .mine,
+      };
+    };
+    expect(seenOn(desk)).toEqual({
+      ...{ cards: ['Mine'], reply: false, decided: false, toSend: [mine.revisionId] },
+      ...{ pins: ['Mine'], replyPin: undefined },
+    });
+    expect(seenOn(laptop)).toEqual({
+      ...{ cards: ['Theirs'], reply: true, decided: true, toSend: [] },
+      ...{ pins: ['Theirs'], replyPin: true },
+    });
   });
 });

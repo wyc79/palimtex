@@ -9,6 +9,7 @@ import {
   transact,
 } from '../events/index.js';
 import { idNamePartOf, idsNamedIn } from '../events/ids.js';
+import { withoutNames } from '../events/names.js';
 import { byFile, inOrder } from '../events/order.js';
 import { newCode } from '../events/writer.js';
 import { SCHEMA_VERSION } from '../index.js';
@@ -183,9 +184,12 @@ const THINGS: ReadonlyArray<[keyof Things, string]> = [
   ['agentRequests', 'request to an agent'],
 ];
 
-/** A thing as it is written, but for where it came from; undefined for none. */
+/**
+ * A thing as it is written, but for where it came from and what its people are called: a person of
+ * the inner folder can have another name in this project now. Undefined for none.
+ */
 const asRecorded = (thing: object | undefined): string | undefined =>
-  thing && canonicalJson({ ...thing, mergedFrom: undefined });
+  thing && canonicalJson(withoutNames({ ...thing, mergedFrom: undefined }));
 
 /**
  * Whether a history holds everything of the inner folder, each thing as it is there but for its

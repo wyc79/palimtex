@@ -30,6 +30,14 @@ import {
   parseNumericSuffix,
 } from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
+import {
+  type HistoryComputer,
+  computerHere,
+  computersOf,
+  namedBefore,
+  readAsNamedNow,
+  withoutComputer,
+} from './names.js';
 import { MAKES, inOrder } from './order.js';
 import { markOf } from './seen.js';
 import { given, tellApart } from './twice.js';
@@ -91,7 +99,8 @@ export type EventType =
   | 'agent.request_taken_back'
   | 'agent.request_answered'
   | 'agent.check_answered'
-  | 'writer.started';
+  | 'writer.started'
+  | 'writer.named';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -102,6 +111,11 @@ export interface EventActor {
    */
   onBehalfOf?: string;
   instruction?: string;
+  /**
+   * Never stored: the computer the entry is of (`HistoryComputer.key`), by the file it is in.
+   * Undefined in a file of a version before 0.2, which does not say.
+   */
+  fromComputer?: string;
 }
 
 /** The inner PalimTeX folder an entry was merged from, and the entry there. */
@@ -264,6 +278,10 @@ export interface ProjectedState {
   agentRequests: Map<string, AgentRequestRecord>;
   /** Inner PalimTeX folders merged into this project, oldest first. */
   mergedFolders: MergedFolderRecord[];
+  /** The computers that write in this paper, and what their people are called. */
+  computers: HistoryComputer[];
+  /** The one this runs on; where the state is read from the project's folder (`readState`). */
+  here?: HistoryComputer;
   counters: ProjectedCounters;
 }
 
@@ -556,7 +574,8 @@ function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'e
     inTurn.map(({ entries }) => entries),
     files,
   );
-  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]! }));
+  const asNamedNow = readAsNamedNow(files);
+  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]!.map(asNamedNow) }));
   return { events: inOrder(told, exact.size > 0), exact };
 }
 
@@ -1386,6 +1405,7 @@ export function createInitialState(): ProjectedState {
     checkpoints: new Map(),
     agentRequests: new Map(),
     mergedFolders: [],
+    computers: [],
     counters: {
       round: 0,
       comment: 0,
@@ -1430,13 +1450,27 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
       state,
       [...takenBack].filter((id) => !decided.has(id)),
     );
+  state.computers = computersOf(events);
   return state;
 }
+
+/** The state of the paper in this folder, with which of its computers this one is. */
+export function readState(
+  root: string,
+  { events }: Pick<EventLogRead, 'events'> = readEvents(root),
+): ProjectedState {
+  const state = projectState(events);
+  const here = computerHere(root, state.computers);
+  if (here) state.here = here;
+  return state;
+}
+
+const OF_THE_FILE: ReadonlySet<string> = new Set(['writer.started', 'writer.named']);
 
 /** Whether this version knows an entry's type; a newer one may write others. */
 export function knowsEventType(type: string): boolean {
   // `review.*` are entries of an older kind, kept as evidence; `writer.*` are of a file itself.
-  return type in REDUCERS || type.startsWith('review.') || type === 'writer.started';
+  return type in REDUCERS || type.startsWith('review.') || OF_THE_FILE.has(type);
 }
 
 /** Comments and suggestions are counted together: a person's number 12 is one thing. */
@@ -1515,7 +1549,7 @@ function inFile(
   last: PalimtexEvent | undefined,
 ): PalimtexEvent[] {
   let before = last;
-  return entries.map(({ step, seen, type, at, actor, payload, origin }) => {
+  return entries.map(withoutComputer).map(({ step, seen, type, at, actor, payload, origin }) => {
     const seq = (before?.seq ?? 0) + 1;
     const withoutHash: Omit<PalimtexEvent, 'hash'> = {
       schemaVersion: SCHEMA_VERSION,
@@ -1582,8 +1616,9 @@ export function transact(
     root,
     () => {
       if (!opts.asItLies) mendOwnFiles(root);
-      const { events, files } = readEvents(root);
-      const state = projectState(events);
+      const log = readEvents(root);
+      const { events, files } = log;
+      const state = readState(root, log);
       const entryOf = (draft: EventDraft, at: string): Unwritten => ({
         type: draft.type,
         at,
@@ -1618,6 +1653,8 @@ export function transact(
         countOnFrom(state, writer.numbers, events);
         const drafts = fn(state, events);
         if (drafts.length === 0) return [];
+        const named =
+          drafts[0]!.type === 'writer.named' ? undefined : namedBefore(root, actor, files);
         const streamId = streamOfCode(writer.code);
         written = fileOfStream(streamId);
         before = files.find(({ name }) => name === written)?.entries ?? [];
@@ -1628,6 +1665,7 @@ export function transact(
         const dated = (time = now) => (at = time > at ? time : at);
         const entries = [
           ...(writer.isNew ? [startOfFile(writer, dated(drafts[0]!.at))] : []),
+          ...(named ? [entryOf({ type: 'writer.named', payload: { ...named } }, dated())] : []),
           ...drafts.map((draft) => entryOf(draft, dated(draft.at))),
         ].map((entry) => ({ ...entry, step: (step += 1) }));
         const seen = readSince(files, written, before);
@@ -1637,7 +1675,7 @@ export function transact(
         if (writer.isNew) noteWritten(root, writer, [], {});
         append(path.join(historyDir(root), ...written.split('/')), asLines(all));
         noteWritten(root, writer, [...before, ...all], numbersGiven(all, writer.code));
-        created = writer.isNew ? all.slice(1) : all;
+        created = all.slice(-drafts.length);
         before = [...before, ...all.slice(0, all.length - created.length)];
       }
 
@@ -1671,6 +1709,7 @@ function append(file: string, lines: string): void {
 export function withHistoryHeld<T>(root: string, actor: EventActor, fn: () => T): T {
   return withEventLock(root, () => {
     mendOwnFiles(root);
+    if (actor.kind === 'human') namedBefore(root, actor, readEvents(root).files);
     return fn();
   });
 }

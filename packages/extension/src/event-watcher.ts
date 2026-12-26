@@ -1,6 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type PalimtexEvent, type ProjectedState, projectState, readEvents } from '@palimtex/core';
+import {
+  type PalimtexEvent,
+  type ProjectedState,
+  readCurrentState,
+  readEvents,
+} from '@palimtex/core';
 
 export type EventTailListener = (newEvents: PalimtexEvent[], state: ProjectedState) => void;
 
@@ -76,7 +81,7 @@ export class EventLogTailer {
     for (const ev of events) {
       this.seen.add(keyOf(ev));
     }
-    const state = projectState(events);
+    const state = readCurrentState(this.projectRoot, { events });
 
     const palimtexDir = path.join(this.projectRoot, 'palimtex');
     if (!fs.existsSync(palimtexDir)) {
@@ -113,7 +118,7 @@ export class EventLogTailer {
       }
     }
     if (newEvents.length === 0) return undefined;
-    return { newEvents, state: projectState(events) };
+    return { newEvents, state: readCurrentState(this.projectRoot, { events }) };
   }
 
   poll(): PalimtexEvent[] {

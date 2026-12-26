@@ -32,6 +32,7 @@ import {
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import { withoutComputer } from '../../core/src/events/names.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
@@ -922,7 +923,7 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
       .events.filter((e) =>
         ['checkpoint.kept', 'checkpoint.renamed', 'checkpoint.deleted'].includes(e.type),
       )
-      .map((e) => e.actor);
+      .map((e) => withoutComputer(e.actor));
     expect(actors).toEqual([PERSON, PERSON, PERSON]);
   });
 });

@@ -21,6 +21,7 @@ import {
   uncheckedChanges,
   isEngineOption,
   LockError,
+  NameError,
   NotUtf8Error,
   OpError,
   assertUtf8Files,
@@ -687,6 +688,7 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof NotUtf8Error ||
     err instanceof LockError ||
     err instanceof EventLogError ||
+    err instanceof NameError ||
     err instanceof BuildCopyError ||
     err instanceof TextVersionError ||
     err instanceof CheckpointError ||
@@ -716,7 +718,9 @@ export function createProgram(): Command {
 
   const printEnvelope = (payload: unknown): void => {
     const pretty = Boolean(program.opts().pretty);
-    console.log(JSON.stringify(payload, null, pretty ? 2 : 0));
+    // Which computer an entry is of is for the program to go by, and says nothing to who reads this.
+    const told = (key: string, value: unknown) => (key === 'fromComputer' ? undefined : value);
+    console.log(JSON.stringify(payload, told, pretty ? 2 : 0));
   };
 
   /** What the numbers this command was given mean, and why it must not run because of one. */

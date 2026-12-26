@@ -3,7 +3,7 @@ import {
   type EventActor,
   type PalimtexEvent,
   type ProjectedState,
-  projectState,
+  readState,
   readEvents,
   unplacedEntry,
 } from '../events/index.js';
@@ -253,9 +253,9 @@ export function readCommentThreads(projectRoot: string): {
   state: ProjectedState;
   threads: Map<string, ThreadEntry[]>;
 } {
-  const { events } = readEvents(projectRoot);
-  const state = projectState(events);
-  return { state, threads: buildCommentThreads(events, state) };
+  const log = readEvents(projectRoot);
+  const state = readState(projectRoot, log);
+  return { state, threads: buildCommentThreads(log.events, state) };
 }
 
 /** One comment's thread (`palimtex comments thread`); undefined for an unknown comment. */

@@ -58,6 +58,7 @@ import {
   takeBackFromAgent,
   writePaperInstructions,
 } from '@palimtex/core';
+import { withoutComputer } from '../../src/events/names.js';
 import { type HistoryMode, asMadeBy01 } from './history.js';
 
 const FIXTURES = fileURLToPath(new URL('../../../../tests/fixtures', import.meta.url));
@@ -503,7 +504,9 @@ export interface Seen {
 export function seen(root: string, folder = ''): Seen {
   const state = readCurrentState(root);
   const at = (rel?: string) => (rel ? path.posix.join(folder, rel) : undefined);
-  const list = (items: Iterable<unknown>) => [...items].map((item) => JSON.stringify(item)).sort();
+  // Which computer a thing is of nobody sees, and a merged folder's are of none here.
+  const list = (items: Iterable<unknown>) =>
+    [...items].map((item) => JSON.stringify(withoutComputer(item))).sort();
   const commentWords = (id?: string) => (id ? (state.comments.get(id)?.body ?? `? ${id}`) : id);
   const change = (id?: string) =>
     id ? (state.revisions.get(id)?.explanation ?? `? ${id}`) : undefined;

@@ -53,6 +53,7 @@ import {
   verifyProject,
   updateCheckpointSettings,
 } from '@palimtex/core';
+import { withoutComputer } from '../../core/src/events/names.js';
 import { nth } from '../../core/test/support/numbers.js';
 import {
   type PdfCommentDraft,
@@ -4769,12 +4770,12 @@ describe('KF-D39 "--no-archive did the opposite of its help text … produced pa
       (build) => build.buildType === 'proposed',
     );
     expect(proposed).toHaveLength(1);
-    expect(getPdfBuildStatus(dir, proposed[0]!.buildId).builtBy).toEqual({
+    expect(withoutComputer(getPdfBuildStatus(dir, proposed[0]!.buildId).builtBy)).toEqual({
       kind: 'system',
       name: 'palimtex-vscode',
     });
     // The Original built outside VS Code keeps the CLI's name (guard).
-    expect(getPdfBuildStatus(dir, original.buildId!).builtBy).toEqual({
+    expect(withoutComputer(getPdfBuildStatus(dir, original.buildId!).builtBy)).toEqual({
       kind: 'system',
       name: 'palimtex-render',
     });

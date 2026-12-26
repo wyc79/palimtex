@@ -51,6 +51,7 @@ import {
   type RenderPdfOptions,
   type RenderPdfResult,
 } from '@palimtex/core';
+import { withoutComputer } from '../src/events/names.js';
 import { plain, plainIds } from './support/numbers.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -164,7 +165,7 @@ describe('checkpoints are event-logged (text versions A2, decision 1)', () => {
 
     const created = readEvents(dir).events.filter((event) => event.type === 'checkpoint.created');
     expect(created).toHaveLength(1);
-    expect(created[0]!.actor).toEqual(PERSON);
+    expect(withoutComputer(created[0]!.actor)).toEqual(PERSON);
 
     appendToSupplement(dir, 'A later sentence.');
     const second = addCheckpoint(dir, AGENT, { name: 'After edits' });

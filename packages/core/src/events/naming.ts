@@ -1,0 +1,76 @@
+import * as fs from 'node:fs';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { machineDataDir } from '../util/this-computer.js';
+import { type EventActor, readEvents, transact } from './index.js';
+import {
+  MAX_NAME_LENGTH,
+  NameError,
+  type NameProblem,
+  cleanName,
+  computerHere,
+  computersOf,
+  nameFile,
+  nameHere,
+  nameProblemIn,
+} from './names.js';
+import { noteNameOnlyHere } from './writer.js';
+
+/** What the person on this computer is called, and changing it (`names.ts` says how it is read). */
+
+/** Whether the name written under in this paper, or `name`, is another computer's here as well. */
+export const nameProblem = (root: string, name?: string): NameProblem | undefined =>
+  nameProblemIn(root, readEvents(root).files, name);
+
+function checked(name: string): string {
+  const clean = cleanName(name);
+  if (clean) return clean;
+  throw new NameError('NAME_INVALID', `A name has between 1 and ${MAX_NAME_LENGTH} characters.`);
+}
+
+/** The name for every paper from now on. What was written in a paper follows with `renameHere`. */
+export function setDisplayName(name: string): string {
+  const clean = checked(name);
+  fs.mkdirSync(machineDataDir(), { recursive: true });
+  writeFileAtomicSync(nameFile(), clean);
+  return clean;
+}
+
+/** A name for this paper only, as another computer has the usual one here. */
+export function chooseNameHere(root: string, name: string): string {
+  const clean = checked(name);
+  refuseTaken(root, clean);
+  noteNameOnlyHere(root, clean);
+  renameHere(root);
+  return clean;
+}
+
+/**
+ * The name for every paper, this one too, whatever was chosen for it before. Fails when another
+ * computer has it here: then nothing changes.
+ */
+export function changeDisplayName(root: string, name: string): string {
+  const clean = checked(name);
+  refuseTaken(root, clean);
+  setDisplayName(clean);
+  noteNameOnlyHere(root, undefined);
+  renameHere(root);
+  return clean;
+}
+
+function refuseTaken(root: string, name: string): void {
+  const problem = nameProblem(root, name);
+  if (problem?.isTaken) throw NameError.taken(problem);
+}
+
+/**
+ * Lets what was written here on this computer be read with the name it writes under now. Writes
+ * nothing where it wrote nothing yet, or has that name already.
+ */
+export function renameHere(root: string): void {
+  const name = nameHere(root);
+  const here = computerHere(root, computersOf(readEvents(root).files.flatMap((f) => f.entries)));
+  const was = here?.names.at(-1);
+  if (was === undefined || was === name) return;
+  const actor: EventActor = { kind: 'human', name };
+  transact(root, actor, () => [{ type: 'writer.named', payload: { name, was } }]);
+}

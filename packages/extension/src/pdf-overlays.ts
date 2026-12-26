@@ -15,6 +15,7 @@ import {
   isClosedComment,
   isDoneTodo,
   isHighlightComment,
+  isPersonHere,
   isTodoComment,
   offsetToOneBasedLineCol,
   picturesNamedIn,
@@ -33,9 +34,10 @@ import { decidedTogether } from './sidebar/model.js';
 export function pinWords(
   comment: Pick<Comment, 'author' | 'replies' | 'externalPdfProvenance'>,
   me?: string,
+  here?: ProjectedState['here'],
 ): Pick<PdfOverlayPin, 'mine' | 'replies'> {
   const mine = (actor: EventActor) =>
-    actor.kind === 'human' && actor.name === me ? { mine: true as const } : {};
+    me !== undefined && isPersonHere(here, actor, me) ? { mine: true as const } : {};
   const replies = comment.replies.map(({ actor, body }) => ({
     author: actor.name,
     text: body,
@@ -265,7 +267,7 @@ export async function resolvePdfOverlaysForState(
       candidateCount: comment.anchor.current.candidateCount,
       label: comment.body,
       author: comment.externalPdfProvenance?.externalAuthor ?? comment.author.name,
-      ...pinWords(comment, opts.me),
+      ...pinWords(comment, opts.me, opts.state.here),
       ...(relPath ? { relPath } : {}),
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),

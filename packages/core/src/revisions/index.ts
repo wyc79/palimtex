@@ -14,16 +14,18 @@ import {
 } from '../anchors/index.js';
 import {
   nextId,
-  projectState,
-  readEvents,
+  readState,
   transact,
   type EventActor,
   type EventDraft,
+  type EventLogRead,
   type ProjectedState,
   type RoundRecord,
 } from '../events/index.js';
+import { isPersonHere } from '../events/names.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
+  authorOf,
   checkWaitingIn,
   isActionableComment,
   isActiveRevision,
@@ -170,9 +172,8 @@ export class ReviewError extends Error {
   }
 }
 
-export function readCurrentState(root: string): ProjectedState {
-  const { events } = readEvents(root);
-  return projectState(events);
+export function readCurrentState(root: string, log?: Pick<EventLogRead, 'events'>): ProjectedState {
+  return readState(root, log);
 }
 
 export function startRound(
@@ -632,7 +633,11 @@ export function editComment(
     if (!reply) {
       throw new ReviewError('REPLY_NOT_FOUND', `Reply not found on ${commentId}: ${replyId}`);
     }
-    if (reply.actor.kind !== actor.kind || reply.actor.name !== actor.name) {
+    const isTheirs =
+      actor.kind === 'human'
+        ? isPersonHere(state.here, reply.actor, actor.name)
+        : reply.actor.kind === actor.kind && reply.actor.name === actor.name;
+    if (!isTheirs) {
       throw new ReviewError('NOT_YOUR_REPLY', `Only ${reply.actor.name} may edit this reply`);
     }
     return [{ type: 'comment.reply_edited', at, payload: { commentId, replyId, body } }];
@@ -1566,7 +1571,8 @@ function ownFromTheStart(state: ProjectedState, revisionId: string, name: string
   const chain = [revisionId];
   for (const id of chain) {
     const batch = state.batches.get(state.revisions.get(id)!.batchId);
-    if (batch?.provenance.author !== name || batch.origin.startsWith('agent_')) return false;
+    if (!batch || batch.origin.startsWith('agent_')) return false;
+    if (!isPersonHere(state.here, authorOf(batch), name)) return false;
     chain.push(
       ...all
         .filter(

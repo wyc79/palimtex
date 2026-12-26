@@ -120,6 +120,23 @@ export {
 } from './events/index.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
+  NameError,
+  displayName,
+  isPersonHere,
+  isSameName,
+  nameHere,
+  nameShownHere,
+  type HistoryComputer,
+  type NameProblem,
+} from './events/names.js';
+export {
+  changeDisplayName,
+  chooseNameHere,
+  nameProblem,
+  renameHere,
+  setDisplayName,
+} from './events/naming.js';
+export {
   AGENT_NOTES_DIR,
   AgentNotesError,
   MAX_INSTRUCTIONS_LENGTH,
