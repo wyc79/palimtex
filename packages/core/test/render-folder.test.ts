@@ -949,6 +949,65 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
       expect(readTidyReport(root)!.moved).toHaveLength(6);
     });
 
+    /** Nothing in this folder can be removed while `fn` runs, as when another program holds it. */
+    const whileLocked = <T>(dir: string, fn: () => T): T => {
+      fs.chmodSync(dir, 0o555);
+      try {
+        return fn();
+      } finally {
+        fs.chmodSync(dir, 0o755);
+      }
+    };
+
+    it('KF-D129 v22: stopped by a copy that cannot be deleted, what was moved and deleted until then is said, however often it stops', () => {
+      const root = makeProject((c) => {
+        c.renderDir = 'palimtex/rendered';
+      });
+      const recorded = publishOlderShape(root, 'canonical', '2026-11-30T18:37:11.000Z');
+      const from = recorded.artifacts.pdfRelPath!;
+      const copies = ['rendered_main', 'rendered_supplementary'].map((dir) => {
+        fs.mkdirSync(path.join(root, dir));
+        fs.copyFileSync(abs(root, from), path.join(root, dir, 'main.pdf'));
+        return { path: `${dir}/main.pdf`, what: 'copy', keptAt: archived(recorded) };
+      });
+      const moved = [{ from, to: archived(recorded), what: 'stored-pdf' }];
+      whileLocked(path.join(root, 'rendered_supplementary'), () => {
+        for (const run of ['first', 'again']) {
+          expect(() => applyProjectLayout(root, ACTOR), run).toThrow(/rendered_supplementary/);
+          expect(fs.existsSync(path.join(root, 'rendered_supplementary', 'main.pdf'))).toBe(true);
+          expect(readTidyReport(root), run).toMatchObject({ moved, deleted: [copies[0]] });
+          // Only what the run after it finds: not the report of the one before.
+          fs.rmSync(path.join(root, 'palimtex', 'state', 'last-tidying.json'));
+        }
+      });
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report).toMatchObject({ moved, deleted: copies, renderDir: 'rendered_pdfs' });
+    });
+
+    it('KF-D129 v23: stopped before anything went, there is no report', () => {
+      const { root, renderRoot } = olderProject();
+      // Copying fails: a file is where a folder for the set-aside ones has to be.
+      fs.writeFileSync(path.join(root, 'palimtex', 'build', 'legacy'), 'in the way\n');
+      const before = listFiles(renderRoot);
+      expect(() => applyProjectLayout(root, ACTOR)).toThrow();
+      expect(listFiles(renderRoot)).toEqual(before);
+      expect(readTidyReport(root)).toBeUndefined();
+    });
+
+    it('KF-D129 v24: run again after a stop, the working folders the stopped run deleted are in the report too', () => {
+      const { root } = olderProject();
+      const build = path.join(root, 'palimtex', 'build');
+      const named = (report?: TidyReport) =>
+        report?.deleted.map(({ path: rel }) => path.posix.basename(rel));
+      whileLocked(path.join(build, 'proposed', 'sections'), () => {
+        expect(() => applyProjectLayout(root, ACTOR)).toThrow(/proposed/);
+      });
+      expect(fs.readdirSync(build)).not.toContain('canonical');
+      expect(named(readTidyReport(root))).toEqual(['canonical']);
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(named(report)).toEqual(['canonical', 'proposed', 'redline', 'shadow-canonical']);
+    });
+
     it('KF-D129 v6: a report that cannot be kept does not stop the tidying, and one that cannot be read is none', () => {
       const { root } = olderProject();
       const kept = path.join(root, 'palimtex', 'state', 'last-tidying.json');

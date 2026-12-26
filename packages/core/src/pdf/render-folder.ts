@@ -494,7 +494,7 @@ export function finishCommittedRenderMoveLocked(
   const result = executeJournal(root, actor, journal);
   if (journal.kind !== 'move') {
     const report = startTidyReport(journal.toRenderDir);
-    reportJournal(report, journal, result);
+    reportJournal(report, root, journal, result);
     saveTidyReport(root, report);
   }
   return result;

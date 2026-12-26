@@ -1972,6 +1972,64 @@ describe('who starts a merge', () => {
     expect(readTidyReport(outer.root)).toEqual(report);
   });
 
+  /** Nothing can be done in or to this file or folder while `fn` runs. */
+  const whileLocked = <T>(file: string, mode: number, fn: () => T): T => {
+    const { mode: was } = fs.statSync(file);
+    fs.chmodSync(file, mode);
+    try {
+      return fn();
+    } finally {
+      fs.chmodSync(file, was);
+    }
+  };
+
+  it('KF-D129 v25: stopped by a copy that cannot be deleted after a folder was merged, the report has the merge and what was deleted', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    const buildId = publish(outer, 'canonical', '2026-11-20T12:00:00.000Z');
+    const keptAt = readCurrentState(outer.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
+    for (const dir of ['rendered_main', 'rendered_supplementary']) {
+      fs.mkdirSync(path.join(outer.root, dir));
+      fs.copyFileSync(path.join(outer.root, keptAt), path.join(outer.root, dir, 'main.pdf'));
+    }
+    whileLocked(path.join(outer.root, 'rendered_supplementary'), 0o555, () => {
+      expect(() => applyProjectLayout(outer.root, person('mira'))).toThrow(
+        /rendered_supplementary/,
+      );
+    });
+    expect(fs.existsSync(path.join(outer.root, 'rendered_main', 'main.pdf'))).toBe(false);
+    expect(readTidyReport(outer.root)).toMatchObject({
+      merged: [{ from: `${INNER}/palimtex` }],
+      deleted: [{ path: 'rendered_main/main.pdf', what: 'copy', keptAt }],
+    });
+  });
+
+  it('KF-D129 v26: the report has no path of this computer, whatever the system said was wrong', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    const kept = () =>
+      fs.readFileSync(path.join(outer.root, 'palimtex', 'state', 'last-tidying.json'), 'utf8');
+    const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
+    // Its history cannot be opened: why it was left names the file, by its place in the project.
+    fs.mkdirSync(day, { recursive: true });
+    const history = path.join(inner.root, 'palimtex', 'history', 'events.jsonl');
+    const { report } = whileLocked(history, 0o000, () =>
+      applyProjectLayout(outer.root, person('mira')),
+    );
+    expect(report!.left[0]!.reason).toContain(`'${INNER}/palimtex/history/events.jsonl'`);
+    expect(JSON.stringify(report)).not.toContain(outer.root);
+    expect(kept()).not.toContain(outer.root);
+
+    // Its last step fails: the folder cannot be taken from its place.
+    const unfinished = whileLocked(inner.root, 0o555, () =>
+      applyProjectLayout(outer.root, person('mira')),
+    ).report!.merged[0]!;
+    expect(unfinished).toMatchObject({ unfinished: true });
+    expect(unfinished.lines.at(-1)).toContain(`'${INNER}/palimtex' -> 'palimtex/merged-folders/`);
+    expect(kept()).toContain('The merge is not finished');
+    expect(kept()).not.toContain(outer.root);
+  });
+
   it('one that cannot be merged is no reason to tidy again and again', () => {
     const { outer, inner } = twoFolders();
     fs.writeFileSync(path.join(inner.root, 'palimtex', 'config.json'), '{');

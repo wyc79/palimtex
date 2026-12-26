@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   type EventActor,
@@ -43,6 +44,7 @@ import {
   type RenderMoveFile,
   type RenderMoveHooks,
   type RenderMoveJournal,
+  type RenderMoveResult,
   STALE_BUILD_DIRS,
   cancelRenderJournalLocked,
   describeFile,
@@ -669,7 +671,7 @@ function tidy(
       report.merged.push({
         from: `${folder.folder}/palimtex`,
         to: `${folder.setAside}/palimtex`,
-        lines: describeMergedFolder(folder),
+        lines: describeMergedFolder(folder).map((line) => withoutFullPaths(absRoot, line)),
         ...(folder.unfinished ? { unfinished: true } : {}),
       });
     }
@@ -678,10 +680,9 @@ function tidy(
     absRoot,
     () => {
       const unfinished = readJournal(absRoot);
-      const finished = finishCommittedRenderMoveLocked(absRoot, actor);
-      if (unfinished && finished && unfinished.kind !== 'move') {
-        reportJournal(report, unfinished, finished);
-      }
+      const finish = () => finishCommittedRenderMoveLocked(absRoot, actor);
+      if (unfinished && unfinished.kind !== 'move') noted(report, absRoot, unfinished, finish);
+      else finish();
       const pending = readJournal(absRoot);
       if (pending?.kind === 'move') {
         throw new Error(
@@ -692,7 +693,7 @@ function tidy(
       if (pending) cancelRenderJournalLocked(absRoot);
       const work = planLayout(absRoot);
       report.renderDir = work.plan.renderDir;
-      report.left.push(...leftAlone(work.plan, inner));
+      report.left.push(...leftAlone(absRoot, work.plan, inner));
       const result: ProjectLayoutResult = {
         renderDir: work.plan.renderDir,
         applied,
@@ -731,8 +732,9 @@ function tidy(
           removeFiles: work.removeFiles,
         };
         writeJournal(absRoot, journal);
-        const moved = executeJournal(absRoot, actor, journal, options.hooks);
-        reportJournal(report, journal, moved);
+        const moved = noted(report, absRoot, journal, () =>
+          executeJournal(absRoot, actor, journal, options.hooks),
+        );
         result.copiedFiles = moved.copiedFiles;
         result.bytes = moved.bytes;
         result.keptChangedSources = moved.keptChangedSources;
@@ -776,8 +778,38 @@ function tidy(
   );
 }
 
+/** Run a tidying's journal and note what it did, also when it stops while it deletes. */
+function noted<T extends RenderMoveResult | null>(
+  report: TidyReport,
+  absRoot: string,
+  journal: RenderMoveJournal,
+  run: () => T,
+): T {
+  try {
+    const result = run();
+    if (result) reportJournal(report, absRoot, journal, result);
+    return result;
+  } catch (error) {
+    // Before it is committed everything is still in its old place.
+    if (readJournal(absRoot)?.phase === 'committed') reportJournal(report, absRoot, journal);
+    throw error;
+  }
+}
+
+/**
+ * A text for the report, which goes wherever the project goes: what the system says is wrong names
+ * files by their full path on this computer.
+ */
+function withoutFullPaths(absRoot: string, text: string): string {
+  return text
+    .replaceAll(`${absRoot}${path.sep}`, '')
+    .replaceAll(`'${absRoot}'`, "'.'")
+    .replaceAll(`${os.homedir()}${path.sep}`, `~${path.sep}`);
+}
+
 /** What a tidying leaves where it is, and why. */
 function leftAlone(
+  absRoot: string,
   plan: ProjectLayoutPlan,
   inner: Pick<ConsolidateResult, 'merged' | 'refused'>,
 ): TidyReport['left'] {
@@ -797,7 +829,7 @@ function leftAlone(
     ...[...reasons].map(([rel, reason]) => ({
       path: rel,
       why: 'inner-folder' as const,
-      ...(reason ? { reason } : {}),
+      ...(reason ? { reason: withoutFullPaths(absRoot, reason) } : {}),
     })),
   ];
 }

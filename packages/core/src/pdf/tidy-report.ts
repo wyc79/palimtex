@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { LEGACY_FILES_DIR, NOTES_BACKUPS_DIR } from '../project/layout.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { fromProjectRel } from '../util/paths.js';
 import type { PdfBuildType } from './builds.js';
 import type { RenderMoveJournal, RenderMoveResult } from './render-folder.js';
 
@@ -90,24 +91,29 @@ export function hasTidied(report: TidyReport): boolean {
   );
 }
 
-/** Add what a finished tidying journal moved and removed. */
+/**
+ * Add what a tidying journal moved and removed. Without `result` it stopped while it deleted: then
+ * only what is gone from its old place.
+ */
 export function reportJournal(
   report: TidyReport,
+  root: string,
   journal: RenderMoveJournal,
-  result: RenderMoveResult,
+  result?: RenderMoveResult,
 ): void {
+  const isDone = (rel: string) => Boolean(result) || !fs.existsSync(fromProjectRel(root, rel));
   report.renderDir = journal.toRenderDir;
   if (journal.setsRenderDir && journal.fromRenderDir) {
     report.formerRenderDir = journal.fromRenderDir;
   }
-  const changed = new Set(result.keptChangedSources);
+  const changed = new Set(result?.keptChangedSources);
   for (const { from, to } of journal.files) {
     if (changed.has(from)) report.left.push({ path: from, why: 'changed', copy: to });
-    else report.moved.push({ from, to, what: whatMoved(to) });
+    else if (isDone(from)) report.moved.push({ from, to, what: whatMoved(to) });
   }
   for (const { path: rel, keptAt } of journal.removeFiles ?? []) {
     if (changed.has(rel)) report.left.push({ path: rel, why: 'changed' });
-    else {
+    else if (isDone(rel)) {
       report.deleted.push({
         path: rel,
         what: rel.endsWith('.pdf') ? 'copy' : 'synctex',
@@ -115,10 +121,11 @@ export function reportJournal(
       });
     }
   }
-  for (const dir of result.removedStaleDirs) {
+  // Not `removedStaleDirs`: a run that stopped before this one may have removed some of them.
+  for (const dir of journal.staleDirs.filter(isDone)) {
     report.deleted.push({ path: dir, what: 'build-folder' });
   }
-  report.emptyFolders.push(...result.removedEmptyDirs);
+  report.emptyFolders.push(...(result?.removedEmptyDirs ?? []));
 }
 
 function whatMoved(to: string): TidiedMove['what'] {

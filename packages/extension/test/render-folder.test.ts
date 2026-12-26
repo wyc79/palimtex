@@ -421,6 +421,28 @@ describe('KF-D129 tidying does not say where the files went', () => {
       expect(ui.tidied).toMatchObject([{ report: { moved: [{ from: older }] } }]),
     );
 
+    // Stopped by a copy that cannot be deleted, what went before it is on the page as well.
+    const stopped = olderShape();
+    const locked = path.join(stopped.root, 'rendered_supplementary');
+    fs.mkdirSync(locked);
+    fs.copyFileSync(path.join(stopped.root, older), path.join(locked, 'main.pdf'));
+    fs.chmodSync(locked, 0o555);
+    ui.answers.length = 0;
+    ui.answers.push('Tidy', 'Show What Moved');
+    try {
+      expect(await tidyProjectFolders(stopped.root, ACTOR)).toBe(false);
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+    expect(ui.messages.at(-1)).toMatchObject({ level: 'error', items: ['Show What Moved'] });
+    await vi.waitFor(() =>
+      expect(ui.tidied[1]).toMatchObject({
+        root: stopped.root,
+        report: { moved: [{ from: older }] },
+      }),
+    );
+    ui.tidied.pop();
+
     // One that stops before anything was moved has nothing to show, and does not offer the last one.
     const other = olderShape();
     const last = path.join(other.root, 'palimtex', 'state', 'last-tidying.json');
