@@ -141,6 +141,7 @@ export {
   type PaperNote,
 } from './project/agent-notes.js';
 export {
+  BIB_PDFS_DIR,
   LAYOUT_TIDY_VALUES,
   LEGACY_FILES_DIR,
   OLDER_DEFAULT_RENDER_DIR,
@@ -919,3 +920,29 @@ export {
   type ParsedCitationCommand,
   type ParsedReferenceCommand,
 } from './latex/index.js';
+export {
+  ReferencePdfError,
+  checkCitedQuote,
+  confirmReference,
+  createCommentQuoting,
+  lookForReferences,
+  makeBibPdfsFolder,
+  readReferencePages,
+  referencesAsLastSeen,
+  searchReference,
+  setSharedReferenceFolders,
+  sharedReferenceFolders,
+  type CitedQuote,
+  type LookForReferencesOptions,
+  type ReferenceMatches,
+  type ReferencePages,
+  type ReferencePdfErrorCode,
+} from './references/index.js';
+export {
+  REFERENCE_STATES,
+  type ReferenceFolder,
+  type ReferenceList,
+  type ReferencePdfName,
+  type ReferenceRow,
+  type ReferenceState,
+} from './references/states.js';

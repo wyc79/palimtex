@@ -5,6 +5,7 @@ import { diffLines } from 'diff';
 import { type EventActor, type EventDraft, nextId, transact } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { PROJECT_SKIP_DIRS } from '../project/index.js';
+import { BIB_PDFS_DIR } from '../project/layout.js';
 import { findIncludeGraphics, graphicsTargetMatches } from '../latex/index.js';
 import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import { isCloudSyncedPath } from '../project/scratch.js';
@@ -497,7 +498,8 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   }
 
   for (const [rel, prev] of Object.entries(baseline.manifest)) {
-    if (!currentSet.has(rel)) {
+    // Copied into a session by an earlier version, and not looked at now: not deleted.
+    if (!currentSet.has(rel) && !rel.split('/').includes(BIB_PDFS_DIR)) {
       if (prev.binary) deletedBinary.push(rel);
       else deletedText.push(rel);
     }

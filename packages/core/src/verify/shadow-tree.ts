@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { PROJECT_SKIP_DIRS } from '../project/index.js';
+import { BIB_PDFS_DIR } from '../project/layout.js';
 import { isBackupLikeDir } from '../project/roots.js';
 import { toPosix } from '../util/paths.js';
 
@@ -39,7 +40,7 @@ export function isTexIntermediateFile(fileName: string): boolean {
 const CLOUD_PLACEHOLDER_ERROR_CODES = new Set(['ECANCELED', 'EDEADLK']);
 
 /** PalimTeX's own store and tool folders: left out without mention. */
-const TOOL_DIRS = new Set(['palimtex', '.git', 'node_modules']);
+const TOOL_DIRS = new Set(['palimtex', '.git', 'node_modules', BIB_PDFS_DIR]);
 
 /** How long one file may go without any data copied before the build stops. */
 export const DEFAULT_COPY_STALL_MS = 30_000;
@@ -90,8 +91,8 @@ export interface ShadowTreeListing {
 }
 
 /**
- * Whether the build copies a folder: never PalimTeX's store or tool folders, the project's own
- * render and output folders (left out without a word: PalimTeX's output), backup-like folders
+ * Whether the build copies a folder: never PalimTeX's store or tool folders, the cited papers'
+ * PDFs, the project's own render and output folders (left out without a word), backup-like folders
  * (`backup_v3`, `old`, `archive`, …) or older render output folders (named in `skippedDirs`).
  * Everything else is kept, since figures may be PDFs and classes or styles may sit in subfolders.
  */
