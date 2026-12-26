@@ -2,8 +2,9 @@
  * PDF View Replace on the displayed build: the host resolves a selection, then proposes exactly
  * one suggestion for it, or refuses with its own message when the selection, the build or the
  * file changed since. Then Ask on the same selections, which the desktop app's Agent tab gets.
- * SyncTeX is stood in for (the selected text found once in the source); everything else,
- * including the replacement check, is the real code. Invented content only.
+ * SyncTeX is stood in for (the selected text found once in the source, or, for Ask, the line it
+ * names, with core's own matching from there); everything else, including the replacement check,
+ * is the real code. Invented content only.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -23,7 +24,11 @@ import {
 import type { PdfHostToWebviewMessage } from '@palimtex/webview-pdf';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
-const synctex = vi.hoisted(() => ({ relPath: 'main.tex' }));
+const synctex = vi.hoisted(() => ({
+  relPath: 'main.tex',
+  /** The line SyncTeX names, for core to match the words from. */
+  line: undefined as number | undefined,
+}));
 
 vi.mock('@palimtex/core', async (importOriginal) => {
   const core = await importOriginal<typeof import('@palimtex/core')>();
@@ -32,6 +37,12 @@ vi.mock('@palimtex/core', async (importOriginal) => {
   return {
     ...core,
     anchorPdfSelectionToSource: (opts: AnchorPdfSelectionOptions) => {
+      const { line } = synctex;
+      if (line !== undefined) {
+        const inputPath = nodePath.join(opts.projectRoot, synctex.relPath);
+        const synctexEdit = () => ({ inputPath, line, column: 0 });
+        return core.anchorPdfSelectionToSource({ ...opts, synctexEdit });
+      }
       const text = nodeFs.readFileSync(nodePath.join(opts.projectRoot, synctex.relPath), 'utf8');
       const from = opts.selectedText ? text.indexOf(opts.selectedText) : -1;
       if (from < 0) return core.anchorPdfSelectionToSource(opts);
@@ -68,7 +79,10 @@ const SENTENCE = 'Tide pools hold an invented phrase about shells.';
 const tempDirs: string[] = [];
 const managers: PalimtexPdfViewManager[] = [];
 
-function makeProject(relPath: string): { root: string; build: PdfBuildRecord } {
+function makeProject(
+  relPath: string,
+  text = `${SENTENCE}\n`,
+): { root: string; build: PdfBuildRecord } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pdf-replace-'));
   tempDirs.push(root);
   const input = relPath === 'main.tex' ? '' : `\\input{${relPath.replace(/\.tex$/, '')}}\n`;
@@ -78,7 +92,7 @@ function makeProject(relPath: string): { root: string; build: PdfBuildRecord } {
   );
   if (relPath !== 'main.tex') {
     fs.mkdirSync(path.dirname(path.join(root, relPath)), { recursive: true });
-    fs.writeFileSync(path.join(root, relPath), `${SENTENCE}\n`);
+    fs.writeFileSync(path.join(root, relPath), text);
   }
   initProject(root, { rootTex: 'main.tex' });
   synctex.relPath = relPath;
@@ -168,7 +182,10 @@ async function openPanel(root: string, build: PdfBuildRecord) {
 
 const revisions = (root: string) => [...readCurrentState(root).revisions.values()];
 
-beforeEach(resetVscodeState);
+beforeEach(() => {
+  resetVscodeState();
+  synctex.line = undefined;
+});
 
 afterEach(() => {
   for (const panel of vscodeState.panels) panel.dispose();
@@ -320,12 +337,12 @@ describe('Ask on words in PDF View', () => {
     return asked;
   }
   type Panel = Awaited<ReturnType<typeof openPanel>>['panel'];
-  const ask = (panel: Panel, selectedText: string, question?: string) =>
+  const ask = (panel: Panel, selectedText: string, question?: string, isRegionSelection = false) =>
     panel.send({
       type: 'pdf.ask',
       page: 1,
       rects: [{ x: 72, y: 100, w: 120, h: 12 }],
-      isRegionSelection: false,
+      isRegionSelection,
       selectedText,
       ...(question ? { question } : {}),
     });
@@ -366,6 +383,63 @@ describe('Ask on words in PDF View', () => {
     expect(records()).toEqual(before);
   });
 
+  it('gives words the file does not have just so as the page has them, and says so', async () => {
+    const TABLE = [
+      '\\begin{table}',
+      '\\caption{Kettles tried.}',
+      '\\begin{tabular}{lr}',
+      'Copper kettle & 12 \\\\',
+      'Iron kettle & 9 \\\\',
+      '\\end{tabular}',
+      '\\end{table}',
+    ];
+    const text = [
+      '\\section{Kettles}',
+      '',
+      'The copper kettle boiled in twelve minutes and the iron kettle boiled in nine minutes on the same stove.',
+      'A \\emph{clay} kettle never boiled at all that day.',
+      '',
+      ...TABLE,
+      '',
+    ].join('\n');
+    const { root, build } = makeProject('sections/part.tex', text);
+    const { panel } = await openPanel(root, build);
+    const asked = agentTab() as { passage: Record<string, unknown> }[];
+    const passageAt = async (line: number, words: string, isBox = false) => {
+      synctex.line = line;
+      await ask(panel, words, undefined, isBox);
+      expect(vscodeState.errors).toEqual([]);
+      return asked.at(-1)!.passage;
+    };
+    const inKettles = { file: 'sections/part.tex', section: 'Kettles', page: 1 };
+
+    // On a PDF with a suggestion in it: nine minutes in the file, still.
+    const suggested =
+      'The copper kettle boiled in twelve minutes and the iron kettle boiled in fourteen minutes on the same stove';
+    expect(await passageAt(3, suggested)).toEqual({
+      ...inKettles,
+      words: suggested,
+      quote: suggested,
+      line: 3,
+      asOnPage: true,
+    });
+    // A box drawn round one row, which stands for the whole table in the file.
+    expect(await passageAt(10, 'Iron kettle 9', true)).toEqual({
+      ...inKettles,
+      words: 'Iron kettle 9',
+      quote: 'Iron kettle 9',
+      line: 6,
+      asOnPage: true,
+    });
+    // The very words, however they are set, are still the file's.
+    expect(await passageAt(4, 'A clay kettle never boiled')).toEqual({
+      ...inKettles,
+      words: 'A clay kettle never boiled',
+      quote: 'A \\emph{clay} kettle never boiled',
+      line: 4,
+    });
+  });
+
   it('gives words found in no file as the page has them', async () => {
     const { root, build } = makeProject('main.tex');
     const { panel } = await openPanel(root, build);
@@ -375,7 +449,12 @@ describe('Ask on words in PDF View', () => {
     expect(asked).toEqual([
       {
         projectRoot: root,
-        passage: { words: 'words of a suggestion', quote: 'words of a suggestion', page: 1 },
+        passage: {
+          words: 'words of a suggestion',
+          quote: 'words of a suggestion',
+          page: 1,
+          asOnPage: true,
+        },
         question: undefined,
       },
     ]);

@@ -52,6 +52,15 @@ function blockText(node: PMNode): string {
 
 const isStruck = (node: PMNode) => node.marks.some((mark) => mark.type.name === 'pending_delete');
 
+/** Whether a suggestion puts in or strikes some of `content`. */
+export function hasSuggestion(content: Fragment): boolean {
+  let found = false;
+  content.descendants((node) => {
+    found ||= node.marks.some(({ type }) => type.name.startsWith('pending_'));
+  });
+  return found;
+}
+
 /**
  * `content` as words of a paper and no suggestion: without those a suggestion strikes, unless
  * there are no others.

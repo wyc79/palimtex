@@ -215,20 +215,26 @@ export function setUpAgent(
   return service;
 }
 
+/** Its beginning, not cut in the middle of a word where there are spaces between them. */
+function withinLimit(text: string): string {
+  if (text.length <= PASSAGE_LIMIT) return text;
+  const end = text.slice(0, PASSAGE_LIMIT + 1).search(/\s\S{0,40}$/);
+  return text.slice(0, end < 0 ? PASSAGE_LIMIT : end);
+}
+
 /** A passage as it is attached: no longer than the agent reads at once, its file as its tools name it. */
 export function attachedPassage(
   root: string,
   projectRoot: string,
-  { file, line, quote, words, ...passage }: AgentPassage,
+  { file, line, quote, shown, words, ...passage }: AgentPassage,
 ): AgentPassage {
   const relPath = file && toPosix(path.relative(root, path.join(projectRoot, file)));
-  const cut = quote.length > PASSAGE_LIMIT;
-  // Not in the middle of a word, where there are spaces between them.
-  const end = cut ? quote.slice(0, PASSAGE_LIMIT + 1).search(/\s\S{0,40}$/) : quote.length;
+  const cut = Math.max(quote.length, shown?.length ?? 0) > PASSAGE_LIMIT;
   return {
     ...passage,
     words: short(words, PASSAGE_WORDS),
-    quote: quote.slice(0, end < 0 ? PASSAGE_LIMIT : end),
+    quote: withinLimit(quote),
+    ...(shown ? { shown: withinLimit(shown) } : {}),
     ...(relPath && !relPath.startsWith('..') ? { file: relPath, line } : {}),
     ...(cut ? { cut } : {}),
   };

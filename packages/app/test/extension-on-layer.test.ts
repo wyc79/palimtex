@@ -596,6 +596,12 @@ describe('the extension on the app layer', () => {
       expect(records()).toEqual(before);
       expect(readUnsentAgentItems(folder)).toEqual(unsent);
 
+      // With a suggestion among them, the words as they are shown go along, however many.
+      const shown = `${'edited '.repeat(60)}proposals from canonical source files`;
+      const [suggested] = await ask(saved, { words: shown, suggested: true });
+      expect(suggested).toMatchObject({ quote, shown });
+      expect(suggested.words.length).toBeLessThan(shown.length);
+
       // Typed and not saved: the words are where the person sees them, and it is said.
       const edit = new WorkspaceEdit();
       edit.insert(view.uri, new Position(0, 0), 'One more line.\n\n');

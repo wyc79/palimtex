@@ -71,7 +71,7 @@ import {
   toggleItalicCommand,
   toggleUnderlineCommand,
 } from './editing.js';
-import { copiedText, createClipboardPlugin } from './copied-text.js';
+import { copiedText, createClipboardPlugin, hasSuggestion } from './copied-text.js';
 import { makeUpdateFigureOp } from './figures.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
 import { chosenAfter, litDecorations } from './lit.js';
@@ -1328,8 +1328,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     packages: { packages: [], citationPackage: 'standard', citationStyle: 'numeric' },
   };
   let currentSelection: ResolvedSelectionRange | null = null;
-  /** The selected words as they read, for Ask. */
+  /** The selected words as they read, for Ask, and whether a suggestion is among them. */
   let currentWords = '';
+  let currentSuggested = false;
   let activeCommentId: string | null = null;
   let previewCommentRange: PreviewCommentRange | null = null;
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
@@ -2813,6 +2814,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       blockId: range.blockId,
     };
     currentWords = range.words ?? range.exactText;
+    currentSuggested = false;
     if (viewReady) {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     }
@@ -2853,7 +2855,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const opening = selectionChanged || !docBoxShown();
     if (opening && docBoxShown()) hidePopover();
     currentSelection = resolved;
-    currentWords = copiedText(sel.content().content, getCitationDisplayLabel) || resolved.exactText;
+    const { content } = sel.content();
+    currentWords = copiedText(content, getCitationDisplayLabel) || resolved.exactText;
+    currentSuggested = hasSuggestion(content);
     if (selectionChanged && savingComment) {
       // The box was saving another selection: its save goes on, and this box starts fresh.
       setCommentSaving(null);
@@ -3147,6 +3151,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       from: currentSelection.from,
       quote: currentSelection.exactText,
       words: currentWords,
+      ...(currentSuggested ? { suggested: true } : {}),
       ...(question ? { question } : {}),
     });
     // What was typed goes along into the message: it is no comment's draft any more.

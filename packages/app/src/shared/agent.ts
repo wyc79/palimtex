@@ -93,15 +93,19 @@ export type AgentRequestChat = 'current' | 'new';
 export interface AgentPassage {
   /** As the person saw them, shortened. */
   words: string;
-  /** As the file has them, in LaTeX; as the page does where they were found in no file. */
+  /** As the file has them, in LaTeX. */
   quote: string;
+  /** `quote` is as the PDF page has them: the file was not found to say just that. */
+  asOnPage?: boolean;
+  /** All of them as they were shown, where a suggestion among them makes that not the file's. */
+  shown?: string;
   /** From the paper's folder. */
   file?: string;
   line?: number;
   /** The PDF's, for words selected there. */
   page?: number;
   section?: string;
-  /** They selected more than `PASSAGE_LIMIT`: `quote` is its beginning. */
+  /** They selected more than `PASSAGE_LIMIT`: `quote` or `shown` is its beginning. */
   cut?: boolean;
   /** The file has changes that are not saved. */
   unsaved?: boolean;

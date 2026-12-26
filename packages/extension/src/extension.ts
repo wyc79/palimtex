@@ -993,6 +993,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             await askAgentAbout(projectRoot, {
               words: msg.words,
               quote: msg.quote,
+              suggested: msg.suggested,
               place: {
                 relPath: msg.relPath,
                 from: msg.from,

@@ -146,13 +146,27 @@ export function messagePrompt(
 }
 
 /** A passage in the form a comment's comes in (the CLI's `requests show`), with its section. */
-function passageForAgent({ file, line, page, section, quote, cut, unsaved }: AgentPassage): string {
+function passageForAgent(passage: AgentPassage): string {
+  const { file, line, page, section, quote, asOnPage, shown, cut, unsaved } = passage;
   return JSON.stringify({
     file,
     line,
     page,
     section,
     quote,
+    ...(asOnPage
+      ? {
+          on_page:
+            'quote is what the PDF page shows, which the person asks about. The file can say something else there: the PDF can have a suggestion in it that waits in Review, or be older than the file.',
+        }
+      : {}),
+    ...(shown
+      ? {
+          shown,
+          suggestion:
+            'shown is what the person sees and asks about: the quote with a suggestion in it that waits in Review (open_items lists it), not accepted yet.',
+        }
+      : {}),
     ...(cut ? { cut: 'The person selected more than this: it is only the beginning.' } : {}),
     ...(unsaved
       ? { unsaved: 'The file has changes that are not saved: read_file gives it as last saved.' }

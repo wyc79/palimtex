@@ -2201,14 +2201,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               relPath && from !== undefined && status !== 'ambiguous'
                 ? { relPath, from }
                 : undefined;
-            // Found with only the words around them (KF D51), they go as the page has them.
+            // Only a match of every word is what was selected. Less is found where the PDF has a
+            // suggestion in it, or for a box, which stands for its whole table: as the page has it.
             const inFile =
-              place && to !== undefined && confidence >= 0.8
+              place && to !== undefined && confidence === 1
                 ? (await this.sourceText(entry.projectRoot, place.relPath))?.slice(from, to)
                 : undefined;
             await askAgentAbout(entry.projectRoot, {
               words: msg.selectedText,
-              quote: inFile || msg.selectedText,
+              ...(inFile ? { quote: inFile } : {}),
               ...(place ? { place } : {}),
               page: msg.page,
               question: msg.question,

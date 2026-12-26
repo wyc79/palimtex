@@ -31,21 +31,24 @@
         '\\end{figure}',
         '',
       ].join('\n');
-      window.postMessage(
-        {
-          type: 'document.load',
-          relPath: 'sections/results.tex',
-          text,
-          baseSha256: 'x',
-          mode: 'suggesting',
-          viewMode: 'redline',
-          outline: [],
-          comments: [],
-          revisions: [],
-        },
-        '*',
-      );
-      await wait(600);
+      const load = async (revisions = []) => {
+        window.postMessage(
+          {
+            type: 'document.load',
+            relPath: 'sections/results.tex',
+            text,
+            baseSha256: 'x',
+            mode: 'suggesting',
+            viewMode: 'redline',
+            outline: [],
+            comments: [],
+            revisions,
+          },
+          '*',
+        );
+        await wait(600);
+      };
+      await load();
       const editor = document.querySelector('.ProseMirror');
       const popover = document.querySelector('.palimtex-popover');
       const field = popover.querySelector('textarea');
@@ -95,6 +98,7 @@
         check(asked.quote === quote, asked.quote);
         check(asked.words === 'shortened the slowest station', asked.words);
         check(asked.question === undefined, asked.question);
+        check(!asked.suggested, 'a suggestion where there is none');
       });
 
       scenario('Ask v2: a selection over paragraphs goes whole', async () => {
@@ -127,6 +131,53 @@
         check(asked.words === 'Figure: plots/stations', asked.words);
         check(asked.quote.includes('\\includegraphics{plots/stations}'), asked.quote);
       });
+
+      scenario(
+        'Ask v9: with a suggestion among the words, says that they are not the file’s',
+        async () => {
+          const [removed, put] = ['are reported', 'by station are listed'];
+          const from = text.indexOf(removed);
+          const op = {
+            opId: 'op1',
+            relPath: 'sections/results.tex',
+            kind: 'replace',
+            from,
+            to: from + removed.length,
+            expectedOriginal: removed,
+            replacement: put,
+            baseSha256: 'x',
+            contextPrefix: '',
+            contextSuffix: '',
+          };
+          const revision = {
+            revisionId: 'REV-001',
+            batchId: 'BATCH-001',
+            commentIds: [],
+            dependsOnRevisionIds: [],
+            sourceOps: [op],
+            assetOps: [],
+            status: 'pending',
+            explanation: 'By station too',
+            citedHistoryIds: [],
+            verificationFindings: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          };
+          await load([revision]);
+          await select('Error rates', 'supplement');
+          const asked = await pressAsk();
+          const shown = 'Error rates by shift by station are listed in the supplement';
+          check(asked.words === shown, asked.words);
+          check(asked.quote === 'Error rates by shift are reported in the supplement', asked.quote);
+          check(asked.suggested === true, 'the suggestion is not said');
+
+          // Beside a suggestion and not of it, the words are the file's.
+          await select('Error rates', 'by shift');
+          const beside = await pressAsk();
+          check(beside.words === beside.quote && !beside.suggested, JSON.stringify(beside));
+          await load();
+        },
+      );
 
       await finish();
     </script>

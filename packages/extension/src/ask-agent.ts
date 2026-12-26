@@ -16,8 +16,10 @@ const APP_ASK_ABOUT = 'palimtex.app.askAbout';
 export interface AskedPassage {
   /** The words as the person sees them. */
   words: string;
-  /** The same as the file has them; as the page does where they were found in no file. */
-  quote: string;
+  /** The same as the file has them; none where it was not found to have just these words. */
+  quote?: string;
+  /** A suggestion puts in or strikes some of them: the file does not say what is shown. */
+  suggested?: boolean;
   /** Where they are; `text` is what the view shows of that file, when it can differ from the disk. */
   place?: { relPath: string; from: number; text?: string };
   page?: number;
@@ -28,10 +30,16 @@ export interface AskedPassage {
 /** Open the Agent tab with the passage attached, its file, line and section named as a comment's. */
 export async function askAgentAbout(
   projectRoot: string,
-  { words, quote, place, page, question }: AskedPassage,
+  { words, quote, suggested, place, page, question }: AskedPassage,
 ): Promise<void> {
   const root = path.resolve(projectRoot);
-  const passage = { words, quote, ...(place ? await describePlace(root, place) : {}), page };
+  const passage = {
+    words,
+    ...(quote === undefined ? { quote: words, asOnPage: true } : { quote }),
+    ...(suggested ? { shown: words } : {}),
+    ...(place ? await describePlace(root, place) : {}),
+    page,
+  };
   await vscode.commands.executeCommand(APP_ASK_ABOUT, { projectRoot: root, passage, question });
 }
 

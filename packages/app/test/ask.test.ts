@@ -176,6 +176,21 @@ describe('a passage in the message box', () => {
     expect(sent()).toEqual([]);
   });
 
+  it('says when the words are the page’s, or have a suggestion among them, and not the file’s', () => {
+    const { view, body } = agentTab();
+    const lines = () => {
+      draw();
+      return body.querySelectorAll('.agent-passage-line').map((line) => line.textContent);
+    };
+    view.attach({ words: 'Nine kettles.', quote: 'Nine kettles.', page: 2, asOnPage: true });
+    expect(lines()).toEqual(['Page 2', 'As on the PDF page; the file’s text can differ.']);
+    view.attach({ ...PASSAGE, words: 'Nine kettles boiled.', shown: 'Nine kettles boiled.' });
+    expect(lines()).toEqual([
+      'sections/introduction.tex, line 4',
+      'A suggestion among these words is not accepted yet.',
+    ]);
+  });
+
   it('with nobody signed in it is there with the way to sign in, and in the box once somebody has', () => {
     const missing = { why: 'signedOut' as const, text: 'No agent is set up yet.' };
     const { view, part, button } = agentTab(state({ missing }));
@@ -274,6 +289,29 @@ describe('a passage as the agent gets it', () => {
     });
   });
 
+  it('gets what the person sees where the file says something else, and is told which is which', async () => {
+    pi.say(fauxAssistantMessage('Nine, once accepted.'), fauxAssistantMessage('Nine.'));
+    const shown = 'Nine kettles boiled in 3 minutes.';
+    service.send('Is this right?', undefined, { ...PASSAGE, words: shown, shown });
+    await settled(service);
+    expect(given(asked())).toMatchObject({
+      quote: PASSAGE.quote,
+      shown,
+      suggestion: expect.stringMatching(
+        /shown is what the person sees.*not accepted yet/,
+      ) as string,
+    });
+
+    service.send('And this?', undefined, { ...PASSAGE, quote: shown, page: 2, asOnPage: true });
+    await settled(service);
+    const onPage = given(asked());
+    expect(onPage).toMatchObject({
+      quote: shown,
+      on_page: expect.stringContaining('The file can say something else there') as string,
+    });
+    expect(onPage).not.toHaveProperty('shown');
+  });
+
   it('waits with its question over a restart', async () => {
     pi = scriptedPi({ dataDir: `${paper}-data`, signedIn: false });
     service.dispose();
@@ -336,6 +374,10 @@ describe('a passage as it is attached', () => {
       quote: `水 ${'水'.repeat(PASSAGE_LIMIT)}`,
     });
     expect(unspaced.quote).toHaveLength(PASSAGE_LIMIT);
+    // What is shown of a suggestion counts too.
+    const suggested = attachedPassage(root, root, { words: long, quote: 'Kettles.', shown: long });
+    expect(suggested).toMatchObject({ quote: 'Kettles.', cut: true });
+    expect(suggested.shown!.length).toBeLessThanOrEqual(PASSAGE_LIMIT);
   });
 
   it('names its file from the folder the agent works in, and none outside it', () => {

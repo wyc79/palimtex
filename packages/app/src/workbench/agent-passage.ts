@@ -17,8 +17,10 @@ export function passagePlace({ file, line, page }: AgentPassage): string {
 }
 
 /** What is not as the person might take it to be. */
-export function passageNotes({ cut, unsaved }: AgentPassage): string[] {
+export function passageNotes({ asOnPage, shown, cut, unsaved }: AgentPassage): string[] {
   return [
+    ...(asOnPage ? ['As on the PDF page; the file’s text can differ.'] : []),
+    ...(shown ? ['A suggestion among these words is not accepted yet.'] : []),
     ...(cut
       ? [
           `Too long to attach whole: the first ${PASSAGE_LIMIT.toLocaleString('en-US')} characters are.`,
