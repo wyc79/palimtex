@@ -232,6 +232,21 @@ function cursorInBlank(
   return place;
 }
 
+/**
+ * Where the last of `changes` ends in the text they make: the cursor is put there. Letters typed at
+ * the end of a line can take the place of the space there and give the line its break again: the
+ * cursor is after the letters, not on the next line.
+ */
+export function endOfChanges(changes: readonly TextChange[]): number {
+  let [end, grown] = [0, 0];
+  for (const { from, removed, inserted } of changes) {
+    const lineEnd = /^[ \t]+$/.test(removed) ? /(?<=\S)\r?\n$/.exec(inserted)?.[0] : undefined;
+    end = from + grown + inserted.length - (lineEnd?.length ?? 0);
+    grown += inserted.length - removed.length;
+  }
+  return end;
+}
+
 /** A change taken or brought back: what it made of the text, and the cursor's place in that. */
 export interface CursorMoved {
   changes: readonly TextChange[];

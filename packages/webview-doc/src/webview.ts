@@ -121,6 +121,7 @@ import {
   blocksAfter,
   changesMade,
   drawnAnew,
+  endOfChanges,
   placesAfter,
   textOfPage,
 } from './redrawn.js';
@@ -161,16 +162,6 @@ const NOT_SAVED =
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
 const STAYS = ' Until then this stays in Suggesting.';
-
-/** Where the last of `changes` ends in the text they make: the cursor is put there. */
-const endOfChanges = (changes: readonly TextChange[]): number =>
-  changes.reduce(
-    ({ grown }, { from, removed, inserted }) => ({
-      end: from + grown + inserted.length,
-      grown: grown + inserted.length - removed.length,
-    }),
-    { end: 0, grown: 0 },
-  ).end;
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
