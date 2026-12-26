@@ -25,7 +25,12 @@ import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 import { localDateKey } from '../util/format.js';
-import { AsyncProjectFileReader, type DailyTextVersion, listDailyTextVersions } from './daily.js';
+import {
+  AsyncProjectFileReader,
+  type DailyTextVersion,
+  listDailyTextVersions,
+  rememberDays,
+} from './daily.js';
 import {
   type ProjectFileReader,
   captureSourceSnapshot,
@@ -642,6 +647,7 @@ export function deleteCheckpoint(
   transact(absRoot, actor, (state) => {
     const checkpoint = requireCheckpoint(state, idOrName);
     deleted = { checkpointId: checkpoint.checkpointId, name: checkpoint.name };
+    rememberDays(absRoot);
     return [
       {
         type: 'checkpoint.deleted',
@@ -915,6 +921,7 @@ export function takeAutomaticCheckpoint(
     ].sort(newestFirst);
     const going = automatic.slice(Math.max(1, settings.automaticKept));
     pruned = going.map((item) => item.checkpointId);
+    if (going.length > 0) rememberDays(absRoot);
     return [
       { type: 'checkpoint.created', at, payload: { checkpoint } },
       ...going.map((item) => ({

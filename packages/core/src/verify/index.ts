@@ -10,12 +10,20 @@ import {
   verifyChain,
 } from '../events/index.js';
 import {
+  type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
   keepFailedBuildLog,
   keepUnrecordedBuildOutput,
   planPdfArchiveCleanup,
   publishPdfBuild,
 } from '../pdf/archive.js';
+import {
+  type CleanupNotChecked,
+  describeStopped,
+  forgetTold,
+  hasCleanupNotes,
+  isNews,
+} from '../pdf/cleanup-checks.js';
 import {
   activeProposalRevisions,
   applyRevisionOps,
@@ -374,6 +382,14 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
     /** Leftover scratch folders of builds that stopped, when any were removed. */
     removedWorkFolders?: string[];
     removedWorkBytes?: number;
+    /** What could not be read, when anything: what it may name was kept. */
+    notChecked?: CleanupNotChecked[];
+    /** `notChecked` in sentences, or that nothing was cleaned up. */
+    note?: string;
+    /** A person is to be told `note`, and has not been yet (`rememberTold` once they are). */
+    noteIsNew?: true;
+    /** Why nothing was cleaned up, as the system said it (for the log). */
+    problem?: string;
   };
   /**
    * Folders the build left out because they look like backups or older output folders (the
@@ -2534,6 +2550,8 @@ function finalizeRenderResult(
     let archiveCleanup: RenderPdfResult['archiveCleanup'];
     if (job.publishArchive && exitCode === 0) {
       try {
+        // The rules for what to keep come before the first version: without them, they were lost.
+        ensureProjectIdentity(job.projectRoot);
         const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
         const sourceSnapshot = captureSourceSnapshot(job.projectRoot, {
           compileRoot: job.shadowDir,
@@ -2828,34 +2846,61 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
 
 /**
  * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
- * identical copies) and scratch folders builds left behind. Returns what was removed, if anything.
+ * identical copies) and scratch folders builds left behind. Returns what was removed and what
+ * could not be checked, if anything. Never throws: a cleanup that fails is no fault of the render.
  */
 export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
   if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
+  let done: NonNullable<RenderPdfResult['archiveCleanup']>;
+  try {
+    done = cleanUpWhatCanGo(projectRoot, actor);
+  } catch (error) {
+    done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
+  }
+  if (!done.note) forgetTold(projectRoot);
+  const isEmpty = done.removedBuildIds.length === 0 && !done.removedWorkFolders && !done.note;
+  if (isEmpty) return undefined;
+  return { ...done, ...(isNews(projectRoot, done) ? { noteIsNew: true } : {}) };
+}
+
+function cleanUpWhatCanGo(
+  projectRoot: string,
+  actor: EventActor,
+): NonNullable<RenderPdfResult['archiveCleanup']> {
   const plan = planPdfArchiveCleanup(projectRoot);
   if (
     plan.eligibleBuilds.length === 0 &&
     plan.leftoverWorkFolders.length === 0 &&
     !plan.unusedSnapshots &&
     !plan.expiredDailyVersions &&
-    !plan.unusedBlobs
+    !plan.unusedBlobs &&
+    !plan.firstTime &&
+    // The first look notes what there is, and the rules it is kept by.
+    hasCleanupNotes(projectRoot)
   ) {
-    return undefined;
+    return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
   }
   const result = cleanupPdfArchive(projectRoot, actor);
-  const removedWork = result.removedWorkFolders.length > 0;
-  if (result.removedBuildIds.length === 0 && !removedWork) return undefined;
   return {
     removedBuildIds: result.removedBuildIds,
     removedBytes: result.removedBytes,
-    ...(removedWork
+    ...(result.removedWorkFolders.length > 0
       ? { removedWorkFolders: result.removedWorkFolders, removedWorkBytes: result.removedWorkBytes }
       : {}),
+    ...saidOf(result),
   };
 }
+
+const saidOf = ({
+  notChecked: items,
+  note,
+}: Pick<PdfArchiveCleanupPlan, 'notChecked' | 'note'>) => ({
+  ...(items ? { notChecked: items } : {}),
+  ...(note ? { note } : {}),
+});
 
 /**
  * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX synchronously (for CLI).

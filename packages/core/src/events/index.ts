@@ -23,6 +23,7 @@ import { isActiveRevision, isClosedComment } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync } from '../util/atomic-file.js';
+import { noteHistory, rememberForCleanup } from './memory.js';
 
 export type EventType =
   | 'project.initialized'
@@ -384,19 +385,11 @@ export function withLockFile<T>(
   }
 }
 
-function parseJsonlEventsFile(filePath: string): {
+export function parseJsonlEventsFile(filePath: string): {
   events: PalimtexEvent[];
   truncatedTail: boolean;
 } {
-  if (!fs.existsSync(filePath)) {
-    return { events: [], truncatedTail: false };
-  }
-
   const raw = fs.readFileSync(filePath, 'utf8');
-  if (raw.length === 0) {
-    return { events: [], truncatedTail: false };
-  }
-
   const endsWithNewline = raw.endsWith('\n');
   const lines = raw.split('\n');
   if (endsWithNewline) {
@@ -404,7 +397,9 @@ function parseJsonlEventsFile(filePath: string): {
   }
 
   const events: PalimtexEvent[] = [];
-  let truncatedTail = false;
+  // The file is made with its first entry, and every entry is written with its line end. So one
+  // that is empty, or does not end with a line end, is cut short, whatever its last line holds.
+  const truncatedTail = !endsWithNewline;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -419,10 +414,7 @@ function parseJsonlEventsFile(filePath: string): {
       }
       events.push(parsed);
     } catch (err) {
-      if (isLastLine && !endsWithNewline) {
-        truncatedTail = true;
-        break;
-      }
+      if (isLastLine && truncatedTail) break;
       throw new EventLogError(
         'CORRUPT_EVENT_LOG',
         `Failed to parse event log line ${i + 1}: ${(err as Error).message}`,
@@ -434,24 +426,71 @@ function parseJsonlEventsFile(filePath: string): {
 }
 
 /**
- * Read `palimtex/history/events.jsonl` plus all per-user stream files in
- * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies).
+ * `read()`, or `none` when there is no such file or folder; any other failure fails, as does a
+ * link to something that is not there.
  */
-export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTail: boolean } {
-  const legacyRes = parseJsonlEventsFile(eventsFilePath(root));
+function ifThere<T>(target: string, read: () => T, none: T): T {
+  try {
+    return read();
+  } catch (error) {
+    const gone =
+      (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+      !fs.lstatSync(target, { throwIfNoEntry: false });
+    if (gone) return none;
+    throw error;
+  }
+}
+
+/** One file of the event log, its entries as they stand in it. */
+export interface HistoryFile {
+  /** Its path in `palimtex/history`. */
+  name: string;
+  entries: PalimtexEvent[];
+}
+
+export interface EventLogRead {
+  /** Every entry; of several with one ID, the first (a conflict copy: the others are in `files`). */
+  events: PalimtexEvent[];
+  /** A file of the log is cut short: entries may be missing. */
+  truncatedTail: boolean;
+  files: HistoryFile[];
+}
+
+/** Entries of several files in one order: by time, then file and number. */
+export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
+  return [...events].sort((a, b) => {
+    const atCmp = a.at.localeCompare(b.at);
+    if (atCmp !== 0) return atCmp;
+    const sCmp = (a.streamId ?? '').localeCompare(b.streamId ?? '');
+    if (sCmp !== 0) return sCmp;
+    if (a.seq !== b.seq) return a.seq - b.seq;
+    return a.eventId.localeCompare(b.eventId);
+  });
+}
+
+export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
+
+/**
+ * Read `palimtex/history/events.jsonl` plus all per-user stream files in
+ * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies). Fails when one that is
+ * there cannot be read: what it holds is never left out as if nothing had happened.
+ */
+export function readEvents(root: string): EventLogRead {
+  const legacyPath = eventsFilePath(root);
+  const legacyRes = ifThere(legacyPath, () => parseJsonlEventsFile(legacyPath), undefined);
   const uDir = usersHistoryDir(root);
-  const userFiles = fs.existsSync(uDir)
-    ? fs
-        .readdirSync(uDir)
-        .filter((f) => f.endsWith('.jsonl'))
-        .sort()
+  const userFiles = ifThere(uDir, () => fs.readdirSync(uDir), [])
+    .filter((f) => f.endsWith('.jsonl'))
+    .sort();
+  const files: HistoryFile[] = legacyRes
+    ? [{ name: 'events.jsonl', entries: legacyRes.events }]
     : [];
 
+  let truncatedTail = legacyRes?.truncatedTail ?? false;
   if (userFiles.length === 0) {
-    return legacyRes;
+    return { events: legacyRes?.events ?? [], truncatedTail, files };
   }
 
-  let truncatedTail = legacyRes.truncatedTail;
   const dedup = new Map<string, PalimtexEvent>();
   const addAll = (items: PalimtexEvent[]) => {
     for (const ev of items) {
@@ -462,23 +501,15 @@ export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTa
     }
   };
 
-  addAll(legacyRes.events);
+  addAll(legacyRes?.events ?? []);
   for (const file of userFiles) {
     const res = parseJsonlEventsFile(path.join(uDir, file));
     truncatedTail = truncatedTail || res.truncatedTail;
     addAll(res.events);
+    files.push({ name: `users/${file}`, entries: res.events });
   }
 
-  const merged = [...dedup.values()].sort((a, b) => {
-    const atCmp = a.at.localeCompare(b.at);
-    if (atCmp !== 0) return atCmp;
-    const sCmp = (a.streamId ?? '').localeCompare(b.streamId ?? '');
-    if (sCmp !== 0) return sCmp;
-    if (a.seq !== b.seq) return a.seq - b.seq;
-    return a.eventId.localeCompare(b.eventId);
-  });
-
-  return { events: merged, truncatedTail };
+  return { events: inOrder([...dedup.values()]), truncatedTail, files };
 }
 
 /**
@@ -1336,7 +1367,7 @@ export function transact(
     withEventLock(
       root,
       () => {
-        const { events } = readEvents(root);
+        const { events, files } = readEvents(root);
         const state = projectState(events);
         if (streamId) {
           state.idNamespace = shortNamespaceForActor(actor);
@@ -1390,6 +1421,13 @@ export function transact(
           fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
         }
 
+        const written = streamId ? `users/${streamId}.jsonl` : 'events.jsonl';
+        const before = files.find((file) => file.name === written)?.entries ?? [];
+        const now = files.filter((file) => file.name !== written);
+        now.push({ name: written, entries: [...before, ...created] });
+        const isStored = (snapshotId: string) =>
+          fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId));
+        rememberForCleanup(root, (memory) => noteHistory(memory, now, isStored));
         return created;
       },
       lockOpts,

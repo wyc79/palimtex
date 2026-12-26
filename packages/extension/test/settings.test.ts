@@ -259,6 +259,7 @@ import {
   recountSettingsPanel,
   refreshSettingsPanel,
 } from '../src/settings/panel.js';
+import { describeKept } from '../src/archive-settings.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -518,6 +519,204 @@ describe('PalimTeX Settings page', () => {
     expect(getSourceSnapshot(dir, morning!.snapshotId)).not.toBeNull();
     expect(state().notice).toBe('Removed 1 unused stored version.');
     expect(state().archive.removableOther).toBe('');
+  });
+
+  it('a stored version that cannot be read is kept, and the count and Clean Up Now say so', async () => {
+    const dir = project();
+    const supplement = path.join(dir, 'src', 'supplement.tex');
+    recordDailyTextVersions(dir, { rootTex: SUPP, now: new Date(2026, 10, 20, 9) });
+    const [kept] = listDailyTextVersions(dir, SUPP);
+    fs.appendFileSync(supplement, '\n% later\n');
+    publishCopy(dir);
+    publishCopy(dir);
+    const manifest = path.join(dir, 'palimtex', 'snapshots', kept!.snapshotId, 'manifest.json');
+    fs.chmodSync(manifest, 0o000);
+
+    const { state, send, count } = await open(dir);
+    await count();
+    const said =
+      'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
+    expect(state().archive).toMatchObject({ removableBuilds: 1, keptFor: said });
+    // The page names no file; the log does.
+    const logged = `Cleanup could not check palimtex/snapshots/${kept!.snapshotId}/manifest.json: no permission`;
+    expect(ui.output.filter((line) => line === logged)).toHaveLength(1);
+
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 1 PDF \(\d+ KB\)\. Could not check/);
+    expect(state().notice).toContain(`${said} The PalimTeX log names the files.`);
+    // Nothing left that can go: said too, not only "Nothing to remove."
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said} The PalimTeX log names the files.`);
+
+    fs.chmodSync(manifest, 0o644);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe('Nothing to remove.');
+    expect(state().archive).not.toHaveProperty('keptFor');
+    expect(getSourceSnapshot(dir, kept!.snapshotId)).not.toBeNull();
+  });
+
+  it('with the rules for what to keep lost, Clean Up Now asks for them before anything else', async () => {
+    const dir = project();
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 12; i += 1) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${i}\n`);
+      publishCopy(dir);
+    }
+    const config = path.join(dir, 'palimtex', 'config.json');
+    const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(config, JSON.stringify({ ...settings, retention: undefined }));
+    // VS Code's own setting is copied into the project before every render and cleanup.
+    ui.config.set('pdfArchiveCleanup', 'automatic');
+    const kept = () => planPdfArchiveCleanup(dir).builds.length;
+
+    const { state, send, count } = await open(dir);
+    expect(state().archive).toMatchObject({ recentBuilds: 10, rulesInDoubt: 'lost' });
+    await count();
+    expect(state().archive).toMatchObject({
+      removableBuilds: 0,
+      keptFor: expect.stringMatching(
+        /^Could not check the rules for what to keep \(they were lost/,
+      ),
+    });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['The rules for what to keep were lost. Use the usual ones?']);
+    expect(state().archive).toMatchObject({ rulesInDoubt: 'lost' });
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+
+    ui.warningAnswers.push('Use These Rules', undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings.at(-1)).toMatch(/^Remove 2 PDFs from the archive/);
+    expect(kept()).toBe(12);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('rules found lower than the ones last set here are asked for too', async () => {
+    const dir = project();
+    const config = path.join(dir, 'palimtex', 'config.json');
+    updatePdfArchiveSettings(dir, { recentBuilds: 2 });
+    const older = fs.readFileSync(config);
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 4; i += 1) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${i}\n`);
+      publishCopy(dir);
+    }
+    fs.writeFileSync(config, older);
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ recentBuilds: 2, rulesInDoubt: 'lower' });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual([
+      'The rules for what to keep now keep less than the ones last set here. Use them?',
+    ]);
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+    ui.warningAnswers.push('Use These Rules', 'Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 2 PDFs/);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('Clean Up Now of a paper made earlier says that old text versions go from the next time on', async () => {
+    const dir = project();
+    for (const hour of [9, 12]) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${hour}\n`);
+      recordDailyTextVersions(dir, { rootTex: MAIN, now: new Date(2026, 10, 20, hour) });
+    }
+    // Made by a version that kept no notes.
+    for (const file of ['cleanup-memory.json', 'open-pdfs.json']) {
+      fs.rmSync(path.join(dir, 'palimtex', 'state', file));
+    }
+    const { state, send, count } = await open(dir);
+    const said =
+      'Old text versions are cleaned up from the next time on: this first time PalimTeX only noted which there are.';
+    await count();
+    expect(state().archive).toMatchObject({ removableOther: '', keptFor: said });
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said}`);
+    // And so it does.
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['Remove 1 unused stored version?']);
+    expect(state().notice).toBe('Removed 1 unused stored version.');
+  });
+
+  it('a stored version that nothing uses yet, and what another copy of the history keeps, are said', async () => {
+    const dir = project();
+    publishCopy(dir);
+    // As when a co-author's version has arrived before what says it is in use.
+    fs.appendFileSync(path.join(dir, MAIN), '\n% On its way.\n');
+    captureSourceSnapshot(dir, { rootTex: MAIN });
+    const { state, send, count } = await open(dir);
+    const said =
+      "1 stored version that nothing here uses yet waits up to 30 days, in case a co-author's part of the history is still on its way.";
+    await count();
+    expect(state().archive).toMatchObject({ removableOther: '', keptFor: said });
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said}`);
+
+    const plan = { otherHistory: { pdfs: 3, versions: 2 }, waitingVersions: 2 };
+    expect(describeKept({ ...planPdfArchiveCleanup(dir), ...plan })).toBe(
+      "3 PDFs and 2 stored versions are kept for another copy of the history: another git branch, or the other side of a merge. 2 stored versions that nothing here uses yet wait up to 30 days, in case a co-author's part of the history is still on its way.",
+    );
+  });
+
+  it('what cannot be opened is said in plain words, counting and by Clean Up Now, its path in the log', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send, count } = await open(dir);
+    const versions = path.join(dir, 'palimtex', 'snapshots');
+    fs.chmodSync(versions, 0o000);
+    try {
+      await count();
+      expect(state().archive.countError).toBe('a folder of what is stored (no permission)');
+      expect(ui.output.join('\n')).toContain(versions);
+      ui.output.length = 0;
+      await send({ type: 'settings.cleanUpNow' });
+      expect(state().error).toBe(
+        'Could not check a folder of what is stored (no permission), so everything that may still be needed was kept. The PalimTeX log names the files.',
+      );
+      expect(ui.output).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^Cleanup stopped: EACCES: .*palimtex\/snapshots/),
+          expect.stringMatching(/^Cleanup could not check palimtex\/snapshots.*: no permission$/),
+        ]),
+      );
+    } finally {
+      fs.chmodSync(versions, 0o755);
+    }
+    await count();
+    expect(state().archive).not.toHaveProperty('countError');
+    expect(state().error).toBeUndefined();
+  });
+
+  it('a cleanup that another process keeps waiting says so without the name of the lock', async () => {
+    const dir = project();
+    publishCopy(dir);
+    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    publishCopy(dir);
+    const { state, send } = await open(dir);
+    const lock = path.join(dir, 'palimtex', 'state', 'events.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    fs.rmSync(lock);
+    expect(state().error).toBe('Old versions were not cleaned up this time.');
+    expect(ui.output.join('\n')).toContain('events.lock');
+  });
+
+  it('a rule the person sets on the page is the project’s again', async () => {
+    const dir = project();
+    publishCopy(dir);
+    fs.writeFileSync(path.join(dir, 'palimtex', 'config.json'), '{}');
+    fs.rmSync(path.join(dir, 'palimtex', 'config.json'));
+    initProject(dir, { rootTex: MAIN });
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ rulesInDoubt: 'lost' });
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 50 });
+    expect(state().archive).toMatchObject({ recentBuilds: 50 });
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
   });
 
   it('your own settings go to VS Code settings for you, not into the project', async () => {

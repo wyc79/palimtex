@@ -52,6 +52,8 @@ export interface SettingsArchiveCounts {
    * uses), in words; empty when nothing.
    */
   removableOther?: string;
+  /** What is kept for a reason of its own (could not be checked, another git branch), in words. */
+  keptFor?: string;
 }
 
 export interface SettingsState {
@@ -66,6 +68,11 @@ export interface SettingsState {
     /** Days each document keeps its daily text versions. */
     dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
+    /**
+     * The rules were lost and these are the usual ones, or they are lower than the ones last set
+     * here: nothing is removed until a person says.
+     */
+    rulesInDoubt?: 'lost' | 'lower';
   } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {

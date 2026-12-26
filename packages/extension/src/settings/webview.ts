@@ -194,6 +194,11 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
+  const RULES_IN_DOUBT = {
+    lost: 'The rules for what to keep were lost, and these are the usual ones.',
+    lower: 'These rules keep less than the ones last set here.',
+  };
+
   const countsText = (counts: SettingsArchiveCounts): string => {
     const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
     if (keptBuilds === undefined) {
@@ -203,13 +208,14 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const stored = `${plural(keptBuilds, 'PDF')} · ${formatBytes(keptBytes)}`;
     if (countError) return `${stored} · what can be removed could not be checked: ${countError}`;
     if (counting) return `${stored} · checking what can be removed…`;
-    const { removableBuilds = 0, removableBytes = 0, removableOther } = counts;
+    const { removableBuilds = 0, removableBytes = 0, removableOther, keptFor } = counts;
     return (
       stored +
       (removableBuilds > 0
         ? ` · ${removableBuilds} removable (${formatBytes(removableBytes)})`
         : ' · none removable') +
-      (removableOther ? ` · also ${removableOther}` : '')
+      (removableOther ? ` · also ${removableOther}` : '') +
+      (keptFor ? `. ${keptFor}` : '')
     );
   };
 
@@ -232,14 +238,22 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       stats.textContent = countsText(counts);
       ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
       ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
-      cleanUp.hidden = !ask.hidden;
-      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther;
+      cleanUp.hidden = !ask.hidden && !archive.rulesInDoubt;
+      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther && !archive.rulesInDoubt;
     };
     showCounts(archive);
     return el(
       'div',
       {},
       el('h3', { textContent: 'PDF Archive' }),
+      ...(archive.rulesInDoubt
+        ? [
+            el('p', {
+              className: 'ptx-hint',
+              textContent: `${RULES_IN_DOUBT[archive.rulesInDoubt]} Nothing is removed until you change one of them or press Clean Up Now.`,
+            }),
+          ]
+        : []),
       field(
         'Versions to keep',
         number('recentBuilds', archive.recentBuilds),

@@ -8,7 +8,9 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { recallCleanup, startMemory } from '../events/memory.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import { runFileSteps } from '../util/file-steps.js';
 import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
@@ -125,6 +127,11 @@ export interface ArchiveRetentionSettings {
    * are removed. `manual`: only when Clean Up Archive (or `pdf archive cleanup`) runs.
    */
   cleanup: 'automatic' | 'manual';
+  /**
+   * The rules were lost (no config, or none in it) in a project that holds stored versions, and
+   * these are the usual ones: cleanup removes nothing until a person sets them.
+   */
+  madeAnew?: true;
 }
 
 /** Automatic return checkpoints (see `takeAutomaticCheckpoint`). */
@@ -745,6 +752,49 @@ export function hasProjectConfig(root: string): boolean {
   return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
 }
 
+/**
+ * Whether the project keeps PDFs or daily text versions, or had its rules noted. It had a config
+ * with every rule then: neither is ever stored without one.
+ */
+function holdsStoredVersions(absRoot: string): boolean {
+  const stored = ['build/archive', 'build/current', 'snapshots/daily'].some((dir) =>
+    fs.existsSync(path.join(absRoot, 'palimtex', dir)),
+  );
+  if (stored) return true;
+  const recalled = runFileSteps(recallCleanup(absRoot));
+  return 'memory' in recalled && recalled.memory.rules !== undefined;
+}
+
+const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+
+const isCount = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0;
+
+/**
+ * The rules for what to keep, the missing ones filled in. In a project that holds stored versions
+ * a missing or damaged one was lost, not never set: `madeAnew` then, and cleanup removes nothing
+ * until a person has set them again ({@link ArchiveRetentionSettings.madeAnew}).
+ */
+function withKeepRules(
+  absRoot: string,
+  existing: Partial<ArchiveRetentionSettings> | null | undefined,
+): ArchiveRetentionSettings {
+  const complete =
+    KEEP_RULES.every((rule) => isCount(existing?.[rule])) &&
+    (existing?.cleanup === 'automatic' || existing?.cleanup === 'manual');
+  const filled = {
+    ...DEFAULT_RETENTION,
+    ...existing,
+    // PDFs published before now keep the old one-per-day rule until they age out.
+    dailyCanonicalBefore: existing?.dailyCanonicalBefore ?? new Date().toISOString(),
+  };
+  if (complete || !holdsStoredVersions(absRoot)) return filled;
+  for (const rule of KEEP_RULES) {
+    if (!isCount(filled[rule])) filled[rule] = DEFAULT_RETENTION[rule];
+  }
+  if (filled.cleanup !== 'manual') filled.cleanup = 'automatic';
+  return { ...filled, madeAnew: true };
+}
+
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');
@@ -779,12 +829,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
     ...existing,
     schemaVersion: SCHEMA_VERSION,
     projectId: existing.projectId ?? randomUUID(),
-    retention: {
-      ...DEFAULT_RETENTION,
-      ...existing.retention,
-      // PDFs published before now keep the old one-per-day rule until they age out.
-      dailyCanonicalBefore: existing.retention?.dailyCanonicalBefore ?? new Date().toISOString(),
-    },
+    retention: withKeepRules(absRoot, existing.retention),
     search: { ...DEFAULT_SEARCH, ...existing.search },
     context: { ...DEFAULT_CONTEXT, ...existing.context },
     checkpoints: { ...DEFAULT_CHECKPOINTS, ...existing.checkpoints },
@@ -889,11 +934,11 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
-  return {
-    rootDir: absDir,
-    config,
-    createdConfig: true,
-  };
+  // With every rule from the start: one missing later was lost.
+  const complete = ensureProjectIdentity(absDir);
+  const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;
+  startMemory(absDir, { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup });
+  return { rootDir: absDir, config: complete, createdConfig: true };
 }
 
 /**

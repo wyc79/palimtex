@@ -1,15 +1,24 @@
 import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
+  type CleanupNotChecked,
   type EventActor,
   type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
+  type RenderPdfResult,
+  LockError,
+  describeOtherHistory,
+  describeStopped,
   ensureProjectIdentity,
   formatBytes,
+  listed,
   planPdfArchiveCleanup,
   plural,
+  rememberTold,
+  rulesInDoubt,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import { palimtexOutputChannel } from './render-progress.js';
 
 /** Archive rules a VS Code setting can override (daily text versions are project-only). */
 export type ArchiveVsCodeRule = 'recentBuilds' | 'dailyCanonicalDays' | 'cleanup';
@@ -43,7 +52,8 @@ export function syncArchiveSettings(projectRoot: string): ArchiveRetentionSettin
   const differs = (Object.keys(changes) as Array<keyof ArchiveRetentionSettings>).some(
     (key) => changes[key] !== current[key],
   );
-  return differs ? updatePdfArchiveSettings(projectRoot, changes) : current;
+  // Copied, not set for this project now: rules made anew in place of lost ones stay that.
+  return differs ? updatePdfArchiveSettings(projectRoot, changes, { byPerson: false }) : current;
 }
 
 /** Where Clean Up Now was chosen: PDF View's history list or the Settings page. */
@@ -93,10 +103,6 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
     removedOther: (what) => `Removed ${what}.`,
   },
 };
-
-/** "a", "a and b", "a, b and c". */
-const listed = (items: string[]) =>
-  items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 
 const withSize = (what: string, bytes: number) =>
   bytes > 0 ? `${what} (${formatBytes(bytes)})` : what;
@@ -160,6 +166,89 @@ export function describeOtherLeftovers(
   return listed(otherLeftovers(plan, retention).map((item) => item.what));
 }
 
+const NOT_CHECKED_LOGGED = 10;
+
+/** Names in the PalimTeX log the files a cleanup, or its count, could not check. */
+export function logNotChecked(items: readonly CleanupNotChecked[] = []): void {
+  const lines = items
+    .slice(0, NOT_CHECKED_LOGGED)
+    .map(({ path, why }) => `Cleanup could not check ${path}: ${why}`);
+  if (items.length > lines.length) lines.push(`… and ${items.length - lines.length} more`);
+  for (const line of lines) palimtexOutputChannel().appendLine(line);
+}
+
+/** What a cleanup has to say, for its notice; the log gets the files. */
+function noticeOf({
+  note,
+  notChecked,
+}: Pick<PdfArchiveCleanupPlan, 'note' | 'notChecked'>): string {
+  logNotChecked(notChecked);
+  return [note, notChecked ? 'The PalimTeX log names the files.' : ''].filter(Boolean).join(' ');
+}
+
+function logStopped(problem: string | undefined): void {
+  if (problem) palimtexOutputChannel().appendLine(`Cleanup stopped: ${problem}`);
+}
+
+/**
+ * What stopped a cleanup asked for on the Settings page, in plain words when it is the system's
+ * (a file that cannot be opened, a lock that is not given back): its own words and the file go to
+ * the log.
+ */
+function stoppedBy(projectRoot: string, error: unknown): unknown {
+  const { path } = error as NodeJS.ErrnoException;
+  if (path === undefined && !(error instanceof LockError)) return error;
+  const stopped = describeStopped(projectRoot, error);
+  logStopped(stopped.problem);
+  return new Error(noticeOf(stopped));
+}
+
+/** Tells what the cleanup after a render has to say, once: not after every render. */
+export function tellAfterRender(
+  projectRoot: string,
+  { archiveCleanup }: Pick<RenderPdfResult, 'archiveCleanup'>,
+): void {
+  if (!archiveCleanup?.noteIsNew) return;
+  logStopped(archiveCleanup.problem);
+  void vscode.window.showInformationMessage(`PalimTeX: ${noticeOf(archiveCleanup)}`);
+  rememberTold(projectRoot, archiveCleanup);
+}
+
+const USE_THESE = 'Use These Rules';
+
+/** What is kept for a reason that is no problem, in sentences: for the pages that show it. */
+export function describeKept(plan: PdfArchiveCleanupPlan): string {
+  const waiting = plan.waitingVersions ?? 0;
+  return [
+    describeOtherHistory(plan.otherHistory),
+    waiting > 0
+      ? `${plural(waiting, 'stored version')} that nothing here uses yet ${waiting === 1 ? 'waits' : 'wait'} up to 30 days, in case a co-author's part of the history is still on its way.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** The rules for what to keep were lost, or found lower than set here: only a person can say so. */
+async function confirmRules(projectRoot: string): Promise<boolean> {
+  const doubt = rulesInDoubt(projectRoot);
+  if (!doubt) return true;
+  const { recentBuilds, dailyTextVersionDays } = ensureProjectIdentity(projectRoot).retention!;
+  const choice = await vscode.window.showWarningMessage(
+    doubt === 'lost'
+      ? 'The rules for what to keep were lost. Use the usual ones?'
+      : 'The rules for what to keep now keep less than the ones last set here. Use them?',
+    {
+      modal: true,
+      detail: `They keep the ${recentBuilds} newest versions of each document and its daily text versions for ${dailyTextVersionDays} days. If yours kept more, set them in Settings first. Nothing is removed until then.`,
+    },
+    USE_THESE,
+  );
+  if (choice !== USE_THESE) return false;
+  updatePdfArchiveSettings(projectRoot, {});
+  return true;
+}
+
 /**
  * Clean Up Now: copy explicit VS Code archive settings into the project, ask once (modal) when
  * there is something to remove, then clean up. Returns the notice to show, and whether any
@@ -170,12 +259,29 @@ export async function cleanUpArchiveNow(
   actor: EventActor,
   surface: ArchiveCleanupSurface,
 ): Promise<{ notice: string; cleaned: boolean } | undefined> {
+  try {
+    return await askAndCleanUp(projectRoot, actor, surface);
+  } catch (error) {
+    // PDF View says what the system said (KF-D124 v26).
+    throw surface === 'settings' ? stoppedBy(projectRoot, error) : error;
+  }
+}
+
+async function askAndCleanUp(
+  projectRoot: string,
+  actor: EventActor,
+  surface: ArchiveCleanupSurface,
+): Promise<{ notice: string; cleaned: boolean } | undefined> {
   const words = CLEANUP_WORDS[surface];
+  if (!(await confirmRules(projectRoot))) return undefined;
   const retention = syncArchiveSettings(projectRoot);
   const plan = planPdfArchiveCleanup(projectRoot);
   const others = otherLeftovers(plan, retention);
   if (plan.eligibleBuilds.length === 0 && others.length === 0) {
-    return { notice: words.nothing(plan.builds.length), cleaned: false };
+    // It removes nothing yet, and notes what there is: the next one cleans up.
+    if (plan.firstTime) cleanupPdfArchive(projectRoot, actor);
+    const notice = [words.nothing(plan.builds.length), noticeOf(plan), describeKept(plan)];
+    return { notice: notice.filter(Boolean).join(' '), cleaned: false };
   }
   const also = others.map(({ what, why }) => `Also removes ${what}: ${why}`).join(' ');
   const prompt =
@@ -213,7 +319,7 @@ export async function cleanUpArchiveNow(
       ),
     ].filter(Boolean),
   );
-  const notices = [
+  const removed = [
     plan.eligibleBuilds.length > 0
       ? words.removed(
           result.removedBuildIds.length,
@@ -222,9 +328,11 @@ export async function cleanUpArchiveNow(
         )
       : '',
     removedOther ? words.removedOther(removedOther) : '',
+  ].filter(Boolean);
+  const notice = [
+    ...(removed.length > 0 ? removed : [words.nothing(plan.builds.length)]),
+    noticeOf(result),
+    describeKept(plan),
   ];
-  return {
-    notice: notices.filter(Boolean).join(' ') || words.nothing(plan.builds.length),
-    cleaned: true,
-  };
+  return { notice: notice.filter(Boolean).join(' '), cleaned: true };
 }

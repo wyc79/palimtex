@@ -1510,6 +1510,59 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
     );
   });
 
+  it('what the cleanup after a render could not check is told once, in words, its files in the log', async () => {
+    const { root, main } = renderProject();
+    const day = (n: number) => `palimtex/snapshots/daily/main/2026-11-${n}.json`;
+    const note =
+      'Could not check 12 daily text versions (not downloaded), so everything that may still be needed was kept.';
+    const render = async (noteIsNew: boolean) => {
+      vi.mocked(renderPdfAsync).mockImplementationOnce(async () => ({
+        ok: true,
+        hasWarnings: false,
+        compileRoot: root,
+        rootTex: 'main.tex',
+        mode: 'proposed',
+        engine: 'pdflatex',
+        outputDir: root,
+        outDir: root,
+        exitCode: 0,
+        durationMs: 5,
+        logTail: '',
+        archiveCleanup: {
+          removedBuildIds: [],
+          removedBytes: 0,
+          notChecked: Array.from({ length: 12 }, (_, i) => ({
+            what: 'daily_version' as const,
+            path: day(10 + i),
+            why: 'not downloaded',
+          })),
+          note,
+          ...(noteIsNew ? { noteIsNew: true as const } : {}),
+        },
+      }));
+      await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+    };
+    const told = () => vscodeState.infos.filter((info) => info.includes('Could not check'));
+    const logged = () =>
+      vscodeState.outputLines.filter((line) => /could not check|more$/i.test(line));
+
+    await render(true);
+    expect(told()).toEqual([`PalimTeX: ${note} The PalimTeX log names the files.`]);
+    expect(logged()).toHaveLength(11);
+    expect(logged()[0]).toBe(`Cleanup could not check ${day(10)}: not downloaded`);
+    expect(logged().at(-1)).toBe('… and 2 more');
+    // Noted as told: the next cleanup knows (`noteIsNew`).
+    const notes = path.join(root, 'palimtex', 'state', 'cleanup-memory.json');
+    expect(JSON.parse(fs.readFileSync(notes, 'utf8'))).toMatchObject({
+      said: 'daily_version: not downloaded',
+    });
+    // The same after the next renders: nothing more is said.
+    await render(false);
+    await render(false);
+    expect(told()).toHaveLength(1);
+    expect(logged()).toHaveLength(11);
+  });
+
   it('says why a render stopped before TeX ran, naming the file whose copy stalled', async () => {
     const { main } = renderProject();
     vi.mocked(renderPdfAsync).mockImplementationOnce(async () => {

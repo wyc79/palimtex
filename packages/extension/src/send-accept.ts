@@ -22,6 +22,7 @@ import {
   readCurrentState,
   recordProposedAsOriginal,
 } from '@palimtex/core';
+import { tellAfterRender } from './archive-settings.js';
 import { projectFiles } from './project-updates.js';
 import { palimtexOutputChannel } from './render-progress.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
@@ -196,7 +197,12 @@ function originalOf(
       const { proposedBuildId, suggestions } = doc;
       const count = suggestions.length;
       const { render } = recordProposedAsOriginal(projectRoot, actor, proposedBuildId!, count);
-      if (render) return () => views?.showOriginal(projectRoot, doc.document, render);
+      if (render) {
+        return () => {
+          tellAfterRender(projectRoot, render);
+          return views?.showOriginal(projectRoot, doc.document, render);
+        };
+      }
     } catch (error) {
       // The suggestions are accepted: whatever is wrong with the PDF, a compile shows them.
       palimtexOutputChannel().appendLine(

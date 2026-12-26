@@ -10,15 +10,18 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
+  describeStopped,
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
   newSubmissionProfile,
+  nameNotChecked,
   planPdfArchiveCleanupAsync,
   projectRenderDir,
   projectState,
   readEvents,
   resolveHistoryMode,
+  rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
   setSubmissionProfiles,
@@ -32,7 +35,9 @@ import {
   ARCHIVE_VSCODE_KEYS,
   type ArchiveVsCodeRule,
   cleanUpArchiveNow,
+  describeKept,
   describeOtherLeftovers,
+  logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -112,10 +117,21 @@ function storedPdfsOf(state: ProjectedState): string {
 }
 
 /** The archive rules that decide which PDFs and stored versions can be removed. */
-const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+const KEEP_RULES = [
+  'recentBuilds',
+  'dailyCanonicalDays',
+  'dailyTextVersionDays',
+  'madeAnew',
+] as const;
 
 /** Why counting stopped, in the page's words; a file that did not download is named in the log. */
-function countProblem(err: unknown, stallMs: number): string {
+function countProblem(projectRoot: string, err: unknown, stallMs: number): string {
+  if ((err as NodeJS.ErrnoException).path !== undefined) {
+    // The system's own words, with the whole path in them, are for the log.
+    const { notChecked = [], problem } = describeStopped(projectRoot, err);
+    palimtexOutputChannel().appendLine(`Settings page counting stored PDFs: ${problem}`);
+    return nameNotChecked(notChecked);
+  }
   if (!(err instanceof ProjectFileUnavailableError)) return errorMessage(err);
   palimtexOutputChannel().appendLine(`Settings page counting stored PDFs: ${err.message}`);
   const what = err.file.includes(`${path.sep}snapshots${path.sep}`)
@@ -134,6 +150,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   const retention = syncArchiveSettings(projectRoot);
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
+  const doubt = rulesInDoubt(projectRoot);
   return {
     projectName: path.basename(projectRoot),
     documents: [...choices].map(([rel, choice]) => ({
@@ -150,6 +167,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       dailyCanonicalDays: retention.dailyCanonicalDays,
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
+      ...(doubt ? { rulesInDoubt: doubt } : {}),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -332,8 +350,8 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     await timeHandler('Settings page counting stored PDFs', async () => {
       let stored: SettingsArchiveCounts = {};
       try {
-        const { events } = readEvents(projectRoot);
-        const log = { events, state: projectState(events) };
+        const read = readEvents(projectRoot);
+        const log = { ...read, state: projectState(read.events) };
         countedPdfs = storedPdfsOf(log.state);
         const plan = await planPdfArchiveCleanupAsync(projectRoot, {
           log,
@@ -344,14 +362,17 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
             void put({ ...stored, counting: true });
           },
         });
+        const keptFor = [plan.note, describeKept(plan)].filter(Boolean);
         await put({
           ...stored,
           removableBuilds: plan.eligibleBuilds.length,
           removableBytes: plan.eligibleBytes,
           removableOther: describeOtherLeftovers(plan, rules!),
+          ...(keptFor.length > 0 ? { keptFor: keptFor.join(' ') } : {}),
         });
+        if (!run.signal.aborted) logNotChecked(plan.notChecked);
       } catch (err) {
-        await put({ ...stored, countError: countProblem(err, stallMs) });
+        await put({ ...stored, countError: countProblem(projectRoot, err, stallMs) });
       }
     });
   };

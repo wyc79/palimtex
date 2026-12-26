@@ -586,6 +586,41 @@
         },
       );
 
+      scenario('What is kept for a reason of its own is said after the numbers', async () => {
+        show(unasked());
+        const keptFor =
+          'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
+        count({ ...stored, ...removable, keptFor });
+        check(stats() === `6 PDFs · 8.2 MB · 2 removable (2.7 MB). ${keptFor}`, stats());
+        check(shownButtons() === 'Clean Up Now', shownButtons());
+        count({ ...stored, ...removable, keptFor: '' });
+        check(stats() === '6 PDFs · 8.2 MB · 2 removable (2.7 MB)', stats());
+      });
+
+      scenario(
+        'With the rules for what to keep lost, or lower than set here, the page says so, and Clean Up Now can be pressed at once',
+        async () => {
+          clearPosted();
+          const state = unasked();
+          state.archive.rulesInDoubt = 'lower';
+          show(state);
+          const group = () => statsRow().parentElement.textContent;
+          check(
+            /keep less than the ones last set here\. Nothing is removed/.test(group()),
+            group(),
+          );
+          state.archive.rulesInDoubt = 'lost';
+          show(state);
+          check(/rules for what to keep were lost/.test(group()), group());
+          check(shownButtons() === `${ASK}|Clean Up Now`, shownButtons());
+          button(statsRow(), 'Clean Up Now').click();
+          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
+          show(unasked());
+          check(!/were lost|Nothing is removed/.test(group()), 'still said');
+          check(shownButtons() === ASK, shownButtons());
+        },
+      );
+
       await finish();
     </script>
   </body>

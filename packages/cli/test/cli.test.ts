@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import {
+  acquireViewerLease,
+  addCheckpoint,
   addNativePdfNote,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
@@ -17,9 +19,12 @@ import {
   publishPdfBuild,
   recordDailyTextVersions,
   renderPdf,
+  renewViewerLease,
   resolveComment,
+  restoreSnapshotFiles,
   setProjectRoots,
   sha256,
+  updateCheckpointSettings,
 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -1101,6 +1106,447 @@ describe('text versions (A1)', () => {
       runCli(['--project', dir, 'pdf', 'archive', 'configure', '--text-days', '-1']).status,
     ).toBe(2);
   });
+});
+
+describe('pdf archive cleanup while a kept version cannot be read', () => {
+  const MAIN = 'src/article.tex';
+  const SECTION = path.join('sections', 'approach.tex');
+  const OLD = 'Text that only the kept version has.';
+
+  function paper(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cleanup-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
+    // No automatic checkpoint of the text of days ago: it would keep that text too.
+    updateCheckpointSettings(dir, { automaticAfterDays: 0 });
+    fs.appendFileSync(path.join(dir, 'src', SECTION), `\n${OLD}\n`);
+    return dir;
+  }
+  const build = (dir: string) => {
+    const compileRoot = path.join(dir, 'src');
+    const snapshot = captureSourceSnapshot(dir, { compileRoot, rootTex: 'article.tex' });
+    const pdfPath = path.join(compileRoot, 'compiled.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\ncompiled\n%%EOF\n');
+    const at = new Date().toISOString();
+    return publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'cli-test' },
+      {
+        rootTex: 'article.tex',
+        buildType: 'canonical',
+        compiledAt: at,
+        publishedAt: at,
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath: 'src',
+        pdfPath,
+      },
+    );
+  };
+  const KEPT: Record<string, (dir: string) => string> = {
+    'daily text version': (dir) => {
+      const now = new Date(Date.now() - 3 * 24 * 3_600_000);
+      return recordDailyTextVersions(dir, { rootTex: MAIN, now })[0]!.snapshotId!;
+    },
+    checkpoint: (dir) =>
+      addCheckpoint(dir, { kind: 'human', name: 'reviewer' }, { name: 'Sent out' }).documents[0]!
+        .snapshotId,
+    'stored build': (dir) => build(dir).sourceSnapshotId,
+  };
+  const UNREAD: Record<string, { why: string; damage: (file: string) => void }> = {
+    missing: { why: 'not on this computer', damage: (file) => fs.rmSync(file) },
+    'without permission': { why: 'no permission', damage: (file) => fs.chmodSync(file, 0o000) },
+    'cut short': {
+      why: 'damaged',
+      damage: (file) => fs.truncateSync(file, fs.statSync(file).size >> 1),
+    },
+  };
+
+  it.each(Object.keys(KEPT))('%s: its text is there again afterwards', (kind) => {
+    const dir = paper();
+    const snapshotId = KEPT[kind]!(dir);
+    const section = path.join(dir, 'src', SECTION);
+    fs.writeFileSync(section, fs.readFileSync(section, 'utf8').replace(OLD, 'Newer text.'));
+    recordDailyTextVersions(dir, { rootTex: MAIN });
+    build(dir);
+    // Past the hour in which a stored file is left alone.
+    const blobs = path.join(dir, 'palimtex', 'snapshots', 'blobs');
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    const files = fs.readdirSync(blobs).sort();
+    for (const name of files) fs.utimesSync(path.join(blobs, name), old, old);
+
+    const rel = `palimtex/snapshots/${snapshotId}/manifest.json`;
+    const manifest = path.join(dir, ...rel.split('/'));
+    const whole = fs.readFileSync(manifest);
+    for (const [name, { why, damage }] of Object.entries(UNREAD)) {
+      damage(manifest);
+      const notChecked = [{ what: 'stored_version', path: rel, why }];
+      const planned = runCli(['--project', dir, 'pdf', 'archive', 'cleanup', '--dry-run']);
+      expect(planned.json.data, name).toMatchObject({ unusedBlobs: 0, notChecked });
+      const cleaned = runCli(['--project', dir, 'pdf', 'archive', 'cleanup']);
+      expect(cleaned.status, name).toBe(0);
+      expect(cleaned.json.data, name).toMatchObject({ removedBlobs: 0, notChecked });
+      expect(fs.readdirSync(blobs).sort(), name).toEqual(files);
+      fs.rmSync(manifest, { force: true });
+      fs.writeFileSync(manifest, whole);
+    }
+
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-restored-cli-'));
+    tempDirs.push(target);
+    expect(restoreSnapshotFiles(dir, snapshotId, target).unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(target, SECTION), 'utf8')).toContain(OLD);
+    const after = runCli(['--project', dir, 'pdf', 'archive', 'cleanup']);
+    expect(after.json.data).not.toHaveProperty('notChecked');
+    expect(fs.readdirSync(blobs).sort()).toEqual(files);
+  });
+});
+
+/* Papers for the cleanup after a render: the real CLI, TeX and git. */
+
+/** A paper; each command's result, its project named. */
+function realPaper(...init: string[]) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-after-render-cli-'));
+  tempDirs.push(dir);
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  const run = async (...args: string[]) => (await runCliAsync(['--project', dir, ...args])).json;
+  const git = (...args: string[]) => {
+    const res = spawnSync(
+      'git',
+      ['-c', 'user.name=Test Writer', '-c', 'user.email=writer@example.invalid', ...args],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    expect(res.status, res.stderr).toBe(0);
+  };
+  const main = path.join(dir, 'main.tex');
+  const whole = fs.readFileSync(main, 'utf8');
+  /** The paper ending with `text`. */
+  const write = (text: string) =>
+    fs.writeFileSync(main, whole.replace('\\end{document}', `${text}\n\\end{document}`));
+  const start = async () => {
+    expect(await run('init', ...init)).toMatchObject({ ok: true });
+    // One PDF of each document is enough, so an old one is removed when it may be.
+    await run('pdf', 'archive', 'configure', '--recent', '1', '--daily-days', '0');
+    await run('checkpoint', 'configure', '--automatic-after-days', '0');
+  };
+  return { dir, run, git, write, start };
+}
+const checkpointOf = (made: Record<string, unknown>) =>
+  (
+    made.data as {
+      checkpoint: { documents: Array<{ snapshotId: string; buildId?: string }> };
+    }
+  ).checkpoint.documents[0]!;
+/** Its text can be put back, and its PDF is there. */
+function expectKept(dir: string, version: { snapshotId: string; buildId?: string }, text: string) {
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-restored-cli-'));
+  tempDirs.push(target);
+  expect(restoreSnapshotFiles(dir, version.snapshotId, target).unreadable).toEqual([]);
+  expect(fs.readFileSync(path.join(target, 'main.tex'), 'utf8')).toContain(text);
+  expect(version.buildId).toBeTruthy();
+  const pdfs = fs
+    .readdirSync(path.join(dir, 'palimtex', 'build', 'archive'), { recursive: true })
+    .map(String);
+  expect(pdfs.some((file) => file.endsWith(path.join(version.buildId!, 'manuscript.pdf')))).toBe(
+    true,
+  );
+}
+/** Stored files are left alone for an hour: they are older now. */
+function anHourLater(dir: string) {
+  const blobs = path.join(dir, 'palimtex', 'snapshots', 'blobs');
+  const old = new Date(Date.now() - 2 * 3_600_000);
+  for (const name of fs.readdirSync(blobs)) fs.utimesSync(path.join(blobs, name), old, old);
+}
+
+describe('the cleanup after a render, with git branches and co-authors', () => {
+  it('renders on another git branch leave the checkpoint of the first one', async () => {
+    const { dir, run, git, write, start } = realPaper();
+    await start();
+    await run('render');
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Start');
+    git('switch', '-q', '-c', 'submission');
+    write('Text as submitted.');
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out'));
+    git('commit', '-q', '-a', '-m', 'Submitted');
+
+    git('switch', '-q', 'main');
+    for (const text of ['Work goes on.', 'And on.', 'And further.']) {
+      write(text);
+      anHourLater(dir);
+      await run('render');
+    }
+    git('stash', '-q');
+    git('switch', '-q', 'submission');
+    expectKept(dir, sent, 'Text as submitted.');
+    // The cleanup went on meanwhile: of the PDFs made on main only the newest is left (the first
+    // of the three had a number that was taken).
+    const pdfs = fs
+      .readdirSync(path.join(dir, 'palimtex', 'build', 'archive'), { recursive: true })
+      .map((file) => path.basename(String(file)))
+      .filter((name) => name.startsWith('BLD-'));
+    expect(pdfs.sort()).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000004']);
+  }, 180_000);
+
+  it("a co-author's part of the history away for one render leaves their checkpoint", async () => {
+    const { dir, run, write, start } = realPaper('--history-mode', 'per-user');
+    await start();
+    write("Ben's text.");
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
+    const theirs = path.join(dir, 'palimtex', 'history', 'users', 'human-ben.jsonl');
+    write('Newer text.');
+    await run('render');
+    fs.renameSync(theirs, path.join(os.tmpdir(), `${path.basename(dir)}.away`));
+    write('Newest text.');
+    anHourLater(dir);
+    const rendered = await run('render');
+    fs.renameSync(path.join(os.tmpdir(), `${path.basename(dir)}.away`), theirs);
+    expect(rendered).toMatchObject({ ok: true });
+    expectKept(dir, sent, "Ben's text.");
+  }, 180_000);
+
+  it('two branches merged keeping the lines of both leave the checkpoint of each', async () => {
+    const { dir, run, git, write, start } = realPaper();
+    await start();
+    await run('render');
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Start');
+    const events = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const common = fs.readFileSync(events, 'utf8');
+    git('switch', '-q', '-c', 'submission');
+    write('Text as submitted.');
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out'));
+    git('commit', '-q', '-a', '-m', 'Submitted');
+    const theirs = fs.readFileSync(events, 'utf8').slice(common.length);
+
+    git('switch', '-q', 'main');
+    write('Text for the talk.');
+    await run('render'); // Its number is taken by the other branch's PDF.
+    const talk = checkpointOf(await run('checkpoint', 'add', 'For the talk'));
+    git('commit', '-q', '-a', '-m', 'Talk');
+    const ours = fs.readFileSync(events, 'utf8').slice(common.length);
+    // Merged by hand, the lines of both sides kept.
+    fs.writeFileSync(events, common + theirs + ours);
+    for (const text of ['Work goes on.', 'And on.']) {
+      write(text);
+      anHourLater(dir);
+      await run('render');
+    }
+    expectKept(dir, sent, 'Text as submitted.');
+    expectKept(dir, talk, 'Text for the talk.');
+  }, 180_000);
+});
+
+describe('a synced folder that is a little behind, or has an older copy of a record', () => {
+  const store = (dir: string, ...rel: string[]) => path.join(dir, 'palimtex', ...rel);
+  /** The same paper on a co-author's computer. */
+  function onTheOther(dir: string) {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-other-cli-'));
+    tempDirs.push(other);
+    fs.cpSync(dir, other, { recursive: true });
+    const run = async (...args: string[]) =>
+      (await runCliAsync(['--project', other, ...args])).json;
+    return { other, run };
+  }
+  const arrives = (from: string, to: string, ...rel: string[]) =>
+    fs.cpSync(store(from, ...rel), store(to, ...rel), { recursive: true });
+
+  it.each(['single', 'per-user'])(
+    'the text of a co-author’s checkpoint has arrived, the history not yet (%s history)',
+    async (mode) => {
+      const { dir, run, write, start } = realPaper('--history-mode', mode);
+      await start();
+      await run('render');
+      await run('pdf', 'archive', 'cleanup');
+      const { other, run: ben } = onTheOther(dir);
+      const text = "Ben's text.";
+      fs.appendFileSync(path.join(other, 'main.tex'), `% ${text}\n`);
+      const sent = checkpointOf(await ben('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
+
+      arrives(other, dir, 'snapshots');
+      write('Mine goes on.');
+      anHourLater(dir);
+      expect(await run('render')).toMatchObject({ ok: true });
+      // The rest arrives: as one more file, or as a conflict copy.
+      if (mode === 'per-user') arrives(other, dir, 'history', 'users', 'human-ben.jsonl');
+      else {
+        fs.cpSync(
+          store(other, 'history', 'events.jsonl'),
+          store(dir, 'history', 'events (1).jsonl'),
+        );
+      }
+      arrives(other, dir, 'build', 'archive');
+      expectKept(dir, sent, text);
+    },
+    180_000,
+  );
+
+  it('the text of a co-author’s PDF, and of a day that has a record already, has arrived first', async () => {
+    const { dir, run, start } = realPaper();
+    await start();
+    await run('render');
+    await run('pdf', 'archive', 'cleanup');
+    const { other, run: ben } = onTheOther(dir);
+    const versionsOf = (at: string) =>
+      fs.readdirSync(store(at, 'snapshots')).filter((name) => name.startsWith('SRC-'));
+    const before = new Set(versionsOf(dir));
+    fs.appendFileSync(path.join(other, 'main.tex'), '% A PDF.\n');
+    await ben('render');
+    fs.appendFileSync(path.join(other, 'main.tex'), '% The day goes on.\n');
+    await ben('status'); // Takes the day's version.
+    const theirs = versionsOf(other).filter((name) => !before.has(name));
+    expect(theirs.length).toBeGreaterThanOrEqual(2);
+
+    for (const name of [...theirs, 'blobs']) arrives(other, dir, 'snapshots', name);
+    anHourLater(dir);
+    await run('render');
+    for (const name of theirs) {
+      expect(restoreSnapshotFiles(dir, name, path.join(dir, 'restored')).unreadable).toEqual([]);
+    }
+  }, 180_000);
+
+  it('two authors on one day: the other’s text has arrived, his record of the day not yet', async () => {
+    const { dir, run, write, start } = realPaper();
+    await start();
+    await run('render');
+    await run('pdf', 'archive', 'cleanup');
+    const { other, run: ben } = onTheOther(dir);
+    fs.appendFileSync(path.join(other, 'main.tex'), '% What Ben wrote.\n');
+    await ben('status'); // Takes the day's version.
+    const [his] = listDailyTextVersions(other);
+    write('Mine, later that day.');
+    await run('status');
+    for (const name of [his!.snapshotId, 'blobs']) arrives(other, dir, 'snapshots', name);
+    anHourLater(dir);
+    expect(await run('render')).toMatchObject({ ok: true });
+
+    // His record arrives beside mine, as a sync client puts it.
+    const [day] = (
+      fs.readdirSync(store(other, 'snapshots', 'daily'), { recursive: true }) as string[]
+    )
+      .filter((name) => name.endsWith(`${his!.date}.json`))
+      .map((name) => path.join('snapshots', 'daily', name));
+    fs.cpSync(store(other, day!), store(dir, day!.replace('.json', ' (1).json')));
+    const cleaned = await run('pdf', 'archive', 'cleanup');
+    expect(cleaned.data).not.toHaveProperty('notChecked');
+    const target = path.join(dir, 'restored');
+    expect(restoreSnapshotFiles(dir, his!.snapshotId, target).unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(target, 'main.tex'), 'utf8')).toContain('What Ben wrote.');
+  }, 180_000);
+
+  it('a co-author’s checkpoint: all of its text has arrived but a small note, and not the history', async () => {
+    const { dir, run, start } = realPaper();
+    await start();
+    await run('render');
+    await run('pdf', 'archive', 'cleanup');
+    const { other, run: ben } = onTheOther(dir);
+    const text = 'What Ben sent out.';
+    fs.appendFileSync(path.join(other, 'main.tex'), `% ${text}\n`);
+    await ben('render');
+    const sent = checkpointOf(await ben('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
+    fs.appendFileSync(path.join(other, 'main.tex'), '% He goes on.\n');
+    await ben('render');
+    fs.cpSync(store(other, 'snapshots'), store(dir, 'snapshots'), {
+      recursive: true,
+      filter: (file) => path.basename(file) !== 'again.json',
+    });
+    anHourLater(dir);
+    await run('pdf', 'archive', 'cleanup');
+    arrives(other, dir, 'history');
+    arrives(other, dir, 'build', 'archive');
+    expectKept(dir, sent, text);
+    const rebuilt = await run('render', '--from-version', 'Sent out');
+    expect(rebuilt).toMatchObject({ ok: true });
+  }, 180_000);
+
+  it('a day’s record that is an older copy: the evening’s version stays, and it is said', async () => {
+    const { dir, run, write, start } = realPaper();
+    await start();
+    write('In the morning.');
+    await run('status');
+    const daily = store(dir, 'snapshots', 'daily');
+    const morning = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-morning-cli-'));
+    tempDirs.push(morning);
+    fs.cpSync(daily, morning, { recursive: true });
+    write('In the evening.');
+    await run('status');
+    const [evening] = listDailyTextVersions(dir);
+    await run('pdf', 'archive', 'cleanup');
+
+    fs.cpSync(morning, daily, { recursive: true });
+    expect(listDailyTextVersions(dir)[0]!.snapshotId).not.toBe(evening!.snapshotId);
+    anHourLater(dir);
+    const cleaned = await run('pdf', 'archive', 'cleanup');
+    const target = path.join(dir, 'restored');
+    expect(restoreSnapshotFiles(dir, evening!.snapshotId, target).unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(target, 'main.tex'), 'utf8')).toContain('In the evening.');
+    expect(cleaned.data).toMatchObject({ note: expect.stringContaining('1 daily text version') });
+  }, 60_000);
+
+  /** Fourteen stand-in PDFs of texts of their own. */
+  function fourteenPdfs(dir: string) {
+    const main = path.join(dir, 'main.tex');
+    const whole = fs.readFileSync(main, 'utf8');
+    return Array.from({ length: 14 }, (_, i) => {
+      fs.writeFileSync(main, `${whole}% ${i}\n`);
+      const snapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
+      const pdfPath = path.join(dir, 'made.pdf');
+      fs.writeFileSync(pdfPath, `%PDF-1.4\n${i}\n%%EOF\n`);
+      const at = new Date().toISOString();
+      return publishPdfBuild(
+        dir,
+        { kind: 'system', name: 'cli-test' },
+        {
+          rootTex: 'main.tex',
+          buildType: 'canonical',
+          compiledAt: at,
+          publishedAt: at,
+          sourceSnapshotId: snapshot.manifest.snapshotId,
+          sourceStateHash: snapshot.inventory.sourceStateHash,
+          pdfPath,
+        },
+      );
+    });
+  }
+  const isThere = (dir: string, build: { artifacts: { pdfRelPath?: string } }) =>
+    fs.existsSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')));
+
+  it('an older copy of the settings, which kept fewer PDFs: a render removes none, until a person says so', async () => {
+    const { dir, run, start } = realPaper();
+    await start();
+    await run('pdf', 'archive', 'configure', '--recent', '2');
+    const older = fs.readFileSync(store(dir, 'config.json'));
+    await run('pdf', 'archive', 'configure', '--recent', '50');
+    const builds = fourteenPdfs(dir);
+    fs.writeFileSync(store(dir, 'config.json'), older);
+
+    expect(await run('render')).toMatchObject({ ok: true });
+    expect(builds.filter((build) => isThere(dir, build))).toHaveLength(14);
+    const cleaned = await run('pdf', 'archive', 'cleanup');
+    expect(cleaned.data).toMatchObject({ removedBuildIds: [], notChecked: [{ what: 'rules' }] });
+    // Lowered here, by a person: they go.
+    await run('pdf', 'archive', 'configure', '--recent', '2');
+    const { removedBuildIds } = (await run('pdf', 'archive', 'cleanup')).data as {
+      removedBuildIds: string[];
+    };
+    expect(removedBuildIds).toHaveLength(13);
+  }, 120_000);
+
+  it('an older copy of a viewer’s record: the PDF it shows stays', async () => {
+    const { dir, run, start } = realPaper();
+    await start();
+    const [open] = fourteenPdfs(dir);
+    const lease = acquireViewerLease(dir, open!.buildId, { ttlMs: 1 });
+    const file = store(dir, 'state', 'viewers', `${lease.leaseId}.json`);
+    const older = fs.readFileSync(file);
+    renewViewerLease(dir, lease.leaseId, { ttlMs: 3_600_000 });
+    fs.writeFileSync(file, older);
+    await run('pdf', 'archive', 'cleanup');
+    expect(isThere(dir, open!)).toBe(true);
+  }, 60_000);
 });
 
 describe('checkpoints (text versions A2)', () => {
