@@ -2638,7 +2638,7 @@ body .ptx-tex .ptx-row {
 }
 
 .textLayer ::highlight(found-now) {
-  background-color: color-mix(in srgb, var(--accent) 84%, white);
+  background-color: color-mix(in srgb, var(--accent) 68%, white);
   color: transparent;
 }
 
