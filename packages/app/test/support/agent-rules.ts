@@ -41,7 +41,7 @@ export const IN_BOTH: Record<string, string> = {
   'say-only-what-was-recorded': '4365c085 237c98dd',
   'suggest-never-edit': 'd5005fae b7e67743',
   'suggest-the-new-picture': '4c9179e7 24ef1578',
-  'what-things-are-called': '948952cf 64aa7360',
+  'what-things-are-called': 'bad9778b 64aa7360',
   'when-the-person-runs-it': '156b5336 8fb3f0f9',
   'words-after-a-decision': 'fe83e39a c507cb1a',
 };

@@ -2164,6 +2164,7 @@ export function createProgram(): Command {
               relPath: opts.file,
               includeRejected: opts.rejected,
               limit: Number.isFinite(limit) ? limit : 20,
+              byName: true,
             }),
           };
         }),

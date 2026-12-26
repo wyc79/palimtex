@@ -1410,6 +1410,14 @@ describe('the sidebar names things as people do, never by their numbers', () => 
       },
     ]);
     expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
+
+    // The search finds a card by what it shows.
+    const found = (searchQuery: string) =>
+      buildSidebarSnapshot(dir, { includeVerify: false, searchQuery }).searchHits.map((h) => h.id);
+    for (const typed of ['Ann · 1', 'ann 1']) expect(found(typed)[0]).toBe(commentId);
+    expect(found('claude · 3')[0]).toBe(two);
+    expect(found('Ann')).toContain(commentId);
+    expect(found(commentId)[0]).toBe(commentId);
   });
 
   it('what 0.1 left open is said on both, in words, and decides nothing', () => {

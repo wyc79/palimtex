@@ -229,6 +229,7 @@ export {
 export {
   describeCopy,
   describeFormerNumber,
+  thingsCalled,
   whySeveral,
   describeInnerFolder,
   describeMergedFolder,

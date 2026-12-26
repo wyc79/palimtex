@@ -2198,6 +2198,67 @@ describe('the name a person writes under', () => {
     }
   });
 
+  it('what a card shows stands for its number: said which was taken, and refused where it is not one thing', () => {
+    const dir = tempFolder('palimtex-called-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const here = process.env[MACHINE_DIR_ENV];
+    const run = (...args: string[]) => runCli(['--project', dir, ...args]).json;
+    const add = (body: string) =>
+      (
+        run('comments', 'add', '--file', 'main.tex', '--line', '1', '--body', body).data as {
+          commentId: string;
+        }
+      ).commentId;
+    const statusOf = (id: string) => (run('comments', 'get', id).data as { status: string }).status;
+    try {
+      process.env[MACHINE_DIR_ENV] = tempFolder('palimtex-my-data-');
+      run('init');
+      setDisplayName('Ann');
+      const [one, two] = [add('Which boats?'), add('And the nets?')];
+      expect(run('comments', 'get', 'Ann · 1').data).toMatchObject({
+        commentId: one,
+        shown: 'Ann · 1',
+        numberNotes: [`“Ann · 1” was taken for ${one}, the comment “Which boats?”.`],
+      });
+      expect(run('comments', 'resolve', 'ann 2').data).toMatchObject({ commentId: two });
+      expect([statusOf(one), statusOf(two)]).toEqual(['open', 'resolved']);
+      expect(run('history', 'search', 'Ann 2').data).toMatchObject({ hits: [{ id: two }] });
+
+      expect(run('comments', 'resolve', 'Ann · 9').error).toMatchObject({
+        code: 'NUMBER_NOT_FOUND',
+        message:
+          'Nothing in this paper is called “Ann · 9”. Commands take the whole number, such as C-k7qm-012: click the name on its card to copy it.',
+      });
+
+      // Another Ann, from before they saw each other's.
+      const [file] = historyFilesOf(dir) as [string];
+      const place = path.join(dir, 'palimtex', 'history', 'users', file);
+      fs.renameSync(place, path.join(dir, file));
+      process.env[MACHINE_DIR_ENV] = tempFolder('palimtex-their-data-');
+      setDisplayName('Ann');
+      const theirs = add('Whose boats?');
+      fs.renameSync(path.join(dir, file), place);
+      const { code, message } = run('comments', 'resolve', 'Ann · 1').error as Record<
+        string,
+        string
+      >;
+      expect(code).toBe('AMBIGUOUS_NUMBER');
+      for (const each of [
+        `the comment “Which boats?” (write ${one})`,
+        `the comment “Whose boats?” (write ${theirs})`,
+        'Nothing was done',
+      ]) {
+        expect(message).toContain(each);
+      }
+      expect([statusOf(one), statusOf(theirs)]).toEqual(['open', 'open']);
+      // With what the card says after it, it is one of them.
+      const { shown } = run('comments', 'get', theirs).data as { shown: string };
+      expect(run('comments', 'get', shown).data).toMatchObject({ commentId: theirs });
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
   it('a number 0.1 gave to two things: read as one of them, saying so; nothing is written to it', () => {
     const dir = tempFolder('palimtex-twice-cli-');
     fs.cpSync(BASIC_PAPER, dir, { recursive: true });

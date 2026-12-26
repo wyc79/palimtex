@@ -1,4 +1,5 @@
 import { type MergedFrom, type ProjectedState, idKindOf, idNumberOf } from '../events/index.js';
+import { ShownNames } from '../revisions/shown.js';
 import { listed, plural } from '../util/format.js';
 import type {
   CopyOf,
@@ -120,8 +121,8 @@ export const whySeveral = (state: Pick<ProjectedState, 'twice'>, given: string):
  * `C001`, the project's thing with that number and each merged one that had it before; with a
  * folder (`papers/a:C001`), what had it there; `.:C001`, only the project's own. A comment cited
  * with its round (`R001:C001`) is one thing. So does one that versions before 0.2 gave to several
- * things: it is the first's, and the others are read with numbers of their own. The first is the one it is taken for; undefined for
- * text that is no number, or names none.
+ * things: it is the first's, and the others are read with numbers of their own. The first is the
+ * one it is taken for; undefined for text that is no number, or names none.
  */
 export function meaningsOf(state: ProjectedState, given: string): NumberMeaning[] | undefined {
   const parts = given.split(':');
@@ -159,6 +160,12 @@ export function meaningsOf(state: ProjectedState, given: string): NumberMeaning[
   }
   return [own, ...things.values()];
 }
+
+/** What is called so on screen (`Ann · 12`, typed `Ann 12` too): each with its whole number. */
+export const thingsCalled = (state: ProjectedState, text: string): NumberMeaning[] =>
+  new ShownNames(state)
+    .called(text)
+    .map((id) => ({ id, name: id, what: describeThing(state, id) }));
 
 const quoted = (text: string | undefined): string => {
   const line = (text ?? '').replace(/\s+/g, ' ').trim();

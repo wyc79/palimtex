@@ -945,7 +945,7 @@ export function buildSidebarSnapshot(
   const me = opts.me && nameShownHere(state, opts.me);
   const searchQuery = (opts.searchQuery ?? '').trim();
   const searchHits = searchQuery
-    ? searchHistory(projectRoot, searchQuery, { includeRejected: true, limit: 30 })
+    ? searchHistory(projectRoot, searchQuery, { includeRejected: true, limit: 30, byName: true })
     : [];
 
   return {

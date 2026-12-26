@@ -94,6 +94,20 @@ export class ShownNames {
     return Object.fromEntries(this.names);
   }
 
+  /**
+   * The numbers of what is called so: `Ann · 12`, or as somebody types that, `ann 12`; without
+   * what is said after it, everything that differs in that alone.
+   */
+  called(text: string): string[] {
+    const typed = plainly(text);
+    if (!typed) return [];
+    const all = Object.entries(this.all());
+    const exact = all.filter(([, name]) => plainly(name) === typed);
+    const found =
+      exact.length > 0 ? exact : all.filter(([, name]) => plainly(name, true) === typed);
+    return found.map(([id]) => id);
+  }
+
   /** The reason somebody gave as they wrote it, or PalimTeX's own sentence as {@link in} has it. */
   reason(text: string): string {
     return isSentenceWithNumber('reason', text) ? this.in(text) : text;
@@ -183,6 +197,13 @@ function wordAndNumber(id: string): string | undefined {
   const word = kind && WORDS[kind];
   return word && `${word} ${idNumberOf(id)}`;
 }
+
+/** A name as it is typed: without the dot, in any case; `alone`: nor what is in parentheses. */
+export const plainly = (name: string, alone = false): string =>
+  (alone ? name.replace(/ \([^()]*\)$/, '') : name)
+    .toLowerCase()
+    .replace(/[\s·]+/g, ' ')
+    .trim();
 
 /** A thing and what it is called, with what tells it from another that would read the same. */
 interface Named {

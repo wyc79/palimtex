@@ -185,6 +185,28 @@ describe('what things are called on screen', () => {
     ]);
   });
 
+  it('is found by what a person reads on its card, typed as they like', () => {
+    const root = paper();
+    const id = comment(root, 'Which boats?');
+    const change = suggest(root, 'noon', claude);
+    const names = new ShownNames(readCurrentState(root));
+    for (const typed of ['Ann · 1', 'ann 1', '  Ann  ·1 '])
+      expect(names.called(typed)).toEqual([id]);
+    expect(names.called('claude 2')).toEqual([change]);
+    expect(names.called('Ann 12')).toEqual([]);
+    expect(names.called('')).toEqual([]);
+    // Two of one name: each by all of it, both by what they have in common.
+    const users = path.join(root, 'palimtex', 'history', 'users');
+    const [file] = fs.readdirSync(users) as [string];
+    fs.renameSync(path.join(users, file), path.join(root, file));
+    on('laptop', 'Ann');
+    const other = comment(root, 'And the nets?');
+    fs.renameSync(path.join(root, file), path.join(users, file));
+    const both = new ShownNames(readCurrentState(root));
+    expect(both.called(both.of(other))).toEqual([other]);
+    expect(new Set(both.called('Ann 1'))).toEqual(new Set([id, other]));
+  });
+
   it('two computers with an agent of one name: whose computer it was on', () => {
     const root = paper();
     comment(root, 'Which boats?');
