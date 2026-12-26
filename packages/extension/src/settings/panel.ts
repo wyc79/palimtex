@@ -390,9 +390,12 @@ export function openSettingsPanel(
     await countIfDue();
   };
 
+  /** A person can go on elsewhere meanwhile; a closed page cannot even be asked. */
+  const isInSight = () => !closed && panel.visible;
+
   /** Nobody sees the numbers of a hidden page: they are counted once it is in sight again. */
   const countIfDue = async (): Promise<void> => {
-    if (recount && !closed && panel.visible) await count();
+    if (recount && isInSight()) await count();
   };
 
   /** The person asked, or what is stored changed: under the rules the project has now. */
@@ -560,6 +563,12 @@ export function openSettingsPanel(
           const result = await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings');
           cancelled = !result;
           notice = result?.notice;
+          if (notice && !isInSight()) {
+            void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
+          }
+        } catch (err) {
+          if (!isInSight()) void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(err)}`);
+          throw err;
         } finally {
           // Also after "Nothing to remove." or a cleanup that stopped half-way: the numbers
           // shown may not be true any more.

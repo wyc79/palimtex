@@ -88,6 +88,7 @@ const ui = vi.hoisted(() => ({
   /** Lines in the PalimTeX output. */
   output: [] as string[],
   infos: [] as string[],
+  errors: [] as string[],
   /** The notices that say something is going on: which are shown now. */
   progress: [] as string[],
   /** What the warnings said below their first line. */
@@ -290,7 +291,10 @@ vi.mock('vscode', () => {
         ui.picks.push(items);
         return ui.pickAnswers.shift()?.(items);
       },
-      showErrorMessage: async () => undefined,
+      showErrorMessage: async (message: string) => {
+        ui.errors.push(message);
+        return undefined;
+      },
       showOpenDialog: async () => ui.folders.shift()?.map(uri),
       createQuickPick: () => {
         throw new Error('The settings page uses no pop-ups');
@@ -360,6 +364,7 @@ beforeEach(() => {
   ui.configChanged.length = 0;
   ui.output.length = 0;
   ui.infos.length = 0;
+  ui.errors.length = 0;
   ui.details.length = 0;
   ui.picks.length = 0;
   ui.pickAnswers.length = 0;
@@ -1850,6 +1855,58 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     expect([...pdfBuilds.values()].filter((b) => b.artifactLifecycle === 'retained')).toHaveLength(
       1,
     );
+  });
+
+  it('KF-D139 v17: left meanwhile, the end of a cleanup is told where the person is', async () => {
+    for (const how of ['closed', 'out of sight', 'in sight'] as const) {
+      for (const end of ['done', 'stopped'] as const) {
+        ui.infos.length = 0;
+        ui.errors.length = 0;
+        const dir = project();
+        publishCopy(dir);
+        publishCopy(dir);
+        const { panel, state, send } = await open(dir);
+        ui.warningAnswers.push('Remove');
+        let isLeft = false;
+        archive.onRest = () => {
+          if (isLeft) return;
+          isLeft = true;
+          if (how === 'closed') panel.close();
+          if (how === 'out of sight') panel.setVisible(false);
+          if (end === 'stopped') throw new Error('Made up: it stopped.');
+        };
+        await send({ type: 'settings.cleanUpNow' });
+        expect(isLeft).toBe(true);
+        const where = `${how}, ${end}`;
+        const told = [...ui.infos, ...ui.errors];
+        expect(told, where).toHaveLength(how === 'in sight' ? 0 : 1);
+        if (how !== 'in sight') {
+          expect(end === 'done' ? ui.infos : ui.errors, where).toEqual([
+            end === 'done'
+              ? expect.stringMatching(
+                  /^PalimTeX: Removed 1 PDF \(.*\)\. It can be put back for about a month/,
+                )
+              : 'PalimTeX: Made up: it stopped.',
+          ]);
+        }
+        // An open page says it too, for when the person comes back.
+        if (how !== 'closed') {
+          const { notice, error } = state();
+          expect(end === 'done' ? notice : error, where).toMatch(/^Removed 1 PDF|^Made up/);
+        }
+      }
+    }
+  });
+
+  it('KF-D139 v18: cancelled, there is nothing to tell', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { panel, send } = await open(dir);
+    panel.setVisible(false);
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect([ui.infos, ui.errors]).toEqual([[], []]);
   });
 
   it('KF-D139 v14: begun elsewhere while the person is asked, it says that one is running', async () => {
