@@ -109,7 +109,7 @@ export function decisionRuleProblem(
   if (rule === 'off') {
     return {
       code: 'DELEGATED_DECISIONS_OFF',
-      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again. ${TURN_ON}`,
+      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again, or merged a folder whose settings did not tell. ${TURN_ON}`,
     };
   }
   const [wrong, next] = RULE_PROBLEMS[rule];

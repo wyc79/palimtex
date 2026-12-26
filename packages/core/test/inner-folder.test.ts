@@ -19,6 +19,7 @@ import {
   consolidateNestedPalimtex,
   createComment,
   delegatedDecisionRule,
+  ensureProjectIdentity,
   describeInnerFolder,
   describeMergedFolder,
   discardSession,
@@ -41,6 +42,7 @@ import {
   readEvents,
   readTidyReport,
   readPdfBuildPointer,
+  readDecisionRule,
   readProjectConfig,
   readSnapshotFile,
   recordDailyTextVersion,
@@ -565,6 +567,40 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
     expect(folder!.settings.join('\n')).toContain(
       `Agents may not accept or reject in this project any more, as the settings of ${INNER}/ do not tell`,
     );
+  });
+
+  it('that PalimTeX turned it off is told apart from a person’s Off, and goes when the merge fails', () => {
+    const told = (settle: (inner: Seeded) => void, onStep?: (step: string) => void) => {
+      const { outer, inner } = twoFolders();
+      fill(outer, ['comment']);
+      fill(inner, ['comment']);
+      settle(inner);
+      const state = path.join(outer.root, 'palimtex', 'state');
+      const before = [readProjectConfig(outer.root)!.review, fs.readdirSync(state)];
+      const { refused } = consolidateNestedPalimtex(outer.root, onStep ? { onStep } : {});
+      const after = [readProjectConfig(outer.root)!.review, fs.readdirSync(state)];
+      return { rule: readDecisionRule(outer.root), refused: refused.length, before, after };
+    };
+    const inWords = (inner: Seeded) => {
+      const settings = { ...readProjectConfig(inner.root), delegatedDecision: 'off' };
+      fs.writeFileSync(path.join(inner.root, 'palimtex', 'config.json'), JSON.stringify(settings));
+    };
+    const byPerson = (inner: Seeded) =>
+      void updateReviewSettings(inner.root, { delegatedDecisions: 'off' });
+    const madeAgain = (inner: Seeded) => {
+      fs.rmSync(path.join(inner.root, 'palimtex', 'config.json'));
+      ensureProjectIdentity(inner.root);
+    };
+    expect(told(inWords).rule).toEqual({ rule: 'off', byPalimtex: 'merged' });
+    expect(told(madeAgain).rule).toEqual({ rule: 'off', byPalimtex: 'merged' });
+    expect(told(byPerson).rule).toEqual({ rule: 'off' });
+    for (const at of ['settings', 'versions', 'days']) {
+      const failed = told(inWords, (step) => {
+        if (step === at) throw new Error('stopped');
+      });
+      expect([at, failed.refused, failed.rule]).toEqual([at, 1, { rule: 'allowed' }]);
+      expect([at, failed.after]).toEqual([at, failed.before]);
+    }
   });
 
   it('this project’s own PDFs keep their file names', () => {

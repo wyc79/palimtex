@@ -183,6 +183,7 @@ export {
   type InitProjectOptions,
   type InitProjectResult,
   type PalimtexConfig,
+  type DecisionRule,
   type DelegatedDecisionRule,
   type ProjectErrorCode,
   type ReviewContextSettings,

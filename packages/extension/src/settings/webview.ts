@@ -564,7 +564,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
 
   /** Whether agents may decide when a person tells them to, and why it is off when nobody chose. */
   const agentDecisionsGroup = ({ agentDecisions }: SettingsState): HTMLElement => {
-    const { chosen, why } = agentDecisions;
+    const { chosen, why, removes } = agentDecisions;
     const label = 'Agents may accept, reject and close suggestions when a person tells them to';
     const choice = select<'' | 'allowed' | 'off'>(
       [
@@ -575,7 +575,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       chosen ?? '',
       label,
       (value) => {
-        if (value) send({ type: 'settings.agentDecisions', value });
+        // Only what the page has named goes from the file.
+        if (value) send({ type: 'settings.agentDecisions', value, removes });
       },
     );
     choice.dataset.action = 'agent-decisions';

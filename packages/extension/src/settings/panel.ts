@@ -575,7 +575,11 @@ export function openSettingsPanel(
         updateNotesDir(projectRoot, msg.folder);
         return;
       case 'settings.agentDecisions':
-        updateReviewSettings(projectRoot, { delegatedDecisions: msg.value });
+        updateReviewSettings(
+          projectRoot,
+          { delegatedDecisions: msg.value },
+          { removing: msg.removes },
+        );
         return;
       case 'settings.personal': {
         const allowed =

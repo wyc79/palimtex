@@ -851,6 +851,26 @@
       );
 
       scenario(
+        'What goes from the file is said before the choice, also under Off, and named back with it',
+        async () => {
+          clearPosted();
+          const why =
+            'Choosing Allowed removes this entry from the paper’s settings: "agents": "off".';
+          const removes = ['"agents": "off"'];
+          show({ ...baseState(), agentDecisions: { chosen: 'off', why, removes } });
+          const choice = decisions().querySelector('select');
+          check(choice.value === 'off' && choice.options.length === 2, 'Off is chosen');
+          check(decisions().querySelector('.ptx-notice')?.textContent === why, 'said');
+          change(choice, 'allowed');
+          const [sent] = posted('settings.agentDecisions');
+          check(
+            sent?.value === 'allowed' && sent.removes?.join() === removes.join(),
+            JSON.stringify(sent),
+          );
+        },
+      );
+
+      scenario(
         'Settings that cannot be read: the page says why instead of old values, and looks again when asked',
         async () => {
           clearPosted();

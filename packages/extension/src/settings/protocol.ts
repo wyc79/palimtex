@@ -76,8 +76,10 @@ export interface SettingsSaving {
 export interface SettingsAgentDecisions {
   /** What a person chose; none: nobody did, or it cannot be told, and it holds as off. */
   chosen?: 'allowed' | 'off';
-  /** Why it is off though nobody chose that, and what to do, in words. */
+  /** Why it is off though nobody chose that, and what goes from the file with a choice, in words. */
   why?: string;
+  /** The entries `why` names that go when agents are allowed; sent back with that choice. */
+  removes?: string[];
 }
 
 export interface SettingsState {
@@ -200,7 +202,7 @@ export type SettingsWebviewToHostMessage =
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.saving'; saving: SettingsSaving }
-  | { type: 'settings.agentDecisions'; value: 'allowed' | 'off' }
+  | { type: 'settings.agentDecisions'; value: 'allowed' | 'off'; removes?: string[] }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */
   | { type: 'settings.openTexDownload' };

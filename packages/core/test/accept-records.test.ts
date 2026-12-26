@@ -2229,29 +2229,139 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
     expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
   });
 
-  it('whatever stood in the file instead, a person’s choice takes its place and holds', () => {
-    for (const written of [
-      { review: { delegatedDecision: 'off' } },
-      { review: { delegatedDecisions: 'allowed', agents: 'off' } },
-      { 'review.delegatedDecisions': 'off', Review: { delegatedDecisions: 'off' } },
-      { delegatedDecisions: 'off', review: 'off' },
-      { agents: 'off', review: {} },
-    ]) {
-      const { dir, ids } = newPaper();
-      const { projectId } = ensureProjectIdentity(dir);
-      writtenByHand(settingsFile(dir), { ...written, notesDir: 'notes', theirs: { on: true } });
-      expect([written, readDecisionRule(dir).rule]).toEqual([written, 'not-understood']);
-      for (const choice of ['off', 'allowed'] as const) {
-        updateReviewSettings(dir, { delegatedDecisions: choice });
-        expect([written, readDecisionRule(dir)]).toEqual([written, { rule: choice }]);
-      }
-      // Everything else in the file stays.
-      const { review, ...others } = ensureProjectIdentity(dir);
-      expect(review).toEqual({ delegatedDecisions: 'allowed' });
-      expect(others).toMatchObject({ projectId, notesDir: 'notes', theirs: { on: true } });
-      const [first] = ids as [string];
-      expect(acceptRevisions(dir, DELEGATED, [first]).acceptedRevisionIds).toEqual([first]);
+  /** What a person choosing on the Settings page does to the file, byte for byte. */
+  describe('a choice changes the rule and what was said to go with it, and nothing else in the file', () => {
+    const OFF = '    "delegatedDecisions": "off"';
+    const ALLOWED = '    "delegatedDecisions": "allowed"';
+    const group = (...entries: string[]) => `  "review": {\n${entries.join(',\n')}\n  },\n`;
+    const SPELLING = '  "spelling": {\n    "language": "en",\n    "grammar": "off"\n  },\n';
+    const PICTURES = '    "pictures": "small"';
+    const pictures = '"pictures": "small" in "review"';
+    interface Case {
+      /** The entries among the others. */
+      written: string;
+      /** What the person is told goes when agents are allowed. */
+      named?: string[];
+      off: string;
+      allowed: string;
     }
+    const CASES: Record<string, Case> = {
+      'a newer version’s setting that says off, beside a plain Off': {
+        written: SPELLING + group(OFF),
+        off: SPELLING + group(OFF),
+        allowed: SPELLING + group(ALLOWED),
+      },
+      'an entry it does not know inside the group, before the rule and after it': {
+        written: group(PICTURES, OFF, '    "from": 3') + SPELLING,
+        named: [pictures, '"from": 3 in "review"'],
+        off: group(PICTURES, OFF, '    "from": 3') + SPELLING,
+        allowed: group(ALLOWED) + SPELLING,
+      },
+      'two entries in doubt and no rule': {
+        written: `  "delegated_decisions": "off",\n${group('    "agents": "off"')}`,
+        named: ['"agents": "off" in "review"', '"delegated_decisions": "off"'],
+        off: `  "delegated_decisions": "off",\n${group('    "agents": "off"', OFF)}`,
+        allowed: group(ALLOWED),
+      },
+      'the rule misspelt': {
+        written: group('    "delegatedDecision": "off"'),
+        named: ['"delegatedDecision": "off" in "review"'],
+        off: group('    "delegatedDecision": "off"', OFF),
+        allowed: group(ALLOWED),
+      },
+      'the rule two deep under another name': {
+        written: `  "settings": {\n    "review": {\n  ${OFF}\n    }\n  },\n${group(OFF)}`,
+        named: ['"settings": {"review":{"delegatedDecisions":"off"}}'],
+        off: `  "settings": {\n    "review": {\n  ${OFF}\n    }\n  },\n${group(OFF)}`,
+        allowed: group(ALLOWED),
+      },
+      'a word it does not know in the rule’s own place': {
+        written: group('    "delegatedDecisions": "no"') + SPELLING,
+        off: group(OFF) + SPELLING,
+        allowed: group(ALLOWED) + SPELLING,
+      },
+      'no group of settings in the group’s place': {
+        written: '  "review": "off",\n',
+        off: group(OFF),
+        allowed: group(ALLOWED),
+      },
+    };
+    for (const [what, { written, named, ...after }] of Object.entries(CASES)) {
+      for (const choice of ['off', 'allowed'] as const) {
+        it(`${what}: ${choice}`, () => {
+          const { dir, ids } = newPaper();
+          ensureProjectIdentity(dir);
+          const text = fs.readFileSync(settingsFile(dir), 'utf8');
+          const withEntries = (entries: string) => text.replace(/^ {2}"search"/m, `${entries}$&`);
+          expect(withEntries(written)).not.toBe(text);
+          fs.writeFileSync(settingsFile(dir), withEntries(written));
+          const { inTheWay } = readDecisionRule(dir);
+          expect(inTheWay).toEqual(named);
+          updateReviewSettings(dir, { delegatedDecisions: choice }, { removing: inTheWay });
+          expect(fs.readFileSync(settingsFile(dir), 'utf8')).toBe(withEntries(after[choice]));
+          const accept = () => acceptRevisions(dir, DELEGATED, [ids[0]!]);
+          expect(readDecisionRule(dir).rule).toBe(choice);
+          if (choice === 'off') expect(refusal(accept)).toBe('DELEGATED_DECISIONS_OFF');
+          else expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
+        });
+      }
+    }
+
+    it('one the person was not told of stays, and agents decide nothing until it is said too', () => {
+      const { dir, ids } = newPaper();
+      const entries = { review: { agents: 'off' }, delegated_decisions: 'off' };
+      writtenByHand(settingsFile(dir), entries);
+      ensureProjectIdentity(dir);
+      const [first, second] = readDecisionRule(dir).inTheWay!;
+      const accept = () => acceptRevisions(dir, DELEGATED, [ids[0]!]);
+      updateReviewSettings(dir, { delegatedDecisions: 'allowed' }, { removing: [first!] });
+      const { review, delegated_decisions: left } = ensureProjectIdentity(dir) as unknown as Record<
+        string,
+        unknown
+      >;
+      expect([review, left]).toEqual([{ delegatedDecisions: 'allowed' }, 'off']);
+      expect(readDecisionRule(dir)).toMatchObject({ rule: 'not-understood', inTheWay: [second] });
+      expect(refusal(accept)).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      // Changed since the person was told of it, it is another one.
+      updateReviewSettings(
+        dir,
+        { delegatedDecisions: 'allowed' },
+        { removing: ['"delegated_decisions": "OFF"'] },
+      );
+      expect(readDecisionRule(dir).rule).toBe('not-understood');
+      updateReviewSettings(dir, { delegatedDecisions: 'allowed' }, { removing: [second!] });
+      expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
+    });
+
+    it('another setting that says off leaves the rule in doubt only until a person sets it', () => {
+      const { dir, ids } = newPaper();
+      const accept = () => acceptRevisions(dir, DELEGATED, [ids[0]!]);
+      const spelling = { language: 'en', grammar: 'off' };
+      writtenByHand(settingsFile(dir), { spelling });
+      const shown = '"spelling": {"language":"en","grammar":"off"}';
+      expect(readDecisionRule(dir)).toEqual({
+        rule: 'not-understood',
+        found: shown,
+        others: [shown],
+      });
+      expect(refusal(accept)).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
+      expect(readDecisionRule(dir)).toEqual({ rule: 'allowed' });
+      expect(ensureProjectIdentity(dir)).toMatchObject({ spelling });
+      expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
+    });
+
+    it('one like the rule still counts beside agents allowed in so many words', () => {
+      const { dir, ids } = newPaper();
+      for (const like of ['agents', 'delegatedDecison', 'delgatedDecisions', 'Reviews', 'accept']) {
+        writtenByHand(settingsFile(dir), {
+          review: { delegatedDecisions: 'allowed' },
+          [like]: 'off',
+        });
+        const accept = () => acceptRevisions(dir, DELEGATED, [ids[0]!]);
+        expect([like, refusal(accept)]).toEqual([like, 'DELEGATED_DECISIONS_UNKNOWN']);
+      }
+    });
   });
 
   it('tells that PalimTeX turned it off as it made lost settings again, until a person chooses', () => {
@@ -2259,7 +2369,7 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
     const lose = () => fs.rmSync(settingsFile(dir));
     lose();
     ensureProjectIdentity(dir);
-    expect(readDecisionRule(dir)).toEqual({ rule: 'off', madeAgain: true });
+    expect(readDecisionRule(dir)).toEqual({ rule: 'off', byPalimtex: 'made-again' });
     updateReviewSettings(dir, { delegatedDecisions: 'off' });
     expect(readDecisionRule(dir)).toEqual({ rule: 'off' });
     // Off already when the settings were lost: that was not PalimTeX.
@@ -2269,7 +2379,7 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
     updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
     lose();
     ensureProjectIdentity(dir);
-    expect(readDecisionRule(dir)).toEqual({ rule: 'off', madeAgain: true });
+    expect(readDecisionRule(dir)).toEqual({ rule: 'off', byPalimtex: 'made-again' });
   });
 
   it('"off" under a name it knows is about something else; so is another word under one it does not', () => {
