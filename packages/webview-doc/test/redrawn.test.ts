@@ -558,10 +558,11 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
           };
           for (let i = texts.length - 2; step('undo'); i--) expect(page.text).toBe(texts[i]);
           for (let i = 1; step('redo'); i++) expect(page.text).toBe(texts[i]);
-          // Brought back whole, it goes on where the last letters left it.
+          // Brought back whole, it goes on where the last letters left it. A space typed at the end
+          // of a line of the file is that line's break.
           const [last] = keys.at(-1)!;
           if (last.trim().length === 1)
-            expect(page.type('ZZ').text).toMatch(new RegExp(`${last.trim()} ?ZZ`));
+            expect(page.type('ZZ').text).toMatch(last === 'X ' ? /X\s?ZZ/ : /Q ?ZZ/);
         },
       ),
       { numRuns: 1500 },
@@ -580,6 +581,16 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
     page.drawn(before);
     page.drawn(applyTextChanges(before, changes), { changes, to: endOfChanges(changes) });
     expect(page.type('ZZ').text).toBe('Two lines ofcbZZ\none paragraph.\n');
+  });
+
+  it('⌘Y of a letter and a space typed at the end of a line without its space: the cursor is after both', () => {
+    const page = new Page('Two lines of\none paragraph.\n').at('of').delete();
+    const before = page.text;
+    const changes = changesMade(before, page.type('X ').text, 'X ');
+    page.drawn(before);
+    page.drawn(applyTextChanges(before, changes), { changes, to: endOfChanges(changes) });
+    expect(page.blocks).toEqual(['Two lines ofX one paragraph.']);
+    expect(page.type('ZZ').blocks).toEqual(['Two lines ofX ZZone paragraph.']);
   });
 
   it('⌘Z right after Enter and a pause: the cursor is where Enter was pressed', () => {
