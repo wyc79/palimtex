@@ -53,6 +53,8 @@ export {
   typedChange,
   transformOp,
   tokenizeInline,
+  loneDollar,
+  withDollarSigns,
   validateOp,
   type Block,
   type BlockKind,

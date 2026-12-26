@@ -249,6 +249,7 @@ export {
   textChanges,
   transformOp,
   tokenizeInline,
+  withDollarSigns,
   validateOp,
   type Block,
   type BlockKind,

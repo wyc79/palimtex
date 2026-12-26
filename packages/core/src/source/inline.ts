@@ -352,3 +352,42 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
   flushText(text.length);
   return tokens;
 }
+
+const DOLLARS = /\\(?:verb|lstinline)\*?([^\w\s*]).*?\1|\\[\s\S]|%.*|\$/g;
+
+/** Where `words` have a `$` that begins or ends a formula: not `\$`, nor one in a note or `\verb`. */
+const dollarsIn = (words: string): number[] =>
+  [...words.matchAll(DOLLARS)].filter(({ 0: sign }) => sign === '$').map(({ index }) => index);
+
+/**
+ * Where the words of one paragraph have a `$` too many, which leaves a formula without its end: of
+ * several, the one without which the formulas are shortest (`costs $5, or $x$`).
+ */
+export function loneDollar(words: string): number | undefined {
+  const signs = dollarsIn(words);
+  if (signs.length % 2 === 0) return undefined;
+  const inFormulas = (without: number) =>
+    signs
+      .filter((sign) => sign !== without)
+      .reduce((all, sign, i) => all + (i % 2 === 0 ? -sign : sign), 0);
+  return signs.reduce((best, sign) => (inFormulas(sign) < inFormulas(best) ? sign : best));
+}
+
+/**
+ * `words`, written in a field where `was` stood: a `$` put in that has no other in its paragraph is
+ * the sign a reader sees, `\$`, or the paper no longer builds (KF D144). Two are a formula, and one
+ * that was there is left alone.
+ */
+export function withDollarSigns(words: string, was = ''): string {
+  const before = dollarsIn(was).length;
+  if (before % 2 === 1 || dollarsIn(words).length <= before) return words;
+  return words
+    .split(/(\n[ \t]*\r?\n)/)
+    .map((paragraph) => {
+      const sign = loneDollar(paragraph);
+      return sign === undefined
+        ? paragraph
+        : `${paragraph.slice(0, sign)}\\${paragraph.slice(sign)}`;
+    })
+    .join('');
+}
