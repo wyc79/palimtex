@@ -281,9 +281,16 @@ async function main() {
     await send('Runtime.enable');
     await send('Page.enable');
     // The app's window asks before it closes with unsaved text: going to the next page is meant.
+    // Nothing else may ask in the browser's own box, where nobody could answer in VS Code either.
     ws.addEventListener('message', (event) => {
-      if (JSON.parse(event.data).method === 'Page.javascriptDialogOpening')
-        void send('Page.handleJavaScriptDialog', { accept: true });
+      const { method, params } = JSON.parse(event.data);
+      if (method !== 'Page.javascriptDialogOpening') return;
+      const isLeaving = params.type === 'beforeunload';
+      if (!isLeaving) {
+        failures += 1;
+        console.log(`✗ a page asked in the browser's own box (${params.type}): ${params.message}`);
+      }
+      void send('Page.handleJavaScriptDialog', { accept: isLeaving });
     });
     // A page presses real keys and composes words through here (scenario-kit.js, `devtools`).
     await send('Runtime.addBinding', { name: '__devtools' });
