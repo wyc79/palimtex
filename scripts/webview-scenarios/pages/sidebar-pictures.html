@@ -250,6 +250,43 @@
         check(!button(box, 'Add Picture…'), 'Add Picture… where only the words change');
       });
 
+      scenario(
+        'Pictures v22: a reply that was sent is no draft, whichever box is open by then',
+        async () => {
+          button(boxIn(cardOf('C002')), 'Cancel').click();
+          await wait(20);
+          const reply = async (id, words) => {
+            if (!boxIn(cardOf(id))) {
+              if (!button(cardOf(id), 'Reply'))
+                cardOf(id).querySelector('.ptx-sb-card-head').click();
+              await wait(20);
+              button(cardOf(id), 'Reply').click();
+              await wait(20);
+            }
+            const field = boxIn(cardOf(id)).querySelector('textarea');
+            field.value = words;
+            field.dispatchEvent(new Event('input'));
+            await pasteInto(field, [pictureFile(`${id}.png`)]);
+            clearPosted();
+            button(boxIn(cardOf(id)), 'Reply').click();
+            await wait(20);
+            return posted('comment.reply')[0].requestId;
+          };
+          const drafts = () => window.__vscodeState.sidebarDrafts.drafts.map(({ body }) => body);
+          // Both sent before the host has answered either; the second is refused.
+          const first = await reply('C001', 'The first');
+          const second = await reply('C002', 'The second');
+          check(drafts().join() === 'The first,The second', drafts().join());
+          await done(first);
+          check(drafts().join() === 'The second', `still drafts: ${drafts()}`);
+          check(boxIn(cardOf('C002')), 'the other box closed');
+          await send({ type: 'sidebar.error', requestId: second, message: 'Not now.' });
+          await done(second);
+          check(drafts().join() === 'The second', `refused, and gone: ${drafts()}`);
+          check(picturesIn(boxIn(cardOf('C002'))).join() === 'C002.png', 'its picture is gone');
+        },
+      );
+
       await finish();
     </script>
   </body>

@@ -268,8 +268,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let sendFailed = false;
   /** Whether a text has the words looked for in the list, while some are (`palimtex:looking`). */
   let hasLookedFor: ((text: string) => boolean) | undefined;
-  /** An instruction sent with a decision (KF D86, D110), until the host has done it, and if it failed. */
-  let following: { box: string; request: string; failed: boolean } | null = null;
+  /**
+   * The boxes whose words were sent and are not stored yet, by their request: an instruction sent
+   * with a decision (KF D86, D110), a note, a reply with pictures; and whether it failed.
+   */
+  const following = new Map<string, { box: string; failed: boolean }>();
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -579,14 +582,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     render();
   }
 
+  /** A box gone with what is in it, whether it is open or not; the list not drawn yet. */
+  function dropBox(key: string): void {
+    for (const kept of [drafts, draftBoxes, draftPictures, trays]) kept.delete(key);
+    if (openEditor && editorKey(openEditor) === key) openEditor = null;
+    storeDrafts();
+  }
+
   /** The open box gone with what is in it, the list not drawn yet. */
   function dropEditor(): void {
-    if (openEditor) {
-      const key = editorKey(openEditor);
-      for (const kept of [drafts, draftBoxes, draftPictures, trays]) kept.delete(key);
-    }
-    openEditor = null;
-    storeDrafts();
+    if (openEditor) dropBox(editorKey(openEditor));
+    else storeDrafts();
   }
 
   function closeEditor(): void {
@@ -715,7 +721,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         // The box stays until it is stored: refused, the words are still here.
         const revisionId = editor.card.slice('revision:'.length);
         const request = `note:${revisionId}`;
-        following = { box: key, request, failed: false };
+        following.set(request, { box: key, failed: false });
         requestOnce(
           request,
           (requestId) => ({ type: 'revision.note', revisionId, note: text, requestId }),
@@ -729,14 +735,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (editor.mode === 'follow') {
         // The box stays until the change is in the paper: refused, the words are still here.
         const revisionId = editor.card.slice('revision:'.length);
-        following = { box: key, request: `accept:${revisionId}`, failed: false };
+        following.set(`accept:${revisionId}`, { box: key, failed: false });
         acceptSuggestion(revisionId, { resolve: true, instruct: text, ...withPictures }, submitBtn);
         return;
       }
       if (editor.mode === 'instead') {
         const revisionId = editor.card.slice('revision:'.length);
         const request = `reject:${revisionId}`;
-        following = { box: key, request, failed: false };
+        following.set(request, { box: key, failed: false });
         requestOnce(
           request,
           (requestId) => ({
@@ -754,7 +760,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (pictures.length > 0) {
         // The box stays until they are stored with the paper: refused, all of it is still here.
         const request = `${editor.mode === 'instruct' ? 'answer' : 'reply'}:${editor.commentId}`;
-        following = { box: key, request, failed: false };
+        following.set(request, { box: key, failed: false });
         requestOnce(
           request,
           (requestId) => ({
@@ -3378,17 +3384,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         // person cancelled, KF D45).
         if (key === 'agent.send' && !sendFailed && !msg.kept) sendPanel = null;
         if (key === 'todo.add') todoField?.answered(refused?.request !== key);
-        if (following?.request === key) {
-          const { box, failed } = following;
-          following = null;
-          if (!failed && openEditor && editorKey(openEditor) === box) closeEditor();
-        }
+        // Stored: no draft any more, also when another box was opened meanwhile.
+        const sent = following.get(key);
+        following.delete(key);
+        if (sent && !sent.failed) dropBox(sent.box);
       }
       render();
     } else if (msg.type === 'sidebar.error') {
       if (waiting.has('agent.send')) sendFailed = true;
-      if (following) following.failed = true;
       const request = [...waiting].find(([, requestId]) => requestId === msg.requestId)?.[0];
+      // One that names no request can be about any of them.
+      for (const [key, sent] of following) if (!request || key === request) sent.failed = true;
       refused = { message: msg.message, ...(request ? { request } : {}) };
       sayRefusal();
       body.querySelector('.ptx-sb-refused')?.scrollIntoView({ block: 'nearest' });
