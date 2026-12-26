@@ -151,6 +151,7 @@ export {
   type PaperNote,
 } from './project/agent-notes.js';
 export {
+  ATTACHMENTS_DIR,
   BIB_PDFS_DIR,
   LAYOUT_TIDY_VALUES,
   LEGACY_FILES_DIR,
@@ -589,6 +590,39 @@ export {
   type UnsentAgentItem,
 } from './revisions/requests.js';
 export type { AgentRequestItem, AgentRequestRecord, CheckAnswer } from './revisions/types.js';
+export {
+  MAX_PICTURES,
+  MAX_PICTURE_BYTES,
+  MAX_PICTURE_PIXELS,
+  PICTURES_GO_ALONG,
+  PICTURE_NOT_HERE,
+  PICTURE_TYPES,
+  notAPicture,
+  pictureFileName,
+  pictureLabel,
+  pictureName,
+  pictureOfFile,
+  picturesIn,
+  pictureTooLarge,
+  tooManyPictures,
+  wordsWithPictures,
+  type CommentPicture,
+  type PictureKind,
+} from './revisions/picture-rules.js';
+export {
+  PictureShelf,
+  checkPictures,
+  describePicture,
+  pictureAddress,
+  pictureFile,
+  picturesForAgent,
+  pictureShelf,
+  storePictures,
+  whyNotDrawn,
+  withPictureFiles,
+  type NewPicture,
+  type PictureForAgent,
+} from './revisions/pictures.js';
 export {
   SimulatedCrashError,
   TransactionError,

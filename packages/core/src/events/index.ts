@@ -13,13 +13,18 @@ import type {
   AgentRequestItem,
   AgentRequestRecord,
   Comment,
-  CommentReply,
   CommentStatus,
   Revision,
   RevisionBatch,
   SessionRecord,
 } from '../revisions/types.js';
-import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
+import { type CommentPicture, picturesIn } from '../revisions/picture-rules.js';
+import {
+  isActiveRevision,
+  isClosedComment,
+  isSettledRevision,
+  replyIn,
+} from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -648,6 +653,10 @@ function stringsOf(value: unknown): string[] {
 const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
   mergedFrom ? { mergedFrom: mergedFrom as MergedFrom } : {};
 
+/** The pictures of an entry, only as they can be: nothing of a field that has another shape. */
+const withPictures = ({ pictures }: { pictures?: unknown }): { pictures?: CommentPicture[] } =>
+  pictures === undefined ? {} : { pictures: picturesIn(pictures) };
+
 function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   const batch = state.batches.get(batchId);
   if (!batch || batch.revisionIds.length === 0) return;
@@ -905,6 +914,7 @@ const REDUCERS: Record<string, Reducer> = {
       requestedBy: event.actor,
       ...(checks.length > 0 ? { checks } : {}),
       ...mergedFromOf(event.payload),
+      ...withPictures(event.payload),
     });
   },
   // The person took comments of a request back before the agent answered them (KF D106), and
@@ -1031,9 +1041,13 @@ const REDUCERS: Record<string, Reducer> = {
     const comment: Comment = {
       ...raw,
       ...(raw.anchor ? { anchor: normalizeLegacyAnchor(raw.anchor) } : {}),
-      replies: [...(raw.replies ?? [])],
+      replies: [...(raw.replies ?? [])].flatMap((value) => {
+        const reply = replyIn(value);
+        return reply ? [{ ...reply, ...withPictures(reply) }] : [];
+      }),
       linkedRevisionIds: [...(raw.linkedRevisionIds ?? [])],
       conflictsWithCommentIds: [...(raw.conflictsWithCommentIds ?? [])],
+      ...withPictures(raw),
     };
     state.comments.set(comment.commentId, comment);
     if (comment.anchor?.anchorId) {
@@ -1049,11 +1063,11 @@ const REDUCERS: Record<string, Reducer> = {
   },
   'comment.replied': (state, event) => {
     const commentId = event.payload.commentId;
-    const reply = event.payload.reply as CommentReply | undefined;
+    const reply = replyIn(event.payload.reply);
     if (typeof commentId !== 'string' || !reply) return;
     const comment = state.comments.get(commentId);
     if (!comment) return;
-    comment.replies.push(reply);
+    comment.replies.push({ ...reply, ...withPictures(reply) });
     comment.updatedAt = event.at;
     if (event.payload.needsClarification === true) {
       comment.status = 'needs_clarification';

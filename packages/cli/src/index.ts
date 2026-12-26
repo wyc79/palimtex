@@ -11,12 +11,14 @@ import {
   type EngineOption,
   type HistoryMode,
   type AgentRequestRecord,
+  type NewPicture,
   type ProjectedState,
   type ThreadEntry,
   answerAgentRequest,
   answerCheck,
   listAgentRequests,
   readCommentThreads,
+  pictureTooLarge,
   picturesUnderComment,
   unansweredComments,
   uncheckedChanges,
@@ -169,6 +171,7 @@ import {
   verifyChain,
   verifyProject,
   withLocalDates,
+  withPictureFiles,
   listTextVersions,
   recordDailyTextVersions,
   findTextVersion,
@@ -426,7 +429,12 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
     ...(pdf ? { page: pdf.page } : {}),
     ...(quote ? { quote } : pdf?.nearbyText ? { nearbyText: pdf.nearbyText } : {}),
     body: c.body,
-    replies: c.replies.map((reply) => ({ author: reply.actor.name, body: reply.body })),
+    ...(c.pictures ? { pictures: c.pictures } : {}),
+    replies: c.replies.map((reply) => ({
+      author: reply.actor.name,
+      body: reply.body,
+      ...(reply.pictures ? { pictures: reply.pictures } : {}),
+    })),
     ...(c.linkedRevisionIds.length > 0
       ? {
           linkedRevisions: c.linkedRevisionIds.map((id) => {
@@ -436,6 +444,30 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
         }
       : {}),
   };
+}
+
+const PICTURE_HELP =
+  'A picture that goes with the words: a PNG, JPEG, GIF or WebP file of up to 4 MB and 50 million pixels. Give it again for each one, up to 6. It is kept with the paper in palimtex/attachments/ and goes to co-authors';
+
+const eachPicture = (file: string, before: string[] = []): string[] => [...before, file];
+
+/** The pictures given with `--picture`, read from this computer. */
+function readPictures(files: readonly string[] = []): NewPicture[] {
+  return files.map((file) => {
+    const absFile = path.resolve(file);
+    const name = path.basename(absFile);
+    let size: number;
+    try {
+      const stat = fs.statSync(absFile);
+      if (!stat.isFile()) throw new Error('not a file');
+      size = stat.size;
+    } catch {
+      throw new CliError('PICTURE_NOT_FOUND', `Picture not found: ${file}. Nothing was saved.`);
+    }
+    const tooLarge = pictureTooLarge(size, name);
+    if (tooLarge) throw new ReviewError('PICTURE_TOO_LARGE', tooLarge);
+    return { data: fs.readFileSync(absFile), name };
+  });
 }
 
 /**
@@ -850,7 +882,12 @@ export function createProgram(): Command {
   const printData = (data: unknown): void => {
     const historyProblem = putAsideJustNow();
     const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
-    const answer = historyProblem && isRecord ? { ...data, historyProblem } : data;
+    // Each picture as a file of this computer, wherever a comment or reply is given.
+    const root = findProjectRoot(
+      path.resolve((program.opts().project as string | undefined) ?? process.cwd()),
+    );
+    const given = root ? withPictureFiles(root, data) : data;
+    const answer = historyProblem && isRecord ? { ...(given as object), historyProblem } : given;
     printEnvelope(
       isRecord ? ok(withLocalDates(withNotes(answer!))) : withNotes(ok(withLocalDates(answer))),
     );
@@ -1337,6 +1374,7 @@ export function createProgram(): Command {
           ...(commentIds.length === 0 && checks.length === 0 ? { takenBack: true } : {}),
           ...(request.document ? { document: request.document } : {}),
           ...(request.note ? { note: request.note } : {}),
+          ...(request.pictures ? { pictures: request.pictures } : {}),
           ...(request.answeredAt
             ? { answeredAt: request.answeredAt, answerNote: request.answerNote }
             : {}),
@@ -1464,6 +1502,7 @@ export function createProgram(): Command {
     )
     .option('--cited-page <n>', "The page of that reference's PDF, counted from its first page")
     .option('--cited-words <text>', 'One passage of that page, word for word')
+    .option('--picture <file>', PICTURE_HELP, eachPicture)
     .action(
       (opts: {
         file: string;
@@ -1480,6 +1519,7 @@ export function createProgram(): Command {
         cites?: string;
         citedPage?: string;
         citedWords?: string;
+        picture?: string[];
       }) => {
         const quote = citedQuote(opts);
         const prepare = () => {
@@ -1488,6 +1528,7 @@ export function createProgram(): Command {
             throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
           }
           const actor = { kind: opts.actorKind as 'human' | 'agent', name: opts.author };
+          const pictures = readPictures(opts.picture);
           const readSource = () => {
             const absFile = path.resolve(root, opts.file);
             if (!fs.existsSync(absFile)) {
@@ -1506,6 +1547,7 @@ export function createProgram(): Command {
                   .filter(Boolean)
               : undefined,
             suggestedTodoType: opts.suggestTodo,
+            pictures,
           });
           if (!quote) return createComment(root, actor, input(placeOfComment(opts, readSource())));
 
@@ -1530,12 +1572,14 @@ export function createProgram(): Command {
       '--if-approved <text>',
       'For an agent: what you will do when the person approves, in one sentence; what they approve comes back to you with their next request',
     )
+    .option('--picture <file>', PICTURE_HELP, eachPicture)
     .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
     .option('--author <name>', 'Actor name', 'human')
     .action(
       (
         id: string,
         opts: {
+          picture?: string[];
           body: string;
           needsClarification: boolean;
           ifApproved?: string;
@@ -1551,8 +1595,29 @@ export function createProgram(): Command {
           return replyComment(root, { kind: opts.actorKind, name: opts.author }, id, opts.body, {
             markNeedsClarification: opts.needsClarification,
             ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
+            pictures: readPictures(opts.picture),
           });
         }),
+    );
+
+  commentsCmd
+    .command('pictures <id>')
+    .description(
+      "The pictures of a comment and of each reply on it: which of how many, its name, and its `path` on this computer; `missing` when the file is not in the paper's folder here (it may still be on its way)",
+    )
+    .action((id: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const comment = readCurrentState(root).comments.get(id);
+        if (!comment) throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
+        return {
+          commentId: id,
+          pictures: comment.pictures ?? [],
+          replies: comment.replies.flatMap(({ replyId, actor, pictures }) =>
+            pictures ? [{ replyId, author: actor.name, pictures }] : [],
+          ),
+        };
+      }),
     );
 
   commentsCmd

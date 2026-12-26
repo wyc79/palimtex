@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
+  type CommentPicture,
   acceptRevisions,
   anchorSpan,
   applyOps,
@@ -15,12 +16,14 @@ import {
   keepFileText,
   keptTextName,
   makeOp,
+  pictureFile,
   proposeRevisions,
   readCurrentState,
   readUnsentAgentItems,
   requestAgent,
   sha256,
 } from '@palimtex/core';
+import { makePng } from '../../core/test/support/images.js';
 import type { TidiedState } from '../../extension/src/settings/protocol.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
 import { currentPlatform } from '../src/platform/index.js';
@@ -641,6 +644,49 @@ describe('the extension on the app layer', () => {
       expect(await ask(text)).toEqual([{ ...passage, line: 6, unsaved: true }, undefined]);
       expect(fs.readFileSync(path.join(folder, ...file.split('/')), 'utf8')).toBe(saved);
       await services.documents.revert(await services.documents.open(view.uri));
+    } finally {
+      agent.dispose();
+    }
+  }, 40_000);
+
+  it('a picture added beside words goes along with Ask, and opens over the window', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
+    const file = 'sections/introduction.tex';
+    const quote = 'editorial proposals from canonical source files';
+    const told = (id: string) =>
+      notes.filter((n) => n.params.id === id).map((n) => n.params.args as unknown[]);
+    const data = makePng({ width: 7, height: 2 }).toString('base64');
+    try {
+      const view = await openView(file);
+      view.send({ type: 'picture.add', addId: 'add-1', data, name: 'quay.png' });
+      const { message } = (await waitForNote(WorkbenchMethods.webviewPost, (p) => {
+        const answer = p.message as { type: string; addId?: string };
+        return p.id === view.id && answer.type === 'picture.added' && answer.addId === 'add-1';
+      })) as { message: { picture: CommentPicture } };
+      const { picture } = message;
+      expect(picture).toMatchObject({ kind: 'png', name: 'quay.png' });
+
+      const before = told('palimtex.app.attachPassage').length;
+      const from = fs.readFileSync(path.join(folder, ...file.split('/')), 'utf8').indexOf(quote);
+      const words = { relPath: file, from, quote, words: quote };
+      view.send({ type: 'agent.ask', ...words, question: 'As here?', pictures: [picture] });
+      await expect.poll(() => told('palimtex.app.attachPassage').length).toBe(before + 1);
+      expect(told('palimtex.app.attachPassage').at(-1)).toMatchObject([
+        { quote },
+        'As here?',
+        [picture],
+      ]);
+      // The Agent tab can show it, and it is the paper's only once the message goes out.
+      const src = `data:image/png;base64,${data}`;
+      const args = [picture];
+      expect(await workbench.request(HostMethods.agentCall, { call: 'picture', args })).toBe(src);
+      expect(pictureFile(folder, picture)).toBeUndefined();
+
+      view.send({ type: 'picture.open', picture, label: 'quay.png', draft: true });
+      await expect
+        .poll(() => told('palimtex.app.pictureOverWindow').at(-1))
+        .toEqual([src, 'quay.png']);
     } finally {
       agent.dispose();
     }

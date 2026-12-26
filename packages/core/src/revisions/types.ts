@@ -1,6 +1,7 @@
 import type { Anchor } from '../anchors/index.js';
 import type { EventActor, MergedFrom } from '../events/index.js';
 import type { SourceOp } from '../source/ops.js';
+import type { CommentPicture } from './picture-rules.js';
 
 export type CommentStatus =
   | 'open'
@@ -23,6 +24,8 @@ export interface CommentReply {
   /** What the agent that wrote it will do when the person approves, in one sentence (KF D71). */
   ifApproved?: string;
   at: string;
+  /** Pictures that go with the words; their files are in `palimtex/attachments/`. */
+  pictures?: CommentPicture[];
 }
 
 export type ExternalPdfAnnotationSubtype =
@@ -67,6 +70,8 @@ export interface Comment {
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   createdAt: string;
   updatedAt: string;
+  /** Pictures that go with the words; their files are in `palimtex/attachments/`. */
+  pictures?: CommentPicture[];
 }
 
 /** One item of a Send to Agent request: a comment, or one reply on it. */
@@ -94,6 +99,8 @@ export interface AgentRequestRecord {
   checks?: string[];
   /** What the agent said of each of them it has checked. */
   checked?: CheckAnswer[];
+  /** Pictures that go with the person's message (`note`). */
+  pictures?: CommentPicture[];
 }
 
 /**

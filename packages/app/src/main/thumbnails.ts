@@ -6,8 +6,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { inflateSync } from 'node:zlib';
-import { readFigureInfo } from '@palimtex/core';
+import { pictureOfFile, readFigureInfo } from '@palimtex/core';
 import type { ToolPicture } from '../agent/engine.js';
+import { messagePictures } from '../agent/message-pictures.js';
+import { isInsideRoot } from './protocols.js';
 
 export interface Size {
   width: number;
@@ -47,6 +49,19 @@ export interface DrawnPicture {
   isEmpty(): boolean;
   toPNG(): Buffer;
   toJPEG(quality: number): Buffer;
+}
+
+/**
+ * What a window's agent may look at: a file of the folder opened, or a picture of a message typed
+ * to it (`agentData`), by the name such a one has and not through a link.
+ */
+export function mayLookAt(
+  file: string,
+  { folder, agentData }: { folder: string; agentData: string },
+): boolean {
+  if (isInsideRoot(folder, file, process.platform)) return true;
+  const picture = pictureOfFile(path.basename(file));
+  return picture !== undefined && messagePictures(agentData).file(picture) === path.normalize(file);
 }
 
 /** The figure as a model takes it: itself when it is small, else drawn by the system (`draw`). */

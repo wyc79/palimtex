@@ -5719,7 +5719,9 @@ describe('KF-D81 "it should have some minimal capability of changing and making 
     vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
     const { page } = openSidebar(dir, HUMAN);
     const roots = page().options.localResourceRoots!.map((uri) => uri.fsPath);
-    expect(roots).toEqual([path.join(dir, 'ext', 'dist'), dir]);
+    // The last: pictures added to a comment that is not saved yet, in PalimTeX's own folder.
+    const drafts = path.join(process.env.PALIMTEX_MACHINE_DIR!, 'draft-pictures');
+    expect(roots).toEqual([path.join(dir, 'ext', 'dist'), dir, drafts]);
     expect(page().html).toContain("default-src 'none'");
     expect(page().html).toContain('img-src test-source data:;');
   });
