@@ -287,6 +287,10 @@ describe('the To-dos page (the desktop app’s To-dos tab)', () => {
       anchor: { current: { relPath: MAIN, status: 'valid' } },
     });
     expect(added.anchor.current.from).toBeUndefined();
+    // On no words, so no card says how well it is anchored to them.
+    const card = cardOf(snap(dir), added.commentId);
+    expect([card.origin, card.anchorLabel]).toEqual([`Main · ${MAIN}`, undefined]);
+    expect(cardOf(snap(dir), early).anchorLabel).toBe('Anchored');
     expect(posted()).toContainEqual({ type: 'sidebar.done', requestId: 'ui-1' });
     // The same click again adds nothing.
     await send({ type: 'todo.add', body: 'Ask for the raw timings.', requestId: 'ui-1' });
