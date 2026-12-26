@@ -239,8 +239,11 @@ export class PageFind {
   private nextFromHere(): number | undefined {
     if (this.places.length === 0) return undefined;
     const { from } = this;
+    // Its text can have been cut in pieces since, by a comment's mark in it: from the end of its own.
+    const { length = 0 } =
+      (from?.node.nodeType === 3 ? (from.node as Text) : from?.node.childNodes) ?? {};
     const isAfter = from?.node.isConnected
-      ? (range: Range) => range.comparePoint(from.node, from.offset) <= 0
+      ? (range: Range) => range.comparePoint(from.node, Math.min(from.offset, length)) <= 0
       : (range: Range) => range.getBoundingClientRect().bottom > this.topOfSight(range);
     const next = this.places.findIndex((_, index) => {
       const range = this.range(index);
