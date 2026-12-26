@@ -5,14 +5,19 @@ import {
   TextVersionError,
   acquireViewerLease,
   addCheckpoint,
+  applyProjectLayout,
   checkpointFromBuild,
   cleanupPdfArchive,
   createComment,
+  deleteCheckpoint,
   findTextVersion,
   getPdfBuildStatus,
   getSourceSnapshot,
+  listCheckpoints,
   listDailyTextVersions,
+  listHeld,
   listPdfBuildSummaries,
+  listPdfBuilds,
   openHeld,
   planPdfArchiveCleanup,
   planPdfArchiveCleanupAsync,
@@ -20,6 +25,7 @@ import {
   readCurrentState,
   recordDailyTextVersions,
   recoverPdfPublications,
+  renameCheckpoint,
   resolveRedlineAgainst,
   resolveTextVersion,
   restoreSnapshotFiles,
@@ -1003,4 +1009,159 @@ describe('what is held is deleted for good after 30 days', () => {
       vi.useRealTimers();
     }
   });
+});
+
+describe('two PDFs with one number, their histories joined', () => {
+  const historyOf = (dir: string) => storeFile(dir, 'history', 'events.jsonl');
+  const read = (dir: string) =>
+    fs.existsSync(historyOf(dir)) ? fs.readFileSync(historyOf(dir), 'utf8') : '';
+  const newPaper = () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    return dir;
+  };
+  /** An older PDF and a checkpoint; with `isCleaned` a newer PDF too, and the older one removed. */
+  function work(dir: string, name: string, at: Date, isCleaned: boolean): PdfBuildRecord {
+    write(dir, `Of ${name}.`);
+    const old = publish(dir, MAIN, 'canonical', at.toISOString());
+    addCheckpoint(dir, PERSON, { name });
+    if (!isCleaned) return old;
+    deleteCheckpoint(dir, PERSON, listCheckpoints(dir)[0]!.checkpointId);
+    write(dir, `Newer, of ${name}.`);
+    const next = new Date(at.getTime() + 1.5 * DAY);
+    publish(dir, MAIN, 'canonical', next.toISOString());
+    expect(cleanupPdfArchive(dir, PERSON).removedBuildIds).toEqual([old.buildId]);
+    return old;
+  }
+  /** As it is read once both are there. */
+  const now = (dir: string, old: PdfBuildRecord) =>
+    listPdfBuilds(dir).find(({ pdfSha256 }) => pdfSha256 === old.pdfSha256)!;
+  const states = (dir: string, builds: PdfBuildRecord[]) =>
+    builds.map(({ buildId }) => getPdfBuildStatus(dir, buildId).artifactAvailability);
+
+  /** Made in one folder, on two git branches. */
+  function joined({ isCleaned = false } = {}) {
+    const dir = newPaper();
+    const before = read(dir);
+    const branch = (name: string, ago: number) => {
+      fs.writeFileSync(historyOf(dir), before);
+      const old = work(dir, name, daysAgo(ago), isCleaned);
+      return { old, entries: read(dir).slice(before.length) };
+    };
+    const [one, two] = [branch('one', 6), branch('two', 3)];
+    expect(two.old.buildId).toBe(one.old.buildId);
+    fs.writeFileSync(historyOf(dir), before + one.entries + two.entries);
+    return { dir, one: now(dir, one.old), two: now(dir, two.old) };
+  }
+
+  it('what is said about either is no gap in the history, and a real one still is', () => {
+    const { dir, one, two } = joined();
+    expect(one.buildId).not.toBe(two.buildId);
+    for (const { buildId } of [one, two]) setPdfBuildPinned(dir, PERSON, buildId, true);
+    const checkpoints = listCheckpoints(dir);
+    expect(new Set(checkpoints.map(({ checkpointId }) => checkpointId)).size).toBe(2);
+    for (const { checkpointId, name } of checkpoints) {
+      renameCheckpoint(dir, PERSON, checkpointId, `${name}, renamed`);
+    }
+    expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('notChecked');
+    // A pin of a PDF that no file of the history has.
+    setPdfBuildPinned(dir, PERSON, two.buildId, false);
+    const history = storeFile(dir, 'history', 'events.jsonl');
+    const lines = fs.readFileSync(history, 'utf8').trimEnd().split('\n');
+    const made = lines.filter(
+      (line) => !(line.includes('"pdf.build_published"') && line.includes(two.pdfSha256)),
+    );
+    expect(made).toHaveLength(lines.length - 1);
+    fs.writeFileSync(history, `${made.join('\n')}\n`);
+    expect(planPdfArchiveCleanup(dir).notChecked).toMatchObject([
+      { what: 'history', why: 'entries are missing' },
+    ]);
+  });
+
+  it('both held: each is listed and counted as a PDF of its own, and comes back as what it was', () => {
+    const { dir, one, two } = joined({ isCleaned: true });
+    expect(
+      listHeld(dir)
+        .map(({ what, id, day }) => [what, id, day])
+        .sort(),
+    ).toEqual(
+      [one, two]
+        .map((build) => ['pdf', build.buildId, build.artifacts.manifestRelPath.split('/')[3]])
+        .sort(),
+    );
+    // Each with its own text, which is no text version apart.
+    const { held: tally } = planPdfArchiveCleanup(dir, { withHeld: true });
+    expect(tally).toMatchObject({ pdfs: 2, versions: 0 });
+    expect(putBackHeld(dir, PERSON, { ids: [two.buildId] }).putBack).toEqual([two.buildId]);
+    expect(readCurrentState(dir).pdfBuilds.get(two.buildId)).toMatchObject({
+      pinned: true,
+      artifactLifecycle: 'retained',
+    });
+    // Two with one number are never removed: the other one is back with it.
+    expect(states(dir, [one, two])).toEqual(['available', 'available']);
+    for (const { sourceSnapshotId } of [one, two]) {
+      expect(getSourceSnapshot(dir, sourceSnapshotId)).not.toBeNull();
+    }
+    const after = inPlace(dir);
+    const { cameBack, notChecked, removedBuildIds } = cleanupPdfArchive(dir, PERSON);
+    expect([cameBack, notChecked, removedBuildIds]).toEqual([undefined, undefined, []]);
+    expect(inPlace(dir)).toEqual(after);
+  });
+
+  it('made on two computers on one day, and so of one folder: neither is taken for the other', () => {
+    const ann = newPaper();
+    const ben = tempDir();
+    fs.cpSync(ann, ben, { recursive: true });
+    const before = read(ann);
+    const day = daysAgo(6);
+    const hers = work(ann, 'one', day, false);
+    const his = work(ben, 'two', day, true);
+    expect(his.artifacts.manifestRelPath).toBe(hers.artifacts.manifestRelPath);
+    const isHis = (dir: string) =>
+      Object.values(held(dir)).includes(
+        fs.readFileSync(path.join(ben, 'compiled', 'his.pdf')).toString('base64'),
+      );
+    const [pdf] = Object.entries(held(ben)).filter(([name]) => name.endsWith('manuscript.pdf'));
+    fs.writeFileSync(path.join(ben, 'compiled', 'his.pdf'), Buffer.from(pdf![1], 'base64'));
+    const [annsEntries, bensEntries] = [ann, ben].map((dir) => read(dir).slice(before.length));
+
+    // His entries and what he removed arrive at hers, where the place has her PDF.
+    fs.appendFileSync(historyOf(ann), bensEntries!);
+    fs.cpSync(storeFile(ben, 'held'), storeFile(ann, 'held'), { recursive: true });
+    for (let look = 0; look < 6; look += 1) {
+      cleanupPdfArchive(ann, PERSON, { now: new Date(Date.now() + look * 7 * DAY).toISOString() });
+      expect(states(ann, [now(ann, hers), now(ann, his)])).toEqual(['available', 'removed']);
+      expect(isHis(ann)).toBe(true);
+    }
+    // Her entries arrive at his, without her PDF: his comes back, and is not called hers.
+    fs.appendFileSync(historyOf(ben), annsEntries!);
+    const { cameBack } = cleanupPdfArchive(ben, PERSON);
+    expect(cameBack!.buildIds).toEqual([now(ben, his).buildId]);
+    expect(states(ben, [now(ben, his), now(ben, hers)])).toEqual(['available', 'corrupt']);
+    expect(cleanupPdfArchive(ben, PERSON)).not.toHaveProperty('cameBack');
+  });
+});
+
+it('tidying the folders leaves what is held alone, and says nothing of it', () => {
+  const { dir, old } = withOldPdf();
+  cleanupPdfArchive(dir, PERSON);
+  const before = held(dir);
+  expect(Object.keys(before).some((name) => name.endsWith('manuscript.pdf'))).toBe(true);
+  // An older version's folder, with a copy of that PDF.
+  const older = storeFile(dir, 'rendered');
+  fs.mkdirSync(older, { recursive: true });
+  const [pdf] = Object.entries(before).filter(([name]) => name.endsWith('manuscript.pdf'));
+  const copy = path.join(older, 'article_20261130-080902.pdf');
+  fs.writeFileSync(copy, Buffer.from(pdf![1], 'base64'));
+
+  const { report } = applyProjectLayout(dir, PERSON);
+  expect(held(dir)).toEqual(before);
+  expect(JSON.stringify(report)).not.toContain('palimtex/held');
+  // The record of that PDF has no file in its place now: the copy is no spare one.
+  expect(report!.deleted).toEqual([]);
+  expect(report!.moved).toMatchObject([
+    { from: 'palimtex/rendered/article_20261130-080902.pdf', what: 'set-aside' },
+  ]);
+  expect(openHeld(dir, PERSON, { buildIds: [old.buildId] })).toBeUndefined();
+  expect(lifecycleOf(dir, old)).toBe('retained');
 });

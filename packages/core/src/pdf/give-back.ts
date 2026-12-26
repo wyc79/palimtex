@@ -53,6 +53,7 @@ import {
   type ViewerLeases,
   artifactByteSteps,
   buildPlanSteps,
+  isPdfOf,
   pointToRestored,
   readViewerLeases,
   validateArchive,
@@ -328,9 +329,11 @@ export function* lookAtPdfs(
       needsEntry: isRemoved(build),
     }));
   // One that only another copy of the history knows, and keeps.
+  const known = new Set(builds.flatMap(partsOf));
   for (const [folder, [copy]] of held.copies) {
+    if (copy!.what !== 'pdf' || known.has(folder)) continue;
+    // As that copy names it: here another PDF can have the number.
     const buildId = path.posix.basename(folder);
-    if (copy!.what !== 'pdf' || state.pdfBuilds.has(buildId)) continue;
     if (copy!.listed?.why === 'asked') continue;
     if (!basis.others.has(buildId) && !basis.aside.has(buildId)) continue;
     const [there] = yield* tryLooks([lstatLook(fromProjectRel(root, `${folder}/manifest.json`))]);
@@ -566,7 +569,8 @@ export function bringBackAndLook(
           held.copies.get(lacks[0]!)!,
           ({ bundle }) => {
             const lies = liesAt(root, held, lacks, bundle.name);
-            return validateArchive(root, fromProjectRel(root, folder), pdfPath, lies) !== null;
+            const stored = validateArchive(root, fromProjectRel(root, folder), pdfPath, lies);
+            return stored !== null && (!build || isPdfOf(stored, build));
           },
           ({ bundle }) => {
             for (const part of lacks) putInPlace(root, copyIn(held, part, bundle.name));
@@ -574,7 +578,9 @@ export function bringBackAndLook(
           },
         );
       if (!isBack) continue;
-      const why = needsEntry ? whyNotRestored(root, build!) : undefined;
+      // With nothing lacking any more, another PDF of its number may have come to its place.
+      const isToCheck = needsEntry || lacks.length === 0;
+      const why = build && isToCheck ? whyNotRestored(root, build) : undefined;
       if (why) notBack.push({ what: 'pdf', path: folder, why });
       else {
         cameBack.buildIds.push(buildId);
@@ -935,11 +941,11 @@ function* goesForGood(
   const { basis, use, unused } = look;
   const copies = [...held.copies.values()].flat();
   const chosen = copies.filter(({ bundle }) => bundles.includes(bundle));
-  const buildOf = new Map(
-    [...basis.state.pdfBuilds.values()].flatMap((build) =>
-      partsOf(build).map((part) => [part, build] as const),
-    ),
-  );
+  // Two PDFs that had one number can have had one folder.
+  const buildsAt = new Map<string, PdfBuildRecord[]>();
+  for (const build of basis.state.pdfBuilds.values()) {
+    for (const part of partsOf(build)) buildsAt.set(part, [...(buildsAt.get(part) ?? []), build]);
+  }
   const comes = new Set([
     ...look.back.map(({ folder }) => folder),
     ...look.cannot.map((item) => item.path),
@@ -950,9 +956,7 @@ function* goesForGood(
   const doubtsPdfs = !evenInDoubt && basis.held.length > 0;
   const doubtsVersions =
     !evenInDoubt && (use.notChecked.length > 0 || basis.memory?.versions === undefined);
-  const isPdfKept = (relPath: string): boolean => {
-    const build = buildOf.get(relPath);
-    if (!build) return comes.has(relPath);
+  const isKept = (build: PdfBuildRecord): boolean => {
     if (comes.has(folderOf(build))) return true;
     if (look.whole.has(build.buildId)) return false;
     const why = look.reasons.get(build.buildId) ?? [];
@@ -962,6 +966,8 @@ function* goesForGood(
     }
     return why.length > 0 || (!evenInDoubt && look.doubted.has(build.buildId));
   };
+  const isPdfKept = (relPath: string) =>
+    comes.has(relPath) || (buildsAt.get(relPath) ?? []).some(isKept);
   const isListed = held.unread.length === 0;
   const goes = chosen.filter((copy) => {
     const { what, path: relPath } = copy;
@@ -1010,13 +1016,14 @@ function* tally(
   emptied: readonly HeldBundle[],
 ): FileSteps<HeldTally> {
   const of = (what: HeldCopy['what']) =>
-    new Set(
-      copies.filter((copy) => copy.what === what).map((copy) => path.posix.basename(copy.path)),
-    );
+    new Set(copies.filter((copy) => copy.what === what).map((copy) => copy.path));
   const builds = [...look.basis.state.pdfBuilds.values()];
-  const pdfs = [...of('pdf')].filter((name) => !name.endsWith('.pdf'));
-  const texts = new Set(builds.filter(({ buildId }) => pdfs.includes(buildId)).flatMap(versionsOf));
-  const versions = [...of('version')].filter((id) => !texts.has(id));
+  // By their folders: two can have one number.
+  const pdfs = [...of('pdf')].filter((folder) => !folder.endsWith('.pdf'));
+  const texts = new Set(
+    builds.filter((build) => pdfs.includes(folderOf(build))).flatMap(versionsOf),
+  );
+  const versions = [...of('version')].filter((folder) => !texts.has(path.posix.basename(folder)));
   const alone = copies.filter(({ bundle }) => !emptied.includes(bundle)).map(({ file }) => file);
   const sizes = yield* sizesOnDisk([...alone, ...emptied.map(({ dir }) => dir)]);
   return {

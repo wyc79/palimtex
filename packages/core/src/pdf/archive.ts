@@ -1185,7 +1185,7 @@ function artifactAvailability(root: string, build: PdfBuildRecord): PdfArtifactA
 }
 
 /** Whether what is stored is this build's: another one can have had its number, and its folder. */
-const isPdfOf = (manifest: PdfArchiveManifest, build: PdfBuildRecord): boolean =>
+export const isPdfOf = (manifest: PdfArchiveManifest, build: PdfBuildRecord): boolean =>
   isStoredUnderItsNumber(build) && manifest.build.pdfSha256 === build.pdfSha256;
 
 function viewerLeaseDir(root: string): string {

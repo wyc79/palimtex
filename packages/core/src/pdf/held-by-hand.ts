@@ -87,9 +87,11 @@ export function listHeld(root: string): HeldItem[] {
   const known = [...state.pdfBuilds.values()].filter(
     (build) => whyNotThere(absRoot, build) !== undefined && isPdfHeld(held, build),
   );
-  // Those of another git branch, as their own files tell.
+  // Those of another git branch, as their own files tell. Not one with the number of another PDF
+  // here: that would be put back in its place.
+  const stored = new Set([...state.pdfBuilds.values()].flatMap(partsOf));
   const unknown = [...held.copies].flatMap(([relPath, [copy]]) => {
-    const isKnown = state.pdfBuilds.has(path.posix.basename(relPath));
+    const isKnown = stored.has(relPath) || state.pdfBuilds.has(path.posix.basename(relPath));
     const build = copy!.what === 'pdf' && !isKnown ? readManifestOf(copy!.file) : undefined;
     return build ? [build] : [];
   });
