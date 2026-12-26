@@ -424,6 +424,23 @@ describe('a suggestion records who wrote each part of it (KF D132)', () => {
     expect(read(dir, mine.revisionId)).toEqual(['[ana]the longest [bo]daily [ana]walk']);
   });
 
+  it('KF-D143 v20: put back as it was, as undo does, it is the agent’s again, however far it had been changed', () => {
+    const dir = paper();
+    const agents = suggest(dir, claude, 'the longest walk');
+    const glued = typeIn(dir, ana, agents.revisionId, 'the xlongest\n\nywalk');
+    const joined = typeIn(dir, ana, glued.revisionId, 'a short walk');
+    const back = typeIn(dir, ana, joined.revisionId, 'the longest walk');
+    const { revisions, batches } = readCurrentState(dir);
+    const now = revisions.get(back.revisionId)!;
+    const own = [{ by: claude, text: 'the longest walk' }];
+    expect(writersOf(now, batches.get(now.batchId))).toEqual([claude]);
+    expect(writtenEdits(now)[0]!.put).toEqual(own);
+    expect(batches.get(now.batchId)!.provenance).toMatchObject({ agentName: 'claude' });
+    // The same words typed in another suggestion are whoever typed them.
+    const other = suggest(dir, ana, 'the longest walk');
+    expect(writersOf(other, readCurrentState(dir).batches.get(other.batchId))).toEqual([ana]);
+  });
+
   it('v8: rejected, it still says whose the words were; its places move with the paper', () => {
     const dir = paper();
     const agents = suggest(dir, claude, 'the longest walk');

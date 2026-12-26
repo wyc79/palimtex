@@ -335,6 +335,8 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     expect(view.stored().open()).toEqual([' > x yx y', ' > }\n\n\\emph{']);
     for (const op of view.pending()) expect(halves(applyOps(view.source, [op]))).toEqual([]);
     check(view);
+    // ⌘Z takes back the break too, as it is now.
+    expect(view.undo().undo().undo().stored().open()).toEqual([]);
   });
 
   it.each<[string, string, string]>([

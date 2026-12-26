@@ -346,6 +346,16 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
     expect(whose(view.stored())).toEqual(['claude: cold > warm', 'ana: ayed c > x']);
   });
 
+  it('v3: also one of several changes, on words the person is changing', () => {
+    const agents = 'claude: kettle > pot ; cold > warm';
+    const view = new Suggesting(PAPER).select('cold').type('hot');
+    view.arrives(['kettle', 'pot'], ['cold', 'warm']);
+    expect(whose(view.stored())).toEqual([agents, 'ana: cold > hot']);
+    view.after('station').type('s');
+    expect(whose(view.stored())).toEqual([agents, 'ana: cold > hot', 'ana:  > s']);
+    expect(whose(view.undo().undo().stored())).toEqual([agents]);
+  });
+
   it('v4: two agents’ words in one change of the person are each the agent’s again after ⌘Z', () => {
     const view = new Suggesting(PAPER).arrives(['slow', 'fast']).arrives(['noon', 'dusk']);
     view.across('fast', 'dusk').type('X').stored();

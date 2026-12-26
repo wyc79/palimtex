@@ -71,7 +71,14 @@ export class Suggesting {
     this.state = this.newState(this.shown.read(this.host())!);
   }
 
-  private host = () => ({ relPath: FILE, source: this.source, revisions: this.revisions });
+  /** Numbers of edits made from the view beside the text, which the host stores for it. */
+  private readonly here = new Set<string>();
+  private host = () => ({
+    relPath: FILE,
+    source: this.source,
+    revisions: this.revisions,
+    isOwn: (op: SourceOp) => this.here.has(op.opId),
+  });
   private newState = (doc: PMNode) =>
     EditorState.create({
       schema: palimtexSchema,
@@ -190,6 +197,26 @@ export class Suggesting {
       const { from } = this.state.selection;
       dispatch(this.state.tr.delete(from - 1, from));
     });
+  }
+  /** The LaTeX of an equation or a figure changed in its box or its card. */
+  beside(latex: string, by: string): this {
+    const from = this.source.indexOf(latex);
+    if (from < 0) throw new Error(`not in the file: ${latex}`);
+    this.shown.changed({ from, to: from + latex.length, replacement: by }, this.state.doc);
+    return this;
+  }
+  /** A figure put in after some words with + Figure: the host makes the suggestion. */
+  figureAfter(words: string, latex: string, picture?: string): this {
+    const at = this.saved.indexOf(words) + words.length;
+    const op = makeOp(this.saved, FILE, at, at, latex, 'figure_insert');
+    this.here.add(op.opId);
+    const revision = this.store([op]);
+    if (picture) {
+      const stagedRelPath = `palimtex/staging/assets/${picture}`;
+      const asset = { assetOpId: 'AST-1', kind: 'import_new' as const, targetRelPath: picture };
+      revision.assetOps = [{ ...asset, stagedRelPath, sha256: '' }] as Revision['assetOps'];
+    }
+    return this.told();
   }
   private press(step: 'undo' | 'redo'): this {
     const doc = this.shown.changeBack(step, this.state.doc);

@@ -175,6 +175,8 @@ export class SuggestedText {
   private readonly own = new Set<string>();
   /** What each action of the sync under way suggests, one by one, in the text shown. */
   private sent: (readonly SourceOp[])[][] = [];
+  /** The words of suggestions with a picture of their own, which goes when they are taken back. */
+  private readonly withPicture = new Set<string>();
   /** The newest change could not be read as suggestions: it is on the page alone. */
   private unread = false;
   /** Something typed is not stored: it leaves half of a pair without the other (KF D144). */
@@ -390,11 +392,25 @@ export class SuggestedText {
       .filter((op) => this.source.slice(op.from, op.to) === op.expectedOriginal);
   }
 
+  /**
+   * The edits of `doc` and those drawn over it, the ones that count first: a figure's card is
+   * changed whole, also over what another suggests in its caption.
+   */
+  private withBeside(doc: PMNode, beside: readonly Revision[]): SourceOp[] {
+    const cards = beside.filter((rev) => this.isOwnCard(rev));
+    const others = beside.filter((rev) => !cards.includes(rev));
+    return [...this.editsOf(cards), ...this.editsIn(doc), ...this.editsOf(others)];
+  }
+
+  private isOwnCard(rev: Revision): boolean {
+    const isMine = this.own.has(rev.revisionId) || this.drafts.includes(rev);
+    return isMine && this.opsOf(rev).some((op) => this.isOfCard(op));
+  }
+
   /** The redline of `doc` with what is drawn over it. */
   private redline(doc: PMNode): string {
     const over = this.open().filter((rev) => !this.inText.has(rev.revisionId));
-    const edits = [...this.editsIn(doc), ...this.editsOf([...this.drafts, ...over])];
-    return redlineOf(this.source, together(edits));
+    return redlineOf(this.source, together(this.withBeside(doc, [...this.drafts, ...over])));
   }
 
   /** The first and the last of the file's blocks an edit is in, or right after. */
@@ -476,9 +492,11 @@ export class SuggestedText {
     }
     const anewOnly = shown ? this.changedBlocks(shown, edits) : new Set();
     const kept = this.open().filter((rev) => this.isIn(rev, edits));
-    const keptOps = kept.flatMap((rev) => this.opsOf(rev));
+    // One of the changes of a suggestion whose others are not among them is no draft: it is that
+    // suggestion's, which is drawn over the text (KF D143).
+    const openOps = this.open().flatMap((rev) => this.opsOf(rev));
     const drafts = edits
-      .filter((edit) => !keptOps.some((op) => isSameEdit(edit, op)))
+      .filter((edit) => !openOps.some((op) => isSameEdit(edit, op)))
       .map((edit) => this.draft(edit));
     // One the text would not give back as it is stored stays over it, or the next sync would
     // replace it.
@@ -513,7 +531,10 @@ export class SuggestedText {
         this.inText.has(revisionId) || this.own.has(revisionId);
       const typed = [...drafts, ...kept.filter(isTyped)].filter(
         (rev) =>
-          isProposedRevision(rev) && this.opsOf(rev).length > 0 && !apart.has(rev.revisionId),
+          isProposedRevision(rev) &&
+          this.opsOf(rev).length > 0 &&
+          !apart.has(rev.revisionId) &&
+          !this.opsOf(rev).some((op) => this.isOfCard(op)),
       );
       const isStruck = ({ replacement, expectedOriginal }: SourceOp) =>
         !replacement && expectedOriginal.trim() !== '';
@@ -672,7 +693,10 @@ export class SuggestedText {
     if (after || (isHeld && replacement)) {
       const put = isHeld ? replacement : endingFormats(next, after!.from, replacement);
       const kept = { from: after?.from ?? at, to: at, replacement: put };
-      if (isHeld || !leavesHalf(next, [kept])) return [kept];
+      if (isHeld || !leavesHalf(next, [kept])) {
+        if (put !== replacement) renewed.push(kept);
+        return [kept];
+      }
     }
     // Each place that differs by itself: what is between them was there before.
     const places = textChanges(change.removed, replacement);
@@ -708,7 +732,7 @@ export class SuggestedText {
     }
     if (!doc) this.inText.clear();
     // What was typed here and is not stored, and stored suggestions the text was changed from.
-    const inDoc = doc ? together([...this.editsIn(doc), ...this.editsOf(this.drafts)]) : [];
+    const inDoc = doc ? together(this.withBeside(doc, this.drafts)) : [];
     const known = this.open();
     const isKnown = (edit: SuggestedEdit) =>
       known.some((rev) => this.opsOf(rev).some((op) => isSameEdit(edit, op)));
@@ -732,6 +756,7 @@ export class SuggestedText {
       );
     const placed = this.placed(now, theirs);
     if (now.created) this.sent = [];
+    for (const id of now.created ?? []) this.own.add(id);
     this.source = now.source;
     this.revisions = placed;
     this.apart.clear();
@@ -744,7 +769,10 @@ export class SuggestedText {
       if (now.created?.has(rev.revisionId) && !this.isIn(rev, typed))
         this.dropped.set(rev.revisionId, this.undoneSince ? 'undone' : 'edited');
 
-    const edits = together([...mine, ...this.editsOf(this.open())]);
+    // One's own stays in the text when another's on the same words comes in, or it is stored.
+    const isOwn = (rev: Revision) => this.own.has(rev.revisionId);
+    const open = [...this.open()].sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)));
+    const edits = together([...mine, ...this.editsOf(open)]);
     const same = isNewText ? undefined : doc;
     const drawn = this.shows(edits, same) ? undefined : this.draw(edits, same);
     const redline = this.redline(drawn ?? doc!);
@@ -755,7 +783,11 @@ export class SuggestedText {
         now.isOwn !== undefined &&
         this.opsOf(rev).every((op) => now.isOwn!(op)),
     );
-    for (const { revisionId } of beside) this.own.add(revisionId);
+    for (const { revisionId, assetOps, sourceOps } of beside) {
+      this.own.add(revisionId);
+      if (assetOps.some((asset) => asset.stagedRelPath))
+        this.withPicture.add(sourceOps[0]!.replacement);
+    }
     // One's own under a new number: a note was put on it.
     for (const { revisionId, status, decision } of this.revisions) {
       if (status !== 'superseded' || !this.own.has(revisionId)) continue;
@@ -765,7 +797,6 @@ export class SuggestedText {
         if (next && this.isIn(next, this.opsOf(was))) this.own.add(id);
       }
     }
-    for (const id of now.created ?? []) this.own.add(id);
     const own = [...this.editsOf(beside), ...renewed];
     if (own.length > 0) {
       const all = readRedline(redline)!.edits;
@@ -817,6 +848,46 @@ export class SuggestedText {
     this.shown = now;
   }
 
+  /**
+   * The person changed something beside the text: an equation's LaTeX in its box, a figure's card.
+   * It takes the place of what they had suggested there from here (KF D143).
+   */
+  changed({ from, to, replacement }: SuggestedEdit, doc: PMNode): void {
+    const isIt = (rev: Revision) => {
+      const [op, ...more] = this.opsOf(rev);
+      return more.length === 0 && op?.from === from && op.to === to;
+    };
+    const isPut = this.source.slice(from, to) !== replacement;
+    for (const rev of this.open())
+      if (this.own.has(rev.revisionId) && isIt(rev))
+        this.dropped.set(rev.revisionId, isPut ? 'edited' : 'undone');
+    this.drafts = this.drafts.filter((rev) => !isIt(rev));
+    if (isPut) this.drafts.push(this.draft({ from, to, replacement }));
+    this.edited(doc, { typing: false, at: Date.now() });
+  }
+
+  /** The LaTeX the person has suggested from here for all that is from `from` to `to`. */
+  suggestedFor(from: number, to: number): string | undefined {
+    return [...this.drafts, ...this.open().filter((rev) => this.own.has(rev.revisionId))]
+      .flatMap((rev) => this.opsOf(rev))
+      .find((op) => op.from === from && op.to === to)?.replacement;
+  }
+
+  /** Whether an edit changes what the view draws as a card, which it stays: drawn over the text. */
+  private isOfCard(op: SourceOp): boolean {
+    if (op.kind === 'figure_insert') return true;
+    const [index] = this.blocksOf(op);
+    const [entry, block] = [this.proj.entries[index], this.proj.doc.maybeChild(index)];
+    if (!entry || !block?.isAtom || op.from < entry.contentFrom || op.to > entry.contentTo)
+      return false;
+    const latex =
+      this.source.slice(entry.contentFrom, op.from) +
+      op.replacement +
+      this.source.slice(op.to, entry.contentTo);
+    const made = projectLatexToDoc(latex).doc.firstChild;
+    return made?.type === block.type && made.attrs.previewKind === block.attrs.previewKind;
+  }
+
   /** Whether the words another suggested are in one of the person's `edits` of the same blocks. */
   private isTaken(rev: Revision, edits: readonly SuggestedEdit[]): boolean {
     if (this.own.has(rev.revisionId)) return false;
@@ -846,6 +917,12 @@ export class SuggestedText {
         continue;
       }
       const from = readRedline(this.shown)!.edits;
+      const isBack = (edit: SuggestedEdit) => !from.some((one) => isSameEdit(one, edit));
+      if (to.edits.some((edit) => isBack(edit) && this.withPicture.has(edit.replacement))) {
+        // Its picture is not kept any more: it is inserted again, not brought back without one.
+        this.history = this.history.forget(step);
+        return undefined;
+      }
       const others: SourceOp[] = [];
       for (const rev of this.stored()) {
         if (this.isIn(rev, to.edits)) this.dropped.delete(rev.revisionId);

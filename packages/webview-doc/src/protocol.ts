@@ -262,8 +262,10 @@ export type WebviewToHostMessage =
   | { type: 'images.list' }
   | { type: 'figure.pickExisting'; requestId: string }
   | { type: 'figure.importLocal'; requestId: string; targetRelPath?: string }
+  /** `opId`: the number its edit is to have, by which the view knows it as made there (⌘Z). */
   | {
       type: 'figure.insertExisting';
+      opId?: string;
       relPath: string;
       insertOffset: number;
       existingRelPath: string;
@@ -275,6 +277,7 @@ export type WebviewToHostMessage =
   | {
       type: 'figure.dropImage';
       requestId: string;
+      opId?: string;
       relPath: string;
       insertOffset: number;
       fileName: string;
@@ -284,6 +287,7 @@ export type WebviewToHostMessage =
       width?: string;
       placement?: string;
     }
+  /** Asked of the host where the view makes no change itself: a file that can only be read. */
   | {
       type: 'figure.updateCard';
       relPath: string;

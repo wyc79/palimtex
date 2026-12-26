@@ -118,6 +118,8 @@ export interface InsertFigureOptions {
     dataBase64: string;
   };
   targetRelPath?: string;
+  /** The number of its edit, when the view that asks for it gave one. */
+  opId?: string;
   /** What editors hold and have not saved: `insertOffset` is a place in that text of the file. */
   unsavedTexts?: UnsavedTexts;
 }
@@ -191,7 +193,7 @@ export function insertFigureTransaction(
     origin: 'manual_suggesting',
     revisions: [
       {
-        sourceOps: [op],
+        sourceOps: [{ ...op, opId: opts.opId ?? op.opId }],
         assetOps: [assetOp],
         explanation: `Insert figure ${assetOp.targetRelPath}`,
       },

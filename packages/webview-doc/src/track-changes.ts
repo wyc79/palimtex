@@ -1557,6 +1557,8 @@ export function planSuggestingSync(
     ...(beside.runs ?? extractTrackedRuns(source, relPath, canonicalProj, liveDoc)),
     ...(beside.suggested ?? []).map((op) => ({ op, touchedRevisionIds: [], drawnAt: [] })),
   ];
+  /** Whether this view had a suggestion stored. */
+  const isOwn = (id: string) => beside.own?.has(id) ?? true;
   const ownedIds = new Set([
     ...hydratedRevisionIds,
     ...(sessionTrackedRevisionIds ?? []),
@@ -1616,10 +1618,11 @@ export function planSuggestingSync(
     // One only drawn over the text stays with a word typed at it, or in it. It is replaced by an
     // edit that changes all of it; another's only when that has its words too.
     const isReplaced = ({ from, to, replacement }: SourceOp) => {
-      if (ownedIds.has(revisionId)) return rangesTouchOrOverlap(from, to, run.op.from, run.op.to);
+      const isBesideText = beside.suggested?.includes(run.op) ?? false;
+      if (ownedIds.has(revisionId) && (isOwn(revisionId) || !isBesideText))
+        return rangesTouchOrOverlap(from, to, run.op.from, run.op.to);
       if (from === to || from < run.op.from || run.op.to < to) return false;
-      if (beside.own && !beside.own.has(revisionId))
-        return run.op.replacement.includes(replacement.trim());
+      if (!isOwn(revisionId)) return run.op.replacement.includes(replacement.trim());
       return textChanges(run.op.expectedOriginal, run.op.replacement).some(
         (change) =>
           run.op.from + change.from < to &&
