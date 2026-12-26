@@ -598,6 +598,19 @@ describe('KF-D133 the redline ⌘Z in Suggesting goes by', () => {
   });
 });
 
+describe('KF-D143 what is put in before the first words of a file', () => {
+  it('v21: stays when something further down is taken back, and is taken back itself', () => {
+    const paper = '\\section{Boiling}\n\nIt sang.\n\nThe end.\n';
+    const view = new Suggesting(paper).before('Boiling').enter().after('B').enter();
+    const { paragraphs } = view;
+    expect(paragraphs).toEqual(['', 'B', 'oiling', 'It sang.', 'The end.']);
+    view.before('The end').type('x').stored().undo();
+    expect(view.paragraphs).toEqual(paragraphs);
+    expect(view.undo().undo().stored().open()).toEqual([]);
+    expect(view.paragraphs).toEqual(['Boiling', 'It sang.', 'The end.']);
+  });
+});
+
 describe('KF-D143 ⌘Z of what is changed beside the text', () => {
   const EQUATION = '\\begin{equation}\n t = 4\n\\end{equation}';
   const FIGURE =
