@@ -1,12 +1,12 @@
 import * as fs from 'node:fs';
 import { type EventLogRead, readEvents, readState } from '../events/index.js';
 import { historyFiles } from '../events/history-files.js';
-import { type NameProblem, nameHere, nameProblemIn } from '../events/names.js';
+import { type NameProblem, earlierNames, nameHere, nameProblemIn } from '../events/names.js';
 import { ShownNames } from './shown.js';
 
 /** A paper as its history was when it was last read, for questions asked again and again. */
 interface Read {
-  /** The history's files as they lie on disk. */
+  /** The history's files as they lie on disk, and what this computer's person is called. */
   stamp: string;
   log: EventLogRead;
   names?: ShownNames;
@@ -14,14 +14,15 @@ interface Read {
 }
 const kept = new Map<string, Read>();
 
-/** What is on disk of a history, as far as its files' sizes and times tell. */
+/** What is on disk of a history, as far as its files' sizes and times tell, and the names here. */
 const stampOf = (root: string): string =>
-  historyFiles(root)
-    .map((file) => {
+  [
+    ...historyFiles(root).map((file) => {
       const { size, mtimeMs } = fs.statSync(file);
       return `${file} ${size} ${mtimeMs}`;
-    })
-    .join('\n');
+    }),
+    ...[nameHere(root), ...earlierNames()],
+  ].join('\n');
 
 /** Read again only when the history has changed. */
 function readNow(root: string): Read {

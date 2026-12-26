@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT_CODES, type ExitCode } from '../index.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { machineDataDir } from '../util/this-computer.js';
 import { isActor } from './ids.js';
 import type { EventActor, HistoryFile, PalimtexEvent } from './index.js';
@@ -26,10 +27,14 @@ export interface HistoryComputer {
   codes: string[];
   /** The names its person has had in this paper, the one now last; none until a person wrote. */
   names: string[];
+  /** Theirs in what versions before 0.2 wrote here, whose files do not say whose they are. */
+  earlier: string[];
   /** How that is read and shown: with the computer's key where another one has the name too. */
   shown?: string;
   /** The agents that wrote there, by name. */
   agents: string[];
+  /** The names that people's entries there were written with, one typed for a command too. */
+  people: string[];
   /** When a person last wrote there; else anybody. */
   lastAt: string;
 }
@@ -58,19 +63,23 @@ const byStep = (a: PalimtexEvent, b: PalimtexEvent): number =>
  * by its number, or when one says that it goes on with the other.
  */
 export function computersOf(entries: Iterable<PalimtexEvent>): HistoryComputer[] {
-  const streams = new Map<string, { lastAt: string; personAt: string; agents: Set<string> }>();
+  type Stream = { lastAt: string; personAt: string; agents: Set<string>; people: Set<string> };
+  const streams = new Map<string, Stream>();
   const said: PalimtexEvent[] = [];
   for (const entry of entries) {
     const { streamId = '' } = entry;
     let stream = streams.get(streamId);
     if (!stream) {
       if (!codeOfStream(streamId)) continue;
-      streams.set(streamId, (stream = { lastAt: '', personAt: '', agents: new Set() }));
+      stream = { lastAt: '', personAt: '', agents: new Set(), people: new Set() };
+      streams.set(streamId, stream);
     }
     if (entry.at > stream.lastAt) stream.lastAt = entry.at;
     const { kind, name } = entry.actor;
-    if (kind === 'human' && entry.at > stream.personAt) stream.personAt = entry.at;
-    else if (kind === 'agent') stream.agents.add(name);
+    if (kind === 'human') {
+      stream.people.add(name);
+      if (entry.at > stream.personAt) stream.personAt = entry.at;
+    } else if (kind === 'agent') stream.agents.add(name);
     if (entry.type === 'writer.started' || entry.type === 'writer.named') said.push(entry);
   }
   said.sort(byStep);
@@ -106,24 +115,26 @@ export function computersOf(entries: Iterable<PalimtexEvent>): HistoryComputer[]
   const inTurn = [...streams].sort(
     ([a], [b]) => (startedAt.get(a) ?? -1) - (startedAt.get(b) ?? -1) || a.localeCompare(b),
   );
-  for (const [streamId, { lastAt, personAt, agents }] of inTurn) {
+  for (const [streamId, { lastAt, personAt, agents, people }] of inTurn) {
     const code = codeOfStream(streamId)!;
     const group = groupOf(code);
-    const computer = found.get(group) ?? {
-      ...{ key: code, codes: [], names: [], agents: [], lastAt: '', personAt: '' },
-    };
+    const computer = found.get(group) ?? { ...nobodyYet(code), personAt: '' };
     found.set(group, computer);
     computer.codes.push(code);
     computer.number ??= numberOf.get(code);
     computer.agents = [...new Set([...computer.agents, ...agents])];
+    computer.people = [...new Set([...computer.people, ...people])];
     if (lastAt > computer.lastAt) computer.lastAt = lastAt;
     if (personAt > computer.personAt) computer.personAt = personAt;
   }
   for (const { type, streamId, payload } of said) {
     if (type !== 'writer.named') continue;
-    const { names } = found.get(groupOf(codeOfStream(streamId)!))!;
+    const { names, earlier } = found.get(groupOf(codeOfStream(streamId)!))!;
     for (const name of [payload.was, payload.name]) {
       if (typeof name === 'string' && names.at(-1) !== name) names.push(name);
+    }
+    for (const name of Array.isArray(payload.earlier) ? payload.earlier : []) {
+      if (typeof name === 'string' && !earlier.includes(name)) earlier.push(name);
     }
   }
   const computers = [...found.values()].map(({ number, personAt, lastAt, ...computer }) => ({
@@ -135,17 +146,26 @@ export function computersOf(entries: Iterable<PalimtexEvent>): HistoryComputer[]
   });
 }
 
-/** A name in a computer's files, told apart from the same one of another computer's person. */
-function told(
+const nobodyYet = (key: string): HistoryComputer => ({
+  ...{ key, codes: [], names: [], earlier: [], agents: [], people: [], lastAt: '' },
+});
+
+/** Another computer's person has the name now. */
+const isOthersNow = (
   name: string,
   { key }: Pick<HistoryComputer, 'key'>,
   computers: ReadonlyArray<Pick<HistoryComputer, 'key' | 'names'>>,
-): string {
-  const isOthers = computers.some(
+): boolean =>
+  computers.some(
     (other) => other.key !== key && other.names.length > 0 && isSameName(other.names.at(-1)!, name),
   );
-  return isOthers ? `${name} (${key})` : name;
-}
+
+/** A name in a computer's files, told apart from the same one of another computer's person. */
+const told = (
+  name: string,
+  computer: Pick<HistoryComputer, 'key'>,
+  computers: ReadonlyArray<Pick<HistoryComputer, 'key' | 'names'>>,
+): string => (isOthersNow(name, computer, computers) ? `${name} (${computer.key})` : name);
 
 const entriesOf = function* (files: readonly HistoryFile[]): Iterable<PalimtexEvent> {
   for (const { entries } of files) yield* entries;
@@ -206,68 +226,138 @@ function markedAs(
   return payload;
 }
 
+/** The names of people in files that do not say which computer wrote them: those before 0.2. */
+function olderNames(files: readonly HistoryFile[]): Set<string> {
+  const names = new Set<string>();
+  for (const { actor, streamId } of entriesOf(files)) {
+    if (actor.kind === 'human' && !codeOfStream(streamId)) names.add(actor.name);
+  }
+  return names;
+}
+
+/** Names this computer's person had with a version before 0.2, in this paper, not recorded yet. */
+function notSaidYet(here: HistoryComputer | undefined, files: readonly HistoryFile[]): string[] {
+  const older = olderNames(files);
+  // Most papers begun with this version have no such file: then nothing else is looked at.
+  if (older.size === 0) return [];
+  return earlierNames().filter((name) => older.has(name) && !here?.earlier.includes(name));
+}
+
+/**
+ * This computer as it stands in a paper: as its files say, and with what its next entry of a
+ * person will say (`namedBefore`). So what they wrote with a version before 0.2 is theirs from
+ * the moment they open the paper, whatever they are called by then.
+ */
+function computerAsRead(
+  root: string,
+  files: readonly HistoryFile[],
+  computers: readonly HistoryComputer[],
+): HistoryComputer | undefined {
+  const here = computerHere(root, computers);
+  const unsaid = notSaidYet(here, files);
+  if (unsaid.length === 0) return here;
+  // No file has a code like this one.
+  const known = here ?? nobodyYet('here');
+  const earlier = [...known.earlier, ...unsaid];
+  if (known.shown) return { ...known, earlier };
+  // Where another computer has the name, nothing is written under it: until there is another one,
+  // what is theirs keeps the name that it was written with.
+  const name = nameHere(root);
+  const free = [name, ...earlier].find((each) => !isOthersNow(each, known, computers));
+  return { ...known, earlier, shown: free ?? `${name}${WITH_EARLIER_VERSION}` };
+}
+
+/** How the entries of a paper are read, and which computer this one is there. */
+export interface ReadNames {
+  read: (entry: PalimtexEvent) => PalimtexEvent;
+  here: HistoryComputer | undefined;
+}
+
 /**
  * How an entry is read: with the name that its computer's person has now wherever it holds one
  * they had, and with the computer (`EventActor.fromComputer`). A name that this computer never had, such
  * as one typed for a single command, stays. While two computers have one name, what is of either
  * says of which it is: `Ann (k7qm)`.
  *
- * A file of a version before 0.2 does not say which computer wrote it. A name in it is a
- * computer's when that is the name the computer began with here and no other has had it. Where one
- * had it that is not that, the name says that it was written with an earlier version: it could be
- * theirs or not.
+ * A file of a version before 0.2 does not say which computer wrote it. A name in it is of the one
+ * computer that says it was its person's then (`writer.named`, `earlier`); in what was merged from
+ * a folder, also of the one that began with it here, where no other has had it. Where that is not
+ * known, and somebody here has the name or had it, it says that it was written with an earlier
+ * version: it could be theirs or not.
+ *
+ * With `root`, also what this computer has not recorded there yet. Without, as everybody reads it.
  */
-export function readAsNamedNow(
-  files: readonly HistoryFile[],
-): (entry: PalimtexEvent) => PalimtexEvent {
-  const computers = computersOf(entriesOf(files));
-  if (computers.length === 0) return (entry) => entry;
+export function readAsNamedNow(files: readonly HistoryFile[], root?: string): ReadNames {
+  const recorded = computersOf(entriesOf(files));
+  const here = root === undefined ? undefined : computerAsRead(root, files, recorded);
+  const isHere = ({ key }: HistoryComputer) => key === here?.key;
+  const computers = recorded.map((computer) => (here && isHere(computer) ? here : computer));
+  if (here && !recorded.some(isHere)) computers.push(here);
+  if (computers.length === 0) return { read: (entry) => entry, here };
   const byStream = new Map(
     computers.flatMap((computer) =>
       computer.codes.map((code) => [streamOfCode(code), computer] as const),
     ),
   );
-  const older = new Map<string, HistoryComputer>();
-  for (const computer of computers) {
-    const [first] = computer.names;
-    if (first === undefined) continue;
-    const isOnlyOne = computers.every(
-      (other) => other === computer || !other.names.includes(first),
-    );
-    if (isOnlyOne) older.set(first, computer);
-  }
-  // What is read with another name than it was written with, by its file; `undefined`: older ones.
-  const changed = new Map<HistoryComputer | undefined, Map<string, string>>();
-  const now = (own: HistoryComputer | undefined) => {
+  /** Whose a name is that only one computer says is its person's. */
+  const ofOne = (says: (computer: HistoryComputer) => readonly string[], others = says) => {
+    const whose = new Map<string, HistoryComputer>();
+    for (const computer of computers) {
+      for (const name of says(computer)) {
+        if (computers.every((other) => other === computer || !others(other).includes(name)))
+          whose.set(name, computer);
+      }
+    }
+    return whose;
+  };
+  const older = ofOne(({ earlier }) => earlier);
+  const merged = new Map([
+    ...ofOne(
+      ({ names }) => names.slice(0, 1),
+      ({ names }) => names,
+    ),
+    ...older,
+  ]);
+  const hadByAny = new Set(
+    computers.flatMap(({ names, earlier, shown = [] }) => [...names, ...earlier].concat(shown)),
+  );
+
+  // What is read with another name than it was written with, by whose files it is in.
+  const changed = new Map<unknown, Map<string, string>>();
+  const now = (own: HistoryComputer | typeof older) => {
     const known = changed.get(own) ?? new Map<string, string>();
     changed.set(own, known);
     return (name: string): string => {
       const found = known.get(name);
       if (found !== undefined) return found;
-      const is = own
-        ? own.names.includes(name)
-          ? own.shown!
-          : told(name, own, computers)
-        : (older.get(name)?.shown ??
-          (hadByAny.has(name) ? `${name}${WITH_EARLIER_VERSION}` : name));
+      let is: string;
+      if (own instanceof Map) {
+        is = own.get(name)?.shown ?? (hadByAny.has(name) ? `${name}${WITH_EARLIER_VERSION}` : name);
+      } else is = own.shown && own.names.includes(name) ? own.shown : told(name, own, computers);
       known.set(name, is);
       return is;
     };
   };
-  const hadByAny = new Set(computers.flatMap(({ names }) => names));
+  const changes = (own: HistoryComputer | typeof older, names: Iterable<string>) =>
+    [...names].some((name) => now(own)(name) !== name);
+  const inOlder = olderNames(files);
   const isRenamed =
-    computers.some(({ names, shown }) => names.length > 1 || names[0] !== shown) ||
-    [...hadByAny].some((name) => !older.has(name));
+    computers.some((computer) => changes(computer, [...computer.names, ...computer.people])) ||
+    changes(older, inOlder) ||
+    changes(merged, inOlder);
 
-  return (entry) => {
+  const read = (entry: PalimtexEvent): PalimtexEvent => {
     const { actor } = entry;
+    const whose = entry.origin ? merged : older;
     const own = byStream.get(entry.streamId ?? '');
-    const fromComputer = (own ?? (actor.kind === 'human' ? older.get(actor.name) : undefined))?.key;
+    const theirs = actor.kind === 'human' ? whose.get(actor.name) : undefined;
+    const fromComputer = (own ?? theirs)?.key;
+    const asNow = now(own ?? whose);
     const named = isRenamed
       ? {
           ...entry,
-          actor: withPeople(actor, now(own)) as EventActor,
-          payload: withPeople(entry.payload, now(own)) as PalimtexEvent['payload'],
+          actor: withPeople(actor, asNow) as EventActor,
+          payload: withPeople(entry.payload, asNow) as PalimtexEvent['payload'],
         }
       : entry;
     if (!fromComputer) return named;
@@ -277,6 +367,7 @@ export function readAsNamedNow(
       payload: markedAs(fromComputer, named),
     };
   };
+  return { read, here };
 }
 
 /** Never stored: which computer an entry is of, the file says that it is in. */
@@ -330,6 +421,7 @@ export function computerHere(
 /* What this computer's person is called: one name for every paper, in this computer's folder. */
 
 export const nameFile = (): string => path.join(machineDataDir(), 'display-name');
+const earlierNamesFile = (): string => path.join(machineDataDir(), 'names-before-0.2.json');
 
 /** The name set in Settings; undefined when none was. */
 export function displayName(): string | undefined {
@@ -367,6 +459,30 @@ function userOfComputer(): string {
   } catch {
     return 'human';
   }
+}
+
+/**
+ * What the person on this computer was called in what a version before 0.2 wrote: the name that
+ * their settings had then, or the user's of the computer where they had none.
+ */
+export function earlierNames(): string[] {
+  try {
+    const names = JSON.parse(fs.readFileSync(earlierNamesFile(), 'utf8')) as unknown;
+    if (Array.isArray(names)) return names.filter((name) => typeof name === 'string');
+  } catch {
+    // Kept with the first change of name (`rememberEarlierNames`).
+  }
+  return [userOfComputer()];
+}
+
+/** Keeps them, for every paper, before the name is changed; `also`: one that settings still have. */
+export function rememberEarlierNames(also?: string): void {
+  const names = earlierNames();
+  const name = also?.trim();
+  if (name && !names.includes(name)) names.push(name);
+  else if (fs.existsSync(earlierNamesFile())) return;
+  fs.mkdirSync(machineDataDir(), { recursive: true });
+  writeFileAtomicSync(earlierNamesFile(), JSON.stringify(names));
 }
 
 /** What the person on this computer is called where nothing else was chosen. */
@@ -429,6 +545,35 @@ export function nameProblemIn(
   };
 }
 
+/** What an entry that names a computer's person says (`writer.named`). */
+export interface Named {
+  name: string;
+  /** What they were called here until now. */
+  was?: string;
+  /** What they were called in the files of versions before 0.2 here. */
+  earlier?: string[];
+}
+
+/**
+ * What this computer has to record of its person before they are read as `name` by everybody;
+ * undefined where nothing is new.
+ */
+export function newlyNamed(
+  root: string,
+  files: readonly HistoryFile[],
+  name: string,
+): Named | undefined {
+  const here = computerHere(root, computersOf(entriesOf(files)));
+  const was = here?.names.at(-1);
+  const earlier = notSaidYet(here, files);
+  if (was === name && earlier.length === 0) return undefined;
+  return {
+    name,
+    ...(was === undefined || was === name ? {} : { was }),
+    ...(earlier.length > 0 ? { earlier } : {}),
+  };
+}
+
 /**
  * What has to be recorded before a person's entry: the name this computer writes under from now
  * on. Fails when it is another computer's: nothing is written under that.
@@ -437,36 +582,39 @@ export function namedBefore(
   root: string,
   actor: EventActor,
   files: readonly HistoryFile[],
-): { name: string; was?: string } | undefined {
+): Named | undefined {
   if (actor.kind !== 'human') return undefined;
-  const was = computerHere(root, computersOf(entriesOf(files)))?.names.at(-1);
-  if (was === actor.name) return undefined;
+  const named = newlyNamed(root, files, actor.name);
+  if (!named) return undefined;
   const problem = nameProblemIn(root, files, actor.name);
   if (problem?.isTaken) throw NameError.taken(problem);
-  return actor.name === nameHere(root) ? { name: actor.name, ...(was ? { was } : {}) } : undefined;
+  return actor.name === nameHere(root) ? named : undefined;
 }
 
 /**
- * Whether somebody in this paper is the person who writes as `name` on this computer. Two
- * computers can have one name, so the file decides. Where it does not say, as in one of a version
- * before 0.2, only a name that this computer is about to begin with, and that no other has had.
- * Without a state (a PDF's own notes) there is only the name.
+ * Whether somebody in this paper is the person who writes as `name` on this computer. Two people
+ * can have one name, so what is read says of which computer they are, and nothing else counts: in
+ * a paper this computer has written nothing in, nobody is. Without a state (a PDF's own notes)
+ * there is only the name.
  */
 export function isPersonHere(
-  state: { computers: readonly HistoryComputer[]; here?: HistoryComputer } | undefined,
+  state: { here?: HistoryComputer } | undefined,
   person: Pick<EventActor, 'kind' | 'name' | 'fromComputer'>,
   name: string,
 ): boolean {
   if (person.kind !== 'human') return false;
-  const { computers = [], here } = state ?? {};
-  if (person.fromComputer)
-    return (
-      person.fromComputer === here?.key && (person.name === name || person.name === here.shown)
-    );
-  if (person.name !== name || here?.names.length) return false;
-  return computers.every(({ names }) => !names.includes(name));
+  if (!state) return person.name === name;
+  const { here } = state;
+  if (!here || person.fromComputer !== here.key) return false;
+  return person.name === name || person.name === here.shown;
 }
 
-/** The name that what the person here wrote is read with, where they write as `name` now. */
-export const nameShownHere = (here: HistoryComputer | undefined, name: string): string =>
-  here?.shown ?? name;
+/**
+ * The name that what the person here wrote is read with, where they write as `name` now; undefined
+ * where nothing here is theirs, whoever has the same name.
+ */
+export const nameShownHere = (
+  { here, computers }: { here?: HistoryComputer; computers: readonly HistoryComputer[] },
+  name: string,
+): string | undefined =>
+  here?.shown ?? (here?.people.includes(name) ? told(name, here, computers) : undefined);

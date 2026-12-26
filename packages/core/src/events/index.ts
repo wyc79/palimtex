@@ -32,7 +32,6 @@ import {
 import { noteHistory, rememberForCleanup } from './memory.js';
 import {
   type HistoryComputer,
-  computerHere,
   computersOf,
   namedBefore,
   readAsNamedNow,
@@ -507,6 +506,8 @@ export interface EventLogRead {
   files: HistoryFile[];
   /** For a number several things had, which one kept: what the others are read as (`twice.ts`). */
   twice: ReadonlyMap<string, readonly string[]>;
+  /** The computer this is, where it wrote here; with what it has not recorded yet (`names.ts`). */
+  here: HistoryComputer | undefined;
 }
 
 export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
@@ -531,8 +532,11 @@ export const isSharedCopy = ({ name }: HistoryFile): boolean =>
  * is there cannot be read: what it holds is never left out as if nothing had happened. (A conflict
  * copy of `events.jsonl` that cannot be read is left out, as versions before 0.2 left out all of
  * them; `checkHistory` tells of it.)
+ *
+ * It is read as on this computer: with what its person is called now, also in a paper where that
+ * is not recorded yet. `isForAll`: as every computer reads it.
  */
-export function readEvents(root: string): EventLogRead {
+export function readEvents(root: string, { isForAll = false } = {}): EventLogRead {
   const files: HistoryFile[] = [];
   const read = (name: string) => {
     const file = path.join(historyDir(root), ...name.split('/'));
@@ -557,11 +561,14 @@ export function readEvents(root: string): EventLogRead {
   for (const name of namesIn(path.join(historyDir(root), 'users'))) read(`users/${name}`);
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
-  return { ...asRead(files), truncatedTail, files };
+  return { ...asRead(files, isForAll ? undefined : root), truncatedTail, files };
 }
 
 /** The history that files make together: each entry once, things with one number told apart. */
-function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'twice'> {
+function asRead(
+  files: readonly HistoryFile[],
+  root?: string,
+): Pick<EventLogRead, 'events' | 'twice' | 'here'> {
   const known = new Set<string>();
   const isNew = ({ hash, eventId }: PalimtexEvent) => {
     const key = hash || eventId;
@@ -576,9 +583,9 @@ function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 't
     inTurn.map(({ entries }) => entries),
     files,
   );
-  const asNamedNow = readAsNamedNow(files);
-  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]!.map(asNamedNow) }));
-  return { events: inOrder(told, twice.size > 0), twice };
+  const { read, here } = readAsNamedNow(files, root);
+  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]!.map(read) }));
+  return { events: inOrder(told, twice.size > 0), twice, here };
 }
 
 /** Every entry once, as it was written. */
@@ -1466,15 +1473,14 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   return state;
 }
 
+/** What a paper's state is made of: a history as it was read, or the same with other entries. */
+export type StateOf = Pick<EventLogRead, 'events' | 'here'> & Partial<EventLogRead>;
+
 /** The state of the paper in this folder, with which of its computers this one is. */
-export function readState(
-  root: string,
-  { events, twice }: Pick<EventLogRead, 'events'> & Partial<EventLogRead> = readEvents(root),
-): ProjectedState {
-  const state = projectState(events);
-  if (twice?.size) state.twice = twice;
-  const here = computerHere(root, state.computers);
-  if (here) state.here = here;
+export function readState(root: string, log: StateOf = readEvents(root)): ProjectedState {
+  const state = projectState(log.events);
+  if (log.twice?.size) state.twice = log.twice;
+  if (log.here) state.here = log.here;
   return state;
 }
 

@@ -137,9 +137,9 @@ describe("a comment's thread on its sidebar card", () => {
   it('builds the threads from the event log it is given, without reading it again', () => {
     const dir = project();
     const id = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
-    const { events } = readEvents(dir);
+    const log = readEvents(dir);
     replyComment(dir, PERSON, id, 'Recorded after the log was read.');
-    const s = buildSidebarSnapshot(dir, { includeVerify: false, events });
+    const s = buildSidebarSnapshot(dir, { includeVerify: false, log });
     expect(cardOf(s, id).thread).toEqual([]);
     expect(s.unsent.map((item) => item.kind)).toEqual(['comment']);
   });

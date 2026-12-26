@@ -7,11 +7,11 @@ import {
   NameError,
   type NameProblem,
   cleanName,
-  computerHere,
-  computersOf,
   nameFile,
   nameHere,
   nameProblemIn,
+  newlyNamed,
+  rememberEarlierNames,
 } from './names.js';
 import { noteNameOnlyHere } from './writer.js';
 
@@ -41,6 +41,7 @@ function checked(name: string): string {
 /** The name for every paper from now on. What was written in a paper follows with `renameHere`. */
 export function setDisplayName(name: string): string {
   const clean = checked(name);
+  rememberEarlierNames();
   fs.mkdirSync(machineDataDir(), { recursive: true });
   writeFileAtomicSync(nameFile(), clean);
   return clean;
@@ -74,14 +75,14 @@ function refuseTaken(root: string, name: string): void {
 }
 
 /**
- * Lets what was written here on this computer be read with the name it writes under now. Writes
- * nothing where it wrote nothing yet, or has that name already.
+ * Lets what was written here on this computer be read with the name it writes under now, what a
+ * version before 0.2 wrote too. Writes nothing where there is nothing, or it has that name already.
  */
 export function renameHere(root: string): void {
   const name = nameHere(root);
-  const here = computerHere(root, computersOf(readEvents(root).files.flatMap((f) => f.entries)));
-  const was = here?.names.at(-1);
-  if (was === undefined || was === name) return;
+  const { files } = readEvents(root);
+  const named = newlyNamed(root, files, name);
+  if (!named || (named.was === undefined && !named.earlier)) return;
   const actor: EventActor = { kind: 'human', name };
-  transact(root, actor, () => [{ type: 'writer.named', payload: { name, was } }]);
+  transact(root, actor, () => [{ type: 'writer.named', payload: { ...named } }]);
 }

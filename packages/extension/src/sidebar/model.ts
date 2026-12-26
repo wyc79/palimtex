@@ -8,6 +8,7 @@ import {
   type PdfRect,
   type ProjectRootConfig,
   type ProjectedState,
+  type StateOf,
   type Revision,
   type ThreadEntry,
   type VerifyReport,
@@ -683,9 +684,9 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
 /**
  * Build a complete pure snapshot for the Unified Review Sidebar from `@palimtex/core` state.
  * `pdfNotes`: the notes of the reader-mode PDF on screen, listed as their own group. `state`:
- * the review state when the caller has read it; `events`: the event log it was projected from
- * (read here when not given: each comment's thread and what no agent has had come from it, KF
- * D31, D35); `readText`: how project files are read (VS Code passes the project's kept reader,
+ * the review state when the caller has read it; `log`: the event log it was projected from (read
+ * here when not given: each comment's thread and what no agent has had come from it, KF D31,
+ * D35); `readText`: how project files are read (VS Code passes the project's kept reader,
  * so each document's inputs are worked out once while no file changes); `verifyReport`: a
  * verify report kept from before, used when `includeVerify` is false; `readingOrder`: also each
  * document's files in reading order.
@@ -779,7 +780,7 @@ export function buildSidebarSnapshot(
     verifyReport?: VerifyReport | null;
     pdfNotes?: { fileName: string; comments: readonly Comment[] };
     state?: ProjectedState;
-    events?: PalimtexEvent[];
+    log?: StateOf;
     readText?: ReadText;
     /** List the files each document reads, in order (for the Review Threads page). */
     readingOrder?: boolean;
@@ -794,16 +795,13 @@ export function buildSidebarSnapshot(
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
+  let state = opts.state ?? createInitialState();
   try {
-    events = opts.events ?? readEvents(projectRoot).events;
+    const log = opts.log ?? readEvents(projectRoot);
+    ({ events } = log);
+    state = opts.state ?? readCurrentState(projectRoot, log);
   } catch {
-    events = []; // An unreadable log: no threads.
-  }
-  let state: ProjectedState;
-  try {
-    state = opts.state ?? readCurrentState(projectRoot, { events });
-  } catch {
-    state = createInitialState();
+    // An unreadable log: no threads.
   }
   const names = new ShownNames(state);
   const threads = buildCommentThreads(events, state);
@@ -943,6 +941,8 @@ export function buildSidebarSnapshot(
     }
   }
 
+  // Not where another person's words would be taken for theirs, as the page goes by the name.
+  const me = opts.me && nameShownHere(state, opts.me);
   const searchQuery = (opts.searchQuery ?? '').trim();
   const searchHits = searchQuery
     ? searchHistory(projectRoot, searchQuery, { includeRejected: true, limit: 30 })
@@ -950,7 +950,7 @@ export function buildSidebarSnapshot(
 
   return {
     projectRoot,
-    ...(opts.me ? { me: nameShownHere(state.here, opts.me) } : {}),
+    ...(me === undefined ? {} : { me }),
     shown: names.all(),
     initialized: state.initialized || rounds.length > 0 || allComments.length > 0,
     activeRound,

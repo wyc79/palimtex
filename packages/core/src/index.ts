@@ -117,17 +117,20 @@ export {
   type ProjectedCounters,
   type ProjectedState,
   type RoundRecord,
+  type StateOf,
 } from './events/index.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   NameError,
   displayName,
+  earlierNames,
   isPersonHere,
   usualName,
   isSameName,
   nameHere,
   nameProblemIn,
   nameShownHere,
+  rememberEarlierNames,
   type HistoryComputer,
   type NameProblem,
 } from './events/names.js';

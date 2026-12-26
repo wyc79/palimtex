@@ -16,6 +16,7 @@ import {
   displayName,
   editComment,
   initProject,
+  isPersonHere,
   makeOp,
   nameHere,
   nameProblem,
@@ -23,14 +24,24 @@ import {
   readCurrentState,
   readEvents,
   rejectRevision,
+  rememberEarlierNames,
   replyComment,
   requestAgent,
   setDisplayName,
   transact,
   verifyChain,
 } from '@palimtex/core';
+import { historyFiles } from '../src/events/history-files.js';
 import { idNamePartOf } from '../src/events/ids.js';
 import { MINUTE, START, asMadeBy01, person, readAs01 } from './support/history.js';
+
+/** The user of each computer, whoever runs the tests. */
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof os>()),
+  userInfo: () => ({
+    username: process.env.PALIMTEX_MACHINE_DIR?.endsWith('desk') ? 'annb' : 'benk',
+  }),
+}));
 
 const tempDirs: string[] = [];
 const machineDir = process.env[MACHINE_DIR_ENV];
@@ -105,6 +116,16 @@ const authors = (root: string): Record<string, string> =>
   Object.fromEntries(
     [...readCurrentState(root).comments.values()].map(({ body, author }) => [body, author.name]),
   );
+/** What is by the person at this computer, as far as this paper says. */
+const mine = (root: string): string[] => {
+  const state = readCurrentState(root);
+  return [...state.comments.values()]
+    .filter(({ author }) => isPersonHere(state, author, nameHere(root)))
+    .map(({ body }) => body);
+};
+/** Every history file, those of 0.1 too. */
+const history = (root: string): string[] =>
+  historyFiles(root).map((file) => fs.readFileSync(file, 'utf8'));
 const written = (root: string): Record<string, string> =>
   Object.fromEntries(
     fs
@@ -231,11 +252,89 @@ describe('a name is a label', () => {
   });
 
   for (const mode of ['single', 'per-user'] as const) {
-    it(`what 0.1 wrote follows the name that only this computer has had (${mode})`, () => {
+    it(`a paper of 0.1 opened only after the name was changed twice is the person’s own (${mode})`, () => {
+      const old = paper();
+      const asked = comment(old, 'By her, with 0.1.', person('annb'));
+      comment(old, 'By a co-author, with 0.1.', person('Ben'));
+      replyComment(old, person('annb'), asked, 'Still so?');
+      replyComment(old, person('Ben'), asked, 'Yes.');
+      const now = asMadeBy01(old, mode);
+      const before = history(old);
+      // Her settings had that name when this version first ran; another paper is open meanwhile.
+      rememberEarlierNames('annb');
+      setDisplayName('annb');
+      const other = paper();
+      comment(other, 'In another paper.');
+      changeDisplayName(other, 'Ann');
+      changeDisplayName(other, 'Ann Berg');
+
+      const her = { 'By her, with 0.1.': 'Ann Berg', 'By a co-author, with 0.1.': 'Ben' };
+      expect(authors(old)).toEqual(her);
+      expect(mine(old)).toEqual(['By her, with 0.1.']);
+      // Reading it writes nothing.
+      expect(history(old)).toEqual(before);
+      // Her words are hers to change, and nobody else's are.
+      const replies = () => readCurrentState(old).comments.get(now(asked))!.replies;
+      const [own, his] = replies().map(({ replyId }) => replyId);
+      expect(() => editComment(old, me(old), now(asked), 'Changed.', { replyId: his! })).toThrow(
+        'Only Ben may edit this reply',
+      );
+      editComment(old, me(old), now(asked), 'Is it still so?', { replyId: own! });
+      expect(replies().map(({ body, actor }) => [body, actor.name])).toEqual([
+        ['Is it still so?', 'Ann Berg'],
+        ['Yes.', 'Ben'],
+      ]);
+      // From then on every computer reads it so.
+      const there = copyOf(old);
+      on('laptop', 'Ben');
+      expect(authors(there)).toEqual(her);
+      expect(mine(there)).toEqual([]);
+    });
+
+    it(`a new name in a paper of 0.1 that this version wrote nothing in is recorded there (${mode})`, () => {
+      const old = paper();
+      comment(old, 'By her, with 0.1.', person('annb'));
+      asMadeBy01(old, mode);
+      rememberEarlierNames('annb');
+      changeDisplayName(old, 'Ann');
+      const there = copyOf(old);
+      // Tried for a day.
+      changeDisplayName(old, 'annb');
+      expect([authors(old), mine(old)]).toEqual([
+        { 'By her, with 0.1.': 'annb' },
+        ['By her, with 0.1.'],
+      ]);
+      on('laptop', 'Ben');
+      expect(authors(there)).toEqual({ 'By her, with 0.1.': 'Ann' });
+    });
+
+    it(`the user’s name on the computer was the name of 0.1 where its settings had none (${mode})`, () => {
+      const old = paper();
+      comment(old, 'By her, with 0.1.', person('annb'));
+      asMadeBy01(old, mode);
+      expect(mine(old)).toEqual(['By her, with 0.1.']);
+      setDisplayName('Ann');
+      setDisplayName('Ann Berg');
+      expect([authors(old), mine(old)]).toEqual([
+        { 'By her, with 0.1.': 'Ann Berg' },
+        ['By her, with 0.1.'],
+      ]);
+      // Both, where the settings of one of two programs had another.
+      rememberEarlierNames('Ann B.');
+      const both = paper();
+      comment(both, 'By her, from one.', person('annb'));
+      comment(both, 'By her, from the other.', person('Ann B.'));
+      asMadeBy01(both, mode);
+      expect(new Set(Object.values(authors(both)))).toEqual(new Set(['Ann Berg']));
+      expect(mine(both)).toHaveLength(2);
+    });
+
+    it(`what 0.1 wrote follows the name of the computer that wrote it, and no other (${mode})`, () => {
       const root = paper();
       comment(root, 'By 0.1.', person('Ann'));
       comment(root, 'By 0.1, of a co-author.', person('Ben'));
       asMadeBy01(root, mode);
+      rememberEarlierNames('Ann');
       setDisplayName('Ann');
       comment(root, 'By 0.2.');
       const before = written(root);
@@ -252,6 +351,7 @@ describe('a name is a label', () => {
       // A name she takes later does not make her the author of what another wrote under it: that
       // two have had it is said.
       changeDisplayName(root, 'Ben');
+      expect(mine(root)).toEqual(['By 0.1.', 'By 0.2.']);
       changeDisplayName(root, 'Ann Berg');
       expect(authors(root)).toEqual({
         ...names,
@@ -280,11 +380,17 @@ describe('a name is a label', () => {
     expect(JSON.stringify(written(root))).not.toContain('fromComputer');
   });
 
-  it('what 0.1 wrote stays under a name that two computers have had', () => {
+  it('what 0.1 wrote on two computers under one name is nobody’s: the file does not say whose', () => {
     const root = paper();
     comment(root, 'By 0.1.', person('Ann'));
     asMadeBy01(root, 'single');
-    on('desk', 'Ann');
+    on('laptop');
+    rememberEarlierNames('Ann');
+    on('desk');
+    rememberEarlierNames('Ann');
+    setDisplayName('Ann');
+    // Nothing says yet that there is another.
+    expect(mine(root)).toEqual(['By 0.1.']);
     const there = copyOf(root);
     comment(root, 'At the desk.');
     on('laptop', 'Ann');
@@ -296,6 +402,31 @@ describe('a name is a label', () => {
       'At the desk.': 'Ann',
       'On the laptop.': 'Ann on the road',
     });
+    expect(mine(there)).toEqual(['On the laptop.']);
+    exchange(root, there);
+    on('desk');
+    expect(authors(root)).toEqual(authors(there));
+    expect(mine(root)).toEqual(['At the desk.']);
+  });
+
+  it('her old name is another computer’s now: what she wrote with 0.1 is hers, and what is written there is not', () => {
+    const root = paper();
+    comment(root, 'By her, with 0.1.', person('Ann'));
+    asMadeBy01(root, 'single');
+    on('laptop', 'Ann');
+    comment(root, 'By another Ann.');
+    on('desk');
+    rememberEarlierNames('Ann');
+    setDisplayName('Ann');
+    expect(mine(root)).toEqual(['By her, with 0.1.']);
+    const names = Object.values(authors(root));
+    expect(new Set(names).size).toBe(2);
+    expect(() => comment(root, 'Now.')).toThrow('already used in this paper');
+    chooseNameHere(root, 'Ann 2');
+    const both = { 'By her, with 0.1.': 'Ann 2', 'By another Ann.': 'Ann' };
+    expect([authors(root), mine(root)]).toEqual([both, ['By her, with 0.1.']]);
+    on('laptop');
+    expect([authors(root), mine(root)]).toEqual([both, ['By another Ann.']]);
   });
 });
 

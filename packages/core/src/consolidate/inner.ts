@@ -118,7 +118,8 @@ export function readHistory(root: string, whose: string): PalimtexEvent[] {
   try {
     // Looked at before: a folder that cannot be opened must not pass for an empty history.
     historyFiles(root).forEach((file) => fs.closeSync(fs.openSync(file, 'r')));
-    read = readEvents(root);
+    // What is written from it is the same on whichever computer it is merged.
+    read = readEvents(root, { isForAll: true });
   } catch (error) {
     throw new NotMerged(`the history of ${whose} cannot be read (${errorMessage(error)})`);
   }

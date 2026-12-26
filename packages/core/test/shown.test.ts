@@ -14,6 +14,7 @@ import {
   nameHere,
   proposeRevisions,
   readCurrentState,
+  rememberEarlierNames,
   requestAgent,
   setDisplayName,
   shownNamesNow,
@@ -171,6 +172,7 @@ describe('what things are called on screen', () => {
     comment(root, 'By 0.1.', person('Ann'));
     comment(root, 'By 0.1, of a co-author.', person('Ben'));
     asMadeBy01(root, 'single');
+    rememberEarlierNames('Ann');
     comment(root, 'By 0.2.');
     on('laptop', 'Oskar');
     comment(root, 'On the laptop.');

@@ -18,7 +18,7 @@ import {
   transact,
   type EventActor,
   type EventDraft,
-  type EventLogRead,
+  type StateOf,
   type ProjectedState,
   type RoundRecord,
 } from '../events/index.js';
@@ -173,7 +173,7 @@ export class ReviewError extends Error {
   }
 }
 
-export function readCurrentState(root: string, log?: Pick<EventLogRead, 'events'>): ProjectedState {
+export function readCurrentState(root: string, log?: StateOf): ProjectedState {
   return readState(root, log);
 }
 

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
   type ConsolidateResult,
+  MACHINE_DIR_ENV,
   acceptRevisions,
   captureDocumentVersion,
   applyProjectLayout,
@@ -44,6 +45,7 @@ import {
   readSnapshotFile,
   recordDailyTextVersion,
   rejectRevision,
+  rememberEarlierNames,
   reopenComment,
   replyComment,
   resolveComment,
@@ -91,8 +93,10 @@ const INNER = 'papers/harbour';
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
 
 const tempDirs: string[] = [];
+const machineDir = process.env[MACHINE_DIR_ENV];
 afterEach(() => {
   vi.useRealTimers();
+  process.env[MACHINE_DIR_ENV] = machineDir;
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -479,6 +483,9 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     const { revisions } = readCurrentState(inner.root);
     const typedOn = [...revisions.values()].find((revision) => revision.status === 'pending')!;
     const { author } = readCurrentState(inner.root).batches.get(typedOn.batchId)!.provenance;
+    // By 0.1, on this computer.
+    process.env[MACHINE_DIR_ENV] = tempDir();
+    rememberEarlierNames(author);
     rejectRevision(inner.root, person(author), typedOn.revisionId, 'Undone', { takenBack: true });
     expect(readCurrentState(inner.root).revisions.size).toBe(0);
     const before = expected({ outer, inner });

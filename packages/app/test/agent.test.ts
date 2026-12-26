@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   MAX_NOTES,
   acceptRevisions,
   answerAgentRequest,
@@ -15,11 +16,13 @@ import {
   readCurrentState,
   readPaperNotes,
   readUnsentAgentItems,
+  rememberEarlierNames,
   replyComment,
   requestAgent,
   restoreChange,
   resolveComment,
   savePaperNote,
+  setDisplayName,
   takeBackFromAgent,
   writePaperInstructions,
 } from '@palimtex/core';
@@ -2176,6 +2179,16 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
 });
 
 describe('a paper that another PalimTeX folder was merged into', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  beforeEach(() => {
+    // One where the person wrote with 0.1, under the name they have.
+    process.env[MACHINE_DIR_ENV] = path.join(temp, 'their-computer');
+    rememberEarlierNames(person.name);
+    setDisplayName(person.name);
+  });
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
   const INTRO = 'sections/introduction.tex';
   const suggest = (root: string, revision: { commentIds?: string[] } = {}) => {
     const text = fs.readFileSync(path.join(root, INTRO), 'utf8');

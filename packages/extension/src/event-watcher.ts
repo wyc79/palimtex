@@ -76,12 +76,12 @@ export class EventLogTailer {
   }
 
   start(): ProjectedState {
-    const { events } = readEvents(this.projectRoot);
+    const log = readEvents(this.projectRoot);
     this.seen.clear();
-    for (const ev of events) {
+    for (const ev of log.events) {
       this.seen.add(keyOf(ev));
     }
-    const state = readCurrentState(this.projectRoot, { events });
+    const state = readCurrentState(this.projectRoot, log);
 
     const palimtexDir = path.join(this.projectRoot, 'palimtex');
     if (!fs.existsSync(palimtexDir)) {
@@ -109,16 +109,16 @@ export class EventLogTailer {
    */
   takeNew(): { newEvents: PalimtexEvent[]; state: ProjectedState } | undefined {
     this.attachWatchers();
-    const { events } = readEvents(this.projectRoot);
+    const log = readEvents(this.projectRoot);
     const newEvents: PalimtexEvent[] = [];
-    for (const ev of events) {
+    for (const ev of log.events) {
       if (!this.seen.has(keyOf(ev))) {
         this.seen.add(keyOf(ev));
         newEvents.push(ev);
       }
     }
     if (newEvents.length === 0) return undefined;
-    return { newEvents, state: readCurrentState(this.projectRoot, { events }) };
+    return { newEvents, state: readCurrentState(this.projectRoot, log) };
   }
 
   poll(): PalimtexEvent[] {

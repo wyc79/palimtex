@@ -8,6 +8,7 @@ import {
   nameHere,
   nameProblem,
   nameProblemNow,
+  rememberEarlierNames,
   setDisplayName,
   usualName,
 } from '@palimtex/core';
@@ -25,13 +26,16 @@ export const authorIn = (projectRoot?: string): EventActor => ({
   name: projectRoot ? nameHere(projectRoot) : usualName(),
 });
 
-/** The name set in `palimtex.authorName` before 0.2 is taken over once; then it is not used. */
+/**
+ * The name set in `palimtex.authorName` before 0.2 is taken over as the display name where none
+ * was set since. It is remembered in any case: what version 0.1 wrote here has it.
+ */
 export function takeOverAuthorName(): void {
-  if (displayName()) return;
   const before = vscode.workspace.getConfiguration('palimtex').get<string>('authorName', '');
   if (!before.trim()) return;
   try {
-    setDisplayName(before);
+    rememberEarlierNames(before);
+    if (!displayName()) setDisplayName(before);
   } catch {
     // One that is no name, or a folder that cannot be written to: the user's of the computer.
   }

@@ -14,9 +14,11 @@ import {
   createComment,
   initProject,
   makeOp,
+  nameHere,
   proposeRevisions,
   readCurrentState,
   rejectRevision,
+  rememberEarlierNames,
   reopenComment,
   replyComment,
   resolveComment,
@@ -28,7 +30,13 @@ import {
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
 } from '@palimtex/core';
-import { nextIdAs01, person, writeAs01, writesWith } from '../../core/test/support/history.js';
+import {
+  asMadeBy01,
+  nextIdAs01,
+  person,
+  writeAs01,
+  writesWith,
+} from '../../core/test/support/history.js';
 import { pinWords } from '../src/pdf-overlays.js';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
@@ -1229,6 +1237,106 @@ describe('two computers whose people have one name in a paper', () => {
       ...{ pins: ['Theirs'], replyPin: true },
     });
   });
+});
+
+describe('a paper this computer has written nothing in with this version', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+  /** A paper Ann wrote in: a comment, a reply, a change of her own and one she accepted. */
+  function annsPaper(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-first-look-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const ann = person('Ann');
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const at = (words: string) => text.indexOf(words);
+    const change = (words: string) =>
+      proposeRevisions(dir, ann, {
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [
+              makeOp(text, relPath, at(words), at(words) + words.length, 'else', 'replace'),
+            ],
+            explanation: '',
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    const words = 'explicit human approval';
+    const { commentId } = createComment(dir, ann, {
+      body: 'Shorter?',
+      anchor: { relPath, from: at(words), to: at(words) + words.length },
+    });
+    replyComment(dir, ann, commentId, 'Or leave it.');
+    change(words);
+    rejectRevision(dir, ann, change('reconciling direct prose authoring'), 'No longer');
+    return dir;
+  }
+  /** What the sidebar and PDF View take for the words of whoever is looking. */
+  function yours(dir: string) {
+    const name = nameHere(dir);
+    const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me: name, history: true });
+    const state = readCurrentState(dir);
+    const [card] = snapshot.openComments;
+    const isYou = (author: string | undefined) => author !== undefined && author === snapshot.me;
+    const pin = pinWords([...state.comments.values()][0]!, name, state);
+    return {
+      card: isYou(card!.author),
+      reply: isYou(card!.thread!.find((entry) => entry.kind === 'reply')!.name),
+      decided: isYou(snapshot.history![0]!.decidedBy.name),
+      toSend: snapshot.pendingBatches.flatMap((b) => b.revisions).some((r) => r.check),
+      pin: [pin.mine, pin.replies![0]!.mine].some(Boolean),
+    };
+  }
+  const all = (is: boolean) => ({ card: is, reply: is, decided: is, toSend: is, pin: is });
+  const on = (name: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `palimtex-${name}-`));
+    tempDirs.push(dir);
+    process.env[MACHINE_DIR_ENV] = dir;
+  };
+
+  it('nothing in it is “you”, also when somebody else there has the same name', () => {
+    on('desk');
+    setDisplayName('Ann');
+    const dir = annsPaper();
+    expect(yours(dir)).toEqual(all(true));
+    on('laptop');
+    setDisplayName('Ann');
+    expect(yours(dir)).toEqual(all(false));
+    // As the file check does when the paper is opened.
+    checkRevisionsAgainstDisk(dir);
+    replyComment(
+      dir,
+      { kind: 'agent', name: 'claude' },
+      [...readCurrentState(dir).comments.keys()][0]!,
+      'Shorter.',
+    );
+    expect(yours(dir)).toEqual(all(false));
+  });
+
+  it.each(['single', 'per-user'] as const)(
+    'what this computer wrote there with 0.1 is “you”, under the name of now (%s)',
+    (mode) => {
+      on('desk');
+      const dir = annsPaper();
+      asMadeBy01(dir, mode);
+      rememberEarlierNames('Ann');
+      setDisplayName('Ann');
+      setDisplayName('Ann Berg');
+      expect(yours(dir)).toEqual(all(true));
+      expect(buildSidebarSnapshot(dir, { includeVerify: false }).openComments[0]!.author).toBe(
+        'Ann Berg',
+      );
+      // Another Ann, who opens the paper for the first time.
+      on('laptop');
+      setDisplayName('Ann');
+      expect(yours(dir)).toEqual(all(false));
+    },
+  );
 });
 
 describe('the sidebar names things as people do, never by their numbers', () => {
