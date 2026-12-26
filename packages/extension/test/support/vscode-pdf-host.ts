@@ -81,6 +81,8 @@ export const vscodeState = {
   warningDetails: [] as string[],
   infos: [] as string[],
   errors: [] as string[],
+  /** What the status bar said, in order. */
+  statusMessages: [] as string[],
   /** Answers to input boxes, in order (undefined: Escape). */
   inputAnswers: [] as Array<string | undefined>,
   /** Each input box shown: its options, and what its validation said about the answer. */
@@ -128,6 +130,7 @@ export function resetVscodeState(): void {
   vscodeState.warningDetails.length = 0;
   vscodeState.infos.length = 0;
   vscodeState.errors.length = 0;
+  vscodeState.statusMessages.length = 0;
   vscodeState.inputAnswers.length = 0;
   vscodeState.inputBoxes.length = 0;
   vscodeState.executed.length = 0;
@@ -397,6 +400,10 @@ export const vscodeModule = (() => {
         return undefined;
       },
       // An answer its validation refuses leaves the box open: the person then presses Escape.
+      setStatusBarMessage: (text: string) => {
+        vscodeState.statusMessages.push(text);
+        return { dispose() {} };
+      },
       showInputBox: async (options: {
         title?: string;
         prompt?: string;

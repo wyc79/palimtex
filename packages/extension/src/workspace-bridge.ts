@@ -1,13 +1,16 @@
 import {
   OpError,
+  type RevisionDiskCheckOptions,
   type SourceOp,
   applyOps,
   checkRevisionsAgainstDisk,
   comparableLetters,
+  historyReader,
   makeOp,
   offsetToLineCol,
   opsAfter,
   sha256,
+  stateAsFilesAre,
   validateOp,
 } from '@palimtex/core';
 
@@ -122,10 +125,27 @@ export function reconcileExternalTextChange(
   relPath: string,
   nextText: string,
 ): { conflictingRevisionIds: string[] } {
-  const { conflicted } = checkRevisionsAgainstDisk(projectRoot, {
-    relPaths: [relPath],
-    unsavedTexts: { [relPath]: nextText },
-    actor: { kind: 'system', name: 'vscode-extension' },
-  });
+  const { conflicted } = checkRevisionsAgainstDisk(projectRoot, editorCheck(relPath, nextText));
   return { conflictingRevisionIds: conflicted.map((item) => item.revisionId) };
+}
+
+const editorCheck = (relPath: string, nextText: string): RevisionDiskCheckOptions => ({
+  relPaths: [relPath],
+  unsavedTexts: { [relPath]: nextText },
+  actor: { kind: 'system', name: 'vscode-extension' },
+});
+
+/** The same with nothing recorded: a look at the files brought the text (KF D130). */
+export function conflictingWith(
+  projectRoot: string,
+  relPath: string,
+  nextText: string,
+): { conflictingRevisionIds: string[] } {
+  try {
+    const log = historyReader(projectRoot).now();
+    const { result } = stateAsFilesAre(projectRoot, log, editorCheck(relPath, nextText));
+    return { conflictingRevisionIds: result.conflicted.map((item) => item.revisionId) };
+  } catch {
+    return { conflictingRevisionIds: [] }; // It cannot be read now: the view says no more.
+  }
 }

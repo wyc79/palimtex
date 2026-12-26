@@ -102,6 +102,11 @@
         "icon": "$(send)"
       },
       {
+        "command": "palimtex.refresh",
+        "title": "PalimTeX: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "palimtex.openReviewThreads",
         "title": "PalimTeX: Review Threads",
         "icon": "$(comment-discussion)"
