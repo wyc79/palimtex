@@ -32,7 +32,9 @@ export interface LookIn {
 
 /** Never read: what is typed in, and the copy of a formula for screen readers. */
 const NOT_READ = 'script, style, input, select, textarea, .katex-mathml';
-const TAKEN_OUT = 'del, .palimtex-rev-del, .palimtex-rev-was';
+const TAKEN_OUT = 'del, .palimtex-rev-del';
+/** Put in by one and taken out, or worded anew, by another before anybody decided. */
+const GONE = '.palimtex-rev-gone, .palimtex-rev-was, .ptx-gone, .ptx-was';
 const PUT_IN = 'ins, .palimtex-rev-ins';
 /** One run of text, whatever its elements are: a formula, a page of a PDF. */
 const ONE_RUN = '.katex, .textLayer';
@@ -53,6 +55,8 @@ export class PageFind {
   private current: number | undefined;
   /** Where looking goes on from as more is typed. */
   private from: { node: Node; offset: number } | undefined;
+  /** Parts folded in the page (`<details>`), opened for what is in them. */
+  private opened: HTMLDetailsElement[] = [];
   private readonly changes: MutationObserver;
   private settling: ReturnType<typeof setTimeout> | undefined;
 
@@ -98,6 +102,7 @@ export class PageFind {
     this.changes.disconnect();
     const pattern = wordsPattern(words, true);
     this.lookIn.unfold?.(pattern && ((text) => hasWords(text, pattern)));
+    this.foldAgain();
     this.pieces = undefined;
     this.find();
     this.current = go ? this.nextFromHere() : undefined;
@@ -129,6 +134,7 @@ export class PageFind {
     this.changes.disconnect();
     const at = this.current === undefined ? undefined : this.range(this.current)?.startContainer;
     this.lookIn.unfold?.(undefined, at?.parentElement ?? undefined);
+    this.foldAgain(at);
     this.words = '';
     this.places = [];
     this.current = undefined;
@@ -157,8 +163,26 @@ export class PageFind {
 
   private find(): void {
     const pattern = wordsPattern(this.words, true);
-    if (pattern) this.pieces ??= this.read();
+    if (pattern && !this.pieces) {
+      this.openFolded(pattern);
+      this.pieces = this.read();
+    }
     this.places = pattern ? placesOf(this.pieces ?? [], pattern) : [];
+  }
+
+  /** What is folded away and has the words is opened: what is found can be seen. */
+  private openFolded(pattern: RegExp): void {
+    const { page } = this.lookIn;
+    for (const part of page.querySelectorAll<HTMLDetailsElement>('details:not([open])')) {
+      if (!hasWords(part.textContent ?? '', pattern)) continue;
+      part.open = true;
+      this.opened.push(part);
+    }
+  }
+
+  /** As it was before, but for what the place shown last (`at`) is in. */
+  private foldAgain(at?: Node): void {
+    for (const part of this.opened.splice(0)) if (!at || !part.contains(at)) part.open = false;
   }
 
   private all(selector: string): Element[] {
@@ -197,11 +221,12 @@ export class PageFind {
       }
       if (isApart) add(BREAK);
       const isRun = inRun || element.matches(ONE_RUN);
-      const itsChange = element.matches(TAKEN_OUT)
-        ? 'out'
-        : element.matches(PUT_IN)
-          ? 'in'
-          : change;
+      const kinds = [
+        [GONE, 'gone'],
+        [TAKEN_OUT, 'out'],
+        [PUT_IN, 'in'],
+      ] as const;
+      const itsChange = kinds.find(([marks]) => element.matches(marks))?.[1] ?? change;
       readAll(element, itsChange, isRun);
       if (isApart) add(BREAK);
     };

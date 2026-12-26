@@ -28,7 +28,8 @@ const PLACES: readonly (Pick<LookIn, 'words' | 'held' | 'skip'> & { words: strin
     held: '.ptx-pdf-popover-quote',
     skip: '.ptx-pdf-overlay-layer',
   },
-  { words: '.ptx-sb-body', skip: 'button' },
+  // The other places a suggestion changes are its words, though each is pressed to go there.
+  { words: '.ptx-sb-body', skip: 'button:not(.ptx-sb-also-place)' },
 ];
 
 /**

@@ -23,6 +23,7 @@ import { HostMethods, WorkbenchMethods, type DocUpdatesParams } from '../src/sha
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import { editorKeys } from '../src/workbench/editor-keys.js';
 import { sourceFind, sourceQuery } from '../src/workbench/find-in-source.js';
+import { hasJumped, sourceCursor } from '../src/workbench/source-cursor.js';
 import { sourceHistory } from '../src/workbench/source-history.js';
 import { windowHost } from './support/window-host.js';
 
@@ -63,6 +64,7 @@ async function source(name: string, text = PAPER) {
     doc: doc.cmText,
     extensions: [
       collab({ startVersion: doc.collabVersion }),
+      sourceCursor,
       sourceHistory,
       sourceFind,
       EditorState.allowMultipleSelections.of(true),
@@ -82,8 +84,12 @@ async function source(name: string, text = PAPER) {
     get state() {
       return state;
     },
-    dispatch: (tr: Transaction | TransactionSpec) =>
-      void (state = (tr instanceof Transaction ? tr : state.update(tr)).state),
+    dispatch: (given: Transaction | TransactionSpec) => {
+      const tr = given instanceof Transaction ? given : state.update(given);
+      state = tr.state;
+      // As the window tells the host (`TextEditorEvents.jumped`).
+      if (hasJumped(tr)) rpc.notify(HostMethods.movedOn);
+    },
   };
   /** Later than anything typed so far, for words that take a while. */
   let clock = Date.now();
@@ -124,6 +130,11 @@ async function source(name: string, text = PAPER) {
       const query = sourceQuery(words, options, self.isLatex);
       view.dispatch({ effects: setSearchQuery.of(query) });
       (which === 'one' ? replaceNext : replaceAll)(view as never);
+    },
+    /** The next match gone to in the find box. */
+    goToMatch(words: string) {
+      const { from, to } = places(words);
+      view.dispatch({ selection: { anchor: from, head: to }, userEvent: 'select.search' });
     },
     /** The same words chosen in every place given, with a cursor in each. */
     selectAll(...words: string[]) {
@@ -410,6 +421,35 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     paper.press('Mod-y');
     paper.press('Mod-y');
     expect(paper.text()).toBe(all);
+  });
+
+  it('Replace is saved by itself once one goes on to the next match, and finding is no typing', async () => {
+    const paper = await source(name);
+    /** Time enough for a save by itself, if the person went somewhere else. */
+    const pass = async () => {
+      await paper.reachHost();
+      await rpc.request(HostMethods.docAttach, { uri: paper.uri });
+      const due = saves.splice(0);
+      for (const save of due) save();
+      return due.length;
+    };
+    const saves: (() => void)[] = [];
+    host.savingByItself.later = (ms, act) => (ms < 1000 && saves.push(act), () => undefined);
+    paper.replace('the', 'a', 'one'); // goes to the first
+    expect(await pass()).toBe(1);
+    expect([paper.marks, paper.onDisk()]).toEqual([[], PAPER]);
+    paper.replace('the', 'a', 'one');
+    const one = PAPER.replace('The slow', 'a slow');
+    // It goes on to the next match itself, and that is still typing.
+    expect([paper.text(), paper.selected()]).toEqual([one, 'the']);
+    expect(await pass()).toBe(0);
+    expect([paper.isDirty(), paper.onDisk()]).toEqual([true, PAPER]);
+    paper.goToMatch('The last');
+    expect(await pass()).toBe(1);
+    await vi.waitFor(() => expect(paper.isDirty()).toBe(false), 10_000);
+    expect(paper.onDisk()).toBe(one);
+    paper.press('Mod-z');
+    expect(paper.text()).toBe(PAPER);
   });
 
   it('Replace with a regexp puts in what it found, and LaTeX commands as typed', async () => {

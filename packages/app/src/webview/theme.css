@@ -2684,6 +2684,10 @@ body .ptx-sb-calm .ptx-sb-card.ptx-sb-has-found > :is(.ptx-sb-words, .ptx-sb-why
   display: block;
 }
 
+body .ptx-sb-calm .ptx-sb-card.ptx-sb-has-found > .ptx-sb-also {
+  display: flex;
+}
+
 body .ptx-sb-calm .ptx-sb-card.ptx-sb-has-found > .ptx-sb-thread {
   display: flex;
   flex-direction: column;

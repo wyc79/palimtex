@@ -251,7 +251,8 @@ export class AgentView implements SidePage {
 
   /** ⌘F: the conversation, or the page shown in its place. */
   find(): ToFind {
-    const lookIn = { page: this.body, skip: 'button:not(.row)' };
+    // Nor in the message being written: its words, and the passage it asks about.
+    const lookIn = { page: this.body, skip: 'button:not(.row), .agent-attached' };
     return { key: 'agent', findIn: (tell) => new PageFind(window, lookIn, tell) };
   }
 

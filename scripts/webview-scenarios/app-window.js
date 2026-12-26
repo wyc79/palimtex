@@ -19,6 +19,11 @@ window.__asked = [];
 /** The paper's files as the host has them, by path. */
 window.__texts = {};
 
+/** Saving by itself (0.2) turned on, as it is in the app until a person turns it off. */
+window.savesByItself = false;
+/** How long the host waits for what was typed right before a click (host/saving-by-itself.ts). */
+const ARRIVES_MS = 300;
+
 let menuCommand = () => undefined;
 let host;
 const pages = new Map();
@@ -72,9 +77,35 @@ window.palimtex = {
 
 // --- The extension host
 
+/** The pages opened by a command. */
+const OPENS = {
+  'palimtex.openHistory': 'palimtex.history',
+  'palimtex.openTodos': 'palimtex.todos',
+  'palimtex.openReviewThreads': 'palimtex.reviewThreads',
+  'palimtex.openSettings': 'palimtex.settings',
+  'palimtex.showTidied': 'palimtex.tidied',
+};
+
 function hostOn(port) {
   const tell = (m, p) => port.postMessage({ k: 'ntf', m, p });
   const versions = {};
+  /** The files with something typed in them that is not saved, by path. */
+  const unsaved = new Map();
+  const saveAll = () => {
+    for (const [key, uri] of unsaved) {
+      window.__asked.push(['saved by itself', key]);
+      tell('doc.dirty', { uri, dirty: false });
+    }
+    unsaved.clear();
+  };
+  let saving;
+  const movedOn = () => {
+    if (!window.savesByItself) return;
+    saving ??= setTimeout(() => {
+      saving = undefined;
+      saveAll();
+    }, ARRIVES_MS);
+  };
   let frames = 0;
   const frame = (viewType, placement) => {
     frames += 1;
@@ -134,9 +165,7 @@ function hostOn(port) {
         if (view === 'pdf') panel('palimtex.pdfPanel');
         else if (view === 'source') return openText($uri);
         else panel('palimtex.documentView', $uri);
-      } else if (id === 'palimtex.openHistory') panel('palimtex.history');
-      else if (id === 'palimtex.openTodos') panel('palimtex.todos');
-      else if (id === 'palimtex.openReviewThreads') panel('palimtex.reviewThreads');
+      } else if (OPENS[id]) panel(OPENS[id]);
       return undefined;
     },
     'doc.attach': ({ uri: file }) => ({
@@ -154,6 +183,7 @@ function hostOn(port) {
       window.__asked.push(['typed in', key]);
       tell('doc.updates', { uri: file, version, updates, edits: [], saved: false });
       tell('doc.dirty', { uri: file, dirty: true });
+      unsaved.set(key, file);
       return true;
     },
     'agent.call': ({ call }) =>
@@ -184,6 +214,7 @@ function hostOn(port) {
       } else if (message.m === 'webview.message')
         window.__asked.push(['posted', message.p.message.type, message.p.message]);
       else if (message.m === 'terminal.input') window.__asked.push(['shell', message.p.data]);
+      else if (message.m === 'editor.movedOn') movedOn();
       return;
     }
     if (message.k !== 'req') return;

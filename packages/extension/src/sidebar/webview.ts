@@ -40,6 +40,7 @@ import {
   drawCalmRevision,
   editedWords,
   moreButton,
+  reasonOf,
 } from './calm-view.js';
 import type {
   BulkReviewAction,
@@ -56,7 +57,7 @@ import type {
   SidebarThreadEntry,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
-import { drawFormatChange, drawSourceLines } from './format-card.js';
+import { drawFormatChange, drawSourceLines, pagesWords } from './format-card.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
 import { renderHistoryPage } from './history-page.js';
 import { type SummaryFolds, renderChangeSummaries } from './summary-view.js';
@@ -1040,7 +1041,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const threadActions = (c: SidebarCommentItem, pdfNote: boolean): ThreadActions => ({
     accept: (revisionId) => post({ type: 'revision.accept', revisionIds: groupOf(revisionId) }),
     reject: rejectSuggestion,
-    alsoChanges: (revisionId) => alsoChanges(revisionId, calm && !isOpen(cardKeyOf(c, pdfNote))),
+    alsoChanges: (revisionId) =>
+      alsoChanges(
+        revisionId,
+        calm && !isOpen(cardKeyOf(c, pdfNote)) && !isFoundInPlaces(revisionId),
+      ),
     resolve: (button) => {
       resolveOnce(c, pdfNote, button);
       render(); // The card's own Resolve waits with it.
@@ -1054,10 +1059,32 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   // What is looked for in the list (⌘F in the desktop app) is found folded away too.
   const isFound = (...texts: ReadonlyArray<string | undefined>) =>
     hasLookedFor !== undefined && texts.some((text) => text && hasLookedFor!(text));
-  const wordsOfChanges = (changes: SidebarRevisionItem['changes'] | undefined) =>
-    (changes ?? []).flatMap(({ removed, inserted }) => [removed, inserted]);
+  /** The words of changes, with those one put in and another took out again. */
+  const wordsOfChanges = (
+    changes: ReadonlyArray<Pick<SidebarGroupPlace, 'removed' | 'inserted' | 'writers'>> = [],
+  ) =>
+    changes.flatMap(({ removed, inserted, writers }) => [
+      removed,
+      inserted,
+      writers?.put?.map(({ text }) => text).join(''),
+    ]);
+  /** The lines of LaTeX of a format change, shown from its menu. */
+  const isFoundInLines = (rev: SidebarRevisionItem) =>
+    isFound(...(rev.format?.sources ?? []).flatMap(({ relPath, diff }) => [relPath, diff]));
+  /** The other places it changes: their words are shown once its card is open. */
+  const isFoundInPlaces = (revisionId: string) =>
+    hasLookedFor !== undefined && isFound(...wordsOfChanges(otherPlaces(revisionId)));
   const isFoundInChange = (rev: SidebarRevisionItem) =>
-    isFound(rev.explanation, rev.check?.note, ...wordsOfChanges(rev.changes));
+    isFound(
+      ...[reasonOf(rev), rev.check?.note, ...(rev.format?.what ?? [])],
+      ...pagesWords(rev.format?.pages ?? []),
+      ...wordsOfChanges(rev.changes),
+      ...wordsOfChanges(rev.check?.was),
+    ) ||
+    isFoundInLines(rev) ||
+    isFoundInPlaces(rev.revisionId) ||
+    (hasLookedFor !== undefined &&
+      isFound(...otherPlaces(rev.revisionId).map(({ where }) => where)));
   const isFoundInThread = (c: SidebarCommentItem) =>
     (c.thread ?? []).some((e) => isFound(e.text, e.ifApproved, ...wordsOfChanges(e.changes)));
   const isFoundOn = (c: SidebarCommentItem) => isFound(quoteWords(c), c.body) || isFoundInThread(c);
@@ -1243,8 +1270,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ...(instructing && batch
         ? { instruct: renderEditor(instructing, instructing.mode === 'about' ? rev.note : '') }
         : {}),
-      sources: linesShown.has(rev.revisionId),
-      ...(batch ? { also: alsoChanges(rev.revisionId, !open) } : {}),
+      sources: (open && linesShown.has(rev.revisionId)) || isFoundInLines(rev),
+      ...(batch
+        ? { also: alsoChanges(rev.revisionId, !open && !isFoundInPlaces(rev.revisionId)) }
+        : {}),
       ...(projectUri ? { projectUri } : {}),
       whole: isFoundInChange(rev),
     });

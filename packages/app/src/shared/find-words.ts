@@ -70,12 +70,20 @@ export const hasWords = (text: string, pattern: RegExp): boolean => text.search(
 
 /**
  * A stretch of a text as it is drawn: a change not decided yet shows the words it takes out and
- * those it puts in beside each other.
+ * those it puts in beside each other, and among these what one person put in and another took out
+ * again (`gone`).
  */
 export interface Piece {
   text: string;
-  change?: 'out' | 'in';
+  change?: 'out' | 'in' | 'gone';
 }
+
+/** What is left out of a text to read it as it would be, as it was, and before some of it went. */
+const LEFT_OUT: readonly (readonly Piece['change'][])[] = [
+  ['out', 'gone'],
+  ['in', 'gone'],
+  ['out'],
+];
 
 /** Between two pieces that are not read as one: nothing looked for goes across it. */
 export const BREAK: Piece = { text: '\0' };
@@ -89,20 +97,22 @@ export interface Span {
 
 /**
  * Where the words are in a text drawn in pieces, in its order; each place in as many parts as it
- * has pieces. Around a change they are found both in the text as it was and as it would be.
+ * has pieces. Around a change they are found in the text as it was, as it would be, and with the
+ * words still in it that went again.
  */
 export function placesOf(
   pieces: readonly Piece[],
   pattern: RegExp,
   most = MOST_FOUND,
 ): (readonly Span[])[] {
-  const readings = pieces.some((piece) => piece.change) ? (['out', 'in'] as const) : [undefined];
+  const has = (change: Piece['change']) => pieces.some((piece) => piece.change === change);
+  const readings = LEFT_OUT.slice(0, has('gone') ? 3 : has('out') || has('in') ? 2 : 1);
   const places = new Map<string, readonly Span[]>();
-  for (const without of readings) {
+  for (const leftOut of readings) {
     let text = '';
     const read: { piece: number; start: number }[] = [];
     pieces.forEach((piece, index) => {
-      if (piece.text === '' || (without && piece.change === without)) return;
+      if (piece.text === '' || (piece.change && leftOut.includes(piece.change))) return;
       read.push({ piece: index, start: text.length });
       text += piece.text;
     });

@@ -13,7 +13,8 @@
     <script type="module">
       // ⌘F finds in the part of the window last clicked (0.2 plan, "The basic keys"): the middle.
       // The app's real window with its real views, pressed and clicked as a person does.
-      await appWindow(await stationPaper());
+      const invented = await stationPaper();
+      await appWindow(invented);
       const DOC = 'palimtex.documentView';
       const PDF = 'palimtex.pdfPanel';
       const view = (name) =>
@@ -379,6 +380,126 @@
         check(document.activeElement === text(), 'the keys left the text');
       });
       const find = (selector) => document.querySelector(selector);
+
+      scenario(
+        '⌘F v31: with saving by itself, finding writes nothing, and a replacement is saved once one goes on',
+        async () => {
+          const saves = () => window.__asked.filter(([what]) => what === 'saved by itself').length;
+          const typed = () => window.__asked.filter(([what]) => what === 'typed in').length;
+          const isSaved = (n, when) =>
+            until(() => saves() === n && !isUnsaved(), `not saved ${when} (${saves()} saves)`);
+          window.savesByItself = true;
+          await clickAtStart();
+          await until(() => !isUnsaved(), 'what was typed before it is not saved');
+          const [before, had] = [saves(), typed()];
+          // What was typed before is saved by going into the box.
+          await typeWords('So ');
+          await until(isUnsaved, 'what is typed is not unsaved');
+          check(saves() === before, 'saved while one types');
+          await press('f', { mod: true });
+          await isSaved(before + 1, 'by going into the box');
+          const written = typed();
+          check(written > had, 'nothing was typed');
+          await lookFor('station');
+          await until(() => findBox().says === '1 of 3', 'not found');
+          for (const back of [false, false, true, true]) await pressKey('Enter', { shift: back });
+          await until(() => findBox().says === '1 of 3', 'not at the first again');
+          await wait(ARRIVES);
+          check(typed() === written && saves() === before + 1, 'finding wrote something');
+
+          await replaceWith('stop');
+          // The click into that field was a move too: its save is over before one presses Enter.
+          await wait(ARRIVES);
+          await pressKey('Enter');
+          await until(isUnsaved, 'a replacement is not unsaved');
+          await wait(ARRIVES);
+          check(isUnsaved() && saves() === before + 1, 'saved though one went nowhere');
+          const stops = () =>
+            (
+              source()
+                .join('\n')
+                .match(/stop\b/g) ?? []
+            ).length;
+          check(
+            stops() === 1 && source().includes(`So ${FIRST}`.replace('station', 'stop')),
+            'where',
+          );
+          await press('g', { mod: true });
+          await isSaved(before + 2, 'by going on to the next match');
+          await clickOn(find('.find-replace'));
+          await wait(ARRIVES);
+          await pressKey('Enter');
+          await until(isUnsaved, 'the next one is not unsaved');
+          await clickOn(find('.find-bar .find-input'));
+          await isSaved(before + 3, 'by a click');
+          // ⌘Z goes back through the saves.
+          await escape();
+          for (const left of [1, 0]) {
+            await pressKey('z', { mod: true });
+            await until(() => stops() === left, `⌘Z leaves ${stops()}, not ${left}`);
+          }
+          await until(isUnsaved, 'taken back, it is not unsaved');
+          for (let i = 0; i < 5 && first() !== FIRST; i += 1) await pressKey('z', { mod: true });
+          await clickAtStart();
+          await isSaved(before + 4, 'once taken back');
+          window.savesByItself = false;
+        },
+      );
+      /** Longer than the host waits before it saves. */
+      const ARRIVES = 500;
+
+      scenario(
+        '⌘F v32: words of two writers in one suggestion, and those one took out of the other’s',
+        async () => {
+          await view('Document');
+          await until(
+            () => doc.frameElement.closest('.webview-host:not(.hidden)'),
+            'no Document View',
+          );
+          const [load] = invented.views[DOC].load;
+          const [suggested] = load.revisions;
+          // The agent put in "second brisk"; the person took out "brisk" and typed "calm".
+          const mixed = {
+            ...suggested,
+            sourceOps: [{ ...suggested.sourceOps[0], replacement: 'second calm' }],
+            writtenBy: {
+              writers: [
+                { kind: 'agent', name: 'helper' },
+                { kind: 'human', name: 'reviewer' },
+              ],
+              edits: [
+                {
+                  struck: [{ by: 0, length: 5 }],
+                  put: [
+                    { by: 0, length: 7 },
+                    { by: 0, words: 'brisk ', takenOutBy: 1 },
+                    { by: 1, length: 4 },
+                  ],
+                },
+              ],
+            },
+          };
+          hostTells('webview.post', { id: viewId(DOC), message: { ...load, revisions: [mixed] } });
+          await until(
+            () => doc.document.querySelector('.palimtex-rev-gone'),
+            'nothing taken out is drawn',
+          );
+          await clickInPaper();
+          await press('f', { mod: true });
+          for (const words of [
+            'the second calm layout',
+            'the quick layout',
+            'brisk',
+            'second brisk calm',
+          ]) {
+            await pressKey('a', { mod: true });
+            await typeWords(words);
+            await until(() => findBox().says === '1 of 1', `"${words}" should be there once`);
+          }
+          await escape();
+          hostTells('webview.post', { id: viewId(DOC), message: load });
+        },
+      );
 
       finish();
     </script>

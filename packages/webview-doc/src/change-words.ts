@@ -208,6 +208,7 @@ function drawParts(
         piece.className = writerClass(takenOutBy ?? by);
         piece.title = writerTitle({ by, takenOutBy }, me);
       }
+      if (part.kind === 'gone') piece.classList.add('ptx-gone');
       if (part.kind === 'was') {
         piece.classList.add('ptx-was');
         piece.title = 'Your words, which the agent replaced';

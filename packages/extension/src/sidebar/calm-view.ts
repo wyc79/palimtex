@@ -371,6 +371,9 @@ export const WHOLE_FILE =
 
 /** What PalimTeX records for itself of a change typed in a view: no reason to be read. */
 const RECORDED = /^Suggested [a-z_]+ in \S+$/;
+/** Why a change is suggested, where somebody said so. */
+export const reasonOf = ({ explanation }: SidebarRevisionItem): string | undefined =>
+  RECORDED.test(explanation) ? undefined : explanation;
 
 /** Who else changed a suggestion while it waited, by name (KF D132): `Edited by ana and you`. */
 export function editedWords(
@@ -430,8 +433,7 @@ export function drawCalmRevision(
     else drawChange(words, change, most, parts.me);
     card.append(words);
   });
-  if (rev.format)
-    card.append(drawFormatChange(rev.format, rev, parts.open && parts.sources === true));
+  if (rev.format) card.append(drawFormatChange(rev.format, rev, parts.sources === true));
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
@@ -451,7 +453,7 @@ export function drawCalmRevision(
     }
     line('ptx-sb-why', `Corrected by the agent: ${check.note ?? rev.explanation}`);
   } else if (!rev.format) {
-    line('ptx-sb-why', RECORDED.test(rev.explanation) ? undefined : rev.explanation);
+    line('ptx-sb-why', reasonOf(rev));
   }
   if (check?.state === 'right') {
     line('ptx-sb-why ptx-sb-checked', `Checked by the agent: ${check.note ?? 'right as it is.'}`);

@@ -13,7 +13,8 @@
     <script type="module">
       // ⌘F finds in the part of the window last clicked (0.2 plan, "The basic keys"): the left
       // side's lists and every tab of the right side, and the sign of which part has the keys.
-      await appWindow(await stationPaper());
+      const invented = await stationPaper();
+      await appWindow(invented);
       const doc = await viewPage('palimtex.documentView', '.ProseMirror p');
       await settled();
       const rows = () =>
@@ -383,6 +384,211 @@
         await until(() => field() === todos.document.activeElement, 'no reply box');
         await goesOnIn(todos, field);
       });
+
+      const [{ snapshot }] = invented.views['palimtex.reviewSidebar'].load;
+      const [batch] = snapshot.pendingBatches;
+      const [suggested] = batch.revisions;
+      /** The review with these suggestions waiting, and more of it. */
+      const reviewWith = async (revisions, over = {}) => {
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const message = {
+          type: 'sidebar.snapshot',
+          snapshot: { ...snapshot, ...over, pendingBatches: [{ ...batch, revisions }] },
+        };
+        hostTells('webview.post', { id: viewId('palimtex.reviewSidebar'), message });
+        const last = revisions.at(-1).revisionId;
+        const cardOf = (id) => review.document.querySelector(`[data-revision-id="${id}"]`);
+        await until(() => cardOf(last), 'its card is not there');
+        await besideAll('.side-bodies');
+        return { review, cardOf };
+      };
+      /** Looked for one after the other: how often each is found, and seen where it is. */
+      const lookFor = async (review, places) => {
+        await press('f', { mod: true });
+        for (const [words, count] of places) {
+          await pressKey('a', { mod: true });
+          await typeWords(words);
+          const says = count === 0 ? 'No matches' : `1 of ${count}`;
+          await until(() => findBox().says === says, `"${words}" should say ${says}`);
+          if (count === 0) continue;
+          const [found] = review.CSS.highlights.get('found-now');
+          const at = found.startContainer.parentElement;
+          const box = at.closest('.ptx-sb-card > *').getBoundingClientRect();
+          const { top, bottom } = rectOf(review, found);
+          check(
+            bottom > top && top >= box.top - 1 && bottom <= box.bottom + 1,
+            `"${words}" is cut off`,
+          );
+        }
+      };
+      const rectOf = (page, { startContainer, startOffset, endContainer, endOffset }) => {
+        const range = page.document.createRange();
+        range.setStart(startContainer, startOffset);
+        range.setEnd(endContainer, endOffset);
+        return range.getBoundingClientRect();
+      };
+
+      scenario(
+        '⌘F v33: in the Agent tab, not in the passage a question is being asked about',
+        async () => {
+          const passage = {
+            words: 'the quick layout shortened the slowest station',
+            file: 'sections/timing.tex',
+            line: 3,
+            section: 'Timing',
+          };
+          await window.__palimtexWorkbench.run('palimtex.app.attachPassage', passage);
+          await until(
+            () => document.querySelector('.agent-attached')?.checkVisibility(),
+            'no passage',
+          );
+          const input = document.querySelector('.agent-input');
+          await clickOn(input);
+          await findsIn({
+            click: () => clickOn(input),
+            over: 'auxbar',
+            words: 'station',
+            count: 2,
+            now: () => marked().now,
+            hasKeys: () => document.activeElement === input,
+          });
+          check(document.querySelector('.agent-attached .agent-passage'), 'the passage is gone');
+          await clickOn(document.querySelector('.agent-passage button'));
+        },
+      );
+
+      scenario(
+        '⌘F v34: another format of the paper: its words, and its lines of LaTeX',
+        async () => {
+          const format = {
+            ...suggested,
+            revisionId: 'REV-020',
+            explanation: 'The harbour journal asks for its own class.',
+            changes: [],
+            editableText: undefined,
+            group: ['REV-020', 'REV-021'],
+            format: {
+              what: ['Template: article to harbour', 'Citation style: numbered to author and year'],
+              pages: [{ document: 'main.tex', label: 'Main', now: 12, proposed: 14 }],
+              revisionIds: ['REV-020', 'REV-021'],
+              sources: [
+                {
+                  relPath: 'main.tex',
+                  diff: '-\\documentclass{article}\n+\\documentclass{harbour}',
+                },
+                { relPath: 'harbour.cls', diff: '+\\LoadClass[twocolumn]{article}' },
+              ],
+            },
+          };
+          // Beside it a comment with the agent: the list has two parts.
+          const [asked, ...comments] = snapshot.openComments;
+          const { review, cardOf } = await reviewWith([format], {
+            openComments: [{ ...asked, sendState: 'waiting' }, ...comments],
+          });
+          const lines = () => cardOf('REV-020').querySelectorAll('.ptx-sb-diff').length;
+          check(lines() === 0, 'its lines are shown at rest');
+          await lookFor(review, [
+            ['author and year', 1],
+            ['harbour journal', 1],
+            ['14 in the Proposed', 1],
+            ['twocolumn', 1],
+            ['harbour.cls', 1],
+          ]);
+          check(lines() === 2, 'its lines are not shown for what is in them');
+          await escape();
+          await until(() => lines() === 0, 'they stay unfolded');
+          // In a part that is folded too: it opens, and stays so for the card shown last.
+          const part = cardOf('REV-020').closest('.ptx-sb-part');
+          await clickOn(part.querySelector('.ptx-sb-part-name'));
+          await until(() => !cardOf('REV-020'), 'its part is not folded');
+          await lookFor(review, [['numbered to author', 1]]);
+          await escape();
+          check(cardOf('REV-020'), 'the card found is folded away again');
+        },
+      );
+
+      scenario('⌘F v35: a note on one’s own change, and while one writes it', async () => {
+        const long = 'Four people read it so. '.repeat(12);
+        const noted = {
+          ...suggested,
+          revisionId: 'REV-030',
+          suggestedBy: { name: 'reviewer', agent: false },
+          explanation: `${long}The editor asked for calm.`,
+          note: `${long}The editor asked for calm.`,
+        };
+        const { review, cardOf } = await reviewWith([noted]);
+        await lookFor(review, [['asked for calm', 1]]);
+        await escape();
+        const noteBox = () => cardOf('REV-030').querySelector('.ptx-sb-inline-editor textarea');
+        await clickOn(cardOf('REV-030').querySelector('.ptx-sb-change'));
+        await clickOn(cardOf('REV-030').querySelector('[data-action="note"]'));
+        await until(() => noteBox() === review.document.activeElement, 'no box for the note');
+        await pressKey('a', { mod: true });
+        await goesOnIn(review, noteBox);
+      });
+
+      scenario(
+        '⌘F v36: words of two writers on a card, and the other places it changes',
+        async () => {
+          const [helper, reviewer] = [
+            { kind: 'agent', name: 'helper' },
+            { kind: 'human', name: 'reviewer' },
+          ];
+          const change = {
+            relPath: suggested.relPath,
+            removed: 'quick',
+            inserted: 'second calm',
+            writers: {
+              by: helper,
+              struck: [{ text: 'quick', by: helper }],
+              put: [
+                { text: 'second ', by: helper },
+                { text: 'brisk ', by: helper, takenOutBy: reviewer },
+                { text: 'calm', by: reviewer },
+              ],
+            },
+          };
+          const revisions = [
+            {
+              ...{ ...suggested, revisionId: 'REV-040', changes: [change] },
+              ...{ group: ['REV-040', 'REV-041'], editedBy: [{ name: 'reviewer', agent: false }] },
+            },
+          ];
+          const groupPlaces = [
+            {
+              ...{
+                revisionId: 'REV-041',
+                where: 'Discussion',
+                relPath: 'main.tex',
+                from: 0,
+                to: 9,
+              },
+              ...{ removed: 'in a hurry', inserted: 'without haste' },
+            },
+          ];
+          const { review, cardOf } = await reviewWith(revisions, { groupPlaces });
+          const also = () => cardOf('REV-040').querySelector('.ptx-sb-also').textContent;
+          check(also() === 'Also changes Discussion', also());
+          await lookFor(review, [
+            ['second calm', 1],
+            ['brisk', 1],
+            ['Edited by you', 1],
+            ['Discussion', 1],
+            ['without haste', 1],
+            ['Accept', 0],
+          ]);
+          await pressKey('a', { mod: true });
+          await typeWords('haste');
+          await until(() => findBox().says === '1 of 1', 'not found');
+          await escape();
+          await until(() => also() === 'Also changes Discussion', `it stays open: ${also()}`);
+          hostTells('webview.post', {
+            id: viewId('palimtex.reviewSidebar'),
+            message: { type: 'sidebar.snapshot', snapshot },
+          });
+        },
+      );
 
       finish();
     </script>

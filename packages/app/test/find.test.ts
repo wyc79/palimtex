@@ -80,6 +80,24 @@ describe('the words looked for', () => {
     ]);
   });
 
+  it('are found around what one put in and another took out again, and in it', () => {
+    const pieces: Piece[] = [
+      { text: 'the ' },
+      { text: 'quick', change: 'out' },
+      { text: 'second ', change: 'in' },
+      { text: 'brisk ', change: 'gone' },
+      { text: 'calm', change: 'in' },
+      { text: ' layout' },
+    ];
+    for (const words of [
+      ...['the quick layout', 'the second calm layout', 'brisk', 'second brisk calm'],
+      ...['quick', 'calm layout', 'the'],
+    ]) {
+      expect(read(pieces, words), words).toEqual([words]);
+    }
+    expect(read(pieces, 'quick brisk')).toEqual([]);
+  });
+
   it('are not found from one paragraph into the next', () => {
     expect(read([{ text: 'the end' }, BREAK, { text: 'of it' }], 'end of')).toEqual([]);
     expect(read([{ text: 'the end ' }, { text: 'of it' }], 'end of')).toEqual(['end of']);
@@ -188,11 +206,12 @@ describe('the views’ pages', () => {
     const text = (...file: string[]) =>
       fs.readFileSync(path.join(REPO, 'packages', ...file), 'utf8');
     const pages = [
-      ...['webview.ts', 'schema.ts', 'structural-decorations.ts'].map((file) =>
-        text('webview-doc', 'src', file),
-      ),
+      ...[
+        ...['webview.ts', 'schema.ts', 'structural-decorations.ts'],
+        ...['who-wrote.ts', 'change-words.ts'],
+      ].map((file) => text('webview-doc', 'src', file)),
       text('webview-pdf', 'src', 'webview.ts'),
-      text('extension', 'src', 'sidebar', 'webview.ts'),
+      ...['webview.ts', 'also-changes.ts'].map((file) => text('extension', 'src', 'sidebar', file)),
     ].join('\n');
     const inView = text('app', 'src', 'webview', 'find-in-view.ts');
     const inPage = text('app', 'src', 'shared', 'find-in-page.ts');
