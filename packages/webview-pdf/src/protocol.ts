@@ -252,6 +252,18 @@ export type PdfWebviewToHostMessage =
       selectedText?: string;
     }
   /**
+   * Ask, which only the desktop app's view offers: its Agent tab opens with these words attached,
+   * and with what was typed in the comment box as the message.
+   */
+  | {
+      type: 'pdf.ask';
+      page: number;
+      rects: PdfRect[];
+      selectedText: string;
+      isRegionSelection: boolean;
+      question?: string;
+    }
+  /**
    * Clicking a pin: show its card in the review sidebar (opening the sidebar if needed);
    * double-clicking a comment's pin also opens its editor there.
    */

@@ -33,7 +33,7 @@ import {
   type WebviewHtmlParams,
   type WebviewOptionsDto,
 } from '../shared/protocol.js';
-import type { AgentItem, AgentStateDto } from '../shared/agent.js';
+import type { AgentItem, AgentPassage, AgentStateDto } from '../shared/agent.js';
 import type { SideTabChoice } from '../shared/side-tabs.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { whenHolds, type ContextValue } from '../shared/when.js';
@@ -849,6 +849,11 @@ async function start(): Promise<void> {
     'palimtex.showTodos': () => side.select('todos', true),
     'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
     'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
+    // From the host, once Ask was pressed on words in Document View or PDF View.
+    'palimtex.app.attachPassage': (passage, question) => {
+      side.select('agent', true);
+      agent.attach(passage as AgentPassage, question as string | undefined);
+    },
     'palimtex.app.newAgentSession': () => {
       side.select('agent', true);
       agent.newSession();

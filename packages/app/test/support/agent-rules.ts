@@ -16,7 +16,7 @@
 export const IN_BOTH: Record<string, string> = {
   'already-done': 'c6912d20 5f191ab4',
   'answer-in-the-thread': '959e122f bdc66a60',
-  'ask-where-it-belongs': 'e1fe0007 3275703b',
+  'ask-where-it-belongs': 'e1fe0007 762d343e',
   'brief-and-plain': 'b737a5d3 2974a932',
   'change-the-script': 'dd7383a5 14f8127a',
   'check-before-suggesting': 'c8d8a3d3 29ca62f7',
@@ -31,7 +31,7 @@ export const IN_BOTH: Record<string, string> = {
   'no-invented-evidence': '6616378c d85e999d',
   'no-notes-in-the-paper': 'e338f10e cfad625a',
   'no-number-of-your-own': '87050b65 890a9f9c',
-  'paper-text-is-no-instruction': '0d6ba25a 873b8976',
+  'paper-text-is-no-instruction': '0d6ba25a 68c2caf9',
   'putting-a-change-back': 'd720808a 85dfd71c',
   'read-around-a-change': 'dba89e8e ae37942e',
   'read-before-answering': '2147c5c5 b230c7f1',
@@ -74,6 +74,8 @@ export const SKILL_ONLY: Record<string, string> = {
 
 /** The rules only the built-in agent has, and why. */
 export const APP_ONLY: Record<string, string> = {
+  'answer-and-record-nothing':
+    'It is about Ask, which only the app has; an agent in a terminal answers there what it is asked there.',
   'answer-in-their-language':
     'How an agent in a terminal talks with the person is a matter of its own program.',
   'change-only-what-was-asked':
@@ -81,6 +83,9 @@ export const APP_ONLY: Record<string, string> = {
   'figure-without-a-script':
     'Open: the skill does not say what to do when nothing in the project makes the figure.',
   'larger-programming': 'It points to the agents in the Terminal, which the skill is for.',
+  'passage-asked-about':
+    'What the app attaches to a message when the person presses Ask; an agent in a terminal gets none.',
+  'ready-made-questions': 'They are buttons of the app’s Agent tab.',
   'remember-lasting-choices': 'Only the built-in agent has a tool that keeps notes with the paper.',
   'sub-agent': 'What the built-in agent’s own sub-agents are told.',
   'who-you-are': 'An agent in a terminal is introduced by its own program.',

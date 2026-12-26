@@ -11,11 +11,12 @@ import type {
   AgentConversationDto,
   AgentItem,
   AgentMissing,
+  AgentPassage,
   AgentShown,
   AgentStateDto,
   AgentWaiting,
 } from '../shared/agent.js';
-import { listed, NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
+import { listed, messageLine, NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
 import { AskCard } from './agent-ask.js';
@@ -36,6 +37,7 @@ import {
   type ChatBlock,
 } from './agent-chat.js';
 import { MemoryPage } from './agent-memory.js';
+import { passageBlock, passageQuestions } from './agent-passage.js';
 import { SessionsPage } from './agent-sessions.js';
 import { SkillsPage } from './agent-skills.js';
 import { h, icon } from './dom.js';
@@ -103,6 +105,11 @@ export class AgentView implements SidePage {
   private readonly allowed: HTMLButtonElement;
   private readonly stop: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
+  /** The words the next message asks about, in the message box. */
+  private passage: AgentPassage | undefined;
+  private readonly attached = h('div', { class: 'agent-attached hidden' });
+  /** The cursor goes to the message box once it is drawn: the tab can be opened for the first time. */
+  private toWrite = false;
   /** Why nothing is sent now, and what solves it, in place of the box to write in. */
   private readonly missing = h('div', { class: 'agent-missing' });
   private readonly sessions: SessionsPage;
@@ -158,6 +165,7 @@ export class AgentView implements SidePage {
           this.submit();
         },
       },
+      this.attached,
       this.input,
       h(
         'div',
@@ -289,8 +297,42 @@ export class AgentView implements SidePage {
     if (!text) return;
     this.input.value = '';
     this.fitInput();
+    this.ask(text);
+  }
+
+  private ask(text: string): void {
+    const { passage } = this;
     this.following = true;
-    this.run('send', text, this.deps.shown());
+    this.setPassage(undefined);
+    this.run('send', text, this.deps.shown(), ...(passage ? [passage] : []));
+  }
+
+  /**
+   * Ask on a selection: the words go with what the person writes next, or with the question they
+   * pick; `question` is what they had typed beside the words already.
+   */
+  attach(passage: AgentPassage, question?: string): void {
+    this.setPassage(passage);
+    if (question) this.input.value = [this.input.value, question].filter(Boolean).join('\n');
+    this.toWrite = true;
+    this.open('chat');
+  }
+
+  private setPassage(passage: AgentPassage | undefined): void {
+    this.passage = passage;
+    this.attached.classList.toggle('hidden', !passage);
+    this.attached.replaceChildren(
+      ...(passage
+        ? [
+            passageBlock(passage, () => {
+              this.setPassage(undefined);
+              this.focus();
+            }),
+            passageQuestions((question) => this.ask(question)),
+          ]
+        : []),
+    );
+    this.draw();
   }
 
   newSession(): void {
@@ -409,7 +451,7 @@ export class AgentView implements SidePage {
     const { state } = this;
     const signedOut = state?.missing?.why === 'signedOut';
     // Nobody signed in and nothing to read: signing in is all there is to do here.
-    const first = signedOut && state.items.length === 0 && this.page === 'chat';
+    const first = signedOut && state.items.length === 0 && this.page === 'chat' && !this.passage;
     const page = first ? 'accounts' : this.page;
     this.drawHead(page, first);
     this.drawNote(page);
@@ -424,6 +466,11 @@ export class AgentView implements SidePage {
     if (page === 'chat') {
       this.drawThread();
       this.drawFoot();
+      if (state && this.toWrite) {
+        this.toWrite = false;
+        this.fitInput();
+        this.focus();
+      }
     }
   }
 
@@ -688,6 +735,7 @@ export class AgentView implements SidePage {
         return h(
           'div',
           { class: 'agent-person', ...(item.request ? { title: item.request.id } : {}) },
+          item.passage ? passageBlock(item.passage) : null,
           item.text,
         );
       case 'agent':
@@ -784,6 +832,7 @@ export class AgentView implements SidePage {
     this.composer.classList.toggle('hidden', missing !== undefined);
     this.missing.classList.toggle('hidden', missing === undefined);
     if (missing) this.drawMissing(missing);
+    else if (this.attached.parentElement !== this.composer) this.composer.prepend(this.attached);
     this.models.replaceChildren(h('span', {}, modelsLabel(state)), icon('chevronDown'));
     const allowed = allowedLabel(state.allowedRuns);
     this.allowed.classList.toggle('hidden', !allowed || missing !== undefined);
@@ -809,6 +858,7 @@ export class AgentView implements SidePage {
         label,
       );
     this.missing.replaceChildren(
+      this.attached,
       h('p', {}, text),
       ...(how ? [h('p', { class: 'muted' }, how)] : []),
       h(
@@ -829,10 +879,11 @@ export class AgentView implements SidePage {
   }
 
   private drawWaiting(entry: AgentWaiting, canSend: boolean): HTMLElement {
+    const line = messageLine(entry.text, entry.passage);
     return h(
       'div',
       { class: 'agent-waiting-row' },
-      h('span', { class: 'agent-waiting-text', title: entry.text }, `Next: ${entry.text}`),
+      h('span', { class: 'agent-waiting-text', title: line }, `Next: ${line}`),
       h(
         'button',
         {

@@ -220,6 +220,20 @@ export type WebviewToHostMessage =
        */
       requestId?: string;
     }
+  /**
+   * Ask, which only the desktop app's view offers: its Agent tab opens with these words attached.
+   * `quote` is the text from `from` on, `words` the same as the view shows them, which is not what
+   * the text says where they are `suggested`; `question` is what was typed in the comment box.
+   */
+  | {
+      type: 'agent.ask';
+      relPath: string;
+      from: number;
+      quote: string;
+      words: string;
+      suggested?: boolean;
+      question?: string;
+    }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
   | { type: 'comment.dictate' }
   /**

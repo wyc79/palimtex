@@ -45,6 +45,7 @@ import {
   type AgentModelDto,
   type AgentNoteDto,
   type AgentPaperNotesDto,
+  type AgentPassage,
   type AgentRequestChat,
   type AgentRequestRef,
   type AgentShown,
@@ -172,7 +173,9 @@ export class AgentService implements AgentCalls {
       const chat = conversation ? this.chatAgain(conversation) : this.chat;
       chat.waiting.push({
         ...entry,
-        prompt: entry.request ? requestPrompt(entry.request) : entry.text,
+        prompt: entry.request
+          ? requestPrompt(entry.request)
+          : messagePrompt(entry.text, { passage: entry.passage }),
       });
     }
   }
@@ -272,12 +275,17 @@ export class AgentService implements AgentCalls {
   // -------------------------------------------------------------------------------------------
   // Sending.
 
-  /** A message typed in the chat. */
-  send(text: string, shown?: AgentShown): void {
+  /** A message typed in the chat, or a question picked there, with the passage it asks about. */
+  send(text: string, shown?: AgentShown, passage?: AgentPassage): void {
     const message = text.trim();
     if (!message) return;
     this.chat.declineAsked();
-    this.chat.add({ id: randomUUID(), text: message, prompt: messagePrompt(message, shown) });
+    this.chat.add({
+      id: randomUUID(),
+      text: message,
+      ...(passage ? { passage } : {}),
+      prompt: messagePrompt(message, { shown, passage }),
+    });
   }
 
   /** A Send to Agent request, recorded in the paper's history; goes out by itself. */
@@ -916,9 +924,10 @@ function closeLeftovers(conversation: Conversation): void {
   }
 }
 
-const waitingDto = ({ id, text, request, chat }: AgentWaiting): AgentWaiting => ({
+const waitingDto = ({ id, text, passage, request, chat }: AgentWaiting): AgentWaiting => ({
   id,
   text,
+  ...(passage ? { passage } : {}),
   ...(chat ? { chat } : {}),
   ...(request ? { request } : {}),
 });

@@ -589,6 +589,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (open) replaceEditor.focus();
     else popTextarea.focus();
   });
+  // The desktop app only: VS Code has no Agent tab. Nor in reader mode: not a page of the paper.
+  const popAskBtn = document.createElement('button');
+  popAskBtn.type = 'button';
+  popAskBtn.className = 'ptx-source-only';
+  popAskBtn.dataset.action = 'ask';
+  popAskBtn.textContent = 'Ask';
+  popAskBtn.title =
+    'Ask the agent about these words in the Agent tab. No comment is made and nothing changes in the paper.';
   if (calm) {
     popTextarea.placeholder = 'Comment, or ask the agent';
     popDictateBtn.textContent = 'Dictate';
@@ -623,11 +631,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceSection,
   );
   if (calm) {
-    // What else the selection is for in one row, then Cancel and Comment.
+    // What else the selection is for in one row, then Cancel, Ask and Comment.
     const tools = document.createElement('div');
     tools.className = 'ptx-pdf-popover-actions ptx-pdf-popover-tools';
     tools.append(popTodo.element, popHighlightBtn, popSuggestBtn, popDictateBtn);
     popCommentActions.before(tools);
+    popSubmit.before(popAskBtn);
   }
 
   // Comment drafts (KF D21): text typed in the box is never thrown away without asking. It is
@@ -1552,6 +1561,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         : `Region box (${Math.round(sel.rects[0]?.w ?? 0)}×${Math.round(sel.rects[0]?.h ?? 0)} pt)`;
     popHighlightBtn.style.display =
       !sel.isRegionSelection && !sel.isPointSelection ? 'inline-block' : 'none';
+    // Words are asked about: a point or a picture has none.
+    popAskBtn.style.display = sel.selectedText ? '' : 'none';
     popReplaceSection.style.display = sel.isPointSelection ? 'none' : 'flex';
     setSuggesting(false);
     // Under the words, not over them; with no page to measure, at the cursor.
@@ -1580,6 +1591,21 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ...(pendingSelection.selectedText ? { selectedText: pendingSelection.selectedText } : {}),
     });
     hidePopover();
+  });
+
+  popAskBtn.addEventListener('click', () => {
+    if (!pendingSelection?.selectedText || savingComment) return;
+    const question = popTextarea.value.trim();
+    transport.postMessage({
+      type: 'pdf.ask',
+      page: pendingSelection.page,
+      rects: pendingSelection.rects,
+      selectedText: pendingSelection.selectedText,
+      isRegionSelection: pendingSelection.isRegionSelection,
+      ...(question ? { question } : {}),
+    });
+    // What was typed goes along into the message: it is no comment's draft any more.
+    discardBox();
   });
 
   popCancel.addEventListener('click', cancelBox);
