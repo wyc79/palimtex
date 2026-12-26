@@ -6087,7 +6087,10 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     await note(agents, 'Mine now.');
     expect(cards()[0]).not.toHaveProperty('note');
     expect(sidebar.posted).toContainEqual(
-      expect.objectContaining({ message: expect.stringMatching(/of your own/), requestId: `ui-${asked}` }),
+      expect.objectContaining({
+        message: expect.stringMatching(/of your own/),
+        requestId: `ui-${asked}`,
+      }),
     );
   });
 
