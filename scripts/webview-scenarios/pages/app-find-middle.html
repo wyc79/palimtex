@@ -347,6 +347,39 @@
         await escape();
       });
 
+      scenario('⌘F v25: from another field of the box, and Escape still leads back', async () => {
+        await view('Source');
+        await until(() => text()?.checkVisibility(), 'no Source');
+        for (const other of [() => inBar('Match case'), () => find('.find-replace')]) {
+          await clickAtStart();
+          await press('f', { mod: true });
+          await lookFor('week');
+          await clickOn(other());
+          check(!findBox().hasCursor, 'the cursor did not leave the words');
+          await press('f', { mod: true });
+          check(findBox().hasCursor, '⌘F does not go back to the words');
+          await escape();
+          check(document.activeElement === text(), `the keys are not in the text after ${other}`);
+        }
+        await press('f', { mod: true });
+        await clickOn(inBar('Match case'));
+        await escape();
+      });
+
+      scenario('⌘F v26: Escape in Source’s text closes the box, as in 0.1', async () => {
+        await clickAtStart();
+        await press('f', { mod: true });
+        await lookFor('week');
+        await until(() => find('.cm-searchMatch'), 'nothing is marked');
+        await clickAtStart();
+        check(findBox().open, 'a click in the text closes it');
+        await pressKey('Escape');
+        await until(() => !findBox().open, 'the box is still there');
+        check(!find('.cm-searchMatch'), 'its marks are left');
+        check(document.activeElement === text(), 'the keys left the text');
+      });
+      const find = (selector) => document.querySelector(selector);
+
       finish();
     </script>
   </body>

@@ -2223,26 +2223,29 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   function render(): void {
+    renderAround(document.activeElement);
+  }
+
+  /** `cursorIn`: what has the cursor, or had it before the person went to look for words. */
+  function renderAround(cursorIn: Element | null): void {
     if (!snapshot) {
       body.innerHTML = '<div class="ptx-sb-empty">Loading PalimTeX review state...</div>';
       return;
     }
     // A reply or edit being typed keeps its focus and cursor through the rebuild.
-    const typing = document.activeElement?.closest<HTMLElement>('.ptx-sb-inline-editor');
+    const typing = cursorIn?.closest<HTMLElement>('.ptx-sb-inline-editor');
     const typingKey = typing?.dataset.editorKey;
     const typingArea = typing?.querySelector('textarea');
     const typingAt = typingArea
       ? [typingArea.selectionStart, typingArea.selectionEnd, body.scrollTop]
       : undefined;
     // The Edit box is moved into the rebuilt card, not rebuilt: its editor keeps its state.
-    const amendFocus = amendBox?.element.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement)
-      : null;
+    const amendFocus = amendBox?.element.contains(cursorIn) ? (cursorIn as HTMLElement) : null;
     const amendScroll = body.scrollTop;
     const keepPlace = calm ? listPlace() : undefined;
     // So does the search in the rounds, whose answer redraws the page.
-    const searching = document.activeElement?.classList.contains('ptx-sb-search')
-      ? (document.activeElement as HTMLInputElement).selectionStart
+    const searching = cursorIn?.classList.contains('ptx-sb-search')
+      ? (cursorIn as HTMLInputElement).selectionStart
       : null;
     if (
       amendBox &&
@@ -3163,14 +3166,18 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   // The desktop app's window looks for words here (⌘F), or stops: then the list is folded as
   // before, but for the part that has the place shown last. VS Code never says this.
   window.addEventListener('palimtex:looking', (ev) => {
-    const { has, at } = (
-      ev as CustomEvent<{ has?: (text: string) => boolean; at?: Element | null }>
+    const { has, at, had } = (
+      ev as CustomEvent<{
+        has?: (text: string) => boolean;
+        at?: Element | null;
+        had?: HTMLElement;
+      }>
     ).detail;
     hasLookedFor = has;
     if (!has && at?.closest('.ptx-sb-resolved')) resolvedOpen = true;
     const turn = has ? undefined : at?.closest<HTMLElement>('.ptx-sb-part')?.dataset.turn;
     if (turn) foldedParts.delete(turn as CalmTurn);
-    render();
+    renderAround(had ?? document.activeElement);
   });
 
   render();

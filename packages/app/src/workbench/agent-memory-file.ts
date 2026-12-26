@@ -225,5 +225,5 @@ const quoted = (label: string, text: string) =>
     'div',
     { class: 'agent-file-text' },
     label && h('span', { class: 'agent-row-hint' }, label),
-    h('p', {}, text),
+    h('p', { tabIndex: -1 }, text),
   );

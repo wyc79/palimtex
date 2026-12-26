@@ -22,8 +22,11 @@ export interface FindTarget {
   takes?(event: KeyboardEvent): boolean;
 }
 
-/** How a part is looked through: `tell` hears what was found, also when the part changes. */
-export type FindIn = (tell: (found: Found) => void) => FindTarget;
+/**
+ * How a part is looked through: `tell` hears what was found, also when the part changes; `close`
+ * closes the box, for a part that has a key of its own for that.
+ */
+export type FindIn = (tell: (found: Found) => void, close: () => void) => FindTarget;
 
 export interface FindPlace {
   /** What is looked through, such as a view's id: the box closes when something else is there. */
@@ -89,15 +92,19 @@ export class FindBar {
    * the next or the previous place of what was looked for last.
    */
   open(place: FindPlace, step?: 'next' | 'previous'): void {
-    if (document.activeElement === this.input && this.openIn === place.key) {
+    // From the box itself, back to its words; the keys go back to where they were before it.
+    if (this.openIn === place.key && this.element.contains(document.activeElement)) {
+      this.input.focus();
       this.input.select();
       return;
     }
     if (this.open_?.place.key !== place.key) {
       this.close(false);
-      const target = place.findIn((found) => {
-        if (this.open_?.target === target) this.say(found);
-      });
+      const isOpen = () => this.open_?.target === target;
+      const target: FindTarget = place.findIn(
+        (found) => isOpen() && this.say(found),
+        () => isOpen() && this.close(false),
+      );
       this.open_ = { place, target };
       this.element.append(...(target.more ?? []));
       place.before.before(this.element);

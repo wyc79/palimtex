@@ -42,7 +42,7 @@ import { connectHost, native } from './bridge.js';
 import { CommandService, ContextKeys, KeybindingService } from './commands.js';
 import { h } from './dom.js';
 import { EditorArea } from './editors.js';
-import { FindBar, type FindPlace } from './find.js';
+import { FindBar, type FindIn, type FindPlace } from './find.js';
 import { baseName } from './labels.js';
 import { Layout, type KeysPart, type PartName } from './layout.js';
 import { connectLeftSide, markWhere, placeIn } from './left-side.js';
@@ -837,7 +837,7 @@ async function start(): Promise<void> {
       const findIn = view?.text
         ? view.text.findIn
         : view && view.kind !== 'picture'
-          ? (tell: Parameters<FindPlace['findIn']>[0]) => frames.findIn(view.id, tell)
+          ? (tell: Parameters<FindIn>[0]) => frames.findIn(view.id, tell)
           : undefined;
       return view && findIn && { key: view.id, findIn, before: viewsRoot };
     },

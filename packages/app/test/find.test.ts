@@ -139,9 +139,14 @@ describe('in Source', () => {
     wholeWords: false,
     replace: '',
   };
-  const found = (text: string, words: string, options: Partial<SourceFindOptions> = {}) => {
+  const found = (
+    text: string,
+    words: string,
+    options: Partial<SourceFindOptions> = {},
+    isLatex = true,
+  ) => {
     const state = EditorState.create({ doc: text });
-    const cursor = sourceQuery(words, { ...PLAIN, ...options }).getCursor(state);
+    const cursor = sourceQuery(words, { ...PLAIN, ...options }, isLatex).getCursor(state);
     const all: string[] = [];
     for (let next = cursor.next(); !next.done; next = cursor.next())
       all.push(state.sliceDoc(next.value.from, next.value.to));
@@ -156,10 +161,15 @@ describe('in Source', () => {
     expect(found('1990–2000, 1990-2000', '1990-2000')).toEqual(['1990-2000']);
   });
 
-  it('a space between words is also a line’s end; other spaces are what they are', () => {
+  it('in LaTeX a space between words is also a line’s end; other spaces are what they are', () => {
     expect(found('the second\n  layout', 'second layout')).toEqual(['second\n  layout']);
     expect(found('the second\n\nlayout', 'second layout')).toEqual([]);
     expect(found('one  two three', '  ')).toEqual(['  ']);
+    // Not past a comment, nor where the end of a line is more than a space.
+    expect(found('a % the second\nlayout', 'second layout')).toEqual([]);
+    expect(found('50\\% second\nlayout', 'second layout')).toEqual(['second\nlayout']);
+    expect(found('a \\\\% second\nlayout', 'second layout')).toEqual([]);
+    expect(found('# The second\nlayout', 'second layout', {}, false)).toEqual([]);
   });
 
   it('match case, whole words and a regular expression do what they say', () => {

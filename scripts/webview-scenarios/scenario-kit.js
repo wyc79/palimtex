@@ -48,7 +48,10 @@ window.addEventListener('keydown', (ev) => {
 });
 /** What the Edit menu does with a shortcut the page leaves (copying is left out: it would use this computer's clipboard). */
 const MENU = { z: 'undo', 'shift+z': 'redo', a: 'selectAll' };
-const VIRTUAL = { Enter: 13, Escape: 27, Backspace: 8, End: 35, ' ': 32 };
+const VIRTUAL = {
+  ...{ Enter: 13, Escape: 27, Backspace: 8, ' ': 32 },
+  ...{ PageDown: 34, End: 35, ArrowLeft: 37, ArrowDown: 40 },
+};
 /**
  * Press a key as a person does, on whatever has the focus; `mods`: `mod` (⌘, or Ctrl elsewhere),
  * `shift`. True when the page took it (nothing else gets it then).

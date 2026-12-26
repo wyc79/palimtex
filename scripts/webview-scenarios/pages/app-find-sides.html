@@ -284,6 +284,106 @@
         check(!findBox().open, 'the box of another tab is still there');
       });
 
+      scenario('⌘F v27: after a click in it, the keys that scroll a part still do', async () => {
+        /** Made too low for what is in it, clicked `at` its edge or in its text. */
+        const scrolls = async (part, keys, from) => {
+          const el = document.querySelector(part);
+          el.style.cssText = 'flex: none; height: 60px';
+          for (const key of keys) {
+            el.scrollTop = 0;
+            await until(() => el.scrollTop === 0, `${part} is not at its start`);
+            const { x, y, width, height } = placeOf(el);
+            // Beside its rows, and beside the line between two parts.
+            await clickAt(x + (from === 'edge' ? 6 : width / 2), y + height / 2);
+            await settled();
+            await pressKey(key);
+            await until(() => el.scrollTop > 0, `${key} does not scroll ${part}`);
+          }
+          el.style.cssText = '';
+        };
+        await tab('agent');
+        await until(() => document.querySelector('.agent-says')?.checkVisibility(), 'no session');
+        await scrolls('.agent-scroll', ['PageDown', 'ArrowDown', ' ', 'End']);
+        await clickOn(document.querySelector('.agent-session'));
+        await until(() => document.querySelector('.agent-sessions').checkVisibility(), 'no list');
+        await scrolls('.agent-sessions', ['PageDown'], 'edge');
+        const lines = Array.from({ length: 90 }, (_, i) => `line ${i}\n`).join('');
+        hostTells('output.append', { name: 'PalimTeX', text: lines });
+        hostTells('output.show', { name: 'PalimTeX', preserveFocus: false });
+        await until(() => document.querySelector('.output-text')?.checkVisibility(), 'no Output');
+        await scrolls('.side-body.output', ['PageDown', ' ']);
+        await left('Paper');
+        await scrolls('.paper-sections', ['PageDown', 'ArrowDown'], 'edge');
+        await left('Files');
+        await scrolls('.files-tree', ['PageDown'], 'edge');
+        await left('Paper');
+      });
+
+      /** What was being written has the cursor again, where it was. */
+      const goesOnIn = async (page, field) => {
+        await typeWords('halfway');
+        for (let i = 0; i < 3; i += 1) await pressKey('ArrowLeft');
+        await press('f', { mod: true });
+        await until(() => findBox().hasCursor, 'no box');
+        await pressKey('a', { mod: true });
+        await typeWords('station');
+        await until(() => / of /.test(findBox().says), 'nothing found');
+        await pressKey('Enter');
+        await escape();
+        check(field() === page.document.activeElement, 'it does not have the cursor');
+        await typeWords('-');
+        const words = field().value ?? field().textContent;
+        check(words === 'half-way', `written: ${words}`);
+      };
+      const reply = (page, id) => {
+        const card = () => page.document.querySelector(`[data-comment-id="${id}"]`);
+        return {
+          open: async () => {
+            await clickOn(card().querySelector('.ptx-sb-words'));
+            await clickOn(
+              card().querySelector('[data-action="reply"], [data-action="add-comment"]'),
+            );
+          },
+          field: () => card().querySelector('.ptx-sb-inline-editor textarea'),
+        };
+      };
+
+      scenario('⌘F v28: a reply being written in Review has the cursor again', async () => {
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const { open, field } = reply(review, 'C001');
+        await open();
+        await until(() => field() === review.document.activeElement, 'no reply box');
+        await goesOnIn(review, field);
+      });
+
+      scenario('⌘F v29: so has a suggestion’s Edit box, and its explanation', async () => {
+        const review = await shows('palimtex.reviewSidebar');
+        const id = viewId('palimtex.reviewSidebar');
+        const message = { type: 'sidebar.reveal', kind: 'revision', id: 'REV-001', edit: true };
+        const box = (selector) => () => review.document.querySelector(`.ptx-sb-amend ${selector}`);
+        for (const field of [box('.ProseMirror'), box('.ptx-sb-amend-explanation')]) {
+          hostTells('webview.post', { id, message });
+          await until(field, 'no Edit box');
+          await settled();
+          await clickOn(field());
+          await pressKey('a', { mod: true });
+          await goesOnIn(review, field);
+        }
+      });
+
+      scenario('⌘F v30: on the To-dos page, the field for a new one and a reply', async () => {
+        await tab('todos');
+        const todos = await shows('palimtex.todos');
+        const typed = () => todos.document.querySelector('.ptx-todo-add input');
+        await clickOn(typed());
+        await goesOnIn(todos, typed);
+        const { open, field } = reply(todos, 'C003');
+        await open();
+        await until(() => field() === todos.document.activeElement, 'no reply box');
+        await goesOnIn(todos, field);
+      });
+
       finish();
     </script>
   </body>

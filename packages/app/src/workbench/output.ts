@@ -17,7 +17,11 @@ export class OutputView implements SidePage {
   onChanged: (() => void) | undefined;
 
   constructor() {
-    this.body = h('div', { class: 'side-body output', dataset: { part: 'panel' } });
+    this.body = h('div', {
+      class: 'side-body output',
+      tabIndex: -1,
+      dataset: { part: 'panel' },
+    });
     this.select = h('select', { class: 'panel-select', title: 'Output channel' });
     this.select.addEventListener('change', () => this.showChannel(this.select.value));
   }

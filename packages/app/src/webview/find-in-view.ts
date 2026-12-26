@@ -31,7 +31,10 @@ const PLACES: readonly (Pick<LookIn, 'words' | 'held' | 'skip'> & { words: strin
   { words: '.ptx-sb-body', skip: 'button' },
 ];
 
-/** The review's lists hear what is looked for, and unfold what has it (sidebar/webview.ts). */
+/**
+ * The review's lists hear what is looked for, and unfold what has it (sidebar/webview.ts): drawn
+ * anew, they give the box one was typing in (`had`) the cursor again.
+ */
 const LOOKING = 'palimtex:looking';
 
 export function findInView(page: Window & typeof globalThis, answer: (a: FindAnswer) => void) {
@@ -57,7 +60,7 @@ export function findInView(page: Window & typeof globalThis, answer: (a: FindAns
         page: body,
         ...place,
         unfold: (has, at) =>
-          page.dispatchEvent(new page.CustomEvent(LOOKING, { detail: { has, at } })),
+          page.dispatchEvent(new page.CustomEvent(LOOKING, { detail: { has, at, had } })),
       },
       (found) => answer({ type: 'found', ...found }),
     );

@@ -111,7 +111,7 @@ export interface FilesPanelDeps {
 }
 
 export class FilesPanel {
-  readonly element = h('div', { class: 'files-tree' });
+  readonly element = h('div', { class: 'files-tree', tabIndex: -1 });
   private tree: Folder | undefined;
   private readonly unfolded: Set<string>;
   private readonly unfoldedKey: string;

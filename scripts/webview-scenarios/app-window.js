@@ -156,7 +156,8 @@ function hostOn(port) {
       tell('doc.dirty', { uri: file, dirty: true });
       return true;
     },
-    'agent.call': ({ call }) => (call === 'state' ? given.agent : undefined),
+    'agent.call': ({ call }) =>
+      ({ state: given.agent, conversations: [given.agent.conversation] })[call],
   };
   const openText = async (file) => {
     const editorId = `text:${file.path}`;

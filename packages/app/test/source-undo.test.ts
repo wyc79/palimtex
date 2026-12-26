@@ -94,6 +94,7 @@ async function source(name: string, text = PAPER) {
   };
   const self = {
     marks,
+    isLatex: name.endsWith('.tex'),
     text: () => state.doc.toString(),
     selected: () => state.sliceDoc(state.selection.main.from, state.selection.main.to),
     onDisk: () => fs.readFileSync(file, 'utf8'),
@@ -119,7 +120,8 @@ async function source(name: string, text = PAPER) {
     /** Replace or Replace all pressed in the find box, with these words in it. */
     replace(words: string, by: string, which: 'one' | 'all', regexp = false) {
       const options = { matchCase: false, regexp, wholeWords: false, replace: by };
-      view.dispatch({ effects: setSearchQuery.of(sourceQuery(words, options)) });
+      const query = sourceQuery(words, options, self.isLatex);
+      view.dispatch({ effects: setSearchQuery.of(query) });
       (which === 'one' ? replaceNext : replaceAll)(view as never);
     },
     /** The same words chosen in every place given, with a cursor in each. */
@@ -386,6 +388,29 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     expect(paper.text()).toBe('\\textit{one} pot, \\textit{two} pots\nthe end\n');
     paper.replace(', ', '\\n\\newline ', 'all', true);
     expect(paper.text()).toBe('\\textit{one} pot\n\\newline \\textit{two} pots\nthe end\n');
+  });
+
+  it('Replace with a regexp puts in nothing that was not typed, but for a new line', async () => {
+    const paper = await source(name, 'for 7 of them\n');
+    paper.replace('(\\d)', '\\N $1 \\T_1 \\t{oo} \\nu \\\\n \\Large', 'all', true);
+    expect(paper.text()).toBe('for \\N 7 \\T_1 \\t{oo} \\nu \\\\n \\Large of them\n');
+    paper.replace(' of', '\\\\\\n', 'all', true);
+    expect(paper.text()).toContain('\\Large\\\\\n them');
+  });
+
+  it('Replace leaves the end of a line that ends in a comment, and of any line of a note', async () => {
+    const wrapped = '% the quick\nbrown fox stays\n50\\% quick\n  brown and quick brown\n';
+    const paper = await source(name, wrapped);
+    const { isLatex } = paper;
+    paper.replace('quick brown', 'slow red', 'all');
+    const inLatex = '% the quick\nbrown fox stays\n50\\% slow red and slow red\n';
+    const inNote = wrapped.replace('quick brown', 'slow red');
+    expect(paper.text()).toBe(isLatex ? inLatex : inNote);
+    // Also with the cursor in the comment, past its sign.
+    paper.place('quick\nbrown');
+    paper.replace('quick brown', 'slow red', 'one');
+    paper.replace('quick brown', 'slow red', 'one');
+    expect(paper.text()).toBe(isLatex ? inLatex : inNote);
   });
 
   it('v51: what is typed after ⌘Z is one change, with nothing to bring back', async () => {

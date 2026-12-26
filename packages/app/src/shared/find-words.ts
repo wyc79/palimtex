@@ -58,12 +58,12 @@ export function wordsPattern(words: string, brokenLines = false): RegExp | undef
 
 /**
  * The same for a text that is written, where they are also replaced: just as typed, but for
- * capitals. A space between two words can be the end of a line.
+ * capitals. `wraps`: a space between two words can be the end of a line, as in LaTeX.
  */
-export const typedPattern = (words: string): string =>
-  words
-    .replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')
-    .replace(/(?<=\S) (?=\S)/g, '(?: |[ \\t]*\\n[ \\t]*)');
+export function typedPattern(words: string, wraps = false): string {
+  const typed = words.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+  return wraps ? typed.replace(/(?<=\S) (?=\S)/g, '(?: |[ \\t]*\\n[ \\t]*)') : typed;
+}
 
 /** Whether a text has the words in it. */
 export const hasWords = (text: string, pattern: RegExp): boolean => text.search(pattern) >= 0;

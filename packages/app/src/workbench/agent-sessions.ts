@@ -17,7 +17,7 @@ export interface SessionsPageDeps {
 }
 
 export class SessionsPage {
-  readonly element = h('div', { class: 'agent-page agent-sessions' });
+  readonly element = h('div', { class: 'agent-page agent-sessions', tabIndex: -1 });
   private state: AgentStateDto | undefined;
   private sessions: readonly AgentConversationDto[] | undefined;
   private asking = 0;

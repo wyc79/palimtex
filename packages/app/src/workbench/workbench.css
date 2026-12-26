@@ -282,8 +282,12 @@ select {
   border-bottom-color: var(--accent);
 }
 
-/* It has them, also after a click beside everything in it: the line above says so. */
-.part:focus {
+/*
+ * It has them, also after a click beside everything in it: the line above says so. In the part,
+ * what scrolls takes such a click, or the keys that scroll would do nothing.
+ */
+.part:focus,
+.part :is(div, pre, p)[tabindex='-1']:not(.view-pane):focus {
   outline: none;
 }
 

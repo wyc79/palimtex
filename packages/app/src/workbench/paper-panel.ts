@@ -130,7 +130,7 @@ export class PaperPanel {
       this.title,
       icon('chevronDown'),
     );
-    this.sections = h('div', { class: 'paper-sections' });
+    this.sections = h('div', { class: 'paper-sections', tabIndex: -1 });
     this.files = new FilesPanel({
       folder: deps.folder,
       popupMenu: native.popupMenu,
@@ -680,6 +680,8 @@ export class PaperPanel {
   private onKey(event: KeyboardEvent): void {
     if (this.side === 'files') this.files.onKey(event);
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    // Clicked beside its rows, the list is scrolled.
+    if (event.target === this.list) return;
     const rows = [...this.list.querySelectorAll<HTMLElement>('.row, .section-toggle')].filter(
       (row) => row.offsetParent !== null,
     );

@@ -353,7 +353,8 @@ export class TextEditorView {
   /** How ⌘F looks through the text; not before it is here. */
   get findIn(): FindIn | undefined {
     const { view } = this;
-    return view && ((tell) => findInSource(view, tell));
+    const isLatex = this.languageId === 'latex';
+    return view && ((tell, close) => findInSource(view, isLatex, tell, close));
   }
 
   dispose(): void {

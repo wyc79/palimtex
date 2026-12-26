@@ -94,7 +94,7 @@ export class AgentView implements SidePage {
   private readonly head = h('div', { class: 'agent-head' });
   private readonly note = h('div', { class: 'agent-note' });
   private readonly others = h('div', { class: 'rows agent-others' });
-  private readonly scroll = h('div', { class: 'agent-scroll', role: 'log' });
+  private readonly scroll = h('div', { class: 'agent-scroll', role: 'log', tabIndex: -1 });
   private readonly thread = h('div', { class: 'agent-thread' });
   private readonly foot = h('div', { class: 'agent-foot' });
   private readonly waitingList = h('div', { class: 'agent-waiting' });

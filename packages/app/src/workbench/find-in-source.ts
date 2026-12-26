@@ -15,7 +15,7 @@ import {
   selectMatches,
   setSearchQuery,
 } from '@codemirror/search';
-import type { Extension } from '@codemirror/state';
+import type { EditorState, Extension } from '@codemirror/state';
 import { EditorView, type Command, type KeyBinding } from '@codemirror/view';
 import { editStep, type EditStep } from '../shared/edit-keys.js';
 import { MOST_FOUND, typedPattern, type Found } from '../shared/find-words.js';
@@ -44,11 +44,22 @@ export const sourceFind: Extension = [
   }),
 ];
 
-/** Its keys but those the window's box has. */
-const THE_BOX_HAS = new Set(['Mod-f', 'Mod-g', 'F3', 'Escape']);
-export const sourceFindKeys: readonly KeyBinding[] = searchKeymap.filter(
-  ({ key }) => !THE_BOX_HAS.has(key ?? ''),
-);
+/** Closes the window's box over a text that is looked through. */
+const closing = new WeakMap<EditorView, () => void>();
+
+/** Its keys but those the window has for the box. Escape in the text closes that too. */
+const THE_WINDOW_HAS = new Set(['Mod-f', 'Mod-g', 'F3', 'Escape']);
+export const sourceFindKeys: readonly KeyBinding[] = [
+  ...searchKeymap.filter(({ key }) => !THE_WINDOW_HAS.has(key ?? '')),
+  {
+    key: 'Escape',
+    run: (view) => {
+      const close = closing.get(view);
+      close?.();
+      return close !== undefined;
+    },
+  },
+];
 
 export interface SourceFindOptions {
   matchCase: boolean;
@@ -58,21 +69,36 @@ export interface SourceFindOptions {
   replace: string;
 }
 
+const COMMENT = /(?<!\\)(?:\\\\)*%/;
+/** The words after a line that ends in a comment are not the comment's, nor is it theirs. */
+function staysOutOfComments(match: string, state: EditorState, from: number, to: number) {
+  if (!match.includes('\n')) return true;
+  for (let line = state.doc.lineAt(from); line.to < to; line = state.doc.line(line.number + 1))
+    if (COMMENT.test(line.text)) return false;
+  return true;
+}
+
 /**
  * What CodeMirror is to look for. Both boxes are taken as typed: read as its own panel reads them,
  * `\textbf` begins with a tab. With `regexp`, `$1` and `$&` in Replace stand for what was found,
- * and `\n` and `\t` before no letter are a new line and a tab.
+ * and `\n` before no letter is a new line; LaTeX's own `\\` and commands stay what they are. In
+ * LaTeX, where the end of a line is a space, words are found across it.
  */
-export function sourceQuery(words: string, options: SourceFindOptions): SearchQuery {
+export function sourceQuery(
+  words: string,
+  options: SourceFindOptions,
+  isLatex = false,
+): SearchQuery {
   const { matchCase, regexp, wholeWords, replace } = options;
   return new SearchQuery({
-    search: regexp ? words : typedPattern(words),
+    search: regexp ? words : typedPattern(words, isLatex),
     regexp: true,
     literal: true,
     caseSensitive: matchCase,
     wholeWord: wholeWords,
+    ...(isLatex && !regexp ? { test: staysOutOfComments } : {}),
     replace: regexp
-      ? replace.replace(/\\([nt])(?![a-z])/gi, (_, sign) => (sign === 'n' ? '\n' : '\t'))
+      ? replace.replace(/\\\\|\\n(?![a-zA-Z])/g, (sign) => (sign === '\\n' ? '\n' : sign))
       : replace.replaceAll('$', '$$$$'),
   });
 }
@@ -80,7 +106,12 @@ export function sourceQuery(words: string, options: SourceFindOptions): SearchQu
 /** As they were last, for each open text. */
 const kept = new WeakMap<EditorView, SourceFindOptions>();
 
-export function findInSource(view: EditorView, tell: (found: Found) => void): FindTarget {
+export function findInSource(
+  view: EditorView,
+  isLatex: boolean,
+  tell: (found: Found) => void,
+  close: () => void,
+): FindTarget {
   const options = kept.get(view) ?? {
     matchCase: false,
     regexp: false,
@@ -89,7 +120,7 @@ export function findInSource(view: EditorView, tell: (found: Found) => void): Fi
   };
   kept.set(view, options);
   let words = '';
-  let query = sourceQuery(words, options);
+  let query = sourceQuery(words, options, isLatex);
   let matches: { from: number; to: number }[] = [];
   let from = view.state.selection.main.from;
   /** Replacements just made in the box, and those of them taken back: what ⌘Z and ⌘Y are for there. */
@@ -134,11 +165,12 @@ export function findInSource(view: EditorView, tell: (found: Found) => void): Fi
     }
     say();
   });
+  closing.set(view, close);
   openSearchPanel(view);
 
   const look = (go: boolean) => {
     made = takenBack = 0;
-    query = sourceQuery(words, options);
+    query = sourceQuery(words, options, isLatex);
     view.dispatch({ effects: setSearchQuery.of(query) });
     read();
     if (go) goTo(after(from));
@@ -192,6 +224,7 @@ export function findInSource(view: EditorView, tell: (found: Found) => void): Fi
     class: 'find-input find-replace',
     type: 'text',
     placeholder: 'Replace with',
+    title: 'With Regexp on, $1 is what the first brackets found, and \\n a new line',
     'aria-label': 'Replace with',
     spellcheck: false,
     oninput: () => {
@@ -254,6 +287,7 @@ export function findInSource(view: EditorView, tell: (found: Found) => void): Fi
     },
     stop() {
       looking.delete(view);
+      closing.delete(view);
       closeSearchPanel(view);
     },
   };
