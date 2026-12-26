@@ -622,19 +622,26 @@ describe('any history 0.1 can have written', () => {
     return [...comments.values()].flatMap(({ replies }) => replies.map((reply) => reply.body));
   }
 
-  for (const [name, outerFrom] of [
-    ['the older of the two', 50],
-    ['used in turns with it', 0.5],
+  /** Two people who mostly answer each other: what one number can mean matters most to them. */
+  const talk = fc.record({
+    who: fc.constantFrom(ann, ben),
+    what: fc.constantFrom('comment', 'comment', 'suggestion', 'reply', 'reply', 'reply', 'accept'),
+    which: fc.nat(100),
+  }) as typeof step;
+
+  for (const [name, outerAt, innerAt] of [
+    ['the older of the two', (index: number) => 50 + index, (index: number) => index],
+    ['used in turns with it', (index: number) => 3 * index + 1, (index: number) => 3 * index],
   ] as const) {
     it(`after 0.1 took in an inner folder, ${name}: every reply is under a comment`, () => {
-      const steps = fc.array(step, { minLength: 3, maxLength: 14 });
+      const steps = fc.array(talk, { minLength: 6, maxLength: 10 });
       let before = 0;
       fc.assert(
         fc.property(steps, steps, (outside, inside) => {
           const [outer, inner] = [paper(), paper()];
           const said = nothingSaid();
-          play(outer, 'per-user', outside, (index) => outerFrom + index, 'outer', said);
-          play(inner, 'per-user', inside, (index) => index, 'inner', said);
+          play(outer, 'per-user', outside, outerAt, 'outer', said);
+          play(inner, 'per-user', inside, innerAt, 'inner', said);
           mergeAs01(outer, inner);
           expectSaid(outer, said, false);
           const { comments } = projectState(readEvents(outer).events);
@@ -646,7 +653,7 @@ describe('any history 0.1 can have written', () => {
             fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
           }
         }),
-        { numRuns: 150, seed: 37 },
+        { numRuns: 150, seed: 38 },
       );
       expect(before).toBeGreaterThan(100);
     });
