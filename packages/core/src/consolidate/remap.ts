@@ -169,7 +169,7 @@ const PLAIN = new Set([
 const PATHS = new Set([
   ...['relPath', 'targetRelPath', 'stagedRelPath', 'stagingRelDir', 'pdfRelPath', 'document'],
   ...['sourcePdfRelPath', 'projectRootTex', 'manifestRelPath', 'synctexRelPath', 'fromRenderDir'],
-  ...['compileRootRelPath', 'toRenderDir', 'dirs', 'rootPdfs'],
+  ...['compileRootRelPath', 'toRenderDir', 'dirs', 'rootPdfs', 'keptFile'],
 ]);
 
 /** Whether a field's name says what its text is; a new field that names something must be added. */

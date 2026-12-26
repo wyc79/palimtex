@@ -25,6 +25,7 @@ import {
   findProjectRoot,
   getPdfBuildStatus,
   initProject,
+  keepFileText,
   listDailyTextVersions,
   listPdfBuilds,
   listProjectRoots,
@@ -77,9 +78,10 @@ import {
 import { keepUnrecordedBuildOutput } from '../src/pdf/archive.js';
 import { tempStagingDir } from '../src/sessions/index.js';
 import { readBlob } from '../src/snapshots/blobs.js';
-import { rootStorageKey } from '../src/util/paths.js';
+import { rootStorageKey, toPosix } from '../src/util/paths.js';
 import { isKnownField } from '../src/consolidate/remap.js';
 import { idKindOf } from '../src/events/index.js';
+import { checkHistory } from '../src/events/whole.js';
 
 const INNER = 'papers/harbour';
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -525,6 +527,155 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       'main.pdf': mine,
       'main__harbour.pdf': expect.any(String),
     });
+  });
+});
+
+describe('a cleanup after merging an inner PalimTeX folder', () => {
+  const cleanUp = (root: string) =>
+    cleanupPdfArchive(root, person('mira'), {
+      now: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+    });
+  const dayFiles = (root: string, doc: string) =>
+    path.join(root, 'palimtex/snapshots/daily', rootStorageKey(doc));
+
+  it.each([true, false])(
+    'misses no day of either folder, and keeps the versions of both (one paper: %s)',
+    (samePaper) => {
+      const { outer, inner } = twoFolders({ samePaper });
+      for (const { root } of [outer, inner]) {
+        updatePdfArchiveSettings(root, { dailyTextVersionDays: 5 });
+      }
+      // A day that ended there, its version still a checkpoint's; then one day, twice, in both.
+      STEPS.changeText!(inner);
+      recordDailyTextVersion(inner.root, inner.doc, { now: dayOf(20) });
+      STEPS.checkpoint!(inner);
+      STEPS.changeText!(inner);
+      recordDailyTextVersion(inner.root, inner.doc, { now: dayOf(38) });
+      expect(cleanUp(inner.root).removedDailyVersions).toHaveLength(1);
+      for (const project of [outer, inner, outer, inner]) {
+        STEPS.changeText!(project);
+        recordDailyTextVersion(project.root, project.doc, { now: dayOf(39) });
+      }
+      const before = expected({ outer, inner });
+      merged(consolidateNestedPalimtex(outer.root));
+      for (const _time of [1, 2, 3]) {
+        const cleaned = cleanUp(outer.root);
+        expect(cleaned).not.toHaveProperty('notChecked');
+        expect(cleaned.removedDailyVersions).toEqual([]);
+        expectAll(before, outer.root);
+      }
+
+      // The record of the merged day is gone: that is noticed, whatever the other one of it says.
+      const days = listDailyTextVersions(outer.root);
+      expect(days).toHaveLength(3);
+      const theirs = days.find((day) => day.mergedFrom)!;
+      const folder = dayFiles(outer.root, theirs.rootTex);
+      const name = samePaper ? `${theirs.date}.${theirs.snapshotId.slice(4, 16)}` : theirs.date;
+      fs.rmSync(path.join(folder, `${name}.json`));
+      expect(cleanUp(outer.root).notChecked).toContainEqual({
+        what: 'daily_version',
+        path: toPosix(path.relative(outer.root, path.join(folder, `${name}.json`))),
+        why: 'its record is gone',
+      });
+      expect(readSnapshotFile(outer.root, theirs.snapshotId, inner.section)).not.toBeNull();
+    },
+  );
+
+  it('notices a merged day whose record is gone before there was any cleanup', () => {
+    const { outer, inner } = twoFolders();
+    recordDailyTextVersion(inner.root, inner.doc, { now: dayOf(39) });
+    merged(consolidateNestedPalimtex(outer.root));
+    const [day] = listDailyTextVersions(outer.root);
+    const record = path.join(dayFiles(outer.root, day!.rootTex), `${day!.date}.json`);
+    fs.rmSync(record);
+    expect(cleanUp(outer.root).notChecked).toContainEqual({
+      what: 'daily_version',
+      path: toPosix(path.relative(outer.root, record)),
+      why: 'its record is gone',
+    });
+  });
+
+  it('a merged day that ended is not missed, though this project has that day too', () => {
+    const { outer, inner } = twoFolders({ samePaper: true });
+    for (const { root } of [outer, inner]) {
+      updatePdfArchiveSettings(root, { dailyTextVersionDays: 5 });
+    }
+    const early = new Date(dayOf(10).getTime() - 60_000);
+    recordDailyTextVersion(outer.root, outer.doc, { now: early });
+    for (const day of [10, 12]) {
+      STEPS.changeText!(inner);
+      recordDailyTextVersion(inner.root, inner.doc, { now: dayOf(day) });
+    }
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(cleanUp(outer.root).removedDailyVersions).toHaveLength(1);
+    // The newest of each folder stays; the one that ended waits for whoever may still use it.
+    for (const _time of [1, 2]) {
+      const cleaned = cleanUp(outer.root);
+      expect(cleaned).not.toHaveProperty('notChecked');
+      expect(cleaned.removedSnapshotIds).toEqual([]);
+      expect(listDailyTextVersions(outer.root)).toHaveLength(2);
+    }
+  });
+
+  it('a text the save question kept there comes over with the file it is of', async () => {
+    const { outer, inner } = twoFolders();
+    const data = Buffer.from('Another program’s words.\n');
+    const file = path.join(inner.root, inner.section);
+    await keepFileText(inner.root, person('mira'), { file, data, name: 'as written elsewhere' });
+    merged(consolidateNestedPalimtex(outer.root));
+    const [kept] = readCurrentState(outer.root).checkpoints.values();
+    expect(kept).toMatchObject({ keptFile: `${INNER}/${inner.section}`, mergedFrom: {} });
+    cleanUp(outer.root);
+    const { snapshotId } = kept!.documents[0]!;
+    expect(readSnapshotFile(outer.root, snapshotId, inner.section)).toEqual(data);
+  });
+
+  it('rules for what to keep that were lost there wait for a person here', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['day']);
+    const config = path.join(inner.root, 'palimtex', 'config.json');
+    const { retention: _lost, ...rest } = readProjectConfig(inner.root)!;
+    fs.writeFileSync(config, JSON.stringify(rest));
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(readProjectConfig(outer.root)!.retention).toMatchObject({ madeAnew: true });
+    expect(cleanUp(outer.root).notChecked).toMatchObject([{ what: 'rules' }]);
+  });
+
+  it('a merge that does not happen leaves nothing of a cleanup’s notes in a folder of the person’s', () => {
+    const { inner } = twoFolders();
+    fill(inner, ['comment']);
+    const root = path.join(inner.root, '..', '..');
+    fs.rmSync(path.join(root, 'palimtex'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'palimtex', 'build'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'palimtex', 'build', 'notes.txt'), 'mine');
+    const result = consolidateNestedPalimtex(root, {
+      onStep: () => {
+        throw new Error('ENOSPC: no space left on device, write');
+      },
+    });
+    expect(result.refused).toHaveLength(1);
+    const left = Object.keys(tree(path.join(root, 'palimtex')));
+    expect(left.filter((name) => name !== '.gitignore')).toEqual(['build/notes.txt']);
+  });
+
+  it('a history that moved a PDF nobody published there is not taken for a whole one', () => {
+    const { outer } = twoFolders();
+    const buildId = publish(outer, 'canonical');
+    keepInRenderFolder(outer, buildId, 'rendered_pdfs/archive/main.pdf');
+    const log = readEvents(outer.root);
+    expect(checkHistory(outer.root, log, {}).problems).toEqual([]);
+    const without = (entries: typeof log.events) =>
+      entries.filter((entry) => entry.type !== 'pdf.build_published');
+    const files = log.files.map((file) => ({ ...file, entries: without(file.entries) }));
+    // Its number was reserved, which is not enough.
+    expect(files[0]!.entries.map(({ type }) => type)).toContain('pdf.build_reserved');
+    const relinked = files.map((file) => ({
+      ...file,
+      entries: file.entries.map((entry) => ({ ...entry, prevHash: '' })),
+    }));
+    const verified = new Set(relinked.flatMap(({ entries }) => entries.map(({ hash }) => hash)));
+    const check = checkHistory(outer.root, { ...log, files: relinked }, { verified });
+    expect(check.problems).toEqual([{ path: '', why: 'entries are missing' }]);
   });
 });
 

@@ -13,8 +13,11 @@ import {
 } from '../snapshots/daily.js';
 import {
   type SourceSnapshotFile,
+  daysBeside,
   getSourceSnapshot,
   isTextInputFile,
+  noteBeside,
+  parseSnapshotManifest,
   readSnapshotFile,
 } from '../snapshots/index.js';
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
@@ -83,8 +86,18 @@ export class FileCarrier {
     this.placed(to);
   }
 
-  /** Copy a file or folder; `extra` is a file that belongs in the folder too, by its name there. */
-  copy(from: string, to: string, extra?: { from: string; name: string }): void {
+  /**
+   * Copy a file or folder; `extra` is a file that belongs in the folder too, by its name there.
+   * `change`: what is different here, done on the copy once it is compared.
+   */
+  copy(
+    from: string,
+    to: string,
+    {
+      extra,
+      change,
+    }: { extra?: { from: string; name: string }; change?: (copy: string) => void } = {},
+  ): void {
     const temp = this.aside();
     const mode = fs.constants.COPYFILE_FICLONE;
     const isFolder = fs.statSync(from).isDirectory();
@@ -97,6 +110,7 @@ export class FileCarrier {
       same = same && sameBytes(extra.from, there);
     }
     if (!same) throw new Error(`${from} changed while it was copied`);
+    change?.(temp);
     this.place(temp, to);
   }
 
@@ -231,6 +245,29 @@ export function unopenedHere(innerRoot: string, outerRoot: string): string | und
 }
 
 /**
+ * A version says for which days it was stored, by the inner folder's own name for the document. That
+ * says nothing here, where a cleanup would miss the record of such a day: it is stored for records
+ * that follow, and each day that comes over is noted with it anew ({@link carryDays}).
+ */
+function forgetDays(snapshotId: string): { change: (copy: string) => void } {
+  const inList = (list: string) => {
+    if (!fs.existsSync(list)) return;
+    const manifest = parseSnapshotManifest(fs.readFileSync(list, 'utf8'), snapshotId);
+    if (!manifest?.day) return;
+    const kept = { ...manifest, awaitsRecord: true as const };
+    delete kept.day;
+    fs.writeFileSync(list, `${JSON.stringify(kept, null, 2)}\n`);
+  };
+  return {
+    change: (copy) => {
+      if (!fs.statSync(copy).isDirectory()) return inList(copy);
+      for (const { file } of daysBeside(fs.readdirSync(copy))) fs.rmSync(path.join(copy, file));
+      inList(path.join(copy, 'manifest.json'));
+    },
+  };
+}
+
+/**
  * Every stored version (its list of files) and the files they name, each stored once. Every file
  * can be opened ({@link unopenedFile}): one that is not what its name says is damaged. It is left
  * where it is, since a damaged file under that name would spoil the same words stored here later;
@@ -251,14 +288,15 @@ export function carryVersions(carrier: FileCarrier): void {
   for (const snapshotId of snapshotIds(innerRoot)) {
     const from = path.join(snapshotsDir(innerRoot), snapshotId);
     const to = path.join(snapshotsDir(outerRoot), snapshotId);
-    if (!fs.existsSync(to)) carrier.copy(from, to);
+    if (!fs.existsSync(to)) carrier.copy(from, to, forgetDays(snapshotId));
     else if (
       !getSourceSnapshot(outerRoot, snapshotId) &&
       getSourceSnapshot(innerRoot, snapshotId)
     ) {
       // As above, for the list of a version's files.
       const list = path.join(to, 'manifest.json');
-      const copy = () => carrier.copy(path.join(from, 'manifest.json'), list);
+      const copy = () =>
+        carrier.copy(path.join(from, 'manifest.json'), list, forgetDays(snapshotId));
       if (fs.existsSync(list)) carrier.mend(list, copy);
       else copy();
     }
@@ -323,7 +361,13 @@ const fromOuter = (
 export function carryDays(carrier: FileCarrier, days: readonly DailyTextVersion[]): void {
   for (const day of days) {
     const adopted = adoptedDay(carrier.outerRoot, day);
-    if (adopted) carrier.text(adopted.file, adopted.text);
+    if (!adopted) continue;
+    carrier.text(adopted.file, adopted.text);
+    const document = rootStorageKey(day.rootTex);
+    const note = noteBeside(new Date().toISOString(), { ...day, document });
+    const version = path.join(snapshotsDir(carrier.outerRoot), day.snapshotId);
+    const file = path.join(version, note.name);
+    if (fs.existsSync(version) && !fs.existsSync(file)) carrier.text(file, note.text);
   }
 }
 
@@ -420,7 +464,7 @@ export function prepareBuild(carrier: FileCarrier, build: PdfBuildRecord): void 
   // An older version kept the PDF in the render folder: it moves in with its record.
   const { dir, pdf } = files;
   const isElsewhere = pdf !== undefined && path.dirname(pdf) !== dir;
-  carrier.copy(dir, ready, isElsewhere ? { from: pdf, name: 'manuscript.pdf' } : undefined);
+  carrier.copy(dir, ready, isElsewhere ? { extra: { from: pdf, name: 'manuscript.pdf' } } : {});
 }
 
 /** The record beside a stored PDF, under the build's new number (left as it is when damaged). */

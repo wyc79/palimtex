@@ -10,6 +10,7 @@ import {
   resolveHistoryMode,
   withEventLock,
 } from '../events/index.js';
+import { memoryFiles } from '../events/memory.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
 import {
@@ -635,6 +636,7 @@ export function consolidateNestedPalimtex(
   }
   const copies = copiesAmong(outerRoot, innerRoots);
   const hadFolder = fs.existsSync(path.join(outerRoot, 'palimtex'));
+  const hadNotes = memoryFiles(outerRoot);
   initProjectFor(outerRoot, innerRoots, settingUp || innerRoots.length === 0);
 
   for (const innerRoot of innerRoots) {
@@ -657,7 +659,7 @@ export function consolidateNestedPalimtex(
   }
   // Set up for nothing, this project would only hide what the inner folders hold.
   if (settingUp && innerRoots.length > 0 && !hasHistory(outerRoot)) {
-    undoSetUp(outerRoot, hadFolder);
+    undoSetUp(outerRoot, hadFolder, hadNotes);
   }
   return result;
 }
@@ -670,15 +672,21 @@ const hasHistory = (root: string): boolean => {
   );
 };
 
-/** Take back what setting the outer project up made; a `palimtex/` that was there is no store. */
-function undoSetUp(outerRoot: string, hadFolder: boolean): void {
+/**
+ * Take back what setting the outer project up made; a `palimtex/` that was there is no store.
+ * `hadNotes`: a cleanup's notes that were there before.
+ */
+function undoSetUp(outerRoot: string, hadFolder: boolean, hadNotes: readonly string[]): void {
   const store = path.join(outerRoot, 'palimtex');
   if (!hadFolder) {
     fs.rmSync(store, { recursive: true, force: true });
     return;
   }
   fs.rmSync(path.join(store, 'config.json'), { force: true });
-  for (const dir of ['history/users', 'history']) {
+  for (const file of memoryFiles(outerRoot).filter((each) => !hadNotes.includes(each))) {
+    fs.rmSync(file, { force: true });
+  }
+  for (const dir of ['history/users', 'history', 'state']) {
     const made = path.join(store, ...dir.split('/'));
     if (fs.existsSync(made) && readDir(made).length === 0) fs.rmdirSync(made);
   }

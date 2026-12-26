@@ -918,12 +918,19 @@ export function captureSourceSnapshot(
   });
 }
 
+/** The small file beside a version's list of files that says it was stored again, for a day or not. */
+export function noteBeside(at: string, day?: VersionDay): { name: string; text: string } {
+  return {
+    name: day ? `day-${day.document}-${day.date}.json` : 'again.json',
+    text: `${JSON.stringify({ at, ...(day ? { savedAt: day.savedAt } : {}) })}\n`,
+  };
+}
+
 /** A version stored earlier is stored again: for a day's record, or for one written right after. */
 function noteAgain(root: string, snapshotDir: string, day: VersionDay | undefined): void {
   const at = new Date().toISOString();
-  const name = day ? `day-${day.document}-${day.date}.json` : 'again.json';
-  const note = { at, ...(day ? { savedAt: day.savedAt } : {}) };
-  writeFileAtomicSync(path.join(snapshotDir, name), `${JSON.stringify(note)}\n`);
+  const { name, text } = noteBeside(at, day);
+  writeFileAtomicSync(path.join(snapshotDir, name), text);
   noteStoredHere(root, path.basename(snapshotDir), name, at);
 }
 
