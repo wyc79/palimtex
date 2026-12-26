@@ -100,8 +100,10 @@ export {
   runFileStepsAsync,
   statIfThereLook,
   statLook,
+  tryLooks,
   type FileSteps,
 } from './util/file-steps.js';
+export { readingOnce } from './util/reading-once.js';
 export {
   EventLogError,
   LockError,
@@ -118,6 +120,7 @@ export {
   withLockFile,
   type EventActor,
   type EventDraft,
+  type EventLogRead,
   type EventType,
   type IdKind,
   type LockOptions,
@@ -130,6 +133,12 @@ export {
   type StateOf,
 } from './events/index.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
+export {
+  DriveNotAnsweringError,
+  HISTORY_STALL_MS,
+  HistoryReader,
+  historyReader,
+} from './events/reader.js';
 export {
   NameError,
   displayName,
@@ -148,6 +157,15 @@ export {
 } from './events/names.js';
 export { ShownNames, withShownNames } from './revisions/shown.js';
 export { nameProblemNow, shownNamesNow } from './revisions/shown-now.js';
+export {
+  NOTHING_NEW,
+  describeArrived,
+  historyProblemIn,
+  whatArrived,
+  type Arrived,
+  type ArrivedEntries,
+  type HistoryProblem,
+} from './revisions/arrived.js';
 export { missingParts, type MissingPart } from './events/seen.js';
 export {
   assertNameIsFree,
@@ -474,6 +492,7 @@ export {
   amendPendingRevision,
   assertMayDecide,
   checkRevisionsAgainstDisk,
+  stateAsFilesAre,
   closeAppliedRevision,
   completeRound,
   computeProposalFingerprint,
@@ -550,6 +569,7 @@ export {
   type ProposalPreview,
   type ProposalRound,
   type RevisionDiskCheck,
+  type RevisionDiskCheckOptions,
   type AssetOp,
   type AssetOpKind,
   type BatchConflict,

@@ -2859,12 +2859,13 @@ export function listPdfBuildSummaries(
  * A build's status: whether it is its stream's latest, whether it still matches the files (and,
  * for Proposed and Redline builds, the suggestions), its files and protections. `readFile` reads
  * the project's files for the match (default: synchronously; VS Code passes its non-blocking
- * reader, {@link AsyncProjectFileReader}).
+ * reader, {@link AsyncProjectFileReader}). `leavesPdf`: only whether the PDF is there is asked, not
+ * whether it is whole, which opens it (a refresh, KF D130).
  */
 export function getPdfBuildStatus(
   root: string,
   buildId: string,
-  options: { readFile?: ProjectFileReader } = {},
+  options: { readFile?: ProjectFileReader; leavesPdf?: boolean } = {},
 ): PdfBuildStatus {
   const absRoot = path.resolve(root);
   const readFile = options.readFile;
@@ -2977,7 +2978,9 @@ export function getPdfBuildStatus(
     isLatestForStream: state.pdfBuildStreams.get(build.streamKey)?.latestBuildId === buildId,
     matchesCurrentSource,
     matchesCurrentProposal,
-    artifactAvailability: artifactAvailability(absRoot, build),
+    artifactAvailability: options.leavesPdf
+      ? artifactPresence(absRoot, build)
+      : artifactAvailability(absRoot, build),
     annotationCount,
     protected: planItem.reasons.length > 0,
     protectionReasons: planItem.reasons,

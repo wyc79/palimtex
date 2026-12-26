@@ -12,6 +12,9 @@ import {
   readDirIfThereLook,
   readTextLook,
   runFileSteps,
+  runFileStepsAsync,
+  statLook,
+  tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, localDateKey } from '../util/format.js';
 import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
@@ -455,6 +458,7 @@ export interface AsyncProjectFileReaderOptions {
  * empty (`unavailable: 'empty'`).
  */
 export class AsyncProjectFileReader {
+  private readonly names = new Map<string, string>();
   private readonly data = new Map<string, { data: Buffer; stamp: string }>();
   private readonly failures = new Map<string, { error: Error; stamp?: string; at: number }>();
   private textReader: ((absFile: string) => string) | undefined;
@@ -465,12 +469,18 @@ export class AsyncProjectFileReader {
     private readonly options: AsyncProjectFileReaderOptions = {},
   ) {}
 
+  /** The file itself behind a name it is asked for by, looked up once until it changes. */
   private key(file: string): string {
-    try {
-      return fs.realpathSync(file);
-    } catch {
-      return path.resolve(file);
+    let key = this.names.get(file);
+    if (key === undefined) {
+      try {
+        key = fs.realpathSync(file);
+      } catch {
+        key = path.resolve(file);
+      }
+      this.names.set(file, key);
     }
+    return key;
   }
 
   private readonly read: ProjectFileReader = (file) => {
@@ -557,38 +567,37 @@ export class AsyncProjectFileReader {
 
   /**
    * Forget every file changed since it was read (its stamp, checked without blocking), and the
-   * failures to try again (changed, or older than `retryFailedAfterMs`, default one minute).
-   * Returns the files forgotten; the next run reads them again.
+   * failures to try again (changed, there by now, or older than `retryFailedAfterMs`, default one
+   * minute). Returns the files forgotten; the next run reads them again. `stallMs`: asked a few at
+   * a time and no longer than this for each, for one who asks again and again (a refresh); it fails
+   * when the drive does not answer.
    */
-  async revalidate(): Promise<string[]> {
-    const forgotten: string[] = [];
-    const stampOf = async (file: string) => {
-      try {
-        return fileStamp(await fs.promises.stat(file));
-      } catch {
-        return undefined;
-      }
-    };
-    await Promise.all(
-      [...this.data].map(async ([key, read]) => {
-        if ((await stampOf(key)) !== read.stamp) {
-          this.data.delete(key);
-          forgotten.push(key);
-        }
-      }),
-    );
+  async revalidate({ stallMs }: { stallMs?: number } = {}): Promise<string[]> {
+    // By the names: a link that leads to another file now is another file.
+    const asked = [...this.names].map(([file, key]) => {
+      return { file, key, read: this.data.get(key), failure: this.failures.get(key) };
+    });
+    const files = asked.map(({ file }) => file);
+    const stats =
+      stallMs === undefined
+        ? await Promise.all(files.map((file) => fs.promises.stat(file).catch(() => undefined)))
+        : await runFileStepsAsync(tryLooks(files.map(statLook)), {
+            stallMs,
+            onStall: (file) => stalledFileError(this.root, file, stallMs),
+          });
     const retryAfter = this.options.retryFailedAfterMs ?? 60_000;
-    await Promise.all(
-      [...this.failures].map(async ([key, failure]) => {
-        if (
-          Date.now() - failure.at >= retryAfter ||
-          (failure.stamp !== undefined && (await stampOf(key)) !== failure.stamp)
-        ) {
-          this.failures.delete(key);
-          forgotten.push(key);
-        }
-      }),
-    );
+    const forgotten: string[] = [];
+    for (const [index, { file, key, read, failure }] of asked.entries()) {
+      const stat = stats[index];
+      const isOther = (stat && fileStamp(stat)) !== (read ?? failure)?.stamp;
+      const isOver = failure !== undefined && Date.now() - failure.at >= retryAfter;
+      // One read again meanwhile is as it is now.
+      const isMeant = this.data.get(key) === read && this.failures.get(key) === failure;
+      if (!isMeant || !(isOther || isOver)) continue;
+      this.names.delete(file);
+      const isForgotten = [this.data.delete(key), this.failures.delete(key)].includes(true);
+      if (isForgotten) forgotten.push(key);
+    }
     if (forgotten.length > 0) this.textReader = undefined;
     return forgotten.sort();
   }
