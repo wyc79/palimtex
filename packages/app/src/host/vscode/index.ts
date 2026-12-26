@@ -41,6 +41,18 @@ import {
 } from './types.js';
 import { groupTargetOf, type WebviewService } from './webviews.js';
 
+/** Whether the window is in front, as the main process tells. */
+export class InFront {
+  state = { focused: false, active: false };
+  readonly onDidChange = new EventEmitter<{ focused: boolean; active: boolean }>();
+
+  set(inFront: boolean): void {
+    if (this.state.focused === inFront) return;
+    this.state = { focused: inFront, active: inFront };
+    this.onDidChange.fire(this.state);
+  }
+}
+
 export interface ApiServices {
   documents: DocumentRegistry;
   webviews: WebviewService;
@@ -50,6 +62,7 @@ export interface ApiServices {
   configuration: ConfigurationService;
   folders: { name: string; path: string }[];
   appRoot: string;
+  inFront: InFront;
 }
 
 const isInside = (root: string, file: string) => {
@@ -163,8 +176,10 @@ export function createVscodeApi(s: ApiServices): Record<string, unknown> {
       dispose() {},
     }),
     setStatusBarMessage: () => new Disposable(() => undefined),
-    state: { focused: true, active: true },
-    onDidChangeWindowState: never<unknown>(),
+    get state() {
+      return s.inFront.state;
+    },
+    onDidChangeWindowState: s.inFront.onDidChange.event,
     activeColorTheme: { kind: 1 },
     onDidChangeActiveColorTheme: never<unknown>(),
   };

@@ -10,6 +10,8 @@ import { whenHolds } from '../shared/when.js';
 
 export const SEND_COMMAND = 'palimtex.sendToAgent';
 export const SETTINGS_COMMAND = 'palimtex.openSettings';
+/** Looks for co-authors' comments and changed files (KF D130). */
+export const REFRESH_COMMAND = 'palimtex.refresh';
 export const THREADS_COMMAND = 'palimtex.openReviewThreads';
 /** History's page (KF D118) and To-dos': registered by the extension, in no VS Code menu. */
 export const HISTORY_COMMAND = 'palimtex.openHistory';
@@ -44,7 +46,7 @@ export function reviewTitleCommands(
 
 /**
  * The middle's buttons, the same whatever it shows, so each is always in one place: any title
- * action of the view shown, then Send to Agent, then Settings.
+ * action of the view shown, then Refresh, Send to Agent and Settings.
  */
 export function headerCommands(
   contributions: Contributions | undefined,
@@ -56,7 +58,7 @@ export function headerCommands(
     .filter((item) => item.command !== SEND_COMMAND && item.command !== SETTINGS_COMMAND)
     .filter((item) => item.command && whenHolds(item.when, lookup))
     .flatMap((item) => named(item.command));
-  return [...own, ...named(SEND_COMMAND), ...named(SETTINGS_COMMAND)];
+  return [...own, ...[REFRESH_COMMAND, SEND_COMMAND, SETTINGS_COMMAND].flatMap(named)];
 }
 
 /** A button's text: the command's title without "PalimTeX:" and a trailing "…". */

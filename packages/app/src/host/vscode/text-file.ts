@@ -137,6 +137,10 @@ export const readTextFile = (file: string, limitMs = ANSWER_MS): Promise<FileTex
     limitMs,
   );
 
+/** Whether the file has the size and date it was seen with; asks for nothing else. */
+export const isUntouched = async (file: string, { mark }: FileText): Promise<boolean> =>
+  isSame(markOf(await inTime('look', file, () => fs.promises.stat(file))), mark);
+
 /** Whether the file is still as it was seen. */
 export async function isStill(file: string, { bytes, mark }: FileText): Promise<boolean> {
   const stat = await inTime('look', file, () =>

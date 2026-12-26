@@ -17,6 +17,7 @@ import {
   findProjectRoot,
   groupByContents,
   hasProjectConfig,
+  historyReader,
   isActiveRevision,
   isActionableComment,
   listCheckpoints,
@@ -93,7 +94,7 @@ export class PaperReader {
       setUp ||= hasProjectConfig(projectRoot);
       let state = states.get(projectRoot);
       if (!state) {
-        state = stateOf(projectRoot);
+        state = await stateOf(projectRoot);
         states.set(projectRoot, state);
       }
       documents.push(await this.document(document, absRoot, projectRoot, state));
@@ -170,9 +171,9 @@ export class PaperReader {
   }
 }
 
-function stateOf(projectRoot: string): ProjectedState {
+async function stateOf(projectRoot: string): Promise<ProjectedState> {
   try {
-    return readCurrentState(projectRoot);
+    return readCurrentState(projectRoot, await historyReader(projectRoot).later());
   } catch {
     return createInitialState();
   }

@@ -1,0 +1,409 @@
+/**
+ * Refresh (KF D130): co-authors' comments and text in a paper on a drive the system tells nothing
+ * of, in the desktop app: the extension on the app's layer, with its documents and its window told.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  type EventActor,
+  createComment,
+  initProject,
+  makeOp,
+  nameHere,
+  proposeRevisions,
+  readCurrentState,
+  readEvents,
+  rejectRevision,
+  replyComment,
+  setDisplayName,
+  stateAsFilesAre,
+} from '@palimtex/core';
+import { hearAgain, systemTells } from './support/silent-drive.js';
+import { atComputer, filesOfComputers } from '../../core/test/support/history.js';
+import { makePng } from '../../core/test/support/images.js';
+import { watchFileCalls } from '../../core/test/support/file-calls.js';
+import { buildSidebarSnapshot } from '../../extension/src/sidebar/model.js';
+import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
+import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
+import { Position, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
+import { HostMethods, WorkbenchMethods, type RefreshSaysDto } from '../src/shared/protocol.js';
+import {
+  folder,
+  init,
+  manifest,
+  messages,
+  notes,
+  root,
+  services,
+  waitForNote,
+  workbench,
+} from './support/app-host.js';
+
+vi.mock('vscode', async () => (await import('./support/app-host.js')).api);
+
+const extension = await import('../../extension/src/extension.js');
+const context = createExtensionContext(init, manifest);
+const main = path.join(folder, 'main.tex');
+const TEXT = [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  'The lamp is lit at dusk. The keeper writes the hour down.',
+  'Fog comes in from the north, and the horn is sounded.',
+  '\\input{sections/tides}',
+  '\\end{document}',
+  '',
+].join('\n');
+
+/** Ben, at a computer of his own that has the same folder on the shared drive. */
+const bensComputer = path.join(root, 'bens-computer');
+const ben: EventActor = { kind: 'human', name: 'Ben' };
+const asBen = <T>(act: () => T): T => atComputer(bensComputer, act);
+const me = (): EventActor => ({ kind: 'human', name: nameHere(folder) });
+
+let sidebar = '';
+let view = '';
+type Message = { type: string; [key: string]: unknown };
+const postedTo = (id: string, from = 0) =>
+  notes
+    .slice(from)
+    .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+    .map((n) => n.params.message as Message);
+/** The last message of this type that a page got. */
+const lastOf = (id: string, type: string, from = 0): Message =>
+  postedTo(id, from)
+    .filter((message) => message.type === type)
+    .at(-1)!;
+const cards = (): SidebarSnapshot =>
+  lastOf(sidebar, 'sidebar.snapshot').snapshot as SidebarSnapshot;
+const openBodies = () => cards().openComments.map(({ body }) => body);
+const said = (from = 0) =>
+  notes
+    .slice(from)
+    .filter((n) => n.method === WorkbenchMethods.refreshSays)
+    .map((n) => n.params as unknown as RefreshSaysDto);
+const refresh = () =>
+  workbench.request<RefreshSaysDto>(HostMethods.executeCommand, {
+    id: 'palimtex.refresh',
+    args: [],
+  });
+const wordsAt = (words: string) => {
+  const from = fs.readFileSync(main, 'utf8').indexOf(words);
+  return { relPath: 'main.tex', from, to: from + words.length };
+};
+const say = (body: string, words = 'lamp') =>
+  createComment(folder, ben, { body, anchor: wordsAt(words) }).commentId;
+/** Every file under the paper's folder, with what can be seen of it from outside. */
+const everyFile = () =>
+  (fs.readdirSync(folder, { recursive: true }) as string[])
+    .map((name) => ({ name, stat: fs.statSync(path.join(folder, name)) }))
+    .map(({ name, stat }) => `${name} ${stat.isFile() ? stat.size : ''} ${stat.mtimeMs}`)
+    .sort();
+
+beforeAll(async () => {
+  setDisplayName('Ann');
+  fs.writeFileSync(main, TEXT);
+  fs.mkdirSync(path.join(folder, 'sections'), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'sections', 'tides.tex'), 'Tides are noted twice a day.\n');
+  initProject(folder, { rootTex: 'main.tex' });
+  createComment(folder, me(), { body: 'My own point.', anchor: wordsAt('keeper') });
+  asBen(() => say('Which lamp?'));
+  await extension.activate(context as never);
+  sidebar = await workbench.request<string>(HostMethods.resolveView, {
+    viewId: 'palimtex.reviewSidebar',
+  });
+  const ready = { type: 'sidebar.ready', sections: true };
+  workbench.notify(HostMethods.webviewMessage, { id: sidebar, message: ready });
+  await workbench.request(HostMethods.openEditor, { uri: uriToDto(Uri.file(main)) });
+  const created = await waitForNote(
+    WorkbenchMethods.webviewCreate,
+    (p) => p.viewType === 'palimtex.documentView',
+  );
+  view = created.id as string;
+  workbench.notify(HostMethods.webviewMessage, { id: view, message: { type: 'ready' } });
+  await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === view);
+  await vi.waitFor(() => expect(openBodies()).toEqual(['My own point.', 'Which lamp?']), 10_000);
+  // What opening looked at is not news for the first test.
+  await refresh();
+}, 60_000);
+
+beforeEach(async () => {
+  await refresh();
+});
+
+afterAll(() => {
+  disposeExtension(context, extension, services);
+  hearAgain();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('KF-D130 "with the paper on a mounted drive, new comments should appear on a refresh, and fast"', () => {
+  it('v3 (original): the system tells nothing of Ben’s comment; Refresh shows it and says so', async () => {
+    asBen(() => say('Is it always dusk?', 'dusk'));
+    // Nobody told: without a refresh it stays unseen, as it was reported.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(openBodies()).not.toContain('Is it always dusk?');
+
+    const from = notes.length;
+    expect(await refresh()).toEqual({
+      ...{ isLooking: false, short: '1 new comment', full: '1 new comment from Ben.' },
+    });
+    expect(openBodies()).toContain('Is it always dusk?');
+    const update = postedTo(view, from).find(({ type }) => type === 'state.update')!;
+    expect(JSON.stringify(update.comments)).toContain('Is it always dusk?');
+    expect(said(from).map(({ isLooking, short }) => [isLooking, short])).toEqual([
+      [true, ''],
+      [false, '1 new comment'],
+    ]);
+  });
+
+  it('v4: nothing came: “Nothing new”, and nothing is drawn again', async () => {
+    const from = notes.length;
+    expect(await refresh()).toMatchObject({ short: 'Nothing new', full: 'Nothing new.' });
+    expect(postedTo(sidebar, from)).toEqual([]);
+    expect(postedTo(view, from)).toEqual([]);
+  });
+
+  it('v5: comments and text at once: the comments first, then the text, then the lists', async () => {
+    fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('Fog', 'Thick fog'));
+    asBen(() => {
+      say('How thick?', 'Thick fog');
+      replyComment(folder, ben, say('And the horn?', 'horn'), 'It is a new one.');
+    });
+    const from = notes.length;
+    expect(await refresh()).toMatchObject({
+      short: '2 new comments, 1 new reply',
+      full: '2 new comments and 1 new reply from Ben. main.tex changed.',
+    });
+    const at = (match: (note: (typeof notes)[number]) => boolean) =>
+      notes.slice(from).findIndex(match);
+    const [card, text, lists] = [
+      at((n) => n.params.id === sidebar && JSON.stringify(n.params).includes('How thick?')),
+      at((n) => n.params.id === view && (n.params.message as Message)?.type === 'document.load'),
+      at((n) => n.method === WorkbenchMethods.filesChanged),
+    ];
+    expect(card).toBeGreaterThan(-1);
+    expect(text).toBeGreaterThan(card);
+    expect(lists).toBeGreaterThan(text);
+    // No folder is named, so no figure is read again.
+    expect(notes[from + lists]!.params).toEqual({ dirs: [] });
+    const shown = lastOf(view, 'document.load');
+    expect(shown.text).toContain('Thick fog comes in');
+    const comment = cards().openComments.find(({ body }) => body === 'How thick?')!;
+    expect(comment).toMatchObject({ anchorStatus: 'valid', quote: 'Thick fog' });
+  });
+
+  it('v6: text typed and not saved stays as it is; the comment comes all the same', async () => {
+    const doc = await services.documents.open(Uri.file(main));
+    const edit = new WorkspaceEdit();
+    edit.insert(doc.uri, new Position(2, 0), 'Unsaved words. ');
+    await services.documents.applyEdit(edit);
+    fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('Thick fog', 'Fog'));
+    asBen(() => say('Still there?', 'horn'));
+    const { full } = await refresh();
+    expect(full).toMatch(/^1 new comment from Ben\./);
+    expect(doc.getText()).toContain('Unsaved words. ');
+    expect(doc.getText()).toContain('Thick fog');
+    expect(doc.isDirty).toBe(true);
+    expect(openBodies()).toContain('Still there?');
+    await services.documents.revert(doc);
+    expect(doc.getText()).not.toContain('Thick fog');
+  });
+
+  it('v7: it writes nothing: a suggestion moved by Ben’s text is shown where it is, and recorded with what the person writes next', async () => {
+    const text = fs.readFileSync(main, 'utf8');
+    const at = text.indexOf('sounded');
+    const { revisions } = proposeRevisions(folder, me(), {
+      revisions: [
+        {
+          explanation: 'Plainer.',
+          sourceOps: [makeOp(text, 'main.tex', at, at + 7, 'blown', 'replace')],
+        },
+      ],
+    });
+    const { revisionId } = revisions[0]!;
+    await refresh();
+    fs.writeFileSync(main, text.replace('The lamp', 'Every evening the lamp'));
+    const before = everyFile();
+    const from = notes.length;
+    expect(await refresh()).toMatchObject({ short: 'main.tex changed' });
+    expect(everyFile()).toEqual(before);
+    const load = lastOf(view, 'document.load', from);
+    const moved = fs.readFileSync(main, 'utf8').indexOf('sounded');
+    const shown = (load.revisions as { revisionId: string; sourceOps: { from: number }[] }[]).find(
+      (revision) => revision.revisionId === revisionId,
+    )!;
+    expect(shown.sourceOps[0]!.from).toBe(moved);
+    const recorded = () => readCurrentState(folder).revisions.get(revisionId)!.sourceOps[0]!.from;
+    expect(recorded()).toBe(at);
+
+    const { commentId } = cards().openComments[0]!;
+    const reply = { type: 'comment.reply', commentId, body: 'Every one.', requestId: 'reply-1' };
+    workbench.notify(HostMethods.webviewMessage, { id: sidebar, message: reply });
+    await vi.waitFor(() => expect(recorded()).toBe(moved), 10_000);
+    rejectRevision(folder, me(), revisionId);
+  });
+
+  it('v8: the system told of the change after all: it is shown once, not twice', async () => {
+    asBen(() => say('Told of.', 'horn'));
+    const from = notes.length;
+    for (const file of filesOfComputers(folder)) systemTells(file);
+    await vi.waitFor(() => expect(openBodies()).toContain('Told of.'), 10_000);
+    const lists = () =>
+      postedTo(sidebar, from).filter(({ type }) => type === 'sidebar.snapshot').length;
+    const once = lists();
+    expect(await refresh()).toMatchObject({ short: 'Nothing new' });
+    expect(lists()).toBe(once);
+  });
+
+  it('v9: by itself when the window comes to the front, said quietly; nothing found, nothing said', async () => {
+    asBen(() => say('While you were away.', 'horn'));
+    const from = notes.length;
+    services.inFront.set(true);
+    await vi.waitFor(() => expect(said(from)).toHaveLength(1), 10_000);
+    expect(said(from)[0]).toMatchObject({ isLooking: false, short: '1 new comment' });
+    expect(openBodies()).toContain('While you were away.');
+    services.inFront.set(false);
+    const later = notes.length;
+    services.inFront.set(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    services.inFront.set(false);
+    expect(said(later)).toEqual([]);
+    expect(postedTo(sidebar, later)).toEqual([]);
+  });
+
+  it('v10: a look that finds nothing asks once for each file, in no way that holds the window up', async () => {
+    const calls = watchFileCalls(folder);
+    try {
+      services.inFront.set(true);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      services.inFront.set(false);
+      const asked = calls.taken();
+      expect(asked.filter(({ isBlocking }) => isBlocking)).toEqual([]);
+      const lists = asked.filter(({ what }) => what === 'readdir').map(({ file }) => file);
+      expect(lists.sort()).toEqual(['palimtex/history', 'palimtex/history/users']);
+      expect(new Set(asked.map(({ what }) => what))).toEqual(new Set(['readdir', 'stat']));
+      const each = new Map<string, number>();
+      for (const { file, what } of asked)
+        if (what === 'stat') each.set(file, (each.get(file) ?? 0) + 1);
+      // The file that is open is asked for once more, by the window's own documents.
+      expect(each.get('main.tex')).toBe(2);
+      each.delete('main.tex');
+      expect(new Set(each.values())).toEqual(new Set([1]));
+      expect([...each.keys()].filter((file) => /\.pdf$/.test(file))).toEqual([]);
+    } finally {
+      calls.restore();
+    }
+  });
+
+  it('v11: a comment cut short on its way, then whole; an older copy that came back', async () => {
+    asBen(() => say('Half of it.', 'horn'));
+    const file = filesOfComputers(folder).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('Half of it.'),
+    )!;
+    const whole = fs.readFileSync(file);
+    fs.writeFileSync(file, whole.subarray(0, whole.length - 40));
+    expect(await refresh()).toMatchObject({
+      short: 'Still arriving',
+      full: 'The history of this paper is still arriving on this computer.',
+    });
+    fs.writeFileSync(file, whole);
+    expect(await refresh()).toMatchObject({ short: '1 new comment' });
+    expect(openBodies()).toContain('Half of it.');
+
+    const lines = whole.toString('utf8').trimEnd().split('\n');
+    fs.writeFileSync(file, `${lines.slice(0, -1).join('\n')}\n`);
+    expect(await refresh()).toMatchObject({ short: 'Some comments may be missing' });
+    expect(openBodies()).not.toContain('Half of it.');
+    fs.writeFileSync(file, whole);
+    await refresh();
+    expect(openBodies()).toContain('Half of it.');
+  });
+
+  it('v12: a picture that comes after its comment is shown once it is there', async () => {
+    const picture = { data: makePng({ width: 12, height: 8 }), name: 'horn.png' };
+    asBen(() =>
+      createComment(folder, ben, {
+        body: 'As here.',
+        anchor: wordsAt('horn'),
+        pictures: [picture],
+      }),
+    );
+    const dir = path.join(folder, 'palimtex', 'attachments');
+    const [name] = fs.readdirSync(dir);
+    const away = path.join(root, name!);
+    fs.renameSync(path.join(dir, name!), away);
+    await refresh();
+    const shown = () => cards().openComments.find(({ body }) => body === 'As here.')!.attached![0]!;
+    expect(shown().file).toBeUndefined();
+    fs.renameSync(away, path.join(dir, name!));
+    expect(await refresh()).toMatchObject({ short: '1 picture arrived' });
+    await vi.waitFor(() => expect(shown().file).toBeDefined(), 10_000);
+  });
+
+  it('v13: Ben takes the name that is used here: the person is told, once', async () => {
+    const told = () => messages.filter(({ message }) => /Choose|another computer/.test(message));
+    const before = told().length;
+    // He had not seen this computer's part of the history when he took it.
+    const [mine, his] = [filesOfComputers(folder), path.join(root, 'aside')];
+    fs.mkdirSync(his, { recursive: true });
+    const isMine = (file: string) => fs.readFileSync(file, 'utf8').includes('My own point.');
+    const own = mine.find(isMine)!;
+    fs.renameSync(own, path.join(his, path.basename(own)));
+    asBen(() => {
+      setDisplayName('Ann');
+      createComment(
+        folder,
+        { kind: 'human', name: 'Ann' },
+        { body: 'From another Ann.', anchor: wordsAt('horn') },
+      );
+    });
+    fs.renameSync(path.join(his, path.basename(own)), own);
+    expect((await refresh()).full).toMatch(/1 new comment from Ann \([a-z0-9]{4}\)\./);
+    await vi.waitFor(() => expect(told()).toHaveLength(before + 1), 10_000);
+    asBen(() =>
+      createComment(
+        folder,
+        { kind: 'human', name: 'Ann' },
+        { body: 'Another one.', anchor: wordsAt('horn') },
+      ),
+    );
+    await refresh();
+    expect(told()).toHaveLength(before + 1);
+  });
+
+  it('v14: what is shown after a refresh is what opening the paper afresh would show', async () => {
+    const files = () => filesOfComputers(folder);
+    const his = files().find((file) => fs.readFileSync(file, 'utf8').includes('Which lamp?'))!;
+    const steps: Array<() => void> = [
+      () => asBen(() => void say('Step one.', 'horn')),
+      () => fs.copyFileSync(his, his.replace('.jsonl', ' (conflicted copy).jsonl')),
+      () => fs.truncateSync(his, fs.statSync(his).size - 25),
+      () => fs.copyFileSync(his.replace('.jsonl', ' (conflicted copy).jsonl'), his),
+      () => fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('horn', 'old horn')),
+      () => {
+        const lines = fs.readFileSync(his, 'utf8').split('\n');
+        fs.writeFileSync(`${his}.part`, `${lines.slice(0, 3).join('\n')}\n`);
+        fs.renameSync(`${his}.part`, his);
+      },
+      () => fs.rmSync(his.replace('.jsonl', ' (conflicted copy).jsonl')),
+      () => asBen(() => void say('After an older copy.', 'horn')),
+    ];
+    for (const step of steps) {
+      step();
+      await refresh();
+      const log = readEvents(folder);
+      // Opening it checks what is in the history against the files, as a look does unrecorded.
+      const { state } = stateAsFilesAre(folder, log);
+      const afresh = buildSidebarSnapshot(folder, {
+        ...{ log, state },
+        includeVerify: false,
+        sections: true,
+        me: me().name,
+      });
+      const plain = (snapshot: SidebarSnapshot) =>
+        JSON.parse(JSON.stringify({ ...snapshot, verifyReport: null })) as unknown;
+      expect(plain(cards())).toEqual(plain(afresh));
+    }
+  }, 60_000);
+});

@@ -30,6 +30,7 @@ import {
   isExact,
   isMissing,
   isStill,
+  isUntouched,
   isWrittenLate,
   onceAllWritten,
   onceAnswered,
@@ -978,6 +979,25 @@ export class DocumentRegistry {
     this.watchers.delete(key);
     clearTimeout(this.reloadTimers.get(key));
     this.reloadTimers.delete(key);
+  }
+
+  /**
+   * Asks for the date of each open file, and takes what another program wrote as its watcher
+   * would have it taken: where nothing is unsaved (KF D130). The files whose text here is another
+   * now; one that does not answer is asked again the next time.
+   */
+  async lookAtFiles(): Promise<string[]> {
+    const looks = this.all.map(async (doc) => {
+      const isAsSeen = await isUntouched(doc.fileName, doc.file).then(
+        (same) => same && !doc.isMissing,
+        (error: unknown) => !isMissing(error) || doc.isMissing,
+      );
+      if (isAsSeen || doc.saving > 0) return [];
+      const before = doc.getText();
+      await this.reloadIfChanged(doc);
+      return doc.getText() === before ? [] : [doc.fileName];
+    });
+    return (await Promise.all(looks)).flat();
   }
 
   /**
