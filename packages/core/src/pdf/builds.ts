@@ -1,5 +1,12 @@
 import * as path from 'node:path';
-import { type MergedFrom, type ProjectedState, projectState, readEvents } from '../events/index.js';
+import {
+  type MergedFrom,
+  type ProjectedState,
+  idKindOf,
+  idNumberOf,
+  projectState,
+  readEvents,
+} from '../events/index.js';
 import type { BuildInputEntry } from '../snapshots/index.js';
 import { toPosix } from '../util/paths.js';
 
@@ -127,6 +134,21 @@ export interface ListPdfBuildsFilter {
   projectId?: string;
   rootTex?: string;
   buildType?: PdfBuildType;
+}
+
+/** The number a build's files are stored under: the one it was made with (`events/twice.ts`). */
+export const storedNumberOf = ({ artifacts }: Pick<PdfBuildRecord, 'artifacts'>): string =>
+  path.posix.basename(path.posix.dirname(toPosix(artifacts.manifestRelPath)));
+
+/** Whether its files are where a build's are: two PDFs can have had one number, and one folder. */
+export function isStoredUnderItsNumber(
+  build: Pick<PdfBuildRecord, 'artifacts' | 'buildId'>,
+): boolean {
+  const stored = storedNumberOf(build);
+  return (
+    stored === build.buildId ||
+    (idKindOf(stored) === 'build' && idNumberOf(stored) === idNumberOf(build.buildId))
+  );
 }
 
 /** A project-relative POSIX path without a leading ./ */

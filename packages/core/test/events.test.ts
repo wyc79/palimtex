@@ -19,12 +19,14 @@ import {
   pdfBuildStreamKey,
   projectState,
   readEvents,
+  sanitizeActorSlug,
   thisProgram,
   transact,
   verifyChain,
   verifyProject,
 } from '@palimtex/core';
 import { mendHistoryFile, putAsideFromHistory } from '../src/events/history-files.js';
+import { MINUTE, person, writesWith } from './support/history.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -83,10 +85,11 @@ describe('event log, locking, and state projector', () => {
       { type: 'future.custom_event', payload: { x: 1 } },
     ]);
 
-    const { events, truncatedTail } = readEvents(root);
+    const log = readEvents(root);
+    const { events, truncatedTail } = log;
     expect(truncatedTail).toBe(false);
     expect(events).toHaveLength(4);
-    expect(verifyChain(events)).toEqual({ ok: true });
+    expect(verifyChain(log)).toEqual({ ok: true });
 
     const state = projectState(events);
     expect(state.initialized).toBe(true);
@@ -102,7 +105,8 @@ describe('event log, locking, and state projector', () => {
     const tampered = events.map((e, idx) =>
       idx === 1 ? { ...e, payload: { ...e.payload, name: 'tampered' } } : e,
     );
-    expect(verifyChain(tampered)).toEqual({ ok: false, badSeq: 2 });
+    const files = [{ name: 'events.jsonl', entries: tampered }];
+    expect(verifyChain({ files })).toEqual({ ok: false, badSeq: 2 });
   });
 
   it('replays schema-1 events with empty version-aware history state', () => {
@@ -360,11 +364,12 @@ describe('event log, locking, and state projector', () => {
 
     await Promise.all([runWorker('w1'), runWorker('w2'), runWorker('w3'), runWorker('w4')]);
 
-    const { events, truncatedTail } = readEvents(root);
+    const log = readEvents(root);
+    const { events, truncatedTail } = log;
     expect(truncatedTail).toBe(false);
     expect(events).toHaveLength(100);
     expect(events.map((e) => e.seq)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
-    expect(verifyChain(events)).toEqual({ ok: true });
+    expect(verifyChain(log)).toEqual({ ok: true });
   }, 15_000);
 
   it('replays 2,000 events in under 50 ms', () => {
@@ -447,86 +452,27 @@ describe('event log, locking, and state projector', () => {
       path.join(dir, 'palimtex', 'history', 'users', 'human-alice (1).jsonl'),
     );
 
-    const { events, truncatedTail } = readEvents(dir);
+    const log = readEvents(dir);
+    const { events, truncatedTail } = log;
     expect(truncatedTail).toBe(false);
     expect(events).toHaveLength(2);
-    expect(verifyChain(events)).toEqual({ ok: true });
+    expect(verifyChain(log)).toEqual({ ok: true });
     const projected = projectState(events);
     expect(projected.comments.size).toBe(2);
   });
 });
 
 describe('the order of a history kept in several files, when a clock was wrong', () => {
-  const START = Date.parse('2026-06-01T10:00:00.000Z');
-  const MINUTE = 60_000;
   const YEAR = 365 * 24 * 60 * MINUTE;
-  const person = (name: string): EventActor => ({ kind: 'human', name });
   const [ann, ben, cara] = ['ann', 'ben', 'cara'].map(person) as [
     EventActor,
     EventActor,
     EventActor,
   ];
 
-  /** An entry written when the writer's clock says `clock` minutes past ten. */
-  function writes(root: string, clock: number, actor: EventActor) {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(START + clock * MINUTE);
-    const put = (type: string, payload: Record<string, unknown>) =>
-      void transact(root, actor, () => [{ type, payload }], { historyMode: 'per-user' });
-    return {
-      put,
-      comment: () => {
-        let commentId = '';
-        const at = new Date().toISOString();
-        transact(
-          root,
-          actor,
-          (state) => {
-            commentId = nextId(state, 'comment');
-            const comment = {
-              ...{ commentId, body: `Comment ${commentId}`, author: actor, status: 'open' },
-              ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
-              anchor: { anchorId: nextId(state, 'anchor'), historical: {}, current: {} },
-              ...{ createdAt: at, updatedAt: at },
-            };
-            return [{ type: 'comment.created', payload: { comment } }];
-          },
-          { historyMode: 'per-user' },
-        );
-        return commentId;
-      },
-      suggestion: (commentIds: string[] = []) => {
-        let revisionId = '';
-        const at = new Date().toISOString();
-        transact(
-          root,
-          actor,
-          (state) => {
-            const batchId = nextId(state, 'batch');
-            revisionId = nextId(state, 'revision');
-            const batch = { batchId, name: batchId, status: 'open', revisionIds: [revisionId] };
-            const revision = {
-              ...{ revisionId, batchId, commentIds, status: 'pending', explanation: revisionId },
-              ...{ createdAt: at, updatedAt: at },
-            };
-            return [
-              { type: 'batch.created', payload: { batch } },
-              { type: 'revision.proposed', payload: { revision } },
-            ];
-          },
-          { historyMode: 'per-user' },
-        );
-        return revisionId;
-      },
-      reply: (commentId: string) =>
-        put('comment.replied', { commentId, reply: { replyId: `REP-${commentId}-${clock}` } }),
-      resolve: (commentId: string) =>
-        put('comment.status_changed', { commentId, status: 'resolved' }),
-      reopen: (commentId: string) => put('comment.reopened', { commentId }),
-      accept: (revisionId: string) => put('revision.accepted', { revisionId }),
-      conflict: (revisionId: string) => put('revision.conflicted', { revisionId }),
-    };
-  }
+  const writes = writesWith((root, actor, work) =>
+    transact(root, actor, work, { historyMode: 'per-user' }),
+  );
 
   /** The order by each entry's time alone, as versions before this one read. */
   const byTime = (events: readonly PalimtexEvent[]) =>
@@ -676,11 +622,16 @@ describe('the order of a history kept in several files, when a clock was wrong',
               if (suggestion) write[what](suggestion);
             } else write[what](comment);
           });
-          const { events } = readEvents(root);
+          const log = readEvents(root);
+          const { events } = log;
           const old = byTime(events);
           expect(notShown(events)).toEqual([]);
+          expect(verifyChain(log)).toEqual({ ok: true });
           // Each file's entries are in the order they were written.
-          expect(verifyChain(events)).toEqual({ ok: true });
+          for (const streamId of [ann, ben, cara].map(sanitizeActorSlug)) {
+            const numbers = events.filter((e) => e.streamId === streamId).map(({ seq }) => seq);
+            expect(numbers).toEqual(numbers.map((_seq, index) => index + 1));
+          }
           if (name === 'right') expect(events.map((e) => e.hash)).toEqual(old.map((e) => e.hash));
           fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
         }),
@@ -816,8 +767,9 @@ describe('a history file cut short: its whole lines are read, and the next entry
   const write = (root: string, name: string) =>
     transact(root, WRITER, () => [{ type: 'round.started', payload: { roundId: name } }]);
   const namesRead = (root: string) => {
-    const { events, truncatedTail } = readEvents(root);
-    expect(verifyChain(events)).toEqual({ ok: true });
+    const log = readEvents(root);
+    const { events, truncatedTail } = log;
+    expect(verifyChain(log)).toEqual({ ok: true });
     expect(truncatedTail).toBe(false);
     return events.map(({ payload }) => payload.roundId);
   };

@@ -7,9 +7,10 @@ import {
   type PalimtexEvent,
   computeEventHash,
   historyDir,
+  isConflictCopy,
   parseJsonlEventsFile,
 } from './index.js';
-import { inOrder } from './order.js';
+import { byFile, inOrder } from './order.js';
 
 export interface HistoryCheck {
   /** Why something it says may be missing; empty when it is all there. */
@@ -45,8 +46,8 @@ function madeBy({ type, payload }: PalimtexEvent): unknown {
 }
 
 /**
- * Files in the history folder that `readEvents` does not read: an entry of a conflict copy
- * (`events (1).jsonl`) is taken as one more; a part that is named but not there is a problem.
+ * Files in the history folder that `readEvents` does not read, under a name or in a state it does
+ * not know: an entry of one is taken as one more; a part that is named but not there is a problem.
  */
 function besides(root: string, files: readonly HistoryFile[], isPerPerson: boolean) {
   const problems: HistoryCheck['problems'] = [];
@@ -132,9 +133,12 @@ export function checkHistory(
   const found = [...once.values()];
   if (isOneLine) return { problems: found, aside: [] };
 
-  // The main line of each stream is the one that ends in its last entry.
+  // The main line of each stream is the one that ends in its last entry, not in a copy's.
   const last = new Map<string | undefined, PalimtexEvent>();
-  for (const entry of files.flatMap((file) => file.entries)) last.set(entry.streamId, entry);
+  const own = files.filter((file) => !isConflictCopy(file));
+  for (const file of [...files.filter(isConflictCopy), ...own]) {
+    for (const entry of file.entries) last.set(entry.streamId, entry);
+  }
   const onMain = new Set<string>();
   for (const end of last.values()) {
     for (
@@ -152,6 +156,6 @@ export function checkHistory(
   return {
     problems: found,
     aside: [...entries.values()].filter((entry) => !onMain.has(entry.hash)),
-    main: inOrder(main),
+    main: inOrder(byFile(main)),
   };
 }

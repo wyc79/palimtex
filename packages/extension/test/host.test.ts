@@ -132,6 +132,31 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(seen.map((e) => e.actor.name).sort()).toEqual(['alice', 'bob']);
   });
 
+  it('tails an entry in a conflict copy that has the number of one it has seen', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tail-copy-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n', 'utf8');
+    initProject(dir);
+    const start = (name: string) =>
+      transact(dir, { kind: 'human', name: 'alice' }, () => [
+        { type: 'round.started', payload: { roundId: 'R001', name } },
+      ]);
+    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    start('Theirs');
+    fs.renameSync(history, path.join(dir, 'there'));
+    start('Mine');
+    const tailer = new EventLogTailer(dir, () => undefined);
+    expect([...tailer.start().rounds.values()].map(({ name }) => name)).toEqual(['Mine']);
+    fs.renameSync(path.join(dir, 'there'), history.replace('.jsonl', ' (1).jsonl'));
+    const taken = tailer.takeNew();
+    tailer.dispose();
+    expect(taken!.newEvents.map(({ payload }) => payload.name)).toEqual(['Theirs']);
+    expect([...taken!.state.rounds.values()].map(({ name }) => name).sort()).toEqual([
+      'Mine',
+      'Theirs',
+    ]);
+  });
+
   it('builds ordered manuscript outline across main.tex and all 6 sections', () => {
     const dir = copyBasicPaper();
     const outline = buildManuscriptOutline(dir);

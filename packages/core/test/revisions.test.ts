@@ -356,7 +356,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(deleted.status).toBe('deleted');
     expect(detectOverlappingComments([deleted, c2])).toHaveLength(0);
     expect(() => editComment(dir, human, c.commentId, 'Nope')).toThrowError(ReviewError);
-    expect(verifyChain(readEvents(dir).events).ok).toBe(true);
+    expect(verifyChain(readEvents(dir)).ok).toBe(true);
   });
 
   it('atomically supersedes multiple active revisions into one consolidated revision without conflicts', () => {
@@ -413,7 +413,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(after.revisions.get(r2)?.status).toBe('superseded');
     expect(after.revisions.get(consolidated.revisions[0]!.revisionId)?.status).toBe('pending');
     expect(detectRevisionConflicts([...after.revisions.values()])).toHaveLength(0);
-    expect(verifyChain(readEvents(dir).events).ok).toBe(true);
+    expect(verifyChain(readEvents(dir)).ok).toBe(true);
   });
 });
 
