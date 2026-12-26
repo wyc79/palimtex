@@ -1,0 +1,210 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        caretIn,
+        deliver,
+        drawn,
+        editor,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        store,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Suggesting at the edges of formatted words, where the file has no words, and when a change
+      // cannot be read as suggestions (KF D133). Real keys. Invented content only.
+      await wait(300);
+      const TEXT = [
+        'The slow \\textbf{kettle} boiled over.',
+        '',
+        'Every station was \\emph{timed twice}.',
+        '',
+      ].join('\n');
+      const PLAIN = 'The slow kettle boiled over. / Every station was timed twice.';
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const stored = (relPath) =>
+        activeOn(relPath).flatMap((rev) =>
+          rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`),
+        );
+      const isStored = (relPath, expected, when) =>
+        check(
+          visible(stored(relPath)) === visible(expected),
+          `${when}, stored: ${visible(stored(relPath))}, not ${visible(expected)}`,
+        );
+      /** The paper with everything suggested accepted. */
+      const accepted = (relPath) =>
+        activeOn(relPath)
+          .flatMap((rev) => rev.sourceOps)
+          .sort((a, b) => b.from - a.from)
+          .reduce((all, op) => all.slice(0, op.from) + op.replacement + all.slice(op.to), TEXT);
+
+      scenario(
+        'KF-D133 v76: Enter, plain words and a strike at the edge of a bold word keep its braces',
+        async () => {
+          for (const [name, act, paper] of [
+            [
+              'enter',
+              async () => pressKey('Enter'),
+              TEXT.replace('kettle} boiled', 'kettle}\n\n boiled'),
+            ],
+            [
+              'plain',
+              async () => {
+                await press('b');
+                await type(' pot');
+              },
+              TEXT.replace('kettle}', 'kettle} pot'),
+            ],
+          ]) {
+            const relPath = `d133-v76-${name}.tex`;
+            await loadDoc(relPath, TEXT);
+            await caretIn('kettle', 'kettle'.length);
+            await act();
+            await settleHost();
+            check(accepted(relPath) === paper, `${name}: ${visible(accepted(relPath))}`);
+            const shown = drawn();
+            await press('z');
+            await settleHost();
+            isDrawn(PLAIN, `⌘Z after ${name}`);
+            await press('y');
+            isDrawn(shown, `⌘Y after ${name}`);
+            await settleHost();
+            check(accepted(relPath) === paper, `${name}, ⌘Y: ${visible(accepted(relPath))}`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D133 v77: a word typed over the first of two italic ones is stored once after ⌘Z and ⌘Y, and when an agent’s suggestion comes in first',
+        async () => {
+          await loadDoc('d133-v77.tex', TEXT);
+          await select('timed');
+          await type('seen');
+          await press('z');
+          await press('y');
+          const typed = PLAIN.replace('timed', '[-timed-]{+seen+}');
+          isDrawn(typed, '⌘Y');
+          await settleHost();
+          isStored('d133-v77.tex', ['timed > seen'], '⌘Y');
+          await press('z');
+          await settleHost();
+          isStored('d133-v77.tex', [], '⌘Z');
+          await select('timed');
+          await type('seen');
+          await suggestedByAgent(['slow', 'old']);
+          isDrawn(typed.replace('slow', '[-slow-]{+old+}'), 'the agent’s came in');
+          await settleHost();
+          isStored('d133-v77.tex', ['slow > old', 'timed > seen'], 'the agent’s came in');
+        },
+      );
+
+      scenario(
+        'KF-D133 v78: a list begun at the end of the paper, and all of it typed over, are stored, and Suggesting goes on',
+        async () => {
+          await loadDoc('d133-v78-list.tex', TEXT);
+          await caretIn('.', 1, editor().lastElementChild);
+          await pressKey('Enter');
+          await type('- an item');
+          await settleHost();
+          const list = accepted('d133-v78-list.tex');
+          check(
+            /twice\}\.\s+\\begin\{itemize\}\s*\\item an item\s*\\end\{itemize\}/.test(list),
+            visible(list),
+          );
+          await caretIn('boiled', 'boiled'.length);
+          await type(' all');
+          await settleHost();
+          check(
+            accepted('d133-v78-list.tex').includes('boiled all over'),
+            'the next is not stored',
+          );
+          for (let i = 0; i < 6 && drawn() !== PLAIN; i++) await press('z');
+          isDrawn(PLAIN, '⌘Z until nothing is left');
+
+          await loadDoc('d133-v78-all.tex', TEXT);
+          await caretIn('slow', 1);
+          await press('a');
+          await type('New.');
+          await settleHost();
+          check(
+            accepted('d133-v78-all.tex').trim() === 'New.',
+            visible(accepted('d133-v78-all.tex')),
+          );
+          for (let i = 0; i < 4 && drawn() !== PLAIN; i++) await press('z');
+          isDrawn(PLAIN, '⌘Z after typing over all of it');
+          await settleHost();
+          isStored('d133-v78-all.tex', [], '⌘Z');
+        },
+      );
+
+      scenario(
+        'KF-D133 v81: a change that cannot be made a suggestion is said, stays on the page, and is stored or taken off later',
+        async () => {
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          const said = () => getComputedStyle(banner).display !== 'none' && banner.textContent;
+          const real = String.prototype.replaceAll;
+          // Something in PalimTeX fails while it reads what was typed.
+          const failing = async (act) => {
+            String.prototype.replaceAll = () => {
+              throw new Error('Made up for this scenario');
+            };
+            try {
+              await act();
+            } finally {
+              String.prototype.replaceAll = real;
+            }
+          };
+          await loadDoc('d133-v81.tex', TEXT);
+          await caretIn('boiled', 'boiled'.length);
+          await failing(async () => {
+            await type(' all');
+            await wait(1200);
+            // What the host says meanwhile does not wipe it.
+            deliver({ type: 'state.update', comments: [], revisions: [...store.values()] });
+            await wait(200);
+          });
+          check(editor().textContent.includes('boiled all over'), `gone: ${drawn()}`);
+          check(/could not be made a suggestion/.test(said()), `said: ${said()}`);
+          await type(' day');
+          await settleHost();
+          isStored('d133-v81.tex', [' >  all day'], 'once it can be read');
+          check(!said(), `still said: ${said()}`);
+          await failing(async () => type(' long'));
+          check(/could not be made a suggestion/.test(said()), 'not said the second time');
+          await press('z');
+          isDrawn(PLAIN.replace('boiled', 'boiled{+ all day+}'), '⌘Z takes it off');
+          check(!said(), `still said after ⌘Z: ${said()}`);
+          await press('z');
+          isDrawn(PLAIN, '⌘Z again');
+          await settleHost();
+          isStored('d133-v81.tex', [], 'at the end');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

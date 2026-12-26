@@ -1,10 +1,10 @@
-import { diffWordsWithSpace } from 'diff';
 import {
   type SourceOp,
   findAllOccurrences,
   locateTextAnchor,
   mapThroughOps,
 } from '../source/ops.js';
+import { wordChanges } from '../source/edit-history.js';
 import { partition } from '../source/partition.js';
 import { BYTE_ORDER_MARK, comparableLetters, withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
@@ -561,22 +561,11 @@ export function carryAnchor(
 /** A replacement as the words that differ, so what stays the same in it keeps its place. */
 function changedWords(op: SourceOp): Array<Pick<SourceOp, 'from' | 'to' | 'replacement'>> {
   if (!op.expectedOriginal || !op.replacement) return [op];
-  const changes: Array<{ from: number; to: number; replacement: string }> = [];
-  let at = op.from;
-  let open = false;
-  for (const part of diffWordsWithSpace(op.expectedOriginal, op.replacement)) {
-    if (!part.added && !part.removed) {
-      at += part.value.length;
-      open = false;
-      continue;
-    }
-    if (!open) changes.push({ from: at, to: at, replacement: '' });
-    open = true;
-    const change = changes.at(-1)!;
-    if (part.removed) change.to = at += part.value.length;
-    else change.replacement += part.value;
-  }
-  return changes;
+  return wordChanges(op.expectedOriginal, op.replacement).map(({ from, removed, inserted }) => ({
+    from: op.from + from,
+    to: op.from + from + removed.length,
+    replacement: inserted,
+  }));
 }
 
 /** `from..to` without the white space at its ends. */

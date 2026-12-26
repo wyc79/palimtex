@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        answer,
+        activeOn,
+        backspace,
+        caretIn,
+        changeSaved,
+        changeText,
+        deliver,
+        drawn,
+        loadDoc,
+        press,
+        reload,
+        select,
+        settleHost,
+        suggestedByAgent,
+        takeSyncs,
+        text,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // What the host stores of what is suggested, through saves, while the file changes and beside
+      // an agent's suggestions, and what it hears of ⌘Z (KF D133). Real keys. Invented content only.
+      await wait(300);
+      const PLAIN =
+        'The first layout cut the wait in half. / Each station was timed over one week.';
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const words = (rev) => rev.sourceOps.map((op) => op.replacement).join(' | ');
+      const stored = (relPath) => activeOn(relPath).map(words);
+
+      scenario(
+        'KF-D133 v59: the host hears that ⌘Z took a suggestion back, not of one deleted by hand',
+        async () => {
+          await loadDoc('d133-v59.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('now ');
+          await settleHost();
+          const [undone] = activeOn('d133-v59.tex');
+          await press('z');
+          await settleHost();
+          check(undone.status === 'rejected' && undone.takenBack, `undone: ${undone.takenBack}`);
+          await caretIn('layout cut', 'layout '.length);
+          await type('so');
+          await settleHost();
+          const [deleted] = activeOn('d133-v59.tex');
+          await backspace(2);
+          await settleHost();
+          check(deleted.status === 'rejected' && !deleted.takenBack, 'deleted, said to be undone');
+          isDrawn(PLAIN, 'at the end');
+        },
+      );
+
+      scenario('KF-D133 v66: ⌘Z in Suggesting goes back through saves', async () => {
+        await loadDoc('d133-v66.tex', text);
+        // The text is sent again as it is each time the file is saved.
+        const save = () => changeText((all) => all);
+        await select('layout');
+        await type('design');
+        await save();
+        await settleHost();
+        await save();
+        await select('timed');
+        await type('watched');
+        await save();
+        const one = PLAIN.replace('layout', '[-layout-]{+design+}');
+        const both = one.replace('timed', '[-timed-]{+watched+}');
+        isDrawn(both, 'saved with the last word just typed');
+        await press('z');
+        isDrawn(one, '⌘Z');
+        await save();
+        await press('z');
+        isDrawn(PLAIN, '⌘Z after another save');
+        await save();
+        await press('y');
+        await press('y');
+        isDrawn(both, '⌘Y twice');
+        await settleHost();
+        check(stored('d133-v66.tex').join() === 'design,watched', stored('d133-v66.tex').join());
+      });
+
+      scenario(
+        'KF-D133 v79: words sent just as the file changes are stored by themselves, with nothing said',
+        async () => {
+          await loadDoc('d133-v79.tex', text);
+          await select('timed');
+          await type('watched');
+          await wait(1100);
+          // Sent, and by the time the host reads it the file has other words there and before.
+          const [sync] = takeSyncs();
+          changeSaved((all) => all.replace('The first', 'One').replace('timed', 'clocked'));
+          for (const msg of answer(sync)) deliver(msg);
+          await wait(100);
+          await reload();
+          await settleHost();
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(getComputedStyle(banner).display === 'none', `said: ${banner.textContent}`);
+          check(stored('d133-v79.tex').join() === 'watched', stored('d133-v79.tex').join());
+          const plain = PLAIN.replace('The first', 'One').replace('timed', 'clocked');
+          isDrawn(plain.replace('clocked', 'clocked{+watched+}'), 'at the end');
+          await press('z');
+          await settleHost();
+          isDrawn(plain, '⌘Z');
+          check(stored('d133-v79.tex').length === 0, stored('d133-v79.tex').join());
+        },
+      );
+
+      scenario(
+        'KF-D133 v80: an agent’s suggestion of the same words is not taken back with one’s own',
+        async () => {
+          await loadDoc('d133-v80.tex', text);
+          await select('timed');
+          await type('watched');
+          await settleHost();
+          const [mine] = activeOn('d133-v80.tex');
+          const agents = await suggestedByAgent(['timed', 'watched']);
+          await press('z');
+          await settleHost();
+          check(mine.status === 'rejected' && mine.takenBack, `one’s own: ${mine.status}`);
+          check(agents.status === 'pending', `the agent’s: ${agents.status}`);
+          isDrawn(PLAIN.replace('timed', '[-timed-]{+watched+}'), 'after ⌘Z');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

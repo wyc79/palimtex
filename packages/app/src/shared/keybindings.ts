@@ -21,6 +21,8 @@ export interface Keybinding {
   chord: string;
   when?: string;
   args?: unknown;
+  /** The menu shows it (see `APP_KEYBINDINGS`). */
+  inMenu?: boolean;
 }
 
 const MODIFIER_ORDER = ['ctrl', 'shift', 'alt', 'meta'] as const;
@@ -64,6 +66,12 @@ function pressedKey(press: KeyPress): string {
   const lower = press.key.toLowerCase();
   if (lower === '+') return 'plus';
   return KEY_NAMES[lower] ?? lower;
+}
+
+/** The letter a press types; where the alphabet is another one, the letter at that place. */
+export function pressedLetter(press: KeyPress): string {
+  const typed = press.key.toLowerCase();
+  return /^[a-z]$/.test(typed) ? typed : pressedKey(press);
 }
 
 export function chordOf(press: KeyPress): string {
@@ -148,14 +156,18 @@ export function chordAccelerator(chord: string, platform: NodeJS.Platform): stri
  * The app's own shortcuts, before the extension's (which win where their `when` holds). The left
  * side is ⇧⌘E, not ⌘B: ⌘B is Document View's bold, and as the left side's toggle it hid the list
  * whenever the list had focus, leaving no way to find a file (KF D54).
+ *
+ * `inMenu`: the menu shows it beside its command (main/menu.ts) and the window runs it. macOS
+ * gives the menu every press the page leaves, also of these: one pressed in a view, which can
+ * only pass it on, is the menu's there, or it would run twice (KF D133).
  */
-export const APP_KEYBINDINGS: readonly { key: string; command: string; when?: string }[] = [
-  { key: 'cmdorctrl+shift+e', command: 'workbench.action.toggleSidebarVisibility' },
-  { key: 'cmdorctrl+alt+b', command: 'workbench.action.toggleAuxiliaryBar' },
-  { key: 'cmdorctrl+l', command: 'palimtex.app.toggleAgent' },
-  { key: 'cmdorctrl+j', command: 'workbench.action.terminal.toggleTerminal' },
-  { key: 'cmdorctrl+f', command: 'actions.find' },
-  ...PAPER_VIEWS.map(({ key, command }) => ({ key, command })),
+export const APP_KEYBINDINGS: readonly Omit<Keybinding & { key: string }, 'chord'>[] = [
+  { key: 'cmdorctrl+shift+e', command: 'workbench.action.toggleSidebarVisibility', inMenu: true },
+  { key: 'cmdorctrl+alt+b', command: 'workbench.action.toggleAuxiliaryBar', inMenu: true },
+  { key: 'cmdorctrl+l', command: 'palimtex.app.toggleAgent', inMenu: true },
+  { key: 'cmdorctrl+j', command: 'workbench.action.terminal.toggleTerminal', inMenu: true },
+  { key: 'cmdorctrl+f', command: 'actions.find', inMenu: true },
+  ...PAPER_VIEWS.map(({ key, command }) => ({ key, command, inMenu: true })),
   // Typora's key for the same.
   {
     key: 'cmdorctrl+/',
@@ -172,5 +184,6 @@ export function appKeybindings(platform: NodeJS.Platform): Keybinding[] {
     command: binding.command,
     chord: normalizeChord(binding.key, platform),
     when: binding.when,
+    inMenu: binding.inMenu,
   }));
 }

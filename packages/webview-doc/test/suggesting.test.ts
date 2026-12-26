@@ -24,13 +24,12 @@ import {
   type CommittedDraftProposal,
   type SuggestSyncAction,
   SuggestSyncTracker,
+  SuggestedText,
   SuggestingController,
-  applyPendingInsertRange,
   buildSuggestionDecorations,
   createNativeEditingPlugins,
   createPalimtexInputRules,
   extractTrackedRuns,
-  hasStaleTrackChangesInDoc,
   hydrateInlineRevisionsIntoDoc,
   isDisplayEquationLatex,
   palimtexSchema,
@@ -858,12 +857,8 @@ describe('Seamless Track Changes & Suggesting coalescing', () => {
     state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, afterHere)));
     state = applySuggesting(state, state.tr.insertText(' i try '));
 
-    // Simulate IME/dictation compositionend inserting "to add something" with mark patching
-    const imeStart = state.selection.from;
-    state = state.apply(state.tr.insertText('to add something', imeStart));
-    const imeTr = applyPendingInsertRange(state, imeStart, imeStart + 'to add something'.length);
-    expect(imeTr).not.toBeNull();
-    state = state.apply(imeTr!);
+    // Words an input method or dictation put in, suggested when they are done.
+    state = applySuggesting(state, state.tr.insertText('to add something'));
 
     // Also verify patchRevisionIdsOnMarks keeps marks normalized
     const patchTr = patchRevisionIdsOnMarks(state, proj, 'a.tex', [rev]);
@@ -989,36 +984,50 @@ describe('Seamless Track Changes & Suggesting coalescing', () => {
     ]);
   });
 
-  it('detects stale green pending_insert marks and structural leftovers when revisions are cleared', () => {
-    const src = 'Clean sentence.\n';
-    const proj = projectLatexToDoc(src);
-    expect(hasStaleTrackChangesInDoc(proj.doc, proj, new Set())).toBe(false);
-
-    // Non-hydrated pending_insert with a DRAFT-* id when zero revisions are active
-    const baseState = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
-    const draftState = baseState.apply(baseState.tr.insertText('extra ', 1));
-    const markedTr = applyPendingInsertRange(draftState, 1, 7);
-    expect(markedTr).not.toBeNull();
-    const markedDoc = draftState.apply(markedTr!).doc;
-    expect(hasStaleTrackChangesInDoc(markedDoc, proj, new Set())).toBe(true);
-
-    // Explicitly stamped REV-OLD mark is stale whenever REV-OLD is absent from activeRelPathRevisionIds
-    const oldMark = palimtexSchema.marks.pending_insert.create({
-      revisionId: 'REV-OLD',
-      kind: 'insert',
+  it('draws the text anew without words and cuts whose suggestions are settled elsewhere', () => {
+    const source = 'Clean sentence.\n';
+    const at = 'Clean'.length;
+    const revision = (
+      id: string,
+      op: SourceOp,
+      status: Revision['status'] = 'pending',
+    ): Revision => ({
+      revisionId: id,
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [op],
+      assetOps: [],
+      status,
+      explanation: '',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: '2026-11-29T00:00:00.000Z',
+      updatedAt: '2026-11-29T00:00:00.000Z',
     });
-    const staleRevDoc = draftState.apply(draftState.tr.addMark(1, 7, oldMark)).doc;
-    expect(hasStaleTrackChangesInDoc(staleRevDoc, proj, new Set(['REV-OTHER']))).toBe(true);
-    expect(hasStaleTrackChangesInDoc(staleRevDoc, proj, new Set(['REV-OLD']))).toBe(false);
+    const words = makeOp(source, 'a.tex', 0, 0, 'extra ', 'insert');
+    const cut = makeOp(source, 'a.tex', at, at, '\n\n', 'paragraph_split');
+    const other = makeOp(source, 'a.tex', at, at, ' and other', 'insert');
+    const host = (...revisions: Revision[]) => ({ relPath: 'a.tex', source, revisions });
+    for (const op of [words, cut]) {
+      const text = new SuggestedText();
+      const shown = text.read(host(revision('REV-OLD', op)))!;
+      expect(shown.eq(projectLatexToDoc(source).doc)).toBe(false);
+      expect(text.read(host(revision('REV-OLD', op)), shown)).toBeUndefined();
+      const settled = revision('REV-OLD', op, 'rejected');
+      expect(text.read(host(settled), shown)?.eq(projectLatexToDoc(source).doc)).toBe(true);
+      const alone = new SuggestedText().read(host(revision('REV-OTHER', other)))!;
+      const again = new SuggestedText();
+      const both = again.read(host(revision('REV-OLD', op)))!;
+      const now = again.read(host(settled, revision('REV-OTHER', other)), both);
+      expect(now?.eq(alone)).toBe(true);
+    }
 
-    // Structural leftover with zero active revisions is also detected as stale
-    let splitState = baseState.apply(
-      baseState.tr.setSelection(TextSelection.create(baseState.doc, 6)),
-    );
-    safeEnterCommand(splitState, (tr) => {
-      splitState = splitState.apply(tr);
-    });
-    expect(hasStaleTrackChangesInDoc(splitState.doc, proj, new Set())).toBe(true);
+    // Words typed and not stored yet are no leftover: they stay.
+    const text = new SuggestedText();
+    let state = EditorState.create({ schema: palimtexSchema, doc: text.read(host())! });
+    state = applySuggesting(state, state.tr.insertText('extra ', 1));
+    expect(text.read(host(), state.doc)).toBeUndefined();
   });
 });
 

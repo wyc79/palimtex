@@ -411,6 +411,16 @@ select {
   color: var(--text-3);
 }
 
+/* Unsaved text behind the view shown, in words (KF D133). */
+.unsaved-behind {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .open-with {
   flex: none;
   display: flex;

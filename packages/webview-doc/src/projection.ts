@@ -35,6 +35,7 @@ export interface ProjectedBlockEntry {
 export const captionBlockId = (blockId: string): string => `${blockId}-cap`;
 
 export interface ProjectionResult {
+  source: string;
   doc: PMNode;
   blocks: Block[];
   entries: ProjectedBlockEntry[];
@@ -642,6 +643,75 @@ function originalWords(node: PMNode): string {
   return serializeInlineNodes(added ? node.type.create(node.attrs, kept) : node);
 }
 
+/** A document as a text with one character for every place in it. */
+export function placesOf(node: PMNode): string {
+  let out = '';
+  node.forEach((child) => {
+    out += child.isText ? child.text! : child.isLeaf ? '\ufffc' : `\ufffa${placesOf(child)}\ufffb`;
+  });
+  return out;
+}
+
+/** A block of the editable text, and the block of the file it came from. */
+export interface LiveBlock {
+  node: PMNode;
+  pos: number;
+  end: number;
+  /** None for a block put in here. */
+  entry: ProjectedBlockEntry | undefined;
+  /** 0, or which part of a block cut in parts with Enter; what is typed after it is one too. */
+  part: number;
+  /** Where the block's words go on in this part, in its serialized source. */
+  serFrom: number;
+}
+
+export function liveBlocks(proj: ProjectionResult, doc: PMNode): LiveBlock[] {
+  const blocks: LiveBlock[] = [];
+  const seen = new Set<string>();
+  doc.forEach((node, pos) => {
+    const id = String(node.attrs.blockId ?? '');
+    const entry = proj.entryById.get(id);
+    const last = blocks.at(-1);
+    const at = { node, pos, end: pos + node.nodeSize };
+    const isPart = node.type.name === 'paragraph' || node.type.name === 'heading';
+    if (last?.entry && isPart && (id === '' || entry === last.entry)) {
+      const serFrom = blockRuns(last).at(-1)?.serTo ?? 0;
+      blocks.push({ ...at, entry: last.entry, part: last.part + 1, serFrom });
+    } else {
+      blocks.push({ ...at, entry: seen.has(id) ? undefined : entry, part: 0, serFrom: 0 });
+    }
+    seen.add(id);
+  });
+  return blocks;
+}
+
+/** `next` with the blocks of `shown` in place of its own for each of the file's blocks `keeps` says. */
+export function withBlocksOf(
+  shown: PMNode,
+  next: PMNode,
+  proj: ProjectionResult,
+  keeps: (entry: ProjectedBlockEntry) => boolean,
+): PMNode {
+  const blocksOf = (doc: PMNode) => {
+    const byEntry = new Map<ProjectedBlockEntry | undefined, PMNode[]>();
+    let last: ProjectedBlockEntry | undefined;
+    for (const { node, entry } of liveBlocks(proj, doc)) {
+      last = entry ?? last;
+      byEntry.set(last, [...(byEntry.get(last) ?? []), node]);
+    }
+    return byEntry;
+  };
+  const [theirs, own] = [blocksOf(shown), blocksOf(next)];
+  const blocks = proj.entries.flatMap((entry) => (keeps(entry) ? theirs : own).get(entry) ?? []);
+  return blocks.length > 0 ? next.type.create(next.attrs, blocks) : next;
+}
+
+/** The runs of words of a live block, with their places in the source of the block it is of. */
+export function blockRuns({ node, part, serFrom }: LiveBlock): InlineRun[] {
+  if (part === 0) return inlineRuns(node);
+  return [{ node, at: 1, serFrom, serTo: serFrom + originalWords(node).length }];
+}
+
 /**
  * Serialize a single ProseMirror block node back into canonical LaTeX source (without trailing EOL).
  */
@@ -849,6 +919,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
 
   const doc = palimtexSchema.nodes.doc.create(null, nodes);
   return {
+    source,
     doc,
     blocks,
     entries,
@@ -926,7 +997,7 @@ export function givesBlock(
 }
 
 /** Whether two LaTeX snippets show the same words in the same formatting. */
-function sameWords(a: string, b: string): boolean {
+export function sameWords(a: string, b: string): boolean {
   const written = (latex: string) =>
     projectLatexToDoc(latex)
       .entries.map((entry) => entry.initialSerialized)

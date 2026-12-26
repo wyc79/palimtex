@@ -648,6 +648,56 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   }
 }
 
+/**
+ * Suggestions their author took back with undo (`takenBack`, KF D133): as if never made. Neither
+ * one nor what it replaced (typing goes on by replacing the suggestion so far) is in the state any
+ * more, so no reader of the review lists, counts or searches it; only the log keeps it, and its
+ * number, which is not given again. One that anybody decided on is not among `takenBack`, and a
+ * decision on an earlier version stands (`revision.superseded`); one another suggestion depends on
+ * stays in the state as rejected, with all it replaced.
+ */
+function forgetTakenBack(state: ProjectedState, takenBack: readonly string[]): void {
+  const replacedBy = (rev: Revision) => rev.decision?.supersededBy ?? [];
+  const gone = new Set(takenBack.filter((id) => state.revisions.has(id)));
+  for (let size = -1; size !== gone.size;) {
+    size = gone.size;
+    for (const rev of state.revisions.values())
+      if (replacedBy(rev).length > 0 && replacedBy(rev).every((id) => gone.has(id)))
+        gone.add(rev.revisionId);
+  }
+  /** One that stays keeps what it replaced and what replaced it. */
+  const keep = (id: string): void => {
+    if (!gone.delete(id)) return;
+    replacedBy(state.revisions.get(id)!).forEach(keep);
+    for (const rev of state.revisions.values())
+      if (replacedBy(rev).includes(id)) keep(rev.revisionId);
+  };
+  for (let size = -1; size !== gone.size;) {
+    size = gone.size;
+    for (const rev of state.revisions.values())
+      if (!gone.has(rev.revisionId)) rev.dependsOnRevisionIds.forEach(keep);
+  }
+
+  for (const id of gone) {
+    const rev = state.revisions.get(id)!;
+    state.revisions.delete(id);
+    const batch = state.batches.get(rev.batchId);
+    if (batch) {
+      batch.revisionIds = batch.revisionIds.filter((of) => of !== id);
+      if (batch.revisionIds.length === 0) state.batches.delete(batch.batchId);
+      else recomputeBatchStatus(state, batch.batchId);
+    }
+    for (const commentId of rev.commentIds) {
+      const comment = state.comments.get(commentId);
+      if (!comment) continue;
+      comment.linkedRevisionIds = comment.linkedRevisionIds.filter((of) => of !== id);
+      syncCommentStatusFromRevisions(state, comment, rev.updatedAt);
+    }
+    for (const request of state.agentRequests.values())
+      request.checks &&= request.checks.filter((of) => of !== id);
+  }
+}
+
 function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment, at: string): void {
   // One deleted stays deleted, whatever is decided on the suggestions answering it (KF D123).
   if (isClosedComment(comment) || comment.status === 'deleted') {
@@ -682,6 +732,14 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
 }
 
 type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
+
+/**
+ * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
+ * typing on, or taking it back, before that reached them changes nothing about it, nor does what
+ * their copy found in the file (KF D133).
+ */
+const isDecided = ({ decision }: Revision): boolean =>
+  decision !== undefined && decision.outcome !== 'superseded';
 
 const REDUCERS: Record<string, Reducer> = {
   'project.initialized': (state, event) => {
@@ -1154,6 +1212,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev) return;
+    if (event.payload.takenBack === true && isDecided(rev)) return;
     rev.status = 'rejected';
     rev.updatedAt = event.at;
     rev.decision = {
@@ -1174,14 +1233,16 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isDecided(rev)) return;
     rev.status = 'superseded';
     rev.updatedAt = event.at;
+    const supersededBy = stringsOf(event.payload.supersededByRevisionIds);
     rev.decision = {
       outcome: 'superseded',
       actor: event.actor,
       reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
       at: event.at,
+      ...(supersededBy.length > 0 ? { supersededBy } : {}),
     };
     recomputeBatchStatus(state, rev.batchId);
     for (const cid of rev.commentIds) {
@@ -1326,12 +1387,25 @@ export function createInitialState(): ProjectedState {
  */
 export function projectState(events: PalimtexEvent[]): ProjectedState {
   const state = createInitialState();
+  const takenBack = new Set<string>();
+  const decided = new Set<string>();
+  const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
   for (const event of events) {
     const reducer = REDUCERS[event.type];
     if (reducer) {
       reducer(state, event);
     }
+    if (decisions.has(event.type)) {
+      const { revisionId, takenBack: isTakenBack } = event.payload;
+      if (typeof revisionId === 'string')
+        (isTakenBack === true ? takenBack : decided).add(revisionId);
+    }
   }
+  if (takenBack.size > 0)
+    forgetTakenBack(
+      state,
+      [...takenBack].filter((id) => !decided.has(id)),
+    );
   return state;
 }
 

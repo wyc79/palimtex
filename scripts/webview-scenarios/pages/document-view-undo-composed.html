@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        answerAfter,
+        caretIn,
+        drawn,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        text,
+        visible,
+      } from './suggesting-host.js';
+
+      // Words from an input method in Suggesting (KF D133), composed as Chrome is told to by a
+      // real one. Invented content only.
+      await wait(300);
+      const PLAIN =
+        'The first layout cut the wait in half. / Each station was timed over one week.';
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const words = (rev) => rev.sourceOps.map((op) => op.replacement).join(' | ');
+      const stored = (relPath) => activeOn(relPath).map(words);
+
+      scenario(
+        'KF-D133 v60: words from an input method one after the other are suggested whole and in order, with a slow host',
+        async () => {
+          for (const delay of [20, 150, 300]) {
+            const relPath = `d133-v60-${delay}.tex`;
+            await loadDoc(relPath, text);
+            const stop = answerAfter(delay);
+            await caretIn('layout cut', 'layout'.length);
+            const all = [
+              ['shu', '\u4e66'],
+              ['ben', '\u672c'],
+              ['hao', '\u597d'],
+              ['kan', '\u770b'],
+            ];
+            for (const [i, [letters, word]] of all.entries()) {
+              // A pause as long as the one after which what is typed is sent.
+              if (i === 2) await wait(1000 + delay / 2);
+              await composeWord(letters, word, 35);
+            }
+            await wait(1500 + delay);
+            stop();
+            const put = all.map(([, word]) => word).join('');
+            isDrawn(PLAIN.replace('layout', `layout{+${put}+}`), `a host ${delay} ms late`);
+            check(stored(relPath).join('|') === put, `stored: ${visible(stored(relPath))}`);
+            for (let i = 0; i < 4 && drawn() !== PLAIN; i++) await press('z');
+            isDrawn(PLAIN, '⌘Z until nothing is left of it');
+            await settleHost();
+            check(stored(relPath).length === 0, `still stored: ${visible(stored(relPath))}`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D133 v62: a word from an input method typed over another strikes it',
+        async () => {
+          await loadDoc('d133-v62.tex', text);
+          await select('layout');
+          await composeWord('shu', '\u4e66', 35);
+          await settleHost();
+          isDrawn(PLAIN.replace('layout', '[-layout-]{+\u4e66+}'), 'once stored');
+          await press('z');
+          isDrawn(PLAIN, 'after ⌘Z');
+          await settleHost();
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

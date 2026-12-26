@@ -6,6 +6,7 @@
 import { Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from 'electron';
 import { commandLabel, type Contributions } from '../shared/contributions.js';
 import type { RecentPaper } from '../shared/protocol.js';
+import { APP_KEYBINDINGS } from '../shared/keybindings.js';
 import { PAPER_VIEWS } from '../shared/paper-views.js';
 
 export interface MenuActions {
@@ -51,8 +52,12 @@ export function buildApplicationMenu(
   const isMac = process.platform === 'darwin';
   const run = (command: string) => (_item: unknown, window: BaseWindow | undefined) =>
     actions.runCommand(window ?? undefined, command);
-  /** A workbench shortcut shown in the menu but handled by the workbench (so views keep theirs). */
-  const shown = (accelerator: string) => ({ accelerator, registerAccelerator: false });
+  /** A command with its workbench shortcut shown but handled by the workbench (so views keep theirs). */
+  const shown = (command: string) => ({
+    accelerator: APP_KEYBINDINGS.find((binding) => binding.command === command)!.key,
+    registerAccelerator: false,
+    click: run(command),
+  });
 
   const byId = new Map(
     (contributions?.commands ?? []).map((command) => [command.command, command]),
@@ -155,7 +160,7 @@ export function buildApplicationMenu(
         { role: 'paste' },
         { role: 'selectAll' },
         { type: 'separator' },
-        { label: 'Find', ...shown('CmdOrCtrl+F'), click: run('actions.find') },
+        { label: 'Find', ...shown('actions.find') },
       ],
     },
     {
@@ -174,29 +179,24 @@ export function buildApplicationMenu(
         { type: 'separator' },
         ...PAPER_VIEWS.map((view): MenuItemConstructorOptions => ({
           label: view.label,
-          ...shown(view.key.replace('cmdorctrl', 'CmdOrCtrl')),
-          click: run(view.command),
+          ...shown(view.command),
         })),
         { type: 'separator' },
         {
           label: 'Contents',
-          ...shown('CmdOrCtrl+Shift+E'),
-          click: run('workbench.action.toggleSidebarVisibility'),
+          ...shown('workbench.action.toggleSidebarVisibility'),
         },
         {
           label: 'Right Panel',
-          ...shown('CmdOrCtrl+Alt+B'),
-          click: run('workbench.action.toggleAuxiliaryBar'),
+          ...shown('workbench.action.toggleAuxiliaryBar'),
         },
         {
           label: 'Agent',
-          ...shown('CmdOrCtrl+L'),
-          click: run('palimtex.app.toggleAgent'),
+          ...shown('palimtex.app.toggleAgent'),
         },
         {
           label: 'Terminal',
-          ...shown('CmdOrCtrl+J'),
-          click: run('workbench.action.terminal.toggleTerminal'),
+          ...shown('workbench.action.terminal.toggleTerminal'),
         },
         {
           label: 'Output',

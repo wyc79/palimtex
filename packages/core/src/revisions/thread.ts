@@ -158,7 +158,9 @@ export function buildCommentThreads(
     } else if (event.type === 'revision.proposed') {
       const raw = p.revision as Revision | undefined;
       if (!raw) continue;
-      const revision = state.revisions.get(raw.revisionId) ?? raw;
+      const revision = state.revisions.get(raw.revisionId);
+      // Taken back by whoever made it: as if never made (KF D133).
+      if (!revision) continue;
       const batch: RevisionBatch | undefined = state.batches.get(raw.batchId);
       revisionComments.set(raw.revisionId, raw.commentIds ?? []);
       for (const commentId of raw.commentIds ?? []) {

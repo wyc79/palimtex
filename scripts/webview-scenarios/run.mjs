@@ -24,6 +24,9 @@ const dist = path.join(repoRoot, 'packages', 'extension', 'dist');
 const appTheme = path.join(repoRoot, 'packages', 'app', 'src', 'webview', 'theme.css');
 /** Invented projects, for the pages that show a whole one: served under /fixtures/. */
 const fixtures = path.join(repoRoot, 'tests', 'fixtures');
+/** The built core, for a stand-in host that does what the extension does with it: /core/. */
+const core = path.join(repoRoot, 'packages', 'core', 'dist');
+const diff = path.join(repoRoot, 'node_modules', 'diff', 'libesm');
 const filter = process.argv[2] ?? '';
 
 function findChrome() {
@@ -156,13 +159,17 @@ async function main() {
         ? null
         : url.pathname.startsWith('/fixtures/')
           ? path.join(fixtures, url.pathname.slice('/fixtures/'.length))
-          : name === 'app-theme.css'
-            ? appTheme
-            : fs.existsSync(path.join(here, 'pages', name))
-              ? path.join(here, 'pages', name)
-              : fs.existsSync(path.join(here, name))
-                ? path.join(here, name)
-                : path.join(dist, name);
+          : url.pathname.startsWith('/core/')
+            ? path.join(core, url.pathname.slice('/core/'.length))
+            : url.pathname.startsWith('/diff/')
+              ? path.join(diff, url.pathname.slice('/diff/'.length))
+              : name === 'app-theme.css'
+                ? appTheme
+                : fs.existsSync(path.join(here, 'pages', name))
+                  ? path.join(here, 'pages', name)
+                  : fs.existsSync(path.join(here, name))
+                    ? path.join(here, name)
+                    : path.join(dist, name);
     if (!file) {
       res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdfs[name]);
       return;
@@ -172,7 +179,10 @@ async function main() {
       return;
     }
     res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
+    // A browser finds no package by its name.
+    if (file.startsWith(core))
+      res.end(fs.readFileSync(file, 'utf8').replace(`from 'diff'`, `from '/diff/index.js'`));
+    else fs.createReadStream(file).pipe(res);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
@@ -227,6 +237,15 @@ async function main() {
       });
     await send('Runtime.enable');
     await send('Page.enable');
+    // A page presses real keys and composes words through here (scenario-kit.js, `devtools`).
+    await send('Runtime.addBinding', { name: '__devtools' });
+    ws.addEventListener('message', async (event) => {
+      const { method, params } = JSON.parse(event.data);
+      if (method !== 'Runtime.bindingCalled' || params.name !== '__devtools') return;
+      const asked = JSON.parse(params.payload);
+      if (asked.method.startsWith('Input.')) await send(asked.method, asked.params);
+      await send('Runtime.evaluate', { expression: `window.__devtoolsDone(${asked.id})` });
+    });
     const pages = fs
       .readdirSync(path.join(here, 'pages'))
       .filter((p) => p.endsWith('.html') && p.includes(filter))

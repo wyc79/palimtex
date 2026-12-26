@@ -4,6 +4,7 @@
  * pick) with the pieces in this folder. Without a folder it shows the papers opened before.
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
+import { takeEditKey, type EditStep } from '../shared/edit-keys.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
 import {
   isMarkdown,
@@ -63,7 +64,14 @@ import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
-import { paperViewOf, viewName, waitingView, savedView, type LastView } from './views.js';
+import {
+  paperViewOf,
+  savedView,
+  unsavedElsewhere,
+  viewName,
+  waitingView,
+  type LastView,
+} from './views.js';
 import { papersHome, paperStart } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
@@ -146,15 +154,9 @@ async function start(): Promise<void> {
   // Parts
 
   const frames = new WebviewFrames(layout.webviewLayer, {
-    keydown: (_frame, press) => keybindings.dispatch(press),
+    keydown: (_frame, press) => keybindings.dispatchFromView(press),
     contextmenu: (frame, where) => void webviewMenu(frame, where),
-    focus: (frame) => {
-      if (review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id))) {
-        setFocus('sidebar');
-        return;
-      }
-      setFocus('editor');
-    },
+    focus: (frame) => frameFocused(frame),
   });
   const viewsRoot = h('div', { class: 'views' });
   const startPage = folder
@@ -222,7 +224,7 @@ async function start(): Promise<void> {
     isPlain: () => editors.notesArePlain,
     showPlain: (plain) => editors.showNotesPlain(plain),
     save: async () => {
-      if (editors.active?.dirty) await editors.save();
+      if (editors.active?.dirty) await editors.save(editors.active.uri);
       return !editors.active?.dirty;
     },
     error: (message) => notifications.error(message),
@@ -344,9 +346,19 @@ async function start(): Promise<void> {
     editors.report();
   }
 
-  document.addEventListener('focusin', (event) => {
+  function frameFocused(frame: WebviewFrame): void {
+    const beside = review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id));
+    setFocus(beside ? 'sidebar' : 'editor');
+  }
+
+  const partFocused = (event: Event) => {
     const target = event.target as HTMLElement;
-    if (target.tagName === 'IFRAME') return; // the frame says itself (bootstrap focus message)
+    if (target.tagName === 'IFRAME') {
+      // A frame given the focus from here does not always say so itself.
+      const frame = frames.all().find(({ iframe }) => iframe === target);
+      if (frame) frameFocused(frame);
+      return;
+    }
     const part = target.closest<HTMLElement>('[data-part], .quick-input');
     if (!part) return;
     if (part.classList.contains('quick-input')) setFocus('quickInput');
@@ -354,7 +366,10 @@ async function start(): Promise<void> {
     else if (part.dataset.part === 'panel') setFocus('panel');
     else if (part.dataset.part === 'auxbar') setFocus('sidebar');
     else if (part.dataset.part === 'editor') setFocus('editor');
-  });
+  };
+  document.addEventListener('focusin', partFocused);
+  // The keys are for the part last clicked, also where the click gives nothing the focus (KF D133).
+  document.addEventListener('mousedown', partFocused, true);
 
   let lastEdited = false;
   function updateChrome(): void {
@@ -366,11 +381,13 @@ async function start(): Promise<void> {
       .filter((open) => open.unseen)
       .flatMap((open) => paperViewOf(open) ?? []);
     const shownFile = view?.uri && relPathOf(view.uri);
+    const dirty = editors.dirtyUris();
     header.update(
       view,
       unseen,
       folder !== undefined && (place !== undefined || Boolean(view)),
       paper?.unused.find(({ file }) => file === shownFile),
+      unsavedElsewhere(view?.uri, dirty),
     );
     openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);
@@ -380,7 +397,6 @@ async function start(): Promise<void> {
     ]
       .filter(Boolean)
       .join(' — ');
-    const dirty = editors.dirtyUris();
     if (dirty.length > 0 !== lastEdited) {
       lastEdited = dirty.length > 0;
       void native.setDocumentEdited(lastEdited);
@@ -546,8 +562,17 @@ async function start(): Promise<void> {
   // ---------------------------------------------------------------------------------------------
   // Keyboard, menus, closing
 
+  /** Undo or redo pressed in the middle, beside its text: the view shown takes it. */
+  function changeBackInView(step: EditStep): void {
+    if (focus !== 'editor') return;
+    const view = editors.active;
+    if (view?.text) view.text.changeBack(step);
+    else if (paperViewOf(view) === 'document') void commands.run(`palimtex.doc.${step}`);
+  }
+
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
+    if (takeEditKey(event, platform, changeBackInView)) return;
     if (!event.metaKey && !event.ctrlKey && !event.altKey && !/^F\d+$/.test(event.key)) return;
     if (keybindings.dispatch(pressOf(event))) {
       event.preventDefault();

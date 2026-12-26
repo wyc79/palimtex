@@ -1,21 +1,42 @@
 import 'katex/dist/katex.min.css';
 import './styles.css';
+import { selectAll } from 'prosemirror-commands';
+import { keydownHandler, keymap } from 'prosemirror-keymap';
 import type { Node as PMNode } from 'prosemirror-model';
-import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
-import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
-import type { Comment, LatexProjectIndex, Revision } from '@palimtex/core';
 import {
+  EditorState,
+  Plugin,
+  PluginKey,
+  Selection,
+  TextSelection,
+  type Command,
+  type Transaction,
+} from 'prosemirror-state';
+import { ReplaceStep } from 'prosemirror-transform';
+import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
+import type { Comment, LatexProjectIndex, Revision, SourceOp } from '@palimtex/core';
+import {
+  EditHistory,
+  type TextChange,
   anchorSpan,
+  applyOps,
+  applyTextChanges,
+  changesAfter,
   errorMessage,
   findIncludeGraphics,
   formatCitationDisplay,
   isActionableComment,
-  isActiveRevision,
   isProposedRevision,
+  joinInsertions,
   makeOp,
+  placeAfter,
   parseCitationCommand,
   parseReferenceCommand,
+  rebaseOp,
+  sha256Pure,
+  textChanges,
   tokenizeInline,
+  typedChange,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
 import {
@@ -46,12 +67,12 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
-  redo,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
-  undo,
 } from './editing.js';
+import { createClipboardPlugin } from './copied-text.js';
+import { makeUpdateFigureOp } from './figures.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
 import { chosenAfter, litDecorations } from './lit.js';
 import { createParameterPicker } from './parameter-picker.js';
@@ -82,6 +103,7 @@ import {
 import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
+  placesOf,
   projectLatexToDoc,
 } from './projection.js';
 import type {
@@ -89,6 +111,7 @@ import type {
   EditorMode,
   HostToWebviewMessage,
   LitPlace,
+  SuggestSyncReply,
   ViewMode,
   WebviewToHostMessage,
 } from './protocol.js';
@@ -98,20 +121,45 @@ import {
   buildSuggestionDecorations,
   isDrawnRevision,
 } from './structural-decorations.js';
+import { type HostText, SuggestedText } from './suggested-text.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
-  applyPendingInsertRange,
-  extractTrackedRuns,
-  hasStaleTrackChangesInDoc,
-  hydrateInlineRevisionsIntoDoc,
-  isHydratableInlineRevision,
   patchRevisionIdsOnMarks,
-  planSuggestingSync,
   rewriteSuggestingTransaction,
   trackChangesMetaKey,
-  trackChangesPatchMetaKey,
 } from './track-changes.js';
+
+/** Letters typed or deleted: undone together with those just before (KF D133). */
+const isTyping = (tr: Transaction): boolean =>
+  !tr.getMeta('uiEvent') && tr.steps.every((step) => step instanceof ReplaceStep);
+
+/** What was typed; undefined when it was no typing. */
+const typedIn = (tr: Transaction): string | undefined =>
+  isTyping(tr)
+    ? tr.steps
+        .map((step) => (step as ReplaceStep).slice.content)
+        .map((content) => content.textBetween(0, content.size))
+        .join('')
+    : undefined;
+
+const UNREADABLE =
+  'The last change could not be made a suggestion. It is on this page only: undo it, or copy it before you close the paper.';
+const NOT_SAVED =
+  'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
+const NOT_WRITTEN =
+  'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
+const STAYS = ' Until then this stays in Suggesting.';
+
+/** Where the last of `changes` ends in the text they make: the cursor is put there. */
+const endOfChanges = (changes: readonly TextChange[]): number =>
+  changes.reduce(
+    ({ grown }, { from, removed, inserted }) => ({
+      end: from + grown + inserted.length,
+      grown: grown + inserted.length - removed.length,
+    }),
+    { end: 0, grown: 0 },
+  ).end;
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
@@ -1266,8 +1314,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
   let currentSelection: ResolvedSelectionRange | null = null;
   let activeCommentId: string | null = null;
-  let pendingRestoreOffset: number | null = null;
-  let pendingRestoreFocus = false;
   let previewCommentRange: PreviewCommentRange | null = null;
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
   let isPointerDraggingInEditor = false;
@@ -1515,21 +1561,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   }
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  let hydratedRevisionIds = new Set<string>();
   /** One suggestion sync with the host at a time, ended only by its own reply (D9). */
   const syncTracker = new SuggestSyncTracker();
 
-  const getActiveRelPathRevIds = (): Set<string> => {
-    const ids = new Set<string>();
-    if (!currentRelPath) return ids;
-    for (const r of currentRevisions) {
-      if (isActiveRevision(r) && r.sourceOps.some((op) => op.relPath === currentRelPath)) {
-        ids.add(r.revisionId);
-      }
-    }
-    return ids;
-  };
-  let imeCompStartPos: number | null = null;
+  /** The text words from an input method began in, until they are marked and sent. */
+  let composedIn: EditorState | null = null;
   const ime = createImeCompositionGuard();
   const cmdController = new CommandCompositionController({
     mode: currentMode,
@@ -1551,6 +1587,114 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
+  // Editing mode (KF D133). `currentSource` is the text the page was drawn from; `sentText` the
+  // same with the person's edits since, all sent to the host and not all back from it yet.
+  let editHistory = new EditHistory();
+  let sentText: string | null = null;
+  let lastEditId = 0;
+
+  const sendEdit = (changes: readonly TextChange[]) => {
+    const text = sentText ?? currentSource;
+    const ops = joinInsertions(
+      changes.map(({ from, removed, inserted }) => {
+        const kind = !removed ? 'insert' : !inserted ? 'delete' : 'replace';
+        return makeOp(text, currentRelPath, from, from + removed.length, inserted, kind);
+      }),
+    );
+    sentText = applyTextChanges(text, changes);
+    lastEditId += 1;
+    vscode?.postMessage({ type: 'edit.applyOps', ops, editId: lastEditId });
+  };
+
+  /** Line breaks as the file has them: the editor makes its own, whatever the file's are. */
+  const asInFile = (latex: string): string =>
+    currentSource.includes('\r\n') ? latex.replace(/\r?\n/g, '\r\n') : latex;
+
+  /** What was typed (or formatted, pasted, cut) in the text since the last edit was sent. */
+  const unsentChanges = (typed?: string): TextChange[] => {
+    const ops = joinInsertions(
+      diffProjectedBlocksToSourceOps(currentSource, currentRelPath, currentProj, view.state.doc),
+    ).map((op) => ({ ...op, replacement: asInFile(op.replacement) }));
+    const [before, after] = [sentText ?? currentSource, applyOps(currentSource, ops)];
+    return typed === undefined ? textChanges(before, after) : typedChange(before, after, typed);
+  };
+
+  const makeEdit = (changes: readonly TextChange[], typing: boolean) => {
+    if (changes.length === 0) return;
+    const before = sentText ?? currentSource;
+    editHistory = editHistory.record(changes, { typing, at: Date.now(), before });
+    sendEdit(changes);
+  };
+
+  /** `typed`: what was typed, when it was typing. */
+  const sendTypedEdits = (typed?: string) => {
+    try {
+      makeEdit(unsentChanges(typed), typed !== undefined);
+    } catch (error) {
+      // Not to be left on the page as if it were in the file.
+      showErrorBanner(error);
+      currentSource = sentText ?? currentSource;
+      rebuildEditorView();
+    }
+  };
+
+  /** Show the text as the edits sent leave it, before it is back from the host. */
+  const drawSentText = (changes: readonly TextChange[]) => {
+    if (sentText === null) return;
+    currentSource = sentText;
+    currentBaseSha256 = sha256Pure(currentSource);
+    rebuildEditorView(endOfChanges(changes));
+    view.dispatch(view.state.tr.scrollIntoView());
+  };
+
+  /** An edit made beside the text (a citation picked, an equation's LaTeX, a figure's card). */
+  const applySourceEdit = (op: SourceOp) => {
+    const placed = rebaseOp(sentText ?? currentSource, op).op;
+    if (!placed) {
+      showErrorBanner('The words this changes were edited meanwhile. Nothing was changed.');
+      return;
+    }
+    const { from, expectedOriginal: removed } = placed;
+    const inserted = asInFile(placed.replacement);
+    if (removed === inserted) return;
+    const changes = [{ from, removed, inserted }];
+    makeEdit(changes, false);
+    drawSentText(changes);
+  };
+
+  /** ⌘Z and ⌘Y in the text: one change taken back, or brought back. */
+  const changeBack = (step: 'undo' | 'redo') => {
+    if (currentMode === 'suggesting') {
+      const before = view.state.doc;
+      const doc = readable(() => suggested.changeBack(step, before));
+      if (!doc) return;
+      currentProj = suggested.proj;
+      const end = before.content.findDiffEnd(doc.content)?.b;
+      // Where the words that changed end, not where the paragraph after them starts.
+      showDoc(doc, end === undefined ? end : Selection.near(doc.resolve(end), -1).head);
+      view.dispatch(view.state.tr.scrollIntoView());
+      suggestSoon();
+    } else if (currentMode === 'editing') {
+      const done = editHistory[step]();
+      if (!done) return;
+      editHistory = done.history;
+      sendEdit(done.changes);
+      drawSentText(done.changes);
+    }
+  };
+
+  const changeBackKey =
+    (step: 'undo' | 'redo'): Command =>
+    () => {
+      changeBack(step);
+      return true;
+    };
+  const historyKeys: Record<string, Command> = {
+    'Mod-z': changeBackKey('undo'),
+    'Mod-y': changeBackKey('redo'),
+    'Shift-Mod-z': changeBackKey('redo'),
+  };
+
   const commitSourceRangeCommand = (
     from: number,
     to: number,
@@ -1561,11 +1705,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const opKind = from === to ? 'insert' : latex.length === 0 ? 'delete' : 'replace';
     const op = makeOp(currentSource, currentRelPath, from, to, latex, opKind);
     if (currentMode === 'editing') {
-      pendingRestoreOffset = from + latex.length;
-      pendingRestoreFocus = true;
-      vscode?.postMessage({ type: 'edit.applyOps', ops: [op] });
+      applySourceEdit(op);
+      view.focus();
     } else if (currentMode === 'suggesting') {
       flushSuggestingNow();
+      suggestedHere.add(op.opId);
       vscode?.postMessage({
         type: 'suggest.propose',
         batchName: `${explanation} in ${currentRelPath}`,
@@ -2208,6 +2352,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
       },
       onKeyCommand: handleCommandKeyEvent,
     }),
+    // Undo and redo are always this view's: with nothing to take back the key goes no further.
+    keymap(historyKeys),
+    new Plugin({
+      props: {
+        handleDOMEvents: {
+          beforeinput: (_view, ev) => {
+            const { inputType } = ev;
+            if (inputType !== 'historyUndo' && inputType !== 'historyRedo') return false;
+            ev.preventDefault();
+            changeBack(inputType === 'historyUndo' ? 'undo' : 'redo');
+            return true;
+          },
+        },
+      },
+    }),
+    createClipboardPlugin(getCitationDisplayLabel),
     ...createNativeEditingPlugins({ getMode: () => currentMode }),
     new Plugin<DecorationSet>({
       key: suggestionPluginKey,
@@ -2215,7 +2375,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         init(_cfg, state) {
           return buildSuggestionDecorations(
             state.doc,
-            currentRevisions,
+            shownRevisions(),
             currentViewMode,
             currentProj,
             currentRelPath || undefined,
@@ -2224,7 +2384,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             previewCommentRange,
             currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
             renderSuggestionContent,
-            hydratedRevisionIds,
+            idsInText(),
             resolveFigureImage,
             currentCorrections,
           ).decorationSet;
@@ -2233,7 +2393,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           if (tr.docChanged || tr.getMeta(suggestionPluginKey)) {
             return buildSuggestionDecorations(
               newState.doc,
-              currentRevisions,
+              shownRevisions(),
               currentViewMode,
               currentProj,
               currentRelPath || undefined,
@@ -2242,7 +2402,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               previewCommentRange,
               currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
               renderSuggestionContent,
-              hydratedRevisionIds,
+              idsInText(),
               resolveFigureImage,
               currentCorrections,
             ).decorationSet;
@@ -2258,63 +2418,70 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }),
   ];
 
-  const rebuildEditorView = (targetSourceOffset?: number) => {
+  /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
+  const showDoc = (doc: PMNode, cursor?: number) => {
     const prevScrollTop = editorPane.scrollTop;
     const hadFocus = view.hasFocus();
-    let desiredSourceOffset = targetSourceOffset;
-    if (desiredSourceOffset === undefined && currentRelPath && !currentProj.isEmptyPlaceholder) {
-      const sel = view.state.selection;
-      const mapped = resolveSelectionToSourceRange(
-        currentProj,
-        currentSource,
-        currentRelPath,
-        sel.from,
-        sel.to,
-        view.state.doc,
-      );
-      if (mapped) desiredSourceOffset = mapped.to;
-    }
-
-    currentProj = projectLatexToDoc(currentSource);
-    let initialDoc = currentProj.doc;
-    if (currentMode === 'suggesting' && currentRelPath && !currentProj.isEmptyPlaceholder) {
-      const hydrated = hydrateInlineRevisionsIntoDoc(
-        currentSource,
-        currentRelPath,
-        currentProj,
-        currentRevisions,
-      );
-      initialDoc = hydrated.doc;
-      hydratedRevisionIds = hydrated.hydratedRevisionIds;
-    } else {
-      hydratedRevisionIds = new Set<string>();
-    }
-
-    let nextState = EditorState.create({
-      schema: palimtexSchema,
-      doc: initialDoc,
-      plugins: createPlugins(),
-    });
-
-    if (desiredSourceOffset !== undefined && !currentProj.isEmptyPlaceholder) {
-      const pmTarget = resolveSourceRangeToPmRange(
-        currentProj,
-        desiredSourceOffset,
-        desiredSourceOffset,
-        nextState.doc,
-      );
-      if (pmTarget) {
-        const clamped = Math.max(0, Math.min(pmTarget.from, nextState.doc.content.size));
-        nextState = nextState.apply(
-          nextState.tr.setSelection(TextSelection.near(nextState.doc.resolve(clamped))),
-        );
-      }
-    }
-
-    view.updateState(nextState);
+    const { selection } = view.state;
+    const changes = textChanges(placesOf(view.state.doc), placesOf(doc));
+    const place = (at: number) => {
+      const now = cursor ?? placeAfter(at, changes);
+      return doc.resolve(Math.max(0, Math.min(now, doc.content.size)));
+    };
+    const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
+    view.updateState(
+      plain.apply(
+        plain.tr.setSelection(
+          TextSelection.between(place(selection.anchor), place(selection.head)),
+        ),
+      ),
+    );
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     if (hadFocus) view.focus();
+  };
+
+  /** Draw the file's text anew, with its suggestions in Suggesting; the cursor at `offset`. */
+  const rebuildEditorView = (offset?: number) => {
+    let doc: PMNode;
+    if (currentMode === 'suggesting') {
+      doc = suggested.read(hostText())!;
+      currentProj = suggested.proj;
+    } else {
+      currentProj = projectLatexToDoc(currentSource);
+      ({ doc } = currentProj);
+    }
+    const at =
+      offset === undefined ? null : resolveSourceRangeToPmRange(currentProj, offset, offset, doc);
+    showDoc(doc, at?.from);
+  };
+
+  const suggested = new SuggestedText();
+  const shownRevisions = () =>
+    currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions;
+  const idsInText = (): ReadonlySet<string> =>
+    currentMode === 'suggesting' ? suggested.inText : new Set();
+  /** Edits suggested from here beside the text (a citation picked), until the host has them. */
+  const suggestedHere = new Set<string>();
+  const hostText = (): HostText => ({
+    relPath: currentRelPath,
+    source: currentSource,
+    revisions: currentRevisions,
+    isOwn: (op) => suggestedHere.has(op.opId),
+  });
+
+  /** The host's text or suggestions changed: draw what is not shown yet, and keep what is typed. */
+  const readSuggested = (reply?: SuggestSyncReply) => {
+    const created = reply && new Set(reply.created.map((rev) => rev.revisionId));
+    const now = { ...hostText(), ...(created ? { created, refused: reply.refused } : {}) };
+    readable(() => {
+      const doc = suggested.read(now, view.state.doc);
+      currentProj = suggested.proj;
+      if (doc) showDoc(doc);
+      const revisions = suggested.toDraw();
+      const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, revisions);
+      if (patch) view.updateState(view.state.apply(patch));
+    });
   };
 
   const initSuggestingController = () => {
@@ -2324,33 +2491,101 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   };
 
-  const computeMatchingHydratedIds = (doc: PMNode): Set<string> => {
-    if (!currentRelPath || currentProj.isEmptyPlaceholder) return new Set<string>();
-    const runs = extractTrackedRuns(currentSource, currentRelPath, currentProj, doc);
-    const nextHydrated = new Set<string>();
-    const occupied: Array<{ from: number; to: number }> = [];
-    for (const rev of currentRevisions) {
-      if (!isHydratableInlineRevision(rev, currentRelPath, currentProj, occupied)) continue;
-      const matchesRun = runs.some((run) =>
-        rev.sourceOps.some(
-          (op) =>
-            op.relPath === currentRelPath &&
-            (op.from === op.to && run.op.from === run.op.to
-              ? op.from === run.op.from
-              : op.from <= run.op.to && run.op.from <= op.to),
-        ),
-      );
-      if (matchesRun) {
-        nextHydrated.add(rev.revisionId);
-        for (const op of rev.sourceOps) {
-          occupied.push({ from: op.from, to: op.to });
-        }
-      }
+  /** What was suggested in the text is stored once nothing was typed for a second. */
+  const suggestSoon = (ms = 1000) => {
+    draftBadge.textContent = 'Suggesting draft...';
+    draftBadge.style.display = 'inline-block';
+    if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
+    suggestFlushTimer = setTimeout(flushSuggestingNow, ms);
+  };
+
+  /** Said while something suggested is on this page alone; null when nothing is. */
+  let notStored: string | null = null;
+  const sayNotStored = (why: string | null) => {
+    // A mode chosen since waits for what is on this page alone: said with why it cannot be had.
+    const stays = why !== null && modeToCome !== null;
+    if (stays) {
+      modeToCome = null;
+      modeSelect.value = currentMode;
     }
-    return nextHydrated;
+    if (why === notStored && !stays) return;
+    notStored = why;
+    conflictBannerMsg.textContent = `${why ?? ''}${stays ? STAYS : ''}`;
+    conflictBanner.style.display = why ? 'flex' : 'none';
+  };
+  /** Reads the text's suggestions; the person is told when that cannot be done. */
+  const readable = <T>(read: () => T): T | undefined => {
+    try {
+      const result = read();
+      if (notStored === UNREADABLE) sayNotStored(null);
+      return result;
+    } catch (error) {
+      console.error(error);
+      sayNotStored(UNREADABLE);
+      return undefined;
+    }
+  };
+
+  /** How often in a row the host could not store what was sent. */
+  let refusals = 0;
+
+  /** The mode chosen while something suggested was not stored: switched to once it is. */
+  let modeToCome: EditorMode | null = null;
+
+  const setMode = (mode: EditorMode) => {
+    modeToCome = null;
+    currentMode = mode;
+    modeSelect.value = mode;
+    cmdController.updateContext({ mode });
+    if (mode === 'reviewing') {
+      cancelCommandComposition();
+      parameterPicker.close();
+    }
+    suggestingController?.setMode(mode);
+    vscode?.postMessage({ type: 'mode.changed', mode });
+    rebuildEditorView();
+    if (currentSelection) updatePopoverFromSelection(view);
+  };
+
+  /** Nothing suggested is on this page alone any more, but for what cannot be read. */
+  const allStored = () => {
+    refusals = 0;
+    draftBadge.style.display = 'none';
+    if (notStored === UNREADABLE) return;
+    sayNotStored(null);
+    if (modeToCome) setMode(modeToCome);
+  };
+
+  /** What is only on the page is gone from it in another mode: the switch waits until it is stored. */
+  const chooseMode = (mode: EditorMode) => {
+    modeToCome = null;
+    modeSelect.value = mode;
+    if (mode === currentMode) return;
+    flushSuggestingNow();
+    if (currentMode !== 'suggesting' || !vscode) {
+      setMode(mode);
+      return;
+    }
+    modeToCome = mode;
+    if (notStored) sayNotStored(notStored);
+    else if (ime.composing || syncTracker.busy)
+      draftBadge.textContent = 'Storing your last suggestion, then switching...';
+    else setMode(mode);
+  };
+
+  /** Words an input method put in `before`: suggested as if they had been typed there. */
+  const suggestComposed = (before: EditorState) => {
+    const { from, to } = before.selection;
+    const words = view.state.doc.slice(from, Math.max(from, view.state.selection.to)).content;
+    const typed = rewriteSuggestingTransaction(before, before.tr.replaceWith(from, to, words));
+    showDoc(typed.doc, typed.selection.head);
+    readable(() => suggested.edited(typed.doc, { typing: true, at: Date.now() }));
+    suggestSoon();
   };
 
   const flushSuggestingNow = () => {
+    // Half a word is no suggestion: it is stored after it is done.
+    if (ime.composing) return;
     if (suggestFlushTimer) {
       clearTimeout(suggestFlushTimer);
       suggestFlushTimer = null;
@@ -2365,48 +2600,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return;
     }
 
-    const plan = planSuggestingSync(
-      currentSource,
-      currentRelPath,
-      currentProj,
-      view.state.doc,
-      currentRevisions,
-      hydratedRevisionIds,
-      syncTracker.sessionTrackedIds,
-    );
-    if (plan.syncOps.length === 0) {
-      draftBadge.style.display = 'none';
+    const ops = readable(() => suggested.plan(view.state.doc)) ?? [];
+    if (ops.length === 0) {
+      allStored();
       return;
     }
 
     draftBadge.textContent = 'Syncing suggestion...';
     draftBadge.style.display = 'inline-block';
-    vscode.postMessage({ type: 'suggest.sync', syncId: syncTracker.begin(), ops: plan.syncOps });
-  };
-
-  /**
-   * After a state the editor did not make itself: rebuild the text when it no longer shows the
-   * stored suggestions (one added, settled or reverted elsewhere; `trackedSettled`: one typed in
-   * this session was settled elsewhere).
-   */
-  const rebuildIfStale = (trackedSettled = false) => {
-    if (currentMode !== 'suggesting' || suggestFlushTimer || !currentRelPath) return;
-    const expectedIds = hydrateInlineRevisionsIntoDoc(
-      currentSource,
-      currentRelPath,
-      currentProj,
-      currentRevisions,
-    ).hydratedRevisionIds;
-    const setsDiffer =
-      expectedIds.size !== hydratedRevisionIds.size ||
-      [...expectedIds].some((id) => !hydratedRevisionIds.has(id));
-    if (
-      setsDiffer ||
-      trackedSettled ||
-      hasStaleTrackChangesInDoc(view.state.doc, currentProj, getActiveRelPathRevIds())
-    ) {
-      rebuildEditorView();
-    }
+    vscode.postMessage({ type: 'suggest.sync', syncId: syncTracker.begin(), ops });
   };
 
   const refreshTableCommentHighlights = () => {
@@ -2714,6 +2916,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
           n,
           (rawPath) => currentImageUris[rawPath],
           (blockFrom, blockTo, spec) => {
+            if (currentMode === 'editing') {
+              const op = makeUpdateFigureOp(
+                currentSource,
+                currentRelPath,
+                blockFrom,
+                blockTo,
+                spec,
+              );
+              if (op) applySourceEdit(op);
+              return;
+            }
             vscode?.postMessage({
               type: 'figure.updateCard',
               relPath: currentRelPath,
@@ -2765,7 +2978,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
                 const kind = newRaw === '' ? 'delete' : from === to ? 'insert' : 'replace';
                 const op = makeOp(currentSource, currentRelPath, from, to, newRaw, kind);
                 if (currentMode === 'editing') {
-                  vscode?.postMessage({ type: 'edit.applyOps', ops: [op] });
+                  // The block is drawn anew: once what called this has finished with it.
+                  queueMicrotask(() => applySourceEdit(op));
                 } else if (currentMode === 'suggesting') {
                   vscode?.postMessage({
                     type: 'suggest.propose',
@@ -2782,60 +2996,45 @@ export function mountDocumentWebview(container: HTMLElement): void {
     },
     handleDOMEvents: {
       compositionstart: () => {
-        imeCompStartPos = view.state.selection.from;
+        composedIn ??= view.state;
         ime.start();
         return false;
       },
       compositionend: () => {
         ime.end();
-        if (currentMode === 'suggesting' && imeCompStartPos !== null) {
-          const endPos = view.state.selection.to;
-          const startPos = Math.min(imeCompStartPos, endPos);
-          imeCompStartPos = null;
-          if (endPos > startPos) {
-            const markTr = applyPendingInsertRange(view.state, startPos, endPos);
-            if (markTr) {
-              view.dispatch(markTr);
-            }
-          }
-        } else {
-          imeCompStartPos = null;
-        }
+        // Once the word is in the text: it is sent, and what the host said meanwhile is read.
+        setTimeout(() => {
+          // The next word has begun: both are sent when that one is done.
+          if (ime.composing || composedIn === null) return;
+          const before = composedIn;
+          composedIn = null;
+          if (currentMode === 'suggesting') suggestComposed(before);
+          for (const msg of heldWhileComposing.splice(0)) receive(msg);
+          if (currentMode === 'editing') sendTypedEdits('');
+        });
         return false;
       },
     },
     dispatchTransaction(tr) {
+      const composing = ime.composing || composedIn !== null;
       const effectiveTr =
         currentMode === 'suggesting' &&
         tr.docChanged &&
-        !ime.composing &&
-        !view.composing &&
-        !tr.getMeta(trackChangesMetaKey) &&
-        !tr.getMeta('history$')
+        !composing &&
+        !tr.getMeta(trackChangesMetaKey)
           ? rewriteSuggestingTransaction(view.state, tr)
           : tr;
 
       const nextState = view.state.apply(effectiveTr);
       view.updateState(nextState);
 
-      if (effectiveTr.docChanged && !ime.composing && !view.composing) {
+      if (effectiveTr.docChanged && !composing) {
         if (currentMode === 'editing') {
-          const ops = diffProjectedBlocksToSourceOps(
-            currentSource,
-            currentRelPath,
-            currentProj,
-            nextState.doc,
-          );
-          if (ops.length > 0) {
-            vscode?.postMessage({ type: 'edit.applyOps', ops });
-          }
-        } else if (currentMode === 'suggesting' && !effectiveTr.getMeta(trackChangesPatchMetaKey)) {
-          draftBadge.textContent = 'Suggesting draft...';
-          draftBadge.style.display = 'inline-block';
-          if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
-          suggestFlushTimer = setTimeout(() => {
-            flushSuggestingNow();
-          }, 1000);
+          // What came while a word was composed is read first: this is sent after it.
+          if (heldWhileComposing.length === 0) sendTypedEdits(typedIn(effectiveTr));
+        } else if (currentMode === 'suggesting') {
+          readable(() => suggested.edited(nextState.doc, { typing: isTyping(tr), at: Date.now() }));
+          suggestSoon();
         }
       }
 
@@ -3109,19 +3308,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   // Toolbar handlers
-  modeSelect.addEventListener('change', () => {
-    flushSuggestingNow();
-    currentMode = modeSelect.value as EditorMode;
-    cmdController.updateContext({ mode: currentMode });
-    if (currentMode === 'reviewing') {
-      cancelCommandComposition();
-      parameterPicker.close();
-    }
-    suggestingController?.setMode(currentMode);
-    vscode?.postMessage({ type: 'mode.changed', mode: currentMode });
-    rebuildEditorView();
-    if (currentSelection) updatePopoverFromSelection(view);
-  });
+  modeSelect.addEventListener('change', () => chooseMode(modeSelect.value as EditorMode));
 
   viewModeBtn.addEventListener('click', () => {
     currentViewMode = currentViewMode === 'redline' ? 'clean_proposed' : 'redline';
@@ -3192,30 +3379,31 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   });
 
-  const lastLocalShortcutAt: Partial<Record<EditorCommandName, number>> = {};
-
   const isTextInputFocused = (): boolean => {
     const active = document.activeElement;
     return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
   };
 
-  editorHost.addEventListener(
-    'keydown',
-    (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || isTextInputFocused()) return;
-      const key = e.key.toLowerCase();
-      let cmd: EditorCommandName | null = null;
-      if (key === 'b' && !e.shiftKey) cmd = 'toggleBold';
-      else if (key === 'i' && !e.shiftKey) cmd = 'toggleItalic';
-      else if (key === 'u' && !e.shiftKey) cmd = 'toggleUnderline';
-      else if (key === 'z') cmd = e.shiftKey ? 'redo' : 'undo';
-      else if (key === 'y' && !e.shiftKey) cmd = 'redo';
-      if (cmd) {
-        lastLocalShortcutAt[cmd] = Date.now();
-      }
-    },
-    true,
-  );
+  const isEditorCommandKey = (e: KeyboardEvent): boolean => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
+    const key = e.key.toLowerCase();
+    return key === 'z' || (!e.shiftKey && ['b', 'i', 'u', 'y'].includes(key));
+  };
+
+  // The view is in front and the cursor is in no text (a section was just chosen in the
+  // Contents, or a button pressed): these keys are for the paper's (KF D133).
+  const textKeys = keydownHandler({ ...historyKeys, 'Mod-a': selectAll });
+  document.addEventListener('keydown', (ev) => {
+    const at = ev.target instanceof HTMLElement ? ev.target : null;
+    const inText = at?.isContentEditable || at?.closest('input, textarea');
+    if (!ev.defaultPrevented && !inText && textKeys(view, ev)) {
+      ev.preventDefault();
+      view.focus();
+    }
+    // Done here: VS Code hears the keys that reach the window and would send its own command
+    // for this one as well, which would take back a second change.
+    if (ev.defaultPrevented && isEditorCommandKey(ev)) ev.stopPropagation();
+  });
 
   const runEditorCommand = (cmd: EditorCommandName, fromHost: boolean) => {
     if (fromHost) {
@@ -3227,9 +3415,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
             // Native input undo/redo fallback
           }
         }
-        return;
-      }
-      if (Date.now() - (lastLocalShortcutAt[cmd] ?? 0) < 100) {
         return;
       }
     }
@@ -3245,10 +3430,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         toggleUnderlineCommand(view.state, view.dispatch);
         break;
       case 'undo':
-        undo(view.state, view.dispatch);
-        break;
       case 'redo':
-        redo(view.state, view.dispatch);
+        changeBack(cmd);
         break;
     }
     view.focus();
@@ -3270,18 +3453,40 @@ export function mountDocumentWebview(container: HTMLElement): void {
     runEditorCommand('redo', false);
   });
 
+  /** Drawing the text anew would cut a word being composed in two: read when it is done. */
+  const heldWhileComposing: HostToWebviewMessage[] = [];
   window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
+    if (ime.composing || heldWhileComposing.length > 0) heldWhileComposing.push(event.data);
+    else receive(event.data);
+  });
+
+  const receive = (msg: HostToWebviewMessage) => {
     try {
-      const msg = event.data;
       if (!msg) return;
       if (msg.type === 'document.load') {
+        const sameFile = msg.relPath === currentRelPath;
+        // A text from before the last edit sent from here: the one after it is on its way.
+        if (sameFile && (msg.editId ?? 0) < lastEditId) return;
+        const theirs = sameFile ? textChanges(sentText ?? currentSource, msg.text) : [];
+        // A word that was being composed when the text changed: in its place in the new one.
+        const typed = sameFile && currentMode === 'editing' ? unsentChanges() : [];
+        const typedAfter = changesAfter(typed, theirs);
+        if (!typedAfter) {
+          sendTypedEdits('');
+          return;
+        }
+        if (!sameFile) editHistory = new EditHistory();
+        else if (theirs.length > 0) editHistory = editHistory.follow(theirs);
+        sentText = null;
         const openBefore =
           keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
+        const wasSuggesting = currentMode === 'suggesting';
         currentRelPath = msg.relPath;
         currentSource = msg.text;
         currentBaseSha256 = msg.baseSha256;
         setReadOnly(msg.readOnly ?? null);
+        if (readOnly !== null) modeToCome = null;
         currentMode = readOnly === null ? msg.mode : 'reviewing';
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
@@ -3300,7 +3505,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }
 
-        modeSelect.value = currentMode;
+        modeSelect.value = readOnly === null ? (modeToCome ?? msg.mode) : currentMode;
         viewModeBtn.textContent =
           currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
         syncViewModeClass();
@@ -3314,19 +3519,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
           fileSelect.appendChild(opt);
         }
 
-        syncTracker.documentReloaded();
-        if (suggestFlushTimer) {
-          clearTimeout(suggestFlushTimer);
-          suggestFlushTimer = null;
-        }
-        draftBadge.style.display = 'none';
+        if (!sameFile) syncTracker.documentReloaded();
         initSuggestingController();
-        const restoreOffset = pendingRestoreOffset ?? undefined;
-        const restoreFocus = pendingRestoreFocus;
-        pendingRestoreOffset = null;
-        pendingRestoreFocus = false;
-        rebuildEditorView(restoreOffset);
-        if (restoreFocus) view.focus();
+        if (currentMode === 'suggesting' && wasSuggesting && sameFile) {
+          readSuggested();
+          view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        } else rebuildEditorView(sameFile ? undefined : 0);
+        if (typedAfter.length > 0) {
+          makeEdit(typedAfter, true);
+          drawSentText(typedAfter);
+        }
         hidePopover();
         placeDocDrafts(openBefore);
       } else if (msg.type === 'drafts.load') {
@@ -3352,9 +3554,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
           cmdController.updateContext({ packages: currentLatexIndex.packages });
           parameterPicker.updateIndex(currentLatexIndex);
         }
-        const trackedSettled = syncTracker.pruneTracked(currentRevisions);
-        // While a sync waits for its reply, the text keeps what was typed: the reply settles it.
-        if (!syncTracker.busy) rebuildIfStale(trackedSettled);
+        // While a sync waits for its reply, what is typed is as it was: the reply settles it.
+        if (currentMode === 'suggesting' && !syncTracker.busy) readSuggested();
 
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
@@ -3362,26 +3563,18 @@ export function mountDocumentWebview(container: HTMLElement): void {
         // The host stored the sync in flight: only now may the next one be planned (D9).
         if (!syncTracker.acknowledge(msg)) return;
         currentRevisions = syncTracker.overlay(currentRevisions);
-        syncTracker.pruneTracked(currentRevisions);
         if (currentMode === 'suggesting') {
-          hydratedRevisionIds = computeMatchingHydratedIds(view.state.doc);
-          const patchTr = patchRevisionIdsOnMarks(
-            view.state,
-            currentProj,
-            currentRelPath,
-            currentRevisions,
-          );
-          if (patchTr) {
-            view.updateState(view.state.apply(patchTr));
-          }
-          if (syncTracker.takeResync()) {
-            flushSuggestingNow();
-          } else {
-            if (!suggestFlushTimer) {
-              draftBadge.style.display = 'none';
-            }
-            rebuildIfStale();
-          }
+          readSuggested(msg);
+          const isWanted = syncTracker.takeResync() || (modeToCome && suggestFlushTimer);
+          if (msg.refused?.length) {
+            refusals += 1;
+            // The text it was made on is changing: sent again with the one that comes.
+            if (msg.isFailed) sayNotStored(NOT_WRITTEN);
+            else if (msg.why) sayNotStored(msg.why);
+            else if (refusals > 3) sayNotStored(NOT_SAVED);
+            if (!suggestFlushTimer) suggestSoon(notStored ? 5000 : 1000);
+          } else if (isWanted) flushSuggestingNow();
+          else if (!suggestFlushTimer) allStored();
         } else {
           syncTracker.takeResync();
           draftBadge.style.display = 'none';
@@ -3394,17 +3587,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
         if (readOnly !== null) return;
-        flushSuggestingNow();
-        syncTracker.forgetTracked();
-        currentMode = msg.mode;
-        cmdController.updateContext({ mode: currentMode });
-        if (currentMode === 'reviewing') {
-          cancelCommandComposition();
-          parameterPicker.close();
-        }
-        modeSelect.value = msg.mode;
-        suggestingController?.setMode(currentMode);
-        rebuildEditorView();
+        chooseMode(msg.mode);
       } else if (msg.type === 'viewMode.set') {
         currentViewMode = msg.viewMode;
         viewModeBtn.textContent =
@@ -3502,7 +3685,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     } catch (err) {
       showErrorBanner(err);
     }
-  });
+  };
 
   vscode?.postMessage({ type: 'ready' });
 }

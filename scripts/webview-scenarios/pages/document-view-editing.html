@@ -1,0 +1,404 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        host,
+        load,
+        settled,
+        editor,
+        shownText,
+        open,
+        select,
+        type,
+        press,
+        compose,
+        clipboard,
+        visible,
+        isText,
+      } from './editing-host.js';
+
+      // Document View in Editing mode with a host that applies each edit to its own copy of the
+      // file and sends the text back, as the extension does, a little later: the basic keys
+      // (KF D133). A key is pressed on whatever has the focus. Invented content only.
+      await wait(300);
+      const typed = START.replace('kettle', 'kettle in the corner');
+
+      scenario('KF-D133 v1: ⌘Z takes back what was typed, ⌘Y and ⇧⌘Z bring it back', async () => {
+        await open();
+        await select('kettle', { after: true });
+        await type(' in the corner');
+        await isText(typed, 'typed');
+        for (const [key, shift] of [
+          ['y', false],
+          ['z', true],
+        ]) {
+          check(await press('z'), '⌘Z was left to the menu');
+          await isText(START, 'after ⌘Z');
+          check(await press(key, shift), 'bringing back was left to the menu');
+          await isText(typed, `after ${shift ? '⇧⌘Z' : '⌘Y'}`);
+        }
+      });
+
+      scenario('KF-D133 v2: ⌘Z pressed before the host has answered', async () => {
+        await open();
+        host.delay = 150;
+        await select('kettle', { after: true });
+        await type(' in the corner');
+        await press('z');
+        check(!shownText().includes('corner'), `still shown: ${visible(shownText())}`);
+        await isText(START, 'after ⌘Z');
+        await press('y');
+        await isText(typed, 'after ⌘Y');
+      });
+
+      scenario('KF-D133 v3: ⌘Z after bold, italic and underline', async () => {
+        for (const [key, command] of [
+          ['b', 'textbf'],
+          ['i', 'emph'],
+          ['u', 'underline'],
+        ]) {
+          await open();
+          await select('kettle');
+          check(await press(key), `⌘${key.toUpperCase()} was left to the menu`);
+          await isText(START.replace('kettle', `\\${command}{kettle}`), `⌘${key.toUpperCase()}`);
+          await press('z');
+          await isText(START, `⌘Z after ⌘${key.toUpperCase()}`);
+          await press('y');
+          await isText(START.replace('kettle', `\\${command}{kettle}`), 'after ⌘Y');
+        }
+      });
+
+      scenario('KF-D133 v4: ⌘Z after a paste and after a cut', async () => {
+        await open();
+        await select('kettle');
+        clipboard('paste', 'copper pan');
+        await isText(START.replace('kettle', 'copper pan'), 'pasted');
+        await press('z');
+        await isText(START, '⌘Z after the paste');
+        await select('slow ');
+        check(clipboard('cut').getData('text/plain') === 'slow ', 'the cut words were not taken');
+        await isText(START.replace('slow ', ''), 'cut');
+        await press('z');
+        await isText(START, '⌘Z after the cut');
+      });
+
+      scenario('KF-D133 v84: paragraphs pasted over words are in the file as shown', async () => {
+        await open();
+        await select('was timed');
+        const pasted = 'station was cold.\n\nEvery station was timed.\n\nOne cup';
+        clipboard('paste', pasted);
+        const after = START.replace('was timed', pasted);
+        await isText(after, 'pasted');
+        const shown = [...editor().children].map((block) => block.textContent).join(' / ');
+        check(shown.includes('station was cold. / Every station was timed. / One cup'), shown);
+        await press('z');
+        await isText(START, '⌘Z after the paste');
+      });
+
+      scenario(
+        'KF-D133 v5: one change at a time, and nothing to bring back after a new one',
+        async () => {
+          await open();
+          await select('kettle', { after: true });
+          await type(' in the corner');
+          await select('noon');
+          await press('b');
+          await settled();
+          await press('z');
+          await isText(typed, 'the first ⌘Z');
+          await press('z');
+          await isText(START, 'the second ⌘Z');
+          await press('z');
+          await isText(START, 'a ⌘Z too many');
+          await press('y');
+          await isText(typed, '⌘Y');
+          await select('noon', { after: true });
+          await type(' sharp');
+          const next = typed.replace('noon', 'noon sharp');
+          await isText(next, 'a new change');
+          check(await press('y'), '⌘Y with nothing to bring back was left to the menu');
+          await isText(next, '⌘Y after a new change');
+          await press('z');
+          await isText(typed, '⌘Z after it');
+        },
+      );
+
+      scenario(
+        'KF-D133 v6: every letter typed quickly is kept while the host is slow',
+        async () => {
+          await open();
+          host.delay = 60;
+          await select('kettle', { after: true });
+          await type(' in the far corner', 3);
+          await isText(START.replace('kettle', 'kettle in the far corner'), 'typed quickly');
+          await press('z');
+          await isText(START, 'after ⌘Z');
+        },
+      );
+
+      scenario('KF-D133 v7: a change made elsewhere is shown and never taken back', async () => {
+        await open();
+        await select('kettle', { after: true });
+        await type(' in the corner');
+        await settled();
+        host.text = host.text.replace('same person', 'same two people');
+        load();
+        await wait(100);
+        check(shownText().includes('same two people'), 'the other change is not shown');
+        await press('z');
+        await isText(START.replace('same person', 'same two people'), 'after ⌘Z');
+        await press('z');
+        await isText(START.replace('same person', 'same two people'), 'a ⌘Z too many');
+      });
+
+      scenario('KF-D133 v8: an edit the host refuses is not left on the page', async () => {
+        await open();
+        host.refuse = true;
+        await select('kettle', { after: true });
+        await type('s');
+        await settled();
+        check(host.text === START, 'the host took it');
+        check(!shownText().includes('kettles'), `shown but not in the file: ${shownText()}`);
+        host.refuse = false;
+        host.refused = 0;
+        await press('z');
+        await isText(START, '⌘Z after it');
+      });
+
+      scenario(
+        'KF-D133 v9: with the view in front and nothing in it clicked, ⌘Z, ⌘Y and ⌘A act on the text',
+        async () => {
+          await open();
+          await select('kettle', { after: true });
+          await type(' in the corner');
+          await settled();
+          document.activeElement.blur();
+          check(document.activeElement === document.body, 'something still has the focus');
+          for (const [key, shift, expected] of [
+            ['z', false, START],
+            ['y', false, typed],
+            ['z', false, START],
+            ['z', true, typed],
+            ['z', false, START],
+          ]) {
+            document.activeElement.blur();
+            const name = `${shift ? '⇧' : ''}⌘${key.toUpperCase()}`;
+            check(await press(key, shift), `${name} was left to the menu`);
+            await isText(expected, `after ${name}`);
+          }
+          document.activeElement.blur();
+          check(await press('a'), '⌘A was left to the menu');
+          const { anchorNode, focusNode } = getSelection();
+          check(
+            editor().contains(anchorNode) && editor().contains(focusNode),
+            'more than the text is selected',
+          );
+          check(getSelection().toString().includes('same person'), 'not all of the text');
+        },
+      );
+
+      scenario(
+        'KF-D133 v10: copied text is plain, with its citations, math and commands',
+        async () => {
+          await open(
+            [
+              '\\section{Method}',
+              '',
+              'The \\textbf{slow} kettle \\cite{amber2020kettle} took $t = 4$ minutes, 5\\% more.',
+              '',
+              'It is \\LaTeX{} after all.',
+              '',
+            ].join('\n'),
+          );
+          await select('kettle', { after: true });
+          await press('a');
+          const data = clipboard('copy');
+          const text = data.getData('text/plain');
+          for (const part of ['Method', 'slow', 'amber2020kettle', '$t = 4$', '5% more', 'LaTeX'])
+            check(text.includes(part), `without ${part}: ${visible(text)}`);
+          check(data.getData('text/html') === '', `also as HTML: ${data.getData('text/html')}`);
+          // Pasted back into the paper it is what it was, not its words alone.
+          await select('after all');
+          await press('a');
+          const back = clipboard('copy');
+          await select('after all');
+          editor().dispatchEvent(
+            new ClipboardEvent('paste', { clipboardData: back, bubbles: true, cancelable: true }),
+          );
+          await settled();
+          check(host.text.split('\\cite{amber2020kettle}').length === 3, visible(host.text));
+          check(host.text.split('\\textbf{slow}').length === 3, visible(host.text));
+          check(host.refused === 0, `${host.refused} edits refused`);
+          await press('z');
+          await settled();
+          check(host.text.split('\\textbf{slow}').length === 2, '⌘Z left what was pasted');
+        },
+      );
+
+      scenario(
+        'KF-D133 v63: copied words go along as LaTeX too, for the boxes that take LaTeX',
+        async () => {
+          await open(START.replace('slow kettle', '\\textbf{slow} kettle \\cite{amber2020kettle}'));
+          const copied = async (words, by = words.length) => {
+            await select(words);
+            for (let i = words.length; i < by; i++)
+              getSelection().modify('extend', 'forward', 'character');
+            await wait(60);
+            return clipboard('copy').getData('application/x-palimtex-latex');
+          };
+          const some = await copied('slow', 'slow kettle '.length + 1);
+          check(some === '\\textbf{slow} kettle \\cite{amber2020kettle}', `some words: ${some}`);
+          await select('noon');
+          await press('a');
+          const all = clipboard('copy').getData('application/x-palimtex-latex');
+          check(all === host.text.trim(), `all of it: ${visible(all)}`);
+        },
+      );
+
+      scenario(
+        'KF-D133 v31: a key the text takes does not reach the window, where VS Code would answer it with its own command too',
+        async () => {
+          await open();
+          await select('kettle', { after: true });
+          await type(' in the corner');
+          await select('noon');
+          window.__reachedWindow.length = 0;
+          for (const key of ['b', 'i', 'u', 'z', 'z', 'y', 'z']) {
+            await press(key);
+            await settled();
+          }
+          await press('z', true);
+          await press('z');
+          const reached = window.__reachedWindow.map(({ key }) => key).join(' ');
+          check(reached === '', `the window heard ${reached}`);
+          await isText(typed.replace('noon', '\\textbf{noon}'), 'one step for each key');
+          // One nobody pressed here (a command run by name in VS Code): one step.
+          for (const [command, after] of [
+            ['undo', typed],
+            ['undo', START],
+            ['redo', typed],
+          ]) {
+            window.postMessage({ type: 'editor.command', command }, '*');
+            await isText(after, `the command ${command}`);
+          }
+          // A key the text has no use for goes on to the window.
+          await press('j');
+          check(window.__reachedWindow.length === 1, 'the window did not hear ⌘J');
+        },
+      );
+
+      scenario(
+        'KF-D133 v16: a word from an input method is saved at once and taken back',
+        async () => {
+          await open();
+          await select('kettle', { after: true });
+          await compose([['shu', '\u4e66']], 30);
+          await isText(START.replace('kettle', 'kettle\u4e66'), 'put in');
+          await press('z');
+          await isText(START, 'after ⌘Z');
+        },
+      );
+
+      scenario('KF-D133 v17: ⌘Z after a citation chosen in the picker', async () => {
+        await open();
+        await select('kettle', { after: true });
+        await type(' ');
+        await settled();
+        await type('\\');
+        for (const key of ['c', 'i', 't', 'e', 'Enter']) {
+          await pressKey(key);
+          await wait(60);
+        }
+        document.querySelector('.palimtex-picker-item-title').click();
+        document.querySelector('.palimtex-picker .primary').click();
+        const cited = START.replace('kettle', 'kettle \\cite{amber2020kettle}');
+        await settled();
+        check(host.text === cited, `chosen: the file has ${visible(host.text)}`);
+        check(shownText().includes('[amber2020kettle]'), 'the citation is not shown');
+        await press('z');
+        await isText(START.replace('kettle', 'kettle '), 'after ⌘Z');
+        await press('y');
+        await settled();
+        check(host.text === cited, `after ⌘Y: ${visible(host.text)}`);
+      });
+
+      scenario(
+        'KF-D133 v18: ⌘Z after an equation’s LaTeX and a figure’s card were changed',
+        async () => {
+          const text = [
+            'Before.',
+            '',
+            '\\begin{equation}',
+            't = 4',
+            '\\end{equation}',
+            '',
+            '\\begin{figure}[t]',
+            '\\centering',
+            '\\includegraphics[width=\\linewidth]{kettle}',
+            '\\caption{A kettle.}',
+            '\\label{fig:kettle}',
+            '\\end{figure}',
+            '',
+            'After.',
+            '',
+          ].join('\n');
+          await open(text);
+          button(editor(), 'Show Raw').click();
+          const raw = editor().querySelector('.palimtex-math-raw-editor');
+          raw.focus();
+          raw.setSelectionRange(raw.value.indexOf('4') + 1, raw.value.indexOf('4') + 1);
+          await type('2');
+          button(editor(), 'Show Preview').click();
+          await settled();
+          const equation = text.replace('t = 4', 't = 42');
+          check(host.text === equation, `the equation: ${visible(host.text)}`);
+          await press('z');
+          await settled();
+          check(host.text === text, `⌘Z after the equation: ${visible(host.text)}`);
+          await press('y');
+          await settled();
+          check(host.text === equation, `⌘Y after it: ${visible(host.text)}`);
+          const label = [...editor().querySelectorAll('input')].find(
+            (i) => i.value === 'fig:kettle',
+          );
+          label.focus();
+          label.setSelectionRange(label.value.length, label.value.length);
+          await type('-old');
+          await wait(30);
+          button(editor(), 'Apply Figure').click();
+          await settled();
+          check(host.text === equation.replace('fig:kettle', 'fig:kettle-old'), visible(host.text));
+          document.activeElement.blur();
+          await press('z');
+          await settled();
+          check(host.text === equation, `⌘Z after the card: ${visible(host.text)}`);
+          await press('z');
+          await settled();
+          check(host.text === text, `the second ⌘Z: ${visible(host.text)}`);
+          check(host.refused === 0, `${host.refused} edits refused`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

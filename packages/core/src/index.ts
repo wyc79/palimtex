@@ -215,17 +215,23 @@ export {
   type NumberMeaning,
 } from './consolidate/describe.js';
 export {
+  EditHistory,
   OpError,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   findAllOccurrences,
   invertOp,
   locateTextAnchor,
   makeOp,
+  joinInsertions,
   offsetToLineCol,
+  opsAfter,
   partition,
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,
+  textChanges,
   transformOp,
   tokenizeInline,
   validateOp,
@@ -241,6 +247,7 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type TextChange,
   type ValidateOpResult,
 } from './source/index.js';
 export {

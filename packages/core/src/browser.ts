@@ -4,6 +4,7 @@ export {
   stripCommentsFromText,
 } from './project/strip-comments.js';
 export { errorMessage, formatBytes, plural } from './util/format.js';
+export { sha256Pure } from './util/sha256-pure.js';
 export { anchorSpan, type AnchorSpan } from './anchors/span.js';
 export {
   ANCHOR_CONFIDENCE_THRESHOLD,
@@ -25,14 +26,22 @@ export {
   type QuoteSpan,
 } from './pdf/text-utils.js';
 export {
+  EditHistory,
   OpError,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   invertOp,
+  joinInsertions,
+  opsAfter,
   locateTextAnchor,
   makeOp,
+  placeAfter,
   partition,
   rangesOverlap,
   rebaseOp,
+  textChanges,
+  typedChange,
   transformOp,
   tokenizeInline,
   validateOp,
@@ -48,6 +57,8 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type TextChange,
+  type TextSelectionRange,
   type ValidateOpResult,
 } from './source/index.js';
 export type { CommentAnnotationKind } from './revisions/types.js';

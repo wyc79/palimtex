@@ -1,0 +1,583 @@
+/** ⌘Z and ⌘Y in Suggesting (KF D133), without a browser. */
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { applyOps } from '@palimtex/core/browser';
+import { readRedline, redlineOf } from '@palimtex/webview-doc';
+import { SRC, Suggesting } from './support/suggesting.js';
+
+const PLAIN =
+  'The slow kettle boiled over at noon.Every station was timed twice by the same person.';
+
+describe('KF-D133 undo and redo in Suggesting', () => {
+  it('takes back words struck out, also once they are stored as a suggestion', () => {
+    const view = new Suggesting().select('slow ').cut().stored();
+    expect(view.text).toContain('The [-slow -]kettle');
+    expect(view.undo().text).toBe(PLAIN);
+    expect(view.stored().open()).toEqual([]);
+    expect(view.redo().text).toContain('The [-slow -]kettle');
+    expect(view.stored().open()).toHaveLength(1);
+  });
+
+  it('takes back words typed over others whole: what was typed goes, what was struck comes back', () => {
+    const view = new Suggesting().select('slow').type('old').stored();
+    expect(view.text).toContain('The [-slow-]{+old+} kettle');
+    expect(view.undo().text).toBe(PLAIN);
+  });
+
+  it('takes back bold once it is stored', () => {
+    const view = new Suggesting().select('noon').bold();
+    expect(view.text).toContain('*noon*');
+    expect(view.stored().undo().text).toBe(PLAIN);
+  });
+
+  it('gives back an earlier strike that a longer one went over', () => {
+    const view = new Suggesting().select('kettle').cut().stored();
+    const before = view.text;
+    view.selectFrom('slow ', 11).cut().stored();
+    expect(view.text).toContain('[-slow kettle-]');
+    expect(view.undo().text).toBe(before);
+  });
+
+  it('still takes back what was typed after another’s suggestion came in, there or beside it', () => {
+    for (const [words, replacement] of [
+      ['timed twice', 'timed'],
+      ['at noon', 'at lunch'],
+      ['The', 'One'],
+    ] as const) {
+      const view = new Suggesting().select('kettle').type('pan').stored();
+      const alone = new Suggesting().arrives([words, replacement]).text;
+      view.arrives([words, replacement]);
+      expect(view.text).toContain('[-kettle-]{+pan+}');
+      expect(view.undo().text).toBe(alone);
+      expect(view.redo().text).toContain('[-kettle-]{+pan+}');
+    }
+  });
+
+  it('goes on to the change before when one is gone already', () => {
+    const view = new Suggesting().select('noon').type('dusk').stored().select('twice').type('once');
+    // The newest one was rejected in the review list: its words are as they were.
+    view.stored().decide('once', 'rejected');
+    expect(view.text).toContain('[-noon-]{+dusk+}');
+    expect(view.undo().text).toBe(PLAIN);
+  });
+
+  it('has nothing to bring back after a new change', () => {
+    const view = new Suggesting().select('slow').type('old').stored().undo().select('noon');
+    view.type('dusk');
+    const { text } = view;
+    expect(view.redo().text).toBe(text);
+  });
+
+  it('takes back one’s own around what others changed in the file, stored or not (I1)', () => {
+    const view = new Suggesting()
+      .select('slow')
+      .type('old')
+      .stored()
+      .after('timed')
+      .type(' and noted');
+    const theirs: [string, string][] = [
+      ['Every', 'Each and every'],
+      ['noon', 'midday'],
+      ['person', 'two people'],
+    ];
+    const alone = new Suggesting().others(...theirs).text;
+    view.others(...theirs);
+    expect(view.text).toBe(
+      alone.replace('slow', '[-slow-]{+old+}').replace('timed', 'timed{+ and noted+}'),
+    );
+    expect(view.undo().text).toBe(alone.replace('slow', '[-slow-]{+old+}'));
+    expect(view.undo().text).toBe(alone);
+    view.redo().redo().stored();
+    expect(view.open()).toEqual(['slow > old', ' >  and noted']);
+  });
+
+  it('takes back one’s own after another of them was accepted, never the accepted one', () => {
+    for (const [words, by] of [
+      ['slow', 'old'],
+      ['slow', 'rather old and dented'],
+      ['The slow', 'One'],
+    ] as const) {
+      const view = new Suggesting().select(words).type(by).stored().select('twice').type('once');
+      const accepted = PLAIN.replace(words, by);
+      view.stored().decide(by, 'accepted', () => {
+        // Told of it, with the text as it was before.
+        expect(view.text).toBe(PLAIN.replace('twice', '[-twice-]{+once+}'));
+      });
+      expect(view.text).toBe(accepted.replace('twice', '[-twice-]{+once+}'));
+      expect(view.undo().stored().text).toBe(accepted);
+      expect(view.undo().text).toBe(accepted);
+      expect(view.redo().text).toBe(accepted.replace('twice', '[-twice-]{+once+}'));
+      expect(view.stored().open()).toEqual(['twice > once']);
+      expect(view.settled).toEqual(['taken back: once']);
+    }
+  });
+
+  it('stores and takes back what is typed between an accept and its text', () => {
+    const view = new Suggesting().arrives(['The slow', 'One']).select('twice').type('once');
+    view.decide('One', 'accepted', () => {
+      view.stored();
+      expect(view.text).toBe(PLAIN.replace('twice', '[-twice-]{+once+}'));
+      view.after('kettle').type(' here').stored();
+    });
+    const accepted = PLAIN.replace('The slow', 'One');
+    const both = accepted
+      .replace('twice', '[-twice-]{+once+}')
+      .replace('kettle', 'kettle{+ here+}');
+    expect(view.text).toBe(both);
+    expect(view.stored().open()).toEqual(['twice > once', ' >  here']);
+    expect(view.refused).toBe(0);
+    expect(view.undo().undo().stored().text).toBe(accepted);
+    expect(view.open()).toEqual([]);
+  });
+
+  it('keeps one’s own in its place when a pull changes the words right beside it (I1b)', () => {
+    const view = new Suggesting().after('The').type(' really').stored();
+    // Core cannot follow the suggestion: the words before and after it are other ones.
+    view.others(['The slow', 'One very slow and old']);
+    const alone = PLAIN.replace('The slow', 'One very slow and old');
+    expect([view.text, view.over]).toEqual([alone, 'One[--]{+ really+} ver']);
+    view.undo().stored();
+    expect([view.text, view.over, view.open()]).toEqual([alone, '', []]);
+    expect(view.redo().text).toBe(alone.replace('One', 'One{+ really+}'));
+    expect(view.stored().open()).toEqual([' >  really']);
+  });
+
+  it('takes back words typed over others that somebody rewrote before they were stored', () => {
+    const view = new Suggesting().select('timed').type('watched').others(['timed', 'clocked']);
+    const alone = PLAIN.replace('timed', 'clocked');
+    expect(view.text).toBe(alone.replace('clocked', 'clocked{+watched+}'));
+    expect(view.stored().undo().stored().text).toBe(alone);
+    expect(view.open()).toEqual([]);
+    expect(view.settled).toEqual(['taken back: watched']);
+  });
+
+  it('keeps the place of what is stored in a file that changed before the view heard of it', () => {
+    const view = new Suggesting('A cup and a pot.\n\nA cup and a lid.\n')
+      .after('a lid')
+      .type(' or');
+    view.selectFrom('cup and a lid', 3).type('mug');
+    // The same words are there twice: only what was sent tells which of them it was.
+    view.stored(() => view.changed(['A cup and a pot.', 'So.']));
+    expect(view.text).toBe('A cup and a pot.A [-cup-]{+mug+} and a lid{+ or+}.');
+    expect(view.stored().reloaded().text).toBe('So.A [-cup-]{+mug+} and a lid{+ or+}.');
+    expect(view.stored().open()).toEqual(['cup > mug', ' >  or']);
+    expect(view.undo().text).toBe('So.A cup and a lid{+ or+}.');
+  });
+
+  it('two of the same words at once, the first refused: each is stored in its own place', () => {
+    const view = new Suggesting('A slow kettle.\n\nA slow pot.\n').select('slow').type('old');
+    view.selectFrom('slow pot', 4).type('old');
+    view.stored(() => view.changed(['A slow kettle', 'A quick kettle']));
+    expect([view.refused, view.open()]).toEqual([1, ['slow > old']]);
+    expect(view.text).toBe('A [-slow-]{+old+} kettle.A [-slow-]{+old+} pot.');
+    expect(view.reloaded().stored().text).toBe('A quick{+old+} kettle.A [-slow-]{+old+} pot.');
+    expect(applyOps(view.source, view.pending())).toBe('A quickold kettle.\n\nA old pot.\n');
+  });
+
+  it('never takes back an agent’s suggestion, also when it is the same as one’s own (I3)', () => {
+    const view = new Suggesting().select('slow').type('old').stored().arrives(['slow', 'old']);
+    expect(view.text).toBe(PLAIN.replace('slow', '[-slow-]{+old+}'));
+    view.undo().stored();
+    expect(view.settled).toEqual(['taken back: old']);
+    expect(view.revisions.map(({ revisionId, status }) => [revisionId, status])).toEqual([
+      ['REV-1', 'rejected'],
+      ['AGENT-2', 'pending'],
+    ]);
+    expect(view.text).toBe(PLAIN.replace('slow', '[-slow-]{+old+}'));
+    view.undo().redo().stored();
+    expect(view.revisions).toHaveLength(2);
+  });
+
+  it('keeps every other suggestion when a paragraph is put in, and takes it back alone (I3)', () => {
+    const view = new Suggesting()
+      .arrives(['person', 'people'])
+      .after('over')
+      .type(' slowly')
+      .stored();
+    const before = view.text;
+    view.after('noon.').enter().type('Then it sang.').stored();
+    expect(view.text).toContain('noon.{+Then it sang.+}Every');
+    expect(view.open()).toEqual(['person > people', ' >  slowly', ' > \n\nThen it sang.']);
+    // Typed on after a pause, and something suggested elsewhere: it is still there, once.
+    view.type(' Loudly.').stored().select('twice').type('once').stored();
+    expect(view.open().at(-2)).toBe(' > \n\nThen it sang. Loudly.');
+    view.undo().undo().undo();
+    expect(view.text).toBe(before);
+    expect(view.undo().state.doc.childCount).toBe(2);
+    view.undo();
+    expect(view.stored().open()).toEqual(['person > people']);
+    expect(view.settled.every((one) => one.startsWith('taken back'))).toBe(true);
+  });
+
+  it('cuts a paragraph in two and takes that back, its other suggestions as they were', () => {
+    const view = new Suggesting()
+      .select('slow')
+      .type('old')
+      .stored()
+      .after('boiled')
+      .enter()
+      .stored();
+    expect(view.state.doc.childCount).toBe(3);
+    expect(view.open()).toEqual(['slow > old', ' > \n\n']);
+    // Drawn anew with another's suggestion in the part after the cut.
+    view.arrives(['noon', 'dusk']);
+    expect(view.state.doc.childCount).toBe(3);
+    expect(view.text).toContain('at [-noon-]{+dusk+}');
+    view.undo().stored();
+    expect(view.state.doc.childCount).toBe(2);
+    expect(view.open()).toEqual(['slow > old', 'noon > dusk']);
+  });
+
+  describe('with headings, equations, figures and lists', () => {
+    const MIXED = [
+      '\\section{Method}',
+      '',
+      'The slow kettle boiled.',
+      '',
+      '\\begin{equation}',
+      't = 4',
+      '\\end{equation}',
+      '',
+      '\\begin{figure}',
+      '\\includegraphics{kettle}',
+      '\\caption{A kettle on a stove.}',
+      '\\end{figure}',
+      '',
+      '\\begin{itemize}',
+      '\\item one cup',
+      '\\item two pots',
+      '\\end{itemize}',
+      '',
+      'Nobody noticed.',
+      '',
+    ].join('\n');
+    /** Something else is suggested and taken back, and an agent suggests elsewhere. */
+    const goOn = (view: Suggesting) => {
+      const [text, open] = [view.text, view.open()];
+      view.select('slow').type('old').stored().undo().stored();
+      expect([view.text, view.open()]).toEqual([text, open]);
+      view.arrives(['Nobody', 'No one']);
+      expect(view.text).toBe(text.replace('Nobody', '[-Nobody-]{+No one+}'));
+      expect(view.open()).toEqual([...open, 'Nobody > No one']);
+    };
+
+    it.each([
+      ['a heading', (view: Suggesting) => view.after('Method').enter(), 'Method}'],
+      ['an equation', (view: Suggesting) => view.choose('t = 4').enter(), '{equation}'],
+      ['a figure', (view: Suggesting) => view.choose('kettle').enter(), '{figure}'],
+    ])('a paragraph put in after %s stays in the text, after it in the file', (_, enter, end) => {
+      const view = enter(new Suggesting(MIXED)).type('It held.').stored();
+      expect(view.text).toContain('{+It held.+}');
+      expect(view.open()).toEqual([' > \n\nIt held.']);
+      const { from } = view.revisions[0]!.sourceOps[0]!;
+      expect(MIXED.slice(0, from).endsWith(end)).toBe(true);
+      goOn(view);
+      view.type('!').undo().undo().undo().undo().stored();
+      expect(view.open()).toEqual(['Nobody > No one']);
+    });
+
+    it('goes back item by item, each in the text until it is taken back', () => {
+      const view = new Suggesting(MIXED).after('two pots').enter().type('three pans').stored();
+      view.enter().type('four lids').stored();
+      expect(view.undo().undo().stored().text).toContain('two pots{+three pans+}Nobody');
+      expect(view.open()).toHaveLength(1);
+      // Also in a text others have changed.
+      view.others(['Nobody', 'No one'], ['slow', 'old']);
+      expect(view.text).toContain('two pots{+three pans+}No one');
+      expect(view.stored().open()).toHaveLength(1);
+      expect(view.undo().undo().stored().open()).toEqual([]);
+      expect(view.redo().redo().text).toContain('two pots{+three pans+}No one');
+      expect(view.stored().redo().redo().text).toContain('{+three pansfour lids+}No one');
+    });
+
+    it('a heading typed after a paragraph is one in the file, and two paragraphs can be joined', () => {
+      const view = new Suggesting(MIXED).after('boiled.').enter().heading('Results').stored();
+      expect(view.open()).toEqual([' > \n\n\\section{Results}']);
+      goOn(view);
+      expect(view.text).toContain('boiled.{+Results+}');
+
+      const joined = new Suggesting().after('noon.').joinNext().stored();
+      expect(joined.state.doc.childCount).toBe(1);
+      expect(joined.open()).toHaveLength(1);
+      joined.select('slow').type('old').stored().undo().stored();
+      expect(joined.state.doc.childCount).toBe(1);
+      joined.others(['twice', 'once']);
+      expect(joined.state.doc.childCount).toBe(1);
+      expect(joined.undo().stored().open()).toEqual([]);
+      expect(joined.state.doc.childCount).toBe(2);
+    });
+
+    it('an item put in a list stays in the text while something else is taken back', () => {
+      const view = new Suggesting(MIXED).after('two pots').enter().type('three pans').stored();
+      expect(view.text).toContain('three pans');
+      expect(view.open()).toHaveLength(1);
+      goOn(view);
+      expect(view.undo().undo().stored().open()).toEqual(['Nobody > No one']);
+      expect(view.text).not.toContain('three pans');
+    });
+  });
+
+  it('takes paragraphs pasted over words as put in after them, and gives the words back', () => {
+    const view = new Suggesting().arrives(['person', 'people']).select('slow').type('old').stored();
+    const before = view.text;
+    view.select('over').paste('in two', 'Then it sang', 'and ').stored();
+    expect(view.text).toContain('boiled [-over-]{+in twoThen it sangand +} at noon');
+    expect(view.open()).toEqual([
+      'person > people',
+      'slow > old',
+      'over > in two\n\nThen it sang\n\nand ',
+    ]);
+    // Drawn anew, it is the same.
+    const { text } = view;
+    expect(view.arrives(['twice', 'once']).text).toBe(text.replace('twice', '[-twice-]{+once+}'));
+    expect(view.undo().stored().text).toBe(before.replace('twice', '[-twice-]{+once+}'));
+    expect(view.state.doc.childCount).toBe(2);
+  });
+
+  it('says what was taken back with ⌘Z, also while it was being stored; not what was deleted', () => {
+    const view = new Suggesting().after('kettle').type(' here');
+    view.stored(() => void view.undo());
+    expect(view.text).toBe(PLAIN);
+    expect(view.stored().settled).toEqual(['taken back:  here']);
+    view.after('kettle').type('s').stored().backspace().stored();
+    expect(view.settled).toEqual(['taken back:  here', 'rejected: s']);
+    expect(view.open()).toEqual([]);
+  });
+
+  it('goes on with what was typed while it was being stored', () => {
+    const view = new Suggesting().after('kettle').type(' over');
+    view.stored(() => void view.type(' there')).stored();
+    expect(view.open()).toEqual([' >  over there']);
+    expect(view.undo().text).toBe(PLAIN.replace('kettle', 'kettle{+ over+}'));
+    expect(view.undo().text).toBe(PLAIN);
+    expect(view.stored().open()).toEqual([]);
+  });
+
+  it('leaves two suggestions of others that touch as they are', () => {
+    const view = new Suggesting().arrives(['slow ', '']).arrives(['kettle', 'pot']);
+    view.after('noon').type(' sharp').stored();
+    expect(view.open()).toEqual(['slow  > ', 'kettle > pot', ' >  sharp']);
+    view.undo().stored();
+    expect(view.open()).toEqual(['slow  > ', 'kettle > pot']);
+  });
+});
+
+describe('KF-D133 paragraphs joined, struck across and put in', () => {
+  const FIRST = 'The slow kettle boiled over at noon.';
+  const SECOND = 'Every station was timed twice by one person.';
+  const PAPER = `${FIRST}\n\n${SECOND}\n\nA third line.\n`;
+  const accepted = (view: Suggesting) => applyOps(view.source, view.stored().pending());
+
+  it('a join or a strike across two is all that is deleted, whatever comes in in one of them', () => {
+    const edits: [(view: Suggesting) => Suggesting, string, string][] = [
+      [(view) => view.before('Every').backspace(), '\n\n', `${FIRST}${SECOND}`],
+      [
+        (view) => view.across('over at', 'station').cut(),
+        'over at noon.\n\nEvery station',
+        'The slow kettle boiled  was timed twice by one person.',
+      ],
+    ];
+    for (const [act, removed, joined] of edits) {
+      for (const [words, by] of [
+        ['boiled', 'sang'],
+        ['twice', 'once'],
+      ] as const) {
+        for (const isStoredFirst of [true, false]) {
+          const view = act(new Suggesting(PAPER));
+          if (isStoredFirst) view.stored();
+          view.arrives([words, by]).after('third').type(' and last').stored();
+          expect(view.open().sort()).toEqual(
+            [`${removed} > `, `${words} > ${by}`, ' >  and last'].sort(),
+          );
+          // Each paragraph is on the page once, joined or with the join drawn over it.
+          expect(view.paragraphs.join(' ').split('by one person').length).toBe(2);
+          expect(accepted(view)).toBe(`${joined.replace(words, by)}\n\nA third and last line.\n`);
+          view.undo().undo();
+          expect(view.stored().open()).toEqual([`${words} > ${by}`]);
+          expect(view.paragraphs).toEqual([
+            FIRST.replace(words, by),
+            SECOND.replace(words, by),
+            'A third line.',
+          ]);
+        }
+      }
+    }
+  });
+
+  it('a paragraph put in and typed on in two goes is stored once after ⌘Z', () => {
+    const put = () => new Suggesting(PAPER).after('noon.').enter().type('Then').stored();
+    const pasted = () => new Suggesting(PAPER).after('noon.').paste('', 'One.', 'Two.').stored();
+    for (const [name, view, expected] of [
+      ['typed on twice', put().type(' more').type(' yet'), ' > \n\nThen more'],
+      ['two Backspaces', put().backspace().backspace(), ' > \n\nThe'],
+      [
+        'a word elsewhere in between',
+        put().type(' more').after('third').type(' and last'),
+        ' > \n\nThen more',
+      ],
+      ['pasted paragraphs', pasted().after('Two.').type(' a').type(' b'), ' > \n\nOne.\n\nTwo. a'],
+    ] as const)
+      expect([name, ...view.undo().stored().open()]).toEqual([name, expected]);
+    const agents = new Suggesting(PAPER).arrives(['noon.', 'noon.\n\nIt sang.']);
+    agents.after('sang.').type(' more').type(' yet').undo().stored();
+    expect(agents.open()).toEqual(['noon. > noon.\n\nIt sang. more']);
+  });
+
+  it('words moved to another block are stored once, however the page is drawn anew', () => {
+    const item =
+      'Before it.\n\n\\begin{itemize}\n  \\item One pot\n  \\item Two pans\n\\end{itemize}\n';
+    const heading = 'Before it.\n\n\\section{Results}\n\nOne pot sang.\n\nTwo pans.\n';
+    for (const [paper, moved] of [
+      [
+        `${item}\nThe end came late.\n`,
+        'One pot\n\n\\begin{itemize}\n  \\item Two x pans\n\\end{itemize}',
+      ],
+      [`${heading}\nThe end came late.\n`, '\\section{ResultsOne pot sang.}\n\nTwo x pans.'],
+    ] as const) {
+      for (const [name, drawAnew] of [
+        ['another mode and back', (view: Suggesting) => view.reopened()],
+        ['⌘Z ⌘Y', (view: Suggesting) => view.undo().redo()],
+        ['a pull', (view: Suggesting) => view.others(['late', 'soon'])],
+      ] as const) {
+        const view = new Suggesting(paper).before('One pot').backspace().stored();
+        drawAnew(view).after('Two').type(' x');
+        const end = `The end came ${name === 'a pull' ? 'soon' : 'late'}.`;
+        expect([name, accepted(view)]).toEqual([name, `Before it.\n\n${moved}\n\n${end}\n`]);
+        // Not in one place as if it were in both.
+        expect(view.paragraphs.filter((words) => words.includes('One pot'))).toHaveLength(1);
+      }
+    }
+  });
+
+  it('⌘Z and ⌘Y never reject an agent’s suggestion whose words are in one’s own now', () => {
+    for (const [name, act] of [
+      ['⌘Z', (view: Suggesting) => view.after('kettle').type('s').undo()],
+      ['⌘Z ⌘Y', (view: Suggesting) => view.undo().redo()],
+    ] as const) {
+      const view = new Suggesting(PAPER).arrivesAfter('The', ' big').before('Every').backspace();
+      act(view).stored();
+      expect([name, view.settled]).toEqual([name, []]);
+      expect(view.revisions[0]!.status).toBe('superseded');
+      expect(accepted(view)).toBe(
+        `${FIRST.replace('slow', 'big slow')}${SECOND}\n\nA third line.\n`,
+      );
+    }
+  });
+
+  it('a strike over two paragraphs stays when a word is typed at it, or in it', () => {
+    const struck = 'at noon.\n\nEvery station';
+    const own = (view: Suggesting) => view.across('at noon', 'station').cut().stored().reopened();
+    const agents = (view: Suggesting) => view.arrives([struck, '']);
+    for (const strike of [own, agents]) {
+      for (const place of [
+        (view: Suggesting) => view.before('at noon'),
+        (view: Suggesting) => view.after('noon.'),
+        (view: Suggesting) => view.after('station'),
+      ]) {
+        const view = place(strike(new Suggesting(PAPER)))
+          .type('X')
+          .stored();
+        expect(view.open().sort()).toEqual([' > X', `${struck} > `].sort());
+      }
+    }
+    const joined = new Suggesting(PAPER).before('Every').backspace().stored();
+    joined.arrives(['boiled', 'sang']).after('noon.').type('X').stored();
+    expect(joined.open().sort()).toEqual([' > X', '\n\n > ', 'boiled > sang'].sort());
+  });
+
+  it('⌘Z after Backspace at the start of a list leaves the list as it was (I-1)', () => {
+    const list = '\\begin{itemize}\n  \\item One \\textbf{bold} item\n  \\item Two\n\\end{itemize}';
+    for (const isStoredFirst of [false, true]) {
+      const view = new Suggesting(`Before it.\n\n${list}\n\nAfter.\n`);
+      const { paragraphs } = view;
+      view.before('One').backspace();
+      if (isStoredFirst) view.stored();
+      expect(view.undo().paragraphs).toEqual(paragraphs);
+      expect(view.stored().open()).toEqual([]);
+      const before = 'Before it.\n\nOne \\textbf{bold} item\n\n\\begin{itemize}\n  \\item Two\n';
+      expect(accepted(view.redo())).toBe(`${before}\\end{itemize}\n\nAfter.\n`);
+      expect(view.undo().stored().open()).toEqual([]);
+    }
+  });
+});
+
+describe('KF-D133 the redline ⌘Z in Suggesting goes by', () => {
+  const edits = fc
+    .array(fc.tuple(fc.nat(6), fc.nat(4), fc.constantFrom('', 'x', 'two words', '\n\nNew.')), {
+      maxLength: 6,
+    })
+    .map((parts) => {
+      let at = 0;
+      return parts.flatMap(([gap, length, replacement]) => {
+        const from = Math.min(at + gap, SRC.length);
+        const to = Math.min(from + length, SRC.length);
+        at = to;
+        return to > from || replacement ? [{ from, to, replacement }] : [];
+      });
+    });
+
+  it('is read back as the text and the edits it was made of', () => {
+    fc.assert(
+      fc.property(edits, (made) => {
+        expect(readRedline(redlineOf(SRC, made))).toEqual({ source: SRC, edits: made });
+      }),
+    );
+  });
+
+  it('undoes everything one suggested, in any order with others, and nothing of theirs', () => {
+    // No word is in another one.
+    const text =
+      'Amber kettles boiled over while tired cooks timed every single cup.\n\n' +
+      'Nobody noticed until someone brought fresh water upstairs.\n';
+    const words = text.match(/\w+/g)!;
+    const acts = fc.constantFrom(
+      'type',
+      'add',
+      'cut',
+      'enter',
+      'store',
+      'store',
+      'undo',
+      'redo',
+      'agent',
+      'pull',
+      'late',
+    );
+    fc.assert(
+      fc.property(
+        fc.shuffledSubarray(words, { minLength: words.length }),
+        fc.array(acts, { minLength: 4, maxLength: 16 }),
+        (order, steps) => {
+          const free = [...order];
+          const view = new Suggesting(text);
+          const alone = new Suggesting(text);
+          for (const [i, step] of steps.entries()) {
+            const word = free.pop();
+            if (step === 'undo' || step === 'redo') view[step]();
+            else if (step === 'store') view.stored();
+            else if (!word) break;
+            else if (step === 'type') view.select(word).type(`MINE${i}`);
+            else if (step === 'add') view.after(word).type(` MORE${i}`);
+            else if (step === 'cut') view.select(word).cut();
+            else if (step === 'enter') view.after(word).enter();
+            else if (step === 'late') view.stored(() => void view.after(word).type(` LATE${i}`));
+            else if (step === 'agent')
+              for (const v of [view, alone]) v.arrives([word, `AGENT${i}`]);
+            else for (const v of [view, alone]) v.others([word, `FILE${i}`]);
+            // What is stored is what is shown.
+            if (step === 'store')
+              expect(view.open().filter((one) => /MINE|MORE|LATE/.test(one)).length).toBe(
+                new Set(`${view.text} ${view.over}`.match(/(MINE|MORE|LATE)\d+/g)).size,
+              );
+          }
+          for (let i = 0; i < steps.length * 2; i++) view.undo();
+          expect(view.text).toBe(alone.text);
+          view.stored().stored();
+          expect(view.open()).toEqual(alone.open());
+          expect(view.text).toBe(alone.text);
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+});

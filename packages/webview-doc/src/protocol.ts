@@ -31,6 +31,8 @@ export type SuggestSyncAction =
       action: 'reject';
       revisionId: string;
       reason?: string;
+      /** Taken back with undo: as if it had never been made (KF D133). */
+      takenBack?: boolean;
     };
 
 /** What the host did with one `suggest.sync` (its `suggest.synced` reply, D9). */
@@ -40,6 +42,12 @@ export interface SuggestSyncReply {
   created: Revision[];
   /** The suggestions it superseded or rejected. */
   settled: Array<{ revisionId: string; status: 'superseded' | 'rejected' }>;
+  /** Which of its ops were not stored: the words they change are not in the saved file as it is. */
+  refused?: number[];
+  /** They were not because PalimTeX's records could not be written. */
+  isFailed?: boolean;
+  /** Why letters in one of them cannot be stored in this file, and what the person can do. */
+  why?: string;
 }
 
 export type { OutlineFile, OutlineHeading };
@@ -64,6 +72,11 @@ export type HostToWebviewMessage =
       type: 'document.load';
       relPath: string;
       text: string;
+      /**
+       * The last of this view's `edit.applyOps` the text was made after (applied or refused): a
+       * text from before a later one is on its way back, and is not shown over it (KF D133).
+       */
+      editId?: number;
       baseSha256: string;
       /**
        * The file can be read and commented on and not changed (it is not UTF-8): why, and what the
@@ -174,7 +187,8 @@ export type WebviewToHostMessage =
   | DocDraftsToHostMessage
   | { type: 'mode.changed'; mode: EditorMode }
   | { type: 'viewMode.changed'; viewMode: ViewMode }
-  | { type: 'edit.applyOps'; ops: SourceOp[] }
+  /** Edits of the file itself (Editing), each made on the text as the one before left it. */
+  | { type: 'edit.applyOps'; ops: SourceOp[]; editId?: number }
   | {
       type: 'suggest.propose';
       batchName: string;

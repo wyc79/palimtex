@@ -8,6 +8,7 @@ import {
   type Comment,
   type HistoryMode,
   type ProjectedState,
+  type ProposeRevisionItemInput,
   type RenderPdfResult,
   type Revision,
   type SourceOp,
@@ -40,6 +41,7 @@ import {
   isProposedRevision,
   NotUtf8Error,
   type OtherEncoding,
+  joinInsertions,
   notUtf8Notice,
   offsetToLineCol,
   otherEncodingOf,
@@ -47,6 +49,7 @@ import {
   proposeRevisions,
   putAsideJustNow,
   readCurrentState,
+  readPaperText,
   checkRevisionsAgainstDisk,
   reanchorComment,
   referenceExistingAsset,
@@ -60,6 +63,7 @@ import {
   scanRootCandidates,
   verifyProject,
   toPosix,
+  validateOp,
 } from '@palimtex/core';
 import {
   type DocDraftsToWebviewMessage as DocDraftsMessage,
@@ -114,7 +118,11 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { launchAgentForRequest } from './agent-launch.js';
-import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
+import {
+  ViewTexts,
+  reconcileExternalTextChange,
+  sourceOpsToLineColEdits,
+} from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
@@ -326,6 +334,15 @@ async function renderPdfForUri(
   }
 }
 
+/** Whether core refused a change for its letters, or those of the file it is in (not UTF-8). */
+const isAboutLetters = (error: unknown): boolean =>
+  ['FILE_NOT_UTF8', 'LETTERS_NEED_UTF8', 'LETTER_NOT_READABLE'].includes(
+    String((error as { code?: unknown } | undefined)?.code),
+  );
+
+/** Said when an edit comes too late: its words are other ones now. */
+const EDITED_MEANWHILE = 'The words this changes were edited meanwhile. Nothing was changed.';
+
 /** One open Document View. */
 interface DocumentViewEntry {
   panel: vscode.WebviewPanel;
@@ -344,6 +361,12 @@ interface DocumentViewEntry {
   readOnly?: string;
   /** Why accented letters do not belong in its file, which has none yet, as of the last load. */
   otherEncoding?: OtherEncoding;
+  /** The view's last `edit.applyOps` that the text was changed by, or that was refused. */
+  editId?: number;
+  /** What its edits are made on. */
+  texts: ViewTexts;
+  /** Why letters it suggested cannot be stored, as last told: it sends them again and again. */
+  toldWhy?: string;
 }
 
 /**
@@ -508,9 +531,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     entry: DocumentViewEntry,
     knownState?: ProjectedState,
   ): Promise<HostToWebviewMessage> {
-    const { projectRoot, document, mode, viewMode } = entry;
+    const { projectRoot, document, mode, viewMode, editId } = entry;
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
+    entry.texts.add(text);
     let state: ProjectedState;
     try {
       state = knownState ?? readCurrentState(projectRoot);
@@ -564,6 +588,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       type: 'document.load',
       relPath,
       text,
+      ...(editId === undefined ? {} : { editId }),
       baseSha256: sha256(text),
       mode,
       viewMode,
@@ -653,6 +678,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       mode,
       viewMode,
       posting: Promise.resolve(),
+      texts: new ViewTexts(),
     };
     this.webviews.add(record);
 
@@ -679,9 +705,72 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       return false;
     };
 
+    /** The edit being applied for the view, and those after it: one at a time, in order. */
+    let applying: number | undefined;
+    let editing: Promise<void> = Promise.resolve();
+    const applyEdits = async (ops: SourceOp[], editId?: number): Promise<void> => {
+      applying = editId;
+      let isRefused = true;
+      try {
+        const wsEdit = new vscode.WorkspaceEdit();
+        const live = document.getText();
+        const placed = record.texts.placed(ops, live);
+        record.texts.edited(ops);
+        if (record.readOnly) throw new NotUtf8Error([relPath]);
+        if (record.otherEncoding && isAscii(live)) {
+          for (const op of ops) {
+            assertLettersBelong(record.otherEncoding, { relPath, after: op.replacement });
+          }
+        }
+        if (!placed) throw new Error(EDITED_MEANWHILE);
+        for (const edit of sourceOpsToLineColEdits(live, joinInsertions(placed))) {
+          wsEdit.replace(
+            document.uri,
+            new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
+            edit.newText,
+          );
+        }
+        await vscode.workspace.applyEdit(wsEdit);
+        isRefused = false;
+      } finally {
+        applying = undefined;
+        // Refused: the view shows it already and is told what the text is (KF D133).
+        if (editId === undefined ? isRefused : record.editId !== editId) {
+          if (editId !== undefined) record.editId = editId;
+          await syncDocument();
+        }
+      }
+    };
+
+    /**
+     * What the view suggests, in the file as it is saved, which core reads: others may have
+     * changed it since the text the view has, and that text may not be saved. Undefined when the
+     * words it changes are not there.
+     */
+    const inSavedFile = (
+      revisions: ProposeRevisionItemInput[],
+    ): ProposeRevisionItemInput[] | undefined => {
+      let saved: string;
+      try {
+        saved = readPaperText(document.uri.fsPath);
+      } catch {
+        return revisions; // Not a file yet: core says what can be suggested in it.
+      }
+      const placed: ProposeRevisionItemInput[] = [];
+      for (const revision of revisions) {
+        const { sourceOps = [] } = revision;
+        const isHere = sourceOps.every((op) => op.relPath === relPath);
+        const ops = isHere ? record.texts.placed(sourceOps, saved) : sourceOps;
+        if (!ops || (isHere && ops.some((op) => !validateOp(saved, op).ok))) return undefined;
+        placed.push({ ...revision, sourceOps: ops });
+      }
+      return placed;
+    };
+
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
+        if (applying !== undefined && nextText !== lastKnownText) record.editId = applying;
         if (e.document.isDirty) {
           bufferRegistry.markDirty(relPath, nextText);
         } else {
@@ -721,6 +810,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       try {
         switch (msg.type) {
           case 'ready': {
+            record.editId = undefined;
             const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
             const saved = this.commentDrafts.saved();
             void webviewPanel.webview.postMessage({
@@ -750,37 +840,22 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
-            if (record.readOnly) await refuseChange();
-            if (record.otherEncoding && isAscii(document.getText())) {
-              try {
-                for (const op of msg.ops as SourceOp[]) {
-                  assertLettersBelong(record.otherEncoding, { relPath, after: op.replacement });
-                }
-              } catch (error) {
-                await syncDocument();
-                throw error;
-              }
-            }
-            const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
-            const wsEdit = new vscode.WorkspaceEdit();
-            for (const edit of edits) {
-              wsEdit.replace(
-                document.uri,
-                new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
-                edit.newText,
-              );
-            }
-            await vscode.workspace.applyEdit(wsEdit);
+            const applied = editing.then(() => applyEdits(msg.ops, msg.editId));
+            editing = applied.catch(() => undefined);
+            await applied;
             break;
           }
-          case 'suggest.propose':
+          case 'suggest.propose': {
+            const revisions = inSavedFile(msg.revisions);
+            if (!revisions) throw new Error(EDITED_MEANWHILE);
             proposeRevisions(projectRoot, actor, {
               batchName: msg.batchName,
               origin: 'manual_suggesting',
-              revisions: msg.revisions,
+              revisions,
             });
             await this.requestUpdate(projectRoot);
             break;
+          }
           case 'suggest.supersede':
             supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
               batchName: msg.batchName,
@@ -797,58 +872,84 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               created: [],
               settled: [],
             };
+            let next = 0;
             try {
-              for (const item of msg.ops) {
-                if (item.action === 'propose') {
-                  const proposed = proposeRevisions(projectRoot, actor, {
-                    batchName: item.batchName,
-                    origin: 'manual_suggesting',
-                    revisions: item.revisions,
-                  });
-                  reply.created.push(...proposed.revisions);
-                } else if (item.action === 'supersede') {
-                  const state = readCurrentState(projectRoot);
-                  const activeOldIds = item.oldRevisionIds.filter((id) =>
-                    isActiveRevision(state.revisions.get(id)),
-                  );
-                  if (activeOldIds.length > 0) {
-                    const replaced = supersedeRevisions(
-                      projectRoot,
-                      actor,
-                      activeOldIds,
-                      {
-                        batchName: item.batchName,
-                        origin: 'manual_suggesting',
-                        revisions: item.revisions,
-                      },
-                      item.reason,
-                    );
-                    reply.created.push(...replaced.revisions);
-                    for (const revisionId of replaced.supersededRevisionIds) {
-                      reply.settled.push({ revisionId, status: 'superseded' });
-                    }
-                  } else {
+              for (const [i, item] of msg.ops.entries()) {
+                next = i;
+                const revisions = item.action === 'reject' ? [] : inSavedFile(item.revisions);
+                // The view sends it again once it has the text as it is now.
+                if (!revisions) {
+                  (reply.refused ??= []).push(i);
+                  continue;
+                }
+                try {
+                  if (item.action === 'propose') {
                     const proposed = proposeRevisions(projectRoot, actor, {
                       batchName: item.batchName,
                       origin: 'manual_suggesting',
-                      revisions: item.revisions,
+                      revisions,
                     });
                     reply.created.push(...proposed.revisions);
+                  } else if (item.action === 'supersede') {
+                    const state = readCurrentState(projectRoot);
+                    const activeOldIds = item.oldRevisionIds.filter((id) =>
+                      isActiveRevision(state.revisions.get(id)),
+                    );
+                    if (activeOldIds.length > 0) {
+                      const replaced = supersedeRevisions(
+                        projectRoot,
+                        actor,
+                        activeOldIds,
+                        {
+                          batchName: item.batchName,
+                          origin: 'manual_suggesting',
+                          revisions,
+                        },
+                        item.reason,
+                      );
+                      reply.created.push(...replaced.revisions);
+                      for (const revisionId of replaced.supersededRevisionIds) {
+                        reply.settled.push({ revisionId, status: 'superseded' });
+                      }
+                    } else {
+                      const proposed = proposeRevisions(projectRoot, actor, {
+                        batchName: item.batchName,
+                        origin: 'manual_suggesting',
+                        revisions,
+                      });
+                      reply.created.push(...proposed.revisions);
+                    }
+                  } else if (item.action === 'reject') {
+                    const state = readCurrentState(projectRoot);
+                    if (isActiveRevision(state.revisions.get(item.revisionId))) {
+                      rejectRevision(projectRoot, actor, item.revisionId, item.reason, {
+                        takenBack: item.takenBack,
+                      });
+                      reply.settled.push({ revisionId: item.revisionId, status: 'rejected' });
+                    }
                   }
-                } else if (item.action === 'reject') {
-                  const state = readCurrentState(projectRoot);
-                  if (isActiveRevision(state.revisions.get(item.revisionId))) {
-                    rejectRevision(projectRoot, actor, item.revisionId, item.reason);
-                    reply.settled.push({ revisionId: item.revisionId, status: 'rejected' });
-                  }
+                } catch (error) {
+                  if (!isAboutLetters(error)) throw error;
+                  // The rest is stored; the view has the reason, and its words stay on the page.
+                  (reply.refused ??= []).push(i);
+                  reply.why = errorMessage(error);
                 }
               }
-            } finally {
-              // After its views' update (one per change, coalesced with others: KF D8), also
-              // after a failure, so Document View does not wait for it forever.
-              await this.requestUpdate(projectRoot);
-              void webviewPanel.webview.postMessage(reply);
+            } catch (error) {
+              // Said in Document View in plain words; it sends them again until they are stored.
+              reply.isFailed = true;
+              for (let i = next; i < msg.ops.length; i++) (reply.refused ??= []).push(i);
+              palimtexOutputChannel().appendLine(`Not stored: ${errorMessage(error)}`);
             }
+            // Once, not each time the view sends them again.
+            if (reply.why && reply.why !== record.toldWhy) {
+              void vscode.window.showErrorMessage(`PalimTeX: ${reply.why}`);
+            }
+            record.toldWhy = reply.why;
+            // After its views' update (one per change, coalesced with others: KF D8), also after a
+            // failure, so Document View does not wait for it forever.
+            await this.requestUpdate(projectRoot);
+            void webviewPanel.webview.postMessage(reply);
             break;
           }
           case 'comment.create': {
@@ -1050,21 +1151,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               msg.blockTo,
               msg.spec,
             );
-            if (!op) {
-              break;
-            }
-            if (mode === 'editing') {
-              const edits = sourceOpsToLineColEdits(document.getText(), [op]);
-              const wsEdit = new vscode.WorkspaceEdit();
-              for (const edit of edits) {
-                wsEdit.replace(
-                  document.uri,
-                  new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
-                  edit.newText,
-                );
-              }
-              await vscode.workspace.applyEdit(wsEdit);
-            } else if (mode === 'suggesting') {
+            // In Editing the view makes the change itself, as an edit of the text.
+            if (op && mode === 'suggesting') {
               proposeRevisions(projectRoot, actor, {
                 batchName: `Update figure in ${msg.relPath}`,
                 origin: 'manual_suggesting',

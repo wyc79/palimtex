@@ -75,7 +75,7 @@ export class EditorArea {
       });
       this.deps.changed();
     },
-    save: (editor: TextEditorView) => void this.save(editor.uri),
+    save: () => void this.save(),
   };
 
   constructor(
@@ -393,8 +393,12 @@ export class EditorArea {
     this.activate(this.views[(index + step + this.views.length) % this.views.length]!, true);
   }
 
-  /** Save a file, saying so when it could not be; whether it was. */
+  /**
+   * The file given; else (⌘S) all unsaved text, whichever view is shown, or the file shown. Says
+   * so when a file could not be saved; whether all were.
+   */
   async save(uri?: UriDto): Promise<boolean> {
+    if (!uri && this.dirtyUris().length > 0) return this.saveAll();
     const target = uri ?? this.shown?.uri;
     if (!target) return false;
     const key = uriKey(target);
@@ -409,8 +413,10 @@ export class EditorArea {
     return saved === true;
   }
 
-  async saveAll(): Promise<void> {
-    for (const uri of this.dirtyUris()) await this.save(uri);
+  async saveAll(): Promise<boolean> {
+    let all = true;
+    for (const uri of this.dirtyUris()) all = (await this.save(uri)) && all;
+    return all;
   }
 
   // -------------------------------------------------------------------------------------------

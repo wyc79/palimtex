@@ -1,0 +1,379 @@
+/**
+ * Document View in Suggesting without a browser (KF D133): edits as the browser makes them, what
+ * the host stores and says, in the extension's order, and redraws.
+ */
+import type { Revision, SourceOp } from '@palimtex/core';
+import {
+  applyOps,
+  isChangingRevision,
+  makeOp,
+  opsAfter,
+  rebaseOp,
+  sha256Pure,
+} from '@palimtex/core/browser';
+import { joinForward, setBlockType, wrapIn } from 'prosemirror-commands';
+import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
+import {
+  AllSelection,
+  EditorState,
+  NodeSelection,
+  TextSelection,
+  type Transaction,
+} from 'prosemirror-state';
+import { expect } from 'vitest';
+import {
+  SuggestedText,
+  createNativeEditingPlugins,
+  palimtexSchema,
+  patchRevisionIdsOnMarks,
+  rewriteSuggestingTransaction,
+  safeBackspace,
+  safeEnterCommand,
+  toggleBoldCommand,
+} from '@palimtex/webview-doc';
+
+export const SRC = [
+  'The slow kettle boiled over at noon.',
+  '',
+  'Every station was timed twice by the same person.',
+  '',
+].join('\n');
+export const FILE = 'kettle.tex';
+const NOW = '2026-01-01T00:00:00Z';
+
+export class Suggesting {
+  /** The file as the view has been told, and as it is saved. */
+  source = SRC;
+  saved = SRC;
+  revisions: Revision[] = [];
+  /** The texts the view had, by their hash: its suggestions are made on one of them. */
+  private readonly texts = new Map<string, string>();
+  /** Each decision the view asked for: the suggestion's words, and whether ⌘Z took them back. */
+  settled: string[] = [];
+  readonly shown = new SuggestedText();
+  state: EditorState;
+  private clock = 0;
+
+  constructor(source = SRC) {
+    this.source = source;
+    this.saved = source;
+    this.texts.set(sha256Pure(source), source);
+    this.state = this.newState(this.shown.read(this.host())!);
+  }
+
+  private host = () => ({ relPath: FILE, source: this.source, revisions: this.revisions });
+  private newState = (doc: PMNode) =>
+    EditorState.create({
+      schema: palimtexSchema,
+      doc,
+      plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+    });
+  /** The person did something: a second after what they did before. */
+  private act(typing: boolean, change: (dispatch: (tr: Transaction) => void) => void): this {
+    this.clock += 1000;
+    change((tr) => {
+      this.state = this.state.apply(rewriteSuggestingTransaction(this.state, tr));
+      if (tr.docChanged) this.shown.edited(this.state.doc, { typing, at: this.clock });
+    });
+    return this;
+  }
+  private find(words: string): number {
+    let at = -1;
+    this.state.doc.descendants((node, pos) => {
+      const found = node.isText ? node.text!.indexOf(words) : -1;
+      if (at < 0 && found >= 0) at = pos + found;
+    });
+    if (at < 0) throw new Error(`not in the text: ${words}`);
+    return at;
+  }
+  private put(from: number, to = from): this {
+    const selection = TextSelection.create(this.state.doc, from, to);
+    this.state = this.state.apply(this.state.tr.setSelection(selection));
+    return this;
+  }
+  select(words: string): this {
+    const at = this.find(words);
+    return this.put(at, at + words.length);
+  }
+  selectFrom(words: string, length: number): this {
+    const at = this.find(words);
+    return this.put(at, at + length);
+  }
+  before(words: string): this {
+    return this.put(this.find(words));
+  }
+  /** Chosen from the start of some words to the end of others, in another paragraph too. */
+  across(from: string, to: string): this {
+    return this.put(this.find(from), this.find(to) + to.length);
+  }
+  after(words: string): this {
+    return this.put(this.find(words) + words.length);
+  }
+  /** Some place of the text, `length` letters of its paragraph chosen from there. */
+  anywhere(at: number, length: number): this {
+    const { doc } = this.state;
+    const $from = TextSelection.near(doc.resolve(at % (doc.content.size + 1))).$from;
+    return this.put($from.pos, Math.min($from.pos + length, $from.end()));
+  }
+  all(): this {
+    const { doc, tr } = this.state;
+    this.state = this.state.apply(tr.setSelection(new AllSelection(doc)));
+    return this;
+  }
+  /** The equation, figure or other block that holds `latex`, chosen whole. */
+  choose(latex: string): this {
+    this.state.doc.forEach((node, pos) => {
+      if (!String(node.attrs.rawLatex ?? '').includes(latex)) return;
+      const selection = NodeSelection.create(this.state.doc, pos);
+      this.state = this.state.apply(this.state.tr.setSelection(selection));
+    });
+    return this;
+  }
+  type(words: string): this {
+    return this.act(true, (dispatch) => {
+      for (const letter of words) dispatch(this.state.tr.insertText(letter));
+    });
+  }
+  /** The formats at the cursor switched off, as with ⌘B again: what is typed next is plain. */
+  plain(): this {
+    this.state = this.state.apply(this.state.tr.setStoredMarks([]));
+    return this;
+  }
+  /** "- " typed at the start of a paragraph. */
+  list(): this {
+    return this.act(false, (dispatch) =>
+      wrapIn(palimtexSchema.nodes.bullet_list)(this.state, dispatch),
+    );
+  }
+  /** Paragraphs pasted, as the browser gives them. */
+  paste(...paragraphs: string[]): this {
+    const { paragraph } = palimtexSchema.nodes;
+    const nodes = paragraphs.map((words) =>
+      paragraph.create(null, words ? palimtexSchema.text(words) : null),
+    );
+    return this.act(false, (dispatch) =>
+      dispatch(this.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 1, 1))),
+    );
+  }
+  cut(): this {
+    return this.act(false, (dispatch) => dispatch(this.state.tr.deleteSelection()));
+  }
+  bold(): this {
+    return this.act(false, (dispatch) => toggleBoldCommand(this.state, dispatch));
+  }
+  enter(): this {
+    return this.act(false, (dispatch) => safeEnterCommand(this.state, dispatch));
+  }
+  heading(words: string): this {
+    const attrs = { level: 1, latexCmd: 'section', starred: false };
+    this.act(false, (dispatch) =>
+      setBlockType(palimtexSchema.nodes.heading, attrs)(this.state, dispatch),
+    );
+    return this.type(words);
+  }
+  joinNext(): this {
+    return this.act(false, (dispatch) => joinForward(this.state, dispatch));
+  }
+  backspace(): this {
+    return this.act(true, (dispatch) => {
+      if (safeBackspace(this.state, dispatch)) return;
+      const { from } = this.state.selection;
+      dispatch(this.state.tr.delete(from - 1, from));
+    });
+  }
+  private press(step: 'undo' | 'redo'): this {
+    const doc = this.shown.changeBack(step, this.state.doc);
+    if (doc) this.state = this.newState(doc);
+    return this;
+  }
+  undo = () => this.press('undo');
+  redo = () => this.press('redo');
+
+  private store(ops: SourceOp[], id = `REV-${this.revisions.length + 1}`): Revision {
+    const revision: Revision = {
+      revisionId: id,
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: ops,
+      assetOps: [],
+      status: 'pending',
+      explanation: '',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    this.revisions = [...this.revisions, revision];
+    return revision;
+  }
+  private settle(id: string, status: Revision['status']): void {
+    this.revisions = this.revisions.map((rev) =>
+      rev.revisionId === id ? { ...rev, status } : rev,
+    );
+  }
+  /** The view is told what the host has now. */
+  private told(reply: { created?: ReadonlySet<string>; refused?: readonly number[] } = {}): this {
+    const doc = this.shown.read({ ...this.host(), ...reply }, this.state.doc);
+    if (doc) this.state = this.newState(doc);
+    const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.toDraw());
+    if (patch) this.state = this.state.apply(patch);
+    return this;
+  }
+  /** The view's sync is sent, the person goes on, and then the host answers, as the extension. */
+  stored(meanwhile: () => void = () => {}): this {
+    const ops = this.shown.plan(this.state.doc);
+    meanwhile();
+    const created = new Set<string>();
+    const refused: number[] = [];
+    for (const [i, item] of ops.entries()) {
+      if (item.action === 'reject') {
+        const rev = this.revisions.find((one) => one.revisionId === item.revisionId)!;
+        if (!isChangingRevision(rev)) continue;
+        const how = item.takenBack ? 'taken back' : 'rejected';
+        this.settled.push(`${how}: ${rev.sourceOps[0]!.replacement}`);
+        this.settle(item.revisionId, 'rejected');
+        continue;
+      }
+      const placed = item.revisions.map(({ sourceOps }) => {
+        const made = this.texts.get((sourceOps as SourceOp[])[0]!.baseSha256)!;
+        return opsAfter(sourceOps as SourceOp[], made, this.saved);
+      });
+      if (placed.some((one) => !one)) {
+        refused.push(i);
+        continue;
+      }
+      if (item.action === 'supersede')
+        item.oldRevisionIds.forEach((id) => this.settle(id, 'superseded'));
+      for (const sourceOps of placed) created.add(this.store(sourceOps!).revisionId);
+    }
+    this.refused += refused.length;
+    return this.told({ created, refused });
+  }
+  /** How many suggestions could not be stored as the text was then. */
+  refused = 0;
+  private op(words: string, replacement: string): SourceOp {
+    const at = this.saved.indexOf(words);
+    if (at < 0) throw new Error(`not in the file: ${words}`);
+    return makeOp(this.saved, FILE, at, at + words.length, replacement, 'replace');
+  }
+  /** An agent's suggestion comes in. */
+  arrives(...changes: [string, string][]): this {
+    this.store(
+      changes.map(([words, by]) => this.op(words, by)),
+      `AGENT-${this.revisions.length + 1}`,
+    );
+    return this.told();
+  }
+  /** An agent suggests words after others. */
+  arrivesAfter(words: string, put: string): this {
+    const at = this.saved.indexOf(words) + words.length;
+    this.store(
+      [makeOp(this.saved, FILE, at, at, put, 'insert')],
+      `AGENT-${this.revisions.length + 1}`,
+    );
+    return this.told();
+  }
+  /** Another mode chosen, and Suggesting again: the text is drawn anew from what is stored. */
+  reopened(): this {
+    this.state = this.newState(this.shown.read(this.host())!);
+    return this;
+  }
+  /**
+   * Decided in the review list. Accepted, the view is told of it with the text it has already;
+   * the new text comes a moment later, with `meanwhile` between them.
+   */
+  decide(replacement: string, status: 'accepted' | 'rejected', meanwhile = () => {}): this {
+    const rev = this.revisions.find(
+      (one) => isChangingRevision(one) && one.sourceOps[0]!.replacement === replacement,
+    )!;
+    this.settle(rev.revisionId, status);
+    if (status === 'rejected') return this.told();
+    // Core carries the others through what it puts in the file.
+    const after = applyOps(this.saved, rev.sourceOps);
+    this.move((op) => opsAfter([op], this.saved, after)?.[0]);
+    this.saved = after;
+    this.told();
+    meanwhile();
+    return this.reloaded();
+  }
+  /** Someone else changes the file; core moves the open suggestions to their words. */
+  others = (...changes: [string, string][]): this => this.changed(...changes).reloaded();
+  /** The same, and the view has not heard of it yet. */
+  changed(...changes: [string, string][]): this {
+    this.saved = changes.reduce((text, [words, by]) => {
+      expect(text).toContain(words);
+      return text.replace(words, by);
+    }, this.saved);
+    this.move((op) => rebaseOp(this.saved, op).op);
+    return this;
+  }
+  private move(place: (op: SourceOp) => SourceOp | undefined): void {
+    this.revisions = this.revisions.map((rev) => {
+      if (!isChangingRevision(rev)) return rev;
+      const ops = rev.sourceOps.map(place);
+      return ops.every((op) => op !== undefined)
+        ? { ...rev, status: 'pending', sourceOps: ops }
+        : { ...rev, status: 'conflicting' };
+    });
+  }
+  /** The view is told the file as it is saved. */
+  reloaded(): this {
+    this.source = this.saved;
+    this.texts.set(sha256Pure(this.source), this.source);
+    return this.told();
+  }
+
+  /** The text with what is struck in `[-…-]` and what is put in in `{+…+}`. */
+  get text(): string {
+    const out: string[] = [];
+    this.state.doc.descendants((node) => {
+      if (!node.isText) return;
+      const has = (name: string) => node.marks.some((mark) => mark.type.name === name);
+      const words = has('bold') ? `*${node.text}*` : node.text!;
+      out.push(
+        has('pending_delete') ? `[-${words}-]` : has('pending_insert') ? `{+${words}+}` : words,
+      );
+    });
+    return out.join('').replaceAll('+}{+', '').replaceAll('-][-', '');
+  }
+  /** The words of each paragraph shown, but for those struck. */
+  get paragraphs(): string[] {
+    const all: string[] = [];
+    this.state.doc.descendants((node) => {
+      if (!node.isTextblock) return true;
+      let words = '';
+      node.forEach((child) => {
+        if (!child.marks.some((mark) => mark.type.name === 'pending_delete'))
+          words += child.text ?? '';
+      });
+      all.push(words);
+      return false;
+    });
+    return all;
+  }
+  /** What is drawn over the text, one core could not follow, with the letters around it. */
+  get over(): string {
+    return this.shown
+      .toDraw()
+      .filter((rev) => isChangingRevision(rev) && !this.shown.inText.has(rev.revisionId))
+      .flatMap((rev) => rev.sourceOps)
+      .map(({ from, to, expectedOriginal, replacement }) => {
+        expect(this.source.slice(from, to)).toBe(expectedOriginal);
+        const around = [
+          this.source.slice(Math.max(0, from - 4), from),
+          this.source.slice(to, to + 4),
+        ];
+        return `${around[0]}[-${expectedOriginal}-]{+${replacement}+}${around[1]}`;
+      })
+      .join(' / ');
+  }
+  pending(): SourceOp[] {
+    return this.revisions
+      .filter((rev) => rev.status === 'pending' || rev.status === 'conflicting')
+      .flatMap((rev) => rev.sourceOps);
+  }
+  open(): string[] {
+    return this.pending().map((op) => `${op.expectedOriginal} > ${op.replacement}`);
+  }
+}
