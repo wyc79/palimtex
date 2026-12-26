@@ -6,7 +6,9 @@ import {
   acquireViewerLease,
   addCheckpoint,
   captureSourceSnapshot,
+  cleanUpArchiveAfterRenderAsync,
   cleanupPdfArchive,
+  cleanupPdfArchiveAsync,
   createComment,
   deleteCheckpoint,
   initProject,
@@ -391,6 +393,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
   ) as Record<Row, { cases: number; lost: number; cameBack: number }>;
   const seeds = Array.from({ length: PROJECTS! }, (_, i) => i + FIRST);
 
+  let cleanedUp = 0;
   /** Clean `copy` up as given, both ways of planning compared; what it could not check. */
   async function cleanUp(
     copy: string,
@@ -401,9 +404,14 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     const plan = await inspect(() => planPdfArchiveCleanup(copy, { now }));
     const planned = await inspect(() => planPdfArchiveCleanupAsync(copy, { now, stallMs: 10_000 }));
     expect(planned, name).toEqual(plan);
-    await inspect(() =>
-      afterRender ? cleanUpArchiveAfterRender(copy, SYSTEM) : cleanupPdfArchive(copy, SYSTEM),
-    );
+    // Every other one as the app does it: thing by thing, letting others in between (KF-D135).
+    const isLater = (cleanedUp += 1) % 2 === 0;
+    const later = { restMs: 0, holdMs: 0 };
+    await inspect(() => {
+      if (isLater && afterRender) return cleanUpArchiveAfterRenderAsync(copy, SYSTEM, later);
+      if (isLater) return cleanupPdfArchiveAsync(copy, SYSTEM, later);
+      return (afterRender ? cleanUpArchiveAfterRender : cleanupPdfArchive)(copy, SYSTEM);
+    });
     const { notChecked = [] } = plan as PdfArchiveCleanupPlan;
     return notChecked;
   }

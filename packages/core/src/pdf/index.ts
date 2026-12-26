@@ -1,6 +1,7 @@
 export {
   acquireViewerLease,
   cleanupPdfArchive,
+  cleanupPdfArchiveAsync,
   getPdfArchiveStats,
   getPdfBuildStatus,
   keepFailedBuildLog,
@@ -39,6 +40,11 @@ export {
   type HeldTally,
   type NotBack,
 } from './give-back.js';
+export {
+  CleanupRunningError,
+  isCleanupRunning,
+  type CleanupLaterOptions,
+} from './cleanup-parts.js';
 export { HeldError } from './held-error.js';
 export {
   emptyHeld,

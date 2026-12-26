@@ -22,7 +22,7 @@ import {
   readCurrentState,
   recordProposedAsOriginal,
 } from '@palimtex/core';
-import { tellAfterRender } from './archive-settings.js';
+import { cleanUpAfterRender } from './archive-settings.js';
 import { projectFiles } from './project-updates.js';
 import { palimtexOutputChannel } from './render-progress.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
@@ -196,10 +196,12 @@ function originalOf(
     try {
       const { proposedBuildId, suggestions } = doc;
       const count = suggestions.length;
-      const { render } = recordProposedAsOriginal(projectRoot, actor, proposedBuildId!, count);
+      const { render } = recordProposedAsOriginal(projectRoot, actor, proposedBuildId!, count, {
+        withoutCleanup: true,
+      });
       if (render) {
         return () => {
-          tellAfterRender(projectRoot, render);
+          void cleanUpAfterRender(projectRoot, render, actor);
           return views?.showOriginal(projectRoot, doc.document, render);
         };
       }

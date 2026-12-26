@@ -6,7 +6,6 @@ import {
   type ProjectedState,
   projectState,
   readEvents,
-  transact,
   withEventLock,
 } from '../events/index.js';
 import { rememberForCleanup } from '../events/memory.js';
@@ -20,6 +19,7 @@ import {
   NOTHING_HELD,
   deleteForGood,
   bundleNames,
+  heldSteps,
   isOnItsWay,
   putInPlace,
   readHeld,
@@ -27,7 +27,7 @@ import {
   sizesOnDisk,
   versionPath,
 } from '../snapshots/held.js';
-import { SNAPSHOTS_LOCK, getSourceSnapshot, parseSnapshotManifest } from '../snapshots/index.js';
+import { getSourceSnapshot, parseSnapshotManifest } from '../snapshots/index.js';
 import { tidyStoredHere } from '../snapshots/stored-here.js';
 import {
   type ResolvedTextVersion,
@@ -46,7 +46,6 @@ import {
 import { fromProjectRel, isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { fileAboutFolder } from '../util/this-computer.js';
 import {
-  AS_IT_LIES,
   type CurrentPdfs,
   type PdfArchiveCleanupPlan,
   type PdfBuildProtectionReason,
@@ -55,13 +54,24 @@ import {
   buildPlanSteps,
   isPdfOf,
   pointToRestored,
-  readViewerLeases,
   validateArchive,
   versionsOf,
+  viewerLeaseSteps,
   whyNotRestored,
   whyNotThere,
 } from './archive.js';
 import type { PdfBuildRecord } from './builds.js';
+import {
+  type CleanupLaterOptions,
+  type CleanupSteps,
+  atOnce,
+  laterOptions,
+  oneCleanup,
+  oneCleanupLater,
+  part,
+  runLater,
+  runNow,
+} from './cleanup-parts.js';
 import {
   type CleanupBasis,
   type CleanupNotChecked,
@@ -456,7 +466,13 @@ export function* lookWithHeld(
     pdfs.basis,
     use,
     now,
-    also && { held: also, gone: () => also.versions },
+    also && {
+      held: also,
+      // eslint-disable-next-line require-yield -- they are known here
+      *gone() {
+        return also.versions;
+      },
+    },
   );
   return { ...pdfs, use, unused, asIf, days: [...new Set([...use.daysBack, ...wantedDays])] };
 }
@@ -477,31 +493,36 @@ export interface BroughtBack {
   isOnItsWay?: true;
 }
 
-/**
- * Put back what is needed after all, and what is asked for (`wanted`), under the locks of a
- * cleanup. In this order: stored files, versions, days, PDFs, then the entry that the PDFs are
- * there again; so whatever is in place has what it needs, and one that is stopped is gone on with
- * by the next. Nothing in place is written over but a day's record by a later one, also when an
- * earlier one is asked for: then its text comes back, and the day keeps its record.
- */
-export const bringBack = (
-  root: string,
-  actor: EventActor,
-  options: LookOptions & { wanted?: Wanted },
-): BroughtBack => bringBackAndLook(root, actor, options).back;
-
 interface LookOptions {
   now: string;
   startedAt?: string;
   verified?: Set<string>;
 }
 
-/** {@link bringBack}, and how the paper looked, unless that changed it. */
-export function bringBackAndLook(
+const PUBLISH = { lockName: 'build-publish.lock', timeoutMs: 10_000 } as const;
+
+/** Put back what is needed after all, and what is asked for (`wanted`): at once. */
+export function bringBack(
   root: string,
   actor: EventActor,
   options: LookOptions & { wanted?: Wanted },
-): { back: BroughtBack; look?: HeldLook } {
+): BroughtBack {
+  if (bundleNames(root).length === 0) return {};
+  return withEventLock(root, () => runNow(bringBackSteps(root, actor, options)).back, PUBLISH);
+}
+
+/**
+ * {@link bringBack} as a part of a cleanup; also how the paper looked, unless that changed it. In
+ * this order: stored files, versions, days, PDFs, then the entry that the PDFs are there again; so
+ * whatever is in place has what it needs, and one that is stopped is gone on with by the next.
+ * Nothing in place is written over but a day's record by a later one, also when an earlier one is
+ * asked for: then its text comes back, and the day keeps its record.
+ */
+export function* bringBackSteps(
+  root: string,
+  actor: EventActor,
+  options: LookOptions & { wanted?: Wanted },
+): CleanupSteps<{ back: BroughtBack; look?: HeldLook }> {
   const { wanted } = options;
   if (bundleNames(root).length === 0) return { back: {} };
   let looked: HeldLook | undefined;
@@ -512,8 +533,12 @@ export function bringBackAndLook(
     versions: 0,
     files: 0,
   };
-  const notBack: NotBack[] = [];
+  let notBack: NotBack[] = [];
   let isAway = false;
+  /** The texts of the days and of the PDFs that came back, and the PDFs the history is told of. */
+  const ofDays: string[] = [];
+  const ofPdfs = new Set<string>();
+  const told: string[] = [];
 
   /** Moves the latest copy that is whole back. */
   const put = (
@@ -536,92 +561,90 @@ export function bringBackAndLook(
     return false;
   };
 
-  const putBack = (): string[] => {
-    const held = readHeld(root);
-    const look = lookNow(root, options, held, wanted);
-    looked = look;
-    notBack.push(...look.cannot);
-
-    for (const digest of look.unused.comesBack.files) {
-      if (put(look.asIf.files.get(digest)!, ({ file }) => isWholeBlob(file))) cameBack.files += 1;
-    }
-    for (const snapshotId of look.unused.comesBack.versions) {
-      const isWhole = ({ file }: HeldCopy) => isWholeVersion(file, snapshotId);
-      if (put(look.asIf.versions.get(snapshotId)!, isWhole)) cameBack.snapshotIds.push(snapshotId);
-    }
-    // Where the day has a record as late as this one, only the text comes back.
-    const days = look.days.filter(
-      (day) =>
-        isLaterThanThere(root, day) &&
-        put(
-          [day.copy],
-          () => true,
-          () => putInPlace(root, day.copy, { over: true }),
-        ),
-    );
-    cameBack.dailyVersions = days.map(({ version: { rootTex, date } }) => ({ rootTex, date }));
-    rememberBack(root, cameBack.snapshotIds, days);
-
-    const entries: string[] = [];
-    const ofPdfs = new Set<string>();
-    for (const { buildId, build, folder, needsEntry } of look.back) {
-      const isMissing = (file: string) => !fs.existsSync(fromProjectRel(root, file));
-      const lacks = build ? partsLacking(build, isMissing) : [folder];
-      const pdfPath = build?.artifacts.pdfRelPath;
-      const isBack =
-        lacks.length === 0 ||
-        put(
-          held.copies.get(lacks[0]!)!,
-          ({ bundle }) => {
-            const lies = liesAt(root, held, lacks, bundle.name);
-            const stored = validateArchive(root, fromProjectRel(root, folder), pdfPath, lies);
-            return stored !== null && (!build || isPdfOf(stored, build));
-          },
-          ({ bundle }) => {
-            for (const part of lacks) putInPlace(root, copyIn(held, part, bundle.name));
-            return true;
-          },
-        );
-      if (!isBack) continue;
-      // With nothing lacking any more, another PDF of its number may have come to its place.
-      const isToCheck = needsEntry || lacks.length === 0;
-      const why = build && isToCheck ? whyNotRestored(root, build) : undefined;
-      if (why) notBack.push({ what: 'pdf', path: folder, why });
-      else {
-        cameBack.buildIds.push(buildId);
-        for (const snapshotId of build ? versionsOf(build) : []) ofPdfs.add(snapshotId);
-        if (needsEntry) entries.push(buildId);
-      }
-    }
-    cameBack.versions = new Set([
-      ...cameBack.snapshotIds.filter((snapshotId) => !ofPdfs.has(snapshotId)),
-      ...days.map(({ version }) => version.snapshotId),
-    ]).size;
-    isAway = isStillAway(root, look.basis.state, held, wanted);
-    return entries;
-  };
-
-  withEventLock(
-    root,
-    () => {
-      let entries: string[] = [];
-      transact(
-        root,
-        actor,
-        (_state, events) => {
-          entries = withEventLock(root, putBack, { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 });
-          return entries.map((buildId) => ({
-            type: 'pdf.build_artifacts_restored',
-            payload: { buildId },
-            at: afterItsLast(events, buildId, options.now),
-          }));
-        },
-        AS_IT_LIES,
-      );
-      pointToRestored(root, entries);
+  yield* part(root, actor, {
+    name: 'what comes back',
+    look: function* () {
+      const held = yield* heldSteps(root);
+      return { held, look: yield* lookNowSteps(root, options, held, wanted) };
     },
-    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
-  );
+    act: function* ({ held, look }, history) {
+      looked = look;
+      notBack = [...look.cannot];
+      const versions: string[] = [];
+      const days: HeldDay[] = [];
+      try {
+        for (const digest of look.unused.comesBack.files) {
+          const isBack = put(look.asIf.files.get(digest)!, ({ file }) => isWholeBlob(file));
+          if (isBack) cameBack.files += 1;
+          yield;
+        }
+        for (const snapshotId of look.unused.comesBack.versions) {
+          const isWhole = ({ file }: HeldCopy) => isWholeVersion(file, snapshotId);
+          if (put(look.asIf.versions.get(snapshotId)!, isWhole)) versions.push(snapshotId);
+          yield;
+        }
+        for (const day of look.days) {
+          const move = () => putInPlace(root, day.copy, { over: true });
+          // Where the day has a record as late as this one, only the text comes back.
+          if (isLaterThanThere(root, day) && put([day.copy], () => true, move)) days.push(day);
+          yield;
+        }
+      } finally {
+        rememberBack(root, versions, days);
+        cameBack.snapshotIds.push(...versions);
+        for (const { version } of days) {
+          cameBack.dailyVersions.push({ rootTex: version.rootTex, date: version.date });
+          ofDays.push(version.snapshotId);
+        }
+      }
+
+      for (const { buildId, build, folder, needsEntry } of look.back) {
+        const isMissing = (file: string) => !fs.existsSync(fromProjectRel(root, file));
+        const lacks = build ? partsLacking(build, isMissing) : [folder];
+        const pdfPath = build?.artifacts.pdfRelPath;
+        const isBack =
+          lacks.length === 0 ||
+          put(
+            held.copies.get(lacks[0]!)!,
+            ({ bundle }) => {
+              const lies = liesAt(root, held, lacks, bundle.name);
+              const stored = validateArchive(root, fromProjectRel(root, folder), pdfPath, lies);
+              return stored !== null && (!build || isPdfOf(stored, build));
+            },
+            ({ bundle }) => {
+              for (const item of lacks) putInPlace(root, copyIn(held, item, bundle.name));
+              return true;
+            },
+          );
+        if (isBack) {
+          // With nothing lacking any more, another PDF of its number may have come to its place.
+          const isToCheck = needsEntry || lacks.length === 0;
+          const why = build && isToCheck ? whyNotRestored(root, build) : undefined;
+          if (why) notBack.push({ what: 'pdf', path: folder, why });
+          else {
+            cameBack.buildIds.push(buildId);
+            for (const snapshotId of build ? versionsOf(build) : []) ofPdfs.add(snapshotId);
+            if (needsEntry) {
+              told.push(buildId);
+              history.tell({
+                type: 'pdf.build_artifacts_restored',
+                payload: { buildId },
+                at: afterItsLast(history.events, buildId, options.now),
+              });
+            }
+          }
+        }
+        yield;
+      }
+      isAway = isStillAway(root, look.basis.state, held, wanted);
+    },
+  });
+  if (told.length > 0) yield* atOnce(root, () => pointToRestored(root, told));
+
+  cameBack.versions = new Set([
+    ...cameBack.snapshotIds.filter((snapshotId) => !ofPdfs.has(snapshotId)),
+    ...ofDays,
+  ]).size;
   const isAny = Object.values(cameBack).some((items) =>
     typeof items === 'number' ? items > 0 : items.length > 0,
   );
@@ -1077,15 +1100,19 @@ export function* heldTally(look: HeldLook, held: Held): FileSteps<HeldTally | un
 }
 
 /**
- * The last step of a look at the holding folder, under the locks of a cleanup and after
- * {@link bringBack}: count the time, and delete for good what has waited a month.
+ * The last step of a look at the holding folder, after {@link bringBackSteps}: count the time, and
+ * delete for good what has waited a month.
  */
-export function deleteDue(root: string, actor: EventActor, options: LookOptions): ForGood {
-  const { now } = options;
-  const { waited } = countLook(root, now);
+export function* deleteDueSteps(
+  root: string,
+  actor: EventActor,
+  options: LookOptions,
+): CleanupSteps<ForGood> {
+  const { waited } = yield* atOnce(root, () => countLook(root, options.now));
   const chosen = Object.keys(waited).filter((name) => waited[name]! >= HELD_FOR_MS);
   if (chosen.length === 0) return { heldBack: [] };
-  const { tally: deletedForGood, copies, heldBack } = deleteHeld(root, actor, options, { chosen });
+  const deleted = yield* deleteHeldSteps(root, actor, options, { chosen });
+  const { tally: deletedForGood, copies, heldBack } = deleted;
   // Of a bundle all of which came back only the list is left: nothing to tell.
   return { ...(copies > 0 ? { deletedForGood } : {}), heldBack };
 }
@@ -1094,12 +1121,16 @@ export function deleteDue(root: string, actor: EventActor, options: LookOptions)
  * Delete all that is held and not needed, also what something in doubt may name: a person asked
  * for it. `isPlan`: only say what would go. Gives the bundles it was in.
  */
-export const deleteAll = (
+export function deleteAll(
   root: string,
   actor: EventActor,
   now: string,
   { isPlan = false }: { isPlan?: boolean } = {},
-): DeletedHeld => deleteHeld(root, actor, { now }, { evenInDoubt: true, isPlan });
+): DeletedHeld {
+  const all = { evenInDoubt: true };
+  if (isPlan) return runFileSteps(whatGoesSteps(root, { now }, all)).deleted;
+  return withEventLock(root, () => runNow(deleteHeldSteps(root, actor, { now }, all)), PUBLISH);
+}
 
 interface DeletedHeld {
   tally: HeldTally;
@@ -1111,88 +1142,82 @@ interface DeletedHeld {
   heldBack: CleanupNotChecked[];
 }
 
-/** Delete these bundles for good (all of them, without `chosen`), or what of them may go. */
-function deleteHeld(
+/** Of what is deleted: these bundles, or all of them without `chosen`. */
+interface WhichHeld {
+  chosen?: readonly string[];
+  evenInDoubt?: boolean;
+}
+
+function* whatGoesSteps(
+  root: string,
+  options: LookOptions,
+  { chosen, evenInDoubt = false }: WhichHeld,
+): FileSteps<{ goes: HeldCopy[]; emptied: HeldBundle[]; deleted: DeletedHeld }> {
+  const held = yield* heldSteps(root);
+  if (held.bundles.length === 0) {
+    // Not even the holding folder itself could be listed.
+    const heldBack = held.unread.map((unread) => notCheckedItem(root, 'held', unread));
+    const tallied = { pdfs: 0, versions: 0, bytes: 0 };
+    return { goes: [], emptied: [], deleted: { tally: tallied, copies: 0, bundles: [], heldBack } };
+  }
+  const asked = held.bundles.filter(({ name }) => !chosen || chosen.includes(name));
+  const { bundles, heldBack } = listedWhole(root, held, asked);
+  const look = yield* lookNowSteps(root, options, held);
+  const goes = yield* goesForGood(look, held, bundles, evenInDoubt);
+  const emptied = emptiedBy(held, bundles, goes);
+  const { notChecked } = look.unused;
+  const deleted: DeletedHeld = {
+    tally: yield* tally(look, goes, emptied),
+    copies: goes.length,
+    bundles: [...new Set([...goes.map(({ bundle }) => bundle), ...emptied])].map(
+      ({ name }) => name,
+    ),
+    ...(notChecked.length > 0 ? { notChecked } : {}),
+    heldBack,
+  };
+  return { goes, emptied, deleted };
+}
+
+/** Delete these bundles for good, or what of them may go. */
+function* deleteHeldSteps(
   root: string,
   actor: EventActor,
   options: LookOptions,
-  {
-    chosen,
-    evenInDoubt = false,
-    isPlan = false,
-  }: { chosen?: readonly string[]; evenInDoubt?: boolean; isPlan?: boolean },
-): DeletedHeld {
-  let deleted: DeletedHeld = {
-    tally: { pdfs: 0, versions: 0, bytes: 0 },
-    copies: 0,
-    bundles: [],
-    heldBack: [],
-  };
-  const remove = () => {
-    const held = readHeld(root);
-    if (held.bundles.length === 0) {
-      // Not even the holding folder itself could be listed.
-      deleted.heldBack = held.unread.map((unread) => notCheckedItem(root, 'held', unread));
-      return;
-    }
-    const asked = held.bundles.filter(({ name }) => !chosen || chosen.includes(name));
-    const { bundles, heldBack } = listedWhole(root, held, asked);
-    const look = lookNow(root, options, held);
-    const goes = runFileSteps(goesForGood(look, held, bundles, evenInDoubt));
-    const emptied = emptiedBy(held, bundles, goes);
-    const { notChecked } = look.unused;
-    deleted = {
-      tally: runFileSteps(tally(look, goes, emptied)),
-      copies: goes.length,
-      bundles: [...new Set([...goes.map(({ bundle }) => bundle), ...emptied])].map(
-        ({ name }) => name,
-      ),
-      ...(notChecked.length > 0 ? { notChecked } : {}),
-      heldBack,
-    };
-    if (isPlan || deleted.bundles.length === 0) return;
-    deleteForGood(root, goes, emptied);
-    const left = readHeld(root);
-    tidyStoredHere(root, (snapshotId) => isStoredOrHeld(root, left, snapshotId));
-    countLook(root, options.now);
-  };
-  if (isPlan) {
-    remove();
-    return deleted;
-  }
-  withEventLock(
-    root,
-    () => {
-      transact(
-        root,
-        actor,
-        () => {
-          withEventLock(root, remove, { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 });
-          return [];
-        },
-        AS_IT_LIES,
-      );
+  which: WhichHeld,
+): CleanupSteps<DeletedHeld> {
+  let deleted: DeletedHeld | undefined;
+  yield* part(root, actor, {
+    name: 'what is deleted for good',
+    isSilent: true,
+    look: () => whatGoesSteps(root, options, which),
+    act: function* ({ goes, emptied, deleted: now }) {
+      // Looked at again after some went: the first look has them all.
+      deleted ??= now;
+      if (now.bundles.length === 0) return;
+      yield* deleteForGood(root, goes, emptied);
+      const left = readHeld(root);
+      tidyStoredHere(root, (snapshotId) => isStoredOrHeld(root, left, snapshotId));
+      countLook(root, options.now);
     },
-    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
-  );
-  return deleted;
+  });
+  return deleted!;
 }
 
 export const isStoredOrHeld = (root: string, held: Held, snapshotId: string): boolean =>
   held.copies.has(versionPath(snapshotId)) ||
   fs.existsSync(fromProjectRel(root, versionPath(snapshotId)));
 
-/** The paper as it is now, looked at with what is held. Under the locks of a cleanup. */
-export function lookNow(
+/** The paper as it is now, looked at with what is held. */
+export function* lookNowSteps(
   root: string,
   { now, ...options }: { now: string } & Parameters<typeof cleanupBasis>[2],
   held: Held = NOTHING_HELD,
   wanted?: Wanted,
-): HeldLook {
-  const basis = runFileSteps(cleanupBasis(root, Date.parse(now), options));
-  const sizes = runFileSteps(artifactByteSteps(root, [...basis.state.pdfBuilds.values()]));
-  const leases = readViewerLeases(root);
-  return runFileSteps(lookWithHeld(root, now, basis, leases, [], sizes, held, wanted));
+): FileSteps<HeldLook> {
+  const basis = yield* cleanupBasis(root, Date.parse(now), options);
+  const sizes = yield* artifactByteSteps(root, [...basis.state.pdfBuilds.values()]);
+  const leases = yield* viewerLeaseSteps(root);
+  return yield* lookWithHeld(root, now, basis, leases, [], sizes, held, wanted);
 }
 
 /**
@@ -1202,13 +1227,24 @@ export function lookNow(
 export function tendHeld(root: string, actor: EventActor): BroughtBack & ForGood {
   const absRoot = path.resolve(root);
   if (bundleNames(absRoot).length === 0) return { heldBack: [] };
-  const options = { now: new Date().toISOString(), startedAt: new Date().toISOString() };
-  return withEventLock(
-    absRoot,
-    () => {
-      const back = bringBack(absRoot, actor, options);
-      return { ...back, ...deleteDue(absRoot, actor, options) };
-    },
-    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  return oneCleanup(absRoot, () => runNow(tendHeldSteps(absRoot, actor)));
+}
+
+/** {@link tendHeld} without holding up the caller. */
+export async function tendHeldAsync(
+  root: string,
+  actor: EventActor,
+  options: CleanupLaterOptions = {},
+): Promise<BroughtBack & ForGood> {
+  const absRoot = path.resolve(root);
+  if (bundleNames(absRoot).length === 0) return { heldBack: [] };
+  return oneCleanupLater(absRoot, () =>
+    runLater(tendHeldSteps(absRoot, actor), laterOptions(absRoot, options)),
   );
+}
+
+function* tendHeldSteps(root: string, actor: EventActor): CleanupSteps<BroughtBack & ForGood> {
+  const options = { now: new Date().toISOString(), startedAt: new Date().toISOString() };
+  const { back } = yield* bringBackSteps(root, actor, options);
+  return { ...back, ...(yield* deleteDueSteps(root, actor, options)) };
 }

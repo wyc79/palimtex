@@ -143,6 +143,16 @@ export function isHeldByAnother(text: string): boolean {
   return (standing === 'held' || standing === 'unsure') && markIn(text)!.pid !== process.pid;
 }
 
+/** Whether a program of this computer, this one too, holds the lock now, as far as can be told. */
+export function isLockHeld(lockPath: string): boolean {
+  const found = find(lockPath);
+  if (!found || NOT_DELETED.has(found.text)) return false;
+  const standing = whose(found);
+  if (standing === 'unsure') return found.ageMs < UNSURE_AFTER_MS;
+  if (standing !== 'held') return false;
+  return markIn(found.text)!.pid === process.pid || !isAnotherProgram(found.text);
+}
+
 /** A lock that is in the way, since when, and since when only another computer's locks were. */
 interface Seen {
   id: string;

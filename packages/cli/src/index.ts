@@ -44,7 +44,9 @@ import {
   anchorSpan,
   closeAppliedRevision,
   describeDecision,
-  cleanupPdfArchive,
+  RENDER_ACTOR,
+  cleanUpArchiveAfterRenderAsync,
+  cleanupPdfArchiveAsync,
   anchorFromLineRange,
   buildContextBundle,
   buildTexGraph,
@@ -2647,16 +2649,22 @@ export function createProgram(): Command {
                   },
                 }
               : {}),
+            withoutCleanup: true,
           });
           // Checkpoint PDFs still to be built (e.g. an automatic checkpoint's) are built now,
           // while a compile is expected anyway (not for a build that records nothing).
           const checkpointPdfs =
             result.ok && opts.archive && !unrecorded
               ? await buildCheckpointPdfs(root, (options) =>
-                  renderPdf(root, { ...options, engine }),
+                  renderPdf(root, { ...options, engine, withoutCleanup: true }),
                 )
               : [];
+          // Thing by thing: the app or VS Code can have the same paper open (KF D135).
+          const archiveCleanup = result.recorded
+            ? await cleanUpArchiveAfterRenderAsync(root, RENDER_ACTOR)
+            : undefined;
           return {
+            ...(archiveCleanup ? { archiveCleanup } : {}),
             ...result,
             ...(dailyTextVersion ? { dailyTextVersion } : {}),
             ...(checkpointPdfs.length > 0 ? { checkpointPdfs } : {}),
@@ -3187,10 +3195,11 @@ export function createProgram(): Command {
           actorKind: string;
         },
       ) =>
-        runAction(() => {
+        runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           if (opts.dryRun) return planPdfArchiveCleanup(root);
-          return cleanupPdfArchive(root, actorOf(opts), {
+          // Thing by thing: the app or VS Code can have the same paper open (KF D135).
+          return cleanupPdfArchiveAsync(root, actorOf(opts), {
             forceBuildIds: opts.force,
             asItIs: opts.asItIs,
           });

@@ -1,11 +1,5 @@
 import * as path from 'node:path';
-import {
-  type EventActor,
-  type ProjectedState,
-  projectState,
-  readEvents,
-  withEventLock,
-} from '../events/index.js';
+import { type EventActor, type ProjectedState, projectState, readEvents } from '../events/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { CheckpointError, createCheckpoint } from '../snapshots/checkpoints.js';
 import {
@@ -23,6 +17,7 @@ import { rootStorageKey, toPosix } from '../util/paths.js';
 import { readManifestOf, setPdfBuildPinned, versionsOf, whyNotThere } from './archive.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
 import type { CleanupNotChecked } from './cleanup-checks.js';
+import { assertNoCleanupRuns, oneCleanup } from './cleanup-parts.js';
 import {
   type BroughtBack,
   type HeldTally,
@@ -176,6 +171,7 @@ export function putBackHeld(
   asked: { ids: readonly string[]; rootTex?: string } | 'all',
 ): PutBackResult {
   const absRoot = path.resolve(root);
+  assertNoCleanupRuns(absRoot);
   const items = listHeld(absRoot);
   const now = new Date().toISOString();
   if (asked === 'all') {
@@ -293,28 +289,24 @@ export function emptyHeld(
       ...saidHeldBack(heldBack),
     };
   }
-  return withEventLock(
-    absRoot,
-    () => {
-      const back = bringBack(absRoot, actor, { now });
-      const { notChecked, tally, bundles, heldBack } = deleteAll(absRoot, actor, now);
-      if (bundles.length > 0) {
-        try {
-          noteSaid(absRoot, actor, { said: 'empty', bundles, ...tally });
-        } catch {
-          // It is done, whether that can be written down or not.
-        }
+  return oneCleanup(absRoot, () => {
+    const back = bringBack(absRoot, actor, { now });
+    const { notChecked, tally, bundles, heldBack } = deleteAll(absRoot, actor, now);
+    if (bundles.length > 0) {
+      try {
+        noteSaid(absRoot, actor, { said: 'empty', bundles, ...tally });
+      } catch {
+        // It is done, whether that can be written down or not.
       }
-      return {
-        ...back,
-        deletedForGood: tally,
-        ...times,
-        ...(notChecked ? { notChecked } : {}),
-        ...saidHeldBack(heldBack),
-      };
-    },
-    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
-  );
+    }
+    return {
+      ...back,
+      deletedForGood: tally,
+      ...times,
+      ...(notChecked ? { notChecked } : {}),
+      ...saidHeldBack(heldBack),
+    };
+  });
 }
 
 function datesOf({ bundles }: Held): { from?: string; to?: string } {

@@ -9,6 +9,7 @@ import {
   emptyHeld,
   errorMessage,
   formatBytes,
+  isCleanupRunning,
   isCloudSyncedPath,
   listHeld,
   listed,
@@ -103,21 +104,26 @@ export function logBroughtBack(done: BroughtBack & { deletedForGood?: HeldTally 
   for (const line of lines) palimtexOutputChannel().appendLine(line);
 }
 
-/** What the cleanup after a render removed, when that is much; else empty. */
-export function describeMuchRemoved({
-  archiveCleanup: done,
-}: Pick<RenderPdfResult, 'archiveCleanup'>): string {
-  if (!done?.removedMuch) return '';
+/** What the cleanup after a render removed, when that is much or `isAsked`; else empty. */
+export function describeRemovedAfterRender(
+  done: NonNullable<RenderPdfResult['archiveCleanup']>,
+  isAsked: boolean,
+): string {
+  if (!done.removedMuch && !isAsked) return '';
   const { removedBuildIds, removedBytes, removedDailyVersions: days = 0 } = done;
   const pdfs = removedBuildIds.length;
+  if (pdfs + days === 0) return '';
   const what = listed(
     [
       pdfs > 0 ? `${plural(pdfs, 'PDF')} (${formatBytes(removedBytes)})` : '',
       days > 0 ? plural(days, 'daily text version') : '',
     ].filter(Boolean),
   );
-  return `The cleanup after this render removed ${what}. They can be put back for about a month, in Settings.`;
+  return `The cleanup after this render removed ${what}. ${pdfs + days === 1 ? 'It' : 'They'} can be put back for about a month, in Settings.`;
 }
+
+/** What a cleanup that runs would undo or repeat waits for its end. */
+const WHEN_IT_IS_DONE = 'A cleanup of this paper is running. Try again when it is done.';
 
 const DELETE_FOR_GOOD = 'Delete for Good';
 
@@ -129,6 +135,7 @@ export async function emptyHeldNow(
   projectRoot: string,
   actor: EventActor,
 ): Promise<string | undefined> {
+  if (isCleanupRunning(projectRoot)) return WHEN_IT_IS_DONE;
   const {
     deletedForGood: would,
     from,
@@ -209,6 +216,7 @@ export async function putBackFromList(
   projectRoot: string,
   actor: EventActor,
 ): Promise<string | undefined> {
+  if (isCleanupRunning(projectRoot)) return WHEN_IT_IS_DONE;
   const items = listHeld(projectRoot);
   if (items.length === 0)
     return 'There is nothing to put back: no cleanup removed anything lately.';

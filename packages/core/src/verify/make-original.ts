@@ -27,6 +27,8 @@ export interface MakeOriginalOptions {
   readFile?: ProjectFileReader;
   /** Recorded with the acceptance. */
   reason?: string;
+  /** The cleanup after it is the caller's (`cleanUpArchiveAfterRenderAsync`), without blocking. */
+  withoutCleanup?: boolean;
 }
 
 export interface MakeOriginalResult {
@@ -189,7 +191,7 @@ export function makeProposedPdfOriginal(
     alreadyAppliedRevisionIds: accepted.alreadyAppliedRevisionIds,
     ...(accepted.placedCommentIds ? { placedCommentIds: accepted.placedCommentIds } : {}),
     ...(accepted.ambiguousCommentIds ? { ambiguousCommentIds: accepted.ambiguousCommentIds } : {}),
-    ...recordProposedAsOriginal(absRoot, actor, buildId, accepted.acceptedRevisionIds.length),
+    ...recordProposedAsOriginal(absRoot, actor, buildId, accepted.acceptedRevisionIds.length, opts),
   };
 }
 
@@ -204,6 +206,7 @@ export function recordProposedAsOriginal(
   actor: EventActor,
   buildId: string,
   count: number,
+  { withoutCleanup = false }: Pick<MakeOriginalOptions, 'withoutCleanup'> = {},
 ): Pick<MakeOriginalResult, 'render' | 'compileNeeded'> {
   const started = Date.now();
   const absRoot = path.resolve(root);
@@ -275,7 +278,7 @@ export function recordProposedAsOriginal(
   }
   let archiveCleanup: RenderPdfResult['archiveCleanup'];
   try {
-    archiveCleanup = cleanUpArchiveAfterRender(absRoot, actor);
+    if (!withoutCleanup) archiveCleanup = cleanUpArchiveAfterRender(absRoot, actor);
   } catch (error) {
     notes.push(`Archive cleanup skipped: ${errorMessage(error)}`);
   }
