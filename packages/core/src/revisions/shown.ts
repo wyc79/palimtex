@@ -4,7 +4,7 @@
  * its name. The whole number (`C-k7qm-012`) stays with the thing, for agents, the command line and
  * copying; hosts send these words to their pages, and no page makes them itself.
  */
-import type { EventActor, ProjectedState } from '../events/index.js';
+import type { EventActor, MergedFrom, ProjectedState } from '../events/index.js';
 import {
   type IdKind,
   idKindOf,
@@ -26,6 +26,7 @@ type State = Pick<
   | 'pdfBuilds'
   | 'agentRequests'
   | 'computers'
+  | 'here'
 >;
 
 const ANY_NUMBER = /(?<![\w./-])[A-Z]+(?:-[a-z0-9]+)?-?\d+(?![\w/-])/g;
@@ -51,7 +52,7 @@ export const withShownNames = (text: string, shown: Readonly<Record<string, stri
   text.replace(ANY_NUMBER, (id) => shown[id] ?? id);
 
 /** In parentheses after a name: which computer it is of, or that nothing says so. */
-const TOLD_APART = / \((?:[a-z0-9]{4,}|with an earlier version)\)$/;
+const TOLD_APART = / \(([a-z0-9]{4,}|with an earlier version)\)$/;
 
 /** Everything that has a number, as the person reads it. */
 export class ShownNames {
@@ -121,25 +122,25 @@ export class ShownNames {
   private work(): Map<string, string> {
     const names = new Map<string, string>();
     const { comments, revisions, batches, rounds, checkpoints, sessions } = this.state;
-    const made: Array<[string, string]> = [];
-    for (const { commentId, author, externalPdfProvenance } of comments.values()) {
-      made.push([commentId, externalPdfProvenance?.externalAuthor ?? this.who(author)]);
-    }
-    for (const revision of revisions.values()) {
-      made.push([revision.revisionId, this.suggester(revision)]);
-    }
-    tellApart(made.map(([id, who]) => [id, numbered(who, idNumberOf(id))])).forEach((name, id) =>
-      names.set(id, name),
-    );
-    const counted = [
-      ...this.state.pdfBuilds.keys(),
-      ...rounds.keys(),
-      ...this.state.agentRequests.keys(),
-      ...[...batches.values()].filter(isUnnamed).map(({ batchId }) => batchId),
+    const { pdfBuilds, agentRequests } = this.state;
+    const made = [
+      ...[...comments.values()].map((comment) => {
+        const { commentId, author, externalPdfProvenance: noted } = comment;
+        return byPerson(commentId, noted?.externalAuthor ?? this.who(author), comment);
+      }),
+      ...[...revisions.values()].map((revision) =>
+        byPerson(revision.revisionId, this.suggester(revision), revision),
+      ),
     ];
-    tellApart(counted.map((id) => [id, wordAndNumber(id)!])).forEach((name, id) =>
-      names.set(id, name),
-    );
+    const counted = [
+      ...[...pdfBuilds.values()].map((build) => this.counted(build.buildId, build)),
+      ...[...rounds.values()].map((round) => this.counted(round.roundId, round)),
+      ...[...agentRequests.values()].map((request) => this.counted(request.requestId, request)),
+      ...[...batches.values()].filter(isUnnamed).map((batch) => this.counted(batch.batchId, batch)),
+    ];
+    for (const things of [made, counted]) {
+      for (const [id, name] of tellApart(things)) names.set(id, name);
+    }
     // An agent may have named it after what it answers: `Answer to C-k7qm-012`.
     const known = Object.fromEntries(names);
     for (const { batchId, name } of batches.values())
@@ -147,6 +148,21 @@ export class ShownNames {
     for (const { checkpointId, name } of checkpoints.values()) names.set(checkpointId, name);
     for (const { sessionId, name } of sessions.values()) names.set(sessionId, name);
     return names;
+  }
+
+  /** `PDF 3`; where another computer has one of that number too, whose it is: `PDF 3 (Ann)`. */
+  private counted(id: string, { mergedFrom }: { mergedFrom?: MergedFrom }): Named {
+    const { computers, here } = this.state;
+    const code = idNamePartOf(id) ?? '';
+    const own = computers.find(({ codes }) => codes.includes(code));
+    const isHere = own !== undefined && own.key === here?.key;
+    // Nobody has written there by a name yet.
+    const person =
+      (isHere ? here.shown : own?.shown) ?? (isHere ? 'this computer' : 'another computer');
+    return {
+      ...{ id, name: wordAndNumber(id)!, apart: [] },
+      more: [own ? apartIn(person).flat() : [], folderOf(mergedFrom), code ? [code] : []],
+    };
   }
 
   /** Whoever suggested it; one an agent made in a session is the agent's. */
@@ -168,29 +184,65 @@ function wordAndNumber(id: string): string | undefined {
   return word && `${word} ${idNumberOf(id)}`;
 }
 
-/** `Ann · 12`; what tells her from another Ann comes last: `Ann · 12 (k7qm)`. */
-function numbered(who: string, number: number): string {
-  const [apart = ''] = TOLD_APART.exec(who) ?? [];
-  const name = apart ? who.slice(0, -apart.length) : who;
-  return `${name ? `${name} · ` : ''}${number}${apart}`;
+/** A thing and what it is called, with what tells it from another that would read the same. */
+interface Named {
+  id: string;
+  /** `Ann · 12`. */
+  name: string;
+  /** Said after it in any case: `k7qm`, while two people have the name. */
+  apart: readonly string[];
+  /** What is added until no other reads the same: one after the other, each in place of the last. */
+  more: ReadonlyArray<readonly string[]>;
 }
 
+/** `Ann (k7qm)` as the name and what it is told apart by. */
+function apartIn(who: string): [name: string, apart: string[]] {
+  const [end = '', apart] = TOLD_APART.exec(who) ?? [];
+  return [end ? who.slice(0, -end.length) : who, apart ? [apart] : []];
+}
+
+const folderOf = (mergedFrom?: MergedFrom): string[] => (mergedFrom ? [mergedFrom.folder] : []);
+
 /**
- * Names of which no two read the same. Versions before 0.2 counted comments and suggestions apart,
- * so a person has a third of each: the suggestion says that it is one. What still reads the same
- * has the code or name in its number added, and at last the number itself.
+ * `Ann · 12`. Versions before 0.2 counted comments and suggestions apart, so a person has a third
+ * of each: then the suggestion says that it is one.
  */
-function tellApart(names: ReadonlyArray<readonly [id: string, name: string]>): Map<string, string> {
-  const steps: Array<(id: string, name: string) => string> = [
-    (id, name) => (idKindOf(id) === 'revision' ? `${name} (suggestion)` : name),
-    (id, name) => (idNamePartOf(id) ? `${name} (${idNamePartOf(id)})` : name),
-    (id, name) => `${name} (${id})`,
-  ];
-  let told = names.map(([id, name]) => [id, name] as const);
-  for (const step of steps) {
+function byPerson(id: string, who: string, { mergedFrom }: { mergedFrom?: MergedFrom }): Named {
+  const [name, apart] = apartIn(who);
+  const kind = idKindOf(id) === 'revision' ? ['suggestion'] : [];
+  const code = idNamePartOf(id);
+  return {
+    ...{ id, name: `${name ? `${name} · ` : ''}${idNumberOf(id)}`, apart },
+    more: [
+      kind,
+      [...kind, ...folderOf(mergedFrom)],
+      [...kind, ...(code && !apart.includes(code) ? [code] : [])],
+    ],
+  };
+}
+
+/** Names of which no two read the same; at last by the whole number. */
+function tellApart(things: readonly Named[]): Map<string, string> {
+  const read = ({ id, name, apart, more }: Named, step: number) => {
+    const said = [...apart, ...(step === 0 ? [] : (more[step - 1] ?? [id]))];
+    return said.length > 0 ? `${name} (${said.join(', ')})` : name;
+  };
+  const told = new Map<string, string>();
+  const steps = Math.max(0, ...things.map(({ more }) => more.length)) + 1;
+  let left = things;
+  for (let step = 0; left.length > 0; step += 1) {
     const count = new Map<string, number>();
-    for (const [, name] of told) count.set(name, (count.get(name) ?? 0) + 1);
-    told = told.map(([id, name]) => [id, count.get(name)! > 1 ? step(id, name) : name]);
+    for (const thing of left) {
+      const name = read(thing, step);
+      count.set(name, (count.get(name) ?? 0) + 1);
+    }
+    const taken = new Set(told.values());
+    left = left.filter((thing) => {
+      const name = read(thing, step);
+      if (step < steps && (count.get(name)! > 1 || taken.has(name))) return true;
+      told.set(thing.id, name);
+      return false;
+    });
   }
-  return new Map(told);
+  return told;
 }

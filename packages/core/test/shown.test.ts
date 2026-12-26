@@ -8,6 +8,7 @@ import {
   ShownNames,
   addCheckpoint,
   changeDisplayName,
+  completeRound,
   createComment,
   initProject,
   makeOp,
@@ -139,6 +140,49 @@ describe('what things are called on screen', () => {
     ]);
     changeDisplayName(root, 'Ann 2');
     expect(named(root, here, there)).toEqual(['Ann · 1', 'Ann 2 · 1']);
+  });
+
+  it('a PDF, round or request of two people with one number: by their names; the code only while those are the same', () => {
+    const root = paper();
+    const work = () => {
+      const { roundId } = startRound(root, person(nameHere(root)), {});
+      const { requestId } = requestAgent(root, person(nameHere(root)), {
+        items: [{ commentId: comment(root, 'Which boats?') }],
+      });
+      completeRound(root, person(nameHere(root)), { roundId });
+      return [roundId, requestId];
+    };
+    const anns = work();
+    // Nothing of that number is anybody else's.
+    expect(named(root, ...anns)).toEqual(['Round 1', 'Request 1']);
+    on('laptop', 'Ben');
+    const bens = work();
+    expect(named(root, ...anns, ...bens)).toEqual([
+      ...['Round 1 (Ann)', 'Request 1 (Ann)', 'Round 1 (Ben)', 'Request 1 (Ben)'],
+    ]);
+    const code = (id: string) => id.split('-')[1]!;
+    const [desk, laptop] = [code(anns[0]!), code(bens[0]!)];
+    const state = readCurrentState(root);
+    const build = (id: string) => ({ buildId: id }) as never;
+    for (const id of [`BLD-${desk}-000001`, `BLD-${laptop}-000001`, `BLD-${laptop}-000002`])
+      state.pdfBuilds.set(id, build(id));
+    const pdfs = () => [...state.pdfBuilds.keys()].map((id) => new ShownNames(state).of(id));
+    expect(pdfs()).toEqual(['PDF 1 (Ann)', 'PDF 1 (Ben)', 'PDF 2']);
+    // Built on a computer that nobody has written on by a name.
+    state.computers = state.computers.map((computer) =>
+      computer.codes.includes(desk) ? { ...computer, names: [], shown: undefined } : computer,
+    );
+    expect(pdfs()).toEqual(['PDF 1 (another computer)', 'PDF 1 (Ben)', 'PDF 2']);
+
+    // Both took one name before they saw each other's.
+    const users = path.join(root, 'palimtex', 'history', 'users');
+    fs.renameSync(path.join(users, `w-${desk}.jsonl`), path.join(root, 'theirs'));
+    changeDisplayName(root, 'Ann');
+    fs.renameSync(path.join(root, 'theirs'), path.join(users, `w-${desk}.jsonl`));
+    expect(named(root, anns[0]!, bens[0]!)).toEqual([
+      `Round 1 (Ann, ${desk})`,
+      `Round 1 (Ann, ${laptop})`,
+    ]);
   });
 
   it('two computers with an agent of one name: whose computer it was on', () => {
