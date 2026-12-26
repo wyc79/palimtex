@@ -169,6 +169,8 @@ export interface MessageParams {
   detail?: string;
   items: string[];
   modal: boolean;
+  /** The file whose unsaved text it is about: it goes once nothing in that is unsaved. */
+  unsaved?: UriDto;
 }
 
 export interface QuickItemDto {

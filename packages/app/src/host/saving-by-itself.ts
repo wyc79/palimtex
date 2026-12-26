@@ -10,6 +10,7 @@ import { chordLabel, normalizeChord } from '../shared/keybindings.js';
 import { savingChoice, type Saving } from '../shared/saving.js';
 import { NotSavedError, type DocumentRegistry, type TextDocumentImpl } from './vscode/documents.js';
 import { hostLog } from './vscode/runtime.js';
+import type { Uri } from './vscode/types.js';
 
 /** What was typed right before a click is here by then, also a word an input method ends with it. */
 const ARRIVES_MS = 300;
@@ -35,18 +36,20 @@ export class SavingByItself {
 
   constructor(
     private readonly documents: DocumentRegistry,
-    private readonly tell: (words: string) => void,
+    /** Said until nothing in the file is unsaved. */
+    private readonly tell: (file: Uri, words: string) => void,
     private readonly platform: NodeJS.Platform = process.platform,
   ) {
     documents.onDidChange.event(() => this.follow());
     documents.onDidSave.event(() => this.follow());
   }
 
-  /** As the person has it in Settings, from now on. */
+  /** As the person has it in Settings, from now on; turned on, what is unsaved by then is saved. */
   set(saving: Saving): void {
     this.dispose();
     this.saving = saving;
     this.follow();
+    if (this.unsaved().length > 0) this.movedOn();
   }
 
   /** The person went somewhere else: a click, another view, another window. */
@@ -141,14 +144,17 @@ export class SavingByItself {
     const save = chordLabel(normalizeChord('cmdorctrl+s', this.platform), this.platform);
     if (why === 'changed')
       this.tell(
+        doc.uri,
         `Another program has changed ${name}, and you have unsaved changes in it, so it is not saved by itself now. Press ${save} to choose which text it gets.`,
       );
     else if (why === 'gone')
       this.tell(
+        doc.uri,
         `${name} was moved or deleted, so it is not saved by itself now. Your text is still here. Press ${save} to make the file again.`,
       );
     else
       this.tell(
+        doc.uri,
         error instanceof NotSavedError
           ? error.message
           : `${name} could not be saved. Your text is still here. Press ${save} to try again, or copy what you wrote before closing it.`,

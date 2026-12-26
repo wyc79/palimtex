@@ -35,7 +35,7 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `terminals.ts`: `Terminals`: the Terminal tab: xterm views of the host's terminals (opened lazily, fitted to the tab)
 - `output.ts`: `OutputView`: the Output tab: the output channels
 - `quick-input.ts`: `QuickInputWidget` for the host's quick picks and input boxes and the page's own, which can have a second box under the first; `filterItems`, `matchScore`, `stripIcons`. `new-files.ts`: New note and New file: what is asked (a note's folder too, KF D134), what it says will be made, where a note went (`newFiles`, `whereNoteIs`) (no DOM, tested)
-- `notifications.ts`: `Notifications`: toasts with buttons, which can go by themselves (`brief`), progress with cancel
+- `notifications.ts`: `Notifications`: toasts with buttons, which can go by themselves (`brief`), or once the file they are about has nothing unsaved (`saved`), progress with cancel
 - `find.ts`: `FindBar` for webviews (CodeMirror has its own search panel)
 - `welcome.ts`: `papersHome` (a window without a folder: the papers opened before, Open paper, and New paper's form: a title, the folder it makes, Create; KF D59), `paperStart` (a folder without a document)
 - `index.html`: the page and its CSP (scripts from itself, frames only from `palimtex-webview:`)

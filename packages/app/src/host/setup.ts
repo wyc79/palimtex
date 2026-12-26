@@ -145,7 +145,9 @@ function setUpSaving(
   workbench: RpcEndpoint,
 ): SavingByItself {
   const choice = () => savingChoice(configuration.inspect(SAVING_SETTING).globalValue);
-  const savingByItself = new SavingByItself(documents, (words) => tellOnce('warning', words));
+  const savingByItself = new SavingByItself(documents, (uri, words) =>
+    tellOnce('warning', words, uri),
+  );
   savingByItself.set(choice());
   commands.registerBuiltin('palimtex.app.saving', choice);
   commands.registerBuiltin('palimtex.app.setSaving', (saving) =>
@@ -171,12 +173,16 @@ function setUpSaving(
 
 const toldNow = new Set<string>();
 
-/** Tell the person something about a file; not again while it is still there to be read. */
-function tellOnce(severity: Severity, words: string): void {
+/**
+ * Tell the person something about a file; not again while it is still there to be read. About its
+ * `unsaved` text, it goes with that.
+ */
+function tellOnce(severity: Severity, words: string, unsaved?: Uri): void {
   if (toldNow.has(words)) return;
   toldNow.add(words);
   const over = () => void toldNow.delete(words);
-  showMessage(severity, words, []).then(over, over);
+  const options = unsaved ? [{ unsaved: uriToDto(unsaved) }] : [];
+  showMessage(severity, words, options).then(over, over);
 }
 
 /** Make `require('vscode')` return the layer, as VS Code's extension host does. */

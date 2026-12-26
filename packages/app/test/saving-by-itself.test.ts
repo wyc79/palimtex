@@ -13,8 +13,10 @@ import { ConfigurationTarget, Uri, uriToDto } from '../src/host/vscode/types.js'
 import { HostMethods, WorkbenchMethods, type MessageParams } from '../src/shared/protocol.js';
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import { SAVING_SETTING, savingChoice } from '../src/shared/saving.js';
+import { Notifications } from '../src/workbench/notifications.js';
 import { onMovedOn } from '../src/workbench/saving.js';
 import { hasJumped, sourceCursor } from '../src/workbench/source-cursor.js';
+import { FakeElement, fakeGlobals } from './support/fake-page.js';
 import { windowHost } from './support/window-host.js';
 
 const SAVED = 'Invented words.\n';
@@ -36,7 +38,10 @@ beforeEach(() => {
   rpc = new RpcEndpoint(pageEnd);
   told = [];
   asked = 0;
-  rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void told.push(p.message));
+  rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => {
+    expect(p.unsaved?.path).toBe(uriToDto(Uri.file(file)).path);
+    told.push(p.message);
+  });
   rpc.handle(WorkbenchMethods.docWhoseText, () => (asked++, 'later'));
 });
 afterEach(() => {
@@ -273,8 +278,13 @@ describe('what is not saved by itself', () => {
     expect(await rpc.request(HostMethods.docSaveByItself, uriOf(doc))).toBe(false);
     expect([onDisk(), doc.savesAsked, doc.isDirty]).toEqual([SAVED, 0, true]);
     await set({ on: true, minutes: 2 });
-    await pass(2 * MINUTE);
+    await pass(1000);
     expect(onDisk()).toBe(`One. ${SAVED}`);
+    await type('Two. ');
+    await pass(2 * MINUTE - 1);
+    expect(onDisk()).toBe(`One. ${SAVED}`);
+    await pass(1);
+    expect(onDisk()).toBe(`Two. One. ${SAVED}`);
     expect(heard).toEqual([
       { on: false, minutes: 1 },
       { on: true, minutes: 2 },
@@ -396,6 +406,39 @@ describe('the choice, as it was saved', () => {
     await type('One. ');
     await pass(MINUTE);
     expect(onDisk()).toBe(`One. ${SAVED}`);
+  });
+});
+
+describe('what is said of a file not saved by itself, in the page', () => {
+  beforeEach(() => {
+    for (const [name, value] of Object.entries(fakeGlobals())) vi.stubGlobal(name, value);
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('goes once nothing in that file is unsaved; anything else said stays', async () => {
+    const parent = new FakeElement('div');
+    const notifications = new Notifications(parent as unknown as HTMLElement);
+    const say = (message: string, about?: string) =>
+      notifications.show({
+        severity: 'warning',
+        message,
+        items: [],
+        modal: false,
+        unsaved: about ? uriToDto(Uri.file(about)) : undefined,
+      });
+    const closed = say('Of main.tex. ', '/paper/main.tex');
+    void say('Of notes.md. ', '/paper/notes.md');
+    void say('Of nothing unsaved. ');
+    notifications.saved('/paper/main.tex');
+    expect(await closed).toBeUndefined();
+    vi.advanceTimersByTime(1000);
+    expect(parent.textContent).toBe('Of notes.md. Of nothing unsaved. ');
+    notifications.saved('/paper/main.tex');
+    expect(parent.textContent).toBe('Of notes.md. Of nothing unsaved. ');
   });
 });
 

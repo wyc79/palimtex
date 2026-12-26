@@ -1046,6 +1046,9 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) =>
       editors.beingSaved.mark(uriKey(p.uri), p.saving),
     );
+    rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
+      if (!p.dirty) notifications.saved(p.uri.path);
+    });
     rpc.on(WorkbenchMethods.docReadOnly, (p: { uri: UriDto; why?: string }) =>
       editors.markReadOnly(p.uri, p.why),
     );
