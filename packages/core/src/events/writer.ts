@@ -35,7 +35,7 @@ export type NumbersGiven = Partial<Record<IdKind, number>>;
 
 interface WriterNote {
   schemaVersion: number;
-  /** The folder it is about. */
+  /** The folder it is about (`folderMark`). */
   folder: string;
   /** The last used first. */
   files: LeftFile[];
@@ -96,6 +96,20 @@ function notePaths(root: string): string[] {
     ? [fileAboutFolder(root, 'writers', '.json'), path.join(state, `writer.${computer}.json`)]
     : [path.join(state, `writer.${folderName(path.resolve(root))}.json`)];
 }
+
+/**
+ * What stands for the paper's folder in a note: a synced folder shares `palimtex/state/`, and the
+ * path itself names this computer's user. The same for the same folder on the same computer only.
+ */
+const folderMark = (root: string): string =>
+  sha256(`${computerNumber() ?? ''} ${realFolder(root)}`).slice(0, 24);
+
+/** Whether a note is about this folder, not one that this is a copy of or was moved from. */
+const isOfFolder =
+  (root: string) =>
+  ({ folder }: WriterNote): boolean =>
+    // The path itself stood there before anything was released.
+    folder === folderMark(root) || folder === realFolder(root);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -174,7 +188,6 @@ export function historyWriter(
 ): HistoryWriter {
   // Without any entry it is a new paper, whatever was in this folder before.
   const notes = events.length > 0 ? readNotes(root) : [];
-  const folder = realFolder(root);
   const entriesOf = (code: string) =>
     files.find(({ name }) => name === fileOfCode(code))?.entries ?? [];
 
@@ -204,7 +217,7 @@ export function historyWriter(
     }
   }
 
-  const here = filesLeft(notes.filter((note) => note.folder === folder));
+  const here = filesLeft(notes.filter(isOfFolder(root)));
   const codes = left.map(([file]) => file!.code);
   const mine = here.find((file) => goesOn(file, entriesOf(file[0]!.code), now))?.[0]!.code;
   const code = mine ?? newCode(files, events, codes);
@@ -296,9 +309,10 @@ export function noteNameOnlyHere(root: string, name: string | undefined): void {
 
 /** What every readable copy knows goes into both. */
 function changeNote(root: string, change: (note: WriterNote) => void): void {
-  const folder = realFolder(root);
-  const notes = readNotes(root).filter((note) => note.folder === folder);
-  const note: WriterNote = { schemaVersion: SCHEMA, folder, files: [], numbers: {} };
+  const notes = readNotes(root).filter(isOfFolder(root));
+  const note: WriterNote = {
+    ...{ schemaVersion: SCHEMA, folder: folderMark(root), files: [], numbers: {} },
+  };
   // The later of two on a file is the one that is further on.
   for (const left of filesLeft(notes)) {
     note.files.push(left.reduce((a, b) => (b.entries > a.entries ? b : a)));

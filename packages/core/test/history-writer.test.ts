@@ -261,6 +261,32 @@ describe('the history file of this computer', () => {
     expect(files(clone)).toHaveLength(3);
   });
 
+  it('nothing in the paper says where its folder is on this computer', () => {
+    const root = paper();
+    const first = comment(root);
+    const names = [os.homedir(), root, path.dirname(root)];
+    const all = (dir: string): string[] =>
+      fs
+        .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+        .map((name) => path.join(dir, name))
+        .filter((file) => fs.statSync(file).isFile());
+    const notes = all(state(root)).filter((file) => path.basename(file).startsWith('writer.'));
+    expect(notes).toHaveLength(1);
+    for (const file of all(path.join(root, 'palimtex'))) {
+      const text = `${file.slice(root.length)} ${fs.readFileSync(file, 'utf8')}`;
+      expect(names.filter((name) => text.includes(name))).toEqual([]);
+    }
+    // A note from before that was so is gone on with, and does not keep the path.
+    const own = path.join(process.env[MACHINE_DIR_ENV]!, 'writers');
+    for (const file of [...notes, ...all(own)]) {
+      const note = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      fs.writeFileSync(file, JSON.stringify({ ...note, folder: root }));
+    }
+    expect(codeOf(comment(root))).toBe(codeOf(first));
+    for (const file of [...notes, ...all(own)])
+      expect(fs.readFileSync(file, 'utf8')).not.toContain(root);
+  });
+
   it('stopped at any point of a write: no number twice, and what was written is its own', () => {
     fc.assert(
       fc.property(
