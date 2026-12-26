@@ -1,0 +1,551 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as fc from 'fast-check';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  type HistoryMode,
+  type PalimtexEvent,
+  asWritten,
+  buildCommentThreads,
+  cleanupPdfArchive,
+  consolidateNestedPalimtex,
+  getPdfBuildStatus,
+  initProject,
+  listPdfBuilds,
+  projectState,
+  readCurrentState,
+  readEvents,
+  recoverPdfPublications,
+  transact,
+  updatePdfArchiveSettings,
+  verifyChain,
+} from '@palimtex/core';
+import {
+  MINUTE,
+  START,
+  person,
+  readAs01,
+  shown,
+  writeAs01,
+  writesWith,
+} from './support/history.js';
+import { copyFixture, publish, setUpProject } from './support/inner-folder.js';
+
+/**
+ * Histories in which a number was given twice, as 0.1 left them: every entry is read, each thing
+ * has its own number, and what was said about it stays with it. No file is changed for that.
+ */
+
+const [ann, ben] = [person('ann'), person('ben')];
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  vi.useRealTimers();
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-twice-')));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function paper(): string {
+  const root = tempDir();
+  fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n');
+  initProject(root);
+  return root;
+}
+
+const old = (mode: HistoryMode) =>
+  writesWith((root, actor, work) => writeAs01(root, actor, work, mode));
+const perUser = old('per-user');
+const shared = old('single');
+/** The writer of this version. */
+const now = writesWith((root, actor, work) => transact(root, actor, work));
+
+const historyFile = (root: string, name = 'events.jsonl') =>
+  path.join(root, 'palimtex', 'history', ...name.split('/'));
+
+/** The paper on another git branch: the same folder as it is now. */
+function branchOf(root: string): string {
+  const other = tempDir();
+  fs.cpSync(root, other, { recursive: true });
+  return other;
+}
+
+/** Two branches' lines of one file, joined by hand with both sides' kept. */
+function join(root: string, other: string, name = 'events.jsonl'): void {
+  const mine = fs.readFileSync(historyFile(root, name), 'utf8').split('\n');
+  const theirs = fs.readFileSync(historyFile(other, name), 'utf8').split('\n');
+  const common = mine.findIndex((line, index) => line !== theirs[index]);
+  fs.writeFileSync(
+    historyFile(root, name),
+    [...mine.slice(0, -1), ...theirs.slice(common)].join('\n'),
+  );
+}
+
+const bodies = (events: PalimtexEvent[]) =>
+  [...projectState(events).comments.values()].map((comment) => comment.body);
+
+/** Everything about a history that is whole, whatever numbers it has. */
+function expectWhole(root: string): void {
+  const log = readEvents(root);
+  const written = asWritten(log);
+  expect(log.events.map(({ hash }) => hash).sort()).toEqual(written.map(({ hash }) => hash).sort());
+  expect(verifyChain(written)).toEqual({ ok: true });
+  // Read again, or from the files in another order of arriving, it is the same.
+  expect(readEvents(root).events).toEqual(log.events);
+}
+
+describe('a number given twice by 0.1', () => {
+  it('while the clock was behind: all eleven comments are shown, where 0.1 shows two', () => {
+    const root = paper();
+    perUser(root, 60, ann).comment('ahead');
+    for (let n = 1; n <= 10; n += 1) perUser(root, n, ann).comment(`after ${n}`);
+    expect(bodies(readAs01(root))).toHaveLength(2);
+    const { events } = readEvents(root);
+    expect(bodies(events).sort()).toEqual(
+      ['ahead', ...Array.from({ length: 10 }, (_, n) => `after ${n + 1}`)].sort(),
+    );
+    const { comments, anchors } = projectState(events);
+    // Each its own place in the text, too.
+    expect(anchors.size).toBe(11);
+    for (const [id, comment] of comments) expect(comment.commentId).toBe(id);
+    expectWhole(root);
+  });
+
+  it('on two git branches joined with both sides’ lines: each with its own replies and decisions', () => {
+    const root = paper();
+    shared(root, 0, ann).comment('before');
+    const other = branchOf(root);
+
+    const a = shared(root, 1, ann).comment('on one');
+    const suggestedA = shared(root, 2, ann).suggestion([a], 'change one');
+    shared(root, 3, ben).reply(a, 'to one');
+    shared(root, 9, ben).accept(suggestedA);
+    const b = shared(other, 4, ann).comment('on two');
+    const suggestedB = shared(other, 5, ann).suggestion([b], 'change two');
+    shared(other, 6, ben).reply(b, 'to two');
+    shared(other, 7, ben).put('revision.rejected', { revisionId: suggestedB });
+    shared(other, 8, ben).resolve(b);
+    expect([b, suggestedB]).toEqual([a, suggestedA]);
+
+    for (const [first, second] of [
+      [root, other],
+      [other, root],
+    ] as const) {
+      const joined = branchOf(first);
+      join(joined, second);
+      const state = projectState(readEvents(joined).events);
+      expect(shown(state)).toMatchObject({
+        comments: {
+          before: { status: 'open', replies: [] },
+          'on one': { status: 'addressed', replies: ['to one'], suggestions: ['change one'] },
+          'on two': { status: 'resolved', replies: ['to two'], suggestions: ['change two'] },
+        },
+        suggestions: { 'change one': { status: 'accepted' }, 'change two': { status: 'rejected' } },
+      });
+      // The one written first keeps the number, on every computer.
+      expect(state.comments.get(a)!.body).toBe('on one');
+      expect(state.batches.size).toBe(2);
+      expectWhole(joined);
+    }
+  });
+
+  it('what is said once both are there is said to the one that was meant', () => {
+    for (const mode of ['single', 'per-user'] as const) {
+      const root = paper();
+      const file = mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl';
+      const write = old(mode);
+      write(root, 0, ann).comment('before');
+      const other = branchOf(root);
+      write(root, 1, ann).comment('on one');
+      write(other, 2, ann).comment('on two');
+      join(root, other, file);
+      const idOf = (body: string) =>
+        [...readCurrentState(root).comments.values()].find((c) => c.body === body)!.commentId;
+      for (const [n, who] of [ann, ben, ann].entries()) {
+        now(root, 10 + n, who).reply(idOf('on one'), `one, ${n}`);
+        now(root, 20 + n, who).reply(idOf('on two'), `two, ${n}`);
+      }
+      now(root, 30, ann).comment('after');
+      now(root, 31, ben).resolve(idOf('on two'));
+      expect(shown(readCurrentState(root)).comments).toMatchObject({
+        'on one': { status: 'open', replies: ['one, 0', 'one, 1', 'one, 2'] },
+        'on two': { status: 'resolved', replies: ['two, 0', 'two, 1', 'two, 2'] },
+        after: { status: 'open', replies: [] },
+      });
+      expectWhole(root);
+    }
+  });
+
+  it('in a history begun again beside the old one, and a copy a sync client made of it', () => {
+    const root = paper();
+    shared(root, 0, ann).put('project.initialized', { rootTex: 'main.tex' });
+    shared(root, 1, ann).comment('first history');
+    const other = branchOf(root);
+    fs.rmSync(historyFile(other));
+    shared(other, 2, ann).put('project.initialized', { rootTex: 'main.tex' });
+    const again = shared(other, 3, ann).comment('second history');
+    shared(other, 4, ben).reply(again, 'to the second');
+
+    const asLines = branchOf(root);
+    join(asLines, other);
+    const asCopy = branchOf(root);
+    fs.copyFileSync(historyFile(other), historyFile(asCopy, 'events (1).jsonl'));
+    for (const each of [asLines, asCopy]) {
+      expect(shown(readCurrentState(each)).comments).toMatchObject({
+        'first history': { replies: [] },
+        'second history': { replies: ['to the second'] },
+      });
+      expectWhole(each);
+    }
+  });
+
+  it('in a person’s file that two computers wrote, and the copy the sync client kept', () => {
+    const root = paper();
+    perUser(root, 0, ann).comment('before');
+    const other = branchOf(root);
+    const mine = perUser(root, 1, ann).comment('here');
+    perUser(root, 2, ben).reply(mine, 'to the one here');
+    const theirs = perUser(other, 3, ann).comment('there');
+    perUser(other, 4, ann).reply(theirs, 'to the one there');
+    fs.copyFileSync(
+      historyFile(other, 'users/human-ann.jsonl'),
+      historyFile(root, 'users/human-ann (1).jsonl'),
+    );
+    expect(shown(readCurrentState(root)).comments).toMatchObject({
+      before: { replies: [] },
+      here: { replies: ['to the one here'] },
+      there: { replies: ['to the one there'] },
+    });
+    expectWhole(root);
+  });
+
+  it('after 0.1 took in an inner folder: each reply is with its comment, also from another person', () => {
+    const root = paper();
+    const inside = perUser(root, 0, ann).comment('inside');
+    perUser(root, 1, ben).reply(inside, 'to the one inside');
+    // It wrote the entries of both into the same files, each file a chain of its own.
+    const other = paper();
+    const outside = perUser(other, 2, ann).comment('outside');
+    perUser(other, 3, ben).reply(outside, 'to the one outside');
+    for (const name of ['users/human-ann.jsonl', 'users/human-ben.jsonl']) join(root, other, name);
+    expect(shown(readCurrentState(root)).comments).toMatchObject({
+      inside: { replies: ['to the one inside'] },
+      outside: { replies: ['to the one outside'] },
+    });
+    expectWhole(root);
+  });
+
+  it('a copy of a history file that cannot be read keeps nobody from the paper', () => {
+    const root = paper();
+    shared(root, 0, ann).comment('here');
+    fs.writeFileSync(historyFile(root, 'events (1).jsonl'), 'nothing of ours\n');
+    expect(bodies(readEvents(root).events)).toEqual(['here']);
+  });
+
+  it('a sentence of PalimTeX’s own names the suggestion it is about', () => {
+    const root = paper();
+    shared(root, 0, ann).comment('before');
+    const other = branchOf(root);
+    shared(root, 1, ann).suggestion([], 'one');
+    const two = shared(other, 2, ann).suggestion([], 'two');
+    shared(other, 3, ann).put('revision.superseded', {
+      revisionId: two,
+      supersededByRevisionIds: [],
+      reason: `Amended ${two}`,
+    });
+    join(root, other);
+    const { revisions } = readCurrentState(root);
+    const read = [...revisions.values()].find((revision) => revision.explanation === 'two')!;
+    expect(read.revisionId).toMatch(/^REV-[0-9a-f]{4}-001$/);
+    expect(read.decision!.reason).toBe(`Amended ${read.revisionId}`);
+    // A person's words are never changed.
+    expect(revisions.get(two)!.explanation).toBe('one');
+  });
+
+  it('two PDFs with one number, stored on different days: both open, neither is removed', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-11-25T12:00:00.000Z'));
+    const root = copyFixture('basic-paper', tempDir());
+    const p = setUpProject(root, {
+      label: 'Paper',
+      doc: 'main.tex',
+      section: 'sections/introduction.tex',
+      historyMode: 'single',
+    });
+    const history = historyFile(root);
+    const made = (publishedAt: string) => {
+      const buildId = publish(p, 'canonical', publishedAt);
+      return readCurrentState(root).pdfBuilds.get(buildId)!;
+    };
+    const first = made('2026-11-20T12:00:00.000Z');
+    const onOne = fs.readFileSync(history, 'utf8');
+    // Another git branch, from before that PDF; what is stored stays.
+    fs.rmSync(history);
+    const second = made('2026-11-21T12:00:00.000Z');
+    expect(second.buildId).toBe(first.buildId);
+    fs.appendFileSync(history, onOne);
+
+    const builds = listPdfBuilds(root);
+    expect(builds.map((build) => build.pdfSha256).sort()).toEqual(
+      [first.pdfSha256, second.pdfSha256].sort(),
+    );
+    expect(builds.find((build) => build.buildId === first.buildId)!.pdfSha256).toBe(
+      first.pdfSha256,
+    );
+    const available = () =>
+      builds.map(({ buildId }) => getPdfBuildStatus(root, buildId).artifactAvailability);
+    expect(available()).toEqual(['available', 'available']);
+    expect(recoverPdfPublications(root, ann)).toMatchObject({
+      missingArchiveBuildIds: [],
+      quarantinedRelPaths: [],
+    });
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    for (let n = 0; n < 2; n += 1) {
+      expect(cleanupPdfArchive(root, ann).removedBuildIds).toEqual([]);
+    }
+    expect(available()).toEqual(['available', 'available']);
+    expectWhole(root);
+  });
+});
+
+describe('two PDFs with one number and one folder', () => {
+  it('stored on two computers on one day: the one that is here stays, whichever is the older', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-11-25T12:00:00.000Z'));
+    const root = copyFixture('basic-paper', tempDir());
+    const doc = { doc: 'main.tex', section: 'sections/introduction.tex' };
+    const set = { label: 'Paper', ...doc, historyMode: 'single' as const };
+    const p = setUpProject(root, set);
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const other = branchOf(root);
+    const first = publish(p, 'canonical', '2026-11-20T11:00:00.000Z');
+    const second = publish({ ...p, root: other, n: 50 }, 'canonical', '2026-11-20T12:00:00.000Z');
+    expect(second).toBe(first);
+    for (const [here, there] of [
+      [branchOf(root), other],
+      [branchOf(other), root],
+    ] as const) {
+      const [mine] = listPdfBuilds(here);
+      join(here, there);
+      const its = listPdfBuilds(here).find((build) => build.pdfSha256 === mine!.pdfSha256)!;
+      const others = listPdfBuilds(here).find(
+        (build) => build !== its && build.buildId !== its.buildId,
+      )!;
+      const stateOf = (buildId: string) => getPdfBuildStatus(here, buildId).artifactAvailability;
+      // The other's is not taken for this one, though its folder has that name.
+      expect([stateOf(its.buildId), stateOf(others.buildId)]).toEqual(['available', 'corrupt']);
+      for (let n = 0; n < 2; n += 1) cleanupPdfArchive(here, ann);
+      expect(stateOf(its.buildId)).toBe('available');
+    }
+  });
+});
+
+describe('an inner PalimTeX folder and numbers given twice', () => {
+  const INNER = 'papers/a';
+  function twoFolders(): { outer: string; inner: string } {
+    const outer = paper();
+    const inner = path.join(outer, ...INNER.split('/'));
+    fs.mkdirSync(inner, { recursive: true });
+    fs.writeFileSync(path.join(inner, 'main.tex'), '\\documentclass{article}\n');
+    initProject(inner);
+    return { outer, inner };
+  }
+
+  it('all it holds comes over, what 0.1 did not show too', () => {
+    const { outer, inner } = twoFolders();
+    shared(outer, 0, ann).comment('outside');
+    perUser(inner, 60, ann).comment('ahead');
+    for (const n of [1, 2, 3]) perUser(inner, n, ann).comment(`after ${n}`);
+    const result = consolidateNestedPalimtex(outer);
+    expect(result.refused).toEqual([]);
+    expect(result.merged[0]!.unfinished).toBeUndefined();
+    expect(bodies(readEvents(outer).events).sort()).toEqual(
+      ['outside', 'ahead', 'after 1', 'after 2', 'after 3'].sort(),
+    );
+    expectWhole(outer);
+  });
+
+  it('merged on each of two git branches, which are joined: both sides’ things are there', () => {
+    const { outer, inner } = twoFolders();
+    const inside = shared(inner, 0, ann).comment('inside');
+    shared(inner, 1, ben).reply(inside, 'to the one inside');
+    shared(outer, 2, ann).comment('before');
+    const other = branchOf(outer);
+    const a = shared(outer, 3, ann).comment('on one');
+    shared(outer, 4, ben).reply(a, 'to one');
+    vi.setSystemTime(START + 5 * MINUTE);
+    expect(consolidateNestedPalimtex(outer).refused).toEqual([]);
+    const b = shared(other, 6, ann).comment('on two');
+    for (const n of [7, 8]) shared(other, n, ben).reply(b, `to two, ${n}`);
+    shared(other, 9, ann).resolve(b);
+    vi.setSystemTime(START + 10 * MINUTE);
+    expect(consolidateNestedPalimtex(other).refused).toEqual([]);
+    const now2 = now(other, 11, ann);
+    now2.comment('after the merge on two');
+
+    join(outer, other);
+    const users = path.join(other, 'palimtex', 'history', 'users');
+    for (const name of fs.readdirSync(users).filter((each) => each.endsWith('.jsonl'))) {
+      const file = `users/${name}`;
+      if (fs.existsSync(historyFile(outer, file))) join(outer, other, file);
+      else fs.copyFileSync(historyFile(other, file), historyFile(outer, file));
+    }
+    const all = shown(readCurrentState(outer)).comments;
+    expect(all).toMatchObject({
+      before: { replies: [] },
+      'on one': { status: 'open', replies: ['to one'] },
+      'on two': { status: 'resolved', replies: ['to two, 7', 'to two, 8'] },
+      inside: { replies: ['to the one inside'] },
+      'after the merge on two': { status: 'open' },
+    });
+    expectWhole(outer);
+  });
+});
+
+describe('any history 0.1 can have written', () => {
+  const people = [ann, ben, person('cara')];
+  const step = fc.record({
+    who: fc.constantFrom(...people),
+    what: fc.constantFrom('comment', 'suggestion', 'reply', 'resolve', 'reopen', 'accept'),
+    which: fc.nat(100),
+  });
+  type Step = typeof step extends fc.Arbitrary<infer T> ? T : never;
+
+  /** Do the steps as somebody using 0.1 would, on what they see; every text says what it is on. */
+  function play(
+    root: string,
+    mode: HistoryMode,
+    steps: ReadonlyArray<Step>,
+    clock: (index: number) => number,
+    name: string,
+    said: Said,
+  ): void {
+    steps.forEach(({ who, what, which }, index) => {
+      const write = old(mode)(root, clock(index), who);
+      const state = projectState(readAs01(root));
+      const comment = [...state.comments.values()][which % Math.max(1, state.comments.size)];
+      const suggestion = [...state.revisions.values()][which % Math.max(1, state.revisions.size)];
+      const text = `${name}${index}`;
+      if (what === 'comment' || !comment) {
+        write.comment(text);
+        said.comments.push(text);
+      } else if (what === 'suggestion') {
+        write.suggestion([comment.commentId], text);
+        said.suggestions.push([text, comment.body]);
+      } else if (what === 'reply') {
+        write.reply(comment.commentId, text);
+        said.replies.push([text, comment.body]);
+      } else if (what === 'accept') {
+        if (!suggestion) return;
+        write.accept(suggestion.revisionId);
+        said.accepted.add(suggestion.explanation);
+      } else write[what](comment.commentId);
+    });
+  }
+  interface Said {
+    comments: string[];
+    /** Each with the words of the comment it is on. */
+    suggestions: Array<[string, string]>;
+    replies: Array<[string, string]>;
+    accepted: Set<string>;
+  }
+  const nothingSaid = (): Said => ({
+    ...{ comments: [], suggestions: [], replies: [] },
+    accepted: new Set(),
+  });
+
+  /**
+   * All that was said is there; `onIts`: and on what it was on. Where each person has a file, which
+   * of two things with one number another person means is told by time alone: not between two git
+   * branches that were worked on in turns.
+   */
+  function expectSaid(root: string, said: Said, onIts = true): void {
+    const { events } = readEvents(root);
+    const state = projectState(events);
+    const { comments, suggestions } = shown(state);
+    expect(Object.keys(comments).sort()).toEqual([...said.comments].sort());
+    expect(Object.keys(suggestions).sort()).toEqual(said.suggestions.map(([text]) => text).sort());
+    const replies = Object.values(comments).flatMap((comment) => comment.replies);
+    expect(replies.sort()).toEqual(said.replies.map(([text]) => text).sort());
+    if (onIts) {
+      for (const [text, on] of said.replies) expect(comments[on]!.replies).toContain(text);
+      for (const [text, on] of said.suggestions) expect(comments[on]!.suggestions).toContain(text);
+      for (const text of said.accepted) expect(suggestions[text]!.status).toBe('accepted');
+    }
+    const threads = buildCommentThreads(events, state);
+    expect(threads.size).toBe(said.comments.length);
+    expectWhole(root);
+  }
+
+  for (const mode of ['single', 'per-user'] as const) {
+    it(`with every clock right it reads as 0.1 reads it (${mode})`, () => {
+      fc.assert(
+        fc.property(fc.array(step, { minLength: 3, maxLength: 25 }), (steps) => {
+          const root = paper();
+          const said = nothingSaid();
+          play(root, mode, steps, (index) => index, 't', said);
+          const { events } = readEvents(root);
+          expect(events).toEqual(readAs01(root));
+          expect(projectState(events)).toEqual(projectState(readAs01(root)));
+          expectSaid(root, said);
+          fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        }),
+        { numRuns: 40, seed: 37 },
+      );
+    });
+
+    it(`from two git branches joined, everything is there and on what it was on (${mode})`, () => {
+      const steps = fc.array(step, { minLength: 1, maxLength: 12 });
+      fc.assert(
+        fc.property(steps, steps, steps, fc.nat(20), (base, one, two, later) => {
+          const root = paper();
+          const said = nothingSaid();
+          play(root, mode, base, (index) => index, 'base', said);
+          const other = branchOf(root);
+          play(root, mode, one, (index) => 100 + index, 'one', said);
+          play(other, mode, two, (index) => 100.5 + index + later, 'two', said);
+          const before = (each: string) =>
+            fs.existsSync(historyFile(each, 'users'))
+              ? fs.readdirSync(historyFile(each, 'users')).map((name) => `users/${name}`)
+              : ['events.jsonl'];
+          for (const name of before(other)) {
+            if (fs.existsSync(historyFile(root, name))) join(root, other, name);
+            else fs.copyFileSync(historyFile(other, name), historyFile(root, name));
+          }
+          expectSaid(root, said, mode === 'single' || later >= 12);
+          for (let n = 0; n < 2; n += 1) {
+            fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+          }
+        }),
+        { numRuns: 60, seed: 37 },
+      );
+    });
+  }
+
+  it('with one person’s clock behind for a while: nothing they wrote is hidden', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.nat(3), { minLength: 3, maxLength: 20 }),
+        fc.integer({ min: 5, max: 90 }),
+        (turns, ahead) => {
+          const root = paper();
+          const texts: string[] = [];
+          turns.forEach((turn, index) => {
+            const text = `c${index}`;
+            texts.push(text);
+            perUser(root, index + (turn === 0 ? ahead : 0), turn === 3 ? ben : ann).comment(text);
+          });
+          expect(bodies(readEvents(root).events).sort()).toEqual(texts.sort());
+          expectWhole(root);
+          fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        },
+      ),
+      { numRuns: 60, seed: 37 },
+    );
+  });
+});

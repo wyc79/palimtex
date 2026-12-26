@@ -12,8 +12,16 @@ import {
   idNumberOf,
   nextId,
 } from '../events/index.js';
+import {
+  PATHS,
+  PLAIN,
+  WORDS,
+  isActor,
+  isSentenceWithNumber,
+  rewordSentence,
+} from '../events/ids.js';
 import { MAKES } from '../events/order.js';
-import { type PdfBuildRecord, pdfBuildStreamKey } from '../pdf/builds.js';
+import { type PdfBuildRecord, pdfBuildStreamKey, storedNumberOf } from '../pdf/builds.js';
 import type { Revision } from '../revisions/types.js';
 import { toPosix } from '../util/paths.js';
 
@@ -25,17 +33,6 @@ import { toPosix } from '../util/paths.js';
 
 /** An inner folder holds something this version does not know how to carry over. */
 export class UnknownRecordError extends Error {}
-
-/** Every number a record gives or names; not one that somebody wrote in words. */
-export function idsNamedIn(value: unknown, found = new Set<string>()): Set<string> {
-  if (typeof value === 'string') {
-    // One by one, or as history is cited: `R001:C003`.
-    for (const id of value.split(':')) if (idKindOf(id)) found.add(id);
-  } else if (value && typeof value === 'object') {
-    for (const [key, item] of Object.entries(value)) if (!WORDS.has(key)) idsNamedIn(item, found);
-  }
-  return found;
-}
 
 /**
  * The numbers of an inner folder's things in the outer project: their own while it does not use
@@ -131,47 +128,6 @@ export interface RemapContext {
   sessionDir: (sessionId: string) => string;
 }
 
-/** Words of people and agents, and values that name nothing: never changed. */
-const WORDS = new Set([
-  ...['body', 'name', 'previousName', 'note', 'reason', 'explanation', 'instruction', 'onBehalfOf'],
-  ...['quote', 'prefix', 'suffix', 'expectedOriginal', 'replacement', 'contextPrefix', 'error'],
-  ...['contextSuffix', 'selectedText', 'nearbyText', 'conflictReason', 'appliedReason', 'pdfError'],
-  ...['ifApproved', 'sectionId', 'todoType', 'suggestedTodoType', 'author', 'agentName', 'label'],
-  ...['warnings', 'verificationFindings', 'externalAuthor', 'externalAnnotationId', 'command'],
-  ...['sourcePdfFileName', 'message', 'abortReason', 'answerNote', 'engineSource', 'astPath'],
-]);
-/** Values that name nothing of the project: hashes, times, kinds, and numbers of their own. */
-const PLAIN = new Set([
-  ...['status', 'kind', 'annotationKind', 'origin', 'outcome', 'source', 'engine', 'from', 'to'],
-  ...['buildType', 'artifactLifecycle', 'gitPolicy', 'gitCommit', 'commit', 'ref', 'subtype'],
-  ...['at', 'createdAt', 'updatedAt', 'startedAt', 'compiledAt', 'publishedAt', 'reservedAt'],
-  ...[
-    'abortedAt',
-    'buildPublishedAt',
-    'externalTimestamp',
-    'leftAt',
-    'leftOn',
-    'date',
-    'deletedAt',
-  ],
-  ...['deletedReason', 'sha256', 'baseSha256', 'pdfSha256', 'synctexSha256', 'pdfBuildHash'],
-  ...['fingerprint', 'proposalFingerprint', 'sourceStateHash', 'canonicalParentSourceStateHash'],
-  ...[
-    'proposedParentSourceStateHash',
-    'snapshotId',
-    'sourceSnapshotId',
-    'proposedParentSnapshotId',
-  ],
-  ...['canonicalParentSnapshotId', 'buildAssociation', 'fileId', 'opId', 'assetOpId', 'replyId'],
-  ...['txId', 'moveId', 'reviewSessionId', 'taskId', 'logicalPath', 'sourceInventoryRootTex'],
-]);
-/** Paths as the project sees them. */
-const PATHS = new Set([
-  ...['relPath', 'targetRelPath', 'stagedRelPath', 'stagingRelDir', 'pdfRelPath', 'document'],
-  ...['sourcePdfRelPath', 'projectRootTex', 'manifestRelPath', 'synctexRelPath', 'fromRenderDir'],
-  ...['compileRootRelPath', 'toRenderDir', 'dirs', 'rootPdfs', 'keptFile'],
-]);
-
 /** Whether a field's name says what its text is; a new field that names something must be added. */
 export const isKnownField = (key: string): boolean =>
   WORDS.has(key) ||
@@ -219,10 +175,6 @@ function storedPath(ctx: RemapContext, rel: string, actor: EventActor): string {
   return `${ctx.setAside}/${rel}`;
 }
 
-const isActor = (value: object): boolean =>
-  'name' in value &&
-  ['human', 'agent', 'system'].includes(String((value as { kind?: unknown }).kind));
-
 /** The folder a thing was first made in, when it came from an inner one. */
 const earlierOf = (ctx: RemapContext, earlier: MergedFrom): MergedFrom => ({
   ...earlier,
@@ -243,7 +195,7 @@ function remapBuild(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor)
   const projectRootTex = pathFromOuter(ctx, document, actor);
   const { proposal } = ctx;
   const walked = remapFields(ctx, rest, actor) as Omit<PdfBuildRecord, 'artifacts'>;
-  const manifestRelPath = artifacts && pathFromOuter(ctx, artifacts.manifestRelPath, actor);
+  const manifestRelPath = artifacts && manifestFromOuter(ctx, build, actor);
   return {
     ...walked,
     projectId: ctx.outerProjectId,
@@ -269,6 +221,20 @@ function remapBuild(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor)
   } as PdfBuildRecord;
 }
 
+/**
+ * Where a build's record is stored in the outer project: under its number there, also when another
+ * build had the same one in the inner folder, and so its files a folder of that name.
+ */
+export const manifestFromOuter = (
+  ctx: RemapContext,
+  build: Pick<PdfBuildRecord, 'artifacts' | 'buildId'>,
+  actor: EventActor,
+): string => {
+  const { artifacts, buildId } = build;
+  const under = `/${storedNumberOf(build)}/`;
+  return pathFromOuter(ctx, artifacts.manifestRelPath.replace(under, `/${buildId}/`), actor);
+};
+
 /** Where a build's PDF is kept, beside its record's `manifest.json`. */
 export const archivedPdf = (manifestRelPath: string): string =>
   `${path.posix.dirname(manifestRelPath)}/manuscript.pdf`;
@@ -283,14 +249,6 @@ const isBuildLike = (value: object): value is PdfBuildRecord =>
 export function remapRecord<T>(ctx: RemapContext, record: T, actor: EventActor): T {
   return remapValue(ctx, record, '', {}, actor) as T;
 }
-
-/** Sentences PalimTeX writes where a person's words can also be, each with a number in it. */
-const SENTENCES_WITH_NUMBERS = [
-  /^Made the Proposed PDF \S+ the Original$/, // verify/make-original.ts
-  /^Amended \S+$/, // revisions/index.ts
-  /^Updated suggestion \S+ in place$/, // Document View
-  /^(?:Figure|Updated figure) file\(s\) .+ from session \S+[.;] /, // sessions/index.ts
-];
 
 /**
  * Whether a text is PalimTeX's own, not a person's or an agent's words, and the files it can be
@@ -308,7 +266,7 @@ function ownSentence(
   if (key !== 'reason' && key !== 'explanation') return undefined;
   const { [CAUSE]: about } = parent as { [CAUSE]?: string };
   if (about !== undefined) return { files: filesOfSuggestion(about, ctx) };
-  return SENTENCES_WITH_NUMBERS.some((sentence) => sentence.test(text)) ? { files: [] } : undefined;
+  return isSentenceWithNumber(key, text) ? { files: [] } : undefined;
 }
 
 /** Marks a payload whose reason PalimTeX wrote about this suggestion (never stored). */
@@ -338,12 +296,11 @@ function rewordNumbers(
   files: readonly string[],
   actor: EventActor,
 ): string {
-  const escaped = files.map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const names = [...escaped, '[A-Z]+(?:-[a-z0-9]+)?-?\\d+'].join('|');
-  return text.replace(new RegExp(`(?<![\\w./-])(?:${names})(?![\\w/-])`, 'g'), (name) => {
-    if (files.includes(name)) return pathFromOuter(ctx, name, actor);
-    return ctx.numbers.numbers.get(name) ?? name;
-  });
+  const now = (name: string) =>
+    files.includes(name)
+      ? pathFromOuter(ctx, name, actor)
+      : (ctx.numbers.numbers.get(name) ?? name);
+  return rewordSentence(text, now, files);
 }
 
 function remapFields(ctx: RemapContext, record: object, actor: EventActor): object {
@@ -488,12 +445,12 @@ function moveInWithRecords(
   const moved = payload.builds as Array<{ buildId: string }> | undefined;
   if (!Array.isArray(moved)) return;
   remapped.builds = moved.flatMap(({ buildId }) => {
-    const manifest = ctx.inner.pdfBuilds.get(buildId)?.artifacts.manifestRelPath;
-    return manifest
+    const build = ctx.inner.pdfBuilds.get(buildId);
+    return build
       ? [
           {
             buildId: ctx.numbers.of(buildId, actor),
-            pdfRelPath: archivedPdf(pathFromOuter(ctx, manifest, actor)),
+            pdfRelPath: archivedPdf(manifestFromOuter(ctx, build, actor)),
           },
         ]
       : [];

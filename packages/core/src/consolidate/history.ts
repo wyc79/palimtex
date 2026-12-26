@@ -8,7 +8,8 @@ import {
   projectState,
   transact,
 } from '../events/index.js';
-import { inOrder } from '../events/order.js';
+import { idsNamedIn } from '../events/ids.js';
+import { byFile, inOrder } from '../events/order.js';
 import { SCHEMA_VERSION } from '../index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
@@ -16,7 +17,7 @@ import { tempStagingDir } from '../sessions/index.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { type Inner, NotMerged, readDir, reviewEvents } from './inner.js';
-import { type RemapContext, Renumbering, idsNamedIn, remapEvents, remapRecord } from './remap.js';
+import { type RemapContext, Renumbering, remapEvents, remapRecord } from './remap.js';
 
 /**
  * The history of an inner folder as part of the outer project's: which entries are new, their
@@ -146,7 +147,7 @@ export function asHistory(
     ...{ type: draft.type, at: draft.at!, actor: draft.actor!, payload: draft.payload },
     origin: draft.origin!,
   }));
-  return inOrder([...events, ...written]);
+  return inOrder(byFile([...events, ...written]));
 }
 
 /** The numbers people use that changed (places in the text have numbers nobody sees). */

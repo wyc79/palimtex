@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import {
   type EventActor,
   type ProjectedState,
+  asWritten,
   createInitialState,
   projectState,
   readEvents,
@@ -1112,7 +1113,8 @@ function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
   const findings: VerificationFinding[] = [];
 
   // 1. Event log & journal integrity
-  const { events, truncatedTail } = readEvents(absRoot);
+  const log = readEvents(absRoot);
+  const { events, truncatedTail } = log;
   if (truncatedTail) {
     findings.push({
       severity: 'warning',
@@ -1124,7 +1126,7 @@ function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
   if (putAside) {
     findings.push({ severity: 'warning', code: 'TRUNCATED_EVENT_TAIL', message: putAside });
   }
-  const chainCheck = verifyChain(events);
+  const chainCheck = verifyChain(asWritten(log));
   if (!chainCheck.ok) {
     findings.push({
       severity: 'error',

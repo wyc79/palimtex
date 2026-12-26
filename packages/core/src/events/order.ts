@@ -1,8 +1,14 @@
-import type { PalimtexEvent } from './index.js';
+import type { HistoryFile, PalimtexEvent } from './index.js';
+import { hashStart, markedHash } from './seen.js';
 
 /**
  * One order for the entries of several history files. Clocks differ between computers, and one can
- * be wrong for a while, so an entry's time alone does not say what came first:
+ * be wrong for a while, so an entry's time alone does not say what came first.
+ *
+ * Entries with a step (`step`: one more than the highest their writer had read) are ordered by it,
+ * then by their file and their number there. No clock has a part in that.
+ *
+ * The files of earlier versions have no steps:
  *
  * - a file keeps its own order: it was written so;
  * - a time that does not fit the times around it in its file is a wrong clock's, and that entry
@@ -10,7 +16,8 @@ import type { PalimtexEvent } from './index.js';
  * - what was there when an inner PalimTeX folder was merged is no later than the merge;
  * - files are joined by time, and an entry waits until what it is about has been made.
  *
- * With every clock right this is the order by time.
+ * The entries with steps go in beside them as one more file, and each waits for what its writer had
+ * read of the old ones. With every clock right the old files are in the order by time.
  */
 
 /** Where the number of what an entry makes is in its payload, by type. */
@@ -36,7 +43,7 @@ function madeRecord(event: PalimtexEvent): Fields {
 }
 
 /** The number of what an entry makes. */
-function madeBy(event: PalimtexEvent): string | undefined {
+export function madeBy(event: PalimtexEvent): string | undefined {
   const makes = MAKES[event.type];
   const id = makes && madeRecord(event)[makes.id];
   return typeof id === 'string' ? id : undefined;
@@ -66,31 +73,48 @@ interface Limit {
   at: string;
 }
 
+/** An inner folder's own file (`consolidate/history.ts`): nothing but merges writes it. */
+const isMerged = ({ name }: HistoryFile): boolean => name.startsWith('users/merged-');
+
 /**
  * What a merge says of files that are not written on after it, where no later entry can show that a
  * clock was ahead: its own (it is the last entry there), and the project's one history file, from
- * when everyone has one of their own.
+ * when everyone has one of their own. A file can hold the lines of two git branches, each with its
+ * merge.
  */
-function limitsOf(byStream: ReadonlyMap<string, readonly PalimtexEvent[]>): Map<string, Limit> {
-  const limits = new Map<string, Limit>();
-  for (const [stream, entries] of byStream) {
-    const last = entries.at(-1)!;
-    if (last.type !== 'project.consolidated' || last.origin) continue;
-    const { seq, at, payload } = last;
-    limits.set(stream, { seq, at });
-    if (typeof payload.ownEntries === 'number') limits.set('', { seq: payload.ownEntries, at });
+function limitsOf(files: readonly HistoryFile[]): (file: HistoryFile) => Limit[] {
+  const ofShared: Limit[] = [];
+  const own = new Map<HistoryFile, Limit[]>();
+  for (const file of files) {
+    const merges = (isMerged(file) ? file.entries : file.entries.slice(-1)).filter(
+      ({ type, origin }) => type === 'project.consolidated' && !origin,
+    );
+    own.set(
+      file,
+      merges.map(({ seq, at }) => ({ seq, at })),
+    );
+    for (const { at, payload } of merges) {
+      if (typeof payload.ownEntries === 'number') ofShared.push({ seq: payload.ownEntries, at });
+    }
   }
-  return limits;
+  const isShared = ({ entries }: HistoryFile) => entries.some(({ streamId }) => !streamId);
+  return (file) => [...own.get(file)!, ...(isShared(file) ? ofShared : [])];
+}
+
+/** An entry's time; one found by more than one merge is no later than the last of them. */
+function noLaterThan(limits: readonly Limit[], { seq, at }: PalimtexEvent): string {
+  const found = limits.filter((limit) => seq <= limit.seq).map((limit) => limit.at);
+  return found.length > 0 && found.every((limit) => at > limit) ? found.sort().at(-1)! : at;
 }
 
 /**
  * The times a file's entries are placed by. The longest run of times in order is taken as right
  * (several entries of one write count once); any other is the time next to it.
  */
-function fittingTimes(entries: readonly PalimtexEvent[], limit?: Limit): string[] {
+function fittingTimes(entries: readonly PalimtexEvent[], limits: readonly Limit[] = []): string[] {
   const writes: string[] = [];
   const writeOf = entries.map((entry) => {
-    const at = limit && entry.seq <= limit.seq && entry.at > limit.at ? limit.at : entry.at;
+    const at = limits.length > 0 ? noLaterThan(limits, entry) : entry.at;
     if (writes.at(-1) !== at) writes.push(at);
     return writes.length - 1;
   });
@@ -130,38 +154,84 @@ function fittingTimes(entries: readonly PalimtexEvent[], limit?: Limit): string[
   return writeOf.map((write) => times[write]!);
 }
 
-/** One file's entries, how far they are placed, and what the next one is about. */
+/** One file's entries, how far they are placed, and what the next one waits for. */
 interface Line {
   entries: PalimtexEvent[];
   times: string[];
   at: number;
   about: string[];
+  /** Entries of other lines that the next one's writer had read. */
+  after: Place[];
 }
 
-/** The entries of every file (each file's in its order) in one order. */
-export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
-  const byStream = new Map<string, PalimtexEvent[]>();
-  for (const event of events) {
-    const stream = event.streamId ?? '';
-    const entries = byStream.get(stream);
-    if (entries) entries.push(event);
-    else byStream.set(stream, [event]);
-  }
-  if (byStream.size < 2) return [...events];
+interface Place {
+  line: Line;
+  at: number;
+}
 
-  const limits = limitsOf(byStream);
-  // The same on every computer, whatever its language.
-  const lines: Line[] = [...byStream]
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([stream, entries]) => ({
-      entries,
-      times: fittingTimes(entries, limits.get(stream)),
-      at: 0,
-      about: isAbout(entries[0]!),
-    }));
+/** Entries by the file they are of, each file's in their order: for those that are not read so. */
+export function byFile(events: readonly PalimtexEvent[]): HistoryFile[] {
+  const files = new Map<string, HistoryFile>();
+  for (const event of events) {
+    const name = event.streamId ? `users/${event.streamId}.jsonl` : 'events.jsonl';
+    const file = files.get(name);
+    if (file) file.entries.push(event);
+    else files.set(name, { name, entries: [event] });
+  }
+  return [...files.values()];
+}
+
+/** What sorts first: the same on every computer, whatever its language. */
+const compare = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
+
+function byStep(entries: PalimtexEvent[]): PalimtexEvent[] {
+  return entries.sort(
+    (a, b) =>
+      a.step! - b.step! ||
+      compare(a.streamId ?? '', b.streamId ?? '') ||
+      a.seq - b.seq ||
+      compare(a.hash, b.hash),
+  );
+}
+
+/** The entries of every file (each entry once, each file's in its order) in one order. */
+export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
+  const hasStep = ({ step }: PalimtexEvent) => step !== undefined;
+  const numbered = byStep(files.flatMap(({ entries }) => entries.filter(hasStep)));
+  const old = files
+    .map(({ name, entries }) => ({
+      name,
+      entries: numbered.length > 0 ? entries.filter((entry) => !hasStep(entry)) : entries,
+    }))
+    .filter(({ entries }) => entries.length > 0);
+  if (old.length === 0) return numbered;
+  if (old.length === 1 && numbered.length === 0) return [...old[0]!.entries];
+
+  const limits = limitsOf(old);
+  const start = (entries: PalimtexEvent[], times: string[]): Line => ({
+    entries,
+    times,
+    at: 0,
+    about: isAbout(entries[0]!),
+    after: [],
+  });
+  const nameOf = ({ name }: HistoryFile) => name.replace(/\.jsonl$/, '');
+  const lines = [...old]
+    .sort((a, b) => compare(nameOf(a), nameOf(b)))
+    .map((file) => start([...file.entries], fittingTimes(file.entries, limits(file))));
+  const placeOf = placesRead(numbered, lines);
+  const readBy = ({ seen = {} }: PalimtexEvent) =>
+    Object.values(seen).flatMap((mark) => placeOf.get(markedHash(mark) ?? '') ?? []);
+  if (numbered.length > 0) {
+    lines.push({ ...start(numbered, fittingTimes(numbered)), after: readBy(numbered[0]!) });
+  }
+
   // A PDF whose number was reserved is there once it is published.
-  const isPublished = (event: PalimtexEvent) => event.type === 'pdf.build_published';
-  const published = new Set(events.filter(isPublished).map(madeBy));
+  const published = new Set<string | undefined>();
+  for (const { entries } of files) {
+    for (const event of entries)
+      if (event.type === 'pdf.build_published') published.add(madeBy(event));
+  }
   const makes = (event: PalimtexEvent) =>
     event.type === 'pdf.build_reserved' && published.has(madeBy(event)) ? undefined : madeBy(event);
   /** Which file makes what; its first entry about it counts. */
@@ -175,6 +245,7 @@ export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
   const made = new Set<string>();
   // What its own file only makes further on cannot be waited for.
   const waits = (line: Line) =>
+    line.after.some((place) => place.line.at <= place.at) ||
     line.about.some((id) => {
       const other = maker.get(id);
       return other !== undefined && other !== line && !made.has(id);
@@ -197,8 +268,29 @@ export function inOrder(events: readonly PalimtexEvent[]): PalimtexEvent[] {
     if (id !== undefined) made.add(id);
     ordered.push(event);
     line.at += 1;
-    if (line.at < line.entries.length) line.about = isAbout(line.entries[line.at]!);
-    else left = left.filter((other) => other !== line);
+    if (line.at < line.entries.length) {
+      line.about = isAbout(line.entries[line.at]!);
+      if (line.entries === numbered) line.after = readBy(numbered[line.at]!);
+    } else left = left.filter((other) => other !== line);
   }
   return ordered;
+}
+
+/** Where the entries stand that the writers of numbered ones had read last, by their hash's start. */
+function placesRead(
+  numbered: readonly PalimtexEvent[],
+  lines: readonly Line[],
+): Map<string, Place> {
+  const wanted = new Set(
+    numbered.flatMap(({ seen = {} }) => Object.values(seen).map((mark) => markedHash(mark))),
+  );
+  const places = new Map<string, Place>();
+  if (wanted.size === 0) return places;
+  for (const line of lines) {
+    for (const [at, { hash }] of line.entries.entries()) {
+      const start = hashStart(hash);
+      if (wanted.has(start)) places.set(start, { line, at });
+    }
+  }
+  return places;
 }

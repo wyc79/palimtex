@@ -1,12 +1,15 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { hasProjectConfig, initProject } from '@palimtex/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hasProjectConfig, initProject, transact } from '@palimtex/core';
 import {
   ProjectInitializationGate,
   initializeExtensionProject,
 } from '../src/project-initialization.js';
+import { ProjectUpdates } from '../src/project-updates.js';
+
+vi.mock('vscode', () => ({}));
 
 const tempDirs: string[] = [];
 
@@ -150,5 +153,21 @@ describe('extension project initialization', () => {
 
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(promptCount).toBe(1);
+  });
+
+  it('starts to watch a paper once it has a history, whichever file that is in', () => {
+    const dir = makeProjectContainer().project;
+    const updates = new ProjectUpdates({ apply: async () => undefined, log: () => undefined });
+    expect(updates.watch(dir)).toBe(true);
+    // Not set up yet: there is nothing to watch.
+    expect(updates.watch(dir)).toBe(false);
+    fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n', 'utf8');
+    initProject(dir, { historyMode: 'per-user' });
+    transact(dir, { kind: 'human', name: 'alice' }, () => [
+      { type: 'round.started', payload: { roundId: 'R-alice-001', name: 'R1' } },
+    ]);
+    expect(updates.watch(dir)).toBe(true);
+    expect(updates.watch(dir)).toBe(false);
+    updates.dispose();
   });
 });

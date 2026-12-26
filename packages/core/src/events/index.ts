@@ -25,10 +25,19 @@ import { sha256 } from '../util/hash.js';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { hasEnded, isProcessAlive, thisProgram } from '../util/program.js';
 import { mendHistoryFile } from './history-files.js';
+import {
+  type IdKind,
+  formatId,
+  idKindOf,
+  idNumberOf,
+  parseNumericSuffix,
+  renameIds,
+} from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
 import { inOrder } from './order.js';
+import { tellApart } from './twice.js';
 
-export { isProcessAlive };
+export { type IdKind, idKindOf, idNumberOf, isProcessAlive };
 
 export type EventType =
   | 'project.initialized'
@@ -126,6 +135,10 @@ export interface PalimtexEvent {
   seq: number;
   eventId: string;
   streamId?: string;
+  /** One more than the highest step its writer had read; not in entries of versions before 0.2. */
+  step?: number;
+  /** What its writer had read of the other files since its entry before (`seen.ts`), by name. */
+  seen?: Record<string, string>;
   type: EventType | string;
   at: string;
   actor: EventActor;
@@ -208,17 +221,6 @@ export interface RoundRecord {
   completedAt?: string;
   gitCommit?: string;
 }
-
-export type IdKind =
-  | 'round'
-  | 'comment'
-  | 'revision'
-  | 'batch'
-  | 'anchor'
-  | 'session'
-  | 'build'
-  | 'checkpoint'
-  | 'request';
 
 export interface ProjectedCounters {
   round: number;
@@ -523,84 +525,115 @@ export interface HistoryFile {
 }
 
 export interface EventLogRead {
-  /** Every entry; of several with one ID, the first (a conflict copy: the others are in `files`). */
+  /**
+   * Every entry once, in order, whichever files it is in. The numbers in an entry may not be those
+   * it was written with (`twice.ts`): what asks whether it is as it was written takes `files`.
+   */
   events: PalimtexEvent[];
   /** A file of the log is cut short: entries may be missing. */
   truncatedTail: boolean;
+  /** Each file with its entries as they were written, conflict copies too. */
   files: HistoryFile[];
+  /** For a number two things had: one that means only the thing that kept it (`twice.ts`). */
+  exact: ReadonlyMap<string, string>;
 }
 
 export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
 
+const SHARED_FILE = 'events.jsonl';
+
+/** The name of the file that entries of a stream are written to. */
+export const fileOfStream = (streamId: string | undefined): string =>
+  streamId ? `users/${streamId}.jsonl` : SHARED_FILE;
+
+/** Not the file its entries were written to, but a copy of it that a sync client made. */
+export const isConflictCopy = ({ name, entries }: HistoryFile): boolean =>
+  entries.length > 0 && name !== fileOfStream(entries[0]!.streamId);
+
 /**
  * Read `palimtex/history/events.jsonl` plus all per-user stream files in
- * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies). Fails when one that is
- * there cannot be read: what it holds is never left out as if nothing had happened.
+ * `palimtex/history/users/*.jsonl`, and cloud-sync conflict copies of either. Fails when one that
+ * is there cannot be read: what it holds is never left out as if nothing had happened. (A conflict
+ * copy of `events.jsonl` that cannot be read is left out, as versions before 0.2 left out all of
+ * them; `checkHistory` tells of it.)
  */
 export function readEvents(root: string): EventLogRead {
-  const legacyPath = eventsFilePath(root);
-  const legacyRes = ifThere(legacyPath, () => parseJsonlEventsFile(legacyPath), undefined);
-  const uDir = usersHistoryDir(root);
-  const userFiles = ifThere(uDir, () => fs.readdirSync(uDir), [])
-    .filter((f) => f.endsWith('.jsonl'))
-    .sort();
-  const files: HistoryFile[] = legacyRes
-    ? [{ name: 'events.jsonl', entries: legacyRes.events }]
-    : [];
-
-  let truncatedTail = legacyRes?.truncatedTail ?? false;
-  if (userFiles.length === 0) {
-    return { events: legacyRes?.events ?? [], truncatedTail, files };
-  }
-
-  const dedup = new Map<string, PalimtexEvent>();
-  const addAll = (items: PalimtexEvent[]) => {
-    for (const ev of items) {
-      const key = ev.eventId || ev.hash;
-      if (!dedup.has(key)) {
-        dedup.set(key, ev);
-      }
-    }
+  const files: HistoryFile[] = [];
+  let truncatedTail = false;
+  const read = (name: string) => {
+    const file = path.join(historyDir(root), ...name.split('/'));
+    const found = ifThere(file, () => parseJsonlEventsFile(file), undefined);
+    if (!found) return;
+    truncatedTail ||= found.truncatedTail;
+    files.push({ name, entries: found.events });
   };
+  const namesIn = (dir: string) =>
+    ifThere(dir, () => fs.readdirSync(dir), [])
+      .filter((name) => name.endsWith('.jsonl'))
+      .sort();
 
-  addAll(legacyRes?.events ?? []);
-  for (const file of userFiles) {
-    const res = parseJsonlEventsFile(path.join(uDir, file));
-    truncatedTail = truncatedTail || res.truncatedTail;
-    addAll(res.events);
-    files.push({ name: `users/${file}`, entries: res.events });
+  read(SHARED_FILE);
+  for (const name of namesIn(historyDir(root)).filter((each) => each !== SHARED_FILE)) {
+    try {
+      read(name);
+    } catch {
+      // Told by `checkHistory`.
+    }
   }
+  for (const name of namesIn(usersHistoryDir(root))) read(`users/${name}`);
+  return { ...asRead(files), truncatedTail, files };
+}
 
-  return { events: inOrder([...dedup.values()]), truncatedTail, files };
+/** The history that files make together: each entry once, things with one number told apart. */
+function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'exact'> {
+  const known = new Set<string>();
+  const isNew = ({ hash, eventId }: PalimtexEvent) => {
+    const key = hash || eventId;
+    return !known.has(key) && known.add(key);
+  };
+  // A copy after the file it is of: only what that one does not have is the copy's own.
+  const inTurn = [
+    ...files.filter((file) => !isConflictCopy(file)),
+    ...files.filter((file) => isConflictCopy(file)),
+  ].map(({ name, entries }) => ({ name, entries: entries.filter(isNew) }));
+  const { lines, exact } = tellApart(
+    inTurn.map(({ entries }) => entries),
+    files,
+  );
+  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]! }));
+  return { events: inOrder(told), exact };
+}
+
+/** Every entry once, as it was written. */
+export function asWritten({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent[] {
+  const entries = new Map<string, PalimtexEvent>();
+  for (const file of files) {
+    for (const entry of file.entries) if (!entries.has(entry.hash)) entries.set(entry.hash, entry);
+  }
+  return [...entries.values()];
 }
 
 /**
- * Verify contiguous 1-based sequence numbers and SHA-256 hash chaining per stream.
+ * Verify that each entry is as it was written and follows one that is there, with the number after
+ * its. More than one may follow the same one: the lines of two git branches, or entries of versions
+ * before 0.2 while a clock was behind. Takes the entries as written ({@link asWritten}).
  */
-export function verifyChain(events: PalimtexEvent[]): { ok: true } | { ok: false; badSeq: number } {
-  const streams = new Map<string, PalimtexEvent[]>();
-  for (const ev of events) {
-    const key = ev.streamId ?? '__legacy__';
-    const arr = streams.get(key) ?? [];
-    arr.push(ev);
-    streams.set(key, arr);
-  }
-
-  for (const streamEvents of streams.values()) {
-    let expectedPrevHash = '';
-    for (let i = 0; i < streamEvents.length; i++) {
-      const ev = streamEvents[i]!;
-      const expectedSeq = i + 1;
-      if (ev.seq !== expectedSeq || ev.prevHash !== expectedPrevHash) {
-        return { ok: false, badSeq: expectedSeq };
-      }
-      const { hash, ...withoutHash } = ev;
-      const expectedHash = computeEventHash(withoutHash);
-      if (hash !== expectedHash) {
-        return { ok: false, badSeq: expectedSeq };
-      }
-      expectedPrevHash = ev.hash;
-    }
+export function verifyChain(
+  entries: readonly PalimtexEvent[],
+): { ok: true } | { ok: false; badSeq: number } {
+  const byHash = new Map(entries.map((entry) => [entry.hash, entry]));
+  for (const entry of entries) {
+    const { hash, ...withoutHash } = entry;
+    const before = byHash.get(entry.prevHash);
+    const follows = before
+      ? before.streamId === entry.streamId && before.seq + 1 === entry.seq
+      : entry.prevHash === '' && entry.seq === 1;
+    if (follows && computeEventHash(withoutHash) === hash) continue;
+    // Where entries are missing before it, the first of those.
+    const earlier = entries
+      .filter(({ streamId, seq }) => streamId === entry.streamId && seq < entry.seq)
+      .map(({ seq }) => seq);
+    return { ok: false, badSeq: follows ? entry.seq : Math.max(0, ...earlier) + 1 };
   }
   return { ok: true };
 }
@@ -608,16 +641,6 @@ export function verifyChain(events: PalimtexEvent[]): { ok: true } | { ok: false
 /** The strings of a payload's list; none for anything else. */
 function stringsOf(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
-}
-
-function parseNumericSuffix(id: unknown, prefix: string): number {
-  if (typeof id !== 'string' || !id.startsWith(prefix)) {
-    return 0;
-  }
-  const m = id.match(/(\d+)$/);
-  if (!m?.[1]) return 0;
-  const num = Number.parseInt(m[1], 10);
-  return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
 const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
@@ -1409,33 +1432,6 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   return state;
 }
 
-const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
-  round: { prefix: 'R', width: 3 },
-  comment: { prefix: 'C', width: 3 },
-  revision: { prefix: 'REV-', width: 3 },
-  batch: { prefix: 'BATCH-', width: 3 },
-  anchor: { prefix: 'ANC-', width: 4 },
-  session: { prefix: 'SES-', width: 3 },
-  build: { prefix: 'BLD-', width: 6 },
-  checkpoint: { prefix: 'CKP-', width: 3 },
-  request: { prefix: 'SEND-', width: 3 },
-};
-
-const ID_SHAPES = (Object.keys(ID_CONFIG) as IdKind[]).map(
-  (kind) => [kind, new RegExp(`^${ID_CONFIG[kind].prefix}(?:-?[a-z0-9]+-)?\\d+$`)] as const,
-);
-
-/** What an ID names (`C-ann-004`: a comment), undefined for any other text. */
-export function idKindOf(id: string): IdKind | undefined {
-  // Nearly every text is not one: only a short one is looked at.
-  return id.length > 40 ? undefined : ID_SHAPES.find(([, shape]) => shape.test(id))?.[0];
-}
-
-/** An ID's number, without its kind and name (`C-ann-004`: 4). */
-export function idNumberOf(id: string): number {
-  return parseNumericSuffix(id, '');
-}
-
 /** Whether this version knows an entry's type; a newer one may write others. */
 export function knowsEventType(type: string): boolean {
   // `review.*` are entries of an older kind, kept as evidence.
@@ -1447,13 +1443,7 @@ export function knowsEventType(type: string): boolean {
  */
 export function nextId(state: ProjectedState, kind: IdKind): string {
   state.counters[kind] += 1;
-  const { prefix, width } = ID_CONFIG[kind];
-  const numStr = String(state.counters[kind]).padStart(width, '0');
-  if (!state.idNamespace) {
-    return `${prefix}${numStr}`;
-  }
-  const base = prefix.endsWith('-') ? prefix : `${prefix}-`;
-  return `${base}${state.idNamespace}-${numStr}`;
+  return formatId(kind, state.counters[kind], state.idNamespace);
 }
 
 function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
@@ -1548,7 +1538,7 @@ export function transact(
     withEventLock(
       root,
       () => {
-        const { events, files } = readEvents(root);
+        const { events, files, exact } = readEvents(root);
         const state = projectState(events);
         if (streamId) {
           state.idNamespace = idNamespaceOf(actor);
@@ -1558,11 +1548,20 @@ export function transact(
           return [];
         }
 
-        const streamEvents = streamId
-          ? events.filter((e) => e.streamId === streamId)
-          : events.filter((e) => !e.streamId);
-        let seq = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.seq : 0;
-        let prevHash = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.hash : '';
+        const written = fileOfStream(streamId);
+        const before = files.find((file) => file.name === written)?.entries ?? [];
+        // Its own number after the highest there: versions before 0.2 show one entry of a number.
+        const last = (
+          before.length > 0
+            ? before
+            : asWritten({ files }).filter((entry) => entry.streamId === streamId)
+        ).reduce<PalimtexEvent | undefined>(
+          (highest, entry) => (highest && highest.seq > entry.seq ? highest : entry),
+          undefined,
+        );
+        let seq = last?.seq ?? 0;
+        let prevHash = last?.hash ?? '';
+        const meant = (id: string) => exact.get(id) ?? id;
 
         const created: PalimtexEvent[] = [];
         for (const draft of drafts) {
@@ -1575,7 +1574,7 @@ export function transact(
             type: draft.type,
             at: draft.at ?? new Date().toISOString(),
             actor: draft.actor ?? actor,
-            payload: draft.payload,
+            payload: exact.size > 0 ? renameIds(draft.payload, meant) : draft.payload,
             ...(draft.origin ? { origin: draft.origin } : {}),
             prevHash,
           };
@@ -1588,10 +1587,10 @@ export function transact(
         const filePath = historyFileOf(root, streamId);
         const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
         if (opts.ownFile) {
-          if (streamEvents.length > 0 || fs.existsSync(filePath)) {
+          if (last || fs.existsSync(filePath)) {
             throw new EventLogError('HISTORY_FILE_EXISTS', `${filePath} is there already.`);
           }
-          opts.ownFile.check?.(inOrder([...events, ...created]));
+          opts.ownFile.check?.(asRead([...files, { name: written, entries: created }]).events);
           writeFileAtomicSync(filePath, chunk);
         } else {
           if (opts.asItLies) mendHistoryFile(root, filePath);
@@ -1610,8 +1609,6 @@ export function transact(
           fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
         }
 
-        const written = streamId ? `users/${streamId}.jsonl` : 'events.jsonl';
-        const before = files.find((file) => file.name === written)?.entries ?? [];
         const now = files.filter((file) => file.name !== written);
         now.push({ name: written, entries: [...before, ...created] });
         const isStored = (snapshotId: string) =>

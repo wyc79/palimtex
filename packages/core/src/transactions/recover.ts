@@ -177,7 +177,7 @@ function recoverHoldingLock(root: string): RecoveryResult {
   if (inTheFile.length > 0) return setAside(root, journal, 'accepted-in-part');
   // An entry the history leaves out still says that the change belongs in the paper.
   const inAnotherCopy = cannotTellUnlessRead('The history of the paper', () =>
-    isDecidedAnywhere(root, new Set(journal.revisionIds)),
+    isDecidedAnywhere(root, events, new Set(journal.revisionIds)),
   );
   if (inAnotherCopy) return setAside(root, journal, 'accepted-in-another-copy');
   // It says it finished, and the history does not know of it.
@@ -460,8 +460,13 @@ function readHistory(root: string): { events: PalimtexEvent[]; state: ProjectedS
 }
 
 /** Whether any file of the history says one of the suggestions is accepted, or closed as in the file. */
-function isDecidedAnywhere(root: string, revisionIds: ReadonlySet<string>): boolean {
-  return readEveryHistoryEntry(root).some(
+function isDecidedAnywhere(
+  root: string,
+  events: readonly PalimtexEvent[],
+  revisionIds: ReadonlySet<string>,
+): boolean {
+  // As they are written, and as they are read: a suggestion may be known by another number there.
+  return [...readEveryHistoryEntry(root), ...events].some(
     ({ type, payload: { revisionId } }) =>
       (type === 'revision.accepted' || type === 'revision.closed') &&
       typeof revisionId === 'string' &&

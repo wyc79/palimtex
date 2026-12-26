@@ -25,6 +25,7 @@ import {
   verifyProject,
 } from '@palimtex/core';
 import { mendHistoryFile, putAsideFromHistory } from '../src/events/history-files.js';
+import { MINUTE, person, writesWith } from './support/history.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -457,76 +458,16 @@ describe('event log, locking, and state projector', () => {
 });
 
 describe('the order of a history kept in several files, when a clock was wrong', () => {
-  const START = Date.parse('2026-06-01T10:00:00.000Z');
-  const MINUTE = 60_000;
   const YEAR = 365 * 24 * 60 * MINUTE;
-  const person = (name: string): EventActor => ({ kind: 'human', name });
   const [ann, ben, cara] = ['ann', 'ben', 'cara'].map(person) as [
     EventActor,
     EventActor,
     EventActor,
   ];
 
-  /** An entry written when the writer's clock says `clock` minutes past ten. */
-  function writes(root: string, clock: number, actor: EventActor) {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(START + clock * MINUTE);
-    const put = (type: string, payload: Record<string, unknown>) =>
-      void transact(root, actor, () => [{ type, payload }], { historyMode: 'per-user' });
-    return {
-      put,
-      comment: () => {
-        let commentId = '';
-        const at = new Date().toISOString();
-        transact(
-          root,
-          actor,
-          (state) => {
-            commentId = nextId(state, 'comment');
-            const comment = {
-              ...{ commentId, body: `Comment ${commentId}`, author: actor, status: 'open' },
-              ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
-              anchor: { anchorId: nextId(state, 'anchor'), historical: {}, current: {} },
-              ...{ createdAt: at, updatedAt: at },
-            };
-            return [{ type: 'comment.created', payload: { comment } }];
-          },
-          { historyMode: 'per-user' },
-        );
-        return commentId;
-      },
-      suggestion: (commentIds: string[] = []) => {
-        let revisionId = '';
-        const at = new Date().toISOString();
-        transact(
-          root,
-          actor,
-          (state) => {
-            const batchId = nextId(state, 'batch');
-            revisionId = nextId(state, 'revision');
-            const batch = { batchId, name: batchId, status: 'open', revisionIds: [revisionId] };
-            const revision = {
-              ...{ revisionId, batchId, commentIds, status: 'pending', explanation: revisionId },
-              ...{ createdAt: at, updatedAt: at },
-            };
-            return [
-              { type: 'batch.created', payload: { batch } },
-              { type: 'revision.proposed', payload: { revision } },
-            ];
-          },
-          { historyMode: 'per-user' },
-        );
-        return revisionId;
-      },
-      reply: (commentId: string) =>
-        put('comment.replied', { commentId, reply: { replyId: `REP-${commentId}-${clock}` } }),
-      resolve: (commentId: string) =>
-        put('comment.status_changed', { commentId, status: 'resolved' }),
-      reopen: (commentId: string) => put('comment.reopened', { commentId }),
-      accept: (revisionId: string) => put('revision.accepted', { revisionId }),
-      conflict: (revisionId: string) => put('revision.conflicted', { revisionId }),
-    };
-  }
+  const writes = writesWith((root, actor, work) =>
+    transact(root, actor, work, { historyMode: 'per-user' }),
+  );
 
   /** The order by each entry's time alone, as versions before this one read. */
   const byTime = (events: readonly PalimtexEvent[]) =>

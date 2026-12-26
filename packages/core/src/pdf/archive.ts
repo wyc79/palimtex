@@ -83,10 +83,12 @@ import {
   type PdfBuildType,
   type ListPdfBuildsFilter,
   type RedlineAgainst,
+  isStoredUnderItsNumber,
   listPdfBuilds,
   newestStreamBuild,
   pdfBuildStreamKey,
   selectPdfBuilds,
+  storedNumberOf,
 } from './builds.js';
 import {
   type CleanupBasis,
@@ -1018,17 +1020,15 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
         const archiveDir = path.dirname(manifestPath);
         const manifest = validateArchive(absRoot, archiveDir, build.artifacts.pdfRelPath);
         const scannedArchive = scanned.find(
-          (candidate) =>
-            candidate.buildId === build.buildId &&
-            path.resolve(candidate.archiveDir) === path.resolve(archiveDir),
+          (candidate) => path.resolve(candidate.archiveDir) === path.resolve(archiveDir),
         );
         if (build.artifactLifecycle === 'removed') {
-          if (manifest?.build.buildId === build.buildId && scannedArchive) {
+          if (manifest && isPdfOf(manifest, build) && scannedArchive) {
             remainingArchives.delete(scannedArchive);
           }
           continue;
         }
-        if (!manifest || manifest.build.buildId !== build.buildId) {
+        if (!manifest || !isPdfOf(manifest, build)) {
           result.missingArchiveBuildIds.push(build.buildId);
           continue;
         }
@@ -1123,8 +1123,12 @@ function artifactAvailability(root: string, build: PdfBuildRecord): PdfArtifactA
   if (!managedArchiveDir(root, build)) return 'corrupt';
   const archiveDir = path.dirname(fromProjectRel(root, build.artifacts.manifestRelPath));
   const manifest = validateArchive(root, archiveDir, build.artifacts.pdfRelPath);
-  return manifest?.build.buildId === build.buildId ? 'available' : 'corrupt';
+  return manifest && isPdfOf(manifest, build) ? 'available' : 'corrupt';
 }
+
+/** Whether what is stored is this build's: another one can have had its number, and its folder. */
+const isPdfOf = (manifest: PdfArchiveManifest, build: PdfBuildRecord): boolean =>
+  isStoredUnderItsNumber(build) && manifest.build.pdfSha256 === build.pdfSha256;
 
 function viewerLeaseDir(root: string): string {
   return path.join(root, 'palimtex', 'state', 'viewers');
@@ -1587,10 +1591,16 @@ function* buildPlanSteps(
     ? (yield* protections(absRoot, now, mainState, check!.main!, retention, leases.leases)).reasons
     : undefined;
   const builds = [...state.pdfBuilds.values()];
+  const stored = new Map<string, number>();
+  for (const build of builds) {
+    stored.set(storedNumberOf(build), (stored.get(storedNumberOf(build)) ?? 0) + 1);
+  }
   for (const build of builds) {
     const isKept = reasons.get(build.buildId)!.length > 0;
     const there = onMain?.get(build.buildId) ?? [];
     if (
+      // Two had this number: what names one of them, or its files, can mean the other.
+      stored.get(storedNumberOf(build))! > 1 ||
       aside.has(build.buildId) ||
       others.has(build.buildId) ||
       (isKept ? there.some(({ kind }) => kind === 'checkpoint') : there.length > 0)
@@ -2003,7 +2013,7 @@ function managedArchiveDir(root: string, build: PdfBuildRecord): string | null {
     !isContained(managedRoot, archiveDir) ||
     parts.length !== 2 ||
     !isDateDirectory(parts[0]!) ||
-    parts[1] !== build.buildId
+    !isStoredUnderItsNumber(build)
   ) {
     return null;
   }

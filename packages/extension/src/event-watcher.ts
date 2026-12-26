@@ -4,6 +4,9 @@ import { type PalimtexEvent, type ProjectedState, projectState, readEvents } fro
 
 export type EventTailListener = (newEvents: PalimtexEvent[], state: ProjectedState) => void;
 
+/** What an entry is known by: two can have one number. */
+const keyOf = (event: PalimtexEvent): string => event.hash || event.eventId;
+
 /**
  * Watches `palimtex/history/events.jsonl` and `palimtex/history/users/*.jsonl`
  * and emits newly appended events from external CLI/agent/collaborator syncs.
@@ -15,7 +18,7 @@ export class EventLogTailer {
   private dirWatcher: fs.FSWatcher | null = null;
   private usersWatcher: fs.FSWatcher | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly seenEventIds = new Set<string>();
+  private readonly seen = new Set<string>();
 
   constructor(
     private readonly projectRoot: string,
@@ -69,9 +72,9 @@ export class EventLogTailer {
 
   start(): ProjectedState {
     const { events } = readEvents(this.projectRoot);
-    this.seenEventIds.clear();
+    this.seen.clear();
     for (const ev of events) {
-      this.seenEventIds.add(ev.eventId || ev.hash);
+      this.seen.add(keyOf(ev));
     }
     const state = projectState(events);
 
@@ -104,9 +107,8 @@ export class EventLogTailer {
     const { events } = readEvents(this.projectRoot);
     const newEvents: PalimtexEvent[] = [];
     for (const ev of events) {
-      const key = ev.eventId || ev.hash;
-      if (!this.seenEventIds.has(key)) {
-        this.seenEventIds.add(key);
+      if (!this.seen.has(keyOf(ev))) {
+        this.seen.add(keyOf(ev));
         newEvents.push(ev);
       }
     }

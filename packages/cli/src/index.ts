@@ -24,6 +24,7 @@ import {
   LockError,
   NotUtf8Error,
   OpError,
+  asWritten,
   assertUtf8Files,
   decodePaperText,
   notUtf8Notice,
@@ -916,10 +917,10 @@ export function createProgram(): Command {
         const dailyTextVersions = recordDailyTextVersions(root);
         const settingsProblem = settingsNotMadeAgain(root);
         // It says that the history cannot be read, too: nothing of it is told then.
-        const { events, truncatedTail } = settingsProblem
-          ? { events: [], truncatedTail: false }
+        const { events, truncatedTail, files } = settingsProblem
+          ? { events: [], truncatedTail: false, files: [] }
           : readEvents(root);
-        const chain = verifyChain(events);
+        const chain = verifyChain(asWritten({ files }));
         const state = projectState(events);
         const txJournalPending = fs.existsSync(
           path.join(root, 'palimtex', 'state', 'tx-journal.json'),
