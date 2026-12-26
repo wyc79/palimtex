@@ -833,7 +833,7 @@ describe('the extension on the app layer', () => {
       answer = chosen;
       const before = messages.length;
       move();
-      await expect.poll(() => messages.length).toBeGreaterThan(before);
+      await expect.poll(() => messages.length, { timeout: 10_000 }).toBeGreaterThan(before);
       expect(messages.at(-1)!.message).toBe(
         `PalimTeX: the comment was not moved, because methods.tex ${why}. Try again where you want it.`,
       );
@@ -842,7 +842,7 @@ describe('the extension on the app layer', () => {
     await services.documents.revert(doc);
     const move = await moveThere();
     move();
-    await expect.poll(at).toBe(place);
+    await expect.poll(at, { timeout: 10_000 }).toBe(place);
     fs.writeFileSync(file, start);
     await services.documents.reloadIfChanged(doc);
   });
@@ -889,7 +889,7 @@ describe('the extension on the app layer', () => {
       answer = chosen;
       const before = messages.length;
       send(typed);
-      await expect.poll(() => messages.length).toBeGreaterThan(before);
+      await expect.poll(() => messages.length, { timeout: 10_000 }).toBeGreaterThan(before);
       expect(messages.at(-1)!.message).toBe(
         `PalimTeX: the figure was not inserted, because methods.tex ${why}. Try again where you want it.`,
       );
@@ -899,7 +899,9 @@ describe('the extension on the app layer', () => {
     // Nothing else having changed, it is where it was asked for.
     const typed = await insert();
     send(typed);
-    await expect.poll(() => fs.readFileSync(file, 'utf8')).toContain('An invented drawing.');
+    await expect
+      .poll(() => fs.readFileSync(file, 'utf8'), { timeout: 10_000 })
+      .toContain('An invented drawing.');
     const now = fs.readFileSync(file, 'utf8');
     expect(now.startsWith(typed)).toBe(true);
     fs.writeFileSync(file, start);

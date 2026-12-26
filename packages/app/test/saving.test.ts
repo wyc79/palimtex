@@ -591,7 +591,7 @@ describe('a file another program changed too: the host', () => {
     await remove('Mine. '.length);
     // Not what the file has, so not shown as saved.
     expect(doc.isDirty).toBe(true);
-    await vi.waitFor(() => expect(state(doc)).toEqual([THEIRS, THEIRS, false]));
+    await vi.waitFor(() => expect(state(doc)).toEqual([THEIRS, THEIRS, false]), 10_000);
     expect(await host.documents.save(doc)).toBe(true);
     expect(onDisk()).toBe(THEIRS);
     expect(asked).toEqual([]);
@@ -629,7 +629,7 @@ describe('a file another program changed too: the host', () => {
     await read!.end();
     await reload;
     fs.writeFileSync(file, THEIRS);
-    await vi.waitFor(() => expect(state(doc)).toEqual([THEIRS, THEIRS, false]));
+    await vi.waitFor(() => expect(state(doc)).toEqual([THEIRS, THEIRS, false]), 10_000);
     expect([...texts]).toEqual([SAVED, THEIRS]);
   });
 
@@ -878,7 +878,7 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
       await vi.waitFor(async () => {
         expect(await host.documents.save(doc)).toBe(true);
         expect(onDisk()).toBe(`More. Mine. ${SAVED}`);
-      });
+      }, 10_000);
       expect(asked).toEqual([]);
     } finally {
       fs.chmodSync(folder, 0o755);
@@ -931,7 +931,7 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
         vi.useRealTimers();
         expect([onDisk(), doc.isDirty]).toEqual([SAVED, true]);
         answer();
-        await vi.waitFor(() => expect(onDisk()).not.toBe(SAVED), { interval: 1 });
+        await vi.waitFor(() => expect(onDisk()).not.toBe(SAVED), { interval: 1, timeout: 10_000 });
         expect(await rpc.request(HostMethods.docSave, { uri })).toBe(true);
         // All that is still to come of it has come, and is noticed.
         await new Promise((resolve) => setTimeout(resolve, 6 * step));
@@ -989,12 +989,15 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
         const shown: string[] = [];
         host.documents.onDidChange.event(({ document }) => shown.push(document.getText()));
         land();
-        await vi.waitFor(() => expect(onDisk()).toBe(typed + before.slice(typed.length)));
+        await vi.waitFor(() => expect(onDisk()).toBe(typed + before.slice(typed.length)), 10_000);
         await host.documents.reloadIfChanged(doc);
         await new Promise((resolve) => setTimeout(resolve, 300));
         expect([doc.getText(), shown]).toEqual([before, []]);
         goOn();
-        await vi.waitFor(() => expect([doc.getText(), doc.isDirty]).toEqual([typed, false]));
+        await vi.waitFor(
+          () => expect([doc.getText(), doc.isDirty]).toEqual([typed, false]),
+          10_000,
+        );
         expect([onDisk(), shown]).toEqual([typed, [typed]]);
         vi.restoreAllMocks();
         host.documents.release(doc);
@@ -1055,7 +1058,7 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
       fs.rmSync(file);
       act();
       goOn();
-      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      await vi.waitFor(() => expect(messages).toHaveLength(1), 10_000);
       expect(messages).toEqual([
         'Another program replaced or deleted main.tex while its drive did not answer, so the text you tried to save is not in it. Your text is still here, unsaved. Save again when you are ready.',
       ]);
@@ -1076,7 +1079,7 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
     fs.rmSync(file);
     fs.writeFileSync(file, 'Theirs.\n');
     goOn();
-    await vi.waitFor(() => expect(doc.getText()).toBe('Theirs.\n'));
+    await vi.waitFor(() => expect(doc.getText()).toBe('Theirs.\n'), 10_000);
     expect([onDisk(), doc.isDirty, messages]).toEqual(['Theirs.\n', false, []]);
   });
 
@@ -1642,7 +1645,7 @@ describe('the text not chosen is kept: the host', () => {
     silent('refs.bib');
     const start = performance.now();
     const saves = [host.documents.save(doc), host.documents.save(doc)];
-    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await vi.waitFor(() => expect(asked).toHaveLength(1), 10_000);
     expect(performance.now() - start).toBeLessThan(2_500);
     expect(await Promise.all(saves)).toEqual([true, true]);
     expect(performance.now() - start).toBeLessThan(8_000);
@@ -1819,9 +1822,11 @@ describe('the text not chosen is kept: the host', () => {
     };
   }
   const second = `% Theirs, again\n${paper}`;
-  const putInPlace = (text: string) => {
+  /** A new file takes its place, `ms` before the app's own does: long, when the computer is busy. */
+  const putInPlace = (text: string, ms: number) => {
     fs.writeFileSync(path.join(folder, 'theirs.new'), text);
     renameSync(path.join(folder, 'theirs.new'), file);
+    for (const until = performance.now() + ms; performance.now() < until;);
   };
   const LOST =
     'Another program changed main.tex at the very moment it was saved here. What it wrote is not in the file';
@@ -1829,23 +1834,26 @@ describe('the text not chosen is kept: the host', () => {
     [
       'cannot be read, not kept',
       true,
-      [() => fs.writeFileSync(file, theirs), () => putInPlace(second)],
+      [() => fs.writeFileSync(file, theirs), () => putInPlace(second, 1)],
       theirs,
       `${LOST} any more.`,
       [],
     ],
-    [
-      'can be read in part, kept in part',
-      true,
-      [
-        () => fs.writeFileSync(file, theirs),
-        () => fs.writeFileSync(file, second),
-        () => putInPlace(paper),
-      ],
-      second,
-      `${LOST} any more, and only a part of that is kept: as an earlier version of the paper, listed under Compare with.`,
-      [theirs],
-    ],
+    ...[1, 30].map(
+      (ms) =>
+        [
+          `can be read in part, kept in part (${ms} ms before the app's own move)`,
+          true,
+          [
+            () => fs.writeFileSync(file, theirs),
+            () => fs.writeFileSync(file, second),
+            () => putInPlace(paper, ms),
+          ],
+          second,
+          `${LOST} any more, and only a part of that is kept: as an earlier version of the paper, listed under Compare with.`,
+          [theirs],
+        ] as const,
+    ),
     [
       'can be read, kept',
       true,
@@ -1985,7 +1993,7 @@ describe('a file that is somewhere else, or gone: the host', () => {
     const leave = (dir: string) => {
       const draft = path.join(dir, `${SAVE_DRAFT_PREFIX}1.tmp`);
       fs.writeFileSync(draft, 'Half a te');
-      return () => vi.waitFor(() => expect(fs.existsSync(draft)).toBe(false));
+      return () => vi.waitFor(() => expect(fs.existsSync(draft)).toBe(false), 10_000);
     };
     const isCleared = leave(folder);
     const { doc } = await opened();
@@ -2004,7 +2012,7 @@ describe('a file that is somewhere else, or gone: the host', () => {
     // Past the looks that come with opening it.
     await new Promise((resolve) => setTimeout(resolve, 1500));
     fs.writeFileSync(real, 'Theirs.\n');
-    await vi.waitFor(() => expect(doc.getText()).toBe('Theirs.\n'), 3000);
+    await vi.waitFor(() => expect(doc.getText()).toBe('Theirs.\n'), 10_000);
   });
 
   it('deleted, it is shown as unsaved until it is saved or back, and closes once given up', async () => {

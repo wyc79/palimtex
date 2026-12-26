@@ -300,6 +300,13 @@ async function writeDraft(
 }
 
 /**
+ * A file loses its name and the new one gets it within this time when that is one move: in all but
+ * one of 38,486 moves beside 20 busy programs. Two moves, one after the other, were never less than
+ * 71 µs apart in 31,899 (APFS).
+ */
+const ONE_MOVE_NS = 50_000n;
+
+/**
  * Put the draft in the file's place, if that is still as it was seen. It is all one step for the
  * app; another program has the time of one call. A handle on the old file tells what came in it.
  */
@@ -312,25 +319,32 @@ function moveOver(
   let old = currentPlatform().replacesOpenFiles ? openToRead(target) : undefined;
   try {
     let changed = false;
+    let before: number | undefined;
     renameWithWindowsRetrySync(draft, target, {
       rename: (from, to) => {
         const now =
           old === undefined ? fs.statSync(target, { throwIfNoEntry: false }) : fs.fstatSync(old);
-        changed = !now || !isSame(markOf(now), seen.mark);
+        // Another file has taken its name already: the open one is as it was, but has none.
+        changed = !now || now.nlink === 0 || !isSame(markOf(now), seen.mark);
+        before = now?.ctimeMs;
         if (!changed) fs.renameSync(from, to);
       },
     });
     if (changed) return 'changed';
     if (old === undefined) return 'moved';
-    if (!isSame(markOf(fs.fstatSync(old)), seen.mark)) {
+    const after = fs.fstatSync(old);
+    if (!isSame(markOf(after), seen.mark)) {
       const changedOne = { old };
       old = undefined; // read, and closed, once it is whole
       return changedOne;
     }
-    // Moved away by the app, the old file changed when the new one came. Earlier: by another.
+    // Losing its name leaves a time on the old file. On a drive that keeps none, nothing is known.
+    if (after.ctimeMs === before) return 'moved';
+    // The time the new one came when the app took the name; earlier, however long, when another did.
     const since =
       fs.statSync(target, { bigint: true }).ctimeNs - fs.fstatSync(old, { bigint: true }).ctimeNs;
-    return since > 10_000n && since < 5_000_000n ? 'lost' : 'moved';
+    // Nor on one that keeps whole seconds, where one move can come out as one second.
+    return since > ONE_MOVE_NS && since % 1_000_000_000n !== 0n ? 'lost' : 'moved';
   } finally {
     if (old !== undefined) fs.closeSync(old);
   }

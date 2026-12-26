@@ -40,6 +40,10 @@ const onDisk = () => fs.readFileSync(file, 'utf8');
 const write = async (text: string, target = file) =>
   writeTextFile(target, Buffer.from(text), await readTextFile(target));
 const save = async (text = NEXT, target = file) => (await write(text, target)).file;
+/** Time goes by between two calls, as much as a busy computer lets go by. */
+const passes = (ms: number) => {
+  for (const until = performance.now() + ms; performance.now() < until;);
+};
 /** The file and nothing beside it. */
 const isAlone = () => expect(fs.readdirSync(dir)).toEqual(['main.tex']);
 
@@ -183,30 +187,88 @@ describe('a file being saved', () => {
       syncBuiltinESMExports();
     };
     try {
-      // Written into the file as it is, in two steps.
-      meanwhile(() => {
-        const handle = fs.openSync(file, 'w');
-        setTimeout(() => {
-          fs.writeSync(handle, 'Theirs, whole.\n');
-          fs.closeSync(handle);
-        }, 50);
-      });
-      expect(await writeTextFile(file, Buffer.from(NEXT), seen)).toEqual({});
+      // Written into the file as it is, in two steps, with the app waiting for the second.
+      let theirs: number | undefined;
+      meanwhile(() => (theirs = fs.openSync(file, 'w')));
+      const pause = async () => {
+        if (theirs === undefined) return;
+        fs.writeSync(theirs, 'Theirs, whole.\n');
+        fs.closeSync(theirs);
+        theirs = undefined;
+      };
+      expect(await writeTextFile(file, Buffer.from(NEXT), seen, pause)).toEqual({});
       expect(onDisk()).toBe('Theirs, whole.\n');
       isAlone();
-      // A new file put in its place: that cannot be had back, but it is known.
-      fs.writeFileSync(other, 'Theirs, lost.\n');
-      meanwhile(() => renameSync(other, file));
-      const written = await writeTextFile(file, Buffer.from(NEXT), await readTextFile(file));
-      expect(onDisk()).toBe(NEXT);
-      if (process.platform === 'darwin') expect(written.lost).toEqual([undefined]);
+      // A new file put in its place: that cannot be had back, but it is known, also when the
+      // computer is busy and the app's own move comes much later.
+      for (const ms of [1, 30]) {
+        fs.writeFileSync(other, 'Theirs, lost.\n');
+        meanwhile(() => {
+          renameSync(other, file);
+          passes(ms);
+        });
+        const written = await writeTextFile(file, Buffer.from(NEXT), await readTextFile(file));
+        expect(onDisk()).toBe(NEXT);
+        if (process.platform === 'darwin') expect([ms, written.lost]).toEqual([ms, [undefined]]);
+        isAlone();
+      }
+      // Put there before the app looks for the last time, it is not replaced at all.
+      if (process.platform !== 'darwin') return;
+      fs.writeFileSync(other, 'Theirs, in time.\n');
+      const last = await readTextFile(file);
+      const { openSync } = fsModule;
+      vi.spyOn(fsModule, 'openSync').mockImplementationOnce((...args) => {
+        const handle = openSync(...args);
+        renameSync(other, file);
+        return handle;
+      });
+      syncBuiltinESMExports();
+      expect(await writeTextFile(file, Buffer.from(NEXT), last)).toEqual({});
+      expect(onDisk()).toBe('Theirs, in time.\n');
       isAlone();
     } finally {
       vi.restoreAllMocks();
       syncBuiltinESMExports();
     }
-    // And never said without reason.
-    for (let i = 0; i < 50; i++) expect((await write(`${i}\n`)).lost).toBeUndefined();
+  });
+
+  it('is said to have been over another file only by the times the drive leaves on both', async () => {
+    if (process.platform !== 'darwin') return;
+    const { statSync, fstatSync } = fsModule;
+    const AT = 1_000_000_000n;
+    for (const { apart, lost, hasTimes = true } of [
+      // One move leaves two times this far apart, the last as measured on a busy computer.
+      { apart: 0n },
+      { apart: 42n },
+      { apart: 34_125n },
+      // Two moves, right after each other and with the app held up between them.
+      { apart: 71_709n, lost: [undefined] },
+      { apart: 23_745_609n, lost: [undefined] },
+      { apart: 5_000_000_123n, lost: [undefined] },
+      // A drive that leaves no time on a file that lost its name, and one that keeps whole seconds.
+      { apart: 5_000_000_123n, hasTimes: false },
+      { apart: 1_000_000_000n },
+    ]) {
+      const seen = await readTextFile(file);
+      const isExact = (options: unknown) => (options as { bigint?: boolean })?.bigint === true;
+      vi.spyOn(fsModule, 'statSync').mockImplementation(((target: string, options?: never) =>
+        isExact(options) ? { ctimeNs: AT + apart } : statSync(target, options)) as never);
+      vi.spyOn(fsModule, 'fstatSync').mockImplementation(((handle: number, options?: never) => {
+        if (isExact(options)) return { ctimeNs: AT };
+        const stat = fstatSync(handle, options) as fs.Stats;
+        return hasTimes ? stat : Object.assign(stat, { ctimeMs: 1 });
+      }) as never);
+      syncBuiltinESMExports();
+      try {
+        const written = await writeTextFile(file, Buffer.from(`${apart}\n`), seen);
+        expect([apart, hasTimes, written.lost]).toEqual([apart, hasTimes, lost]);
+        expect(onDisk()).toBe(`${apart}\n`);
+      } finally {
+        vi.restoreAllMocks();
+        syncBuiltinESMExports();
+        vi.spyOn(console, 'log').mockReturnValue();
+      }
+    }
   });
 
   it('changed again as that text comes back: ours is not taken for the file’s, as it is in it no more, and each text in no file is known', async () => {
@@ -233,6 +295,7 @@ describe('a file being saved', () => {
         moves.mockImplementationOnce((from, to) => {
           fs.writeFileSync(path.join(dir, 'theirs.new'), third!);
           renameSync(path.join(dir, 'theirs.new'), file);
+          passes(1);
           renameSync(from, to);
         });
       syncBuiltinESMExports();
