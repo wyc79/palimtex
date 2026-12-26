@@ -262,12 +262,25 @@ function olderNames(files: readonly HistoryFile[]): Set<string> {
   return names;
 }
 
-/** Names this computer's person had with a version before 0.2, in this paper, not recorded yet. */
-function notSaidYet(here: HistoryComputer | undefined, files: readonly HistoryFile[]): string[] {
+/**
+ * Names this computer's person had with a version before 0.2, in this paper, not recorded yet. The
+ * user's name of the computer alone does not say that it ever had such a version: what another
+ * computer has recorded as its person's stays theirs.
+ */
+function notSaidYet(
+  here: HistoryComputer | undefined,
+  computers: readonly HistoryComputer[],
+  files: readonly HistoryFile[],
+): string[] {
   const older = olderNames(files);
   // Most papers begun with this version have no such file: then nothing else is looked at.
   if (older.size === 0) return [];
-  return earlierNames().filter((name) => older.has(name) && !here?.earlier.includes(name));
+  const isAnothers = (name: string) =>
+    name === userOfComputer() &&
+    computers.some((other) => other !== here && other.earlier.includes(name));
+  return earlierNames().filter(
+    (name) => older.has(name) && !here?.earlier.includes(name) && !isAnothers(name),
+  );
 }
 
 /**
@@ -281,7 +294,7 @@ function computerAsRead(
   computers: readonly HistoryComputer[],
 ): HistoryComputer | undefined {
   const here = computerHere(root, computers);
-  const unsaid = notSaidYet(here, files);
+  const unsaid = notSaidYet(here, computers, files);
   if (unsaid.length === 0) return here;
   const known = here ?? nobodyYet(NOT_YET);
   const earlier = [...known.earlier, ...unsaid];
@@ -644,9 +657,10 @@ export function newlyNamed(
   files: readonly HistoryFile[],
   name: string,
 ): Named | undefined {
-  const here = computerHere(root, computersOf(entriesOf(files)));
+  const computers = computersOf(entriesOf(files));
+  const here = computerHere(root, computers);
   const was = here?.names.at(-1);
-  const earlier = notSaidYet(here, files);
+  const earlier = notSaidYet(here, computers, files);
   if (was === name && earlier.length === 0) return undefined;
   return {
     name,

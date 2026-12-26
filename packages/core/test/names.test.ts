@@ -435,6 +435,75 @@ describe('a name is a label', () => {
   });
 });
 
+describe('two computers whose user has the same name', () => {
+  // Both end in `desk`, so the user of both is `annb`.
+  const SECOND = 'second desk';
+
+  for (const mode of ['single', 'per-user'] as const) {
+    it(`what 0.1 wrote stays with the one that recorded it as theirs (${mode})`, () => {
+      const root = paper();
+      const old = comment(root, 'By 0.1.', person('annb'));
+      replyComment(root, person('annb'), old, 'And later.');
+      const asked = asMadeBy01(root, mode)(old);
+      comment(root, 'At the desk.');
+      const there = copyOf(root);
+
+      // It never had 0.1, and is asked for another name.
+      on(SECOND);
+      expect(mine(there)).toEqual([]);
+      chooseNameHere(there, nameProblem(there)!.free);
+      comment(there, 'At the second.');
+      exchange(root, there);
+      const names = {
+        'By 0.1.': 'annb',
+        'At the desk.': 'annb',
+        'At the second.': 'annb 2',
+      };
+      for (const folder of [root, there]) expect(authors(folder)).toEqual(names);
+      expect(mine(there)).toEqual(['At the second.']);
+      const editReply = (folder: string) => {
+        const [reply] = readCurrentState(folder).comments.get(asked)!.replies;
+        editComment(folder, me(folder), asked, 'Put better.', { replyId: reply!.replyId });
+      };
+      expect(() => editReply(there)).toThrow(expect.objectContaining({ code: 'NOT_YOUR_REPLY' }));
+
+      on('desk');
+      expect(mine(root)).toEqual(['By 0.1.', 'At the desk.']);
+      editReply(root);
+      // They follow the name on the first, and not the one on the second.
+      changeDisplayName(root, 'Ann Berg');
+      on(SECOND);
+      changeDisplayName(there, 'Ann of the second');
+      exchange(root, there);
+      for (const folder of [root, there]) {
+        expect(authors(folder)).toEqual({
+          'By 0.1.': 'Ann Berg',
+          'At the desk.': 'Ann Berg',
+          'At the second.': 'Ann of the second',
+        });
+      }
+    });
+  }
+
+  it('a name that settings gave this computer counts, though another computer recorded it too', () => {
+    const root = paper();
+    comment(root, 'By 0.1.', person('Ann'));
+    asMadeBy01(root, 'single');
+    on('laptop');
+    rememberEarlierNames('Ann');
+    setDisplayName('Ann on the road');
+    comment(root, 'On the laptop.');
+    expect(mine(root)).toEqual(['By 0.1.', 'On the laptop.']);
+    on('desk');
+    rememberEarlierNames('Ann');
+    setDisplayName('Ann Berg');
+    comment(root, 'At the desk.');
+    // Both say so, and nothing tells which: it is nobody's.
+    expect(mine(root)).toEqual(['At the desk.']);
+    expect(authors(root)['By 0.1.']).toBe('Ann (with an earlier version)');
+  });
+});
+
 describe('two computers in one paper', () => {
   it('a name another computer has is refused with a free one, and nothing is written', () => {
     on('desk', 'Ann');
