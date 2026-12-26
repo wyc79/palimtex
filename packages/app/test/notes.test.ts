@@ -223,6 +223,42 @@ describe('KF-D134 where a new note goes was not asked, said or shown', () => {
     expect((await projectDocuments(inner)).notesFolder).toBe('');
   });
 
+  it('v10: a repository opened over a paper set up in its own folder: the paper’s setting is the default', async () => {
+    const own = path.join(paper, 'paper');
+    fs.mkdirSync(own);
+    fs.renameSync(path.join(paper, 'main.tex'), path.join(own, 'main.tex'));
+    initProject(own, { rootTex: 'main.tex' });
+    const shown = async () =>
+      asking((await projectDocuments(paper)).notesFolder).shown()?.second?.value;
+    expect(await shown()).toBe('paper');
+    updateNotesDir(own, 'ideas');
+    expect(await shown()).toBe('paper/ideas');
+    const box = asking('paper/ideas');
+    box.enter('Plan', 'paper/ideas');
+    await vi.waitFor(() => expect(box.made).toEqual(['paper/ideas/Plan.md']));
+  });
+
+  it('v11: a folder that leads outside the paper through a link is refused, and nothing is made there', async () => {
+    const elsewhere = path.join(temp, `linked-${count}`);
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(paper, 'linked'));
+    const box = asking('notes');
+    for (const folder of ['linked', 'linked/ideas']) {
+      box.enter('x', folder);
+      await vi.waitFor(() =>
+        expect(box.shown()?.validationMessage).toBe('That folder is not in this paper.'),
+      );
+      box.type('x', 'notes');
+    }
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+    // A link to a folder of the paper is in it.
+    fs.mkdirSync(path.join(paper, 'writing'));
+    fs.symlinkSync(path.join(paper, 'writing'), path.join(paper, 'inside'));
+    box.enter('x', 'inside');
+    await vi.waitFor(() => expect(box.made).toEqual(['inside/x.md']));
+    expect(read('writing/x.md')).toBe('# x\n\n');
+  });
+
   it('v5: afterwards it is said where the note is', () => {
     expect(whereNoteIs('ideas/later/Reading list.md')).toBe(
       'The note “Reading list” is in the folder ideas/later.',

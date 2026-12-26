@@ -5,7 +5,13 @@
  */
 import { constants, existsSync, promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { findProjectRoot, isContained, readProjectConfig, toPosix } from '@palimtex/core';
+import {
+  findProjectRoot,
+  isContained,
+  readProjectConfig,
+  resolveInsideRoot,
+  toPosix,
+} from '@palimtex/core';
 import { isMarkdown, isPicture, newFilePath, noteFileName, noteName } from '../shared/open-with.js';
 
 /**
@@ -14,7 +20,7 @@ import { isMarkdown, isPicture, newFilePath, noteFileName, noteName } from '../s
  * can be deep in a repository (KF D80).
  */
 export async function notesFolder(root: string, mainFolder = ''): Promise<string> {
-  const chosen = chosenFolder(root);
+  const chosen = chosenFolder(root, mainFolder);
   if (chosen !== undefined) return chosen;
   for (const folder of new Set([mainFolder, ''])) {
     const entries = await fs
@@ -26,9 +32,12 @@ export async function notesFolder(root: string, mainFolder = ''): Promise<string
   return mainFolder;
 }
 
-/** The folder for new notes in Settings, seen from the opened folder; none when it is not in it. */
-function chosenFolder(root: string): string | undefined {
-  const project = findProjectRoot(root) ?? root;
+/**
+ * The folder for new notes in Settings, seen from the opened folder; none when it is not in it.
+ * The paper can be set up in its own folder below the opened one, so it is looked for from there.
+ */
+function chosenFolder(root: string, mainFolder: string): string | undefined {
+  const project = findProjectRoot(path.join(root, mainFolder)) ?? root;
   let notesDir: string | undefined;
   try {
     ({ notesDir } = readProjectConfig(project) ?? {});
@@ -48,6 +57,8 @@ export async function createNote(root: string, typed: string, folder: string): P
   const file = noteFileName(typed);
   if (!file) throw new Error('Give the note a name.');
   const relPath = inFolder(root, folder, file);
+  // Nor through a link: the folder is made when it is not there.
+  resolveInsideRoot(root, path.dirname(relPath), notInPaper);
   await makeFolderOf(root, relPath);
   await writeNew(root, relPath, `# ${noteName(typed)}\n\n`);
   return relPath;
@@ -133,10 +144,11 @@ async function copyIn(root: string, source: string, folder: string): Promise<str
   }
 }
 
+const notInPaper = () => new Error('That folder is not in this paper.');
+
 /** A file in a folder of the paper, never outside it. */
 function inFolder(root: string, folder: string, file: string): string {
   const relPath = path.join(folder, file);
-  if (relPath.startsWith('..') || path.isAbsolute(relPath))
-    throw new Error('That folder is not in this paper.');
+  if (relPath.startsWith('..') || path.isAbsolute(relPath)) throw notInPaper();
   return relPath.split(path.sep).join('/');
 }

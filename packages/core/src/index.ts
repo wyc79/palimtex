@@ -71,7 +71,7 @@ export {
   type LocalClock,
 } from './util/format.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
-export { fromProjectRel, isContained, toPosix } from './util/paths.js';
+export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
 export {
   EventLogError,
   LockError,
