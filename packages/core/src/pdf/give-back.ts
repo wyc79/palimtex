@@ -1138,7 +1138,7 @@ function deleteHeld(
       heldBack,
     };
     if (isPlan || deleted.bundles.length === 0) return;
-    deleteForGood(goes, emptied);
+    deleteForGood(root, goes, emptied);
     const left = readHeld(root);
     tidyStoredHere(root, (snapshotId) => isStoredOrHeld(root, left, snapshotId));
     countLook(root, options.now);

@@ -15,7 +15,7 @@ import {
   tryLooks,
 } from '../util/file-steps.js';
 import { sha256 } from '../util/hash.js';
-import { fromProjectRel, isContained } from '../util/paths.js';
+import { fromProjectRel, isContained, resolveInsideRoot, toPosix } from '../util/paths.js';
 import { computerNumber } from '../util/this-computer.js';
 
 /**
@@ -100,9 +100,19 @@ const PLACES: ReadonlyArray<[HeldWhat, RegExp]> = [
   ['pdf', /(^|\/)archive\/[^/]+\/[^/]+\.pdf$/i],
 ];
 
-/** What a thing is, by its place in the project; undefined for a folder on the way to one. */
+/** Whether a path leads down into the folder it is in, and nowhere else. */
+const leadsDown = (relPath: string): boolean =>
+  !path.isAbsolute(relPath) &&
+  toPosix(relPath)
+    .split('/')
+    .every((part) => part !== '' && part !== '.' && part !== '..');
+
+/**
+ * What a thing is, by its place in the project; undefined for a folder on the way to one, and for
+ * a path that is not a place in it.
+ */
 export const heldWhat = (relPath: string): HeldWhat | undefined =>
-  PLACES.find(([, place]) => place.test(relPath))?.[0];
+  leadsDown(relPath) ? PLACES.find(([, place]) => place.test(relPath))?.[0] : undefined;
 
 export const heldDir = (root: string): string => fromProjectRel(path.resolve(root), HELD_DIR);
 
@@ -111,6 +121,10 @@ export const versionPath = (snapshotId: string): string => `palimtex/snapshots/$
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+/**
+ * A bundle's list, when it is one PalimTeX can have written: a folder that came from somebody else
+ * can hold any other, and by it things are moved and deleted. Each thing has a place that is known.
+ */
 function parseList(text: string): HeldList | undefined {
   try {
     const list = JSON.parse(text) as HeldList;
@@ -119,7 +133,9 @@ function parseList(text: string): HeldList | undefined {
       Number.isFinite(Date.parse(list.at)) &&
       isRecord(list.by) &&
       Array.isArray(list.things) &&
-      list.things.every((thing) => isRecord(thing) && typeof thing.path === 'string');
+      list.things.every(
+        (thing) => isRecord(thing) && typeof thing.path === 'string' && heldWhat(thing.path),
+      );
     return isList ? list : undefined;
   } catch {
     return undefined;
@@ -173,7 +189,8 @@ export function* heldSteps(root: string): FileSteps<Held> {
         unread.push({ file: fromProjectRel(bundle.dir, folder), error: answer.error });
         continue;
       }
-      for (const entry of answer.value) {
+      // A link is no thing of ours, and leads to none.
+      for (const entry of answer.value.filter((item) => !item.isSymbolicLink())) {
         const relPath = folder ? `${folder}/${entry.name}` : entry.name;
         const what = heldWhat(relPath);
         if (what) {
@@ -279,11 +296,41 @@ export const takeBack = (root: string, bundle: HeldBundle, relPath: string): voi
   );
 
 /**
+ * Whether a bundle, or a file in one, lies in the holding folder itself, and not where a link leads.
+ */
+function liesInHeld(root: string, bundle: HeldBundle, file = bundle.dir): boolean {
+  try {
+    const dir = fs.realpathSync(bundle.dir);
+    const palimtex = fs.realpathSync(path.dirname(heldDir(root)));
+    const folder = file === bundle.dir ? dir : fs.realpathSync(path.dirname(file));
+    return (
+      isContained(fs.realpathSync(root), palimtex) &&
+      isContained(palimtex, dir) &&
+      isContained(dir, folder)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The place of a thing. Fails where a link leads out of palimtex/, or an older PDF's project. */
+function placeOf(root: string, relPath: string): string {
+  const [, inPalimtex] = /^palimtex\/(.*)$/.exec(relPath) ?? [];
+  return inPalimtex === undefined
+    ? resolveInsideRoot(root, relPath, () => new Error(LEADS_OUT))
+    : resolveInsideRoot(path.join(root, 'palimtex'), inPalimtex, () => new Error(LEADS_OUT));
+}
+
+const LEADS_OUT = 'a link leads out of the folder it belongs in';
+
+/**
  * Move a held thing back to its place. What is there already stays: of a folder that is there only
  * what it lacks comes back. `over`: the file there is an older copy. False when nothing was moved.
+ * Fails where a link leads elsewhere, on either side.
  */
 export function putInPlace(root: string, copy: HeldCopy, { over = false } = {}): boolean {
-  const target = fromProjectRel(path.resolve(root), copy.path);
+  if (!liesInHeld(root, copy.bundle, copy.file)) throw new Error(LEADS_OUT);
+  const target = placeOf(root, copy.path);
   const there = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!there || (over && there.isFile())) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -324,13 +371,20 @@ export function* sizesOnDisk(files: readonly string[]): FileSteps<number[]> {
 /**
  * Delete things for good: PDFs and versions first, then the stored files they had. The list of a
  * bundle goes last, with whatever else is in its folder, once none of its things is left; so a
- * deletion that was stopped is gone on with by the next look.
+ * deletion that was stopped is gone on with by the next look. Nothing is deleted where a link in
+ * the holding folder leads; the link goes with its bundle.
  */
-export function deleteForGood(copies: readonly HeldCopy[], bundles: readonly HeldBundle[]): void {
+export function deleteForGood(
+  root: string,
+  copies: readonly HeldCopy[],
+  bundles: readonly HeldBundle[],
+): void {
   const last: HeldWhat[] = ['day', 'file'];
   const inOrder = [...copies].sort((a, b) => last.indexOf(a.what) - last.indexOf(b.what));
-  for (const { file } of inOrder) fs.rmSync(file, { recursive: true, force: true });
-  for (const { dir } of bundles) {
+  for (const { file } of inOrder.filter((copy) => liesInHeld(root, copy.bundle, copy.file))) {
+    fs.rmSync(file, { recursive: true, force: true });
+  }
+  for (const { dir } of bundles.filter((bundle) => liesInHeld(root, bundle))) {
     for (const name of fs.readdirSync(dir).filter((item) => item !== LIST)) {
       fs.rmSync(path.join(dir, name), { recursive: true, force: true });
     }

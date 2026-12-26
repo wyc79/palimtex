@@ -28,12 +28,14 @@ import { runFileSteps } from '../src/util/file-steps.js';
 import { rootStorageKey } from '../src/util/paths.js';
 import { asMadeEarlier } from './support/damage.js';
 import {
+  DAY,
   MAIN,
   PERSON,
   SYSTEM,
   daysAgo,
   expectRestorable,
   later,
+  manifestOf,
   paper,
   publish,
   removeTempDirs,
@@ -313,6 +315,104 @@ describe('emptied by hand', () => {
     expect(plan.notChecked).toMatchObject([{ what: 'history' }]);
     expect(emptyHeld(dir, PERSON).deletedForGood.pdfs).toBe(1);
     expect(listHeld(dir)).toEqual([]);
+  });
+});
+
+describe('a holding folder that came from somebody else', () => {
+  /** A bundle nobody's cleanup made, whose list names these places. */
+  function withBundle(dir: string, ...places: string[]): string {
+    const bundle = storeFile(dir, 'held', '2026-01-01-0123abcd');
+    const things = places.map((place) => ({ what: 'pdf', path: place, bytes: 1, why: 'rules' }));
+    const at = daysAgo(3).toISOString();
+    const list = { schemaVersion: 1, at, by: { kind: 'human', name: 'someone' }, things };
+    fs.mkdirSync(bundle, { recursive: true });
+    fs.writeFileSync(path.join(bundle, 'list.json'), JSON.stringify(list));
+    return bundle;
+  }
+  /** The person's own PDFs, in the paper's folder, laid out as PalimTeX's older ones were. */
+  function withOwnPdf() {
+    const { dir } = withHeld();
+    const own = path.join(dir, 'figures-of-mine', 'archive', '2026', 'photo.pdf');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, 'a photo');
+    return { dir, own };
+  }
+  const emptied = (dir: string) => void emptyHeld(dir, PERSON);
+  const aMonthLater = (dir: string) => {
+    for (const day of [0, 7, 14, 21, 28, 31]) {
+      cleanupPdfArchive(dir, SYSTEM, { now: new Date(Date.now() + day * DAY).toISOString() });
+    }
+  };
+  const WAYS = { 'Empty Now': emptied, 'a month later': aMonthLater };
+
+  it.each(
+    Object.keys(WAYS).flatMap((way) =>
+      [
+        '../../../figures-of-mine/archive/2026/photo.pdf',
+        'palimtex/snapshots/../../../../../figures-of-mine/archive/2026/photo.pdf',
+        './../../../figures-of-mine//archive/2026/photo.pdf',
+      ].map((place) => [way, place]),
+    ),
+  )('%s: a list that names %s deletes nothing there', (way, place) => {
+    const { dir, own } = withOwnPdf();
+    withBundle(dir, place, 'palimtex/snapshots/daily/main/2026-01-01.json');
+    WAYS[way as keyof typeof WAYS](dir);
+    expect(fs.readFileSync(own, 'utf8')).toBe('a photo');
+    // What is PalimTeX's own went as ever.
+    expect(readHeld(dir).bundles).toEqual([]);
+  });
+
+  it('a list that names a place that is not PalimTeX’s, or all of the disk, is as if lost', () => {
+    const { dir, own } = withOwnPdf();
+    for (const place of [own, 'figures-of-mine', 'src/article.tex', 'palimtex/config.json', '']) {
+      withBundle(dir, place, 'palimtex/build/archive/2026-01-01/BLD-000001');
+      expect(readHeld(dir).bundles.at(-1)).not.toHaveProperty('list');
+    }
+    withBundle(dir, 'rendered_pdfs/archive/2026-01-01/article_101500.pdf');
+    expect(readHeld(dir).bundles.at(-1)).toHaveProperty('list');
+  });
+
+  it.each(Object.keys(WAYS))('%s: a link in a bundle deletes nothing where it leads', (way) => {
+    const { dir, own } = withOwnPdf();
+    const place = 'figures-of-mine/archive/2026/photo.pdf';
+    const bundle = withBundle(dir, place, 'linked/archive/2026/photo.pdf');
+    fs.mkdirSync(path.join(bundle, 'figures-of-mine', 'archive'), { recursive: true });
+    fs.symlinkSync(path.dirname(own), path.join(bundle, 'figures-of-mine', 'archive', '2026'));
+    fs.symlinkSync(path.dirname(path.dirname(path.dirname(own))), path.join(bundle, 'linked'));
+    WAYS[way as keyof typeof WAYS](dir);
+    expect(fs.readFileSync(own, 'utf8')).toBe('a photo');
+    expect(readHeld(dir).bundles).toEqual([]);
+  });
+
+  it.each(['the folder a version is in', 'the version itself'])(
+    'Put Back takes nothing from where a link leads: %s',
+    (what) => {
+      const { dir, day } = withHeld();
+      const [copy] = readHeld(dir).copies.get(`palimtex/snapshots/${day.snapshotId}`)!;
+      const linked = what === 'the version itself' ? copy!.file : path.dirname(copy!.file);
+      const elsewhere = path.join(tempDir(), 'elsewhere');
+      fs.renameSync(linked, elsewhere);
+      fs.symlinkSync(elsewhere, linked);
+      const files = () => (fs.readdirSync(elsewhere, { recursive: true }) as string[]).sort();
+      const before = files();
+      putBackHeld(dir, PERSON, 'all');
+      expect(files()).toEqual(before);
+      expect(fs.existsSync(manifestOf(dir, day.snapshotId))).toBe(false);
+    },
+  );
+
+  it.each([false, true])('Put Back writes nothing where a link leads (in the paper: %s)', (own) => {
+    const { dir, day } = withHeld();
+    const daily = storeFile(dir, 'snapshots', 'daily', rootStorageKey(MAIN));
+    const elsewhere = path.join(own ? dir : tempDir(), 'elsewhere');
+    fs.renameSync(daily, elsewhere);
+    fs.symlinkSync(elsewhere, daily);
+    const before = fs.readdirSync(elsewhere);
+    const { notBack } = putBackHeld(dir, PERSON, { ids: [day.date], rootTex: MAIN });
+    expect(notBack).toMatchObject([
+      { what: 'day', why: 'a link leads out of the folder it belongs in' },
+    ]);
+    expect(fs.readdirSync(elsewhere)).toEqual(before);
   });
 });
 
