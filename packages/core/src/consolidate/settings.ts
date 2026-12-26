@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type PalimtexConfig, retentionSettings } from '../project/index.js';
+import { type PalimtexConfig, delegatedDecisionRule, retentionSettings } from '../project/index.js';
 import type { ProjectRootConfig } from '../project/roots.js';
 import { type SubmissionProfile, submissionProfiles } from '../submission/profiles.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -35,10 +35,15 @@ export function mergeSettings(
 
   addDocuments(config, inner, folder, outerRoot, changes);
   keepAsMuch(config, inner, folder, outerRoot, changes);
-  if (inner.review?.delegatedDecisions === 'off' && outer.review?.delegatedDecisions !== 'off') {
+  const rule = delegatedDecisionRule(path.join(outerRoot, folder));
+  if (rule !== 'allowed' && outer.review?.delegatedDecisions !== 'off') {
     config.review = { ...outer.review, delegatedDecisions: 'off' };
     changes.push(
-      `Agents may not accept or reject in this project any more, as it was set for ${folder}/.`,
+      `Agents may not accept or reject in this project any more, ${
+        rule === 'off'
+          ? `as it was set for ${folder}/`
+          : `as the settings of ${folder}/ do not tell whether they may there`
+      }.`,
     );
   }
   addProfiles(config, inner, folder, changes);

@@ -1150,6 +1150,25 @@ describe('recovery that did not come to its end, and what is written before it i
     }
   });
 
+  it('the same in a file that begins with a byte-order mark, also at its first words', () => {
+    const { dir } = newPaper();
+    const file = path.join(dir, INTRO);
+    const words = read(dir, INTRO);
+    fs.writeFileSync(file, `\uFEFF${words}`);
+    const id = suggest(dir, makeOp(words, INTRO, 0, 1, 'An invented start. ', 'replace'));
+    stopAccept(dir, [id], 'sources_applied');
+    const record = readRecord(dir);
+    const putting = { relPath: INTRO, stamp: stampOf(file) };
+    writeRecord(dir, { ...record, undo: { by: [1], asBefore: [], putBack: [], putting } });
+    fs.rmSync(file);
+    fs.copyFileSync(path.join(stateDir(dir), 'tx-backups', record.txId, 'src', INTRO), file);
+    typeIn(dir, INTRO, 'Since.');
+    const intro = read(dir, INTRO);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(read(dir, INTRO)).toBe(intro);
+    expect(intro.startsWith(`\uFEFF${words}`)).toBe(true);
+  });
+
   it('part of it put back once: an older record of it is not acted on again', () => {
     const { dir, ids } = newPaper();
     stopAccept(dir, ids, 'sources_applied');

@@ -18,6 +18,7 @@ import {
   computeProposalFingerprint,
   consolidateNestedPalimtex,
   createComment,
+  delegatedDecisionRule,
   describeInnerFolder,
   describeMergedFolder,
   discardSession,
@@ -514,6 +515,20 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
     expect(folder!.settings.join('\n')).toContain('Agents may not accept or reject');
   });
 
+  it('so does one that cannot be told: “off” written where PalimTeX does not look for it', () => {
+    const { outer, inner } = twoFolders();
+    fill(inner, ['comment']);
+    const config = path.join(inner.root, 'palimtex', 'config.json');
+    const settings = { ...readProjectConfig(inner.root), delegatedDecision: 'off' };
+    fs.writeFileSync(config, JSON.stringify(settings));
+    expect(delegatedDecisionRule(inner.root)).toBe('not-understood');
+    const [folder] = merged(consolidateNestedPalimtex(outer.root));
+    expect(delegatedDecisionRule(outer.root)).toBe('off');
+    expect(folder!.settings.join('\n')).toContain(
+      `Agents may not accept or reject in this project any more, as the settings of ${INNER}/ do not tell`,
+    );
+  });
+
   it('this project’s own PDFs keep their file names', () => {
     const { outer, inner } = twoFolders();
     publish(inner, 'canonical', '2026-11-01T10:00:00.000Z');
@@ -558,7 +573,7 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
       }
       const before = expected({ outer, inner });
       merged(consolidateNestedPalimtex(outer.root));
-      for (const _time of [1, 2, 3]) {
+      for (let time = 0; time < 3; time += 1) {
         const cleaned = cleanUp(outer.root);
         expect(cleaned).not.toHaveProperty('notChecked');
         expect(cleaned.removedDailyVersions).toEqual([]);
@@ -609,7 +624,7 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
     merged(consolidateNestedPalimtex(outer.root));
     expect(cleanUp(outer.root).removedDailyVersions).toHaveLength(1);
     // The newest of each folder stays; the one that ended waits for whoever may still use it.
-    for (const _time of [1, 2]) {
+    for (let time = 0; time < 2; time += 1) {
       const cleaned = cleanUp(outer.root);
       expect(cleaned).not.toHaveProperty('notChecked');
       expect(cleaned.removedSnapshotIds).toEqual([]);
@@ -634,8 +649,10 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
     const { outer, inner } = twoFolders();
     fill(inner, ['day']);
     const config = path.join(inner.root, 'palimtex', 'config.json');
-    const { retention: _lost, ...rest } = readProjectConfig(inner.root)!;
-    fs.writeFileSync(config, JSON.stringify(rest));
+    fs.writeFileSync(
+      config,
+      JSON.stringify({ ...readProjectConfig(inner.root), retention: undefined }),
+    );
     merged(consolidateNestedPalimtex(outer.root));
     expect(readProjectConfig(outer.root)!.retention).toMatchObject({ madeAnew: true });
     expect(cleanUp(outer.root).notChecked).toMatchObject([{ what: 'rules' }]);
