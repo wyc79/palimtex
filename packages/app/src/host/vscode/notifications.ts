@@ -7,6 +7,7 @@ import {
   WorkbenchMethods,
   type MessageParams,
   type Severity,
+  type UriDto,
 } from '../../shared/protocol.js';
 import { freshId, runtime } from './runtime.js';
 import {
@@ -24,6 +25,8 @@ export interface MessageItem {
 export interface MessageOptions {
   modal?: boolean;
   detail?: string;
+  /** The app's own: the message goes once nothing in this file is unsaved. */
+  unsaved?: UriDto;
 }
 
 /** `showInformationMessage(message, ...items)` or `(message, options, ...items)`. */
@@ -49,6 +52,7 @@ export async function showMessage(
     detail: options.detail,
     items: typed.map((item) => (typeof item === 'string' ? item : item.title)),
     modal: options.modal ?? false,
+    unsaved: options.unsaved,
   };
   const index = options.modal
     ? await runtime().main.request<number | undefined>(MainMethods.messageBox, params)

@@ -551,6 +551,28 @@ function placesByContents<Place extends { relPath: string; at: number }>(
   return { found, rest };
 }
 
+/** A section as the app's left side names it, with its document when that is not the main one. */
+function sectionName(
+  document: string,
+  entry: ContentsEntry,
+  roots: readonly ProjectRootConfig[],
+  labelOf: (document: string) => string | undefined,
+): string {
+  const section = entry.kind === 'front' ? 'Front matter' : entry.title || 'Untitled section';
+  return document === roots[0]?.path ? section : `${section} (${labelOf(document) ?? document})`;
+}
+
+/** The section a place is in, named the same way; none in a file no document reads. */
+export function sectionAt(
+  projectRoot: string,
+  place: { relPath: string; at: number },
+  readText: ReadText,
+): string | undefined {
+  const roots = readRoots(projectRoot);
+  const [found] = placesByContents(roots, [place], contentsReader(projectRoot, readText)).found;
+  return found && sectionName(found.document, found.entry, roots, documentLabels(roots));
+}
+
 /**
  * Every place of suggestions decided together, as the paper is read (KF D126): each with its
  * section, named with its document when that is not the main one; then what is in no section by
@@ -578,14 +600,9 @@ function placesOfGroups(
     where,
     from: at,
   });
-  const sectionOf = (document: string, entry: ContentsEntry) => {
-    // As the app's left side names them.
-    const section = entry.kind === 'front' ? 'Front matter' : entry.title || 'Untitled section';
-    return document === roots[0]?.path ? section : `${section} (${labelOf(document) ?? document})`;
-  };
   return [
     ...found.flatMap(({ document, entry, places: inEntry }) =>
-      inEntry.map((place) => item(place, sectionOf(document, entry))),
+      inEntry.map((place) => item(place, sectionName(document, entry, roots, labelOf))),
     ),
     ...rest.map((place) => item(place, place.relPath)),
     ...revisions.flatMap((rev) =>

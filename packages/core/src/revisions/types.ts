@@ -185,6 +185,11 @@ export interface Revision {
   decision?: RevisionDecision;
   /** Why the revision is `conflicting` (e.g. its text was changed on disk). */
   conflictReason?: string;
+  /**
+   * `conflicting` only because its file has other text, as the check of the files found: `pending`
+   * again once its words are back. Absent when accepting another suggestion made it conflict.
+   */
+  conflictsWithFile?: true;
   /** Why the revision is `already_applied` (e.g. the passage it inserts is already there). */
   appliedReason?: string;
   /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */

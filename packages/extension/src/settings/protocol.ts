@@ -1,5 +1,5 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
-import type { SubmissionProfile } from '@palimtex/core';
+import type { SubmissionProfile, TidyReport } from '@palimtex/core';
 import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
@@ -66,11 +66,19 @@ export interface SettingsSideTab {
   always?: true;
 }
 
+/** Saving by itself in the desktop app: whether it is on, and after how many minutes at the most. */
+export interface SettingsSaving {
+  on: boolean;
+  minutes: number;
+}
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
   /** Project-relative render folder. */
   renderDir: string;
+  /** When the project's folders were last tidied (ISO 8601), if what was moved is known (KF D129). */
+  tidiedAt?: string;
   /** Where new notes go, '' for none; only in the desktop app, which makes them (KF D134). */
   notesFolder?: string;
   archive: {
@@ -123,6 +131,8 @@ export interface SettingsState {
   tex?: { name: string; url: string };
   /** The tabs of the right side, in order (the Layout section). Only the desktop app has them. */
   sideTabs?: SettingsSideTab[];
+  /** Only in the desktop app: VS Code has its own setting for this. */
+  saving?: SettingsSaving;
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -169,10 +179,28 @@ export type SettingsWebviewToHostMessage =
   /** Export Submission Copy… for this project with that profile. */
   | { type: 'settings.exportSubmission'; profile: string }
   | { type: 'settings.changeRenderFolder' }
+  /** Open the page of what the last tidying moved. */
+  | { type: 'settings.showTidied' }
   | { type: 'settings.notesFolder'; folder: string }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
+  | { type: 'settings.saving'; saving: SettingsSaving }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */
   | { type: 'settings.openTexDownload' };
+
+/** The page after tidying, What Tidying Moved (KF D129). */
+export interface TidiedState {
+  projectName: string;
+  report: TidyReport;
+  /** What the system calls showing a file in its folder: Show in Finder. */
+  showLabel: string;
+}
+
+export type TidiedHostToWebviewMessage = { type: 'tidied.state'; state: TidiedState };
+
+export type TidiedWebviewToHostMessage =
+  | { type: 'tidied.ready' }
+  /** Show a file or folder of the project (its path there) in the system's file manager. */
+  | { type: 'tidied.show'; path: string };

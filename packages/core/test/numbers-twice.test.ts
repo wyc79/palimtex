@@ -4,20 +4,26 @@ import * as path from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   type PalimtexEvent,
   type PdfBuildRecord,
   type ProjectedState,
+  acceptRevisions,
   buildCommentThreads,
+  checkRevisionsAgainstDisk,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
   describeUnplaced,
   getPdfBuildStatus,
   initProject,
   listPdfBuilds,
+  makeOp,
   projectState,
+  proposeRevisions,
   readCurrentState,
   readEvents,
   recoverPdfPublications,
+  rejectRevision,
   transact,
   updatePdfArchiveSettings,
   verifyChain,
@@ -475,6 +481,155 @@ describe('a number given twice by 0.1', () => {
     }
     expect(available()).toEqual(['available', 'available']);
     expectWhole(root);
+  });
+});
+
+describe('suggestions with one number, whose words go from the file and come back', () => {
+  const FILE = 'moved.tex';
+  const KETTLE = 'The slow old kettle sings, and the small lamp beside it stays cold.\n\n';
+  const TEXT = `A first invented paragraph.\n\n${KETTLE}A last invented paragraph.\n`;
+  const GONE = TEXT.replace(KETTLE, '');
+
+  function paperWith(): string {
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n');
+    fs.writeFileSync(path.join(root, FILE), TEXT);
+    initProject(root);
+    return root;
+  }
+  const clockAt = (minutes: number) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START + minutes * MINUTE);
+  };
+  /** Ann suggests `by` for `words`; the suggestion is told by `by`. */
+  function suggest(root: string, clock: number, words: string, by: string): string {
+    clockAt(clock);
+    const text = fs.readFileSync(path.join(root, FILE), 'utf8');
+    const from = text.indexOf(words);
+    const op = makeOp(text, FILE, from, from + words.length, by, 'replace');
+    const revisions = [{ sourceOps: [op], explanation: by }];
+    return proposeRevisions(root, ann, { batchName: by, revisions }).revisions[0]!.revisionId;
+  }
+  /** The file saved with this text, and looked at as the extension does after every save. */
+  function save(root: string, clock: number, text: string) {
+    clockAt(clock);
+    fs.writeFileSync(path.join(root, FILE), text);
+    const actor = { kind: 'system', name: 'vscode-extension' } as const;
+    return checkRevisionsAgainstDisk(root, { relPaths: [FILE], actor });
+  }
+  const by = (root: string, words: string) =>
+    [...readCurrentState(root).revisions.values()].find((rev) => rev.explanation === words)!;
+  const statuses = (root: string) =>
+    Object.fromEntries(
+      [...readCurrentState(root).revisions.values()].map((rev) => [rev.explanation, rev.status]),
+    );
+
+  for (const mode of ['single', 'per-user'] as const) {
+    it(`each waits again on its own words, but for one an accept made conflict (${mode})`, () => {
+      const root = paperWith();
+      now(root, 0, ann).comment('before');
+      const other = branchOf(root);
+      const ids = [suggest(root, 1, 'old kettle', 'pot'), suggest(other, 2, 'small', 'large')];
+      // By 0.1, which gave both one number.
+      const [one, two] = [root, other].map((dir, at) => asMadeBy01(dir, mode)(ids[at]!));
+      expect(two).toBe(one);
+      join(root, other, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl');
+      expect(statuses(root)).toEqual({ pot: 'pending', large: 'pending' });
+
+      const moved = `${GONE}\n${KETTLE}`;
+      expect(save(root, 10, GONE).conflicted).toHaveLength(2);
+      expect(statuses(root)).toEqual({ pot: 'conflicting', large: 'conflicting' });
+      expect(save(root, 11, moved).reactivatedRevisionIds).toHaveLength(2);
+      expect(statuses(root)).toEqual({ pot: 'pending', large: 'pending' });
+      for (const [now, words] of [
+        ['pot', 'old kettle'],
+        ['large', 'small'],
+      ] as const) {
+        const [op] = by(root, now).sourceOps;
+        expect(moved.slice(op!.from, op!.to)).toBe(words);
+      }
+      const { length } = readEvents(root).events;
+      save(root, 12, moved);
+      expect(readEvents(root).events).toHaveLength(length);
+
+      // An accept on the words of the one: it stays conflicting, and the other goes on by itself.
+      save(root, 13, TEXT);
+      const third = suggest(root, 14, 'The slow old kettle', 'One old kettle');
+      acceptRevisions(root, ann, [third]);
+      const accepted = fs.readFileSync(path.join(root, FILE), 'utf8');
+      expect(accepted).toContain('One old kettle');
+      save(root, 15, GONE);
+      expect(statuses(root)).toMatchObject({ pot: 'conflicting', large: 'conflicting' });
+      save(root, 16, accepted);
+      expect(statuses(root)).toMatchObject({ pot: 'conflicting', large: 'pending' });
+
+      // Decided while its words were gone, only the one that was meant.
+      save(root, 17, GONE);
+      rejectRevision(root, ben, by(root, 'large').revisionId, 'Not needed');
+      save(root, 18, accepted);
+      expect(statuses(root)).toEqual({
+        pot: 'conflicting',
+        large: 'rejected',
+        'One old kettle': 'accepted',
+      });
+      expectWhole(root);
+    });
+  }
+
+  it('found gone on two computers, each in its own file: waits again on both', () => {
+    const root = paperWith();
+    suggest(root, 0, 'slow', 'red');
+    suggest(root, 1, 'old kettle', 'pot');
+    const other = branchOf(root);
+    const here = process.env[MACHINE_DIR_ENV];
+    const theOther = tempDir();
+    const saveThere = (clock: number, text: string) => {
+      process.env[MACHINE_DIR_ENV] = theOther;
+      try {
+        return save(other, clock, text);
+      } finally {
+        process.env[MACHINE_DIR_ENV] = here;
+      }
+    };
+    /** What a sync client brings: each computer's files, as far as they are. */
+    const arrives = (from: string, to: string) => {
+      const [there, mine] = [historyFile(from, 'users'), historyFile(to, 'users')];
+      for (const name of fs.readdirSync(there)) {
+        const [file, own] = [path.join(there, name), path.join(mine, name)];
+        if (!fs.existsSync(own) || fs.statSync(own).size < fs.statSync(file).size)
+          fs.copyFileSync(file, own);
+      }
+    };
+    // Each computer's own look at the file, before it heard of the other's.
+    save(root, 10, GONE);
+    saveThere(10.5, GONE);
+    arrives(other, root);
+    expect(fs.readdirSync(historyFile(root, 'users'))).toHaveLength(2);
+    expect(statuses(root)).toEqual({ red: 'conflicting', pot: 'conflicting' });
+    expect(save(root, 11, TEXT).reactivatedRevisionIds).toHaveLength(2);
+    expect(statuses(root)).toEqual({ red: 'pending', pot: 'pending' });
+    expectWhole(root);
+
+    // An accept on one computer makes both conflict. On the other its text arrives first, and is
+    // looked at; once the history is there too, both stay so, also with their words back.
+    const third = suggest(root, 12, 'The slow old kettle', 'One old kettle');
+    acceptRevisions(root, ann, [third]);
+    const accepted = fs.readFileSync(path.join(root, FILE), 'utf8');
+    saveThere(13, TEXT);
+    saveThere(14, accepted);
+    arrives(root, other);
+    const decided = { red: 'conflicting', pot: 'conflicting', 'One old kettle': 'accepted' };
+    for (const [n, text] of [accepted, TEXT, accepted].entries()) {
+      expect(saveThere(15 + n, text).reactivatedRevisionIds).toEqual([]);
+      expect(statuses(other)).toEqual(decided);
+    }
+    expectWhole(other);
+    // The same on both, whatever each had written before it heard of the other.
+    arrives(other, root);
+    expect(statuses(root)).toEqual(decided);
+    expect(readEvents(root).events.map(({ hash }) => hash)).toEqual(
+      readEvents(other).events.map(({ hash }) => hash),
+    );
   });
 });
 

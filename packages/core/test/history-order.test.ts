@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { type PalimtexEvent, buildCommentThreads, projectState } from '@palimtex/core';
 import { afterSubjects, byFile, inOrder, inReadingOrder } from '../src/events/order.js';
 import { markOf } from '../src/events/seen.js';
-import { MINUTE, START, entryAfter } from './support/history.js';
+import { MINUTE, START, entryAfter, person } from './support/history.js';
 
 describe('the order of files from before steps', () => {
   it('a merge on each of two git branches: neither says anything of what the other one found', () => {
@@ -91,7 +91,13 @@ describe('the order of entries with steps', () => {
       this.read.set(who, read);
     }
 
-    write(who: string, clock: number, type: string, payload: Record<string, unknown>): string {
+    write(
+      who: string,
+      clock: number,
+      type: string,
+      payload: Record<string, unknown>,
+      actor = person('Ann'),
+    ): string {
       const isOld = who.startsWith('human-');
       const name = `users/${who}.jsonl`;
       const own = this.files.get(name) ?? [];
@@ -107,7 +113,7 @@ describe('the order of entries with steps', () => {
         }),
       );
       const event = entryAfter(own.at(-1), who, {
-        ...{ type, payload, at: new Date(START + clock * MINUTE).toISOString() },
+        ...{ type, payload, actor, at: new Date(START + clock * MINUTE).toISOString() },
         ...(isOld ? {} : { step: Math.max(0, ...known.map(({ step = 0 }) => step)) + 1, seen }),
       });
       this.files.set(name, [...own, event]);
@@ -143,6 +149,25 @@ describe('the order of entries with steps', () => {
     const names = [...papers.files.keys()];
     expect(hashes(papers.order(names))).toEqual([a, b]);
     expect(hashes(papers.order(names.reverse()))).toEqual([a, b]);
+  });
+
+  it('what somebody decided stands before what a look at the files found meanwhile', () => {
+    const check = { kind: 'system', name: 'vscode-extension' } as const;
+    for (const [looked, decided] of [
+      ['w-aaaa', 'w-bbbb'],
+      ['w-bbbb', 'w-aaaa'],
+    ] as const) {
+      const papers = new Papers();
+      const suggested = papers.write('w-cccc', 0, 'revision.proposed', {
+        revision: { revisionId: 'REV-cccc-001' },
+      });
+      papers.look('w-aaaa');
+      papers.look('w-bbbb');
+      const about = { revisionId: 'REV-cccc-001' };
+      const found = papers.write(looked, 1, 'revision.conflicted', about, check);
+      const decision = papers.write(decided, 2, 'revision.rejected', about);
+      expect(hashes(papers.order())).toEqual([suggested, decision, found]);
+    }
   });
 
   it('beside a file of 0.1: after what its writer had read of it, whatever the clocks say', () => {

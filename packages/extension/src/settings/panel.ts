@@ -20,6 +20,7 @@ import {
   projectRenderDir,
   projectState,
   readEvents,
+  readTidyReport,
   rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
@@ -108,6 +109,25 @@ async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
   }
 }
 
+/**
+ * Saving by itself in the desktop app: the command that says how the person has it, which VS Code
+ * does not have, the one that sets it, and the setting it is kept in.
+ */
+const APP_SAVING = 'palimtex.app.saving';
+const APP_SET_SAVING = 'palimtex.app.setSaving';
+const SAVING_SETTING = 'palimtex.app.saving';
+/** The most minutes the app takes. */
+const MOST_MINUTES = 60;
+
+async function savingInApp(): Promise<SettingsState['saving']> {
+  try {
+    const saving = await vscode.commands.executeCommand<SettingsState['saving']>(APP_SAVING);
+    return typeof saving?.on === 'boolean' ? saving : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const openPanels = new Map<string, vscode.WebviewPanel>();
 /** Brings a section of an open Settings page into view. */
 const goTos = new Map<string, (section: SettingsSection) => void>();
@@ -172,6 +192,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
   const doubt = rulesInDoubt(projectRoot);
+  const tidied = readTidyReport(projectRoot);
   return {
     projectName: path.basename(projectRoot),
     documents: [...choices].map(([rel, choice]) => ({
@@ -183,6 +204,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       ...(choice.role === 'none' && choice.note ? { note: choice.note } : {}),
     })),
     renderDir: projectRenderDir(projectRoot),
+    ...(tidied ? { tidiedAt: tidied.at } : {}),
     ...(inApp() ? { notesFolder: config.notesDir ?? '' } : {}),
     archive: {
       recentBuilds: retention.recentBuilds,
@@ -219,7 +241,12 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   };
 }
 
-function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+/** The Settings bundle's page: PalimTeX Settings, or the one after tidying (`tidied-page.ts`). */
+export function settingsPageHtml(
+  webview: vscode.Webview,
+  extensionUri: vscode.Uri,
+  title: 'PalimTeX Settings' | 'What Tidying Moved',
+): string {
   const nonce = randomUUID().replace(/-/g, '');
   const script = webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, 'dist', 'webview-settings.js'),
@@ -234,10 +261,10 @@ function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${style.toString()}" />
-  <title>PalimTeX Settings</title>
+  <title>${title}</title>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app" data-page="${title === 'PalimTeX Settings' ? 'settings' : 'tidied'}"></div>
   <script nonce="${nonce}" src="${script.toString()}"></script>
 </body>
 </html>`;
@@ -288,12 +315,13 @@ export function openSettingsPanel(
     },
   );
   openPanels.set(projectRoot, panel);
-  panel.webview.html = buildHtml(panel.webview, deps.extensionUri);
+  panel.webview.html = settingsPageHtml(panel.webview, deps.extensionUri, 'PalimTeX Settings');
 
   let error: string | undefined;
   let notice: string | undefined;
   let tex: SettingsState['tex'];
   let sideTabs: SettingsState['sideTabs'];
+  let saving: SettingsState['saving'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
   /** Asked for before the page had anything to show. */
@@ -342,6 +370,7 @@ export function openSettingsPanel(
         archive: { ...archive, ...counts },
         ...(tex ? { tex } : {}),
         ...(sideTabs ? { sideTabs } : {}),
+        ...(saving ? { saving } : {}),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
@@ -530,6 +559,9 @@ export function openSettingsPanel(
         }
         return;
       }
+      case 'settings.showTidied':
+        await vscode.commands.executeCommand('palimtex.showTidied', vscode.Uri.file(projectRoot));
+        return;
       case 'settings.notesFolder':
         updateNotesDir(projectRoot, msg.folder);
         return;
@@ -561,6 +593,16 @@ export function openSettingsPanel(
         } finally {
           sideTabs = await sideTabsInApp();
         }
+        return;
+      }
+      case 'settings.saving': {
+        const { on, minutes } = msg.saving;
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > MOST_MINUTES) {
+          error = `The minutes must be a whole number from 1 to ${MOST_MINUTES}.`;
+          return;
+        }
+        await vscode.commands.executeCommand(APP_SET_SAVING, { on, minutes });
+        saving = await savingInApp();
         return;
       }
       case 'settings.openVsCodeSettings':
@@ -596,10 +638,15 @@ export function openSettingsPanel(
     sideTabs = await sideTabsInApp();
     if (sideTabs) await show();
   };
+  const showSaving = async () => {
+    saving = await savingInApp();
+    if (saving) await show();
+  };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('palimtex')) void show();
     // Also changed by a right click on the tabs.
     if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
+    if (event.affectsConfiguration(SAVING_SETTING)) void showSaving();
   });
   refreshers.set(projectRoot, () => {
     archiveChanged();
@@ -612,6 +659,7 @@ export function openSettingsPanel(
     if (recount && panel.visible) void countNow();
   });
   void showSideTabs();
+  void showSaving();
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();

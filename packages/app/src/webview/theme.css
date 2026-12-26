@@ -1070,6 +1070,11 @@ body :is(.ptx-pdf-change-words, .ptx-sb-change) ins {
   color: var(--text-2);
 }
 
+/* As wide as PDF View's: Ask is in the row of its buttons too. */
+body .palimtex-popover {
+  width: 368px;
+}
+
 /* The comment box: your words, then one row of what else the selection is for. */
 body .ptx-pdf-popover {
   width: 368px;

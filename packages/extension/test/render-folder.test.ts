@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
   type PdfBuildRecord,
+  type TidyReport,
+  applyProjectLayout,
   captureSourceSnapshot,
   createComment,
   getPendingRenderFolderMove,
@@ -27,6 +29,8 @@ const ui = vi.hoisted(() => ({
   output: [] as string[],
   settings: {} as Record<string, string>,
   workspaceRoot: '',
+  /** Each page of what tidying moved that was opened (KF D129). */
+  tidied: [] as Array<{ root: string; report: TidyReport }>,
 }));
 
 vi.mock('vscode', () => {
@@ -68,6 +72,11 @@ vi.mock('vscode', () => {
         show: () => undefined,
         dispose: () => undefined,
       }),
+    },
+    commands: {
+      executeCommand: async (command: string, project: { fsPath: string }, report: TidyReport) => {
+        if (command === 'palimtex.showTidied') ui.tidied.push({ root: project.fsPath, report });
+      },
     },
     Uri: { file: fileUri },
     ProgressLocation: { Notification: 15 },
@@ -185,6 +194,7 @@ beforeEach(() => {
   ui.messages.length = 0;
   ui.output.length = 0;
   ui.settings = {};
+  ui.tidied.length = 0;
 });
 
 afterEach(() => {
@@ -234,7 +244,7 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
     fs.copyFileSync(currentCopy(root), path.join(olderFolder(root), 'main.pdf'));
     ui.messages.length = 0;
     await new LayoutTidier({ actor: () => ACTOR }).touch(root);
-    expect(ui.messages.filter((m) => m.items)).toEqual([]);
+    expect(ui.messages.flatMap((m) => m.items ?? [])).toEqual(['Show What Moved']);
     expect(fs.existsSync(olderFolder(root))).toBe(false);
   });
 
@@ -340,6 +350,118 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
     const root = makeProject(false);
     ui.settings.renderOutputDir = 'palimtex/rendered';
     expect(resolveProjectRenderFolder(root)).toBe(path.join(root, 'rendered_pdfs'));
+  });
+});
+
+describe('KF-D129 tidying does not say where the files went', () => {
+  const older = 'palimtex/rendered/archive/2026-11-29/main_090000.pdf';
+  const notice = () => ui.messages.filter(({ text }) => text.startsWith('PalimTeX tidied'));
+
+  it('original: tidied without asking, the notice has a button that opens the page of what was moved', async () => {
+    const { root, build } = olderShape();
+    updateLayoutSettings(root, { tidy: 'auto' });
+    ui.answers.push('Show What Moved');
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(notice()).toMatchObject([{ items: ['Show What Moved'] }]);
+    await vi.waitFor(() => expect(ui.tidied).toHaveLength(1));
+    expect(ui.tidied[0]).toMatchObject({
+      root,
+      report: {
+        moved: [
+          {
+            from: older,
+            to: `palimtex/build/archive/2026-11-29/${build.buildId}/manuscript.pdf`,
+            what: 'stored-pdf',
+          },
+        ],
+      },
+    });
+  });
+
+  it('v8: tidied without asking, the page does not open by itself; asked for, it opens at once', async () => {
+    const unasked = olderShape().root;
+    updateLayoutSettings(unasked, { tidy: 'auto' });
+    await new LayoutTidier({ actor: () => ACTOR }).touch(unasked);
+    expect(notice()).toHaveLength(1);
+    expect(ui.tidied).toEqual([]);
+
+    const command = olderShape().root;
+    ui.answers.push('Tidy');
+    await tidyProjectFolders(command, ACTOR);
+    const question = olderShape().root;
+    ui.answers.length = 0;
+    ui.answers.push('Tidy');
+    await new LayoutTidier({ actor: () => ACTOR }).touch(question);
+    expect(ui.tidied.map(({ root }) => root)).toEqual([command, question]);
+    expect(
+      notice()
+        .slice(1)
+        .flatMap(({ items }) => items ?? []),
+    ).toEqual([]);
+  });
+
+  it('v9: an interrupted tidying that is continued shows the page too', async () => {
+    const { root } = olderShape();
+    const stop = () => {
+      throw new Error('stopped');
+    };
+    expect(() => applyProjectLayout(root, ACTOR, { hooks: { onStep: stop } })).toThrow('stopped');
+    ui.answers.push('Continue');
+    await offerPendingRenderMove(root, ACTOR);
+    expect(ui.tidied).toMatchObject([{ root, report: { moved: [{ from: older }] } }]);
+  });
+
+  it('v21: when it stops half way, the message has the button for what was moved until then', async () => {
+    const { root } = olderShape();
+    // A file has the name of the folder the current PDFs go to.
+    fs.writeFileSync(path.join(root, 'rendered_pdfs'), 'a list of PDFs\n');
+    ui.answers.push('Tidy', 'Show What Moved');
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(false);
+    expect(ui.messages.at(-1)).toMatchObject({ level: 'error', items: ['Show What Moved'] });
+    await vi.waitFor(() =>
+      expect(ui.tidied).toMatchObject([{ report: { moved: [{ from: older }] } }]),
+    );
+
+    // Stopped by a copy that cannot be deleted, what went before it is on the page as well.
+    const stopped = olderShape();
+    const locked = path.join(stopped.root, 'rendered_supplementary');
+    fs.mkdirSync(locked);
+    fs.copyFileSync(path.join(stopped.root, older), path.join(locked, 'main.pdf'));
+    fs.chmodSync(locked, 0o555);
+    ui.answers.length = 0;
+    ui.answers.push('Tidy', 'Show What Moved');
+    try {
+      expect(await tidyProjectFolders(stopped.root, ACTOR)).toBe(false);
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+    expect(ui.messages.at(-1)).toMatchObject({ level: 'error', items: ['Show What Moved'] });
+    await vi.waitFor(() =>
+      expect(ui.tidied[1]).toMatchObject({
+        root: stopped.root,
+        report: { moved: [{ from: older }] },
+      }),
+    );
+    ui.tidied.pop();
+
+    // One that stops before anything was moved has nothing to show, and does not offer the last one.
+    const other = olderShape();
+    const last = path.join(other.root, 'palimtex', 'state', 'last-tidying.json');
+    fs.writeFileSync(last, JSON.stringify(ui.tidied[0]!.report));
+    const place = `palimtex/build/archive/2026-11-29/${other.build.buildId}/manuscript.pdf`;
+    fs.writeFileSync(path.join(other.root, place), 'another file in its place\n');
+    ui.answers.push('Tidy');
+    expect(await tidyProjectFolders(other.root, ACTOR)).toBe(false);
+    expect(ui.messages.at(-1)!.text).toContain('could not tidy');
+    expect(ui.messages.at(-1)!.items).toBeUndefined();
+    expect(ui.tidied).toHaveLength(1);
+  });
+
+  it('v10: folders that have the shape already open no page and change no report', async () => {
+    const root = makeProject();
+    renderCanonical(root, '2026-11-29T09:00:00.000Z');
+    await tidyProjectFolders(root, ACTOR);
+    expect(ui.tidied).toEqual([]);
   });
 });
 

@@ -6,7 +6,9 @@ import { hashStart, markedHash } from './seen.js';
  * be wrong for a while, so an entry's time alone does not say what came first.
  *
  * Entries with a step (`step`: one more than the highest their writer had read) are ordered by it,
- * then by their file and their number there. No clock has a part in that.
+ * then by their file and their number there; of two with one step, neither writer had read the
+ * other's, and what somebody did comes before what PalimTeX found by itself, such as that a
+ * suggestion's words are gone. No clock has a part in that.
  *
  * The files of earlier versions have no steps:
  *
@@ -206,6 +208,7 @@ function byStep(entries: PalimtexEvent[]): PalimtexEvent[] {
   return entries.sort(
     (a, b) =>
       a.step! - b.step! ||
+      Number(a.actor.kind === 'system') - Number(b.actor.kind === 'system') ||
       compare(a.streamId ?? '', b.streamId ?? '') ||
       a.seq - b.seq ||
       compare(a.hash, b.hash),

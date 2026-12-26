@@ -7,11 +7,13 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type {
-  AgentConversationDto,
-  AgentItem,
-  AgentRequestRef,
-  AgentWaiting,
+import {
+  messageLine,
+  type AgentConversationDto,
+  type AgentItem,
+  type AgentPassage,
+  type AgentRequestRef,
+  type AgentWaiting,
 } from '../shared/agent.js';
 
 const TITLE_LENGTH = 60;
@@ -27,14 +29,14 @@ export type AboutRequest = (request: AgentRequestRef) => string | undefined;
 
 /** A conversation is called by its first message; by what was sent, not its number (KF D101). */
 function shortTitle(
-  { text, request }: { text: string; request?: AgentRequestRef },
+  { text, request, passage }: { text: string; request?: AgentRequestRef; passage?: AgentPassage },
   aboutRequest: AboutRequest,
 ): string {
   const about = request && aboutRequest(request);
   if (request && !about) {
     return `${request.id}, ${request.items} item${request.items === 1 ? '' : 's'}`;
   }
-  const title = (about ?? text).replace(/\s+/g, ' ').trim();
+  const title = (about ?? messageLine(text, passage)).replace(/\s+/g, ' ').trim();
   return title.length > TITLE_LENGTH ? `${title.slice(0, TITLE_LENGTH - 1)}…` : title;
 }
 

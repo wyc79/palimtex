@@ -484,6 +484,22 @@
         },
       );
 
+      scenario('Ask v5: VS Code’s box offers no Ask: it has no Agent tab', async () => {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let words = walker.nextNode();
+        while (!words.data.includes('stayed open')) words = walker.nextNode();
+        const at = words.data.indexOf('stayed open');
+        editor.focus();
+        getSelection().setBaseAndExtent(words, at, words, at);
+        await wait(60);
+        getSelection().setBaseAndExtent(words, at, words, at + 'stayed open'.length);
+        await wait(200);
+        const buttons = [...document.querySelectorAll('.palimtex-popover button')];
+        const labels = buttons.filter((b) => b.offsetHeight > 0).map((b) => b.textContent);
+        check(labels.includes('Save Comment'), `no box: ${labels}`);
+        check(!buttons.some((b) => b.textContent === 'Ask'), `Ask among ${labels}`);
+      });
+
       await finish();
     </script>
   </body>

@@ -23,6 +23,8 @@ interface Progress {
 export class Notifications {
   private readonly container: HTMLDivElement;
   private readonly progresses = new Map<string, Progress>();
+  /** How to take away what is said of a file's unsaved text, by its path. */
+  private readonly unsaved = new Map<string, Set<() => void>>();
 
   constructor(parent: HTMLElement) {
     this.container = h('div', { class: 'notifications', role: 'log', 'aria-live': 'polite' });
@@ -41,8 +43,12 @@ export class Notifications {
         settled = true;
         toast.classList.add('leaving');
         setTimeout(() => toast.remove(), 150);
+        about?.delete(close);
         resolve(value);
       };
+      const close = () => finish(undefined);
+      const about = params.unsaved && this.about(params.unsaved.path);
+      about?.add(close);
       const buttons = params.items.map((item, index) =>
         h(
           'button',
@@ -72,6 +78,17 @@ export class Notifications {
         setTimeout(() => finish(undefined), AUTO_HIDE_MS);
       }
     });
+  }
+
+  /** Nothing in this file is unsaved any more. */
+  saved(path: string): void {
+    for (const close of [...(this.unsaved.get(path) ?? [])]) close();
+  }
+
+  private about(path: string): Set<() => void> {
+    const closes = this.unsaved.get(path) ?? new Set();
+    this.unsaved.set(path, closes);
+    return closes;
   }
 
   info(message: string): void {

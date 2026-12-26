@@ -17,7 +17,7 @@ import {
   errorMessage,
   formatBytes,
 } from '@palimtex/core';
-import { tidyProjectFolders } from './layout-tidy.js';
+import { showTidied, tidyProjectFolders } from './layout-tidy.js';
 
 const offeredPendingMoves = new Set<string>();
 
@@ -71,6 +71,10 @@ export async function offerPendingRenderMove(
           : // Only the tidying that was interrupted: nothing was said of folders to merge.
             applyProjectLayout(projectRoot, actor, { mergeInnerFolders: false }),
       );
+      if ('report' in result && result.report) {
+        showTidied(projectRoot, result.report);
+        return;
+      }
       void vscode.window.showInformationMessage(
         `PalimTeX finished: ${pending.toRenderDir}.${'relocatedBuildIds' in result ? ` ${describeResult(result)}` : ''}`,
       );

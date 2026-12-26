@@ -1,7 +1,7 @@
 /**
  * What the page does about a file being saved: which ones are, so that nothing showing one closes
- * before it is over; what is said when that takes long; and the question when another program
- * changed the file too. No DOM, tested.
+ * before it is over; what is said when that takes long; the question when another program changed
+ * the file too; and when the person goes somewhere else, for saving by itself. No DOM, tested.
  */
 import { listed } from '../shared/agent.js';
 import type { MessageBoxParams, WhoseText } from '../shared/protocol.js';
@@ -66,6 +66,15 @@ export class FilesBeingSaved {
     for (const key of [...this.files.keys()]) this.over(key);
   }
 
+  /** Being saved from here on, though the host has not said so yet; over when it does, or `work` is. */
+  async markUntil(key: string, work: Promise<unknown>): Promise<void> {
+    if (this.has(key)) return;
+    this.mark(key, true);
+    const file = this.files.get(key);
+    await work.catch(() => undefined);
+    if (this.files.get(key) === file) this.over(key);
+  }
+
   /** Whether this file is being saved, or any. */
   has(key?: string): boolean {
     return key ? this.files.has(key) : this.files.size > 0;
@@ -113,6 +122,8 @@ export class HeldWindow {
   private asked: 'not yet' | 'now' | 'kept' = 'not yet';
   /** The saves the person closes the window without waiting for. */
   private readonly givenUp = new Set<object>();
+  /** What is unsaved was tried to be saved by itself, for this closing. */
+  private isTried = false;
   private patience: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -120,16 +131,28 @@ export class HeldWindow {
     /** Whether to close it all the same. */
     private readonly ask: (names: string[]) => Promise<boolean>,
     private readonly close: () => void,
+    /** Save these files by itself; undefined where that is off. */
+    private readonly saveFirst: (unsaved: string[]) => Promise<unknown> | undefined = () =>
+      undefined,
   ) {}
 
   /**
    * The window is closing, with unsaved changes in these files: it closes, or `waits` until they
    * are saved and closes by itself, or the person is `asked` about them. Then it may stay open, and
-   * nothing is given up any more.
+   * nothing is given up any more. Where files are saved by themselves, they are asked only about
+   * those that could not be.
    */
   closing(unsaved: readonly string[]): 'closes' | 'waits' | 'asks' {
     if (this.holds()) return 'waits';
-    if (unsaved.every((key) => this.isGivenUp(key))) return 'closes';
+    const left = unsaved.filter((key) => !this.isGivenUp(key));
+    if (left.length === 0) return 'closes';
+    const saving = this.isTried ? undefined : this.saveFirst(left);
+    this.isTried = saving !== undefined;
+    if (saving) {
+      for (const key of left) void this.files.markUntil(key, saving);
+      this.holds();
+      return 'waits';
+    }
     this.givenUp.clear();
     return 'asks';
   }
@@ -187,6 +210,19 @@ export class HeldWindow {
     this.waits = false;
     this.close();
   }
+}
+
+/**
+ * The person goes somewhere else in this page or leaves it: a click, another part, another window.
+ * No key counts, but one that takes them to another part.
+ */
+export function onMovedOn(
+  page: Pick<Window, 'addEventListener'> & { document: Pick<Document, 'addEventListener'> },
+  movedOn: () => void,
+): void {
+  page.document.addEventListener('mousedown', movedOn, true);
+  page.document.addEventListener('focusin', movedOn);
+  page.addEventListener('blur', movedOn);
 }
 
 /** Ask whether to close a window whose files are still being saved. */

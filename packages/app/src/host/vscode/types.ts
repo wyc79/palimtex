@@ -69,14 +69,16 @@ export class EventEmitter<T> {
     return disposable;
   };
 
-  fire(event: T): void {
-    for (const listener of [...this.listeners]) {
+  /** What each listener gives back: a promise from one that is not done with the event yet. */
+  fire(event: T): unknown[] {
+    return [...this.listeners].map((listener) => {
       try {
-        listener(event);
+        return listener(event);
       } catch (error) {
         console.error('[palimtex-app] event listener failed', error);
+        return undefined;
       }
-    }
+    });
   }
 
   dispose(): void {

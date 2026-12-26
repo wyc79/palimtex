@@ -148,6 +148,13 @@ export {
   type ProjectLayoutResult,
 } from './project-layout.js';
 export {
+  readTidyReport,
+  type TidiedDeletion,
+  type TidiedLeft,
+  type TidiedMove,
+  type TidyReport,
+} from './tidy-report.js';
+export {
   cancelRenderFolderMove,
   getPendingRenderFolderMove,
   latestRenderedCopyRelPath,
