@@ -1347,6 +1347,36 @@ describe('the extension on the app layer', () => {
       await services.documents.revert(doc);
     }, 60_000);
 
+    it('KF-D135 v25: words typed just now, a percent sign among them, selected before they were in the text', async () => {
+      const name = 'just-typed.tex';
+      const { send, doc, shown, comment, shownOn, sync, status } = await typedIn(name);
+      const insert = makeOp(
+        shown,
+        name,
+        shown.indexOf('.'),
+        shown.indexOf('.'),
+        ' 50\\%',
+        'insert',
+      );
+      const typed = applyOps(shown, [insert]);
+      send({ type: 'edit.applyOps', ops: [insert], editId: 1 });
+      // Selected in the text the view drew with them, which the file has not had yet.
+      const words = 'noon 50\\%';
+      const from = typed.indexOf(words);
+      const { id, answer } = await comment(from, words, { baseSha256: sha256(typed) });
+      expect(answer.error).toBeUndefined();
+      expect(await shownOn(id!)).toEqual([from, words]);
+      const sign = makeOp(typed, name, from + 5, from + words.length, 'sharp', 'replace');
+      const reply = await sync({ action: 'propose', revisions: [{ sourceOps: [sign] }] });
+      expect([reply.refused, reply.created.length]).toEqual([undefined, 1]);
+      expect([read(name), doc.getText()]).toEqual([START, typed]);
+      await services.documents.save(doc);
+      const { revisionId } = reply.created[0]!;
+      expect(status(revisionId)).toBe('pending');
+      acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [revisionId]);
+      expect(read(name)).toBe(START.replace('noon', 'noon sharp'));
+    }, 60_000);
+
     it('KF-D135 v8: words that are other ones by then: said in words, no comment, and the box keeps its text', async () => {
       const name = 'gone.tex';
       const { doc, shown, comment, edit } = await typedIn(name);

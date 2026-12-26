@@ -7,7 +7,7 @@
 import { opsAfter } from '/core/source/edit-history.js';
 import { applyOps, makeOp } from '/core/source/ops.js';
 
-const { check, clearPosted, composeWord, posted, pressKey, typeKeys, wait } = window;
+const { button, check, clearPosted, composeWord, posted, pressKey, typeKeys, wait } = window;
 
 export const FILE = 'kettle.tex';
 export const START = [
@@ -16,11 +16,19 @@ export const START = [
   'Every station was timed \\emph{twice} by the same person.',
   '',
 ].join('\n');
-export const host = { text: '', delay: 20, refuse: false, refused: 0, editId: undefined };
+export const host = {
+  ...{ text: '', delay: 20, refuse: false, refused: 0, editId: undefined },
+  /** The open comments and the suggestions, where they are in a text. */
+  comments: () => [],
+  revisions: () => [],
+};
 
 /** The texts the view had, and those its edits made, by their hash: an edit says which it is on. */
 const texts = new Map();
-const keep = (text) => texts.set(makeOp(text, FILE, 0, 0, '', 'insert').baseSha256, text);
+const hashOf = (text) => makeOp(text, FILE, 0, 0, '', 'insert').baseSha256;
+const keep = (text) => texts.set(hashOf(text), text);
+/** The text with this hash, which a message says its places are in. */
+export const textWith = (hash) => texts.get(hash);
 
 export const load = () => {
   keep(host.text);
@@ -29,12 +37,12 @@ export const load = () => {
       type: 'document.load',
       relPath: FILE,
       text: host.text,
-      baseSha256: String(host.text.length),
-      mode: 'editing',
+      baseSha256: hashOf(host.text),
+      mode: posted('mode.changed').at(-1)?.mode ?? 'editing',
       viewMode: 'redline',
       outline: [],
-      comments: [],
-      revisions: [],
+      comments: host.comments(host.text),
+      revisions: host.revisions(host.text),
       latexIndex: {
         bibEntries: [
           {
@@ -114,9 +122,8 @@ export const open = async (text = START) => {
   await settled();
   clearPosted();
   read = 0;
-  host.refuse = false;
-  host.refused = 0;
-  host.delay = 20;
+  Object.assign(host, { refuse: false, refused: 0, delay: 20 });
+  Object.assign(host, { comments: () => [], revisions: () => [] });
   // Another file first: what was done to the last one is not this one's.
   host.text = 'Nothing yet.\n';
   load();
@@ -222,4 +229,25 @@ export const blocks = () => [...editor().children].map((block) => block.textCont
 export const clickBlock = async (n) => {
   const box = editor().children[n].getBoundingClientRect();
   await click(box.left + 1, box.top + box.height / 2);
+};
+
+// --- For the pages about a comment made on what was just typed (KF D135, D138).
+
+/** The box that opens on selected words. */
+export const popover = () => document.querySelector('.palimtex-popover');
+export const box = () => popover().querySelector('textarea');
+export const isShown = () => getComputedStyle(popover()).display !== 'none';
+export const write = (words) => {
+  box().focus();
+  document.execCommand('insertText', false, words);
+};
+/** Save what is in the box: the words it says it is on, in the text it says they are in. */
+export const saveComment = async () => {
+  (button(popover(), 'Save Comment') ?? button(popover(), 'Save To-do')).click();
+  const { requestId, from, to, baseSha256, todo } = posted('comment.create').at(-1);
+  window.postMessage({ type: 'comment.saved', requestId }, '*');
+  await settled();
+  const text = textWith(baseSha256);
+  check(text !== undefined, 'on a text nobody had');
+  return { from, words: text.slice(from, to), text, isTodo: Boolean(todo) };
 };

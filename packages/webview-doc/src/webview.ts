@@ -1616,11 +1616,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   }
 
   /**
-   * This file's text is another now: what the box is about and this file's drafts go with their
-   * words, each with its own copy of them where the same words are there twice (KF D135).
+   * This file's text is another now: what the box is about, this file's drafts, and the comments
+   * and suggestions on it go with their words, each with its own copy of them where the same words
+   * are there twice (KF D135, D138). The host says where the last two are with the text it sends.
    */
   function setSource(next: string): void {
-    if (next !== currentSource && (docDrafts.length > 0 || currentSelection)) {
+    if (next !== currentSource) {
       const changes = textChanges(currentSource, next);
       const carried = <A extends SourceDraftAnchor>(anchor: A): A =>
         anchor.relPath === currentRelPath
@@ -1636,6 +1637,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
       docBoxAnchor &&= carried(docBoxAnchor);
       currentSelection &&= carried(currentSelection);
       if (docDrafts.some((draft, i) => draft !== before[i])) storeDocDrafts();
+      const placed = (at: { relPath?: string; from?: number; to?: number }) => {
+        const { relPath = '', from = 0, to = from } = at;
+        const { from: start, to: end } = carried({ relPath, from, to, exactText: '' });
+        return { from: start, to: end };
+      };
+      currentComments = currentComments.map((comment) => {
+        const { anchor } = comment;
+        const span = anchorSpan(anchor);
+        if (span.relPath !== currentRelPath || span.from === undefined) return comment;
+        return {
+          ...comment,
+          anchor: { ...anchor, current: { ...anchor.current, ...placed(span) } },
+        };
+      });
+      currentRevisions = currentRevisions.map((rev) => ({
+        ...rev,
+        sourceOps: rev.sourceOps.map((op) => ({ ...op, ...placed(op) })),
+      }));
     }
     currentSource = next;
   }
@@ -3078,10 +3097,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const updatePopoverFromSelection = (editorView: EditorView) => {
-    const sel = editorView.state.selection;
+    let sel = editorView.state.selection;
     if (sel.empty || ime.composing || editorView.composing || !currentRelPath) {
       if (!keepsTypedBox()) hidePopover();
       return;
+    }
+    // Words typed just now have a place only in the text as it was sent (KF D135).
+    const isAllSent = currentMode === 'editing' && composedIn === null;
+    if (isAllSent && sentText !== null && sentText !== currentSource) {
+      drawSentText([], true);
+      sel = editorView.state.selection;
     }
     const resolved = resolveSelectionToSourceRange(
       currentProj,
@@ -3805,9 +3830,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
         else if (theirs.length > 0) editHistory = editHistory.follow(theirs);
         sentText = null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
+        const wordsBefore = currentSelection?.exactText;
         if (sameFile) setSource(msg.text);
         const openBefore =
           keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
+        // An empty box stays as well while its words do: a save sends the text again (KF D135).
+        const isEmptyBox = sameFile && docBoxShown() && !savingComment && !openBefore;
+        const stillOn =
+          isEmptyBox && currentSelection?.exactText === wordsBefore ? currentSelection : null;
         const wasSuggesting = currentMode === 'suggesting';
         currentRelPath = msg.relPath;
         currentSource = msg.text;
@@ -3857,7 +3887,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
           makeEdit(typedAfter, true);
           drawSentText(typedAfter);
         }
-        hidePopover();
+        if (stillOn && stillOn.from < stillOn.to) {
+          const place = `[${stillOn.from}:${stillOn.to}]`;
+          popPreview.textContent = popPreview.textContent.replace(/\[\d+:\d+\]/, place);
+        } else hidePopover();
         placeDocDrafts(openBefore, sameFile);
       } else if (msg.type === 'drafts.load') {
         // Drafts sent with saves the host has recorded go, also those this view kept in its

@@ -131,6 +131,14 @@ describe('whose each word of a suggestion is, edit after edit (KF D132)', () => 
     );
   });
 
+  it('a percent sign is one sign, never its backslash alone', () => {
+    const agents = first(after('pace', ' by 50\\% more'));
+    const by = (typed: string) => put(then(agents, [after('pace', typed), ana])[0]!);
+    expect(by(' by 50\\$ more')).toBe('[claude] by 50[-claude by ana]\\%[ana]\\$[claude] more');
+    expect(by(' by 50 more')).toBe('[claude] by 50[-claude by ana]\\%[claude] more');
+    expect(by(' by 50\\%\\% more')).toBe('[claude] by 50\\%[ana]\\%[claude] more');
+  });
+
   it('two of an agent’s edits joined by the person’s typing between them', () => {
     const agents = editsAfter([], [edit('slowest', 'longest'), edit('pace', 'speed')], claude);
     const [joined, apart] = editsAfter(

@@ -255,6 +255,8 @@ describe('what counts as how the paper is set', () => {
     ['\\begin{document}', '\\sisetup{round-precision=1}\n\\begin{document}'],
     // A comment says nothing in the paper, and sets nothing either.
     ['% ask the harbour master', '% asked'],
+    // Nor is it one once its percent sign is to be printed.
+    ['% ask the harbour master', '\\% ask the harbour master'],
   ])('not %j to %j', (words, put) => {
     expect(told(words, put)).toBeUndefined();
   });
