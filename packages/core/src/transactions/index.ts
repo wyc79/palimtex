@@ -494,7 +494,7 @@ export function withAcceptLock<T>(root: string, fn: () => T): T {
   return withEventLock(root, fn, { lockName: 'accept.lock' });
 }
 
-const BUSY =
+export const BUSY =
   'Another program is accepting suggestions or writing to the history of this paper, or was cut off while it did. Nothing was changed. Try again in a minute.';
 
 /** `withAcceptLock` for an accept: what keeps it from beginning, in words. */

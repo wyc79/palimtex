@@ -193,6 +193,8 @@ export {
   type InitProjectOptions,
   type InitProjectResult,
   type PalimtexConfig,
+  type DecisionRule,
+  type DelegatedDecisionRule,
   type ProjectErrorCode,
   type ReviewContextSettings,
   type ReviewSettings,
@@ -329,6 +331,15 @@ export {
   type NewCheckpointInput,
   type PendingCheckpointPdf,
 } from './snapshots/checkpoints.js';
+export {
+  KEPT_TEXT_WORDS,
+  keptTextDiff,
+  keptTextName,
+  listKeptTexts,
+  readKeptText,
+  type KeptText,
+  type KeptTextFrom,
+} from './snapshots/kept-texts.js';
 export {
   TextVersionError,
   listTextVersions,
@@ -592,6 +603,7 @@ export {
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
+export { putKeptTextBack, type KeptTextPutBack } from './transactions/put-back.js';
 export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
 export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
 export {

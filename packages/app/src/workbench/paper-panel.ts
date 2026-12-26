@@ -47,6 +47,8 @@ export interface PaperPanelDeps {
   showPlace(relPath: string, place?: PaperSpanDto, view?: PaperView): void;
   openFile(relPath: string): void;
   compareWith(document: string, against?: string): void;
+  /** Read a text kept of one file, by the version that keeps it. */
+  openKeptText(document: string, against: string): void;
   saveVersion(): void;
   revealInOs(relPath: string): void;
   goToFile(): void;
@@ -592,6 +594,15 @@ export class PaperPanel {
   }
 
   private version(document: PaperDocumentDto, version: PaperVersionDto): HTMLElement {
+    if (version.isKeptText) {
+      return this.row({
+        // Its file, whose text it is and when: all of it is read, on more lines than one.
+        label: version.name,
+        title: 'Read this text, see what differs from the file as it is now, or put it back',
+        class: 'kept-text',
+        onclick: () => this.deps.openKeptText(document.path, version.against),
+      });
+    }
     const day = dayLabel(new Date(version.savedAt));
     return this.row({
       label: version.kind === 'checkpoint' ? version.name : day,

@@ -33,7 +33,7 @@ export interface SelectionDto {
 // ---------------------------------------------------------------------------------------------
 // Tabs and editor groups (the workbench owns them; the host keeps a copy for `tabGroups`).
 
-export type TabKind = 'customEditor' | 'webviewPanel' | 'text' | 'picture';
+export type TabKind = 'customEditor' | 'webviewPanel' | 'text' | 'picture' | 'keptText';
 
 export interface TabDto {
   id: string;
@@ -148,6 +148,29 @@ export interface DocUpdatesParams {
   /** Another program gave the file other line endings; the text counts them from here on. */
   eol?: DocAttachResult['eol'];
 }
+
+/** Which kept text: its checkpoint, and a document that lists it (in the folder opened). */
+export interface KeptTextParams {
+  document: string;
+  id: string;
+}
+
+/** A text kept of one file, as it is read (`KeptTextView`). */
+export interface KeptTextDto {
+  /** Its file, in the folder opened. */
+  file: string;
+  /** As it is listed: its file, whose text it is and when. */
+  name: string;
+  /** The text; `whyReadOnly` says what it is. */
+  text: DocAttachResult;
+  /** The file's lines as they are here now, saved or not; none: they cannot be read. */
+  now?: string[];
+  /** Why it cannot be put back, in words for the person. */
+  whyNot?: string;
+}
+
+/** The text a file has, kept now, and the one to put in its place; or why neither. */
+export type KeptBeforePutBack = { before: string[]; after: string[] } | { whyNot: string };
 
 /** Which text a file gets that another program changed under unsaved text here. */
 export type WhoseText =
@@ -377,6 +400,10 @@ export const HostMethods = {
   docSave: 'doc.save',
   /** Save a file as saving by itself does (`{ uri }`); answered with whether it has the text. */
   docSaveByItself: 'doc.saveByItself',
+  /** A text kept of a file, beside the file as it is now (`KeptTextParams`, `KeptTextDto`). */
+  keptText: 'keptText.read',
+  /** Keep the text its file has, before the kept one takes its place (`KeptBeforePutBack`). */
+  keptTextMakeRoom: 'keptText.makeRoom',
   /** One of `AgentCalls`, by name with its arguments. */
   agentCall: 'agent.call',
   // workbench → host notifications

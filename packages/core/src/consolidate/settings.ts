@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type PalimtexConfig, delegatedDecisionRule, retentionSettings } from '../project/index.js';
+import { type PalimtexConfig, readDecisionRule, retentionSettings } from '../project/index.js';
 import type { ProjectRootConfig } from '../project/roots.js';
 import { type SubmissionProfile, submissionProfiles } from '../submission/profiles.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -15,6 +15,8 @@ export interface MergedSettings {
   config: PalimtexConfig;
   /** What changed for the outer project, a line each, for people. */
   changes: string[];
+  /** Agents may decide nothing any more, and no person chose that for the inner folder either. */
+  turnedOffUnasked?: true;
 }
 
 export function mergeSettings(
@@ -35,19 +37,21 @@ export function mergeSettings(
 
   addDocuments(config, inner, folder, outerRoot, changes);
   keepAsMuch(config, inner, folder, outerRoot, changes);
-  const rule = delegatedDecisionRule(path.join(outerRoot, folder));
+  const { rule, byPalimtex } = readDecisionRule(path.join(outerRoot, folder));
+  let turnedOffUnasked = false;
   if (rule !== 'allowed' && outer.review?.delegatedDecisions !== 'off') {
     config.review = { ...outer.review, delegatedDecisions: 'off' };
+    turnedOffUnasked = rule !== 'off' || byPalimtex !== undefined;
     changes.push(
       `Agents may not accept or reject in this project any more, ${
-        rule === 'off'
+        !turnedOffUnasked
           ? `as it was set for ${folder}/`
           : `as the settings of ${folder}/ do not tell whether they may there`
       }.`,
     );
   }
   addProfiles(config, inner, folder, changes);
-  return { config, changes };
+  return { config, changes, ...(turnedOffUnasked ? { turnedOffUnasked } : {}) };
 }
 
 function addDocuments(

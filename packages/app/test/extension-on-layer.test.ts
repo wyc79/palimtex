@@ -9,6 +9,8 @@ import {
   anchorSpan,
   applyOps,
   createComment,
+  keepFileText,
+  keptTextName,
   makeOp,
   proposeRevisions,
   readCurrentState,
@@ -20,7 +22,14 @@ import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
-import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
+import {
+  ConfigurationTarget,
+  Position,
+  Range,
+  Uri,
+  WorkspaceEdit,
+  uriToDto,
+} from '../src/host/vscode/types.js';
 import {
   PASSAGE_QUESTIONS,
   type AgentCalls,
@@ -857,6 +866,49 @@ describe('the extension on the app layer', () => {
     fs.rmSync(project);
     await vi.waitFor(() => expect(inPaper()).toBeUndefined(), 10_000);
   }, 30_000);
+
+  it('a kept text chosen from the versions to compare with opens as text in the app', async () => {
+    const kept = await keepFileText(
+      folder,
+      { kind: 'system', name: 'palimtex' },
+      {
+        file: path.join(folder, 'references.bib'),
+        data: Buffer.from('@misc{tea}\n'),
+        name: keptTextName('references.bib', 'other-program', new Date(2026, 10, 20, 9, 5)),
+      },
+    );
+    const main = Uri.file(path.join(folder, 'main.tex'));
+    const launch = 'palimtex.agentLaunch';
+    await services.configuration.update(launch, 'app', ConfigurationTarget.Global);
+    const from = notes.length;
+    try {
+      const chosen = services.commands.execute('palimtex.redlineAgainst', main);
+      const [quickPick, at] = await vi.waitFor(() => {
+        const shown = notes
+          .slice(from)
+          .filter((n) => n.method === WorkbenchMethods.quickInputShow)
+          .map((n) => n.params as { id: string; items: { label: string }[] })
+          .at(-1);
+        const index = shown?.items.findIndex(({ label }) => label === kept!.name) ?? -1;
+        expect(index).toBeGreaterThanOrEqual(0);
+        return [shown!.id, index] as const;
+      });
+      workbench.notify(HostMethods.quickInputEvent, {
+        ...{ id: quickPick, type: 'accept', value: '', selected: [at] },
+      });
+      await chosen;
+    } finally {
+      await services.configuration.update(launch, undefined, ConfigurationTarget.Global);
+    }
+    const asked = notes
+      .slice(from)
+      .filter((n) => n.method === WorkbenchMethods.executeCommand)
+      .map((n) => n.params)
+      .filter(({ id }) => id === 'palimtex.app.openKeptText');
+    expect(asked).toEqual([
+      { id: 'palimtex.app.openKeptText', args: [{ $uri: uriToDto(main) }, kept!.checkpointId] },
+    ]);
+  });
 
   it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
     await services.commands.execute('palimtex.openSettings');

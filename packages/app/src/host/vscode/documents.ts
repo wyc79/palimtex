@@ -124,7 +124,7 @@ export interface ChangeEvent {
 }
 
 /** A file's text with the line breaks an editor counts, one character each. */
-const inLines = (raw: string): string => raw.replace(/\r\n|\r/g, '\n');
+export const inLines = (raw: string): string => raw.replace(/\r\n|\r/g, '\n');
 
 const editsOf = (changes: readonly ContentChange[]): TextEditDto[] =>
   changes.map(({ rangeOffset, rangeLength, text }) => ({
@@ -191,7 +191,7 @@ function inWords(error: unknown, { fileName }: TextDocumentImpl): unknown {
 }
 
 /** Why a file is only shown, and what the person can do. */
-const onlyShown = (fileName: string): string =>
+export const onlyShown = (fileName: string): string =>
   `${path.basename(fileName)} can only be read here. It is not saved as UTF-8, the form PalimTeX writes: its accented letters show as \uFFFD, and changing it here would damage them. To edit it, save it as UTF-8 in another editor first.` +
   (languageIdFor(fileName) === 'latex'
     ? ' If it has a line like \\usepackage[latin1]{inputenc}, write utf8 there instead of latin1.'

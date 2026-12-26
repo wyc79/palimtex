@@ -43,6 +43,7 @@ import {
   isProposedRevision,
   NotUtf8Error,
   type OtherEncoding,
+  getCheckpoint,
   joinInsertions,
   notUtf8Notice,
   offsetToLineCol,
@@ -129,7 +130,7 @@ import {
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
-import { launchAgentForRequest } from './agent-launch.js';
+import { inApp, launchAgentForRequest } from './agent-launch.js';
 import {
   ViewTexts,
   reconcileExternalTextChange,
@@ -354,6 +355,9 @@ const isAboutLetters = (error: unknown): boolean =>
   );
 
 /** Said when an edit comes too late: its words are other ones now. */
+/** The desktop app's own command: open a text kept of one file (given a document that lists it). */
+const APP_KEPT_TEXT = 'palimtex.app.openKeptText';
+
 const EDITED_MEANWHILE = 'The words this changes were edited meanwhile. Nothing was changed.';
 
 /** One open Document View. */
@@ -2199,7 +2203,14 @@ export function activate(context: vscode.ExtensionContext): void {
           void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
           return;
         }
-        if (chosen) await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
+        if (!chosen) return;
+        // Chosen from the list in the app, a text kept of one file opens as text.
+        if (inApp() && !against && getCheckpoint(targetRoot, chosen.against)?.keptFile) {
+          const document = vscode.Uri.file(path.join(chosen.compileRoot, chosen.rootTex));
+          await vscode.commands.executeCommand(APP_KEPT_TEXT, document, chosen.against);
+          return;
+        }
+        await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
       },
     ),
     // A venue-ready copy of one document: the document of `target` (a file of it; the project
