@@ -11,6 +11,7 @@ import {
   todoTypeLabel,
 } from '@palimtex/core/browser';
 import { extractBalancedCommandArg } from './preview.js';
+import { placesDrawn } from './lit.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
@@ -260,6 +261,30 @@ function todoMarker(pos: number, commentId: string, title: string): Decoration {
     },
     { side: -1, key: `todo-${commentId}`, ignoreSelection: true },
   );
+}
+
+/** What a mark of a comment carries: how it looks, whose it is, and what it says under the mouse. */
+export function commentMark(
+  comment: Comment,
+  isActive: boolean,
+  ...classes: string[]
+): { class: string; 'data-comment-id': string; title: string } {
+  const { commentId, author, body } = comment;
+  const isTodo = isTodoComment(comment);
+  const cls = [
+    ...classes,
+    author.kind === 'agent' ? 'palimtex-comment-agent' : '',
+    isTodo ? 'palimtex-todo-highlight' : '',
+    isActive ? 'palimtex-comment-active' : '',
+  ];
+  const what = isTodo
+    ? `To-do (${todoTypeLabel(comment.todoType)})`
+    : `(${author.kind}: ${author.name})`;
+  return {
+    class: cls.filter(Boolean).join(' '),
+    'data-comment-id': commentId,
+    title: `${commentId} ${what}: ${body}`,
+  };
 }
 
 /** Whether a suggestion's change is drawn in a view: the clean one shows what the Proposed PDF has. */
@@ -563,48 +588,51 @@ export function buildSuggestionDecorations(
       const isAgent = comment.author.kind === 'agent';
       const isActive = comment.commentId === activeCommentId;
       const isTodo = isTodoComment(comment);
-      const title = isTodo
-        ? `${comment.commentId} To-do (${todoTypeLabel(comment.todoType)}): ${comment.body}`
-        : `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`;
+      const mark = (...classes: string[]) => commentMark(comment, isActive, ...classes);
+      const { title } = mark();
       if (!mapped || !mapped.inline || mapped.to <= mapped.from) {
         // A comment on a whole block (a figure, table or equation) outlines that block (#1).
-        for (const block of blockRanges) {
-          if (block.sourceFrom < from - 1 || block.sourceTo > to + 2) continue;
+        const whole = blockRanges.filter(
+          (block) =>
+            block.sourceTo > block.sourceFrom &&
+            block.sourceFrom >= from - 1 &&
+            block.sourceTo <= to + 2,
+        );
+        for (const block of whole) {
           decorations.push(
-            Decoration.node(block.pos, block.end, {
-              class: [
-                'palimtex-comment-highlight',
-                'palimtex-block-commented',
-                isAgent ? 'palimtex-comment-agent' : '',
-                isTodo ? 'palimtex-todo-highlight' : '',
-                isActive ? 'palimtex-comment-active' : '',
-              ]
-                .filter(Boolean)
-                .join(' '),
-              'data-comment-id': comment.commentId,
-              title,
-            }),
+            Decoration.node(
+              block.pos,
+              block.end,
+              mark('palimtex-comment-highlight', 'palimtex-block-commented'),
+            ),
           );
           if (isTodo) decorations.push(todoMarker(block.pos + 1, comment.commentId, title));
         }
+        // On part of others: its words where a block has words. A ring where it draws code, a
+        // picture or a card, until the view has marked the words in there itself (KF D138); the
+        // cells of a table and an equation it always marks.
+        const parts = placesDrawn(doc, proj, { from, to }).places.filter(
+          (place) =>
+            !whole.some((block) => place.from >= block.pos && place.to <= block.end) &&
+            (place.isWords || place.node.attrs.previewKind !== 'math'),
+        );
+        for (const { from: start, to: end, isWords } of parts) {
+          const cls = `palimtex-part-commented${isActive ? ' palimtex-part-active' : ''}`;
+          if (isWords)
+            decorations.push(Decoration.inline(start, end, mark('palimtex-comment-highlight')));
+          // Before the others: a block's ring is first of all the comment's that is on all of it.
+          else decorations.unshift(Decoration.node(start, end, { ...mark(), class: cls }));
+        }
+        const first = whole.length === 0 && parts[0];
+        if (isTodo && first)
+          decorations.push(
+            todoMarker(first.isWords ? first.from : first.from + 1, comment.commentId, title),
+          );
         continue;
       }
 
-      const cls = [
-        'palimtex-comment-highlight',
-        isAgent ? 'palimtex-comment-agent' : '',
-        isTodo ? 'palimtex-todo-highlight' : '',
-        isActive ? 'palimtex-comment-active' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-
       decorations.push(
-        Decoration.inline(mapped.from, mapped.to, {
-          class: cls,
-          'data-comment-id': comment.commentId,
-          title,
-        }),
+        Decoration.inline(mapped.from, mapped.to, mark('palimtex-comment-highlight')),
       );
       if (isTodo) decorations.push(todoMarker(mapped.from, comment.commentId, title));
 

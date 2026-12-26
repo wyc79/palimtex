@@ -38,6 +38,7 @@ import {
   typedChange,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
+import { drawCommentMarks, showsSource } from './comment-marks.js';
 import {
   type CommentDraft,
   type SourceDraftAnchor,
@@ -198,6 +199,8 @@ function wireSelectablePre(
   node: PMNode,
   onSubSelection: (range: SubSelectionRange) => void,
 ): void {
+  const start = Math.max(0, Number(node.attrs.sourceFrom ?? 0));
+  showsSource(pre, start, start + String(node.attrs.rawLatex ?? '').length);
   const handleSelect = () => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
@@ -236,6 +239,22 @@ interface RawBlockExtras {
   goesOnHere: (next: PMNode) => boolean;
   /** What sends the LaTeX typed in an equation's box, for as long as the box is there. */
   unsentLatex: Set<() => void>;
+  /** The block shows its LaTeX now, or its preview again: comments are marked in the one shown. */
+  onShownAnew: () => void;
+}
+
+/** Says on a block which part of the file it is (`drawCommentMarks`). */
+function setPlace(dom: HTMLElement, { attrs }: PMNode): void {
+  dom.dataset.blockFrom = String(attrs.sourceFrom);
+  dom.dataset.blockTo = String(attrs.sourceTo);
+}
+
+/** Says on what shows a caption which part of the file it shows; `latex` as in `showsSource`. */
+function showsCaption(element: HTMLElement, { attrs }: PMNode, latex?: string): void {
+  const caption = extractBalancedCommandArgSpan(String(attrs.rawLatex), 'caption');
+  if (!caption) return;
+  const start = Number(attrs.sourceFrom);
+  showsSource(element, start + caption.innerFrom, start + caption.innerTo, latex);
 }
 
 function hasProjectedInlineCaption(rawBlock: string): boolean {
@@ -310,6 +329,7 @@ function createRawBlockNodeView(
   dom.contentEditable = 'false';
   dom.draggable = false;
   dom.addEventListener('dragstart', (e) => e.preventDefault());
+  setPlace(dom, node);
 
   // 1. Wrapper env begin/end dividers (`abstract`, `quote`, `theorem`, ...) and page breaks
   const wraps = (latexCmd === 'begin' || latexCmd === 'end') && envName !== '';
@@ -378,6 +398,7 @@ function createRawBlockNodeView(
       expanded = !expanded;
       pre.style.display = expanded ? 'block' : 'none';
       toggleBtn.textContent = `${expanded ? '▾' : '▸'} ${titlePrefix} (${lineCount} ${lineCount === 1 ? 'line' : 'lines'})`;
+      extras.onShownAnew();
     });
 
     head.append(toggleBtn, jumpBtn);
@@ -466,7 +487,9 @@ function createRawBlockNodeView(
     if (!captionText || hasProjectedInlineCaption(rawLatex)) return;
     const cap = document.createElement('div');
     cap.className = 'palimtex-caption';
-    renderRichLatexSnippet(cap, expandPreviewMacros(captionText));
+    const drawn = expandPreviewMacros(captionText);
+    renderRichLatexSnippet(cap, drawn);
+    showsCaption(cap, node, drawn === captionText ? drawn : '');
     renderedWrap.appendChild(cap);
   };
 
@@ -831,6 +854,7 @@ function createRawBlockNodeView(
       } else if (!showingRaw && flushMathRaw) {
         flushMathRaw();
       }
+      extras.onShownAnew();
     });
     if (includedRelPath) {
       const openIncludedBtn = document.createElement('button');
@@ -891,6 +915,7 @@ function createFigureCardNodeView(
   let node = drawn;
   const dom = document.createElement('div');
   dom.className = 'palimtex-figure-card';
+  setPlace(dom, node);
   dom.contentEditable = 'false';
   dom.draggable = false;
   dom.addEventListener('dragstart', (e) => e.preventDefault());
@@ -993,6 +1018,7 @@ function createFigureCardNodeView(
     captionInput = document.createElement('textarea');
     captionInput.rows = Math.min(8, Math.max(2, Math.ceil(Math.max(1, captionText.length) / 56)));
     captionInput.value = captionText;
+    showsCaption(captionInput, node);
     grid.append(capLabel, captionInput);
   }
 
@@ -1052,6 +1078,8 @@ function createFigureCardNodeView(
       const moved = node.type.create({ ...node.attrs, blockId, sourceFrom, sourceTo });
       if (!next.sameMarkup(moved)) return false;
       node = next;
+      setPlace(dom, node);
+      if (captionInput) showsCaption(captionInput, node);
       return true;
     },
     destroy: () => window.removeEventListener('palimtex:pending-images', renderProposed),
@@ -2796,6 +2824,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           cell.classList.toggle('palimtex-lit', isLit);
         }
       });
+    drawCommentMarks(editorHost, currentRelPath, openComments, activeCommentId);
   };
 
   /**
@@ -3143,6 +3172,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             },
             goesOnHere: (next) => next === goesOnAs,
             unsentLatex,
+            onShownAnew: () => refreshTableCommentHighlights(),
           },
         ),
     },
@@ -3371,7 +3401,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
   editorHost.addEventListener('click', (e: MouseEvent) => {
     const target = e.target as HTMLElement;
     if (target.closest('.palimtex-comment-handle')) return;
-    const hl = target.closest<HTMLElement>('.palimtex-comment-highlight');
+    const hl = target.closest<HTMLElement>(
+      '.palimtex-comment-highlight, .palimtex-part-commented:not(.palimtex-words-marked)',
+    );
     const clickedId = hl?.dataset.commentId ?? null;
     if (clickedId !== activeCommentId) {
       activeCommentId = clickedId;
@@ -3836,9 +3868,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         let drawn = false;
         if (msg.commentId) {
-          const match = editorHost.querySelector<HTMLElement>(
-            `[data-comment-id="${CSS.escape(msg.commentId)}"]`,
-          );
+          const marks = `[data-comment-id="${CSS.escape(msg.commentId)}"]`;
+          const match =
+            [...editorHost.querySelectorAll<HTMLElement>(`${marks}.palimtex-comment-highlight`)]
+              .filter((mark) => mark.checkVisibility())
+              .at(0) ?? editorHost.querySelector<HTMLElement>(marks);
           if (match) {
             match.scrollIntoView({ behavior: 'smooth', block: 'center' });
             flashInText([match]);
