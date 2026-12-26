@@ -13,14 +13,18 @@ import type {
   AgentRequestItem,
   AgentRequestRecord,
   Comment,
-  CommentReply,
   CommentStatus,
   Revision,
   RevisionBatch,
   SessionRecord,
 } from '../revisions/types.js';
 import { type CommentPicture, picturesIn } from '../revisions/picture-rules.js';
-import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
+import {
+  isActiveRevision,
+  isClosedComment,
+  isSettledRevision,
+  replyIn,
+} from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -649,9 +653,9 @@ function stringsOf(value: unknown): string[] {
 const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
   mergedFrom ? { mergedFrom: mergedFrom as MergedFrom } : {};
 
-/** The pictures of an entry, only as they can be: nothing of one it cannot name. */
-const withPictures = (record: { pictures?: unknown }): { pictures?: CommentPicture[] } =>
-  'pictures' in record ? { pictures: picturesIn(record.pictures) } : {};
+/** The pictures of an entry, only as they can be: nothing of a field that has another shape. */
+const withPictures = ({ pictures }: { pictures?: unknown }): { pictures?: CommentPicture[] } =>
+  pictures === undefined ? {} : { pictures: picturesIn(pictures) };
 
 function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   const batch = state.batches.get(batchId);
@@ -1037,7 +1041,10 @@ const REDUCERS: Record<string, Reducer> = {
     const comment: Comment = {
       ...raw,
       ...(raw.anchor ? { anchor: normalizeLegacyAnchor(raw.anchor) } : {}),
-      replies: [...(raw.replies ?? [])],
+      replies: [...(raw.replies ?? [])].flatMap((value) => {
+        const reply = replyIn(value);
+        return reply ? [{ ...reply, ...withPictures(reply) }] : [];
+      }),
       linkedRevisionIds: [...(raw.linkedRevisionIds ?? [])],
       conflictsWithCommentIds: [...(raw.conflictsWithCommentIds ?? [])],
       ...withPictures(raw),
@@ -1056,7 +1063,7 @@ const REDUCERS: Record<string, Reducer> = {
   },
   'comment.replied': (state, event) => {
     const commentId = event.payload.commentId;
-    const reply = event.payload.reply as CommentReply | undefined;
+    const reply = replyIn(event.payload.reply);
     if (typeof commentId !== 'string' || !reply) return;
     const comment = state.comments.get(commentId);
     if (!comment) return;

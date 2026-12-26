@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { initProject, requestAgent } from '@palimtex/core';
+import { initProject, requestAgent, transact } from '@palimtex/core';
 import { makePng } from '../../core/test/support/images.js';
 
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -123,5 +123,25 @@ describe('pictures in comments', () => {
       message: expect.stringContaining('“photo.jpg” is 12 MB. A picture can have up to 4 MB'),
     });
     expect(palimtex('comments', 'list').data).toEqual(before);
+  });
+
+  it('of an odd shape in the history stop no command', () => {
+    transact(paper, { kind: 'human', name: 'ben' }, (state) => [
+      {
+        type: 'comment.replied',
+        payload: { commentId: [...state.comments.keys()][0], reply: 'x' },
+      },
+    ]);
+    for (const command of [
+      ['comments', 'list'],
+      ['comments', 'list', '--brief'],
+      ['status'],
+      ['verify'],
+    ]) {
+      expect([command.join(' '), palimtex(...command).error]).toEqual([
+        command.join(' '),
+        undefined,
+      ]);
+    }
   });
 });

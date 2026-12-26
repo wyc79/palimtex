@@ -8,10 +8,10 @@ import {
 } from '../events/index.js';
 import { inReadingOrder } from '../events/order.js';
 import { type CommentPicture, picturesIn } from './picture-rules.js';
+import { replyIn } from './status.js';
 import type {
   AgentRequestItem,
   Comment,
-  CommentReply,
   CommentStatus,
   Revision,
   RevisionBatch,
@@ -137,7 +137,7 @@ export function buildCommentThreads(
         ...picturesOf(comment),
       });
     } else if (event.type === 'comment.replied') {
-      const reply = p.reply as CommentReply | undefined;
+      const reply = replyIn(p.reply);
       if (typeof p.commentId !== 'string' || !reply) continue;
       push(p.commentId, {
         ...base,

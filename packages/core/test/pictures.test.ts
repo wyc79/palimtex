@@ -359,6 +359,54 @@ describe('what an entry from elsewhere says of its pictures', () => {
     expect(fs.readdirSync(outside)).toHaveLength(1);
   });
 
+  it('is ignored where it has another shape, and so is a reply that is none', () => {
+    const { commentId } = createComment(paper, ana, { body: 'Whole.', anchor: ON });
+    const made = readCurrentState(paper).comments.get(commentId)!;
+    const reply = (n: number, pictures: unknown) => ({
+      replyId: `REP-${n}`,
+      actor: ben,
+      body: `Reply ${n}`,
+      at: made.createdAt,
+      pictures,
+    });
+    const odd: unknown[] = [null, 7, 'two', {}, [7, null, 'x'], [{ sha256: 7, kind: [] }]];
+    transact(paper, ben, () => [
+      ...['just words', null, 7, ...odd.map((pictures, n) => reply(n, pictures))].map((said) => ({
+        type: 'comment.replied',
+        payload: { commentId, reply: said },
+      })),
+      ...odd.map((pictures, n) => ({
+        type: 'comment.created',
+        payload: {
+          comment: {
+            ...made,
+            commentId: `C9${n}`,
+            pictures,
+            replies: [reply(n, pictures), 'just words', null],
+          },
+        },
+      })),
+      {
+        type: 'agent.requested',
+        payload: { requestId: 'SEND-900', items: [{ commentId }], note: 'Go.', pictures: 'x' },
+      },
+    ]);
+    const state = readCurrentState(paper);
+    const replies = state.comments.get(commentId)!.replies;
+    expect(replies.map(({ body }) => body)).toEqual(odd.map((_, n) => `Reply ${n}`));
+    const entries = [...state.comments.values()].flatMap((c) => [c, ...c.replies]);
+    expect(entries).toHaveLength(7 + 6 + 6);
+    for (const { pictures } of [...entries, ...state.agentRequests.values()]) {
+      expect(pictures).toBeUndefined();
+    }
+    const thread = readCommentThreads(paper).threads.get(commentId)!;
+    expect(thread.flatMap((entry) => (entry.kind === 'reply' ? [entry.body] : []))).toEqual(
+      odd.map((_, n) => `Reply ${n}`),
+    );
+    expect(readUnsentAgentItems(paper).length).toBeGreaterThan(0);
+    expect(() => withPictureFiles(paper, { comments: [...state.comments.values()] })).not.toThrow();
+  });
+
   it('names a picture for people without its folders, or by which it is', () => {
     const plain = { sha256: secret, kind: 'png' as const };
     expect(pictureLabel([{ ...plain, name: 'quay.png' }], 0)).toBe('quay.png');
