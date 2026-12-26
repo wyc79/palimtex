@@ -60,6 +60,8 @@ export interface SettingsState {
   documents: SettingsDocumentRow[];
   /** Project-relative render folder. */
   renderDir: string;
+  /** Where new notes go, '' for none; only in the desktop app, which makes them (KF D134). */
+  notesFolder?: string;
   archive: {
     recentBuilds: number;
     /** One Original PDF per day, for PDFs built before daily text versions (CLI only now). */
@@ -152,6 +154,7 @@ export type SettingsWebviewToHostMessage =
   /** Export Submission Copy… for this project with that profile. */
   | { type: 'settings.exportSubmission'; profile: string }
   | { type: 'settings.changeRenderFolder' }
+  | { type: 'settings.notesFolder'; folder: string }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */

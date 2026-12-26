@@ -47,6 +47,15 @@ export function noteFileName(typed: string): string {
   return name && `${name}.md`;
 }
 
+/** A folder as typed, as its path: `/` between, none at the end; empty for the paper's own. */
+export function folderPath(typed: string): string {
+  const path = typed
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^(?:\.\/)+/, '');
+  return path === '.' ? '' : path.length > 1 ? path.replace(/\/+$/, '') : path;
+}
+
 /**
  * What was typed for a new file, as its path (KF D83): any name and ending, a slash for a folder,
  * without what no system takes. Empty while the file has no name yet.

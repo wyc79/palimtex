@@ -1048,6 +1048,30 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     expect(list.scrollTop).toBe(0);
   });
 
+  it('KF-D134 v7: a note just made is marked and in sight, also below a long list, with Notes folded, whichever is known first', () => {
+    const NOTE = 'notes/ideas/Reading list.md';
+    const withNote = () => ({ ...paper(), notes: [NOTE, 'notes/first.md'] });
+    for (const opensFirst of [true, false]) {
+      const { panel, list, active } = reading();
+      panel.setPaper({ ...paper(), notes: ['notes/first.md'] });
+      list.querySelector('[data-section="notes"]')!.querySelector('.section-toggle')!.click();
+      list.scrollTop = 0;
+      const steps = [
+        () => panel.setActive(NOTE, 16, Symbol('typing')),
+        () => panel.setPaper(withNote()),
+      ];
+      for (const step of opensFirst ? steps : steps.reverse()) step();
+      panel.showMade(NOTE);
+      expect(active().dataset.file).toBe(NOTE);
+      expect(active().offsetParent).not.toBeNull();
+      expect(list.inSight(active())).toBe(true);
+      // Only once: scrolled away, a redraw leaves the list there.
+      list.scrollTop = 0;
+      panel.setPaper(withNote());
+      expect(list.scrollTop).toBe(0);
+    }
+  });
+
   it('v10: the list is left for Files or Settings and come back to: it is where it was', () => {
     const { panel, list } = reading();
     list.scrollTop = 0;

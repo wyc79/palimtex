@@ -183,6 +183,23 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  const notesGroup = (notesFolder: string): HTMLElement => {
+    const folder = el('input', { type: 'text', value: notesFolder, spellcheck: false });
+    folder.addEventListener('change', () =>
+      send({ type: 'settings.notesFolder', folder: folder.value }),
+    );
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Notes' }),
+      field(
+        'Folder for new notes',
+        folder,
+        'A path inside the paper, such as notes; it is made when it is not there. Empty: the “notes” folder if there is one, else beside the main document.',
+      ),
+    );
+  };
+
   const number = (
     key: 'recentBuilds' | 'dailyTextVersionDays',
     value: number,
@@ -695,6 +712,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         }),
         documentsGroup(state),
         outputGroup(state),
+        ...(state.notesFolder === undefined ? [] : [notesGroup(state.notesFolder)]),
         archiveGroup(state),
         textVersionsGroup(state),
         submissionGroup(state),

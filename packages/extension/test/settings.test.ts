@@ -569,6 +569,24 @@ describe('PalimTeX Settings page', () => {
     });
   });
 
+  it('KF-D134 v8: in the app, Folder for new notes is kept with the paper; a place outside it is refused; VS Code, which makes no notes, does not ask', async () => {
+    const dir = project();
+    const vsCode = await open(dir);
+    expect(vsCode.state().notesFolder).toBeUndefined();
+    vsCode.panel.close();
+    ui.app = {};
+    const { state, send } = await open(dir);
+    expect(state().notesFolder).toBe('');
+    await send({ type: 'settings.notesFolder', folder: ' writing/ideas/ ' });
+    expect(state().notesFolder).toBe('writing/ideas');
+    expect(readProjectConfig(dir)?.notesDir).toBe('writing/ideas');
+    await send({ type: 'settings.notesFolder', folder: '../elsewhere' });
+    expect(state().error).toBe('Choose a folder inside the paper for new notes, such as notes.');
+    expect(state().notesFolder).toBe('writing/ideas');
+    await send({ type: 'settings.notesFolder', folder: '' });
+    expect(state().notesFolder).toBe('');
+  });
+
   it('KF-D128 v7: in VS Code the section has Claude Code’s chats and not the app’s agent; an unknown place is refused', async () => {
     const { state, send } = await open(project());
     expect(state().agent.launch).toBe('claudeCode');

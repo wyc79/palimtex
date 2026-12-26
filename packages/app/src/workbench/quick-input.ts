@@ -8,8 +8,9 @@ import type { QuickInputState, QuickItemDto } from '../shared/protocol.js';
 import { h, icon } from './dom.js';
 
 export interface QuickController {
-  accept(value: string, selected: number[]): void;
-  value?(value: string): void;
+  /** `second`: what the second box says, where there is one. */
+  accept(value: string, selected: number[], second?: string): void;
+  value?(value: string, second?: string): void;
   active?(active: number[]): void;
   selection?(selected: number[]): void;
   button?(index: number): void;
@@ -73,6 +74,10 @@ export class QuickInputWidget {
   private readonly element: HTMLDivElement;
   private readonly titleBar: HTMLDivElement;
   private readonly input: HTMLInputElement;
+  /** The second box, with its name before it. */
+  private readonly second: HTMLInputElement;
+  private readonly secondLabel: HTMLSpanElement;
+  private readonly secondRow: HTMLLabelElement;
   private readonly message: HTMLDivElement;
   private readonly list: HTMLDivElement;
   private readonly progress: HTMLDivElement;
@@ -83,6 +88,9 @@ export class QuickInputWidget {
   constructor(parent: HTMLElement) {
     this.titleBar = h('div', { class: 'quick-title' });
     this.input = h('input', { class: 'quick-filter', type: 'text', spellcheck: false });
+    this.second = h('input', { class: 'quick-filter', type: 'text', spellcheck: false });
+    this.secondLabel = h('span', {});
+    this.secondRow = h('label', { class: 'quick-second hidden' }, this.secondLabel, this.second);
     this.message = h('div', { class: 'quick-message' });
     this.progress = h('div', { class: 'quick-progress' });
     this.list = h('div', { class: 'quick-list', role: 'listbox' });
@@ -91,20 +99,23 @@ export class QuickInputWidget {
       { class: 'quick-input hidden', role: 'dialog' },
       this.titleBar,
       this.input,
+      this.secondRow,
       this.progress,
       this.message,
       this.list,
     );
     parent.append(this.element);
-    this.input.addEventListener('input', () => this.onInput());
-    this.input.addEventListener('keydown', (event) => this.onKey(event));
-    this.input.addEventListener('blur', () => {
-      setTimeout(() => {
-        if (!this.shown || this.shown.state.ignoreFocusOut) return;
-        if (this.element.contains(document.activeElement)) return;
-        this.dismiss();
-      }, 0);
-    });
+    for (const box of [this.input, this.second]) {
+      box.addEventListener('input', () => this.onInput());
+      box.addEventListener('keydown', (event) => this.onKey(event));
+      box.addEventListener('blur', () => {
+        setTimeout(() => {
+          if (!this.shown || this.shown.state.ignoreFocusOut) return;
+          if (this.element.contains(document.activeElement)) return;
+          this.dismiss();
+        }, 0);
+      });
+    }
     this.list.addEventListener('mousedown', (event) => event.preventDefault());
   }
 
@@ -123,6 +134,7 @@ export class QuickInputWidget {
       );
       this.shown = { state, controller, visible: [], activePos: 0, selected, lastValue: '' };
       this.input.value = '';
+      this.second.value = state.second?.value ?? '';
       this.previousFocus = document.activeElement;
     } else {
       const shown = this.shown!;
@@ -173,6 +185,9 @@ export class QuickInputWidget {
     this.input.placeholder = state.placeholder ?? '';
     this.input.type = state.password ? 'password' : 'text';
     this.input.disabled = state.enabled === false;
+    this.secondLabel.textContent = state.second?.label ?? '';
+    this.second.placeholder = state.second?.placeholder ?? '';
+    this.secondRow.classList.toggle('hidden', !state.second);
     this.progress.classList.toggle('busy', state.busy === true);
     const buttons = (state.buttons ?? []).map((button, index) =>
       h(
@@ -270,11 +285,16 @@ export class QuickInputWidget {
     shown.controller.active?.(index === undefined ? [] : [index]);
   }
 
+  /** What the second box says, for a controller that asked for one. */
+  private get typedSecond(): [string] | [] {
+    return this.shown?.state.second ? [this.second.value] : [];
+  }
+
   private onInput(): void {
     const shown = this.shown;
     if (!shown) return;
     shown.lastValue = this.input.value;
-    shown.controller.value?.(this.input.value);
+    shown.controller.value?.(this.input.value, ...this.typedSecond);
     if (shown.state.kind === 'pick') this.filter(false);
   }
 
@@ -299,7 +319,7 @@ export class QuickInputWidget {
     if (shown.state.kind === 'input') {
       if (shown.state.validationMessage && (shown.state.validationSeverity ?? 'error') === 'error')
         return;
-      shown.controller.accept(this.input.value, []);
+      shown.controller.accept(this.input.value, [], ...this.typedSecond);
       return;
     }
     const selected = shown.state.canPickMany

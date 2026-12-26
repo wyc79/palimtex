@@ -29,8 +29,11 @@ export class Notifications {
     parent.append(this.container);
   }
 
-  /** A message; resolves with the index of the button pressed, or undefined when closed. */
-  show(params: MessageParams): Promise<number | undefined> {
+  /**
+   * A message; resolves with the index of the button pressed, or undefined when closed. `brief`:
+   * it goes by itself, though it has buttons.
+   */
+  show(params: MessageParams, brief = params.items.length === 0): Promise<number | undefined> {
     return new Promise((resolve) => {
       let settled = false;
       const finish = (value: number | undefined) => {
@@ -65,7 +68,7 @@ export class Notifications {
         buttons.length > 0 ? h('div', { class: 'toast-buttons' }, buttons) : null,
       );
       this.container.append(toast);
-      if (params.items.length === 0 && params.severity === 'info') {
+      if (brief && params.severity === 'info') {
         setTimeout(() => finish(undefined), AUTO_HIDE_MS);
       }
     });

@@ -5,13 +5,7 @@
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
-import {
-  isMarkdown,
-  isPicture,
-  newFileHint,
-  newFilePath,
-  noteFileName,
-} from '../shared/open-with.js';
+import { isMarkdown, isPicture } from '../shared/open-with.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
@@ -50,6 +44,7 @@ import { FindBar } from './find.js';
 import { baseName } from './labels.js';
 import { Layout, type PartName } from './layout.js';
 import { connectLeftSide, markWhere, placeIn } from './left-side.js';
+import { newFiles, whereNoteIs } from './new-files.js';
 import { Notifications } from './notifications.js';
 import { OutputView } from './output.js';
 import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
@@ -111,6 +106,7 @@ function pressOf(event: KeyboardEvent): KeyPress {
 async function start(): Promise<void> {
   const info: AppInfo = await native.appInfo();
   const platform = info.platform;
+  const showInOs = platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder';
   const layout = new Layout(platform);
   document.body.append(layout.root);
   const folder = info.folder ? { name: baseName(info.folder), path: info.folder } : undefined;
@@ -475,7 +471,7 @@ async function start(): Promise<void> {
         const choice = await notifications.show({
           severity: 'info',
           message: messageOf(error),
-          items: [platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder'],
+          items: [showInOs],
           modal: false,
         });
         if (choice === 0) void commands.run('revealFileInOS', { $uri: uri });
@@ -524,7 +520,7 @@ async function start(): Promise<void> {
         { type: 'separator' },
         {
           id: 'reveal',
-          label: platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder',
+          label: showInOs,
         },
       ],
       x,
@@ -713,79 +709,40 @@ async function start(): Promise<void> {
   // ---------------------------------------------------------------------------------------------
   // Files and notes added by hand (KF D76, D83)
 
-  function newNote(into = paper?.notesFolder ?? ''): void {
-    makeNamed(into, {
-      title: 'New note',
-      placeholder: 'What is it about?',
-      prompt: 'A Markdown file of this paper.',
-      method: HostMethods.createNote,
-      fileOf: noteFileName,
-    });
-  }
-
-  function newFile(into = ''): void {
-    makeNamed(into, {
-      title: 'New file',
-      placeholder: 'Its name and ending, such as plot.py or sections/limits.tex',
-      prompt: 'An empty file of any kind. A slash puts it in a folder.',
-      method: HostMethods.createFile,
-      fileOf: newFilePath,
-      about: newFileHint,
-    });
-  }
-
-  /** Ask for a name, saying what it makes while it is typed; make it and open it to write in. */
-  function makeNamed(
-    into: string,
-    what: {
-      title: string;
-      placeholder: string;
-      prompt: string;
-      method: string;
-      fileOf(typed: string): string;
-      about?(file: string): string;
+  const making = newFiles({
+    quick,
+    nextId: () => `local-${++localQuickId}`,
+    make: async (method, name, into) => {
+      if (!folder || !host) throw new Error('Open a paper first.');
+      return host.request<string>(method, { root: folder.path, name, folder: into });
     },
-  ): void {
-    if (!folder || !host) return;
-    const rpc = host;
-    const id = `local-${++localQuickId}`;
-    const state = (typed: string, problem?: string): QuickInputState => {
-      const file = what.fileOf(typed);
-      const makes = `Makes ${into ? `${into}/` : ''}${file}`;
-      return {
-        id,
-        kind: 'input',
-        title: what.title,
-        placeholder: what.placeholder,
-        prompt: file ? [makes, what.about?.(file)].filter(Boolean).join('. ') : what.prompt,
-        validationMessage: problem,
-      };
-    };
-    const controller: QuickController = {
-      value: (typed) => quick.show(state(typed), controller),
-      accept: (typed) => {
-        if (!what.fileOf(typed)) return;
-        rpc.request<string>(what.method, { root: folder.path, name: typed, folder: into }).then(
-          (relPath) => {
-            quick.hide(id);
-            return openMade(relPath);
-          },
-          (error) => quick.show(state(typed, messageOf(error)), controller),
-        );
-      },
-      hide: () => undefined,
-    };
-    quick.show(state(''), controller);
-  }
+    made: (relPath, kind) => {
+      void openMade(relPath);
+      if (kind === 'note') void sayWhere(relPath);
+    },
+  });
+  const newNote = (into = paper?.notesFolder ?? '') => folder && host && making.note(into);
+  const newFile = (into = '') => folder && host && making.file(into);
 
-  /** Open a file just made as text, with the cursor at its end, and list it at once. */
+  /** Open a file just made as text, with the cursor at its end, and mark it on the left at once. */
   async function openMade(relPath: string): Promise<void> {
     fileList = undefined;
-    void readPaper();
+    const listed = readPaper();
     await commands.runHost(HostMethods.openEditor, { uri: uriOf(relPath), viewType: 'default' });
     const end = { line: Number.MAX_SAFE_INTEGER, character: 0 };
     const text = editors.active?.text;
     if (text && relPathOf(text.uri) === relPath) text.select({ anchor: end, active: end });
+    await listed;
+    panel?.showMade(relPath);
+  }
+
+  /** Where a new note is, for a while, with the way to it in the system (KF D134). */
+  async function sayWhere(relPath: string): Promise<void> {
+    const pressed = await notifications.show(
+      { severity: 'info', message: whereNoteIs(relPath), items: [showInOs], modal: false },
+      true,
+    );
+    if (pressed === 0) void commands.run('revealFileInOS', { $uri: uriOf(relPath) });
   }
 
   async function addNotes(): Promise<void> {

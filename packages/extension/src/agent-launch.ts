@@ -51,7 +51,7 @@ const newSessions = () => settings().get<string>('app.agentRounds') === 'new';
 const terminalCommand = () => settings().get<string>('agentCommand')?.trim() || 'claude';
 
 /** Whether this is the desktop app, which makes its own agent the usual one. */
-const inApp = () =>
+export const inApp = () =>
   launchMode() === 'app' || settings().inspect<string>('agentLaunch')?.defaultValue === 'app';
 
 /** Where Send to Agent can go, as the person reads it (KF D128). */

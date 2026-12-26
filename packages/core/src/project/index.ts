@@ -15,7 +15,7 @@ import { blankCommentsInText, stripComments, stripCommentsFromText } from './str
 // Called only at run time, so this import cycle with roots.ts is safe.
 import { hasDocumentClass, scanRootCandidates, texRootMagicComment } from './roots.js';
 import { parseGraphicsPaths } from '../latex/commands.js';
-import { toPosix } from '../util/paths.js';
+import { resolveInsideRoot, toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import type { SubmissionProfile } from '../submission/profiles.js';
 import { DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
@@ -84,6 +84,8 @@ export interface PalimtexConfig {
    * they use the default, and tidying records it.
    */
   renderDir?: string;
+  /** Project-relative folder new notes go in; absent: the desktop app finds one (KF D134). */
+  notesDir?: string;
   /** What to do when the folders are in an older shape (`layout.tidy`, absent: `ask`). */
   layout?: { tidy?: LayoutTidy };
   /**
@@ -198,6 +200,38 @@ export function updateLayoutSettings(root: string, settings: { tidy: LayoutTidy 
     });
     return settings.tidy;
   });
+}
+
+/**
+ * Where new notes of the paper go (`notesDir`, KF D134): a folder inside it, there yet or not;
+ * empty for none, so that the desktop app finds one. Returned as it is kept, project-relative.
+ */
+export function updateNotesDir(root: string, folder: string): string | undefined {
+  const absRoot = path.resolve(root);
+  const refused = (message: string) =>
+    new ProjectError('invalid_config', message, [], EXIT_CODES.VALIDATION);
+  const typed = folder.trim().replaceAll('\\', '/');
+  let notesDir: string | undefined;
+  if (typed) {
+    const inside = resolveInsideRoot(absRoot, typed, () =>
+      refused('Choose a folder inside the paper for new notes, such as notes.'),
+    );
+    notesDir = toPosix(path.relative(absRoot, inside)) || '.';
+    if (/^palimtex(\/|$)/i.test(notesDir)) {
+      throw refused(
+        'The palimtex folder holds PalimTeX’s records. Choose another folder for new notes.',
+      );
+    }
+  }
+  return withEventLock(
+    absRoot,
+    () => {
+      const config = { ...ensureProjectIdentity(absRoot), notesDir };
+      writeConfigAtomic(path.join(absRoot, 'palimtex', 'config.json'), config);
+      return notesDir;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
 }
 
 export function updateReviewSettings(

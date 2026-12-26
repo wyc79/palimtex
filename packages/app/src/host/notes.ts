@@ -5,13 +5,17 @@
  */
 import { constants, existsSync, promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { findProjectRoot, isContained, readProjectConfig, toPosix } from '@palimtex/core';
 import { isMarkdown, isPicture, newFilePath, noteFileName, noteName } from '../shared/open-with.js';
 
 /**
- * Where a paper's notes go: the `notes` folder beside its main document, else the opened
- * folder's, else beside the main document, which can be deep in a repository (KF D80).
+ * Where a paper's notes go: the folder Settings name (KF D134), there yet or not; else the `notes`
+ * folder beside its main document, else the opened folder's, else beside the main document, which
+ * can be deep in a repository (KF D80).
  */
 export async function notesFolder(root: string, mainFolder = ''): Promise<string> {
+  const chosen = chosenFolder(root);
+  if (chosen !== undefined) return chosen;
   for (const folder of new Set([mainFolder, ''])) {
     const entries = await fs
       .readdir(path.join(root, folder), { withFileTypes: true })
@@ -22,11 +26,29 @@ export async function notesFolder(root: string, mainFolder = ''): Promise<string
   return mainFolder;
 }
 
-/** Make a note headed by its name; its path in the folder. `folder` is a folder of the paper. */
+/** The folder for new notes in Settings, seen from the opened folder; none when it is not in it. */
+function chosenFolder(root: string): string | undefined {
+  const project = findProjectRoot(root) ?? root;
+  let notesDir: string | undefined;
+  try {
+    ({ notesDir } = readProjectConfig(project) ?? {});
+  } catch {
+    return undefined; // Settings say what is wrong with the file.
+  }
+  if (!notesDir) return undefined;
+  const folder = path.join(project, notesDir);
+  return isContained(root, folder) ? toPosix(path.relative(root, folder)) : undefined;
+}
+
+/**
+ * Make a note headed by its name, and its folder when that is not there; its path in the paper.
+ * `folder` is a folder of the paper.
+ */
 export async function createNote(root: string, typed: string, folder: string): Promise<string> {
   const file = noteFileName(typed);
   if (!file) throw new Error('Give the note a name.');
   const relPath = inFolder(root, folder, file);
+  await makeFolderOf(root, relPath);
   await writeNew(root, relPath, `# ${noteName(typed)}\n\n`);
   return relPath;
 }
@@ -42,17 +64,23 @@ export async function createFile(root: string, typed: string, folder: string): P
       `“${name}” cannot start empty: make it in an app that draws, then put it in this folder.`,
     );
   }
+  await makeFolderOf(root, relPath);
+  await writeNew(root, relPath, '');
+  return relPath;
+}
+
+/** The folders a new file goes in, made when they are not there; never PalimTeX's own. */
+async function makeFolderOf(root: string, relPath: string): Promise<void> {
   const folders = path.posix.dirname(relPath).split('/');
   for (const [index, part] of folders.entries()) {
     const records = path.join(root, ...folders.slice(0, index + 1));
     if (part.toLowerCase() === 'palimtex' && existsSync(path.join(records, 'config.json')))
       throw new Error(`The “${part}” folder holds PalimTeX’s records. Choose another folder.`);
   }
+  // What cannot be made is said when the file cannot be written.
   await fs
     .mkdir(path.dirname(path.join(root, relPath)), { recursive: true })
     .catch(() => undefined);
-  await writeNew(root, relPath, '');
-  return relPath;
 }
 
 /** Write a file that is not there yet. */
@@ -90,6 +118,7 @@ export async function addNotes(
 /** `plan.md`, or `plan 2.md` where there is one. */
 async function copyIn(root: string, source: string, folder: string): Promise<string> {
   const { name, ext } = path.parse(source);
+  await makeFolderOf(root, inFolder(root, folder, `${name}${ext}`));
   for (let count = 1; ; count++) {
     const relPath = inFolder(root, folder, `${name}${count === 1 ? '' : ` ${count}`}${ext}`);
     try {

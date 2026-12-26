@@ -146,6 +146,7 @@ export {
   initProject,
   readProjectConfig,
   updateLayoutSettings,
+  updateNotesDir,
   reviewSettings,
   stripComments,
   stripCommentsFromText,

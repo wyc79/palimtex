@@ -25,10 +25,11 @@ import {
   submissionProfiles,
   renameCheckpoint,
   updateCheckpointSettings,
+  updateNotesDir,
   updatePdfArchiveSettings,
   updateProjectRoot,
 } from '@palimtex/core';
-import { agentSettings } from '../agent-launch.js';
+import { agentSettings, inApp } from '../agent-launch.js';
 import {
   ARCHIVE_VSCODE_KEYS,
   type ArchiveVsCodeRule,
@@ -150,6 +151,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       ...(choice.role === 'none' && choice.note ? { note: choice.note } : {}),
     })),
     renderDir: projectRenderDir(projectRoot),
+    ...(inApp() ? { notesFolder: config.notesDir ?? '' } : {}),
     archive: {
       recentBuilds: retention.recentBuilds,
       dailyCanonicalDays: retention.dailyCanonicalDays,
@@ -491,6 +493,9 @@ export function openSettingsPanel(
         }
         return;
       }
+      case 'settings.notesFolder':
+        updateNotesDir(projectRoot, msg.folder);
+        return;
       case 'settings.personal': {
         const allowed =
           msg.key === 'agentLaunch'

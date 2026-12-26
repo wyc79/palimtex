@@ -523,6 +523,29 @@
         check(top() < window.innerHeight / 2, `not in view: ${top()}`);
       });
 
+      scenario(
+        'KF-D134 v9: Folder for new notes: a path inside the paper, saved as it is changed; only where notes are made',
+        async () => {
+          clearPosted();
+          show({ ...baseState(), notesFolder: '' });
+          const field = [...app.querySelectorAll('.ptx-field')].find((el) =>
+            el.textContent.startsWith('Folder for new notes'),
+          );
+          check(field, 'no Folder for new notes');
+          const input = field.querySelector('input[type="text"]');
+          check(input.value === '', input.value);
+          check(/the “notes” folder if there is one/.test(field.textContent), field.textContent);
+          change(input, 'writing/ideas');
+          check(
+            JSON.stringify(posted('settings.notesFolder')) ===
+              JSON.stringify([{ type: 'settings.notesFolder', folder: 'writing/ideas' }]),
+            JSON.stringify(posted('settings.notesFolder')),
+          );
+          show(baseState());
+          check(!app.textContent.includes('Folder for new notes'), 'asked in VS Code');
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

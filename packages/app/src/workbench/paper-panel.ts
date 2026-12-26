@@ -237,6 +237,19 @@ export class PaperPanel {
   }
 
   /**
+   * A file just made is where the person is (KF D134): its row is brought into sight, a note's
+   * though Notes was folded.
+   */
+  showMade(relPath: string): void {
+    if (this.paper?.notes.includes(relPath) && this.folded.delete('notes')) {
+      writeList(FOLDED_KEY, [...this.folded]);
+      this.render();
+    }
+    this.shownSection = undefined;
+    this.markActive();
+  }
+
+  /**
    * A file was changed: its places move along until the paper is read again. `isSaved`: its text is
    * the saved one again.
    */

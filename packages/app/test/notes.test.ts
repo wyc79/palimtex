@@ -6,10 +6,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { initProject, updateNotesDir } from '@palimtex/core';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findFiles } from '../src/host/files.js';
 import { addNotes, createFile, createNote, notesFolder } from '../src/host/notes.js';
 import { projectDocuments } from '../src/host/setup.js';
+import { HostMethods, type QuickInputState } from '../src/shared/protocol.js';
 import { DocumentRegistry, languageIdFor } from '../src/host/vscode/documents.js';
 import { Uri } from '../src/host/vscode/types.js';
 import {
@@ -21,7 +23,10 @@ import {
 } from '../src/shared/open-with.js';
 import { fileKind } from '../src/shared/project-files.js';
 import { folderTree, type Folder } from '../src/workbench/files-panel.js';
+import { newFiles, whereNoteIs } from '../src/workbench/new-files.js';
 import { PictureCache } from '../src/workbench/pictures.js';
+import { QuickInputWidget, type QuickController } from '../src/workbench/quick-input.js';
+import { FakeElement, fakeGlobals } from './support/fake-page.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-notes-'));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -107,7 +112,165 @@ describe('KF-D76 "add a functionality to like add a MD file on user’s own, lik
       '“other.sh” is not a Markdown file.',
     );
     await expect(createNote(paper, 'x', '../elsewhere')).rejects.toThrow('not in this paper');
-    await expect(createNote(paper, 'x', 'gone')).rejects.toThrow('could not be made in “gone”');
+    await expect(createNote(paper, 'x', 'main.tex')).rejects.toThrow(
+      'could not be made in “main.tex”',
+    );
+  });
+});
+
+describe('KF-D134 where a new note goes was not asked, said or shown', () => {
+  /** New note as the person uses it: what the box shows, and what is made. */
+  function asking(into: string) {
+    let shown: QuickInputState | undefined;
+    let box: QuickController | undefined;
+    const made: string[] = [];
+    const files = newFiles({
+      quick: {
+        show: (state, controller) => {
+          shown = state;
+          box = controller;
+        },
+        hide: () => (shown = undefined),
+      },
+      nextId: () => 'local-1',
+      make: (method, name, folder) =>
+        method === HostMethods.createNote
+          ? createNote(paper, name, folder)
+          : createFile(paper, name, folder),
+      made: (relPath) => void made.push(relPath),
+    });
+    files.note(into);
+    return {
+      made,
+      shown: () => shown,
+      type: (name: string, folder?: string) => box!.value!(name, folder),
+      enter: (name: string, folder?: string) => box!.accept(name, [], folder),
+    };
+  }
+
+  it('original: New note asks for the name and shows the folder, filled in and open to change', async () => {
+    const box = asking('notes');
+    expect(box.shown()).toMatchObject({
+      title: 'New note',
+      second: { label: 'Folder', value: 'notes', placeholder: 'The paper’s folder' },
+    });
+    box.type('Reading list', 'notes');
+    expect(box.shown()?.prompt).toBe('Makes notes/Reading list.md');
+    box.type('Reading list', ' ideas\\later/ ');
+    expect(box.shown()?.prompt).toBe('Makes ideas/later/Reading list.md');
+    box.enter('Reading list', ' ideas\\later/ ');
+    await vi.waitFor(() => expect(box.made).toEqual(['ideas/later/Reading list.md']));
+    // The folder was not there: it was made.
+    expect(read('ideas/later/Reading list.md')).toBe('# Reading list\n\n');
+    expect(box.shown()).toBeUndefined();
+  });
+
+  it('v1: emptied, the folder is the paper’s own; without one typed, the one that was shown', async () => {
+    const top = asking('notes');
+    top.type('Plan', '');
+    expect(top.shown()?.prompt).toBe('Makes Plan.md');
+    top.enter('Plan', '');
+    await vi.waitFor(() => expect(top.made).toEqual(['Plan.md']));
+    const files = asking('');
+    expect(files.shown()?.second?.value).toBe('');
+  });
+
+  it('v2: a folder outside the paper or among PalimTeX’s records is refused, the box kept with why', async () => {
+    write('palimtex/config.json', '{}');
+    const box = asking('notes');
+    box.enter('x', '../elsewhere');
+    await vi.waitFor(() =>
+      expect(box.shown()?.validationMessage).toBe('That folder is not in this paper.'),
+    );
+    box.enter('x', '/elsewhere');
+    await vi.waitFor(() => expect(box.shown()?.validationMessage).toContain('not in this paper'));
+    box.enter('x', 'palimtex/state');
+    await vi.waitFor(() => expect(box.shown()?.validationMessage).toContain('PalimTeX’s records'));
+    // Changed, it is not refused any more.
+    box.type('x', 'notes');
+    expect(box.shown()?.validationMessage).toBeUndefined();
+    expect(box.made).toEqual([]);
+    expect(fs.existsSync(path.join(paper, 'palimtex/state'))).toBe(false);
+  });
+
+  it('v3: Folder for new notes in Settings is the default, also when it is not there yet; else today’s rule', async () => {
+    const folderOfNotes = async () => (await projectDocuments(paper)).notesFolder;
+    write('notes/first.md');
+    initProject(paper, { rootTex: 'main.tex' });
+    expect(await folderOfNotes()).toBe('notes');
+    updateNotesDir(paper, 'writing/ideas');
+    expect(await folderOfNotes()).toBe('writing/ideas');
+    updateNotesDir(paper, '.');
+    expect(await folderOfNotes()).toBe('');
+    updateNotesDir(paper, '');
+    expect(await folderOfNotes()).toBe('notes');
+    // Notes from elsewhere go there too, and make the folder.
+    updateNotesDir(paper, 'writing/ideas');
+    const theirs = path.join(temp, `theirs-${count}.md`);
+    fs.writeFileSync(theirs, 'theirs');
+    expect(await addNotes(paper, [theirs], await folderOfNotes())).toEqual([
+      `writing/ideas/theirs-${count}.md`,
+    ]);
+  });
+
+  it('v4: a folder opened inside a set-up project has the setting when it is in there, else today’s rule', async () => {
+    write('chapter/one.tex', '\\documentclass{article}\\begin{document}x\\end{document}');
+    initProject(paper, { rootTex: 'main.tex' });
+    const inner = path.join(paper, 'chapter');
+    updateNotesDir(paper, 'chapter/notes');
+    expect((await projectDocuments(inner)).notesFolder).toBe('notes');
+    updateNotesDir(paper, 'ideas');
+    expect((await projectDocuments(inner)).notesFolder).toBe('');
+  });
+
+  it('v5: afterwards it is said where the note is', () => {
+    expect(whereNoteIs('ideas/later/Reading list.md')).toBe(
+      'The note “Reading list” is in the folder ideas/later.',
+    );
+    expect(whereNoteIs('Plan.md')).toBe('The note “Plan” is in the paper’s folder.');
+  });
+
+  it('v6: the box itself: the folder under the name, Enter in either makes it, and what was typed stays', () => {
+    for (const [name, value] of Object.entries(fakeGlobals())) vi.stubGlobal(name, value);
+    try {
+      const parent = new FakeElement('div');
+      const quick = new QuickInputWidget(parent as unknown as HTMLElement);
+      const heard: unknown[][] = [];
+      const controller: QuickController = {
+        value: (...typed) => {
+          heard.push(['value', ...typed]);
+          quick.show(state, controller);
+        },
+        accept: (...typed) => void heard.push(['accept', ...typed]),
+        hide: () => undefined,
+      };
+      const state: QuickInputState = {
+        id: 'a',
+        kind: 'input',
+        second: { label: 'Folder', value: 'notes' },
+      };
+      quick.show(state, controller);
+      const [name, folder] = parent.querySelectorAll('.quick-filter') as [FakeElement, FakeElement];
+      expect(folder.value).toBe('notes');
+      name.value = 'Plan';
+      name.dispatch('input');
+      folder.value = 'ideas';
+      folder.dispatch('input');
+      expect(folder.value).toBe('ideas');
+      folder.dispatch('keydown', { key: 'Enter' });
+      expect(heard).toEqual([
+        ['value', 'Plan', 'notes'],
+        ['value', 'Plan', 'ideas'],
+        ['accept', 'Plan', [], 'ideas'],
+      ]);
+      // Another box has no second one, and does not hear of it.
+      quick.show({ id: 'b', kind: 'input' }, controller);
+      expect(folder.offsetParent).toBeNull();
+      name.dispatch('keydown', { key: 'Enter' });
+      expect(heard.at(-1)).toEqual(['accept', '', []]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
