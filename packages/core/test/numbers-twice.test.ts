@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type HistoryMode,
   type PalimtexEvent,
+  type PdfBuildRecord,
   asWritten,
   buildCommentThreads,
   cleanupPdfArchive,
@@ -332,11 +333,12 @@ describe('two PDFs with one number and one folder', () => {
     ] as const) {
       const [mine] = listPdfBuilds(here);
       join(here, there);
-      const its = listPdfBuilds(here).find((build) => build.pdfSha256 === mine!.pdfSha256)!;
-      const others = listPdfBuilds(here).find(
-        (build) => build !== its && build.buildId !== its.buildId,
-      )!;
+      const isMine = ({ pdfSha256 }: PdfBuildRecord) => pdfSha256 === mine!.pdfSha256;
+      const its = listPdfBuilds(here).find(isMine)!;
+      const others = listPdfBuilds(here).find((build) => !isMine(build))!;
       const stateOf = (buildId: string) => getPdfBuildStatus(here, buildId).artifactAvailability;
+      // A newer one, so that neither of the two is the one kept as the newest.
+      publish({ ...p, root: here, n: 90 }, 'canonical', '2026-11-24T12:00:00.000Z');
       // The other's is not taken for this one, though its folder has that name.
       expect([stateOf(its.buildId), stateOf(others.buildId)]).toEqual(['available', 'corrupt']);
       for (let n = 0; n < 2; n += 1) cleanupPdfArchive(here, ann);
