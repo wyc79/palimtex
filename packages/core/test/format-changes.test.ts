@@ -431,20 +431,17 @@ describe('no part of a format change is accepted alone', () => {
   it('nor suggested beside text that is typed and not saved, which is what they are judged in', () => {
     const root = withIntro();
     const typed = `Typed above, not saved.\n\n${INTRO}`;
-    const made = [
-      { 'main.tex': fs.readFileSync(path.join(root, 'main.tex'), 'utf8') },
-      { 'intro.tex': typed },
-    ].map((unsavedTexts, i) => {
-      const sourceOps =
-        i === 0
-          ? [inMain(root, '[11pt]{article}', '{harbour}')]
-          : ['ward2019', 'hale2020'].map((key) =>
-              op(typed, `\\cite{${key}}`, `\\citep{${key}}`, 'intro.tex'),
-            );
-      const revisions = [{ sourceOps, explanation: 'Asked.' }];
-      return proposeRevisions(root, claude, { batchName: 'Format', revisions, unsavedTexts })
-        .revisions[0]!;
-    });
+    const citations = ['ward2019', 'hale2020'].map((key) =>
+      op(typed, `\\cite{${key}}`, `\\citep{${key}}`, 'intro.tex'),
+    );
+    const made = [[inMain(root, '[11pt]{article}', '{harbour}')], citations].map(
+      (sourceOps) =>
+        proposeRevisions(root, claude, {
+          batchName: 'Format',
+          revisions: [{ sourceOps, explanation: 'Asked.' }],
+          unsavedTexts: { 'intro.tex': typed },
+        }).revisions[0]!,
+    );
     expect(made[1]!.groupId).toBe(made[0]!.groupId);
     expect(formats(root).map(({ revisionIds }) => revisionIds)).toEqual([
       made.map((rev) => rev.revisionId),
