@@ -58,7 +58,7 @@ import { QuickInputWidget, stripIcons, type QuickController } from './quick-inpu
 import { ReviewView } from './review-view.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
-import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
+import { HISTORY_TAB, PageTab, THREADS_TAB, TODOS_TAB } from './page-tab.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
@@ -224,8 +224,8 @@ async function start(): Promise<void> {
   });
   layout.centerTitle.append(openWith.element);
 
-  // The right panel: Review, Agent, Threads, History, Terminal and Output in tabs (KF D55, D60,
-  // D118).
+  // The right panel: Review, Agent, To-dos, History, Terminal, Threads and Output in tabs (KF D55,
+  // D60, D118).
   const side = new SidePanel(
     layout.auxbar,
     {
@@ -242,8 +242,9 @@ async function start(): Promise<void> {
     revealEditor: (id: string) => editors.reveal(id, undefined, false),
     inEditor: (id: string) => editors.view(id) !== undefined,
   };
-  /** The tabs that show one of the extension's pages: Threads and History. */
+  /** The tabs that show one of the extension's pages: To-dos, Threads and History. */
   const pageTabs = [
+    ['todos', new PageTab(frames, commands, pageDeps, TODOS_TAB)],
     ['threads', new PageTab(frames, commands, pageDeps, THREADS_TAB)],
     ['history', new PageTab(frames, commands, pageDeps, HISTORY_TAB)],
   ] as const;
@@ -843,6 +844,8 @@ async function start(): Promise<void> {
       host?.notify(HostMethods.terminalNew, {});
     },
     'workbench.action.terminal.toggleTerminal': () => side.toggleTab('terminal'),
+    // VS Code's Show To-dos is a filter of the sidebar; here they have a tab.
+    'palimtex.showTodos': () => side.select('todos', true),
     'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
     'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
     'palimtex.app.newAgentSession': () => {

@@ -1,7 +1,7 @@
 /**
  * Which of the extension's title actions the app shows, and where (KF D55): Send to Agent and
- * Settings above the document, Review Threads as the right panel's Threads tab, so none of the
- * three is repeated in the right panel. No DOM here, so the tests check it against the
+ * Settings above the document, Review Threads in Review's More menu, which brings its tab up, so
+ * none of the three is repeated in the right panel. No DOM here, so the tests check it against the
  * extension's own menus.
  */
 import type { Contributions } from '../shared/contributions.js';
@@ -11,8 +11,9 @@ import { whenHolds } from '../shared/when.js';
 export const SEND_COMMAND = 'palimtex.sendToAgent';
 export const SETTINGS_COMMAND = 'palimtex.openSettings';
 export const THREADS_COMMAND = 'palimtex.openReviewThreads';
-/** History's page (KF D118): registered by the extension, in no VS Code menu. */
+/** History's page (KF D118) and To-dos': registered by the extension, in no VS Code menu. */
 export const HISTORY_COMMAND = 'palimtex.openHistory';
+export const TODOS_COMMAND = 'palimtex.openTodos';
 
 /** The Review view's title actions the app shows elsewhere. */
 export const SHOWN_ELSEWHERE: ReadonlySet<string> = new Set([

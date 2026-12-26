@@ -1667,6 +1667,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openHistoryPage(targetRoot);
     }),
+    // The desktop app's To-dos tab: registered, not contributed, as History is.
+    vscode.commands.registerCommand('palimtex.openTodos', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await sidebarProvider.openTodosPage(targetRoot);
+    }),
     vscode.commands.registerCommand('palimtex.makeProposedOriginal', async () => {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;

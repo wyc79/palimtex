@@ -2236,6 +2236,7 @@ body
   :is(
     .ptx-sb-inline-editor textarea,
     .ptx-sb-search,
+    .ptx-todo-add input,
     .ptx-sb-amend-explanation,
     .ptx-doc-snippet-editor,
     .ptx-sb-send-note textarea
@@ -2345,6 +2346,17 @@ body .ptx-sb-pdf-notes {
 
 body .ptx-threads-page {
   background: transparent;
+}
+
+/* To-dos: a to-do typed over the list, in line with its cards. */
+body .ptx-todo-add {
+  align-items: center;
+  padding: 8px 12px;
+}
+
+body .ptx-todo-add input {
+  min-width: 0;
+  height: 32px;
 }
 
 /* History (KF D118): what was accepted or rejected, under its day; Revert or Bring back. */

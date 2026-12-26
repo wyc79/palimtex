@@ -19,8 +19,11 @@ import {
   calmFilters,
   calmParts,
   calmThread,
+  isAboutThePaper,
+  openTodos,
   picturesLine,
   placeWords,
+  reviewList,
   turnOf,
 } from './calm-list.js';
 import {
@@ -52,6 +55,7 @@ import {
   groupThreads,
   threadFilterChoices,
 } from './threads-page.js';
+import { NO_TODOS, createTodoField } from './todos-page.js';
 
 interface VsCodeApiLike {
   postMessage(msg: SidebarWebviewToHostMessage): void;
@@ -159,8 +163,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const threadsPage = mountEl.dataset.mode === 'threads';
   /** History, the desktop app's tab (KF D118): what was accepted or rejected, to put back. */
   const historyPage = mountEl.dataset.mode === 'history';
+  /** To-dos, the desktop app's tab: the open ones in the paper's order, and adding one. */
+  const todosPage = mountEl.dataset.mode === 'todos';
   /** The calm list (the desktop app, KF D58): one quiet row, cards that open when clicked. */
-  const calm = !threadsPage && !historyPage && hasCalmLook();
+  const calm = todosPage || (!threadsPage && !historyPage && hasCalmLook());
   let snapshot: SidebarSnapshot | null = null;
   /** Where its project's files are loaded from (a suggestion's pictures). */
   let projectUri: string | undefined;
@@ -308,11 +314,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** The calm list's one row over the cards: what is listed, and what else there is. */
   const top = document.createElement('div');
   top.className = 'ptx-sb-top';
+  /** The To-dos page has the field a to-do is typed in there instead. */
+  const todoField = todosPage
+    ? createTodoField((text, button) =>
+        requestOnce(
+          'todo.add',
+          (requestId) => ({ type: 'todo.add', body: text, requestId }),
+          button,
+        ),
+      )
+    : undefined;
   if (calm) {
     root.classList.add('ptx-sb-calm');
     header.remove();
     tabsBar.remove();
-    root.prepend(top);
+    root.prepend(todoField?.element ?? top);
     const close = () => {
       if (amendBox || !leaveBox()) return;
       if (activeCard) closeCard(openAround ?? activeCard);
@@ -810,7 +826,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   ): CardAction[] {
     const key = cardKeyOf(c, pdfNote);
     const actions: CardAction[] = [];
-    if (!pdfNote && c.relPath) {
+    const hasPlace = !pdfNote && !isAboutThePaper(c);
+    if (hasPlace && c.relPath) {
       const relPath = c.relPath;
       actions.push(
         {
@@ -832,7 +849,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         },
       );
     }
-    if (!pdfNote && (c.page || c.relPath)) {
+    if (hasPlace && (c.page || c.relPath)) {
       actions.push({
         name: 'pdf',
         label: 'PDF',
@@ -1054,9 +1071,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}${open ? ' active' : ''}`;
     if (pdfNote) card.dataset.noteId = c.commentId;
     else card.dataset.commentId = c.commentId;
-    const toggle = opensOnClick(card, key, () =>
-      post({ type: 'comment.locate', commentId: c.commentId, ...noteScope(pdfNote) }),
-    );
+    const toggle = opensOnClick(card, key, () => {
+      // About the paper as a whole: there is nowhere to go.
+      if (isAboutThePaper(c)) return;
+      post({ type: 'comment.locate', commentId: c.commentId, ...noteScope(pdfNote) });
+    });
 
     const canBeTodo = !isHistory && !c.isTodo && !c.isHighlight;
     const actions = commentActions(c, isHistory, pdfNote);
@@ -1963,12 +1982,18 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /**
    * The Resolved group (KF D10): resolved comments (done to-dos too) under the current filters
    * and settled suggestions of the chosen document, newest first. Done to-dos already listed
-   * under To-dos are not repeated.
+   * under To-dos are not repeated. On the To-dos page, the to-dos done.
    */
   function resolvedItems(
     s: SidebarSnapshot,
     filter: ListFilter = surfaceFilter,
   ): Array<{ comment: SidebarCommentItem } | { revision: SidebarRevisionItem }> {
+    if (todosPage) {
+      const done = s.historicalComments.filter((c) => c.isTodo);
+      return done
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((comment) => ({ comment }));
+    }
     const closed = s.historicalComments.filter((c) =>
       filter === 'all'
         ? true
@@ -1990,7 +2015,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       .map((item) => ('comment' in item ? { comment: item.comment } : { revision: item.revision }));
   }
 
-  /** The folded group at the end of the open list: Resolved (N). */
+  /** The folded group at the end of the open list: Resolved (N), of the to-dos: Done (N). */
   function renderResolvedGroup(s: SidebarSnapshot): HTMLElement {
     const items = resolvedItems(s);
     const group = document.createElement('div');
@@ -1998,10 +2023,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const toggle = document.createElement('button');
     toggle.className = 'ptx-sb-resolved-toggle';
     // The calm list's triangle is its stylesheet's, as on the parts (KF D95).
-    toggle.textContent = `${calm ? '' : resolvedOpen ? '▾ ' : '▸ '}Resolved (${items.length})`;
-    toggle.title = resolvedOpen
-      ? 'Fold the resolved comments and settled suggestions'
-      : 'Show the resolved comments and settled suggestions';
+    const name = todosPage ? 'Done' : 'Resolved';
+    toggle.textContent = `${calm ? '' : resolvedOpen ? '▾ ' : '▸ '}${name} (${items.length})`;
+    toggle.title = `${resolvedOpen ? 'Fold' : 'Show'} the ${
+      todosPage ? 'to-dos that are done' : 'resolved comments and settled suggestions'
+    }`;
     toggle.setAttribute('aria-expanded', String(resolvedOpen));
     toggle.addEventListener('click', () => {
       resolvedOpen = !resolvedOpen;
@@ -2034,7 +2060,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       pendingReveal = ref;
       return;
     }
-    const s = snapshot;
+    const s = calm && !todosPage ? reviewList(snapshot) : snapshot;
     let key: CardKey;
     if (ref.pdfNote) {
       if (!s.pdfNotes?.notes.some((n) => n.commentId === ref.id)) return;
@@ -2063,7 +2089,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       activeTab = 'open';
       if (highlight) {
         surfaceFilter = 'highlights';
-      } else if (open || closed?.isTodo) {
+      } else if (open || (closed?.isTodo && !calm)) {
         if (!filteredComments(s).includes(item)) surfaceFilter = open ? 'all' : 'todos';
       } else {
         // A resolved comment is in the Resolved group (KF D10), unfolded to show it.
@@ -2161,7 +2187,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
     if (threadsPage) renderThreadsPage(snapshot);
     else if (historyPage) renderChangeHistory(snapshot);
-    else if (calm) renderCalmBody(snapshot);
+    else if (todosPage) renderTodosPage(snapshot);
+    else if (calm) renderCalmBody(reviewList(snapshot));
     else renderBody(snapshot);
     sayRefusal();
     tellOpenPlaces();
@@ -2280,6 +2307,26 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
   }
 
+  /** The To-dos page: the open to-dos as the calm list draws them, then those done, folded. */
+  function renderTodosPage(s: SidebarSnapshot): void {
+    body.innerHTML = '';
+    const list = document.createElement('section');
+    list.className = 'ptx-sb-part';
+    list.dataset.turn = 'todos';
+    for (const { comment, answers } of openTodos(s)) {
+      list.appendChild(renderCalmComment(comment, answers));
+    }
+    if (list.childElementCount > 0) {
+      body.appendChild(list);
+    } else {
+      const empty = document.createElement('div');
+      empty.className = 'ptx-sb-empty';
+      empty.textContent = NO_TODOS;
+      body.appendChild(empty);
+    }
+    if (resolvedItems(s).length > 0) body.appendChild(renderResolvedGroup(s));
+  }
+
   /**
    * PalimTeX: Review Threads (request 4): every comment thread of the project in full, by
    * document and file in reading order, filtered by document, round, status, author and whether
@@ -2382,8 +2429,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
   }
 
-  /** What needs attention, over the list. */
+  /** What needs attention, over the list; the To-dos page leaves it to Review. */
   function renderAlerts(s: SidebarSnapshot): void {
+    if (todosPage) {
+      alertStrip.style.display = 'none';
+      return;
+    }
     const alerts: string[] = [];
     const count = (n: number, one: string, several = `${one}s`) =>
       `${n} ${n === 1 ? one : several}`;
@@ -2598,6 +2649,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             activeTab = 'history';
             render();
           },
+        },
+        {
+          name: 'threads',
+          label: 'All comment threads',
+          run: () => post({ type: 'threads.open' }),
         },
         {
           name: 'round',
@@ -2975,6 +3031,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         // Sent: the list closes (it stays open, note and all, when the host refused it or the
         // person cancelled, KF D45).
         if (key === 'agent.send' && !sendFailed && !msg.kept) sendPanel = null;
+        if (key === 'todo.add') todoField?.answered(refused?.request !== key);
         if (following?.request === key) {
           const { box, failed } = following;
           following = null;

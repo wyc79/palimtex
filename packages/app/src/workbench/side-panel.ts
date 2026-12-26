@@ -1,24 +1,30 @@
 /**
  * The right panel: one place, in tabs, for everything beside the document (KF D55): Review, the
- * Agent (KF D60), Review Threads, History (KF D118), the Terminal for other agents, and Output,
- * whose tab is there once something asked for it. Its header has the tabs, the shown tab's buttons
- * and a button that hides the panel; while it is hidden, the middle's header has Review and
+ * Agent (KF D60), To-dos, History (KF D118) and the Terminal for other agents; Threads and Output,
+ * whose tabs are there once something asked for them. Its header has the tabs, the shown tab's
+ * buttons and a button that hides the panel; while it is hidden, the middle's header has Review and
  * Agent buttons that bring it back on their tab. A window starts on Review.
  */
 import { h, iconButton } from './dom.js';
 
-export type SideTab = 'review' | 'agent' | 'threads' | 'history' | 'terminal' | 'output';
+export type SideTab = 'review' | 'agent' | 'todos' | 'threads' | 'history' | 'terminal' | 'output';
 
 export const SIDE_TABS: readonly {
   id: SideTab;
   label: string;
   title: string;
-  /** Not in the row until it is first shown: a log few people open. */
+  /** Not in the row until it is first shown: what few people open. */
   onDemand?: boolean;
 }[] = [
   { id: 'review', label: 'Review', title: 'Review: comments, suggestions and your changes' },
   { id: 'agent', label: 'Agent', title: 'Agent: answers what you send it, and questions' },
-  { id: 'threads', label: 'Threads', title: 'Review Threads: every comment thread on one page' },
+  { id: 'todos', label: 'To-dos', title: 'To-dos: what you still have to do for the paper' },
+  {
+    id: 'threads',
+    label: 'Threads',
+    title: 'Review Threads: every comment thread on one page',
+    onDemand: true,
+  },
   {
     id: 'history',
     label: 'History',

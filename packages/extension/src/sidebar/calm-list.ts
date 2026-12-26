@@ -80,6 +80,48 @@ function changeTurn(revision: SidebarRevisionItem): CalmTurn {
   return revision.check.state === 'sent' ? 'agent' : 'mine';
 }
 
+/** Whether the agent has said something on a comment or suggested a change for it. */
+export function agentAnswered(c: Pick<SidebarCommentItem, 'thread'>): boolean {
+  return (c.thread ?? []).some((entry) => entry.byAgent && MESSAGES.has(entry.kind));
+}
+
+/**
+ * What the app's Review lists: to-dos have a tab of their own (the To-dos page), but one the
+ * agent has answered waits for the person here too.
+ */
+export function reviewList<S extends Pick<SidebarSnapshot, 'openComments' | 'historicalComments'>>(
+  s: S,
+): S {
+  const here = (c: SidebarCommentItem) => !c.isTodo || agentAnswered(c);
+  return {
+    ...s,
+    openComments: s.openComments.filter(here),
+    historicalComments: s.historicalComments.filter(here),
+  };
+}
+
+/** On no words or page: a to-do typed on the To-dos page, about the paper as a whole. */
+export function isAboutThePaper(c: SidebarCommentItem): boolean {
+  return c.relPath !== undefined && c.from === undefined && c.page === undefined;
+}
+
+/**
+ * The To-dos page's list: the open to-dos, each with the pending suggestions that answer it. Those
+ * about the paper as a whole first, the one just typed on top, then the others in its order.
+ */
+export function openTodos(
+  s: Pick<SidebarSnapshot, 'openComments' | 'pendingBatches' | 'sections'>,
+): Array<Extract<CalmItem, { comment: unknown }>> {
+  const items = calmItems(
+    paperOrder(s.sections ?? []),
+    s.openComments.filter((c) => c.isTodo),
+    s.pendingBatches.flatMap((batch) => batch.revisions),
+  ).flatMap((item) => ('comment' in item ? [item] : []));
+  const whole = items.filter((item) => isAboutThePaper(item.comment));
+  const placed = items.filter((item) => !isAboutThePaper(item.comment));
+  return [...whole.sort(newestFirst), ...placed];
+}
+
 /** When the person last wrote on a comment. */
 function lastWritten(c: SidebarCommentItem): string {
   const replies = (c.thread ?? []).filter((entry) => entry.kind === 'reply' && !entry.byAgent);
@@ -163,7 +205,7 @@ const SURFACE_FILTERS: Array<[SidebarCommentSurface, string]> = [
 
 /** The filters that would list something (and the one in use), with how much: the top row. */
 export function calmFilters(
-  s: Pick<SidebarSnapshot, 'openComments' | 'highlights' | 'pendingBatches' | 'todoCounts'>,
+  s: Pick<SidebarSnapshot, 'openComments' | 'highlights' | 'pendingBatches'>,
   current: ListFilter = 'all',
 ): Array<{ filter: ListFilter; label: string; count: number }> {
   const suggestions = s.pendingBatches.reduce((n, batch) => n + batch.revisions.length, 0);
@@ -176,7 +218,6 @@ export function calmFilters(
   const severalPlaces = surfaces.filter((choice) => choice.count > 0).length > 1;
   const choices: Array<{ filter: ListFilter; label: string; count: number }> = [
     { filter: 'suggestions', label: 'Suggested changes', count: suggestions },
-    { filter: 'todos', label: 'To-dos', count: s.todoCounts.open + s.todoCounts.done },
     // Where they were made tells them apart only when there are several such places.
     ...surfaces.filter((choice) => severalPlaces || choice.filter === current),
     {
@@ -225,6 +266,7 @@ export function calmNotice(
 
 /** Where an opened comment is: `main.tex, line 57`; the document too when there are several. */
 export function placeWords(c: SidebarCommentItem, severalDocuments: boolean): string {
+  if (isAboutThePaper(c)) return 'The whole paper';
   const parts = c.origin.split(' · ').map((part) => part.replace(/^p\.(?=\d)/, 'page '));
   if (!severalDocuments && parts.length > 2) parts.shift();
   return parts.join(', ');

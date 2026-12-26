@@ -472,6 +472,58 @@ describe('the extension on the app layer', () => {
     }
   });
 
+  it('the To-dos tab’s page takes a to-do typed there, and a to-do’s mark in the paper brings it up', async () => {
+    // The Review list as the app draws it says it lists by the paper's sections.
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id: review } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    const ready = { type: 'sidebar.ready', sections: true };
+    workbench.notify(HostMethods.webviewMessage, { id: review, message: ready });
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === review && (p.message as { type: string }).type === 'sidebar.snapshot',
+    );
+    await services.commands.execute('palimtex.openTodos');
+    const page = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.todos',
+    );
+    const id = page.id as string;
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'todo.add', body: 'Ask for the raw timings.', requestId: 'ui-1' },
+    });
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === id && (p.message as { type: string }).type === 'sidebar.done',
+    );
+    const todo = [...readCurrentState(folder).comments.values()].find(
+      (comment) => comment.body === 'Ask for the raw timings.',
+    )!;
+    expect(todo).toMatchObject({ annotationKind: 'todo', status: 'open' });
+
+    // Clicked in Document View: the page comes up, and the paper keeps the focus.
+    const view = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.documentView',
+    );
+    workbench.notify(HostMethods.webviewMessage, {
+      id: view.id,
+      message: { type: 'sidebar.revealCard', kind: 'comment', id: todo.commentId },
+    });
+    const revealed = await waitForNote(WorkbenchMethods.webviewReveal, (p) => p.id === id);
+    expect(revealed.preserveFocus).toBe(true);
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) =>
+        p.id === id &&
+        (p.message as { type: string; id?: string }).type === 'sidebar.reveal' &&
+        (p.message as { id?: string }).id === todo.commentId,
+    );
+  }, 30_000);
+
   it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
     await services.commands.execute('palimtex.openSettings');
     const created = await waitForNote(

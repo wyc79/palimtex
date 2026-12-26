@@ -393,6 +393,8 @@ export type SidebarWebviewToHostMessage =
   | ({ type: 'comment.reopen'; commentId: string } & NoteScope)
   | { type: 'comment.supersede'; commentId: string; body?: string }
   | ({ type: 'comment.delete'; commentId: string } & NoteScope & RequestScope)
+  /** A to-do typed on the To-dos page: about the paper as a whole. */
+  | ({ type: 'todo.add'; body: string } & RequestScope)
   /** Make To-do (a person approving a suggestion), or change a to-do's type. */
   | ({ type: 'comment.makeTodo'; commentId: string; todoType?: string } & NoteScope)
   /**

@@ -440,8 +440,11 @@
             'the suggestion is not shown',
           );
           check(pick().value === 'is:all', `the row says ${pick().value}`);
-          await send({ type: 'sidebar.filter', filter: 'todos' });
-          check(pick().selectedOptions[0].textContent === 'To-dos (0)', 'Show To-dos');
+          await send({ type: 'sidebar.filter', filter: 'other_pdf' });
+          check(
+            pick().selectedOptions[0].textContent === 'From another PDF (0)',
+            'the choice in use is not said when nothing is left in it',
+          );
           check(body.innerText.includes('Nothing here to review.'), body.innerText);
           await take('is:all');
         },
@@ -452,10 +455,14 @@
         more().click();
         check(
           menuItems().join() ===
-            'Check the paper,Import comments from a PDF…,Search past rounds,Start a review round,Accept and resolve all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
+            'Check the paper,Import comments from a PDF…,Search past rounds,All comment threads,Start a review round,Accept and resolve all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
           menuItems().join(),
         );
         clearPosted();
+        // Every thread on one page, whose tab is off until something opens it.
+        await choose('All comment threads');
+        check(posted('threads.open').length === 1, 'the threads are not opened');
+        more().click();
         await choose('Check the paper');
         check(posted('verify.run').length === 1, 'not checked');
         check(body.innerText.includes('Checking the paper…'), body.innerText);
@@ -515,7 +522,7 @@
               item('C001', { status: 'addressed' }),
               item('C002', { status: 'needs_clarification' }),
               item('C003', { anchorStatus: 'orphaned', anchorLabel: 'Orphaned' }),
-              item('C004', { isTodo: true, todoLabel: 'Write more' }),
+              item('C004'),
             ],
             conflicts: [{ kind: 'related_comments', commentIds: ['C001', 'C002'] }],
             changeSummaries: [
@@ -533,7 +540,6 @@
           check(said('C002') === 'Asks you a question', said('C002'));
           check(said('C003') === 'Its words are no longer in the paper', said('C003'));
           check(said('C004') === undefined, said('C004'));
-          check(cardOf('C004').querySelector('input[type="checkbox"]'), 'a to-do has no checkbox');
           check(
             !document.body.innerText.includes('Attention'),
             'a related comment raised an alert',
@@ -549,6 +555,44 @@
           await snapshot({ openComments: [], pendingBatches: [] });
           check(body.innerText.startsWith('Nothing to review.'), body.innerText);
           check(body.children.length === 1, 'something empty is drawn');
+        },
+      );
+
+      // 0.2 plan, "A To-dos tab": to-dos leave the Review list, except one the agent has answered.
+      scenario(
+        'To-dos v10: Review leaves to-dos to their tab, but for one the agent has answered',
+        async () => {
+          const todo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+          const answer = entry('1', 'reply', { who: 'claude', byAgent: true, text: 'A third.' });
+          const closed = { status: 'resolved', done: true, canReopen: true };
+          await snapshot({
+            openComments: [item('C001'), todo('C002'), todo('C003', { thread: [answer] })],
+            historicalComments: [
+              todo('C004', closed),
+              todo('C005', { ...closed, thread: [answer] }),
+            ],
+            pendingBatches: [],
+            todoCounts: { open: 2, done: 2 },
+          });
+          const listed = () =>
+            [...body.querySelectorAll('.ptx-sb-card')].map((c) => c.dataset.commentId).join();
+          check(listed() === 'C001,C003', `listed: ${listed()}`);
+          const box = cardOf('C003').querySelector('input[type="checkbox"]');
+          check(box && !box.checked, 'the answered one cannot be marked done');
+          const choices = [...top.querySelector('select').options].map((o) => o.textContent);
+          check(choices[0] === 'To review (2)', choices.join());
+          check(!choices.some((choice) => choice.startsWith('To-dos')), choices.join());
+          button(top, 'More').click();
+          check(menuItems().includes('Resolve all 2 comments'), menuItems().join());
+          press(document.activeElement, 'Escape');
+          const resolved = body.querySelector('.ptx-sb-resolved-toggle');
+          check(resolved.textContent === 'Resolved (1)', resolved.textContent);
+          // Its mark in the paper clicked, the answered one done is shown among the resolved.
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C005' });
+          check(cardOf('C005')?.classList.contains('active'), 'not shown');
+          body.querySelector('.ptx-sb-resolved-toggle').click();
+          await atRest();
+          await snapshot();
         },
       );
 
@@ -2144,16 +2188,15 @@
         async () => {
           const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
           await snapshot({
-            openComments: [item('C001', sent), item('C002', { ...sent, isTodo: true })],
+            openComments: [item('C001', sent), item('C002', { ...sent, surface: 'pdf' })],
             pendingBatches: [],
-            todoCounts: { open: 1, done: 0, byType: {} },
           });
           const fold = () => body.querySelector('[data-turn="agent"] .ptx-sb-part-fold');
           fold().click();
           check(parts().at(-1) === 'With the agent (2)', parts().join(' / '));
           check(shown(allBack('agent')), 'gone with the cards');
           fold().click();
-          await send({ type: 'sidebar.filter', filter: 'todos' });
+          await send({ type: 'sidebar.filter', filter: 'pdf' });
           check(parts().at(-1) === 'With the agent (1) C002', parts().join(' / '));
           clearPosted();
           allBack('agent').click();

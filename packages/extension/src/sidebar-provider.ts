@@ -14,6 +14,8 @@ import {
   deleteComment,
   editComment,
   errorMessage,
+  isTodoComment,
+  listProjectRoots,
   makeTodo,
   promoteHighlightToComment,
   readCurrentState,
@@ -43,9 +45,10 @@ import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
+import { agentAnswered } from './sidebar/calm-list.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
-import { agentSaidOn, approvalWords } from './sidebar/threads.js';
+import { agentSaidOn, approvalWords, sidebarThread } from './sidebar/threads.js';
 import type { LitPlace } from '@palimtex/webview-doc';
 import type {
   SidebarCardRef,
@@ -109,14 +112,15 @@ export interface SidebarHostCallbacks {
 
 /**
  * Where a message came from: the sidebar, the Review Threads page in the editor area, or the
- * History page (the desktop app's History tab, KF D118).
+ * History and To-dos pages (the desktop app's tabs, KF D118).
  */
-type Surface = 'sidebar' | 'threads' | 'history';
+type Surface = 'sidebar' | 'threads' | 'history' | 'todos';
 
 /** The pages besides the sidebar: each a panel of its own on the same list. */
 const PAGES = {
   threads: { viewType: 'palimtex.reviewThreads', title: 'PalimTeX: Review Threads' },
   history: { viewType: 'palimtex.history', title: 'PalimTeX: History' },
+  todos: { viewType: 'palimtex.todos', title: 'PalimTeX: To-dos' },
 } as const;
 type Page = keyof typeof PAGES;
 
@@ -129,7 +133,10 @@ const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNo
 export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private currentSearchQuery = '';
-  /** Whether the sidebar's view lists by the paper's sections (it says so when it starts). */
+  /**
+   * Whether the sidebar's view lists by the paper's sections (it says so when it starts): the
+   * desktop app's list, which leaves to-dos to the To-dos page.
+   */
   private listsSections = false;
   /** Delete, resolve and Start round sent twice (a click repeated while busy) run once. */
   private readonly handled = new HandledRequests();
@@ -145,9 +152,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private readonly draftsRoot = new Map<Surface, string>();
   /**
    * The pages besides the sidebar: Review Threads, every thread of the project on one page
-   * (request 4), and History, what the paper took and turned down (KF D118).
+   * (request 4), History, what the paper took and turned down (KF D118), and To-dos.
    */
   private readonly pages = new Map<Page, vscode.WebviewPanel>();
+  /** A to-do's card asked for before the To-dos page had started, revealed once it has. */
+  private pendingTodo: SidebarCardRef | undefined;
+  /** What the cards open in the sidebar, and on the To-dos page, are about (KF D127). */
+  private readonly litBy = new Map<Surface, readonly LitPlace[]>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -236,17 +247,26 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     return this.openPage('history', projectRoot);
   }
 
-  private async openPage(page: Page, projectRoot: string): Promise<void> {
+  /**
+   * To-dos (the desktop app's To-dos tab): the open ones in the paper's order, adding one and
+   * marking one done. Not a command of VS Code's, whose sidebar has them under its To-dos filter.
+   */
+  openTodosPage(projectRoot: string, preserveFocus = false): Promise<void> {
+    return this.openPage('todos', projectRoot, preserveFocus);
+  }
+
+  private async openPage(page: Page, projectRoot: string, preserveFocus = false): Promise<void> {
     const open = this.pages.get(page);
     if (open) {
-      open.reveal();
+      open.reveal(undefined, preserveFocus);
       await this.render(projectRoot);
       return;
     }
+    const viewColumn = vscode.ViewColumn.Active;
     const panel = vscode.window.createWebviewPanel(
       PAGES[page].viewType,
       PAGES[page].title,
-      vscode.ViewColumn.Active,
+      preserveFocus ? { viewColumn, preserveFocus } : viewColumn,
       {
         enableScripts: true,
         retainContextWhenHidden: true,
@@ -260,7 +280,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     );
     panel.onDidDispose(() => {
       msgDisp.dispose();
-      if (this.pages.get(page) === panel) this.pages.delete(page);
+      if (this.pages.get(page) !== panel) return;
+      this.pages.delete(page);
+      if (this.litBy.has(page)) this.light(page, projectRoot, []);
     });
     panel.webview.html = this.buildHtml(panel.webview, page);
     await this.render(projectRoot);
@@ -271,6 +293,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
    * that PDF's project, and its card revealed. A sidebar never shown yet is opened first.
    */
   async revealCard(projectRoot: string, card: SidebarCardRef): Promise<void> {
+    if (this.isOnTodosPage(projectRoot, card)) {
+      const started = this.pages.has('todos');
+      if (!started) this.pendingTodo = card;
+      await this.openTodosPage(projectRoot, true);
+      if (started) this.tellTodosPage(card);
+      return;
+    }
     if (!this.view) {
       this.pendingReveal = { projectRoot, card };
       await vscode.commands.executeCommand('workbench.view.extension.palimtex');
@@ -280,6 +309,30 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     await this.render(projectRoot);
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.reveal', ...card };
     void this.view?.webview.postMessage(msg);
+  }
+
+  /** Whether a card is on the To-dos page only: the app's Review lists no other to-dos. */
+  private isOnTodosPage(projectRoot: string, card: SidebarCardRef): boolean {
+    if (!this.listsSections || card.kind !== 'comment' || card.pdfNote) return false;
+    const { state, threads } = readCommentThreads(projectRoot);
+    const comment = state.comments.get(card.id);
+    if (!comment || !isTodoComment(comment)) return false;
+    return !agentAnswered({ thread: sidebarThread(comment, threads.get(card.id) ?? [], state) });
+  }
+
+  private tellTodosPage(card: SidebarCardRef): void {
+    const msg: SidebarHostToWebviewMessage = { type: 'sidebar.reveal', ...card };
+    void this.pages.get('todos')?.webview.postMessage(msg);
+  }
+
+  /**
+   * Both views light what the cards open in the sidebar or on the To-dos page are about, whichever
+   * was opened last; with none open there, what is still open on the other.
+   */
+  private light(surface: Surface, projectRoot: string, places: readonly LitPlace[]): void {
+    this.litBy.set(surface, places);
+    const other = [...this.litBy.values()].find((open) => open.length > 0);
+    this.callbacks.onLit?.(projectRoot, places.length > 0 ? places : (other ?? []));
   }
 
   /**
@@ -390,8 +443,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           readText,
           // Only the Review Threads page orders files as their document reads them.
           readingOrder: this.pages.has('threads'),
-          // Only a list grouped by the paper's sections needs them.
-          sections: this.listsSections,
+          // Only a list in the paper's order needs them.
+          sections: this.listsSections || this.pages.has('todos'),
           me: this.callbacks.resolveAuthor().name,
           // Only the History page lists what was decided, and where it is now.
           history: this.pages.has('history'),
@@ -407,11 +460,12 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       'palimtex.toCheck',
       changesToSend(snapshot).length,
     );
-    // The sidebar and the Review Threads page show the same project's list.
+    // The sidebar and its pages show the same project's list.
     const shownIn: Array<[Surface, vscode.Webview | undefined]> = [
       ['sidebar', this.view?.webview],
       ['threads', this.pages.get('threads')?.webview],
       ['history', this.pages.get('history')?.webview],
+      ['todos', this.pages.get('todos')?.webview],
     ];
     for (const [surface, webview] of shownIn) {
       if (!webview) continue;
@@ -469,7 +523,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       return;
     }
     if (msg.type === 'review.lit') {
-      this.callbacks.onLit?.(msg.projectRoot, msg.places);
+      this.light(surface, msg.projectRoot, msg.places);
       return;
     }
     const requestId = 'requestId' in msg ? msg.requestId : undefined;
@@ -524,10 +578,14 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           if (msg.type === 'sidebar.ready') this.draftsRoot.delete(surface);
           if (msg.type === 'sidebar.ready' && surface === 'sidebar') {
             this.listsSections = msg.sections === true;
-            this.callbacks.onLit?.(root, []); // A list started again has no card open.
+            this.light(surface, root, []); // A list started again has no card open.
           }
           if (surface !== 'sidebar') {
             await this.render(root);
+            if (surface === 'todos' && this.pendingTodo) {
+              this.tellTodosPage(this.pendingTodo);
+              this.pendingTodo = undefined;
+            }
             break;
           }
           if (msg.type === 'sidebar.refresh' && msg.searchQuery !== undefined) {
@@ -550,7 +608,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             await this.render(send.projectRoot);
             void webview.postMessage(this.sendPanelMessage(send.projectRoot, send.frontDocument));
           }
-          if (opened) {
+          if (opened && this.isOnTodosPage(opened.projectRoot, opened.card)) {
+            await this.revealCard(opened.projectRoot, opened.card);
+          } else if (opened) {
             const reveal: SidebarHostToWebviewMessage = {
               type: 'sidebar.reveal',
               ...opened.card,
@@ -653,6 +713,20 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
+        case 'todo.add': {
+          // About the paper as a whole: one about a passage is made on its words.
+          const roots = listProjectRoots(root);
+          const main = roots.find((document) => document.role === 'main') ?? roots[0];
+          if (!main) throw new Error('Choose the main document of this paper in Settings first.');
+          createComment(root, actor, {
+            body: msg.body.trim(),
+            annotationKind: 'todo',
+            anchor: { kind: 'document', relPath: main.path },
+          });
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        }
         case 'comment.makeTodo':
           makeTodo(root, actor, msg.commentId, { todoType: msg.todoType });
           await this.callbacks.onStateMutated(root);
@@ -858,6 +932,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       if (this.view === webviewView) {
         this.view = undefined;
         this.callbacks.onShown?.(false);
+        this.litBy.delete('sidebar');
         this.callbacks.onLit?.('', []);
       }
     });

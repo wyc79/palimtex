@@ -70,7 +70,7 @@ import {
 } from '../src/workbench/left-side.js';
 import { cursorInFile, sourceCursor, visitOf } from '../src/workbench/source-cursor.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
-import { HISTORY_TAB, THREADS_TAB, pagePlace } from '../src/workbench/page-tab.js';
+import { HISTORY_TAB, THREADS_TAB, TODOS_TAB, pagePlace } from '../src/workbench/page-tab.js';
 import {
   headerCommands,
   reviewTitleCommands,
@@ -267,15 +267,23 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     }
   });
 
-  it('v2: the right panel is in tabs: Review, Agent (D60), Threads, History (D118), Terminal, Output; nothing opens below the document', () => {
-    // History joined with KF D118.
+  it('v2: the right panel is in tabs: Review, Agent (D60), To-dos, History (D118), Terminal; Threads and Output once something opens them; nothing opens below the document', () => {
+    // History joined with KF D118, To-dos with 0.2, when Threads left the row.
     expect(SIDE_TABS.map((tab) => tab.id)).toEqual([
       'review',
       'agent',
+      'todos',
       'threads',
       'history',
       'terminal',
       'output',
+    ]);
+    expect(SIDE_TABS.filter((tab) => !tab.onDemand).map((tab) => tab.label)).toEqual([
+      'Review',
+      'Agent',
+      'To-dos',
+      'History',
+      'Terminal',
     ]);
     expect(SIDE_TABS.every((tab) => tab.label.length > 0 && tab.title.length > 0)).toBe(true);
     expect(Object.keys(startState(null).visible)).toEqual(['sidebar', 'auxbar']);
@@ -314,6 +322,23 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     expect(pagePlace('side')).toBe('side');
     expect(pagePlace('editor')).toBe('editor');
     expect(pagePlace('something else')).toBe('side');
+  });
+
+  it('the To-dos tab opens the extension’s To-dos page, which stays in the right panel', () => {
+    const extension = fs.readFileSync(
+      path.join(REPO, 'packages', 'extension', 'src', 'extension.ts'),
+      'utf8',
+    );
+    const provider = fs.readFileSync(
+      path.join(REPO, 'packages', 'extension', 'src', 'sidebar-provider.ts'),
+      'utf8',
+    );
+    expect(extension).toContain(`'${TODOS_TAB.command}'`);
+    expect(provider).toContain(`viewType: '${TODOS_TAB.viewType}'`);
+    // A list to tick off beside the paper: no place of its own is remembered.
+    expect(TODOS_TAB.whereKey).toBeUndefined();
+    // Only the app has it: VS Code's menus and palette do not name it.
+    expect(ids(contributions.commands)).not.toContain(TODOS_TAB.command);
   });
 
   it("v6: the right panel keeps the extension's other title actions", () => {
