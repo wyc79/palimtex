@@ -121,6 +121,7 @@ export {
   type ProjectedState,
   type RoundRecord,
 } from './events/index.js';
+export { putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   AGENT_NOTES_DIR,
   AgentNotesError,
@@ -168,6 +169,9 @@ export {
   initProject,
   readProjectConfig,
   updateLayoutSettings,
+  delegatedDecisionRule,
+  readDecisionRule,
+  settingsNotMadeAgain,
   reviewSettings,
   stripComments,
   stripCommentsFromText,
@@ -345,9 +349,7 @@ export {
   type PdfNotesErrorCode,
 } from './pdf/native-notes.js';
 export {
-  MACHINE_DIR_ENV,
   UNTRACKED_PDF_VERSIONS_KEPT,
-  machineDataDir,
   recordUntrackedPdfOpened,
   untrackedPdfRecordDir,
   untrackedPdfRecordOf,
@@ -541,17 +543,22 @@ export {
   acceptRevisions,
   batchPendingRevisions,
   checkUnsavedBuffers,
-  recoverIncompleteTransaction,
   referenceExistingAsset,
   stageAsset,
   type AcceptRevisionsOptions,
   type AcceptRevisionsResult,
-  type RecoveryResult,
   type TxAssetTarget,
   type TxJournal,
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
+export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
+export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
+export {
+  recoverIncompleteTransaction,
+  type RecoveryResult,
+  type UnusedAcceptRecord,
+} from './transactions/recover.js';
 export {
   type FinishedComments,
   type RejectAndInstructResult,

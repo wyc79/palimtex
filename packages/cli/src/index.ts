@@ -82,6 +82,9 @@ import {
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
+  putAsideFromHistory,
+  putAsideJustNow,
+  settingsNotMadeAgain,
   updateProjectRoot,
   discoverRootTex,
   createComment,
@@ -271,7 +274,9 @@ Who decides:
               --instruction "<what they asked, quoted exactly>"
               Recorded as the agent on behalf of the person, with the quote. Refused
               without both, and when the project's palimtex/config.json has
-              "review": {"delegatedDecisions": "off"}.
+              "review": {"delegatedDecisions": "off"} or cannot be read as it stands. To
+              let agents decide again, a person opens that file and writes
+              "review": { "delegatedDecisions": "allowed" } there.
 `;
 
 interface DecisionCommandOptions {
@@ -717,11 +722,14 @@ export function createProgram(): Command {
     numbers && numbers.notes.length > 0 ? { ...envelope, numberNotes: numbers.notes } : envelope;
   // Stored times stay UTC; each object with one also gets its local day (`localDates`).
   const printData = (data: unknown): void => {
+    const historyProblem = putAsideJustNow();
     const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
+    const answer = historyProblem && isRecord ? { ...data, historyProblem } : data;
     printEnvelope(
-      isRecord ? ok(withLocalDates(withNotes(data))) : withNotes(ok(withLocalDates(data))),
+      isRecord ? ok(withLocalDates(withNotes(answer!))) : withNotes(ok(withLocalDates(answer))),
     );
   };
+
   const runAction = <T>(fn: () => T): void => {
     try {
       if (refused) throw refused.error;
@@ -941,8 +949,13 @@ export function createProgram(): Command {
           // Keep the recorded root when discovery cannot decide.
         }
 
+        const settingsProblem = settingsNotMadeAgain(root);
+        const historyProblem = putAsideFromHistory(root);
+
         return {
           rootDir: root,
+          ...(settingsProblem ? { settingsProblem } : {}),
+          ...(historyProblem ? { historyProblem } : {}),
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
           layout: layoutStatus(root),
@@ -2247,22 +2260,35 @@ export function createProgram(): Command {
   program
     .command('recover')
     .description(
-      'Recover or roll back any incomplete WAL transaction and finish a committed render folder move',
+      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record is an older copy: “message” says what was found), and finish a committed render folder move',
     )
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const transaction = recoverIncompleteTransaction(root);
-        const renderFolderMove = recoverRenderFolderMove(root, {
-          kind: 'system',
-          name: 'palimtex-recover',
-        });
-        const pendingRenderFolderMove = getPendingRenderFolderMove(root);
-        return {
-          ...transaction,
-          ...(renderFolderMove ? { renderFolderMove } : {}),
-          ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
-        };
+        try {
+          const renderFolderMove = recoverRenderFolderMove(root, {
+            kind: 'system',
+            name: 'palimtex-recover',
+          });
+          const pendingRenderFolderMove = getPendingRenderFolderMove(root);
+          return {
+            ...transaction,
+            ...(renderFolderMove ? { renderFolderMove } : {}),
+            ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
+          };
+        } catch (error) {
+          if (!transaction.action) throw error;
+          // What was done about the accept is told all the same.
+          const why =
+            error instanceof LockError
+              ? 'a PDF is being built'
+              : errorMessage(error).replace(/\.$/, '');
+          return {
+            ...transaction,
+            message: `${transaction.message} Whether a move of the PDF folder was left unfinished could not be looked at (${why}): run “palimtex recover” again later for that.`,
+          };
+        }
       }),
     );
 

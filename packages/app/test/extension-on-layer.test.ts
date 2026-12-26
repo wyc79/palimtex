@@ -191,6 +191,12 @@ describe('the extension on the app layer', () => {
     const edit = new WorkspaceEdit();
     edit.insert(doc.uri, new Position(0, 0), words);
     await services.documents.applyEdit(edit);
+    // The app holds no unsaved text once it has ended, so it signs its note of it.
+    const note = path.join(folder, 'palimtex', 'state', 'editor-buffers.json');
+    expect(JSON.parse(fs.readFileSync(note, 'utf8'))).toMatchObject({
+      writtenBy: { pid: process.pid },
+      buffers: { [file]: { isDirty: true } },
+    });
     // Told with the change itself, for the list as it is; and when the paper is read again.
     const told = await waitForNote(
       WorkbenchMethods.docUpdates,

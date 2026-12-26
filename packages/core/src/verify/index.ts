@@ -9,6 +9,7 @@ import {
   readEvents,
   verifyChain,
 } from '../events/index.js';
+import { putAsideFromHistory } from '../events/history-files.js';
 import {
   type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
@@ -1119,6 +1120,10 @@ function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
       message: 'Event log has a truncated final line without trailing newline.',
     });
   }
+  const putAside = putAsideFromHistory(absRoot);
+  if (putAside) {
+    findings.push({ severity: 'warning', code: 'TRUNCATED_EVENT_TAIL', message: putAside });
+  }
   const chainCheck = verifyChain(events);
   if (!chainCheck.ok) {
     findings.push({
@@ -1131,7 +1136,8 @@ function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
     findings.push({
       severity: 'error',
       code: 'UNRECOVERED_TX_JOURNAL',
-      message: 'Incomplete tx-journal.json exists; run recovery before accepting further edits.',
+      message:
+        'An accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal.',
     });
   }
 

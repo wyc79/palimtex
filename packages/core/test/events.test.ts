@@ -1,14 +1,16 @@
 import { execFileSync, spawn } from 'node:child_process';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
+import nodeFs, * as fs from 'node:fs';
+import nodeOs, * as os from 'node:os';
 import * as path from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LockError,
+  MACHINE_DIR_ENV,
   type EventActor,
+  type HistoryMode,
   type PalimtexEvent,
   canonicalJson,
   createComment,
@@ -17,9 +19,12 @@ import {
   pdfBuildStreamKey,
   projectState,
   readEvents,
+  thisProgram,
   transact,
   verifyChain,
+  verifyProject,
 } from '@palimtex/core';
+import { mendHistoryFile, putAsideFromHistory } from '../src/events/history-files.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -683,4 +688,354 @@ describe('the order of a history kept in several files, when a clock was wrong',
       );
     });
   }
+});
+
+describe('whose lock it is, and whether that program has ended', () => {
+  const HOUR = 3_600_000;
+  const machineDir = process.env[MACHINE_DIR_ENV];
+  const uptime = nodeOs.uptime;
+  /** This computer was started so long ago; or that cannot be told, as in an agent's sandbox. */
+  const startedAgo = (ms: number | 'cannot be told') => {
+    nodeOs.uptime = () => {
+      if (typeof ms === 'number') return ms / 1000;
+      throw Object.assign(new Error('A system error occurred: uv_uptime returned EPERM'), {
+        code: 'ERR_SYSTEM_ERROR',
+      });
+    };
+    syncBuiltinESMExports();
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    nodeOs.uptime = uptime;
+    syncBuiltinESMExports();
+    process.env[MACHINE_DIR_ENV] = machineDir;
+  });
+
+  const lockOf = (root: string) => path.join(root, 'palimtex', 'state', 'events.lock');
+  const write = (root: string) =>
+    transact(
+      root,
+      { kind: 'human', name: 'ann' },
+      () => [{ type: 'round.started', payload: { roundId: 'R001' } }],
+      { timeoutMs: 60 },
+    );
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it('one left before the computer was started again is broken, though its number runs', () => {
+    startedAgo(HOUR);
+    const root = makeTempProject();
+    fs.writeFileSync(lockOf(root), JSON.stringify({ ...thisProgram(), at: ago(2 * HOUR) }));
+    expect(write(root)).toHaveLength(1);
+    expect(fs.existsSync(lockOf(root))).toBe(false);
+  });
+
+  it('a program that runs keeps its lock when the clock is changed, either way', () => {
+    startedAgo(HOUR);
+    const now = Date.now;
+    for (const moved of [120_000, -120_000]) {
+      const root = makeTempProject();
+      fs.writeFileSync(lockOf(root), JSON.stringify(thisProgram()));
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + moved);
+      expect(() => write(root), `${moved} ms`).toThrowError(LockError);
+      vi.restoreAllMocks();
+      expect(readEvents(root).events).toEqual([]);
+    }
+  });
+
+  it('one of another computer is never taken for one from before a restart here', () => {
+    startedAgo(48 * HOUR);
+    const root = makeTempProject();
+    // The same program number runs here; the other computer has the same name.
+    process.env[MACHINE_DIR_ENV] = path.join(root, 'the other computer');
+    const there = { ...thisProgram(), at: ago(2 * HOUR) };
+    process.env[MACHINE_DIR_ENV] = machineDir;
+    startedAgo(HOUR);
+    fs.writeFileSync(lockOf(root), JSON.stringify(there));
+    expect(() => write(root)).toThrowError(LockError);
+    // Nor where this computer, or that one, cannot keep a number of its own.
+    const closed = path.join(root, 'main.tex');
+    process.env[MACHINE_DIR_ENV] = closed;
+    const unnamed = { ...thisProgram(), at: ago(2 * HOUR) };
+    for (const [left, folder] of [
+      [there, closed],
+      [unnamed, closed],
+      [unnamed, machineDir],
+    ] as const) {
+      process.env[MACHINE_DIR_ENV] = folder;
+      fs.writeFileSync(lockOf(root), JSON.stringify(left));
+      expect(() => write(root)).toThrowError(LockError);
+    }
+    fs.rmSync(lockOf(root));
+    process.env[MACHINE_DIR_ENV] = closed;
+    expect(write(root)).toHaveLength(1);
+  });
+
+  it('where the start of the computer cannot be read, all works, and no lock is taken by it', () => {
+    startedAgo('cannot be told');
+    const root = makeTempProject();
+    expect(write(root)).toHaveLength(1);
+    expect(fs.existsSync(lockOf(root))).toBe(false);
+    fs.writeFileSync(lockOf(root), JSON.stringify({ ...thisProgram(), at: ago(48 * HOUR) }));
+    expect(() => write(root)).toThrowError(LockError);
+    // One whose program is gone is still broken.
+    fs.writeFileSync(lockOf(root), JSON.stringify({ ...thisProgram(), pid: 999_999 }));
+    expect(write(root)).toHaveLength(1);
+  });
+
+  it('what goes wrong before the lock is taken leaves no empty lock behind', () => {
+    const root = makeTempProject();
+    vi.spyOn(JSON, 'stringify').mockImplementation(() => {
+      throw new Error('made up');
+    });
+    expect(() => write(root)).toThrowError('made up');
+    vi.restoreAllMocks();
+    expect(fs.existsSync(lockOf(root))).toBe(false);
+  });
+
+  it('a lock that stays taken is told in a sentence, without the path of a file', () => {
+    const root = makeTempProject();
+    fs.writeFileSync(lockOf(root), JSON.stringify(thisProgram()));
+    expect(() => write(root)).toThrowError(
+      /^Another program is working on this paper, or was cut off while it did\. Try again in a minute\.$/,
+    );
+  });
+});
+
+describe('a history file cut short: its whole lines are read, and the next entry gets its own', () => {
+  const WRITER = { kind: 'human', name: 'ann' } as const;
+  const MODES = ['single', 'per-user'] as const;
+  function paper(mode: HistoryMode): { root: string; file: string } {
+    const root = makeTempProject();
+    initProject(root, { historyMode: mode });
+    const history = path.join(root, 'palimtex', 'history');
+    return {
+      root,
+      file: path.join(history, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl'),
+    };
+  }
+  const write = (root: string, name: string) =>
+    transact(root, WRITER, () => [{ type: 'round.started', payload: { roundId: name } }]);
+  const namesRead = (root: string) => {
+    const { events, truncatedTail } = readEvents(root);
+    expect(verifyChain(events)).toEqual({ ok: true });
+    expect(truncatedTail).toBe(false);
+    return events.map(({ payload }) => payload.roundId);
+  };
+  /** Cut to `length` bytes, by a program stopped a while ago. */
+  const cutTo = (file: string, bytes: Buffer, length: number) => {
+    fs.writeFileSync(file, bytes.subarray(0, length));
+    fs.utimesSync(file, new Date(), new Date(Date.now() - 60_000));
+  };
+  const keptFiles = (root: string) => {
+    const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
+    return fs.existsSync(folder)
+      ? fs.readdirSync(folder).map((name) => fs.readFileSync(path.join(folder, name)))
+      : [];
+  };
+
+  for (const mode of MODES) {
+    it(`at every byte of the last line, then written to, then read (${mode})`, () => {
+      const { root, file } = paper(mode);
+      for (const name of ['R1', 'R2', 'R3']) write(root, name);
+      const bytes = fs.readFileSync(file);
+      const last = bytes.lastIndexOf(0x0a, bytes.length - 2) + 1;
+      for (let length = last; length < bytes.length; length += 1) {
+        fs.rmSync(path.join(root, 'palimtex', 'state', 'unfinished-history'), {
+          recursive: true,
+          force: true,
+        });
+        cutTo(file, bytes, length);
+        // Read as it is, without what is unfinished; whole but for its line end, it counts.
+        const whole = length === bytes.length - 1 ? ['R1', 'R2', 'R3'] : ['R1', 'R2'];
+        expect(readEvents(root).events.map(({ payload }) => payload.roundId)).toEqual(whole);
+        write(root, 'R4');
+        expect(namesRead(root), `cut at ${length - last}`).toEqual([...whole, 'R4']);
+        // As every version reads it: one whole entry on each line.
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        expect(lines.pop()).toBe('');
+        for (const line of lines) expect(JSON.parse(line)).toHaveProperty('seq');
+        // The unfinished bytes are kept.
+        const kept = keptFiles(root);
+        expect(kept).toHaveLength(length === last ? 0 : 1);
+        if (length > last) expect(kept[0]!.equals(bytes.subarray(0, length))).toBe(true);
+      }
+    });
+  }
+
+  it('whole entries before a cut are always read back, whatever is written and cut after', () => {
+    const step = fc.oneof(
+      fc.record({ write: fc.integer({ min: 1, max: 3 }) }),
+      fc.record({ cutOff: fc.integer({ min: 1, max: 900 }) }),
+    );
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...MODES),
+        fc.array(step, { minLength: 2, maxLength: 8 }),
+        (mode, steps) => {
+          const { root, file } = paper(mode);
+          let count = 0;
+          let expected: string[] = [];
+          for (const each of steps) {
+            if ('write' in each) {
+              for (let n = 0; n < each.write; n += 1) {
+                const name = `R${(count += 1)} ü ${'x'.repeat(count % 7)}`;
+                write(root, name);
+                expected.push(name);
+              }
+              expect(namesRead(root)).toEqual(expected);
+            } else if (fs.existsSync(file)) {
+              const bytes = fs.readFileSync(file);
+              const length = Math.max(0, bytes.length - each.cutOff);
+              cutTo(file, bytes, length);
+              const left = bytes.subarray(0, length);
+              const ends = left.filter((byte) => byte === 0x0a).length;
+              // Only its line end is gone: that one is whole as well.
+              const alsoWhole = length > 0 && left.at(-1) !== 0x0a && bytes[length] === 0x0a;
+              expected = expected.slice(0, ends + (alsoWhole ? 1 : 0));
+              expect(readEvents(root).events.map(({ payload }) => payload.roundId)).toEqual(
+                expected,
+              );
+            }
+          }
+          write(root, 'the last');
+          expect(namesRead(root)).toEqual([...expected, 'the last']);
+        },
+      ),
+      { numRuns: 40, endOnFailure: true },
+    );
+  });
+
+  it('its end still on its way into the same file: waited for, and nothing of it is lost', async () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3', 'R4']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    const half = bytes.length - 330;
+    fs.writeFileSync(file, bytes.subarray(0, half));
+    const rest = path.join(root, 'rest');
+    fs.writeFileSync(rest, bytes.subarray(half));
+    // Another program goes on writing it in place, in two pieces.
+    const arriving = spawn(process.execPath, [
+      '-e',
+      `const fs = require('fs'); const [file, rest, at] = process.argv.slice(1);
+       const fd = fs.openSync(file, 'r+'); const bytes = fs.readFileSync(rest);
+       setTimeout(() => fs.writeSync(fd, bytes, 0, 100, Number(at)), 600);
+       setTimeout(() => fs.writeSync(fd, bytes, 100, bytes.length - 100, Number(at) + 100), 1800);`,
+      file,
+      rest,
+      String(half),
+    ]);
+    const ended = new Promise((resolve) => arriving.on('exit', resolve));
+    write(root, 'R5');
+    await ended;
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R3', 'R4', 'R5']);
+    expect(keptFiles(root)).toEqual([]);
+  });
+
+  it('its end arriving after all, later than anybody waits: it goes into the kept file', () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    cutTo(file, bytes, bytes.length - 40);
+    const fd = fs.openSync(file, 'r+');
+    write(root, 'R4');
+    fs.writeSync(fd, bytes, bytes.length - 40, 40, bytes.length - 40);
+    fs.closeSync(fd);
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R4']);
+    expect(keptFiles(root).map(String)).toEqual([bytes.toString()]);
+  });
+
+  it('what was put aside is told, by the write that did it too, until nothing of it is missing', () => {
+    for (const mode of MODES) {
+      const { root, file } = paper(mode);
+      for (const name of ['R1', 'R2', 'R3']) write(root, name);
+      const bytes = fs.readFileSync(file);
+      const told = () =>
+        verifyProject(root).findings.filter(({ code }) => code === 'TRUNCATED_EVENT_TAIL');
+      const before = putAsideFromHistory(root);
+      expect([before, told()]).toEqual([undefined, []]);
+      // Only its line end was missing: the entry is in the history, and nothing is.
+      cutTo(file, bytes, bytes.length - 1);
+      write(root, 'R4');
+      expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
+
+      const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
+      const earlier = fs.readdirSync(folder);
+      const whole = fs.readFileSync(file);
+      cutTo(file, whole, whole.length - 40);
+      write(root, 'R5');
+      const kept = fs.readdirSync(folder).find((name) => !earlier.includes(name))!;
+      const said = putAsideFromHistory(root)!;
+      expect(said).toContain(`palimtex/state/unfinished-history/${kept}`);
+      expect(said).toMatch(/^The last entry of the paper’s history was not whole/);
+      expect(told()).toMatchObject([{ severity: 'warning', message: said }]);
+      // Its rest arrives where it was put: its entry is still not in the history.
+      fs.writeFileSync(path.join(folder, kept), whole);
+      expect(putAsideFromHistory(root)).toBe(said);
+      fs.rmSync(path.join(folder, kept));
+      expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
+    }
+  });
+
+  it('on a drive that allows no second name for a file, its rest goes into the kept file too', () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    cutTo(file, bytes, bytes.length - 40);
+    const fd = fs.openSync(file, 'r+');
+    const { linkSync } = nodeFs;
+    nodeFs.linkSync = () => {
+      throw Object.assign(new Error('operation not supported'), { code: 'ENOTSUP' });
+    };
+    syncBuiltinESMExports();
+    try {
+      write(root, 'R4');
+    } finally {
+      nodeFs.linkSync = linkSync;
+      syncBuiltinESMExports();
+    }
+    fs.writeSync(fd, bytes, bytes.length - 40, 40, bytes.length - 40);
+    fs.closeSync(fd);
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R4']);
+    expect(keptFiles(root).map(String)).toEqual([bytes.toString()]);
+  });
+
+  it('on a drive whose clock is behind, it is waited for all the same', () => {
+    const { root, file } = paper('single');
+    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const bytes = fs.readFileSync(file);
+    // Written just now, by the drive's clock, which is a minute behind.
+    cutTo(file, bytes, bytes.length - 40);
+    const { statSync } = nodeFs;
+    nodeFs.statSync = ((at: fs.PathLike, ...rest: []) => {
+      const stat = statSync(at, ...rest);
+      if (stat && String(at).endsWith('events.lock')) stat.mtimeMs -= 60_000;
+      return stat;
+    }) as typeof statSync;
+    syncBuiltinESMExports();
+    // While it waits, the rest arrives.
+    const wait = vi.spyOn(Atomics, 'wait').mockImplementation(() => {
+      fs.writeFileSync(file, bytes);
+      return 'timed-out';
+    });
+    try {
+      write(root, 'R4');
+    } finally {
+      nodeFs.statSync = statSync;
+      syncBuiltinESMExports();
+      wait.mockRestore();
+    }
+    expect(namesRead(root)).toEqual(['R1', 'R2', 'R3', 'R4']);
+    expect(keptFiles(root)).toEqual([]);
+  });
+
+  it('one that never stops changing is not written to: that is said, and nothing is changed', () => {
+    const { root, file } = paper('single');
+    write(root, 'R1');
+    fs.appendFileSync(file, '{"half');
+    const now = fs.readFileSync(file, 'utf8');
+    expect(() =>
+      mendHistoryFile(root, file, { leftAloneMs: 5_000, stillArrivingMs: 300 }),
+    ).toThrowError(/still arriving on this computer\. Nothing was recorded\. Try again/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(now);
+  });
 });

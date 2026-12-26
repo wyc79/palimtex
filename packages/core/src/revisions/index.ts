@@ -32,8 +32,13 @@ import {
   isProposedRevision,
   isSettledRevision,
 } from './status.js';
-import { type DecisionAction, decisionActorProblem, isDelegatedActor } from './decisions.js';
-import { reviewSettings } from '../project/index.js';
+import {
+  type DecisionAction,
+  decisionActorProblem,
+  decisionRuleProblem,
+  isDelegatedActor,
+} from './decisions.js';
+import { readDecisionRule } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
   findAddedNoteMarkers,
@@ -1544,17 +1549,16 @@ export function proposeRevisions(
 /**
  * Refuse a decision (accept, reject, close) by `actor` unless it is a person deciding for
  * themselves, or an agent naming the person who asked and quoting the request, in a project that
- * allows that (`review.delegatedDecisions`, default allowed; KF D24).
+ * allows that (`review.delegatedDecisions`, default allowed; KF D24) and whose settings can be read
+ * as they stand.
  */
 export function assertMayDecide(root: string, actor: EventActor, action: DecisionAction): void {
-  const problem = decisionActorProblem(actor, action);
+  const problem =
+    decisionActorProblem(actor, action) ??
+    (isDelegatedActor(actor)
+      ? decisionRuleProblem(readDecisionRule(root), actor.onBehalfOf!.trim())
+      : undefined);
   if (problem) throw new ReviewError(problem.code, problem.message);
-  if (isDelegatedActor(actor) && reviewSettings(root).delegatedDecisions === 'off') {
-    throw new ReviewError(
-      'DELEGATED_DECISIONS_OFF',
-      `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${actor.onBehalfOf!.trim()} decides in the review sidebar, or with --human-confirm.`,
-    );
-  }
 }
 
 export function rejectRevision(

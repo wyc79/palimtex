@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  acceptRevisions,
   addNativePdfNote,
   checkUnsavedBuffers,
   createComment,
@@ -17,6 +18,7 @@ import {
   readCurrentState,
   readEvents,
   recordDailyTextVersions,
+  recoverIncompleteTransaction,
   renderPdfAsync,
   DEFAULT_SUBMISSION_PROFILE,
   SubmissionError,
@@ -555,6 +557,51 @@ describe('extension initialization boundary', () => {
     expect(fs.existsSync(journalPath)).toBe(true);
   });
 
+  it('leaves the paper as it is when an older record of an accept was put back, and says what to do', async () => {
+    const root = makeWorkspace();
+    const file = path.join(root, 'main.tex');
+    fs.writeFileSync(file, 'Words to change here, and others there.\n');
+    initProject(root, { rootTex: 'main.tex' });
+    const suggest = (find: string, by: string) => {
+      const text = fs.readFileSync(file, 'utf8');
+      const at = text.indexOf(find);
+      const sourceOps = [makeOp(text, 'main.tex', at, at + find.length, by, 'replace')];
+      return proposeRevisions(
+        root,
+        { kind: 'agent', name: 'agent' },
+        { revisions: [{ sourceOps, explanation: by }] },
+      ).revisions[0]!.revisionId;
+    };
+    const person = { kind: 'human' as const, name: 'tester' };
+    const first = suggest('Words to change', 'Words changed');
+    expect(() =>
+      acceptRevisions(root, person, [first], { failAfterStep: 'sources_applied' }),
+    ).toThrow();
+    const state = path.join(root, 'palimtex', 'state');
+    const older = path.join(root, '..', `${path.basename(root)}-older-state`);
+    tempDirs.push(older);
+    fs.cpSync(state, older, { recursive: true });
+    recoverIncompleteTransaction(root);
+    acceptRevisions(root, person, [first]);
+    fs.appendFileSync(file, 'Written after the accept.\n');
+    const second = suggest('others there', 'more there');
+    fs.cpSync(older, state, { recursive: true });
+    const now = fs.readFileSync(file, 'utf8');
+
+    vscodeState.workspaceRoot = root;
+    const views = await openViews(root, textDocument(file));
+    await vscodeState.commands.get('palimtex.runVerification')?.();
+    await views.sidebar.send({ type: 'revision.accept', revisionIds: [second] });
+
+    expect(fs.readFileSync(file, 'utf8')).toBe(now);
+    expect(readCurrentState(root).revisions.get(second)!.status).toBe('pending');
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([
+      expect.objectContaining({
+        message: expect.stringMatching(/^An earlier accept was cut off .* unless they were/),
+      }),
+    ]);
+  });
+
   it("renders the document a file belongs to, found from the file's project, not the workspace folder", async () => {
     const root = makeWorkspace();
     const project = path.join(root, 'paper');
@@ -661,6 +708,9 @@ describe('extension initialization boundary', () => {
       blocked: true,
       dirtyPaths: ['main.tex'],
     });
+    // VS Code keeps the text when it is quit: its note is never one of a program that has ended.
+    const note = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
+    expect(JSON.parse(fs.readFileSync(note, 'utf8'))).not.toHaveProperty('writtenBy');
   });
 
   it('keeps a no-op consolidation command write-free', async () => {

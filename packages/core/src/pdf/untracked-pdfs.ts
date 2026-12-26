@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { withLockFile } from '../events/index.js';
 import { findProjectRoot, hasProjectConfig } from '../project/index.js';
 import { OLDER_NOTES_BACKUPS_FOLDER } from '../project/layout.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
+import { machineDataDir } from '../util/this-computer.js';
 
 /**
  * PDFs PalimTeX does not track (opened in PDF View's reader mode, or given to `palimtex pdf notes`,
@@ -19,8 +19,6 @@ import { sha256 } from '../util/hash.js';
  * stay in the project.
  */
 
-/** Overrides the folder (tests, and anyone who wants it elsewhere). */
-export const MACHINE_DIR_ENV = 'PALIMTEX_MACHINE_DIR';
 /** Earlier versions kept per PDF; the oldest goes first. */
 export const UNTRACKED_PDF_VERSIONS_KEPT = 10;
 /** Contents noted per PDF (each change seen or saved). */
@@ -58,31 +56,6 @@ export interface UntrackedPdfSeen {
   record: UntrackedPdfRecord;
   /** Moved: where it was. Copied: the PDF it is a copy of. */
   from?: string;
-}
-
-/**
- * This computer's folder for PalimTeX: `~/Library/Application Support/PalimTeX` on macOS,
- * `%APPDATA%\PalimTeX` on Windows, `$XDG_DATA_HOME/palimtex` (else `~/.local/share/palimtex`)
- * elsewhere; `PALIMTEX_MACHINE_DIR` overrides it.
- */
-export function machineDataDir(
-  opts: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; home?: string } = {},
-): string {
-  const env = opts.env ?? process.env;
-  const override = env[MACHINE_DIR_ENV]?.trim();
-  if (override) return path.resolve(override);
-  const platform = opts.platform ?? process.platform;
-  const home = opts.home ?? os.homedir();
-  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'PalimTeX');
-  if (platform === 'win32') {
-    const appData = env.APPDATA?.trim() || path.win32.join(home, 'AppData', 'Roaming');
-    return path.win32.join(appData, 'PalimTeX');
-  }
-  const xdg = env.XDG_DATA_HOME?.trim();
-  return path.join(
-    xdg && path.isAbsolute(xdg) ? xdg : path.join(home, '.local', 'share'),
-    'palimtex',
-  );
 }
 
 const recordsDir = () => path.join(machineDataDir(), 'pdfs');
@@ -160,7 +133,7 @@ function writeRecord(record: UntrackedPdfRecord): void {
 function withRecordsLock<T>(fn: () => T): T {
   return withLockFile(path.join(machineDataDir(), 'pdfs.lock'), fn, {
     timeoutMs: 10_000,
-    label: "the lock of this computer's PDF records",
+    what: 'this computer’s records of PDFs',
   });
 }
 

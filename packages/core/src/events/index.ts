@@ -19,12 +19,16 @@ import type {
   RevisionBatch,
   SessionRecord,
 } from '../revisions/types.js';
-import { isActiveRevision, isClosedComment } from '../revisions/status.js';
+import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { hasEnded, isProcessAlive, thisProgram } from '../util/program.js';
+import { mendHistoryFile } from './history-files.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
 import { inOrder } from './order.js';
+
+export { isProcessAlive };
 
 export type EventType =
   | 'project.initialized'
@@ -150,6 +154,15 @@ export class LockError extends Error {
   }
 }
 
+/** The end of the history is still on its way to this computer: another try may find it whole. */
+export class HistoryArrivingError extends LockError {
+  constructor() {
+    super(
+      'The history of this paper is still arriving on this computer. Nothing was recorded. Try again in a minute.',
+    );
+  }
+}
+
 export class EventLogError extends Error {
   readonly code: string;
   readonly exitCode: ExitCode = EXIT_CODES.VALIDATION;
@@ -233,28 +246,17 @@ export interface ProjectedState {
   counters: ProjectedCounters;
 }
 
-/** Whether a process with this id runs on this machine (EPERM: it runs as another user). */
-export function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ESRCH') {
-      return false;
-    }
-    // EPERM means process exists but owned by another user.
-    return true;
-  }
-}
-
 function eventsFilePath(root: string): string {
   return path.join(root, 'palimtex', 'history', 'events.jsonl');
 }
 
 function usersHistoryDir(root: string): string {
   return path.join(root, 'palimtex', 'history', 'users');
+}
+
+/** The file entries are added to: a person's own, or the one of all. */
+function historyFileOf(root: string, streamId: string | undefined): string {
+  return streamId ? path.join(usersHistoryDir(root), `${streamId}.jsonl`) : eventsFilePath(root);
 }
 
 export function sanitizeActorSlug(actor: EventActor): string {
@@ -333,7 +335,7 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
   try {
     const parsed = JSON.parse(raw) as { pid?: unknown; at?: unknown };
     if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-      isStale = !isProcessAlive(parsed.pid);
+      isStale = !isProcessAlive(parsed.pid) || hasEnded(parsed);
     } else if (typeof parsed.at === 'string') {
       const age = Date.now() - Date.parse(parsed.at);
       if (Number.isFinite(age) && age > staleMs) {
@@ -370,19 +372,26 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
  * Execute `fn` while holding `palimtex/state/events.lock`.
  */
 export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = {}): T {
-  return withLockFile(lockFilePath(root, opts.lockName), fn, { ...opts, label: 'event log lock' });
+  return withLockFile(lockFilePath(root, opts.lockName), fn, opts);
 }
+
+/** The locks this process holds. Work under a lock is never awaited: who asks again has it. */
+const HELD = new Set<string>();
 
 /**
  * Execute `fn` while holding the lock file `lockPath` (created with its folder): one process at
- * a time, a lock left by a process that is gone (or older than `staleMs`) broken. The event log's
- * lock, and the records of PDFs PalimTeX does not track on this computer.
+ * a time, a lock left by a process that is gone (or older than `staleMs`) broken. Asked for again
+ * inside `fn`, it is held already. The event log's lock, and the records of PDFs PalimTeX does not
+ * track on this computer.
  */
 export function withLockFile<T>(
   lockPath: string,
   fn: () => T,
-  opts: { timeoutMs?: number; staleMs?: number; label?: string } = {},
+  /** `what` is being worked on while it is held, for the sentence of who waited in vain. */
+  opts: { timeoutMs?: number; staleMs?: number; what?: string } = {},
 ): T {
+  const heldAs = path.resolve(lockPath);
+  if (HELD.has(heldAs)) return fn();
   const timeoutMs = opts.timeoutMs ?? 3000;
   const staleMs = opts.staleMs ?? 30_000;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -393,9 +402,10 @@ export function withLockFile<T>(
 
   while (true) {
     try {
+      // Worked out first: what goes wrong here must not leave an empty lock in everybody's way.
+      const payload = JSON.stringify(thisProgram());
       const fd = fs.openSync(lockPath, 'wx');
       try {
-        const payload = JSON.stringify({ pid: process.pid, at: new Date().toISOString() });
         fs.writeSync(fd, payload, undefined, 'utf8');
       } finally {
         fs.closeSync(fd);
@@ -414,7 +424,9 @@ export function withLockFile<T>(
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new LockError(`Timed out waiting for ${opts.label ?? 'lock'}: ${lockPath}`);
+        throw new LockError(
+          `Another program is working on ${opts.what ?? 'this paper'}, or was cut off while it did. Try again in a minute.`,
+        );
       }
       const waitMs = Math.min(backoffMs, remaining);
       sleepSync(waitMs);
@@ -422,9 +434,11 @@ export function withLockFile<T>(
     }
   }
 
+  HELD.add(heldAs);
   try {
     return fn();
   } finally {
+    HELD.delete(heldAs);
     if (acquired) {
       try {
         fs.unlinkSync(lockPath);
@@ -1167,11 +1181,13 @@ const REDUCERS: Record<string, Reducer> = {
       }
     }
   },
+  // These four (`…rebased` too) come from looking at the files, on any computer, perhaps before a
+  // co-author's decision had arrived there: they never change a suggestion that is decided.
   'revision.conflicted': (state, event) => {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.status = 'conflicting';
     rev.conflictReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
@@ -1183,7 +1199,7 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.status = 'already_applied';
     rev.appliedReason = typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
     delete rev.conflictReason;
@@ -1195,10 +1211,11 @@ const REDUCERS: Record<string, Reducer> = {
     const { revisionId, sourceOps } = event.payload;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.status = 'pending';
     if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
     delete rev.appliedReason;
+    delete rev.conflictReason;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },
@@ -1228,7 +1245,7 @@ const REDUCERS: Record<string, Reducer> = {
     const { revisionId, sourceOps } = event.payload;
     if (typeof revisionId !== 'string' || !Array.isArray(sourceOps)) return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.sourceOps = sourceOps as Revision['sourceOps'];
     rev.updatedAt = event.at;
   },
@@ -1484,9 +1501,7 @@ export function transact(
           prevHash = hash;
         }
 
-        const filePath = streamId
-          ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
-          : eventsFilePath(root);
+        const filePath = historyFileOf(root, streamId);
         const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
         if (opts.ownFile) {
           if (streamEvents.length > 0 || fs.existsSync(filePath)) {
@@ -1521,10 +1536,33 @@ export function transact(
       },
       lockOpts,
     );
-  if (!streamId) return runTransaction();
-  return withEventLock(root, runTransaction, {
+  const mendThenRun = () => {
+    mendHistoryFile(root, historyFileOf(root, streamId));
+    return runTransaction();
+  };
+  if (!streamId) return withEventLock(root, mendThenRun, lockOpts);
+  return withEventLock(root, mendThenRun, {
     timeoutMs: opts.timeoutMs,
     staleMs: opts.staleMs,
     lockName: 'events.lock',
   });
+}
+
+/**
+ * Execute `fn` while holding every lock `transact` takes to write as `actor`, their history file
+ * whole: what `fn` changes before it writes to the history cannot be left standing alone because a
+ * lock was not free, or the history is still arriving.
+ */
+export function withHistoryHeld<T>(root: string, actor: EventActor, fn: () => T): T {
+  const own = () => {
+    const streamId = resolveHistoryMode(root) === 'per-user' ? sanitizeActorSlug(actor) : undefined;
+    const mendThenRun = () => {
+      mendHistoryFile(root, historyFileOf(root, streamId));
+      return fn();
+    };
+    return streamId
+      ? withEventLock(root, mendThenRun, { lockName: `events-${streamId}.lock` })
+      : mendThenRun();
+  };
+  return withEventLock(root, own);
 }

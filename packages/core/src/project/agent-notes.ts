@@ -131,7 +131,7 @@ function changeNotes<T>(root: string, change: (notes: PaperNote[]) => T): T {
       }
       return result;
     },
-    { label: 'agent notes lock' },
+    { what: 'the agent’s notes of this paper' },
   );
 }
 
