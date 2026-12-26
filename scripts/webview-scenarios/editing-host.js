@@ -251,3 +251,19 @@ export const saveComment = async () => {
   check(text !== undefined, 'on a text nobody had');
   return { from, words: text.slice(from, to), text, isTodo: Boolean(todo) };
 };
+
+// --- For the pages about what Backspace or Delete beside a formula chose (KF D145).
+
+/** One unit is chosen on the page, whatever has been drawn anew. */
+export const isChosen = (when) => {
+  const chosen = editor().querySelectorAll('.ProseMirror-selectednode');
+  check(chosen.length === 1, `${when}: ${chosen.length} units chosen`);
+};
+/** Press Backspace right after the unit between these words, or Delete right before it. */
+export const pressBeside = async (key, before = 'One pot ', after = ' sang.') => {
+  await select(key === 'Delete' ? before : after, { after: key === 'Delete' });
+  if (key === 'Backspace') getSelection().collapseToStart();
+  await wait(60);
+  await pressKey(key);
+  isChosen(key);
+};

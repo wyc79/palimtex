@@ -135,7 +135,7 @@ import {
   changesMade,
   drawnAnew,
   endOfChanges,
-  placesAfter,
+  selectionAfter,
   textOfPage,
 } from './redrawn.js';
 import { palimtexSchema } from './schema.js';
@@ -2757,9 +2757,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const showDoc = (doc: PMNode, cursor?: number) => {
     const prevScrollTop = editorPane.scrollTop;
     const hadFocus = view.hasFocus();
-    const { selection, doc: shown } = view.state;
-    const placeOf = cursor === undefined ? placesAfter(shown, doc) : () => cursor;
-    const place = (at: number) => doc.resolve(Math.max(0, Math.min(placeOf(at), doc.content.size)));
+    const { doc: shown } = view.state;
+    const selection = selectionAfter(view.state, doc, cursor);
     const typedIn = blockTypedIn();
     const next = typedIn === undefined ? undefined : blocksAfter(shown, doc)(typedIn);
     if (typedIn !== undefined && next !== undefined) {
@@ -2767,18 +2766,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
       goesOnAs = doc.child(next);
     }
     const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
-    view.updateState(
-      plain.apply(
-        plain.tr.setSelection(
-          TextSelection.between(place(selection.anchor), place(selection.head)),
-        ),
-      ),
-    );
+    view.updateState(selection ? plain.apply(plain.tr.setSelection(selection)) : plain);
     goesOnAs = undefined;
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     // With no text left for the cursor, what is typed next would replace a whole block.
-    if (hadFocus && !(view.state.selection instanceof TextSelection)) view.dom.blur();
+    if (hadFocus && !selection) view.dom.blur();
     else if (hadFocus) view.focus();
   };
 

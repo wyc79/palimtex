@@ -24,6 +24,7 @@ import {
   NodeSelection,
   Plugin,
   PluginKey,
+  TextSelection,
   type Transaction,
 } from 'prosemirror-state';
 import { type SourceOp, applyOps } from '@palimtex/core/browser';
@@ -181,6 +182,19 @@ export const safeEnterCommand: Command = chainCommands(
   splitItem,
   baseKeymap['Enter']!,
 );
+
+/**
+ * Enter in Editing: a formula, a citation or other unit that Backspace or Delete chose stays, in a
+ * list too. The new line is put in before it, and so is what is typed next (KF D145).
+ */
+export const enterInEditing: Command = (state, dispatch, view) => {
+  const { doc, selection } = state;
+  const isUnit = selection instanceof NodeSelection && selection.node.isInline;
+  const from = isUnit
+    ? state.apply(state.tr.setSelection(TextSelection.create(doc, selection.from)))
+    : state;
+  return safeEnterCommand(from, dispatch, view);
+};
 
 export function createPalimtexInputRules(): InputRule[] {
   const headingRule = textblockTypeInputRule(/^(#{1,3})\s$/, palimtexSchema.nodes.heading, (m) => {
@@ -398,7 +412,8 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
       ...baseKeymap,
       Backspace: safeBackspace,
       Delete: safeDelete,
-      Enter: safeEnterCommand,
+      Enter: (state, dispatch, view) =>
+        (getMode() === 'editing' ? enterInEditing : safeEnterCommand)(state, dispatch, view),
       'Mod-b': toggleBoldCommand,
       'Mod-B': toggleBoldCommand,
       'Mod-i': toggleItalicCommand,

@@ -1,0 +1,161 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        editor,
+        host,
+        isChosen,
+        isFile,
+        open,
+        others,
+        press,
+        pressBeside,
+        save,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A formula, an equation or a note is chosen on the page while the text is drawn anew, or the
+      // cursor is beside one (KF D145). Real keys. Invented content only.
+      await wait(300);
+
+      const CARDS = {
+        'a displayed equation': '\\begin{equation}\n  t = 4\n\\end{equation}',
+        'a figure': '\\begin{figure}\n  \\includegraphics{kettle}\n\\end{figure}',
+        'a table':
+          '\\begin{table}\n  \\begin{tabular}{l}\n    Cups \\\\\n  \\end{tabular}\n\\end{table}',
+        'a note': '% Counted twice.',
+      };
+      const inWords = (unit) => `One pot ${unit} sang.\n\nTwo cups.\n`;
+      const apart = (card) => `One pot.\n\n${card}\n\nTwo cups.\n`;
+      const KEYS = ['Backspace', 'Delete'];
+
+      scenario(
+        'KF-D145 v3: in a list, a heading and a caption, with a pause and without',
+        async () => {
+          const CASES = [
+            [
+              '\\begin{itemize}\n  \\item One pot $t = 4$ sang.\n\\end{itemize}\n',
+              '\\begin{itemize}\n  \\item One pot \n  \\item x$t = 4$ sang.\n\\end{itemize}\n',
+            ],
+            [
+              '\\section{One pot $t = 4$ sang.}\n',
+              '\\section{One pot }\n\n\\section{x$t = 4$ sang.}\n',
+            ],
+          ];
+          for (const [text, after] of CASES)
+            for (const key of KEYS)
+              for (const isSlow of [false, true]) {
+                await open(text);
+                await pressBeside(key);
+                if (isSlow) await save();
+                await pressKey('Enter');
+                if (isSlow) await save();
+                await type('x');
+                await isFile(after, `${key}${isSlow ? ', a pause' : ''}, Enter, x`);
+              }
+          // Enter does nothing in a caption: the formula is still chosen.
+          const caption =
+            '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{One pot $t = 4$ sang.}\n\\end{figure}\n';
+          await open(caption);
+          await pressBeside('Backspace');
+          await save();
+          await pressKey('Enter');
+          await save();
+          isChosen('Enter in a caption');
+          await isFile(caption, 'Enter in a caption');
+        },
+      );
+
+      scenario(
+        'KF-D145 v4: beside an equation, a figure, a table and a note nothing goes',
+        async () => {
+          for (const [name, card] of Object.entries(CARDS))
+            for (const key of KEYS) {
+              await open(apart(card));
+              await select(key === 'Delete' ? 'One pot.' : 'Two cups.', {
+                after: key === 'Delete',
+              });
+              if (key === 'Backspace') getSelection().collapseToStart();
+              await wait(60);
+              await pressKey(key);
+              await save();
+              await isFile(apart(card), `${key} beside ${name}`);
+              await pressKey('Enter');
+              await save();
+              await type('x');
+              await settled();
+              const [before, after] = key === 'Delete' ? ['x\n\n', ''] : ['', 'x'];
+              const now = host.text.replace(/\n{3,}/g, '\n\n');
+              const right = `One pot.\n\n${before}${card}\n\n${after}Two cups.\n`;
+              check(now === right, `${key} beside ${name}, Enter, x: ${visible(host.text)}`);
+            }
+        },
+      );
+
+      scenario('KF-D145 v5: an equation or a note chosen with an arrow stays chosen', async () => {
+        for (const name of ['a displayed equation', 'a figure', 'a note']) {
+          for (const key of KEYS) {
+            await open(apart(CARDS[name]));
+            await select('One pot.', { after: true });
+            await pressKey('ArrowDown');
+            await wait(60);
+            isChosen(`ArrowDown to ${name}`);
+            await save();
+            isChosen(`${name} after a pause`);
+            check(document.activeElement === editor(), `${name}: the text has lost the keys`);
+            await pressKey(key);
+            await settled();
+            const now = host.text.replace(/\n{3,}/g, '\n\n');
+            check(now === 'One pot.\n\nTwo cups.\n', `${key} on ${name}: ${visible(host.text)}`);
+            await press('z');
+            await isFile(apart(CARDS[name]), `⌘Z of ${name}`);
+          }
+        }
+      });
+
+      scenario('KF-D145 v6: the paper is changed by others while a formula is chosen', async () => {
+        const text = inWords('$t = 4$');
+        for (const [made, after] of [
+          // Their own paragraph above, and words beside it: the same formula is chosen.
+          [`New.\n\n${text}`, `New.\n\n${text.replace('$t', '\n\nx$t')}`],
+          [text.replace('$t', 'by $t'), text.replace('$t', 'by \n\nx$t')],
+          // Another formula, or none, in its place: nothing is chosen for it.
+          [text.replace('4', '5'), text.replace('$t = 4$', '$t = 5$\n\nx')],
+          [text.replace('$t = 4$ ', ''), text.replace('$t = 4$ ', '\n\nx')],
+        ]) {
+          await open(text);
+          await pressBeside('Backspace');
+          await others(() => made);
+          await pressKey('Enter');
+          await save();
+          await type('x');
+          await isFile(after, visible(made));
+        }
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

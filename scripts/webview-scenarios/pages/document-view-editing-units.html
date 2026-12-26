@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        blocks,
+        both,
+        clipboard,
+        enter,
+        host,
+        isChosen,
+        isFile,
+        open,
+        pause,
+        press,
+        pressBeside,
+        save,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // Backspace and Delete beside a formula, a citation or another thing Document View shows as
+      // one unit, a pause, and the next key (KF D145). Real keys. Invented content only.
+      await wait(300);
+
+      const UNITS = [
+        '$t = 4$',
+        '\\cite{amber2020kettle}',
+        '\\ref{sec:boiling}',
+        '\\label{par:one}',
+        '\\LaTeX{}',
+        '\\footnote{Twice.}',
+        '~',
+        '\\&',
+      ];
+      const inWords = (unit) => `One pot ${unit} sang.\n\nTwo cups.\n`;
+      const KEYS = ['Backspace', 'Delete'];
+
+      both(
+        'KF-D145: Backspace after a formula, a pause, then Enter: the formula stays',
+        async () => {
+          const paper = 'It took four minutes by $t = 4$, see the note.\n\nTwo cups.\n';
+          const split = paper.replace('$t', '\n\n$t');
+          await open(paper);
+          await pressBeside('Backspace', 'by ', ', see');
+          // As when the paper is saved: the same text comes once more.
+          await save();
+          await wait(600);
+          isChosen('after a pause');
+          await enter(600);
+          await isFile(split, 'Enter');
+          check(blocks()[1].startsWith('t=4'), `the page has ${visible(blocks())}`);
+          await type('Now ');
+          await pause(600);
+          await isFile(split.replace('$t', 'Now $t'), 'typed after that');
+          for (const [key, text] of [
+            ['z', split],
+            ['z', paper],
+            ['y', split],
+            ['y', split.replace('$t', 'Now $t')],
+          ]) {
+            await press(key);
+            await isFile(text, `⌘${key.toUpperCase()}`);
+          }
+        },
+      );
+
+      scenario('KF-D145 v1: every unit in a line, after Backspace and before Delete', async () => {
+        for (const unit of UNITS)
+          for (const key of KEYS) {
+            await open(inWords(unit));
+            await pressBeside(key);
+            await save();
+            await pressKey('Enter');
+            await save();
+            await type('x');
+            await isFile(
+              inWords(unit).replace(unit, () => `\n\nx${unit}`),
+              `${key}, Enter, x at ${unit}`,
+            );
+          }
+      });
+
+      scenario('KF-D145 v2: what is chosen, and only that, goes with the next key', async () => {
+        const NEXT = [
+          ['', (key) => pressKey(key)],
+          ['x', () => type('x')],
+          ['pasted words', async () => clipboard('paste', 'pasted words')],
+        ];
+        for (const key of KEYS)
+          for (const [instead, act] of NEXT) {
+            const text = inWords('$t = 4$');
+            await open(text);
+            await pressBeside(key);
+            await save();
+            await act(key);
+            const after = text.replace('$t = 4$', () => instead);
+            await isFile(after, `${key}, a pause, then ${instead || 'the same key'}`);
+            await press('z');
+            await isFile(text, `⌘Z of ${instead || key}`);
+            await press('y');
+            await isFile(after, `⌘Y of ${instead || key}`);
+          }
+        await open(inWords('$t = 4$'));
+        await pressBeside('Backspace');
+        await save();
+        await press('z');
+        await isFile(inWords('$t = 4$'), '⌘Z with nothing to take back');
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -1,9 +1,10 @@
 /**
  * What stays as it is when the text is drawn anew while a person writes in it, because the host
  * sent it back or others changed it (KF-D137): the cursor's place, told block by block, the
- * paragraphs that have no words yet, and words that are LaTeX only half written.
+ * paragraphs that have no words yet, words that are LaTeX only half written, and what is selected.
  */
 import type { Node as PMNode } from 'prosemirror-model';
+import { type EditorState, NodeSelection, type Selection, TextSelection } from 'prosemirror-state';
 import { Transform } from 'prosemirror-transform';
 import {
   type Block,
@@ -351,7 +352,7 @@ const startOf = (doc: PMNode, index: number): number =>
   doc.children.slice(0, index).reduce((at, node) => at + node.nodeSize, 0);
 
 /** Where places of the page `shown` are on the page `next`: in the same block, by its words. */
-export function placesAfter(shown: PMNode, next: PMNode): (at: number) => number {
+function placesAfter(shown: PMNode, next: PMNode): (at: number) => number {
   const blockOf = blocksAfter(shown, next);
   return (at) => {
     const index = shown.resolve(at).index(0);
@@ -364,4 +365,37 @@ export function placesAfter(shown: PMNode, next: PMNode): (at: number) => number
     // After what it was after: what others put in right there comes behind it.
     return startOf(next, there) + 1 + placesOnceMade(offset - 1, changes)[0]!;
   };
+}
+
+/** Whether two nodes are one unit (a formula, a citation, an equation's card) written the same. */
+const isSameUnit = (a: PMNode, b: PMNode): boolean =>
+  a.type === b.type && a.attrs.raw === b.attrs.raw && shownIn(a) === shownIn(b);
+
+/**
+ * What is selected on the page `next`, drawn in place of the one shown: the same words, or the
+ * cursor at `cursor`. A unit that is chosen, as Backspace beside a formula does, is chosen there
+ * too, and not selected as words, which Enter would put the new line in place of (KF D145).
+ * Undefined when the page has no text for the cursor.
+ */
+export function selectionAfter(
+  { doc: shown, selection }: Pick<EditorState, 'doc' | 'selection'>,
+  next: PMNode,
+  cursor?: number,
+): Selection | undefined {
+  const placeOf = cursor === undefined ? placesAfter(shown, next) : () => cursor;
+  const place = (at: number) => Math.max(0, Math.min(placeOf(at), next.content.size));
+  const [anchor, head] = [place(selection.anchor), place(selection.head)];
+  const isUnit = selection instanceof NodeSelection;
+  if (isUnit && cursor === undefined) {
+    const { node } = selection;
+    // By where it ends, as others can have put words in before it; a card also by where it begins.
+    const at = [head - node.nodeSize, anchor].find((pos) => {
+      const there = pos >= 0 && next.nodeAt(pos);
+      return there && isSameUnit(there, node);
+    });
+    if (at !== undefined) return NodeSelection.create(next, at);
+  }
+  // Nothing else is selected for a unit that is gone.
+  const now = TextSelection.between(next.resolve(isUnit ? head : anchor), next.resolve(head));
+  return now instanceof TextSelection ? now : undefined;
 }

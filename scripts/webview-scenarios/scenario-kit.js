@@ -144,7 +144,7 @@ window.addEventListener('keydown', (ev) => {
 const MENU = { z: 'undo', 'shift+z': 'redo', a: 'selectAll' };
 const VIRTUAL = {
   ...{ Enter: 13, Escape: 27, Backspace: 8, ' ': 32 },
-  ...{ PageDown: 34, End: 35, ArrowLeft: 37, ArrowDown: 40 },
+  ...{ PageDown: 34, End: 35, ArrowLeft: 37, ArrowDown: 40, Delete: 46 },
 };
 /**
  * Press a key as a person does, on whatever has the focus; `mods`: `mod` (⌘, or Ctrl elsewhere),
