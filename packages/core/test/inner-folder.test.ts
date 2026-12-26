@@ -195,7 +195,7 @@ describe('merging an inner PalimTeX folder loses nothing', () => {
       const [folder] = merged(consolidateNestedPalimtex(pair.outer.root));
 
       expectAll(before, pair.outer.root);
-      expect(verifyChain(readEvents(pair.outer.root).events)).toEqual({ ok: true });
+      expect(verifyChain(readEvents(pair.outer.root))).toEqual({ ok: true });
       // The old folder is put aside whole, and nothing takes it for a project any more.
       expect(findNestedPalimtexDirs(pair.outer.root)).toEqual([]);
       expect(tree(path.join(pair.outer.root, ...folder!.setAside.split('/'), 'palimtex'))).toEqual(

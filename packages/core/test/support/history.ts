@@ -106,6 +106,17 @@ export function entryAfter(
   return { ...entry, hash: computeEventHash(entry) };
 }
 
+/**
+ * Takes in an inner PalimTeX folder as 0.1 did: each of its entries, one at a time and as it was
+ * dated, after the latest one it reads of that person here. The numbers stay as they are.
+ */
+export function mergeAs01(outer: string, inner: string): void {
+  for (const { type, at, actor, payload } of readAs01(inner)) {
+    writeAs01(outer, actor, () => [{ type, at, payload }], 'per-user');
+  }
+  fs.rmSync(path.join(inner, 'palimtex'), { recursive: true });
+}
+
 type Write = (
   root: string,
   actor: EventActor,

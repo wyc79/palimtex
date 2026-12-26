@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import {
   type EventActor,
   type ProjectedState,
-  asWritten,
   createInitialState,
   projectState,
   readEvents,
@@ -1126,7 +1125,7 @@ function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
   if (putAside) {
     findings.push({ severity: 'warning', code: 'TRUNCATED_EVENT_TAIL', message: putAside });
   }
-  const chainCheck = verifyChain(asWritten(log));
+  const chainCheck = verifyChain(log);
   if (!chainCheck.ok) {
     findings.push({
       severity: 'error',

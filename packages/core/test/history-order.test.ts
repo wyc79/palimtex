@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { type PalimtexEvent, buildCommentThreads, projectState } from '@palimtex/core';
-import { inOrder, inReadingOrder } from '../src/events/order.js';
+import { afterSubjects, byFile, inOrder, inReadingOrder } from '../src/events/order.js';
 import { markOf } from '../src/events/seen.js';
 import { MINUTE, START, entryAfter } from './support/history.js';
 
@@ -31,6 +31,47 @@ describe('the order of files from before steps', () => {
     ]);
     const mine = ordered.filter((event) => !merges.includes(event));
     expect(mine).toEqual([base, one, ben, two, third]);
+  });
+});
+
+describe('entries that stand before what they are about', () => {
+  it('two files that wait for each other: each entry after its subject, and what follows from it', () => {
+    const files = [
+      [
+        'human-ann',
+        'revision.proposed',
+        { revision: { revisionId: 'REV-1', commentIds: ['C-2'] } },
+      ],
+      ['human-ann', 'revision.accepted', { revisionId: 'REV-1' }],
+      ['human-ann', 'comment.created', { comment: { commentId: 'C-1' } }],
+      ['human-ben', 'comment.replied', { commentId: 'C-1', reply: { replyId: 'REP-1' } }],
+      ['human-ben', 'comment.created', { comment: { commentId: 'C-2' } }],
+    ] as const;
+    const last = new Map<string, PalimtexEvent>();
+    const entries = files.map(([who, type, payload], index) => {
+      const at = new Date(START + index * MINUTE).toISOString();
+      const entry = entryAfter(last.get(who), who, { type, payload, at });
+      last.set(who, entry);
+      return entry;
+    });
+    const [proposed, accepted, one, reply, two] = entries;
+    const ordered = inOrder(byFile(entries));
+    expect(ordered).toHaveLength(entries.length);
+    const follows = (a?: PalimtexEvent, b?: PalimtexEvent) =>
+      expect(ordered.indexOf(a!)).toBeLessThan(ordered.indexOf(b!));
+    follows(two, proposed);
+    follows(proposed, accepted);
+    follows(one, reply);
+  });
+
+  it('two entries that are about each other are both there', () => {
+    const [a, b] = ['C-1', 'C-2'].map((commentId, index, ids) =>
+      entryAfter(undefined, `human-${index}`, {
+        type: 'comment.created',
+        payload: { comment: { commentId, conflictsWithCommentIds: [ids[1 - index]] } },
+      }),
+    );
+    expect(afterSubjects([a!, b!])).toEqual([a, b]);
   });
 });
 

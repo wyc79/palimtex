@@ -226,14 +226,7 @@ export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
     lines.push({ ...start(numbered, fittingTimes(numbered)), after: readBy(numbered[0]!) });
   }
 
-  // A PDF whose number was reserved is there once it is published.
-  const published = new Set<string | undefined>();
-  for (const { entries } of files) {
-    for (const event of entries)
-      if (event.type === 'pdf.build_published') published.add(madeBy(event));
-  }
-  const makes = (event: PalimtexEvent) =>
-    event.type === 'pdf.build_reserved' && published.has(madeBy(event)) ? undefined : madeBy(event);
+  const makes = makesOf(files.flatMap(({ entries }) => entries));
   /** Which file makes what; its first entry about it counts. */
   const maker = new Map<string, Line>();
   for (const line of lines) {
@@ -252,6 +245,7 @@ export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
     });
 
   const ordered: PalimtexEvent[] = [];
+  let isAnyEarly = false;
   let left = lines;
   while (left.length > 0) {
     let next: Line | undefined;
@@ -264,6 +258,7 @@ export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
     // Two files that wait for each other (put together by hand): by time, as if none did.
     const line = next ?? earliest;
     const event = line.entries[line.at]!;
+    isAnyEarly ||= line.about.some((about) => maker.has(about) && !made.has(about));
     const id = makes(event);
     if (id !== undefined) made.add(id);
     ordered.push(event);
@@ -273,7 +268,48 @@ export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
       if (line.entries === numbered) line.after = readBy(numbered[line.at]!);
     } else left = left.filter((other) => other !== line);
   }
-  return ordered;
+  return isAnyEarly ? afterSubjects(ordered) : ordered;
+}
+
+/** What each entry makes: a PDF whose number was reserved is there once it is published. */
+function makesOf(events: readonly PalimtexEvent[]): (event: PalimtexEvent) => string | undefined {
+  const isPublished = ({ type }: PalimtexEvent) => type === 'pdf.build_published';
+  const published = new Set(events.filter(isPublished).map(madeBy));
+  return (event) => {
+    const id = madeBy(event);
+    return event.type === 'pdf.build_reserved' && published.has(id) ? undefined : id;
+  };
+}
+
+/**
+ * The entries with each one that stands before what it is about right after that instead: nobody
+ * would see a reply to a comment that is not there yet. So it is where two files wait for each
+ * other, and where the thing an entry means can only be guessed (`twice.ts`).
+ */
+export function afterSubjects(events: readonly PalimtexEvent[]): PalimtexEvent[] {
+  const makes = makesOf(events);
+  const toCome = new Set(events.map(makes));
+  const waiting = new Map<string, PalimtexEvent[]>();
+  const placed = new Set<PalimtexEvent>();
+  const place = (first: PalimtexEvent, isWaiting: boolean) => {
+    const next = [first];
+    for (let event = next.shift(); event; event = next.shift()) {
+      const missing = isAbout(event).find((id) => toCome.has(id));
+      if (missing !== undefined && isWaiting) {
+        waiting.set(missing, [...(waiting.get(missing) ?? []), event]);
+        continue;
+      }
+      placed.add(event);
+      const id = makes(event);
+      if (id === undefined || !toCome.delete(id)) continue;
+      next.unshift(...(waiting.get(id) ?? []));
+      waiting.delete(id);
+    }
+  };
+  for (const event of events) place(event, true);
+  // Those that wait for each other: as they stood.
+  for (const event of events) if (!placed.has(event)) place(event, false);
+  return [...placed];
 }
 
 /** Where the entries stand that the writers of numbered ones had read last, by their hash's start. */

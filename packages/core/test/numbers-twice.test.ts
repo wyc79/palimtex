@@ -7,7 +7,6 @@ import {
   type HistoryMode,
   type PalimtexEvent,
   type PdfBuildRecord,
-  asWritten,
   buildCommentThreads,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
@@ -22,9 +21,11 @@ import {
   updatePdfArchiveSettings,
   verifyChain,
 } from '@palimtex/core';
+import { byFile, inOrder } from '../src/events/order.js';
 import {
   MINUTE,
   START,
+  mergeAs01,
   person,
   readAs01,
   shown,
@@ -93,9 +94,9 @@ const bodies = (events: PalimtexEvent[]) =>
 /** Everything about a history that is whole, whatever numbers it has. */
 function expectWhole(root: string): void {
   const log = readEvents(root);
-  const written = asWritten(log);
-  expect(log.events.map(({ hash }) => hash).sort()).toEqual(written.map(({ hash }) => hash).sort());
-  expect(verifyChain(written)).toEqual({ ok: true });
+  const written = new Set(log.files.flatMap(({ entries }) => entries.map(({ hash }) => hash)));
+  expect(log.events.map(({ hash }) => hash).sort()).toEqual([...written].sort());
+  expect(verifyChain(log)).toEqual({ ok: true });
   // Read again, or from the files in another order of arriving, it is the same.
   expect(readEvents(root).events).toEqual(log.events);
 }
@@ -225,18 +226,100 @@ describe('a number given twice by 0.1', () => {
     expectWhole(root);
   });
 
-  it('after 0.1 took in an inner folder: each reply is with its comment, also from another person', () => {
+  it('in two histories put into the same files by hand: another person’s reply goes by its time', () => {
     const root = paper();
-    const inside = perUser(root, 0, ann).comment('inside');
-    perUser(root, 1, ben).reply(inside, 'to the one inside');
-    // It wrote the entries of both into the same files, each file a chain of its own.
+    const first = perUser(root, 0, ann).comment('first');
+    perUser(root, 1, ben).reply(first, 'to the first');
     const other = paper();
-    const outside = perUser(other, 2, ann).comment('outside');
-    perUser(other, 3, ben).reply(outside, 'to the one outside');
+    const second = perUser(other, 2, ann).comment('second');
+    perUser(other, 3, ben).reply(second, 'to the second');
     for (const name of ['users/human-ann.jsonl', 'users/human-ben.jsonl']) join(root, other, name);
     expect(shown(readCurrentState(root)).comments).toMatchObject({
-      inside: { replies: ['to the one inside'] },
-      outside: { replies: ['to the one outside'] },
+      first: { replies: ['to the first'] },
+      second: { replies: ['to the second'] },
+    });
+    expectWhole(root);
+  });
+
+  it('after 0.1 took in an older inner folder: what was said and decided there is on what is there', () => {
+    const [outer, inner] = [paper(), paper()];
+    const ofOuter = perUser(outer, 20, ann).comment('outer');
+    const waiting = perUser(outer, 21, ann).suggestion([ofOuter], 'change outer');
+    perUser(outer, 22, ben).reply(ofOuter, 'Ben to outer');
+    const ofInner = perUser(inner, 0, ann).comment('inner');
+    perUser(inner, 1, ann).reply(ofInner, 'Ann to inner');
+    const accepted = perUser(inner, 2, ann).suggestion([ofInner], 'change inner');
+    perUser(inner, 3, ben).reply(ofInner, 'Ben to inner');
+    perUser(inner, 4, ann).accept(accepted);
+    expect([ofInner, accepted]).toEqual([ofOuter, waiting]);
+    mergeAs01(outer, inner);
+    expect(shown(readCurrentState(outer))).toMatchObject({
+      comments: {
+        outer: { status: 'proposed', replies: ['Ben to outer'], suggestions: ['change outer'] },
+        inner: {
+          status: 'addressed',
+          replies: ['Ann to inner', 'Ben to inner'],
+          suggestions: ['change inner'],
+        },
+      },
+      // Nobody decided on the outer one.
+      suggestions: {
+        'change outer': { status: 'pending' },
+        'change inner': { status: 'accepted' },
+      },
+    });
+    expectWhole(outer);
+  });
+
+  it('on two git branches, the clock set back on each: each reply stays with its comment', () => {
+    const root = paper();
+    shared(root, 60, ann).comment('before');
+    const other = branchOf(root);
+    const one = shared(root, 62, ann).comment('on one');
+    shared(root, 5, ben).reply(one, 'to one');
+    const two = shared(other, 3, ann).comment('on two');
+    shared(other, 6, ben).reply(two, 'to two');
+    join(root, other);
+    expect(shown(readCurrentState(root)).comments).toMatchObject({
+      'on one': { replies: ['to one'] },
+      'on two': { replies: ['to two'] },
+    });
+    expectWhole(root);
+  });
+
+  it('in a file whose lines somebody put in another order: every reply is under its comment', () => {
+    const root = paper();
+    shared(root, 0, ann).comment('before');
+    const other = branchOf(root);
+    shared(root, 2, ben).reply(shared(root, 1, ann).comment('on one'), 'to one');
+    shared(other, 4, ben).reply(shared(other, 3, ann).comment('on two'), 'to two');
+    join(root, other);
+    const lines = fs.readFileSync(historyFile(root), 'utf8').trim().split('\n');
+    fs.writeFileSync(historyFile(root), `${lines.reverse().join('\n')}\n`);
+    expect(shown(readCurrentState(root)).comments).toMatchObject({
+      before: { replies: [] },
+      'on one': { replies: ['to one'] },
+      'on two': { replies: ['to two'] },
+    });
+    expectWhole(root);
+  });
+
+  it('what a co-author on 0.1 answers next, once this version has written, is on what they see', () => {
+    const root = paper();
+    shared(root, 0, ann).comment('before');
+    const other = branchOf(root);
+    const number = shared(root, 1, ann).comment('on one');
+    for (const n of [2, 3]) shared(root, n, ann).comment(`more ${n}`);
+    // The shorter side comes last, and is the one 0.1 shows.
+    shared(other, 5, ann).comment('on two');
+    join(root, other);
+    now(root, 10, ben).comment('by this version');
+    const seen = projectState(readAs01(root)).comments.get(number)!.body;
+    expect(seen).toBe('on two');
+    shared(root, 11, ann).reply(number, 'to what 0.1 shows');
+    expect(shown(readCurrentState(root)).comments).toMatchObject({
+      'on one': { replies: [] },
+      [seen]: { replies: ['to what 0.1 shows'] },
     });
     expectWhole(root);
   });
@@ -526,6 +609,46 @@ describe('any history 0.1 can have written', () => {
         }),
         { numRuns: 60, seed: 37 },
       );
+    });
+  }
+
+  /** What was shown before this version: one entry of each number, in the same order. */
+  function repliesBefore(root: string): Array<string | undefined> {
+    const byNumber = new Map<string, PalimtexEvent>();
+    for (const event of readEvents(root).files.flatMap(({ entries }) => entries)) {
+      if (!byNumber.has(event.eventId)) byNumber.set(event.eventId, event);
+    }
+    const { comments } = projectState(inOrder(byFile([...byNumber.values()])));
+    return [...comments.values()].flatMap(({ replies }) => replies.map((reply) => reply.body));
+  }
+
+  for (const [name, outerFrom] of [
+    ['the older of the two', 50],
+    ['used in turns with it', 0.5],
+  ] as const) {
+    it(`after 0.1 took in an inner folder, ${name}: every reply is under a comment`, () => {
+      const steps = fc.array(step, { minLength: 3, maxLength: 14 });
+      let before = 0;
+      fc.assert(
+        fc.property(steps, steps, (outside, inside) => {
+          const [outer, inner] = [paper(), paper()];
+          const said = nothingSaid();
+          play(outer, 'per-user', outside, (index) => outerFrom + index, 'outer', said);
+          play(inner, 'per-user', inside, (index) => index, 'inner', said);
+          mergeAs01(outer, inner);
+          expectSaid(outer, said, false);
+          const { comments } = projectState(readEvents(outer).events);
+          const after = [...comments.values()].flatMap(({ replies }) => replies.map((r) => r.body));
+          const known = repliesBefore(outer);
+          before += known.length;
+          expect(after).toEqual(expect.arrayContaining(known));
+          for (let n = 0; n < 2; n += 1) {
+            fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+          }
+        }),
+        { numRuns: 150, seed: 37 },
+      );
+      expect(before).toBeGreaterThan(100);
     });
   }
 

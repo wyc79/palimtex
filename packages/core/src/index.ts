@@ -95,7 +95,6 @@ export {
 export {
   EventLogError,
   LockError,
-  asWritten,
   computeEventHash,
   createInitialState,
   idKindOf,

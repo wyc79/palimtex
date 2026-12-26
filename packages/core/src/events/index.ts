@@ -34,7 +34,7 @@ import {
   renameIds,
 } from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
-import { inOrder } from './order.js';
+import { afterSubjects, inOrder } from './order.js';
 import { tellApart } from './twice.js';
 
 export { type IdKind, idKindOf, idNumberOf, isProcessAlive };
@@ -527,7 +527,7 @@ export interface HistoryFile {
 export interface EventLogRead {
   /**
    * Every entry once, in order, whichever files it is in. The numbers in an entry may not be those
-   * it was written with (`twice.ts`): what asks whether it is as it was written takes `files`.
+   * it was written with (`twice.ts`): what asks whether it is as it was written takes the log.
    */
   events: PalimtexEvent[];
   /** A file of the log is cut short: entries may be missing. */
@@ -600,8 +600,8 @@ function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'e
     inTurn.map(({ entries }) => entries),
     files,
   );
-  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]! }));
-  return { events: inOrder(told), exact };
+  const events = inOrder(inTurn.map(({ name }, index) => ({ name, entries: lines[index]! })));
+  return { events: exact.size > 0 ? afterSubjects(events) : events, exact };
 }
 
 /** Every entry once, as it was written. */
@@ -616,11 +616,13 @@ export function asWritten({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent
 /**
  * Verify that each entry is as it was written and follows one that is there, with the number after
  * its. More than one may follow the same one: the lines of two git branches, or entries of versions
- * before 0.2 while a clock was behind. Takes the entries as written ({@link asWritten}).
+ * before 0.2 while a clock was behind. It takes the log, as its `events` are not all as they were
+ * written.
  */
 export function verifyChain(
-  entries: readonly PalimtexEvent[],
+  log: Pick<EventLogRead, 'files'>,
 ): { ok: true } | { ok: false; badSeq: number } {
+  const entries = asWritten(log);
   const byHash = new Map(entries.map((entry) => [entry.hash, entry]));
   for (const entry of entries) {
     const { hash, ...withoutHash } = entry;
@@ -1550,13 +1552,16 @@ export function transact(
 
         const written = fileOfStream(streamId);
         const before = files.find((file) => file.name === written)?.entries ?? [];
-        // Its own number after the highest there: versions before 0.2 show one entry of a number.
-        const last = (
+        const own =
           before.length > 0
             ? before
-            : asWritten({ files }).filter((entry) => entry.streamId === streamId)
-        ).reduce<PalimtexEvent | undefined>(
-          (highest, entry) => (highest && highest.seq > entry.seq ? highest : entry),
+            : asWritten({ files }).filter((entry) => entry.streamId === streamId);
+        // With files in users/, versions before 0.2 show one entry of a number: after the highest.
+        // With the shared one alone they show all, and go on from its last line: so does this one,
+        // or what they answer next would seem to be about the other side of a git merge.
+        const isAlone = files.every(({ name }) => !name.startsWith('users/'));
+        const last = own.reduce<PalimtexEvent | undefined>(
+          (highest, entry) => (!isAlone && highest && highest.seq > entry.seq ? highest : entry),
           undefined,
         );
         let seq = last?.seq ?? 0;

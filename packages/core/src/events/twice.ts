@@ -15,6 +15,8 @@ import { lastRead } from './seen.js';
  * - An entry of an old file means the nearest one before it along its own chain, else (it is in
  *   another person's file) the last one made before it, by their times. One with a step means the
  *   one that kept the number among those its writer had read. Otherwise the one that kept it.
+ * - 0.1 added the entries of an inner folder after the latest one of each person, whatever their
+ *   times: those follow an entry of the project around it, and mean things that were added so too.
  */
 
 /** A thing whose number another one has too. */
@@ -209,9 +211,20 @@ class Twice {
       const known = things.find((thing) => this.hadRead(event, thing.entry));
       if (known) return known.id;
     }
-    if (near) return this.numberOf(near, id);
-    const before = things.filter(({ entry }) => entry.at <= event.at);
-    return (before.at(-1) ?? things[0]!).id;
+    const isAdded = this.isAddedLater(event);
+    const alike = things.filter(({ entry }) => this.isAddedLater(entry) === isAdded);
+    const from = alike.length > 0 ? alike : things;
+    if (near && from.some(({ entry }) => entry === near.entry)) return this.numberOf(near, id);
+    const before = from.filter(({ entry }) => entry.at <= event.at);
+    return (before.at(-1) ?? from[0]!).id;
+  }
+
+  /**
+   * Whether an entry is dated before the one it follows, as those of an inner folder are. 0.1 added
+   * them to each person's file; in the shared one the chain alone says what is meant.
+   */
+  private isAddedLater({ streamId, prevHash, at }: PalimtexEvent): boolean {
+    return streamId !== undefined && (this.byHash.get(prevHash)?.at ?? '') > at;
   }
 
   /** A publication that turned out to be of a reserved number is read as that one. */
