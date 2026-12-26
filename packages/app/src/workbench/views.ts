@@ -23,6 +23,7 @@ export function paperViewOf(view: ViewInfo | undefined): PaperView | undefined {
   if (view.kind === 'customEditor')
     return view.viewType === DOCUMENT_VIEW_TYPE ? 'document' : undefined;
   if (view.kind === 'webviewPanel') return view.viewType === PDF_PANEL_TYPE ? 'pdf' : undefined;
+  if (view.kind === 'keptText') return undefined;
   return /\.tex$/i.test(view.uri?.path ?? '') ? 'source' : undefined;
 }
 

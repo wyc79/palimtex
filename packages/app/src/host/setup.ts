@@ -24,6 +24,7 @@ import {
   type ProjectDocumentsDto,
   type GroupTarget,
   type HostInitParams,
+  type KeptTextParams,
   type PaperDto,
   type QuickInputEvent,
   type SelectionDto,
@@ -39,6 +40,7 @@ import { SIDE_TABS_SETTING, sideTabRows, sideTabs } from '../shared/side-tabs.js
 import { movePlace } from '../shared/text-edits.js';
 import { PaperReader, folderReader, listedDocuments } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
+import { KeptTexts } from './kept-texts.js';
 import { isOtherTextKept, keepOtherText } from './other-text.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
 import { SavingByItself } from './saving-by-itself.js';
@@ -317,6 +319,10 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
     const doc = s.documents.get(uri(p.uri));
     if (doc) await s.documents.revert(doc);
   });
+
+  const keptTexts = () => new KeptTexts(s.folders[0]!.path, s.documents);
+  workbench.handle(HostMethods.keptText, (p: KeptTextParams) => keptTexts().read(p));
+  workbench.handle(HostMethods.keptTextMakeRoom, (p: KeptTextParams) => keptTexts().makeRoom(p));
 
   workbench.on(HostMethods.tabsChanged, (state: TabsStateDto) => s.editors.tabsChanged(state));
   workbench.on(HostMethods.editorSelection, (p: { editorId: string; selections: SelectionDto[] }) =>

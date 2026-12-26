@@ -537,6 +537,44 @@ select {
   font: 13px/20px var(--font);
 }
 
+/* A text kept of a file: what can be done with it, and what differs from the file as it is now. */
+.text-editor .kept-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 0 16px 8px;
+  font: 13px/20px var(--font);
+}
+
+.text-editor .kept-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.text-editor .kept-said {
+  flex: 0 1 auto;
+  color: var(--text-2);
+}
+
+.text-editor .kept-legend {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.text-editor .only-in-kept {
+  background: var(--added);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.text-editor .only-in-file {
+  background: var(--removed);
+  color: var(--text-2);
+  text-decoration: line-through;
+}
+
 .text-editor .cm-textfield,
 .text-editor .cm-button {
   background: var(--raised);
@@ -978,6 +1016,16 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A kept text says its file, whose text it is and when: none of that is cut off. */
+.row.kept-text {
+  padding-block: 4px;
+}
+
+.row.kept-text .row-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .row-detail {

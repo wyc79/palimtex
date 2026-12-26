@@ -1347,6 +1347,7 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
       showPlace,
       openFile: () => {},
       compareWith: () => {},
+      openKeptText: () => {},
       saveVersion: () => {},
       revealInOs: () => {},
       goToFile: () => {},

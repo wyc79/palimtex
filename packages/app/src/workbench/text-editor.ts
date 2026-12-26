@@ -66,6 +66,7 @@ import {
 import type { RpcEndpoint } from '../shared/rpc.js';
 import type { EditStep } from '../shared/edit-keys.js';
 import { editorKeys } from './editor-keys.js';
+import { putBackChange } from './kept-text-rules.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
 import { onlyRead } from './read-only.js';
 import { cursorInFile, hasJumped, sourceCursor, visitOf } from './source-cursor.js';
@@ -139,7 +140,7 @@ export class TextEditorView {
   constructor(
     readonly editorId: string,
     readonly uri: UriDto,
-    private readonly host: RpcEndpoint,
+    private readonly host: Pick<RpcEndpoint, 'request'>,
     private readonly events: TextEditorEvents,
     /** Given for a Markdown note: what its pictures and links need (KF D75). */
     private readonly note?: MarkdownDeps & { plain: boolean },
@@ -206,8 +207,15 @@ export class TextEditorView {
   }
 
   /** It can only be read, for the reason given; none: it can be changed again. */
-  setReadOnly(why: string | undefined): void {
-    this.view?.dispatch({ effects: this.lock.reconfigure(why ? onlyRead(why) : []) });
+  setReadOnly(why: string | undefined, more: Extension = []): void {
+    this.view?.dispatch({ effects: this.lock.reconfigure(why ? [onlyRead(why), more] : []) });
+  }
+
+  /** Another text in the place of `before`, as the person's own change; false: it has not that one. */
+  replaceText(before: readonly string[], after: readonly string[]): boolean {
+    const change = this.view && putBackChange(this.view.state, before, after);
+    if (change) this.view!.dispatch(change);
+    return change !== undefined;
   }
 
   /** A note formatted, or as it is in the file. */
@@ -324,6 +332,11 @@ export class TextEditorView {
     view.dispatch({
       effects: EditorView.scrollIntoView(this.offset(range.start), { y: 'center' }),
     });
+  }
+
+  /** Bring a place of the text as it is here into sight. */
+  revealOffset(at: number): void {
+    this.view?.dispatch({ effects: EditorView.scrollIntoView(at, { y: 'center' }) });
   }
 
   /** Where the cursor is, as an offset in the file as the host has it. */

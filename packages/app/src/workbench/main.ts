@@ -14,6 +14,9 @@ import {
   type AppInfo,
   type GroupTarget,
   type HostReadyParams,
+  type KeptBeforePutBack,
+  type KeptTextDto,
+  type KeptTextParams,
   type MenuItemDto,
   type MessageParams,
   type OpenTextParams,
@@ -58,6 +61,7 @@ import { FilesBeingSaved, HeldWindow, askCloseAnyway, askWhoseText, onMovedOn } 
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
 import { HISTORY_TAB, PageTab, THREADS_TAB, TODOS_TAB } from './page-tab.js';
+import { KeptTextView } from './kept-text.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
@@ -326,6 +330,7 @@ async function start(): Promise<void> {
         openFile: (relPath) => openFile(relPath),
         compareWith: (document, against) =>
           void commands.run('palimtex.redlineAgainst', { $uri: uriOf(document) }, against),
+        openKeptText: (document, id) => void openKeptText({ document, id }),
         saveVersion: () => void commands.run('palimtex.addCheckpoint'),
         revealInOs: (relPath) => void commands.run('revealFileInOS', { $uri: uriOf(relPath) }),
         goToFile: () => void commands.run('workbench.action.quickOpen'),
@@ -827,6 +832,41 @@ async function start(): Promise<void> {
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Texts kept of a file
+
+  /** One listed under Compare with: read, compared with its file, put back into it. */
+  async function openKeptText(params: KeptTextParams): Promise<void> {
+    const ask = <T>(method: string) =>
+      host ? host.request<T>(method, params) : Promise.reject(new Error('Open a paper first.'));
+    const read = () => ask<KeptTextDto>(HostMethods.keptText);
+    const make = async () =>
+      new KeptTextView(params, await read(), {
+        read,
+        makeRoom: () => ask<KeptBeforePutBack>(HostMethods.keptTextMakeRoom),
+        openSource: async (relPath) => {
+          await host!.request(HostMethods.openEditor, { uri: uriOf(relPath), viewType: 'default' });
+          const text = editors.active?.text;
+          await text?.whenReady();
+          return text && relPathOf(text.uri) === relPath ? text : undefined;
+        },
+        save: (uri) => editors.save(uri),
+        compareInPdf: () =>
+          void commands.run('palimtex.redlineAgainst', { $uri: uriOf(params.document) }, params.id),
+        isBack: (relPath) => {
+          void readPaper();
+          const message = `${baseName(relPath)} has the kept text again. The text it had is kept too, listed under Compare with. ${shortcut('cmdorctrl+z')} takes this back.`;
+          void notifications.show({ severity: 'info', message, items: [], modal: false }, true);
+        },
+        error: (words) => notifications.error(words),
+      });
+    try {
+      await editors.openKeptText(`kept:${params.document}:${params.id}`, make);
+    } catch (error) {
+      notifications.error(messageOf(error));
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Find
 
   function find(): void {
@@ -878,6 +918,11 @@ async function start(): Promise<void> {
     'palimtex.app.attachPassage': (passage, question) => {
       side.select('agent', true);
       agent.attach(passage as AgentPassage, question as string | undefined);
+    },
+    // Chosen from the extension's list of versions to compare with.
+    'palimtex.app.openKeptText': (document, id) => {
+      const relPath = relPathOf((document as { $uri: UriDto }).$uri);
+      if (relPath) return openKeptText({ document: relPath, id: String(id) });
     },
     'palimtex.app.newAgentSession': () => {
       side.select('agent', true);
@@ -1054,6 +1099,10 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
       if (!p.dirty) notifications.saved(p.uri.path);
     });
+    rpc.on(WorkbenchMethods.docUpdates, (p: { uri: UriDto }) => {
+      const changed = relPathOf(p.uri);
+      if (changed) editors.refreshKeptText(changed);
+    });
     rpc.on(WorkbenchMethods.docReadOnly, (p: { uri: UriDto; why?: string }) =>
       editors.markReadOnly(p.uri, p.why),
     );
@@ -1117,6 +1166,7 @@ async function start(): Promise<void> {
       fileList = undefined;
       panel?.forgetPictures(p.dirs);
       if (pictures.forget(p.dirs)) editors.refreshPictures();
+      editors.refreshKeptText();
       void readPaper();
     });
     rpc.on(WorkbenchMethods.hostLog, (p: { level: string; message: string }) => {

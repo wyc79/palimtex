@@ -1,14 +1,15 @@
 /**
  * When another program changed a file under unsaved text, the person chooses which text it gets.
  * The other one is kept as an earlier version of the paper where this window lists it with the
- * ones to compare with, as nobody would find it otherwise.
+ * ones to compare with, as nobody would find it otherwise. So is the text a file has when a kept
+ * one is put back into it (kept-texts.ts).
  */
 import * as path from 'node:path';
 import {
   documentsOfFile,
   hasProjectConfig,
   keepFileText,
-  localClock,
+  keptTextName,
   toPosix,
   watched,
 } from '@palimtex/core';
@@ -17,27 +18,9 @@ import { folderReader, listedDocuments, projectRootIn } from './paper.js';
 
 /** How long the person waits, to be asked and again for their answer to be done. */
 const LIMIT_MS = 3_000;
-/** A checkpoint's name has a limit, and a file's name can be nearly as long. */
-const NAME_LENGTH = 100;
 
 const inTime = <T>(work: Promise<T>): Promise<T> =>
   watched(work, LIMIT_MS, () => new Error('It took too long'));
-
-/** A long name without its middle, cut between what the person sees as letters (an emoji is one). */
-function shortened(name: string): string {
-  if (name.length <= NAME_LENGTH) return name;
-  const letters = Array.from(new Intl.Segmenter().segment(name), ({ segment }) => segment);
-  let [start, end] = ['', ''];
-  for (const letter of letters) {
-    if (start.length + letter.length > NAME_LENGTH - 20) break;
-    start += letter;
-  }
-  for (const letter of letters.reverse()) {
-    if (end.length + letter.length > 19) break;
-    end = letter + end;
-  }
-  return `${start}…${end}`;
-}
 
 /**
  * The project whose versions hold this file, when the window's left side lists one of them: never
@@ -69,17 +52,19 @@ export const isOtherTextKept = (file: string, folder: string | undefined): Promi
     () => false,
   );
 
+/** Whose text is kept: the person's, another program's, or the file's own that makes room. */
+const FROM = { mine: 'typed', theirs: 'other-program', replaced: 'replaced' } as const;
+
 /** False where it is not kept. */
 export function keepOtherText(
   file: string,
   folder: string | undefined,
   data: Buffer,
-  whose: 'mine' | 'theirs',
+  whose: keyof typeof FROM,
   now = new Date(),
+  note?: string,
 ): Promise<boolean> {
   const until = Date.now() + LIMIT_MS;
-  const { date, hours, minutes } = localClock(now);
-  const from = whose === 'mine' ? 'as typed here, not saved' : 'as another program wrote it';
   const keep = async () => {
     const root = await projectListing(file, folder);
     if (!root) return false;
@@ -89,7 +74,8 @@ export function keepOtherText(
       {
         file,
         data,
-        name: `${shortened(path.basename(file))} ${from}, ${date} ${hours}:${minutes}`,
+        name: keptTextName(file, FROM[whose], now),
+        ...(note ? { note } : {}),
         now,
         // Nothing is stored any more once the person was told that it is not kept.
         limitMs: Math.max(1, until - Date.now()),
