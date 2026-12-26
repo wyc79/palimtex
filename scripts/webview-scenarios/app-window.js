@@ -282,7 +282,7 @@ window.placeOf = (at) => {
   return { x: frame.left + left, y: frame.top + top, width, height };
 };
 
-/** All that the window and its views have written to each other so far is read, and answered. */
+/** All that the window and its views have written to each other so far is read, answered and drawn. */
 window.settled = async () => {
   const echo = (page) =>
     new Promise((resolve) => {
@@ -301,6 +301,8 @@ window.settled = async () => {
     await Promise.all(frames.map((frame) => echo(frame.contentWindow)));
     await echo(window);
   }
+  // And drawn: a view shown before is over the new one until then, and would get the click.
+  await new Promise((resolve) => requestAnimationFrame(resolve));
 };
 
 /** Scroll to it, as one does before pointing at it. */
