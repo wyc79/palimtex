@@ -23,7 +23,7 @@ export interface AccountsPageDeps {
 }
 
 export class AccountsPage {
-  readonly element = h('div', { class: 'agent-page agent-accounts' });
+  readonly element = h('div', { class: 'agent-page agent-accounts', tabIndex: -1 });
   private state: AgentStateDto | undefined;
   private first = false;
   /** The way whose key is being typed, and what was typed (a new state keeps it). */

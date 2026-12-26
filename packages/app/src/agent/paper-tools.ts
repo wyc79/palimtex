@@ -27,11 +27,12 @@ import {
   unansweredComments,
   uncheckedChanges,
 } from '@palimtex/core';
-import { REVIEW_IDS, wholeId } from '../shared/agent.js';
+import { REVIEW_IDS, idsAmong, wholeId } from '../shared/agent.js';
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
 import { checkNames, wordsOf } from './real-names.js';
+import { CITES, citesOptions, createReferenceTools, referencePdfs } from './reference-tools.js';
 import { runCommandTool, type RunCommandOptions } from './run-command.js';
 import {
   AGENT_NAME,
@@ -162,7 +163,10 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
           }
           // Everything it names in what it records for the person has to be there (KF D113).
           if (review === 'needed') {
-            await checkNames(root, wordsOf(args, asWritten, maybeNew), projectFiles);
+            await checkNames(root, wordsOf(args, asWritten, maybeNew), async () => [
+              ...(await projectFiles()),
+              ...referencePdfs(root),
+            ]);
           }
           return definition.run(args, signal, person);
         },
@@ -378,7 +382,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'add_comment',
       review: 'needed',
-      asWritten: ['file', 'quote', 'todo'],
+      asWritten: ['file', 'quote', 'todo', 'cites'],
       notable: true,
       description:
         'Put a comment on words of a .tex or .bib file, for a question or something the author should look at.',
@@ -393,6 +397,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             description:
               'Suggest it as a task for the author: check a fact, add evidence, or write something',
           },
+          cites: CITES,
         },
         ['file', 'quote', 'comment'],
       ),
@@ -409,6 +414,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             `--quote=${requiredText(args, 'quote')}`,
             `--body=${comment}`,
             ...todo,
+            ...citesOptions(args.cites),
             ...asAgent(),
           ],
           signal,
@@ -629,13 +635,12 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       },
     },
     runCommandTool({ ...options.commands, root, readPaper: options.readPaper, projectFiles }),
+    ...createReferenceTools(async <T>(args: string[], signal: AbortSignal) => {
+      const result = await palimtex(args, signal);
+      if (!result.ok) throw new ToolProblem(result.error.message);
+      return JSON.parse(hidePaths(JSON.stringify(result.data))) as T;
+    }),
   ];
-
-  const suggestedBy = (revisionId: string): string | undefined => {
-    const state = readCurrentState(root);
-    const revision = state.revisions.get(revisionId);
-    return revision && state.batches.get(revision.batchId)?.provenance.author;
-  };
 
   let lastSuggestion: Promise<unknown> = Promise.resolve();
   /**
@@ -704,6 +709,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         signal,
         check === 'compile' ? COMPILE_TIMEOUT_MS : CLI_TIMEOUT_MS,
       );
+      if (!draft.ok) refuseOwnWords(draft.error);
       if (check) {
         const checked = answer(
           draft,
@@ -729,17 +735,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         throw new ToolProblem(
           `${toCheck.join(', ')} ${toCheck.length === 1 ? 'is a change' : 'are changes'} the person sent you to check, on the same words. Put your corrected wording in its place: call this again with replaces: ${JSON.stringify(toCheck)}.`,
           `${toCheck.join(', ')} ${toCheck.length === 1 ? 'is' : 'are'} on the same words.`,
-        );
-      }
-      const own = overlapping.filter((id) => suggestedBy(id) === AGENT_NAME);
-      if (own.length > 0) {
-        const [is, waits] =
-          own.length === 1
-            ? ['is your own suggestion', 'waits']
-            : ['are your own suggestions', 'wait'];
-        throw new ToolProblem(
-          `${own.join(', ')} ${is} for the same words and still ${waits}. The person can accept only one: call this again with replaces: ${JSON.stringify(own)} to put this in its place.`,
-          `${own.join(', ')} still ${waits} on the same words.`,
         );
       }
       const result = await record(propose, signal);
@@ -771,6 +766,18 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
   return tools.map(tool);
 }
 
+/** Core's refusal of a second suggestion on the same words (KF D131), as this agent is to answer it. */
+function refuseOwnWords({ code, message }: { code: string; message: string }): void {
+  if (code !== 'OWN_SUGGESTION_WAITS') return;
+  const own = [...new Set(message.match(idsAmong(REVIEW_IDS.suggestion)) ?? [])];
+  const [is, waits] =
+    own.length === 1 ? ['is your own suggestion', 'waits'] : ['are your own suggestions', 'wait'];
+  throw new ToolProblem(
+    `${own.join(', ')} ${is} for the same words and still ${waits}. The person can accept only one: call this again with replaces: ${JSON.stringify(own)} and edits that make the whole change, to put this in its place.`,
+    `${own.join(', ')} still ${waits} on the same words.`,
+  );
+}
+
 /** The suggestions already waiting on words a checked draft would change too. */
 function waitingOnSameWords(preview: unknown): string[] {
   const { conflicts } = preview as { conflicts: { kind: string; revisionIds: string[] }[] };
@@ -789,8 +796,9 @@ const asAgent = () => [`--author=${AGENT_NAME}`, '--actor-kind=agent'];
 // ---------------------------------------------------------------------------------------------
 // The CLI.
 
-function runCli(
-  options: PaperToolsOptions,
+/** One command of the palimtex CLI on a project, in its own process. */
+export function runCli(
+  options: Pick<PaperToolsOptions, 'root' | 'cli'>,
   args: string[],
   signal: AbortSignal | undefined,
   timeoutMs: number,

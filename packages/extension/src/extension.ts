@@ -34,6 +34,7 @@ import {
   summarizeInnerFolder,
   findProjectRoot,
   findRootTexForFile,
+  fromProjectRel,
   hasProjectConfig,
   assertLettersBelong,
   isActiveRevision,
@@ -64,6 +65,9 @@ import {
   verifyProject,
   toPosix,
   validateOp,
+  type Writer,
+  personAsRead,
+  withWriters,
 } from '@palimtex/core';
 import {
   type DocDraftsToWebviewMessage as DocDraftsMessage,
@@ -88,6 +92,7 @@ import {
 } from './root-documents.js';
 import { startDictation } from './review-prompts.js';
 import { syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { putBackFromList } from './held-versions.js';
 import {
   type SettingsPanelDeps,
   openSettingsPanel,
@@ -132,6 +137,7 @@ import {
   sourceOpsToLineColEdits,
 } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
+import { colorsAttribute, keepColors } from './change-colors.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
 import { exportSubmissionCopy } from './submission-export.js';
@@ -143,9 +149,10 @@ import {
   offerAnotherName,
   takeOverAuthorName,
   tellOfSameName,
-  whyNotWritten,
+  whyRefused,
 } from './author-name.js';
 import { asShown } from './shown.js';
+import { writersShown } from './sidebar/writers.js';
 
 /** What Document View asks for that is recorded as the person's. */
 const WRITES: ReadonlySet<WebviewToHostMessage['type']> = new Set([
@@ -457,8 +464,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   /** One update of the project's Document Views: comments and suggestions, or the whole text. */
   async applyUpdate(update: ProjectUpdate): Promise<void> {
-    const revisions = [...update.state.revisions.values()];
-    const shown = new ShownNames(update.state).all();
+    const names = new ShownNames(update.state);
+    const shown = names.all();
+    const revisions = writtenRevisions(update.state, names);
     const posts: Promise<void>[] = [];
     for (const entry of this.webviews) {
       if (entry.projectRoot !== update.projectRoot) continue;
@@ -477,6 +485,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             comments: commentsShownIn(entry, update.state),
             revisions,
             shown,
+            ...whoIsLooking(update.state, update.projectRoot),
             ...correctionsFor(update.state),
             ...entry.images,
           };
@@ -546,7 +555,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       state = createInitialState();
     }
     const comments = commentsShownIn(entry, state);
-    const revisions = [...state.revisions.values()];
+    const names = new ShownNames(state);
+    const revisions = writtenRevisions(state, names);
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
     entry.readOnly = await whyReadOnly(files, document.uri.fsPath, relPath);
@@ -599,7 +609,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline: read.outline,
       comments,
       revisions,
-      shown: new ShownNames(state).all(),
+      shown: names.all(),
+      ...whoIsLooking(state, projectRoot),
       ...correctionsFor(state),
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
@@ -618,7 +629,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-doc.css'),
     );
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
@@ -960,6 +971,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             // After its views' update (one per change, coalesced with others: KF D8), also after a
             // failure, so Document View does not wait for it forever.
             await this.requestUpdate(projectRoot);
+            if (reply.created.length > 0) {
+              // As that update has them: with whose their words are.
+              const state = readCurrentState(projectRoot);
+              const all = writtenRevisions(state, new ShownNames(state));
+              const made = new Set(reply.created.map(({ revisionId }) => revisionId));
+              reply.created = all.filter(({ revisionId }) => made.has(revisionId));
+            }
             void webviewPanel.webview.postMessage(reply);
             break;
           }
@@ -982,7 +1000,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
               });
             } catch (error) {
-              saved(whyNotWritten(error));
+              saved(whyRefused(error));
               throw error;
             }
             // Recorded: its draft goes, also if the view closes before it hears back (KF D21).
@@ -1225,7 +1243,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
         }
       } catch (err) {
-        const why = asShown(projectRoot, `PalimTeX: ${whyNotWritten(err)}`);
+        const why = asShown(projectRoot, `PalimTeX: ${whyRefused(err)}`);
         // The comment box stays open with its words; what is typed is on the page (`suggest.sync`).
         if (nameTaken(err) && msg.type !== 'comment.create') {
           void offerAnotherName(projectRoot, why, () => handle(msg));
@@ -1242,6 +1260,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     });
 
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+    keepColors(webviewPanel);
   }
 
   notifyOutputDirChanged(outputDir: string): void {
@@ -1364,8 +1383,23 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 }
 
 /**
+ * Every suggestion with whose its words are, which a view that has no batches needs (KF D132), by
+ * the names people read.
+ */
+const writtenRevisions = ({ revisions, batches }: ProjectedState, names: ShownNames): Revision[] =>
+  [...revisions.values()].map((rev) =>
+    writersShown(withWriters(rev, batches.get(rev.batchId)), names),
+  );
+
+/** Whose what is typed is, for a view: nobody it knows until something here is theirs. */
+function whoIsLooking(state: ProjectedState, projectRoot: string): { me?: Writer } {
+  const me = personAsRead(state, authorIn(projectRoot).name);
+  return me ? { me } : {};
+}
+
+/**
  * The person's own words under the agent's corrections of their changes (KF D118), for Document
- * View to strike in amber between the paper's words and the agent's.
+ * View to strike between the paper's words and the agent's.
  */
 function correctionsFor(state: ProjectedState): {
   corrections?: Record<string, Record<string, string>>;
@@ -1641,6 +1675,11 @@ export function activate(context: vscode.ExtensionContext): void {
         await pdfManager.openOrCompileProjectPdf(root, 'proposed');
       }
     },
+    showProposedPdf: async (root, document) => {
+      if (await pdfManager.showProposed(root, document)) return;
+      const uri = vscode.Uri.file(fromProjectRel(root, document));
+      await vscode.commands.executeCommand('palimtex.renderPdf', uri);
+    },
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     readPdfNotes: () => pdfManager.activeReaderNotes(),
@@ -1749,7 +1788,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const out = palimtexOutputChannel();
     const refused = res.refused.map(({ folder, reason }) => describeNotMerged(folder, reason));
     const lines = [
-      ...res.merged.flatMap(describeMergedFolder),
+      ...res.merged.flatMap((folder) => describeMergedFolder(folder)),
       ...refused,
       ...res.mergedMeanwhile.map(describeMergedMeanwhile),
     ];
@@ -1903,6 +1942,21 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await askForName(targetRoot);
       await checkpoints.addFromPalette(targetRoot, authorIn(targetRoot));
+    }),
+    // What cleanups removed and is not deleted yet (also Put Back… on the Settings page).
+    vscode.commands.registerCommand('palimtex.putBackRemoved', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      try {
+        await askForName(targetRoot);
+        const notice = await putBackFromList(targetRoot, authorIn(targetRoot));
+        if (!notice) return;
+        void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
+        recountSettingsPanel(targetRoot);
+        pdfManager.refreshHistory(targetRoot);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+      }
     }),
     // Right-click Add Checkpoint… in Document View and PDF View: the view's own project. PDF
     // View's page menu passes its project's folder; VS Code's own menu passes the webview's

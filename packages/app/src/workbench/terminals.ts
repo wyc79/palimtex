@@ -3,17 +3,21 @@
  * Agent runs a CLI agent. A view is opened the first time it shows and fitted to the tab.
  */
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { Terminal, type ITheme } from '@xterm/xterm';
+import type { Found } from '../shared/find-words.js';
 import { HostMethods, type TerminalCreateParams } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { h, iconButton } from './dom.js';
-import type { SidePage } from './side-panel.js';
+import type { FindTarget } from './find.js';
+import type { SidePage, ToFind } from './side-panel.js';
 
 interface TerminalView {
   id: string;
   name: string;
   term: Terminal;
   fit: FitAddon;
+  search: SearchAddon;
   element: HTMLDivElement;
   opened: boolean;
   exited: boolean;
@@ -31,6 +35,11 @@ const LIGHT: ITheme = {
   cursor: '#171717',
   selectionBackground: '#c9dcf7',
 };
+/** What ⌘F marks, on each: the accent mixed with the background (xterm.js takes no letters' colour), a line around the one shown. */
+const FOUND = {
+  dark: { all: '#2e3745', now: '#4d607b', line: '#8ab0e6' },
+  light: { all: '#c7d3e6', now: '#94add1', line: '#2d5fa8' },
+};
 
 export class Terminals implements SidePage {
   /** The tab's body: one view per terminal, the current one shown. */
@@ -40,6 +49,8 @@ export class Terminals implements SidePage {
   private readonly select: HTMLSelectElement;
   private readonly dark = window.matchMedia('(prefers-color-scheme: dark)');
   private shown = false;
+  /** What ⌘F looks for, in the terminal shown. */
+  private finding: { words: string; tell: (found: Found) => void } | undefined;
   /** The list of terminals changed (the toolbar shows the picker only for two or more). */
   onChanged: (() => void) | undefined;
 
@@ -47,6 +58,12 @@ export class Terminals implements SidePage {
     this.body = h('div', { class: 'side-body terminals', dataset: { part: 'panel' } });
     this.select = h('select', { class: 'panel-select', title: 'Terminal' });
     this.select.addEventListener('change', () => this.showTerminal(this.select.value, false));
+    // Beside its lines, too, a click gives the terminal the keys.
+    this.body.addEventListener('mousedown', (event) => {
+      if ((event.target as Element).closest('.xterm')) return;
+      event.preventDefault();
+      if (this.current !== undefined) this.views.get(this.current)?.term.focus();
+    });
     new ResizeObserver(() => this.fit()).observe(this.body);
     this.dark.addEventListener('change', () => {
       for (const view of this.views.values()) view.term.options.theme = this.theme();
@@ -85,11 +102,18 @@ export class Terminals implements SidePage {
       cursorBlink: true,
       scrollback: 5000,
       macOptionIsMeta: false,
-      allowProposedApi: false,
+      // The search marks what it finds with decorations, which are still proposed.
+      allowProposedApi: true,
       theme: this.theme(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const search = new SearchAddon();
+    term.loadAddon(search);
+    search.onDidChangeResults(({ resultCount: count, resultIndex }) => {
+      if (this.current !== params.id) return;
+      this.finding?.tell({ count, ...(resultIndex < 0 ? {} : { at: resultIndex + 1 }) });
+    });
     const element = h('div', { class: 'terminal-view hidden' });
     this.body.append(element);
     const view: TerminalView = {
@@ -97,6 +121,7 @@ export class Terminals implements SidePage {
       name: params.name,
       term,
       fit,
+      search,
       element,
       opened: false,
       exited: false,
@@ -130,8 +155,13 @@ export class Terminals implements SidePage {
   showTerminal(id: string, focus: boolean): void {
     const view = this.views.get(id);
     if (!view) return;
+    const before = this.current === undefined ? undefined : this.views.get(this.current);
     this.current = id;
     this.select.value = id;
+    if (this.finding && before !== view) {
+      before?.search.clearDecorations();
+      this.look(this.finding.words);
+    }
     for (const other of this.views.values())
       other.element.classList.toggle('hidden', other !== view);
     if (!this.shown) return;
@@ -173,6 +203,60 @@ export class Terminals implements SidePage {
     if (!id) return;
     this.host()?.notify(HostMethods.terminalClosed, { id });
     this.dispose(id);
+  }
+
+  /** ⌘F: xterm's own search, in the terminal shown. */
+  find(): ToFind | undefined {
+    return this.current === undefined
+      ? undefined
+      : { key: 'terminal', findIn: (tell) => this.findIn(tell) };
+  }
+
+  private findIn(tell: (found: Found) => void): FindTarget {
+    this.finding = { words: '', tell };
+    const shown = () => (this.current === undefined ? undefined : this.views.get(this.current));
+    return {
+      chosen: () => shown()?.term.getSelection() ?? '',
+      look: (words) => {
+        this.finding = { words, tell };
+        this.look(words);
+      },
+      step: (backwards) => {
+        const search = shown()?.search;
+        const words = this.finding?.words ?? '';
+        if (backwards) search?.findPrevious(words, this.searchOptions());
+        else search?.findNext(words, this.searchOptions());
+      },
+      stop: () => {
+        this.finding = undefined;
+        shown()?.search.clearDecorations();
+      },
+    };
+  }
+
+  /** From the end: what was said last is what one looks for in a terminal. */
+  private look(words: string): void {
+    const view = this.current === undefined ? undefined : this.views.get(this.current);
+    if (!view) return;
+    view.term.clearSelection();
+    if (words) view.search.findPrevious(words, this.searchOptions());
+    else {
+      view.search.clearDecorations();
+      this.finding?.tell({ count: 0 });
+    }
+  }
+
+  private searchOptions(): ISearchOptions {
+    const { all, now, line } = this.dark.matches ? FOUND.dark : FOUND.light;
+    return {
+      decorations: {
+        matchBackground: all,
+        matchOverviewRuler: all,
+        activeMatchBackground: now,
+        activeMatchBorder: line,
+        activeMatchColorOverviewRuler: now,
+      },
+    };
   }
 
   focused(): boolean {

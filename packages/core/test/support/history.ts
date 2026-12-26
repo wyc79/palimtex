@@ -33,12 +33,49 @@ export const slugOf = ({ kind, name }: EventActor): string =>
 
 const historyDir = (root: string) => path.join(root, 'palimtex', 'history');
 
+/** The history files of computers in a paper, the one with the latest entry last. */
+export function filesOfComputers(root: string): string[] {
+  const users = path.join(historyDir(root), 'users');
+  const stepOf = (file: string) => linesOf(file).at(-1)?.step ?? 0;
+  return fs
+    .readdirSync(users)
+    .filter((name) => /^w-[a-z0-9]+\.jsonl$/.test(name))
+    .map((name) => path.join(users, name))
+    .sort((a, b) => stepOf(a) - stepOf(b));
+}
+
 /** This computer's own history file in a paper that only it has written in. */
 export function ownFile(root: string): string {
-  const users = path.join(historyDir(root), 'users');
-  const names = fs.readdirSync(users).filter((name) => /^w-[a-z0-9]+\.jsonl$/.test(name));
-  if (names.length !== 1) throw new Error(`Not one file of a computer: ${names.join(', ')}`);
-  return path.join(users, names[0]!);
+  const files = filesOfComputers(root);
+  if (files.length !== 1) throw new Error(`Not one file of a computer: ${files.join(', ')}`);
+  return files[0]!;
+}
+
+/** The history as it is now; returned: puts it back, as going to a git branch does. */
+export function historyNow(root: string): () => void {
+  const dir = historyDir(root);
+  const there = (fs.readdirSync(dir, { recursive: true }) as string[])
+    .map((name) => path.join(dir, name))
+    .map((at) => [at, fs.statSync(at).isFile() ? fs.readFileSync(at) : undefined] as const);
+  return () => {
+    fs.rmSync(dir, { recursive: true });
+    for (const folder of [dir, ...there.flatMap(([at, data]) => (data ? [] : [at]))]) {
+      fs.mkdirSync(folder, { recursive: true });
+    }
+    for (const [file, data] of there) if (data) fs.writeFileSync(file, data);
+  };
+}
+
+/** The history file that a computer wrote in its copy of a paper, `dir` being the paper copied. */
+export function fileOfTheOther(copy: string, dir: string): string {
+  const [had, has] = [dir, copy].map((root) =>
+    fs.existsSync(path.join(historyDir(root), 'users'))
+      ? fs.readdirSync(path.join(historyDir(root), 'users'))
+      : [],
+  );
+  const [name, ...more] = has!.filter((file) => !had!.includes(file));
+  if (!name || more.length > 0) throw new Error(`Not one more: ${[name, ...more].join(', ')}`);
+  return path.join(historyDir(copy), 'users', name);
 }
 
 /** What 0.1 put in the numbers a person gave, where each had a file (`C-ann-001`). */
@@ -113,7 +150,7 @@ export function asMadeBy01(root: string, mode: HistoryMode): (id: string) => str
   }
   const store = path.join(root, 'palimtex');
   fs.rmSync(path.join(store, 'history'), { recursive: true, force: true });
-  for (const dir of ['build', 'staging', 'state'].map((name) => path.join(store, name))) {
+  for (const dir of ['build', 'held', 'staging', 'state'].map((name) => path.join(store, name))) {
     for (const file of under(dir)) {
       if (/\.json$/.test(file)) fs.writeFileSync(file, renamed(fs.readFileSync(file, 'utf8')));
       const name = renamed(path.basename(file));
@@ -121,6 +158,11 @@ export function asMadeBy01(root: string, mode: HistoryMode): (id: string) => str
       else if (name !== path.basename(file))
         fs.renameSync(file, path.join(path.dirname(file), name));
     }
+  }
+  // The copies of what a cleanup notes, beside what it is about.
+  for (const folder of ['build', 'snapshots']) {
+    const copy = path.join(store, folder, '.cleanup-memory');
+    if (fs.existsSync(copy)) fs.writeFileSync(copy, renamed(fs.readFileSync(copy, 'utf8')));
   }
   fs.mkdirSync(path.join(store, 'history', ...(mode === 'per-user' ? ['users'] : [])), {
     recursive: true,

@@ -671,7 +671,9 @@ function tidy(
       report.merged.push({
         from: `${folder.folder}/palimtex`,
         to: `${folder.setAside}/palimtex`,
-        lines: describeMergedFolder(folder).map((line) => withoutFullPaths(absRoot, line)),
+        lines: describeMergedFolder(folder, { isForPage: true }).map((line) =>
+          withoutFullPaths(absRoot, line),
+        ),
         ...(folder.unfinished ? { unfinished: true } : {}),
       });
     }

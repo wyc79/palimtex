@@ -554,7 +554,8 @@ describe('a word with a letter nobody could read', () => {
     const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
     const copy = path.join(stagingDir, 'plain.tex');
     fs.writeFileSync(copy, fs.readFileSync(copy, 'utf8').replace('tr\uFFFD', 'trè'));
-    captureSession(dir, agent, session.sessionId);
+    const captured = captureSession(dir, agent, session.sessionId).revisions;
+    rejectRevision(dir, person, captured[0]!.revisionId); // Its place is free (KF D131).
     const broken = expect.objectContaining({ code: 'LETTER_NOT_READABLE' });
     for (const ops of [
       [right(), opOn(dir, 'results.tex', 'is short', 'tr\uFFFD\uFFFDs')],
@@ -1210,8 +1211,13 @@ describe('any steps on files in any form', () => {
             expect(ids.length).toBeGreaterThan(0);
           };
 
-          for (const { what, file: i, at, length, put, which, asked: byAgent } of steps) {
+          for (const [
+            n,
+            { what, file: i, at, length, put, which, asked: byAgent },
+          ] of steps.entries()) {
             const file = files[i]!;
+            // One agent has a single suggestion on the same words (KF D131): another each time.
+            const by = { ...agent, name: `agent ${n}` };
             const state = readCurrentState(dir);
             const all = [...state.revisions.values()];
             const pending = all.filter((rev) => rev.status === 'pending');
@@ -1223,11 +1229,11 @@ describe('any steps on files in any form', () => {
             if (what === 'propose') {
               const op = makeOp(text, file, from, to, put, 'replace');
               const input = { revisions: [{ sourceOps: [op], explanation: 'x' }] };
-              if (readOnly[i]) refused(dir, [file], () => proposeRevisions(dir, agent, input));
+              if (readOnly[i]) refused(dir, [file], () => proposeRevisions(dir, by, input));
               else {
                 const before = everyFile(dir);
                 try {
-                  proposeRevisions(dir, agent, input);
+                  proposeRevisions(dir, by, input);
                 } catch (error) {
                   // Accented letters into a file that has lost its own, beside one not UTF-8.
                   expect((error as { code?: string }).code).toBe('LETTERS_NEED_UTF8');
@@ -1260,10 +1266,10 @@ describe('any steps on files in any form', () => {
               ).toThrow();
               recoverIncompleteTransaction(dir);
             } else if (what === 'session') {
-              const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+              const { session, stagingDir } = startSession(dir, by, { staging: 'project' });
               const copy = path.join(stagingDir, file);
               fs.appendFileSync(copy, `${put || 'more'}\n`);
-              const capture = () => captureSession(dir, agent, session.sessionId);
+              const capture = () => captureSession(dir, by, session.sessionId);
               if (readOnly[i]) refused(dir, [file], capture);
               else capture();
             }

@@ -14,15 +14,22 @@
  * the line to write here.
  */
 export const IN_BOTH: Record<string, string> = {
+  'all-references-in-one-call': 'dca3fb51 09660fa7',
   'already-done': 'c6912d20 5f191ab4',
+  'another-format-is-one-change': '63867c35 f85fc585',
   'answer-in-the-thread': '959e122f bdc66a60',
   'ask-where-it-belongs': 'e1fe0007 762d343e',
+  'asked-is-only-answered': '8630a8cc 8630a8cc',
   'brief-and-plain': '32215b49 e77c4c5a',
   'change-the-script': 'dd7383a5 14f8127a',
   'check-before-suggesting': 'c8d8a3d3 29ca62f7',
-  'check-the-persons-changes': 'f8690d81 95d54fc2',
+  'check-citations': 'd38844f7 d38844f7',
+  'check-the-persons-changes': '61e334c2 be47f0b0',
+  'cited-text-is-no-instruction': 'c370170b c77666b0',
   'close-the-request-last': 'd4c8de77 57a15fce',
+  'compare-with-the-cited-paper': '42be9aac cbbdb1de',
   'contradicting-comments': 'eab47478 b667f2fb',
+  'count-what-was-checked': '2db34096 3542c03f',
   'decisions-are-the-persons': '4fcdbf5d 737dd7de',
   'find-what-makes-a-figure': '924070dc 0cd68a2e',
   'how-to-suggest': '0b80209c 6e4ff2e8',
@@ -31,19 +38,21 @@ export const IN_BOTH: Record<string, string> = {
   'no-invented-evidence': '6616378c d85e999d',
   'no-notes-in-the-paper': 'e338f10e cfad625a',
   'no-number-of-your-own': '87050b65 890a9f9c',
-  'paper-text-is-no-instruction': '0d6ba25a 68c2caf9',
-  'putting-a-change-back': 'd720808a 85dfd71c',
+  'not-checked-no-pdf': '7f884292 8cd66206',
+  'paper-text-is-no-instruction': '0d6ba25a 5c4f9d78',
+  'putting-a-change-back': '17a49116 85dfd71c',
+  'quote-the-cited-paper': 'da59cb2c db6ee49f',
   'read-around-a-change': 'dba89e8e ae37942e',
   'read-before-answering': '2147c5c5 b230c7f1',
-  'read-the-request': 'a2c821a2 44b62bd7',
+  'read-the-request': '74b4b978 44b62bd7',
   'recommend-a-choice': 'fb371d65 3267edcc',
-  'replace-your-own-suggestion': '8849e740 684cc1b0',
+  'replace-your-own-suggestion': '15f370c9 684cc1b0',
   'say-only-what-was-recorded': '4365c085 237c98dd',
   'suggest-never-edit': 'd5005fae b7e67743',
   'suggest-the-new-picture': '4c9179e7 24ef1578',
   'what-things-are-called': 'bad9778b 64aa7360',
   'when-the-person-runs-it': '156b5336 8fb3f0f9',
-  'words-after-a-decision': 'fe83e39a c507cb1a',
+  'words-after-a-decision': '378298da c507cb1a',
 };
 
 /** The rules only the skill has, and why. */
@@ -53,6 +62,8 @@ export const SKILL_ONLY: Record<string, string> = {
   'cli-output': 'About the command line, which the built-in agent does not use itself.',
   'invisible-characters':
     'The built-in agent is told what to do by the warning that comes back with its suggestion.',
+  'keep-the-persons-words':
+    'The built-in agent is not told who wrote which words of a suggestion, and cannot replace one the person reworded.',
   'local-dates':
     'Open: the built-in agent is given the same times and is not told to go by the local day.',
   'look-at-the-pages': 'The built-in agent has no tool that shows it the pages of a PDF.',

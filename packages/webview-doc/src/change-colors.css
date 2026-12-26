@@ -1,0 +1,39 @@
+/*
+ * The colours of changes, comments and to-dos (KF D132), the same in Document View, PDF View and the
+ * review list, in VS Code and the desktop app. What a person or an agent added and deleted is told
+ * apart; co-authors share a person's colours. The six colours can be changed in Settings: the host
+ * then sets them on `html:root`, over these.
+ */
+:root {
+  --ptx-person-added: #16a34a;
+  --ptx-person-deleted: #dc2626;
+  --ptx-agent-added: #00a3d9;
+  --ptx-agent-deleted: #ea7317;
+  --ptx-comment: #eab308;
+  --ptx-todo: #9333ea;
+  --ptx-ground-ink: var(--vscode-editor-foreground, #e5e7eb);
+}
+
+/*
+ * What is drawn uses these: a person's by default, an agent's inside `.ptx-by-agent`. The ink of
+ * words goes towards the text's own colour, so that any colour chosen can be read on either ground.
+ */
+:root,
+.ptx-by-person {
+  --ptx-added: var(--ptx-person-added);
+  --ptx-deleted: var(--ptx-person-deleted);
+}
+
+.ptx-by-agent {
+  --ptx-added: var(--ptx-agent-added);
+  --ptx-deleted: var(--ptx-agent-deleted);
+}
+
+:root,
+.ptx-by-person,
+.ptx-by-agent {
+  --ptx-added-ink: color-mix(in srgb, var(--ptx-added) 66%, var(--ptx-ground-ink));
+  --ptx-added-soft: color-mix(in srgb, var(--ptx-added) 16%, transparent);
+  --ptx-deleted-ink: color-mix(in srgb, var(--ptx-deleted) 66%, var(--ptx-ground-ink));
+  --ptx-deleted-soft: color-mix(in srgb, var(--ptx-deleted) 14%, transparent);
+}

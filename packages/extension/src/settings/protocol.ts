@@ -1,5 +1,11 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
-import type { SubmissionProfile, TidyReport } from '@palimtex/core';
+import type {
+  ChosenColors,
+  HeldTally,
+  ReferenceList,
+  SubmissionProfile,
+  TidyReport,
+} from '@palimtex/core';
 import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
@@ -55,6 +61,8 @@ export interface SettingsArchiveCounts {
   removableOther?: string;
   /** What is kept for a reason of its own (could not be checked, another git branch), in words. */
   keptFor?: string;
+  /** What cleanups removed and is not deleted yet, when anything; its size on disk. */
+  held?: HeldTally;
 }
 
 /** A tab of the desktop app's right side. */
@@ -71,6 +79,31 @@ export interface SettingsSaving {
   on: boolean;
   minutes: number;
 }
+
+/** The Reference PDFs section: for the person on this computer, but for the paper's own folder. */
+export interface SettingsReferences {
+  sharedFolders: string[];
+  /** Only the desktop app looks which references have a PDF: in VS Code an agent's command does. */
+  looks?: true;
+  /** There is a folder to look in. */
+  hasFolder?: boolean;
+  /** The answer as last seen. */
+  list?: ReferenceList;
+  looking?: true;
+  /** Why the last thing asked for was not done. */
+  problem?: string;
+}
+
+/** What the page asks of that section. */
+export type SettingsReferenceMessage =
+  | { type: 'settings.addReferenceFolder' }
+  | { type: 'settings.removeReferenceFolder'; folder: string }
+  /** Made when it is not there, and shown in Finder. */
+  | { type: 'settings.openBibPdfs' }
+  | { type: 'settings.lookForReferences' }
+  /** The person's answer about one that is not sure; without `pdf`, none of them. */
+  | { type: 'settings.confirmReference'; key: string; pdf?: string }
+  | { type: 'settings.openReferencePdf'; path: string };
 
 export interface SettingsState {
   projectName: string;
@@ -129,6 +162,8 @@ export interface SettingsState {
     /** Each send starts a new session; asked only in the desktop app, which has one to go on with. */
     newSession?: boolean;
   };
+  /** The colours the person chose for changes, comments and to-dos; the others are the usual ones. */
+  colors: ChosenColors;
   /**
    * TeX is not installed, so PDFs cannot be rendered: what to install and where to get it. Only
    * the desktop app says (KF D119); VS Code's page never has it.
@@ -138,6 +173,7 @@ export interface SettingsState {
   sideTabs?: SettingsSideTab[];
   /** Only in the desktop app: VS Code has its own setting for this. */
   saving?: SettingsSaving;
+  references?: SettingsReferences;
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -148,6 +184,8 @@ export type SettingsHostToWebviewMessage =
   | { type: 'settings.state'; state: SettingsState }
   /** What was counted so far; everything else on the page stays as it is. */
   | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts }
+  /** That section alone, as looking goes on. */
+  | { type: 'settings.references'; references: SettingsReferences }
   /** Bring a section into view: the Agent tab points to its own. */
   | { type: 'settings.goTo'; section: SettingsSection };
 
@@ -165,6 +203,7 @@ export type PersonalSettingKey =
   | 'app.agentRounds';
 
 export type SettingsWebviewToHostMessage =
+  | SettingsReferenceMessage
   | { type: 'settings.ready' }
   | { type: 'settings.documentRole'; path: string; role: DocumentRoleChoice }
   | { type: 'settings.documentHistory'; path: string; history: PdfHistoryChoice }
@@ -177,6 +216,10 @@ export type SettingsWebviewToHostMessage =
   /** Count what the archive holds: nothing stored is looked at before (KF D124). */
   | { type: 'settings.countArchive' }
   | { type: 'settings.cleanUpNow' }
+  /** Put Back…: choose from what cleanups removed. */
+  | { type: 'settings.putBack' }
+  /** Empty Now: delete it for good, after asking. */
+  | { type: 'settings.emptyHeld' }
   /** The whole list as edited (each change sends it). */
   | { type: 'settings.submissionProfiles'; profiles: SubmissionProfile[] }
   | { type: 'settings.addSubmissionProfile' }
@@ -189,6 +232,8 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
   /** The display name; `onlyHere`: in this paper only. */
   | { type: 'settings.displayName'; name: string; onlyHere?: true }
+  /** The colours of changes, comments and to-dos: all that are not the usual ones. */
+  | { type: 'settings.colors'; colors: ChosenColors }
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.saving'; saving: SettingsSaving }

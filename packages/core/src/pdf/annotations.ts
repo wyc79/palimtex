@@ -23,6 +23,7 @@ import {
 } from '../revisions/index.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
+import { openPdf } from './page-text.js';
 import { anchorPdfSelectionToSource, buildTexProcessEnv } from './synctex.js';
 import {
   type PdfTextItem,
@@ -171,70 +172,17 @@ async function extractTextItemsViaPdfjs(
 ): Promise<Map<number, { pageWidth: number; items: PdfTextItem[] }>> {
   const result = new Map<number, { pageWidth: number; items: PdfTextItem[] }>();
   try {
-    // Indirect dynamic import prevents esbuild from bundling pdfjs-dist into extension.cjs.
-    const pdfjsSpec = ['pdfjs-dist', 'legacy', 'build', 'pdf.mjs'].join('/');
-    const pdfjs = (await import(pdfjsSpec)) as {
-      getDocument: (opts: {
-        data: Uint8Array;
-        useWorkerFetch?: boolean;
-        isEvalSupported?: boolean;
-        verbosity?: number;
-      }) => {
-        promise: Promise<{
-          numPages: number;
-          getPage: (n: number) => Promise<{
-            getViewport: (opts: { scale: number }) => { width: number; height: number };
-            getTextContent: () => Promise<{
-              items: Array<{
-                str?: string;
-                transform?: number[];
-                width?: number;
-                height?: number;
-              }>;
-            }>;
-          }>;
-          destroy: () => Promise<void>;
-        }>;
-      };
-    };
-
-    const loadingTask = pdfjs.getDocument({
-      data: new Uint8Array(pdfBytes),
-      useWorkerFetch: false,
-      isEvalSupported: false,
-      verbosity: 0,
-    });
-    const doc = await loadingTask.promise;
+    const pdf = await openPdf(pdfBytes);
     try {
-      for (let p = 1; p <= doc.numPages; p++) {
-        const page = await doc.getPage(p);
-        const vp = page.getViewport({ scale: 1 });
-        const content = await page.getTextContent();
-        const items: PdfTextItem[] = [];
-        for (const raw of content.items) {
-          if (!raw.str || !raw.transform || raw.transform.length < 6) continue;
-          const x = raw.transform[4]!;
-          const baselineY = raw.transform[5]!;
-          const h = Math.max(
-            1,
-            raw.height || Math.hypot(raw.transform[2]!, raw.transform[3]!) || 10,
-          );
-          const w = Math.max(1, raw.width ?? raw.str.length * 4);
-          items.push({
-            str: raw.str,
-            x,
-            y: Math.max(0, vp.height - baselineY - h),
-            w,
-            h,
-          });
-        }
-        result.set(p, { pageWidth: vp.width, items });
+      for (let p = 1; p <= pdf.pageCount; p++) {
+        const { width, items } = await pdf.page(p);
+        result.set(p, { pageWidth: width, items });
       }
     } finally {
-      await doc.destroy();
+      await pdf.close();
     }
   } catch {
-    // Caller falls back to pdftotext -bbox-layout when pdfjs-dist cannot initialize.
+    // Caller falls back to pdftotext -bbox-layout when PDF.js cannot be loaded.
   }
   return result;
 }

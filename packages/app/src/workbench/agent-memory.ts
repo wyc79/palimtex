@@ -39,7 +39,7 @@ const FIELDS: Record<AgentInstructionsFor, { kept: string; example: string }> = 
 const SAVE_AFTER_MS = 800;
 
 export class MemoryPage {
-  readonly element = h('div', { class: 'agent-page agent-memory' });
+  readonly element = h('div', { class: 'agent-page agent-memory', tabIndex: -1 });
   private memory: AgentMemoryDto | undefined;
   private readonly fields: Record<AgentInstructionsFor, InstructionsField>;
   private readonly notes = h('div', { class: 'agent-notes' });

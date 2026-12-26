@@ -16,10 +16,12 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/core/src/pdf/` | [core/src/pdf](packages/core/src/pdf/AGENTS.md): PDF builds and archive, render folder, Redline/Proposed changes, SyncTeX, PDF annotations, native PDF notes |
 | `packages/core/src/snapshots/` | [core/src/snapshots](packages/core/src/snapshots/AGENTS.md): stored versions: build snapshots, the content-addressed blob store, daily text versions, finding, listing and restoring versions |
 | `packages/core/src/submission/` | [core/src/submission](packages/core/src/submission/AGENTS.md): submission profiles and Export Submission Copy: flattening, bibliography, figure checks, the proof against the Original PDF |
+| `packages/core/src/references/` | [core/src/references](packages/core/src/references/AGENTS.md): cited references' PDFs: `bib_pdfs/` and shared folders, the six states, text by page, the check of quoted words |
 | `packages/core/test/` | [core/test](packages/core/test/AGENTS.md): core tests, core known-failure scenarios, and this catalogue check |
 | `packages/cli/` | [cli](packages/cli/AGENTS.md): the `palimtex` CLI (thin JSON wrapper over core) and its tests |
 | `packages/extension/` | [extension](packages/extension/AGENTS.md): bundling, media, and every contributed command and setting |
-| `packages/extension/src/` | [extension/src](packages/extension/src/AGENTS.md): VS Code host: Document View, PDF View, sidebar host, Send to Agent's launch, settings page, setup, render folder |
+| `packages/extension/src/` | [extension/src](packages/extension/src/AGENTS.md): VS Code host: Document View, PDF View, sidebar host, Send to Agent's launch, setup, render folder |
+| `packages/extension/src/settings/` | [extension/src/settings](packages/extension/src/settings/AGENTS.md): the Settings page, its Reference PDFs section, and the page What Tidying Moved |
 | `packages/extension/src/sidebar/` | [extension/src/sidebar](packages/extension/src/sidebar/AGENTS.md): the review sidebar's snapshot, protocol and webview: comment threads, Send to Agent's list, the Review Threads page |
 | `packages/extension/test/` | [extension/test](packages/extension/test/AGENTS.md): host tests with a faked `vscode` module, extension known-failure scenarios |
 | `packages/webview-doc/` | [webview-doc](packages/webview-doc/AGENTS.md): Document View webview (ProseMirror projection, suggesting, figures) and its tests |
@@ -28,6 +30,7 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/app/src/` | [app/src](packages/app/src/AGENTS.md): the app's main process, preload, extension host start-up, webview bootstrap, the messages between them, per-OS code |
 | `packages/app/src/agent/` | [app/src/agent](packages/app/src/agent/AGENTS.md): the app's built-in agent: conversations, tools over the CLI, instructions, sub-agents, Pi |
 | `packages/app/src/host/vscode/` | [app/src/host/vscode](packages/app/src/host/vscode/AGENTS.md): the app's `vscode` module: documents, settings, webviews, editors, quick input, terminals |
+| `packages/app/src/shared/` | [app/src/shared](packages/app/src/shared/AGENTS.md): what the app's parts share: the messages between them, shortcuts, ⌘F, names and settings both sides read |
 | `packages/app/src/workbench/` | [app/src/workbench](packages/app/src/workbench/AGENTS.md): the app window's page: one paper per window, Paper/Files left panel, Document/PDF/Source view, right panel (Review, Agent, To-dos, History, Terminal; Threads and Output when opened), source editor, formatted notes, palette |
 | `scripts/webview-scenarios/` | [webview-scenarios](scripts/webview-scenarios/AGENTS.md): headless Chrome scenarios for the bundled webviews |
 | `scripts/vscode-scenarios/` | [vscode-scenarios](scripts/vscode-scenarios/AGENTS.md): the built extension run inside a real VS Code on temporary fixture copies |

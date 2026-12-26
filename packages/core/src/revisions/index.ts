@@ -22,7 +22,7 @@ import {
   type ProjectedState,
   type RoundRecord,
 } from '../events/index.js';
-import { isPersonHere } from '../events/names.js';
+import { isPersonHere, writerHere } from '../events/names.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
   authorOf,
@@ -41,6 +41,19 @@ import {
   decisionRuleProblem,
   isDelegatedActor,
 } from './decisions.js';
+import {
+  type Writer,
+  type WrittenEdit,
+  batchWriter,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  writersOf,
+  writtenEdits,
+} from './writers.js';
+import { ShownNames } from './shown.js';
+import { formatGroupOf, paperFilesOf, tieFormatChanges } from './format-changes.js';
 import { readDecisionRule } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
@@ -53,6 +66,7 @@ import {
   applyOps,
   findAllOccurrences,
   makeOp,
+  isOnSameWords,
   offsetToLineCol,
   rangesOverlap,
   rebaseOp,
@@ -64,6 +78,7 @@ import {
 import { linePatch } from '../source/line-diff.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
+import { listed } from '../util/format.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
@@ -118,6 +133,19 @@ export {
   isDelegatedActor,
 } from './decisions.js';
 export {
+  type Writer,
+  type WrittenEdit,
+  type WrittenWords,
+  batchWriter,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  withWriters,
+  writersOf,
+  writtenEdits,
+} from './writers.js';
+export {
   NOTE_MARKER_HINT,
   TODO_TYPES,
   TODO_TYPE_LABELS,
@@ -157,8 +185,10 @@ export type {
   RevisionBatch,
   RevisionDecision,
   RevisionStatus,
+  RevisionWriters,
   SessionRecord,
   SessionStatus,
+  WordsBy,
 } from './types.js';
 
 export class ReviewError extends Error {
@@ -637,7 +667,7 @@ export function editComment(
     const isTheirs =
       actor.kind === 'human'
         ? isPersonHere(state, reply.actor, actor.name)
-        : reply.actor.kind === actor.kind && reply.actor.name === actor.name;
+        : isSameWriter(reply.actor, writerHere(root, state, actor));
     if (!isTheirs) {
       throw new ReviewError('NOT_YOUR_REPLY', `Only ${reply.actor.name} may edit this reply`);
     }
@@ -852,6 +882,8 @@ export interface ProposeRevisionItemInput {
   retainedBuildIds?: string[];
   /** The change it reverts, or the rejected suggestion it brings back (KF D118). */
   restores?: Restores;
+  /** The person whose own words `explanation` is. */
+  noteBy?: Revision['noteBy'];
 }
 
 export interface ProposeRevisionsInput {
@@ -1412,6 +1444,8 @@ function buildProposedDrafts(
   state: ProjectedState,
   input: ProposeRevisionsInput,
   at: string,
+  /** The suggestions it takes the place of. */
+  replaces: readonly string[] = [],
 ): { batch: RevisionBatch; revisions: Revision[]; drafts: EventDraft[] } {
   if (input.revisions.length === 0) {
     throw new ReviewError('EMPTY_PROPOSAL', 'Proposal must include at least one revision');
@@ -1466,10 +1500,13 @@ function buildProposedDrafts(
       verificationFindings: [...(item.verificationFindings ?? [])],
       retainedBuildIds,
       ...(item.restores ? { restores: { ...item.restores } } : {}),
+      ...(item.noteBy ? { noteBy: { ...item.noteBy } } : {}),
       createdAt: at,
       updatedAt: at,
     });
   }
+
+  refuseSameWords(root, state, actor, revisions, replaces);
 
   const batchIdsSet = new Set(revisions.map((r) => r.revisionId));
   for (const rev of revisions) {
@@ -1498,6 +1535,11 @@ function buildProposedDrafts(
     status: 'open',
     revisionIds: [],
   };
+  noteWriters(root, state, actor, { batch, revisions }, replaces);
+  if (actor.kind === 'agent') {
+    const waiting = ownWaitingIn(root, state, actor, roundId, replaces);
+    tieFormatChanges(batchId, revisions, waiting, textReader(root), paperFilesOf(root));
+  }
 
   const drafts: EventDraft[] = [
     {
@@ -1516,6 +1558,102 @@ function buildProposedDrafts(
   return { batch, revisions, drafts };
 }
 
+/** An agent's own suggestions that wait in a round, those a person has edited since too. */
+export function ownWaitingIn(
+  root: string,
+  state: ProjectedState,
+  agent: EventActor,
+  roundId: string | undefined,
+  replaces: readonly string[],
+): Revision[] {
+  const writer = writerHere(root, state, agent);
+  return [...state.revisions.values()].filter(
+    (rev) =>
+      isProposedRevision(rev) &&
+      rev.roundId === roundId &&
+      !replaces.includes(rev.revisionId) &&
+      isSameWriter(writersOf(rev, state.batches.get(rev.batchId))[0]!, writer),
+  );
+}
+
+/**
+ * Say whose each word is of new suggestions that take the place of others (KF D132): what an agent
+ * or a person had written there stays theirs. One a person made of an agent's is still the
+ * agent's suggestion while it has words of the agent.
+ */
+function noteWriters(
+  root: string,
+  state: ProjectedState,
+  actor: EventActor,
+  { batch, revisions }: { batch: RevisionBatch; revisions: readonly Revision[] },
+  replaces: readonly string[],
+): void {
+  const textOf = textReader(root);
+  const before = replaces.flatMap((id) => {
+    const rev = state.revisions.get(id);
+    return rev ? [{ rev, batch: state.batches.get(rev.batchId) }] : [];
+  });
+  if (before.length === 0) return;
+  const old = before.flatMap(({ rev, batch: of }): WrittenEdit[] => {
+    const fit = fitRevisionOps(rev.sourceOps, textOf);
+    return writtenEdits(rev, of).map((edit, i) =>
+      'ops' in fit ? { ...edit, op: fit.ops[i]! } : edit,
+    );
+  });
+  const writer = writerHere(root, state, actor);
+  const writers = [...before.flatMap(({ rev, batch: of }) => writersOf(rev, of)), writer];
+  const edits = editsAfter(
+    old,
+    revisions.flatMap((rev) => rev.sourceOps),
+    writer,
+  );
+  let next = 0;
+  for (const rev of revisions) {
+    const own = edits.slice(next, (next += rev.sourceOps.length));
+    // The new batch is this writer's.
+    if (!isAllBy(own, writer)) rev.writtenBy = recordWriters(own, writers);
+  }
+  const agent = revisions.flatMap((rev) => rev.writtenBy?.writers.slice(0, 1) ?? [])[0];
+  const theirs = before.find(({ rev, batch: of }) => {
+    const [first] = writersOf(rev, of);
+    return agent?.kind === 'agent' && isSameWriter(first!, agent);
+  })?.batch;
+  if (actor.kind !== 'human' || !theirs) return;
+  const { agentName, sessionId, instruction } = theirs.provenance;
+  batch.origin = theirs.origin;
+  batch.provenance = { ...batch.provenance, agentName, sessionId, instruction };
+}
+
+/**
+ * What a person's change of suggestions that wait keeps of them: the comments they answer, why
+ * they were made, in an agent's words or a person's note, and that one is a part of a format change,
+ * none of which is accepted alone.
+ */
+function keptOf(
+  state: ProjectedState,
+  oldIds: readonly string[],
+  item: ProposeRevisionItemInput,
+): ProposeRevisionItemInput {
+  const old = oldIds.flatMap((id) => state.revisions.get(id) ?? []);
+  const said = old.filter((rev) => {
+    const [first] = writersOf(rev, state.batches.get(rev.batchId));
+    return rev.noteBy !== undefined || first!.kind === 'agent';
+  });
+  const why = [...new Set(said.map((rev) => rev.explanation).filter(Boolean))].join(' ');
+  const noteBy = item.noteBy ?? said.find((rev) => rev.noteBy)?.noteBy;
+  const groupId = item.groupId ?? formatGroupOf(old);
+  return {
+    ...item,
+    ...(groupId ? { groupId } : {}),
+    commentIds: [...new Set([...(item.commentIds ?? []), ...old.flatMap((rev) => rev.commentIds)])],
+    citedHistoryIds: [
+      ...new Set([...(item.citedHistoryIds ?? []), ...old.flatMap((rev) => rev.citedHistoryIds)]),
+    ],
+    ...(why && !item.noteBy ? { explanation: why } : {}),
+    ...(noteBy ? { noteBy } : {}),
+  };
+}
+
 /**
  * Refuse agent edits that add notes (`% TODO`, `\todo`, placeholders, verify markers) to `.tex`
  * or `.bib` text: notes go on anchored comments. Proposals and session captures call this.
@@ -1527,6 +1665,93 @@ export function refuseAddedNoteMarkers(ops: readonly SourceOp[]): void {
   throw new ReviewError(
     'AGENT_NOTE_IN_SOURCE',
     `Agents may not add notes to the manuscript (${where}). ${NOTE_MARKER_HINT}`,
+  );
+}
+
+const isSameWords = (a: SourceOp, b: SourceOp): boolean =>
+  toPosix(a.relPath) === toPosix(b.relPath) && isOnSameWords(a, b);
+
+/** A project's files as text, each read once; undefined for one that is not there. */
+function textReader(root: string): (relPath: string) => string | undefined {
+  const texts = new Map<string, string | undefined>();
+  return (relPath) => {
+    if (!texts.has(relPath)) {
+      const abs = resolveInsideRoot(root, relPath);
+      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
+    }
+    return texts.get(relPath);
+  };
+}
+
+/**
+ * The suggestions of `writer`'s own that still wait on words these edits change (KF D131), looked
+ * for where their words are now. One whose change is already in its file is none of them.
+ */
+export function ownSuggestionsOn(
+  root: string,
+  state: ProjectedState,
+  writer: Writer,
+  ops: readonly SourceOp[],
+  /** The text the edits are made on (a staged copy's); the project's files by default. */
+  textOf: (relPath: string) => string | undefined = textReader(root),
+): string[] {
+  const files = new Set(ops.map((op) => toPosix(op.relPath)));
+  const own = writerHere(root, state, writer);
+  return [...state.revisions.values()]
+    .filter((rev) => {
+      if (!isChangingRevision(rev)) return false;
+      if (!isSameWriter(batchWriter(state.batches.get(rev.batchId)), own)) return false;
+      if (!rev.sourceOps.some((op) => files.has(toPosix(op.relPath)))) return false;
+      // One whose words are gone, or are only there after another's, holds none of these.
+      const fit = fitRevisionOps(rev.sourceOps, textOf);
+      return 'ops' in fit && fit.ops.some((op) => ops.some((other) => isSameWords(op, other)));
+    })
+    .map((rev) => rev.revisionId);
+}
+
+/**
+ * Refuse an agent a second suggestion on words where one of its own already waits, or two of one
+ * call on the same words (KF D131): the person could accept only one of them, and each view draws
+ * them over each other. It is told to send one change that makes both. A person's own suggestions,
+ * and an agent's on a person's or another agent's, may stand beside each other.
+ */
+export function refuseSameWords(
+  root: string,
+  state: ProjectedState,
+  actor: EventActor,
+  revisions: ReadonlyArray<Pick<Revision, 'sourceOps'>>,
+  /** Of its own, those it takes the place of, or builds on. */
+  replaces: readonly string[] = [],
+  textOf: (relPath: string) => string | undefined = textReader(root),
+): void {
+  if (actor.kind !== 'agent') return;
+  const place = (op: SourceOp) => {
+    const text = textOf(op.relPath);
+    const line = text === undefined ? '' : `, line ${offsetToLineCol(text, op.from).line + 1}`;
+    return `${op.relPath}${line}`;
+  };
+  revisions.forEach((later, j) => {
+    for (const [i, earlier] of revisions.slice(0, j).entries()) {
+      const op = later.sourceOps.find((a) => earlier.sourceOps.some((b) => isSameWords(a, b)));
+      if (!op) continue;
+      throw new ReviewError(
+        'SAME_WORDS_TWICE',
+        `Suggestions ${i + 1} and ${j + 1} of this call change the same words (${place(op)}), so the person could accept only one of them. Send one suggestion that makes the whole change.`,
+      );
+    }
+  });
+  const ops = revisions.flatMap((rev) => rev.sourceOps);
+  const own = ownSuggestionsOn(root, state, actor, ops, textOf).filter(
+    (id) => !replaces.includes(id),
+  );
+  if (own.length === 0) return;
+  const [is, them] =
+    own.length === 1
+      ? ['is your own suggestion for the same words and still waits', 'it']
+      : ['are your own suggestions for the same words and still wait', 'them'];
+  throw new ReviewError(
+    'OWN_SUGGESTION_WAITS',
+    `${own.join(', ')} ${is}, so the person could accept only one. Send one suggestion that makes the whole change in place of ${them}: --replaces ${own.join(',')}.`,
   );
 }
 
@@ -1705,11 +1930,13 @@ export function closeAppliedRevision(
  * somebody else made or reworded: what a person or another agent suggested is not its to take back,
  * but for a change a person sent it to check (KF D116), which it may correct while it waits.
  */
-function assertMayReplace(
+export function assertMayReplace(
+  root: string,
   state: ProjectedState,
   actor: EventActor,
   revisionIds: readonly string[],
 ): void {
+  const own = writerHere(root, state, actor);
   for (const id of revisionIds) {
     const revision = state.revisions.get(id);
     if (!revision) {
@@ -1721,15 +1948,56 @@ function assertMayReplace(
         `Cannot supersede revision ${id} in status ${revision.status}`,
       );
     }
-    const author = state.batches.get(revision.batchId)?.provenance.author;
+    const writer = batchWriter(state.batches.get(revision.batchId));
     const sentToCheck = checkWaitingIn(state.agentRequests.values(), id);
-    if (actor.kind === 'agent' && author !== actor.name && !sentToCheck) {
+    if (actor.kind === 'agent' && !isSameWriter(writer, own) && !sentToCheck) {
       throw new ReviewError(
         'NOT_YOUR_SUGGESTION',
-        `${id} is ${author ?? 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
+        `${id} is ${new ShownNames(state).who(writer) || 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
       );
     }
   }
+}
+
+/** What is recorded before and after new suggestions that take the place of others. */
+export function replacingDrafts(
+  state: ProjectedState,
+  actor: EventActor,
+  oldIds: readonly string[],
+  revisions: readonly Revision[],
+  at: string,
+  reason?: string,
+): { before: EventDraft[]; after: EventDraft[] } {
+  const correctedBy = revisions.map((r) => r.revisionId);
+  const before: EventDraft[] = oldIds.map((oldId) => ({
+    type: 'revision.superseded',
+    at,
+    payload: {
+      revisionId: oldId,
+      supersededByRevisionIds: correctedBy,
+      ...(reason ? { reason } : {}),
+    },
+  }));
+  // A change the person sent to be checked, corrected by the agent: its answer (KF D116).
+  const after: EventDraft[] = oldIds.flatMap((oldId) => {
+    const request = checkWaitingIn(state.agentRequests.values(), oldId);
+    if (actor.kind !== 'agent' || !request) return [];
+    const note = reason?.trim();
+    return [
+      {
+        type: 'agent.check_answered',
+        at,
+        payload: {
+          requestId: request.requestId,
+          revisionId: oldId,
+          outcome: 'corrected',
+          correctedBy,
+          ...(note ? { note } : {}),
+        },
+      },
+    ];
+  });
+  return { before, after };
 }
 
 /**
@@ -1756,17 +2024,18 @@ export function supersedeRevisions(
   let out: ReturnType<typeof supersedeRevisions> | undefined;
 
   transact(root, actor, (state) => {
-    assertMayReplace(state, actor, uniqueOldIds);
+    assertMayReplace(root, state, actor, uniqueOldIds);
     const at = new Date().toISOString();
     // A revert or a suggestion brought back, worded anew, is still that (KF D118).
     const restores = uniqueOldIds.map((id) => state.revisions.get(id)?.restores).find(Boolean);
-    const input: ProposeRevisionsInput = restores
-      ? {
-          ...replacementInput,
-          revisions: replacementInput.revisions.map((item) => ({ restores, ...item })),
-        }
-      : replacementInput;
-    const built = buildProposedDrafts(root, actor, state, input, at);
+    const input: ProposeRevisionsInput = {
+      ...replacementInput,
+      revisions: replacementInput.revisions.map((item) => ({
+        ...(restores ? { restores } : {}),
+        ...(actor.kind === 'human' ? keptOf(state, uniqueOldIds, item) : item),
+      })),
+    };
+    const built = buildProposedDrafts(root, actor, state, input, at, uniqueOldIds);
     out = {
       supersededRevisionIds: uniqueOldIds,
       batch: built.batch,
@@ -1774,37 +2043,15 @@ export function supersedeRevisions(
       round: proposalRound(state, replacementInput.roundId),
     };
 
-    const correctedBy = built.revisions.map((r) => r.revisionId);
-    const supersededDrafts: EventDraft[] = uniqueOldIds.map((oldId) => ({
-      type: 'revision.superseded',
+    const { before, after } = replacingDrafts(
+      state,
+      actor,
+      uniqueOldIds,
+      built.revisions,
       at,
-      payload: {
-        revisionId: oldId,
-        supersededByRevisionIds: correctedBy,
-        ...(reason ? { reason } : {}),
-      },
-    }));
-    // A change the person sent to be checked, corrected by the agent: its answer (KF D116).
-    const checkAnswers: EventDraft[] = uniqueOldIds.flatMap((oldId) => {
-      const request = checkWaitingIn(state.agentRequests.values(), oldId);
-      if (actor.kind !== 'agent' || !request) return [];
-      const note = reason?.trim();
-      return [
-        {
-          type: 'agent.check_answered',
-          at,
-          payload: {
-            requestId: request.requestId,
-            revisionId: oldId,
-            outcome: 'corrected',
-            correctedBy,
-            ...(note ? { note } : {}),
-          },
-        },
-      ];
-    });
-
-    return [...supersededDrafts, ...built.drafts, ...checkAnswers];
+      reason,
+    );
+    return [...before, ...built.drafts, ...after];
   });
 
   return out!;
@@ -1838,6 +2085,8 @@ export function amendPendingRevision(
     sourceOps: SourceOp[];
     explanation?: string;
     reason?: string;
+    /** Whether `explanation` is a note in the person's own words; as it was when not given. */
+    isNote?: boolean;
   },
 ): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
   let result:
@@ -1877,10 +2126,17 @@ export function amendPendingRevision(
             sourceOps: input.sourceOps,
             assetOps: [...oldRev.assetOps],
             explanation: input.explanation?.trim() || oldRev.explanation || `Amended ${revisionId}`,
+            ...(input.isNote
+              ? { noteBy: writerHere(root, state, actor) }
+              : oldRev.noteBy && input.isNote === undefined
+                ? { noteBy: oldRev.noteBy }
+                : {}),
+            ...(oldRev.restores ? { restores: oldRev.restores } : {}),
           },
         ],
       },
       at,
+      [revisionId],
     );
 
     const newRev = built.revisions[0]!;
@@ -1906,6 +2162,40 @@ export function amendPendingRevision(
   return result!;
 }
 
+/**
+ * What a person says a change of their own is for (0.2 plan, A note on one's own change), for
+ * whoever decides on it and an agent that checks it: kept as its explanation, in their words
+ * (`noteBy`). An empty one takes the note away. The change waits as before, under a new number.
+ */
+export function noteRevision(
+  root: string,
+  actor: EventActor,
+  revisionId: string,
+  note: string,
+): Revision {
+  const state = readCurrentState(root);
+  const revision = state.revisions.get(revisionId);
+  if (!revision) throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+  const [first] = writersOf(revision, state.batches.get(revision.batchId));
+  if (actor.kind !== 'human' || !isSameWriter(first!, writerHere(root, state, actor))) {
+    throw new ReviewError(
+      'NOT_YOUR_SUGGESTION',
+      'A note goes on a change of your own: comment on this one instead.',
+    );
+  }
+  const text = note.trim();
+  return amendPendingRevision(root, actor, revisionId, {
+    sourceOps: revision.sourceOps,
+    explanation: text || `Suggested change in ${listed(filesOf(revision))}`,
+    isNote: text !== '',
+    reason: text ? 'Said what it is for' : 'Took the note away',
+  }).revision;
+}
+
+const filesOf = (revision: Revision): string[] => [
+  ...new Set(revision.sourceOps.map((op) => op.relPath)),
+];
+
 /** Overlaps between suggestions whose change is not in the file yet (not already applied ones). */
 export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {
   const active = revisions.filter(isChangingRevision);
@@ -1919,7 +2209,7 @@ export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] 
 
       for (const opA of a.sourceOps) {
         for (const opB of b.sourceOps) {
-          if (opA.relPath === opB.relPath && rangesOverlap(opA.from, opA.to, opB.from, opB.to)) {
+          if (opA.relPath === opB.relPath && isOnSameWords(opA, opB)) {
             overlapRelPath = opA.relPath;
             break;
           }
@@ -2163,17 +2453,11 @@ export function validateProposalInputs(
   replaces: readonly string[] = [],
 ): ProposalPreview {
   const state = readCurrentState(root);
-  assertMayReplace(state, actor, replaces);
-  const built = buildProposedDrafts(root, actor, state, input, new Date().toISOString());
+  assertMayReplace(root, state, actor, replaces);
+  const at = new Date().toISOString();
+  const built = buildProposedDrafts(root, actor, state, input, at, replaces);
   const draftIds = new Map(built.revisions.map((rev, i) => [rev.revisionId, `draft-${i + 1}`]));
-  const texts = new Map<string, string | undefined>();
-  const textOf = (relPath: string) => {
-    if (!texts.has(relPath)) {
-      const abs = resolveInsideRoot(root, relPath);
-      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
-    }
-    return texts.get(relPath);
-  };
+  const textOf = textReader(root);
   const revisions: DraftRevision[] = built.revisions.map((rev) => ({
     ...rev,
     revisionId: draftIds.get(rev.revisionId)!,

@@ -1,6 +1,15 @@
 import './styles.css';
-import { formatBytes, plural } from '@palimtex/core/browser';
+import {
+  CHANGE_COLORS,
+  type ChangeColor,
+  type ChosenColors,
+  formatBytes,
+  pdfsAndVersions,
+  plural,
+  putColors,
+} from '@palimtex/core/browser';
 import { el } from './dom.js';
+import { referencesSection } from './references-view.js';
 import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
@@ -263,8 +272,18 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     });
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
+    const held = el('span');
+    const putBack = el('button', { type: 'button', textContent: 'Put Back…' });
+    putBack.addEventListener('click', () => send({ type: 'settings.putBack' }));
+    const empty = el('button', { type: 'button', textContent: 'Empty Now' });
+    empty.addEventListener('click', () => send({ type: 'settings.emptyHeld' }));
+    const heldRow = el('div', { className: 'ptx-row ptx-held' }, held, putBack, empty);
     // One button at a time: asking for the numbers, then cleaning up what they found.
     showCounts = (counts) => {
+      heldRow.hidden = !counts.held;
+      if (counts.held) {
+        held.textContent = `Removed, not yet deleted: ${pdfsAndVersions(counts.held)} · ${formatBytes(counts.held.bytes)}. They are deleted for good about a month after a cleanup removed them. Until then they can be put back.`;
+      }
       stats.textContent = countsText(counts);
       ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
       ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
@@ -303,6 +322,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, PDFs of checkpoints, and PDFs linked to comments or suggestions.',
       ),
       el('div', { className: 'ptx-row' }, stats, ask, cleanUp),
+      heldRow,
     );
   };
 
@@ -421,7 +441,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Daily text versions (days)',
         number('dailyTextVersionDays', state.archive.dailyTextVersionDays),
         "Keeps each document's text and figures as they were at the end of each day you edited " +
-          'it, for this many days. Rebuild any of them from PDF View’s History.',
+          'it, for this many days back from the last day you worked on the paper. ' +
+          'Rebuild any of them from PDF View’s History.',
       ),
       field(
         'Automatic checkpoint after (days away)',
@@ -712,6 +733,58 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return section;
   };
 
+  /** The colours of changes, comments and to-dos, each to be changed and put back (KF D132). */
+  const colorsSection = (chosen: ChosenColors): HTMLElement => {
+    const row = (name: ChangeColor): HTMLElement => {
+      const { label, usual, css } = CHANGE_COLORS[name];
+      const color = el('input', { type: 'color', value: chosen[name] ?? usual });
+      color.dataset.color = name;
+      // Seen on the page while it is being chosen, and saved once it is.
+      color.addEventListener('input', () =>
+        document.documentElement.style.setProperty(css, color.value),
+      );
+      color.addEventListener('change', () =>
+        send({ type: 'settings.colors', colors: { ...chosen, [name]: color.value } }),
+      );
+      const reset = el('button', { type: 'button', textContent: 'Reset' });
+      reset.setAttribute('aria-label', `Reset: ${label}`);
+      reset.dataset.reset = name;
+      reset.disabled = chosen[name] === undefined;
+      reset.addEventListener('click', () =>
+        send({ type: 'settings.colors', colors: { ...chosen, [name]: undefined } }),
+      );
+      return el('div', { className: 'ptx-row ptx-color' }, el('label', {}, color, label), reset);
+    };
+    const words = (kind: 'person' | 'agent', added: string, deleted: string) =>
+      el(
+        'span',
+        { className: `ptx-by-${kind}` },
+        el('del', { textContent: deleted }),
+        ' ',
+        el('ins', { textContent: added }),
+      );
+    return el(
+      'section',
+      { id: 'ptx-colors' },
+      el('h2', { textContent: 'Colours' }),
+      el('p', {
+        className: 'ptx-hint',
+        textContent:
+          'In the document, on the PDF and in the review list, for every paper you open. Only you see them so. A co-author’s changes have a person’s colours, with their name.',
+      }),
+      ...(Object.keys(CHANGE_COLORS) as ChangeColor[]).map(row),
+      el(
+        'p',
+        { className: 'ptx-color-sample' },
+        'A person writes that the ',
+        words('person', 'new', 'old'),
+        ' method is ',
+        words('agent', 'faster', 'more fast'),
+        '.',
+      ),
+    );
+  };
+
   /** Layout: the tabs of the desktop app's right side, which and in which order (the app only). */
   const layoutSection = (tabs: SettingsSideTab[]): HTMLElement => {
     const save = (next: SettingsSideTab[]) =>
@@ -812,6 +885,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   };
 
   const render = (state: SettingsState) => {
+    putColors(document.documentElement.style, state.colors);
     // Up or Down pressed again goes on with the same tab.
     const moving = (document.activeElement as HTMLElement | null)?.dataset.move;
     mountEl.replaceChildren(
@@ -839,7 +913,9 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         fixedGroup(state),
       ),
       agentSection(state),
+      ...(state.references ? [referencesSection(state.references, send)] : []),
       userSection(state),
+      colorsSection(state.colors),
       ...(state.saving ? [savingSection(state.saving)] : []),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
@@ -852,7 +928,12 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
     else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
-    else if (msg?.type === 'settings.goTo') {
+    else if (msg?.type === 'settings.references') {
+      // This section alone: what is typed elsewhere on the page stays.
+      document
+        .getElementById('ptx-references')
+        ?.replaceWith(referencesSection(msg.references, send));
+    } else if (msg?.type === 'settings.goTo') {
       document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
     }
   });

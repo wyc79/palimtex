@@ -23,6 +23,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
 - palimtex.showTodos: show the sidebar's To-dos filter (the desktop app shows its To-dos tab instead)
 - palimtex.addCheckpoint: Add Checkpoint… (palette): a name and an optional note, then every document's text, figures and PDF; palimtex.addCheckpointHere: the same in both views' right-click menus, for the view's project (not in the palette; left out for a PDF PalimTeX did not build, context key `palimtex.pdfReaderMode`)
+- palimtex.putBackRemoved: Put Back Removed Versions… (palette, and Put Back… on the Settings page): a list of the PDFs and text versions that cleanups removed and that are not deleted yet
 - palimtex.sendToAgent: Send to Agent… (the sidebar's, PDF View's and Document View's title bars, the palette): the sidebar's list of comments and replies no agent has had, for the whole project or the document in front, then one request and the agent started (KF D31)
 - palimtex.openReviewThreads: Review Threads (the sidebar's title bar, the palette): every comment thread of the project on one page in the editor area, with filters
 - palimtex.makeProposedOriginal: Make the Proposed PDF the Original (the palette; PDF View's Make Original… on a Proposed PDF): asks first, accepts the suggestions the Proposed PDF in front shows, and records that same PDF as the document's newest Original
@@ -44,7 +45,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
-- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded); in the desktop app its own agent (`app`, its default); chosen in the Settings page's Agent section (D128)
+- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded); in the desktop app its own agent (`app`, its default); chosen in the Settings page's Agent section (D128); palimtex.colors (setting): the colours of changes, comments and to-dos a person chose, set on the Settings page, a paper’s own settings left out (D132)
 - palimtex.allowShellEscape, palimtex.engine (settings): allow shell-escape flags from LaTeX Workshop recipes (default off); the engine of every build: auto (default: the document, then the recipe, decides; KF D15), pdflatex, xelatex or lualatex
 
 ## Depends on / used by

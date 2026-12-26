@@ -14,7 +14,7 @@ import {
 } from 'prosemirror-state';
 import { ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
-import type { Comment, LatexProjectIndex, Revision, SourceOp } from '@palimtex/core';
+import type { Comment, LatexProjectIndex, Revision, SourceOp, Writer } from '@palimtex/core';
 import {
   EditHistory,
   type TextChange,
@@ -38,6 +38,7 @@ import {
   tokenizeInline,
   typedChange,
   withShownNames,
+  writersOf,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
 import {
@@ -124,6 +125,8 @@ import {
   isDrawnRevision,
 } from './structural-decorations.js';
 import { type HostText, SuggestedText } from './suggested-text.js';
+import { followColors } from './look.js';
+import { type WrittenRun, writerDecorations } from './who-wrote.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
@@ -172,6 +175,7 @@ interface VsCodeWebviewApi {
 declare function acquireVsCodeApi(): VsCodeWebviewApi;
 
 const suggestionPluginKey = new PluginKey<DecorationSet>('palimtex-suggestions');
+const writersPluginKey = new PluginKey<DecorationSet>('palimtex-writers');
 
 function extractIncludeTarget(rawLatex: string): string | null {
   const m = rawLatex.match(/\\(?:input|include|subfile)\s*\{([^}]+)\}/);
@@ -1017,6 +1021,7 @@ function readImageAsBase64(file: File): Promise<string> {
 
 export function mountDocumentWebview(container: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+  followColors();
   container.innerHTML = '';
 
   const shell = document.createElement('div');
@@ -1303,7 +1308,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentShown: Record<string, string> = {};
   const nameOf = (id: string): string => currentShown[id] ?? 'New suggestion';
   let currentRevisions: Revision[] = [];
-  /** The person's words under the agent's corrections, struck in amber (KF D118). */
+  /** Whoever is looking, as what they wrote is read; nobody while nothing here is theirs. */
+  let currentMe: Writer | undefined;
+  /** The person's words under the agent's corrections, struck before the agent's (KF D118). */
   let currentCorrections: Record<string, Record<string, string>> = {};
   let currentImageUris: Record<string, string> = {};
   let currentPendingImageUris: Record<string, string> = {};
@@ -2410,6 +2417,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             resolveFigureImage,
             currentCorrections,
             nameOf,
+            currentMe?.name,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -2429,6 +2437,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               resolveFigureImage,
               currentCorrections,
               nameOf,
+              currentMe?.name,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -2440,7 +2449,55 @@ export function mountDocumentWebview(container: HTMLElement): void {
         },
       },
     }),
+    // Whose the words of the changes in the text are (KF D132).
+    new Plugin<DecorationSet>({
+      key: writersPluginKey,
+      state: {
+        init: (_config, state) => writersIn(state.doc),
+        apply(tr, old, _oldState, newState) {
+          // Not while an input method is at work in the words: nothing beside it is redrawn.
+          if (ime.composing) return old.map(tr.mapping, tr.doc);
+          const isNew = tr.docChanged || tr.getMeta(suggestionPluginKey);
+          return isNew ? writersIn(newState.doc) : old;
+        },
+      },
+      props: {
+        decorations(state) {
+          return writersPluginKey.getState(state) ?? DecorationSet.empty;
+        },
+      },
+    }),
   ];
+
+  const writersIn = (doc: PMNode): DecorationSet => {
+    if (currentMode !== 'suggesting') return DecorationSet.empty;
+    let runs: WrittenRun[] = [];
+    try {
+      runs = suggested.written(doc);
+    } catch {
+      // Not to be read as suggestions, which the person is told when it is to be stored.
+    }
+    const isCorrected = (id: string) => currentCorrections[id] !== undefined;
+    return DecorationSet.create(
+      doc,
+      writerDecorations(
+        doc,
+        runs.map((written) => ({
+          ...written,
+          isCorrection: written.run.touchedRevisionIds.some(isCorrected),
+        })),
+        {
+          me: currentMe,
+          firstWriterOf: (id) => {
+            const rev = currentRevisions.find((one) => one.revisionId === id);
+            return rev && writersOf(rev)[0];
+          },
+          showTakenOut: currentViewMode !== 'clean_proposed',
+          render: renderSuggestionContent,
+        },
+      ),
+    );
+  };
 
   /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
   const showDoc = (doc: PMNode, cursor?: number) => {
@@ -2481,6 +2538,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const suggested = new SuggestedText();
+  const setMe = (me?: Writer) => {
+    currentMe = me;
+    suggested.me = me ?? { kind: 'human', name: '' };
+  };
   /** To draw, each with what its reason names as people read it. */
   const shownRevisions = () =>
     (currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions).map((revision) => ({
@@ -3546,6 +3607,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentShown = msg.shown;
         currentRevisions = syncTracker.overlay(msg.revisions);
         currentCorrections = msg.corrections ?? {};
+        setMe(msg.me);
         setImageMaps(msg.imageUris ?? {}, msg.pendingImageUris ?? {});
         currentInputContents = msg.inputContents ?? {};
         if (msg.latexIndex) {
@@ -3603,6 +3665,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         // A state older than a sync reply already in keeps that reply's suggestions (D9).
         currentRevisions = syncTracker.overlay(msg.revisions);
         currentCorrections = msg.corrections ?? {};
+        setMe(msg.me);
         setImageMaps(msg.imageUris, msg.pendingImageUris);
         if (msg.latexIndex) {
           currentLatexIndex = msg.latexIndex;

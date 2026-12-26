@@ -16,6 +16,8 @@ import {
   checkpointFromBuild,
   createComment,
   ensureProjectIdentity,
+  formatBytes,
+  setPdfBuildPinned,
   cleanupPdfArchive,
   getPdfArchiveStats,
   getSourceSnapshot,
@@ -37,13 +39,21 @@ import {
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
 import { authorIn } from '../src/author-name.js';
+import { ownFile } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
+  SettingsReferences,
   SettingsState,
   SettingsWebviewToHostMessage,
   TidiedState,
 } from '../src/settings/protocol.js';
+
+interface ShownPick {
+  label: string;
+  description?: string;
+  detail?: string;
+}
 
 const ui = vi.hoisted(() => ({
   panels: [] as Array<{
@@ -69,10 +79,14 @@ const ui = vi.hoisted(() => ({
         tex?: { name: string; url: string };
         sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
         saving?: { on: boolean; minutes: number };
+        /** Looks for references' PDFs, or takes an answer about one. */
+        references?: (what: Record<string, unknown>) => unknown;
       }
     | undefined,
   /** Pages opened in the browser. */
   opened: [] as string[],
+  /** The folders a person chooses in the next system dialogs. */
+  folders: [] as string[][],
   /** Told when a setting is changed in VS Code itself. */
   configChanged: [] as Array<
     (event: { affectsConfiguration: (section: string) => boolean }) => void
@@ -80,6 +94,11 @@ const ui = vi.hoisted(() => ({
   /** Lines in the PalimTeX output. */
   output: [] as string[],
   infos: [] as string[],
+  /** What the warnings said below their first line. */
+  details: [] as string[],
+  /** The lists shown to pick from, and what the person picks from each. */
+  picks: [] as ShownPick[][],
+  pickAnswers: [] as Array<(items: ShownPick[]) => ShownPick[] | undefined>,
 }));
 
 const archive = vi.hoisted(() => ({
@@ -250,16 +269,21 @@ vi.mock('vscode', () => {
         show() {},
         dispose() {},
       }),
-      showWarningMessage: async (message: string) => {
+      showWarningMessage: async (message: string, options?: { detail?: string }) => {
         ui.warnings.push(message);
+        ui.details.push(options?.detail ?? '');
         return ui.warningAnswers.shift();
       },
       showInformationMessage: async (message: string) => {
         ui.infos.push(message);
         return undefined;
       },
+      showQuickPick: async (items: ShownPick[]) => {
+        ui.picks.push(items);
+        return ui.pickAnswers.shift()?.(items);
+      },
       showErrorMessage: async () => undefined,
-      showOpenDialog: async () => undefined,
+      showOpenDialog: async () => ui.folders.shift()?.map(uri),
       createQuickPick: () => {
         throw new Error('The settings page uses no pop-ups');
       },
@@ -270,6 +294,9 @@ vi.mock('vscode', () => {
         if (command.startsWith('palimtex.app.')) {
           if (!ui.app) throw new Error(`command '${command}' not found`);
           if (command === 'palimtex.app.texMissing') return ui.app.tex;
+          if (command === 'palimtex.app.references') {
+            return ui.app.references?.(args[1] as Record<string, unknown>);
+          }
           if (command === 'palimtex.app.setSideTabs') {
             const chosen = args[0] as Array<{ id: string; on: boolean }>;
             ui.app.sideTabs = chosen.map((tab) => ({ ...tab, label: tab.id.toUpperCase() }));
@@ -296,6 +323,7 @@ import {
 } from '../src/settings/panel.js';
 import { openTidiedPage } from '../src/settings/tidied-page.js';
 import { describeKept } from '../src/archive-settings.js';
+import { keepColors } from '../src/change-colors.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -304,6 +332,7 @@ const SUPP = 'src/supplement.tex';
 const SHOW_LABEL =
   { darwin: 'Show in Finder', win32: 'Show in File Explorer' }[process.platform as string] ??
   'Show in Folder';
+const PUT_BACK = 'It can be put back for about a month; the space is freed after that.';
 const tempDirs: string[] = [];
 
 beforeEach(() => {
@@ -317,9 +346,13 @@ beforeEach(() => {
   ui.executedArgs.length = 0;
   ui.app = undefined;
   ui.opened.length = 0;
+  ui.folders.length = 0;
   ui.configChanged.length = 0;
   ui.output.length = 0;
   ui.infos.length = 0;
+  ui.details.length = 0;
+  ui.picks.length = 0;
+  ui.pickAnswers.length = 0;
   ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
@@ -371,13 +404,13 @@ async function open(dir: string, stallMs?: number) {
 }
 
 let builds = 0;
-function publishCopy(dir: string, buildType: 'canonical' | 'proposed' = 'proposed'): void {
+function publishCopy(dir: string, buildType: 'canonical' | 'proposed' = 'proposed') {
   builds += 1;
   const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
   const pdfPath = path.join(dir, 'compiled', `build-${builds}.pdf`);
   fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
   fs.writeFileSync(pdfPath, `%PDF-1.4\n% build ${builds}\ntrailer\n<<>>\n%%EOF\n`);
-  publishPdfBuild(
+  return publishPdfBuild(
     dir,
     { kind: 'system', name: 'test' },
     {
@@ -527,7 +560,7 @@ describe('PalimTeX Settings page', () => {
     await send({ type: 'settings.cleanUpNow' });
     expect(state().archive).toMatchObject({ keptBuilds: 2, removableBuilds: 0 });
     expect(state().notice).toMatch(
-      /^Removed 1 PDF \(\d+ KB\)\. Kept 1 PDF that became protected meanwhile\.$/,
+      /^Removed 1 PDF \(\d+ KB\)\. Kept 1 PDF that became protected meanwhile\. It can be put back for about a month; the space is freed after that\.$/,
     );
   });
 
@@ -558,7 +591,7 @@ describe('PalimTeX Settings page', () => {
     expect(getSourceSnapshot(dir, noon!.snapshotId)).toBeNull();
     // The morning version is the checkpoint's: kept.
     expect(getSourceSnapshot(dir, morning!.snapshotId)).not.toBeNull();
-    expect(state().notice).toBe('Removed 1 unused stored version.');
+    expect(state().notice).toBe(`Removed 1 unused stored version. ${PUT_BACK}`);
     expect(state().archive.removableOther).toBe('');
   });
 
@@ -584,7 +617,9 @@ describe('PalimTeX Settings page', () => {
 
     ui.warningAnswers.push('Remove');
     await send({ type: 'settings.cleanUpNow' });
-    expect(state().notice).toMatch(/^Removed 1 PDF \(\d+ KB\)\. Could not check/);
+    expect(state().notice).toMatch(
+      /^Removed 1 PDF \(\d+ KB\)\. It can be put back .* Could not check/,
+    );
     expect(state().notice).toContain(`${said} The PalimTeX log names the files.`);
     // Nothing left that can go: said too, not only "Nothing to remove."
     await send({ type: 'settings.cleanUpNow' });
@@ -679,7 +714,7 @@ describe('PalimTeX Settings page', () => {
     ui.warningAnswers.push('Remove');
     await send({ type: 'settings.cleanUpNow' });
     expect(ui.warnings).toEqual(['Remove 1 unused stored version?']);
-    expect(state().notice).toBe('Removed 1 unused stored version.');
+    expect(state().notice).toBe(`Removed 1 unused stored version. ${PUT_BACK}`);
   });
 
   it('a stored version that nothing uses yet, and what another copy of the history keeps, are said', async () => {
@@ -865,6 +900,45 @@ describe('PalimTeX Settings page', () => {
     expect(state().notesFolder).toBe('writing/ideas');
     await send({ type: 'settings.notesFolder', folder: '' });
     expect(state().notesFolder).toBe('');
+  });
+
+  it('KF-D132 v23: Colours are the person’s, for every paper: open views take them at once, the usual ones are not kept', async () => {
+    const dir = project();
+    const config = fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8');
+    const { state, send, panel } = await open(dir);
+    expect(state().colors).toEqual({});
+    await send({ type: 'settings.colors', colors: { agentAdded: '#7A00FF', todo: 'purple' } });
+    expect(ui.updates).toEqual([{ key: 'colors', value: { agentAdded: '#7a00ff' }, target: 1 }]);
+    expect(state().colors).toEqual({ agentAdded: '#7a00ff' });
+    // An open view is told, and a page that was closed is not.
+    const page = () => {
+      const posted: unknown[] = [];
+      let closed = () => {};
+      const webview = { postMessage: async (message: unknown) => posted.push(message) > 0 };
+      const onDidDispose = (listener: () => void) => ((closed = listener), { dispose() {} });
+      keepColors({ webview, onDidDispose } as never);
+      return { posted, close: () => closed() };
+    };
+    const [view, gone] = [page(), page()];
+    gone.close();
+    for (const changed of ui.configChanged)
+      changed({
+        affectsConfiguration: (key: string) => key.startsWith('palimtex.colors'),
+      } as never);
+    expect([view.posted, gone.posted]).toEqual([
+      [{ type: 'colors.set', colors: { agentAdded: '#7a00ff' } }],
+      [],
+    ]);
+    // A page opened later has them from the start.
+    panel.close();
+    await open(dir);
+    expect(ui.panels.at(-1)!.html()).toContain(
+      '<html lang="en" style="--ptx-agent-added: #7a00ff">',
+    );
+    // The usual colour again: nothing is kept.
+    await send({ type: 'settings.colors', colors: { agentAdded: '#00A3D9' } });
+    expect(ui.updates.at(-1)).toEqual({ key: 'colors', value: undefined, target: 1 });
+    expect(fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8')).toBe(config);
   });
 
   it('KF-D128 v7: in VS Code the section has Claude Code’s chats and not the app’s agent; an unknown place is refused', async () => {
@@ -1239,6 +1313,171 @@ describe('the Saving section: saving by itself in the desktop app (0.2, Saving b
   });
 });
 
+describe('what cleanups removed and is not deleted yet', () => {
+  /** An older PDF and a text replaced the same day, both removed by Clean Up Now. */
+  async function cleanedUp() {
+    const dir = project();
+    const write = (text: string) => fs.appendFileSync(path.join(dir, MAIN), `\n% ${text}\n`);
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    write('Of the older PDF.');
+    const old = publishCopy(dir, 'canonical');
+    for (const hour of [9, 12]) {
+      write(`Written at ${hour}.`);
+      recordDailyTextVersions(dir, { rootTex: MAIN, now: new Date(2026, 10, 20, hour) });
+    }
+    publishCopy(dir, 'canonical');
+    const page = await open(dir);
+    expect(page.state().archive).not.toHaveProperty('held');
+    await page.count();
+    expect(page.state().archive).not.toHaveProperty('held');
+    ui.warningAnswers.push('Remove');
+    await page.send({ type: 'settings.cleanUpNow' });
+    expect(ui.details.at(-1)).toContain(
+      'They can be put back for about a month. The space is freed after that.',
+    );
+    expect(page.state().notice).toMatch(
+      /^Removed 1 PDF \(\d+ KB\)\. Removed 2 unused stored versions.*\. They can be put back for about a month; the space is freed after that\.$/,
+    );
+    return { dir, old, ...page };
+  }
+
+  it('is shown with the other numbers, once asked for, and its size', async () => {
+    const { dir, state } = await cleanedUp();
+    expect(state().archive.held).toEqual({ pdfs: 1, versions: 1, bytes: expect.any(Number) });
+    const folder = path.join(dir, 'palimtex', 'held');
+    const size = (at: string): number =>
+      fs
+        .readdirSync(at, { withFileTypes: true })
+        .filter(({ name }) => name !== '.gitignore')
+        .reduce((sum, entry) => {
+          const file = path.join(at, entry.name);
+          return sum + (entry.isDirectory() ? size(file) : fs.statSync(file).size);
+        }, 0);
+    expect(state().archive.held!.bytes).toBe(size(folder));
+    // A page nobody asked for the numbers on does not look at it.
+    files.log.length = 0;
+    ui.panels.at(-1)!.close();
+    await open(dir);
+    expect(files.log.filter(({ file }) => file.startsWith(folder))).toEqual([]);
+  });
+
+  it('Put Back… lists it by document, day and what is left; the PDF is pinned, the text a checkpoint', async () => {
+    const { dir, old, state, send } = await cleanedUp();
+    await send({ type: 'settings.putBack' });
+    expect(state().archive.held).toMatchObject({ pdfs: 1 });
+    const [items] = ui.picks;
+    expect(items!.map(({ label, description }) => `${label}: ${description}`).sort()).toEqual([
+      expect.stringMatching(/^article\.tex: Original PDF of \d{4}-\d{2}-\d{2}$/),
+      'article.tex: Text version of 2026-11-20',
+    ]);
+    for (const { detail } of items!) {
+      expect(detail).toMatch(
+        /^Removed on \d+ [A-Z][a-z]+ \(reviewer\) · deleted for good in about 30 days$/,
+      );
+    }
+    ui.pickAnswers.push((all) => all);
+    await send({ type: 'settings.putBack' });
+    expect(state().notice).toBe('Put back: 1 PDF, pinned now; 1 text version, a checkpoint now.');
+    expect(state().archive).not.toHaveProperty('held');
+    expect(readCurrentState(dir).pdfBuilds.get(old.buildId)).toMatchObject({
+      artifactLifecycle: 'retained',
+      pinned: true,
+    });
+    expect(state().checkpoints.list.map(({ name }) => name)).toEqual([
+      'Text of 2026-11-20, put back',
+    ]);
+    await send({ type: 'settings.putBack' });
+    expect(state().notice).toBe(
+      'There is nothing to put back: no cleanup removed anything lately.',
+    );
+  });
+
+  it('Empty Now asks, saying what goes and since when; then says what is free', async () => {
+    const { state, send } = await cleanedUp();
+    const { bytes } = state().archive.held!;
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.emptyHeld' });
+    expect(ui.warnings.at(-1)).toBe(
+      `Delete 1 PDF and 1 text version for good (${formatBytes(bytes)})?`,
+    );
+    expect(ui.details.at(-1)).toMatch(
+      /^Cleanups removed them on \d+ [A-Z][a-z]+\. After this nobody can put them back\.$/,
+    );
+    expect(state().archive.held).toBeDefined();
+    ui.warningAnswers.push('Delete for Good');
+    await send({ type: 'settings.emptyHeld' });
+    expect(state().notice).toBe(
+      `Deleted for good: 1 PDF and 1 text version. ${formatBytes(bytes)} are free now.`,
+    );
+    expect(state().archive).not.toHaveProperty('held');
+  });
+
+  it('Empty Now, and a folder of it cannot be opened: that stays, and it says so', async () => {
+    const { dir, state, send } = await cleanedUp();
+    const held = path.join(dir, 'palimtex', 'held');
+    const closed = fs
+      .readdirSync(held)
+      .map((bundle) => path.join(held, bundle, 'palimtex', 'snapshots'))
+      .find((folder) => fs.existsSync(folder))!;
+    const stays =
+      'Some of what earlier cleanups removed could not be looked at (no permission), and stays.';
+    fs.chmodSync(closed, 0o000);
+    try {
+      ui.warningAnswers.push('Delete for Good');
+      await send({ type: 'settings.emptyHeld' });
+      expect(ui.warnings.at(-1)).toMatch(/^Delete 1 PDF for good \(/);
+      expect(ui.details.at(-1)).toContain(stays);
+      expect(state().notice).toMatch(/^Deleted for good: 1 PDF\. /);
+      expect(state().notice).toContain(stays);
+      const asked = ui.warnings.length;
+      await send({ type: 'settings.emptyHeld' });
+      expect(state().notice).toBe(stays);
+      expect(ui.warnings).toHaveLength(asked);
+    } finally {
+      fs.chmodSync(closed, 0o755);
+    }
+    const versions = fs.readdirSync(closed).filter((name) => name.startsWith('SRC-'));
+    expect(versions).toHaveLength(2);
+  });
+
+  it('something came back: Clean Up Now says so, though there is nothing to remove', async () => {
+    const { dir, old, state, send } = await cleanedUp();
+    setPdfBuildPinned(dir, { kind: 'human', name: 'reviewer' }, old.buildId, true);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(
+      'Nothing to remove. 1 PDF that was removed earlier is needed after all, and is back.',
+    );
+  });
+
+  it('a part of the history is lost: Clean Up Now asks whether to go by what is here', async () => {
+    const dir = project();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    for (const text of ['Older.', 'Newest.']) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${text}\n`);
+      publishCopy(dir);
+      if (text === 'Older.') {
+        addCheckpoint(dir, { kind: 'human', name: 'reviewer' }, { name: 'Lost later' });
+      }
+    }
+    const events = ownFile(dir);
+    const lines = fs.readFileSync(events, 'utf8').trimEnd().split('\n');
+    const left = lines.filter((line) => !line.includes('"checkpoint.created"'));
+    fs.writeFileSync(events, `${left.join('\n')}\n`);
+    const { state, send } = await open(dir);
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['Go by what is here now?']);
+    expect(ui.details.at(-1)).toMatch(
+      /^PalimTeX could not check the project's history \(entries are missing\)\. If that part will not come back, it can take what is here as all there is\. PDFs and versions that only the missing part kept are then removed\..* They can be put back for about a month\.$/,
+    );
+    expect(state().notice).toMatch(/^Nothing to remove\. Could not check the project's history/);
+    ui.warningAnswers.push('Go by What Is Here');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 1 PDF \(\d+ KB\)\./);
+    expect(state().notice).not.toContain('Could not check');
+  });
+});
+
 describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
   const PERSON = { kind: 'human' as const, name: 'reviewer' };
   /** PalimTeX's stores of PDFs and earlier versions. */
@@ -1427,7 +1666,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     await send({ type: 'settings.archive', key: 'dailyTextVersionDays', value: 1 });
     expect(lastState(panel).archive).toMatchObject({ dailyTextVersionDays: 1, counting: true });
     expect(lastState(panel).archive).not.toHaveProperty('removableBuilds');
-    expect(state().archive.removableOther).toMatch(/^2 daily text versions older than 1 days/);
+    expect(state().archive.removableOther).toMatch(/^1 daily text version older than 1 days/);
 
     // Changed in VS Code's own settings: a refresh nobody on the page asked for.
     panel.posted.length = 0;
@@ -1590,7 +1829,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     // The PDFs are removed; then the stored versions cannot be listed.
     let removed = false;
     files.fails = (op, file) => {
-      if (op === 'rmSync' && file.includes(path.join('build', 'archive'))) removed = true;
+      if (op === 'renameSync' && file.includes(path.join('build', 'archive', '2'))) removed = true;
       return removed && op === 'readdirSync' && file.endsWith('snapshots');
     };
     ui.warningAnswers.push('Remove');
@@ -1609,7 +1848,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     await count();
     expect(state().archive).toMatchObject({
       dailyTextVersionDays: 1,
-      removableOther: expect.stringMatching(/^4 daily text versions older than 1 days/),
+      removableOther: expect.stringMatching(/^3 daily text versions older than 1 days/),
     });
     expect(lastState(panel).archive).toMatchObject({ dailyTextVersionDays: 1, counting: true });
   });
@@ -1765,5 +2004,86 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     });
     expect(state().archive).not.toHaveProperty('keptBuilds');
     comes();
+  });
+});
+
+describe('Reference PDFs', () => {
+  const answer = (inWords: string, finished = true) => ({
+    ...{ references: [{ key: 'a', title: 'A', inWords }], counts: {}, folders: [], finished },
+    lookedAt: '2031-01-04T10:00:00.000Z',
+  });
+  const shown = (page: (typeof ui.panels)[number]) =>
+    page.posted
+      .flatMap((msg) =>
+        msg.type === 'settings.references'
+          ? [(msg as { references?: SettingsReferences }).references!]
+          : msg.type === 'settings.state'
+            ? [(msg.state as SettingsState).references!]
+            : [],
+      )
+      .at(-1)!;
+  const settledPage = async () => {
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  };
+
+  it('keeps the shared folders for every paper on this computer, and in VS Code only those', async () => {
+    const dir = project();
+    const before = fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8');
+    const library = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-library-'));
+    tempDirs.push(library);
+    const { panel } = await open(dir);
+    expect(shown(panel)).toEqual({ sharedFolders: [] });
+    ui.folders.push([library]);
+    await panel.send({ type: 'settings.addReferenceFolder' });
+    expect(shown(panel)).toEqual({ sharedFolders: [library] });
+    expect((await open(project())).state().references).toEqual({ sharedFolders: [library] });
+    await panel.send({ type: 'settings.removeReferenceFolder', folder: library });
+    expect(shown(panel)).toEqual({ sharedFolders: [] });
+    expect(fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8')).toBe(before);
+  });
+
+  it('in the app: looks once there is a folder, goes on until it is finished, and takes an answer', async () => {
+    const dir = project();
+    const asked: Array<Record<string, unknown>> = [];
+    const answers: unknown[] = [];
+    ui.app = {
+      references: (what) => {
+        asked.push(what);
+        return Promise.resolve(answers.shift());
+      },
+    };
+    const { panel } = await open(dir);
+    await settledPage();
+    expect(asked).toEqual([]);
+    expect(shown(panel)).toEqual({ sharedFolders: [], looks: true, hasFolder: false });
+
+    answers.push(answer('Still looking', false), answer('Not sure'));
+    await panel.send({ type: 'settings.openBibPdfs' });
+    await settledPage();
+    expect(ui.executedArgs.at(-1)).toEqual([path.join(dir, 'bib_pdfs')]);
+    expect(fs.existsSync(path.join(dir, 'bib_pdfs/.gitignore'))).toBe(true);
+    expect(asked).toEqual([
+      { look: true, again: false },
+      { look: true, again: false },
+    ]);
+    expect(shown(panel).list?.references[0]?.inWords).toBe('Not sure');
+    expect(shown(panel).looking).toBeUndefined();
+
+    asked.length = 0;
+    answers.push({}, answer("In this paper's folder"), answer("In this paper's folder"));
+    await panel.send({ type: 'settings.confirmReference', key: 'a', pdf: 'bib_pdfs/a.pdf' });
+    await settledPage();
+    await panel.send({ type: 'settings.lookForReferences' });
+    await settledPage();
+    expect(asked).toEqual([
+      { confirm: 'a', pdf: 'bib_pdfs/a.pdf' },
+      { look: true, again: false },
+      { look: true, again: true },
+    ]);
+    ui.app.references = () => Promise.reject(new Error('It could not be read.'));
+    await panel.send({ type: 'settings.lookForReferences' });
+    await settledPage();
+    expect(shown(panel)).toMatchObject({ problem: 'It could not be read.' });
+    expect(shown(panel).looking).toBeUndefined();
   });
 });

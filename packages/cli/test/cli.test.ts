@@ -12,6 +12,7 @@ import {
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
+  getSourceSnapshot,
   initProject,
   listDailyTextVersions,
   makeOp,
@@ -1211,6 +1212,101 @@ describe('pdf archive cleanup while a kept version cannot be read', () => {
   });
 });
 
+describe('pdf archive held, put-back, empty and cleanup --as-it-is', () => {
+  const MAIN = 'src/article.tex';
+  const APPROACH = path.join('src', 'sections', 'approach.tex');
+  type Data = Record<string, unknown>;
+
+  /** A paper whose text of days ago is set aside; and the CLI run in it. */
+  function paperWithHeld() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-held-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
+    updateCheckpointSettings(dir, { automaticAfterDays: 0 });
+    const run = (...args: string[]) => runCli(['--project', dir, 'pdf', 'archive', ...args]);
+    for (const [text, days] of [
+      ['Text of days ago.', 5],
+      ['Newest text.', 0],
+    ] as const) {
+      fs.appendFileSync(path.join(dir, APPROACH), `\n${text}\n`);
+      const now = new Date(Date.now() - days * 24 * 3_600_000);
+      recordDailyTextVersions(dir, { rootTex: MAIN, now });
+    }
+    const [, day] = listDailyTextVersions(dir, MAIN);
+    run('configure', '--text-days', '2');
+    const cleaned = run('cleanup', '--author', 'Ann').json.data as Data;
+    return { dir, run, day: day!, cleaned };
+  }
+
+  it('lists what a cleanup removed, puts a day back as a checkpoint, and says what is not held', () => {
+    const { dir, run, day, cleaned } = paperWithHeld();
+    expect(cleaned).toMatchObject({
+      removedSnapshotIds: [day.snapshotId],
+      heldBytes: expect.any(Number),
+      freedBytes: 0,
+    });
+    const listed = run('held').json.data as { bytes: number; things: Data[] };
+    expect(listed.things).toEqual([
+      expect.objectContaining({
+        what: 'text',
+        id: day.date,
+        rootTex: MAIN,
+        why: 'rules',
+        removedBy: 'Ann',
+        daysLeft: 30,
+      }),
+    ]);
+    expect(run('status').json.data).toMatchObject({ heldBytes: listed.bytes });
+
+    const agent = ['--actor-kind', 'agent', '--author', 'helper'];
+    expect(run('put-back', ...agent).status).toBe(2);
+    const back = run('put-back', day.date, 'BLD-000009', '--root', MAIN, ...agent);
+    expect(back.json.data).toMatchObject({ putBack: [day.date], notHeld: ['BLD-000009'] });
+    const checkpoints = runCli(['--project', dir, 'checkpoint', 'list']).json.data as Data;
+    expect(checkpoints.checkpoints).toMatchObject([
+      { name: `Text of ${day.date}, put back`, author: 'helper' },
+    ]);
+    expect(run('held').json.data).toEqual({ bytes: expect.any(Number), things: [] });
+    expect(run('cleanup').json.data).toMatchObject({ removedSnapshotIds: [] });
+  });
+
+  it('empties it for a person only; an agent is refused, also to go by what is here', () => {
+    const { dir, run } = paperWithHeld();
+    const agent = ['--actor-kind', 'agent', '--author', 'helper'];
+    expect(run('empty').json.data).toMatchObject({ wouldDelete: { pdfs: 0, versions: 1 } });
+    for (const args of [
+      ['empty', '--human-confirm'],
+      ['cleanup', '--as-it-is'],
+    ]) {
+      const refused = run(...args, ...agent);
+      expect(refused.status).toBe(2);
+      expect(refused.json.error).toMatchObject({ code: 'HELD_HUMAN_ONLY' });
+    }
+    expect((run('held').json.data as { things: unknown[] }).things).toHaveLength(1);
+    const emptied = run('empty', '--human-confirm', '--author', 'Ann').json.data as Data;
+    expect(emptied).toMatchObject({ deletedForGood: { versions: 1 } });
+    expect(emptied.freedBytes).toBe((emptied.deletedForGood as Data).bytes);
+    expect(run('held').json.data).toEqual({ bytes: 0, things: [] });
+    const said = path.join(dir, 'palimtex', 'held', 'said');
+    const [note] = fs.readdirSync(said);
+    expect(fs.readFileSync(path.join(said, note!), 'utf8')).toContain('"name":"Ann"');
+    expect(run('cleanup', '--as-it-is', '--author', 'Ann').status).toBe(0);
+  });
+
+  it('a version that is held is rebuilt, by its day, as if it had never gone', () => {
+    const { dir, day } = paperWithHeld();
+    const rebuilt = runCli([
+      ...['--project', dir, 'render', '--from-version', day.date, '--root', MAIN],
+    ]);
+    expect(rebuilt.json.data).toMatchObject({
+      ok: true,
+      version: { date: day.date, snapshotId: day.snapshotId },
+    });
+  }, 120_000);
+});
+
 /* Papers for the cleanup after a render: the real CLI, TeX and git. */
 
 const historyFilesOf = (dir: string) => {
@@ -1242,6 +1338,7 @@ function realPaper(...init: string[]) {
       { cwd: dir, encoding: 'utf8' },
     );
     expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
   };
   const main = path.join(dir, 'main.tex');
   const whole = fs.readFileSync(main, 'utf8');
@@ -1333,6 +1430,35 @@ describe('the cleanup after a render, with git branches and co-authors', () => {
     fs.renameSync(path.join(os.tmpdir(), `${path.basename(dir)}.away`), theirs);
     expect(rendered).toMatchObject({ ok: true });
     expectKept(dir, sent, "Ben's text.");
+  }, 180_000);
+
+  it('a checkpoint deleted on one branch: its text is held there, and back on the other; git sees nothing of it', async () => {
+    const { dir, run, git, write, start } = realPaper();
+    await start();
+    git('init', '-q', '-b', 'main');
+    write('Text sent out.');
+    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out'));
+    write('Work goes on.');
+    await run('render');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Sent');
+    git('branch', 'submission');
+    await run('checkpoint', 'delete', 'Sent out');
+    await run('pdf', 'archive', 'configure', '--recent', '1', '--daily-days', '0');
+    git('commit', '-q', '-a', '-m', 'Not needed');
+    // Nothing here knows of the other branch any more: a person goes by what is here.
+    anHourLater(dir);
+    await run('pdf', 'archive', 'cleanup', '--as-it-is');
+    anHourLater(dir);
+    await run('pdf', 'archive', 'cleanup');
+    expect(getSourceSnapshot(dir, sent.snapshotId)).toBeNull();
+    git('add', '-A');
+    git('commit', '-q', '--allow-empty', '-m', 'After the cleanup');
+    expect(git('ls-files', 'palimtex')).not.toContain('held');
+
+    git('switch', '-q', 'submission');
+    await run('pdf', 'archive', 'cleanup');
+    expectKept(dir, sent, 'Text sent out.');
   }, 180_000);
 
   it('two branches that git merges by itself leave the checkpoint of each', async () => {
@@ -2302,5 +2428,76 @@ describe('the name a person writes under', () => {
     const [other] = /C-[0-9a-f]{4}-001/.exec((refused as { message: string }).message)!;
     reply[2] = other;
     expect(runCli(['--project', dir, ...reply]).json.data).toMatchObject({ body: 'On two' });
+  });
+});
+
+describe('another format of the paper, for an agent in a terminal (0.2 plan)', () => {
+  it('a staged switch of template and citations is told as the person’s one card tells it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-format-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const run = <T>(...args: string[]) => {
+      const { status, json } = runCli(['--project', dir, ...args]);
+      expect(status).toBe(0);
+      return json.data as T;
+    };
+    run('init');
+    const { session, stagingDir } = run<{ session: { sessionId: string }; stagingDir: string }>(
+      ...['session', 'start', '--name', 'Harbour journal', '--agent', 'claude'],
+    );
+    const edit = (relPath: string, change: (text: string) => string) => {
+      const file = path.join(stagingDir, relPath);
+      fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+    };
+    edit('main.tex', (text) =>
+      text
+        .replace('\\documentclass[twocolumn]{article}', '\\documentclass{harbour}')
+        .replace('lineno,cite}', 'lineno}\n\\usepackage{natbib}')
+        .replace('\\bibliographystyle{plain}', '\\bibliographystyle{plainnat}'),
+    );
+    fs.writeFileSync(path.join(stagingDir, 'harbour.cls'), '\\LoadClass{article}\n');
+    for (const name of ['introduction', 'related', 'methods', 'discussion']) {
+      edit(`sections/${name}.tex`, (text) => text.replaceAll('\\cite{', '\\citep{'));
+    }
+    edit('sections/results.tex', (text) => `${text}\nOne more sentence.\n`);
+    const { revisions } = run<{ revisions: { revisionId: string }[] }>(
+      ...['session', 'capture', session.sessionId, '--agent', 'claude'],
+      ...['--instruction', 'The harbour journal asks for its own class.'],
+    );
+
+    const list = run<{
+      formatChanges: { revisionIds: string[] }[];
+      revisions: { revisionId: string; groupId?: string; sourceOps: { relPath: string }[] }[];
+    }>('revisions', 'list');
+    expect(list.formatChanges).toEqual([
+      {
+        revisionIds: expect.any(Array) as string[],
+        what: [
+          'Template: article to harbour',
+          'Style file added: harbour.cls',
+          'Citation style: numbered to author and year',
+          'Bibliography style: plain to plainnat',
+          'Package added: natbib',
+          'Package taken out: cite',
+          '7 citations rewritten to match',
+        ],
+        explanation: 'The harbour journal asks for its own class.',
+        pages: [{ document: 'main.tex' }],
+      },
+    ]);
+    const [format] = list.formatChanges;
+    expect(format!.revisionIds).toHaveLength(revisions.length - 1);
+    const words = list.revisions.filter((r) => !format!.revisionIds.includes(r.revisionId));
+    expect(words.map((r) => r.sourceOps.map((op) => op.relPath))).toEqual([
+      ['sections/results.tex'],
+    ]);
+    // Accepted by any of its parts, all of it and nothing else.
+    const last = format!.revisionIds.at(-1)!;
+    run('revisions', 'accept', last, '--human-confirm');
+    expect(run<object>('revisions', 'list')).not.toHaveProperty('formatChanges');
+    expect(fs.readFileSync(path.join(dir, 'main.tex'), 'utf8')).toContain('{harbour}');
+    expect(fs.readFileSync(path.join(dir, 'sections/results.tex'), 'utf8')).not.toContain(
+      'One more sentence.',
+    );
   });
 });

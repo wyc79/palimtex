@@ -10,6 +10,7 @@ import {
   type ConsolidateResult,
   MACHINE_DIR_ENV,
   acceptRevisions,
+  amendPendingRevision,
   captureDocumentVersion,
   applyProjectLayout,
   captureSession,
@@ -405,6 +406,35 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     expect(codes).not.toContain(next.commentId.split('-')[1]);
   });
 
+  it('words taken out of a suggestion stay as they are, a number or a file’s name too (KF-D132 v34)', () => {
+    const { outer, inner } = twoFolders();
+    fill(outer, ['comment']);
+    const text = fs.readFileSync(path.join(inner.root, inner.section), 'utf8');
+    const from = text.indexOf('Collaborative');
+    const change = (put: string) => [
+      makeOp(text, inner.section, from, from + 'Collaborative'.length, put, 'replace'),
+    ];
+    const { revisions } = proposeRevisions(inner.root, agent('reviewer'), {
+      batchName: 'Names',
+      agentName: 'reviewer',
+      revisions: [{ explanation: 'Says where', sourceOps: change('Shared C001 main.tex') }],
+    });
+    const first = amendPendingRevision(inner.root, person('mira'), revisions[0]!.revisionId, {
+      sourceOps: change('Shared C001 '),
+    });
+    amendPendingRevision(inner.root, person('mira'), first.revision.revisionId, {
+      sourceOps: change('Shared '),
+    });
+    const takenOut = () =>
+      [...readCurrentState(outer.root).revisions.values()]
+        .filter(({ status }) => status === 'pending')
+        .flatMap(({ writtenBy }) => writtenBy?.edits.flatMap(({ put }) => put) ?? [])
+        .flatMap((words) => ('words' in words ? [words.words] : []));
+
+    merged(consolidateNestedPalimtex(outer.root));
+    expect(takenOut().join('')).toBe('C001 main.tex');
+  });
+
   it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {
     const { outer, inner } = twoFolders();
     const annexRoot = copyFixture('basic-paper', path.join(outer.root, 'papers', 'annex'));
@@ -529,8 +559,13 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       'A text version of each day is kept for 30 days, as in papers/harbour/ (it was 5).',
     ]);
     expect(planPdfArchiveCleanup(outer.root).eligibleBuilds).toEqual([]);
-    cleanUp(outer.root);
-    expectAll(before, outer.root);
+    const { cameBack } = cleanUp(outer.root);
+    // The rules of both together keep two more of this project's own, which had been removed.
+    expect(cameBack!.buildIds).toHaveLength(2);
+    const kept = (of: Seen) => of.pdfs.filter((pdf) => pdf.includes('"kept":"retained"'));
+    const after = seen(outer.root);
+    expect(lost({ ...before, pdfs: kept(before) }, after)).toEqual({});
+    expect(kept(after)).toHaveLength(8);
   });
 
   it('its last text version is kept however old, when this project has newer ones of the paper', () => {
@@ -673,7 +708,7 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
   it('a merged day that ended is not missed, though this project has that day too', () => {
     const { outer, inner } = twoFolders({ samePaper: true });
     for (const { root } of [outer, inner]) {
-      updatePdfArchiveSettings(root, { dailyTextVersionDays: 5 });
+      updatePdfArchiveSettings(root, { dailyTextVersionDays: 1 });
     }
     const early = new Date(dayOf(10).getTime() - 60_000);
     recordDailyTextVersion(outer.root, outer.doc, { now: early });
@@ -769,7 +804,8 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
       entries: file.entries.map((entry) => ({ ...entry, prevHash: '' })),
     }));
     const verified = new Set(relinked.flatMap(({ entries }) => entries.map(({ hash }) => hash)));
-    const check = checkHistory(outer.root, { ...log, files: relinked }, { verified });
+    const events = relinked.flatMap(({ entries }) => entries);
+    const check = checkHistory(outer.root, { ...log, files: relinked, events }, { verified });
     expect(check.problems).toEqual([{ path: '', why: 'entries are missing' }]);
   });
 });
@@ -1290,9 +1326,9 @@ describe('numbers in what PalimTeX writes and agents cite', () => {
     const { outer, inner } = twoFolders();
     const file = path.join(inner.root, inner.section);
     const at = fs.readFileSync(file, 'utf8').indexOf('Collaborative');
-    const suggest = (project: Seeded, words: string) => {
+    const suggest = (project: Seeded, words: string, by = 'reviewer') => {
       const text = fs.readFileSync(path.join(project.root, project.section), 'utf8');
-      return proposeRevisions(project.root, agent('reviewer'), {
+      return proposeRevisions(project.root, agent(by), {
         batchName: words,
         revisions: [
           {
@@ -1304,8 +1340,8 @@ describe('numbers in what PalimTeX writes and agents cite', () => {
     };
     suggest(outer, 'Outer');
     const first = suggest(inner, 'Joint');
-    suggest(inner, 'Shared');
-    const applied = suggest(inner, 'Joint'); // The same change again: in the file once accepted.
+    suggest(inner, 'Shared', 'second reader');
+    const applied = suggest(inner, 'Joint', 'third reader'); // The same change again: in the file once accepted.
     acceptRevisions(inner.root, person('mira'), [first]);
     closeAppliedRevision(inner.root, person('mira'), applied);
     asMadeBy01(outer.root, 'single');
@@ -1999,7 +2035,7 @@ describe('who starts a merge', () => {
 
   it('KF-D129 v7: the report says where a merged folder is and what the merge did, or that it was left and why', () => {
     const { outer, inner } = twoFolders();
-    fill(inner, ['comment']);
+    for (const project of [outer, inner]) fill(project, ['comment']);
     // Something else to tidy, so that there is a report without the merge too.
     const day = path.join(outer.root, 'palimtex', 'build', 'archive', '2026-11-20');
     fs.mkdirSync(day, { recursive: true });
@@ -2018,7 +2054,10 @@ describe('who starts a merge', () => {
     expect(merge!.from).toBe(`${INNER}/palimtex`);
     expect(fs.existsSync(path.join(outer.root, merge!.from))).toBe(false);
     expect(fs.existsSync(path.join(outer.root, merge!.to, 'config.json'))).toBe(true);
-    expect(merge!.lines.join(' ')).toContain('1 comment');
+    expect(merge!.lines.slice(0, 2)).toEqual([
+      'Merged papers/harbour/palimtex/ into this project: 1 comment.',
+      '1 number changed, as this project used it already.',
+    ]);
     expect(readTidyReport(outer.root)).toEqual(report);
   });
 

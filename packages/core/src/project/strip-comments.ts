@@ -78,7 +78,8 @@ export function blankConditionals(
   return out;
 }
 
-const LITERAL_RE =
+/** Text that is set as it is written, where a `%` is no comment. */
+export const LITERAL_RE =
   /\\begin\s*\{(verbatim\*?|Verbatim|lstlisting|minted|comment)\}[\s\S]*?\\end\s*\{\1\}|\\verb\*?([^A-Za-z*\s])[^\r\n]*?\2/g;
 
 /** A text with what TeX does not run blanked: comments, verbatim text and `\iffalse` parts. */

@@ -4,9 +4,10 @@ import * as path from 'node:path';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { machineDataDir } from '../util/this-computer.js';
+import type { Revision } from '../revisions/types.js';
 import { isActor } from './ids.js';
 import type { EventActor, HistoryFile, PalimtexEvent } from './index.js';
-import { codeOfStream, computerName, nameOnlyHere, ownCodes, streamOfCode } from './writer.js';
+import { codeOfStream, computerName, nameOnlyHere, ownCodes } from './writer.js';
 
 /**
  * What the people of a paper are called. A name is a label: an entry is stored with the name of
@@ -173,18 +174,20 @@ const entriesOf = function* (files: readonly HistoryFile[]): Iterable<PalimtexEv
 
 /** Parts of a record that hold no person: skipped, as a long history has many of them. */
 const NOBODY_IN: ReadonlySet<string> = new Set(['anchor', 'sourceOps', 'assetOps', 'build']);
+/** And parts that name people of other computers than the one whose file they are in. */
+const OTHERS_IN: ReadonlySet<string> = new Set([...NOBODY_IN, 'writtenBy', 'noteBy']);
 
 /** Changes every person's name in a record: who made or decided something, and for whom. */
-function withPeople(value: unknown, now: (name: string) => string): unknown {
+function withPeople(value: unknown, now: (name: string) => string, skipped = NOBODY_IN): unknown {
   if (!value || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    const items = value.map((item) => withPeople(item, now));
+    const items = value.map((item) => withPeople(item, now, skipped));
     return items.some((item, index) => item !== value[index]) ? items : value;
   }
   const isPerson = isActor(value) && (value as EventActor).kind === 'human';
   let changed: Record<string, unknown> | undefined;
   for (const key in value) {
-    if (NOBODY_IN.has(key)) continue;
+    if (skipped.has(key)) continue;
     const item = (value as Record<string, unknown>)[key];
     const isName =
       typeof item === 'string' &&
@@ -192,10 +195,31 @@ function withPeople(value: unknown, now: (name: string) => string): unknown {
         (key === 'name' && isPerson) ||
         // Of a batch or a checkpoint, where an agent's stands beside it as `agentName`.
         (key === 'author' && (value as { agentName?: unknown }).agentName !== item));
-    const is = isName ? now(item as string) : withPeople(item, now);
+    const is = isName ? now(item as string) : withPeople(item, now, skipped);
     if (is !== item) (changed ??= { ...value })[key] = is;
   }
   return changed ?? value;
+}
+
+/** Somebody a suggestion names beside whoever suggested it; `computer`: whose, as it is stored. */
+type Other = Pick<EventActor, 'kind' | 'name' | 'fromComputer'> & { computer?: string };
+
+/** Changes how a record names those who wrote words of a suggestion, or its note. */
+function withOthers(
+  payload: PalimtexEvent['payload'],
+  change: (other: Other) => Other,
+): PalimtexEvent['payload'] {
+  const revision = payload.revision as Revision | undefined;
+  if (!revision?.writtenBy && !revision?.noteBy) return payload;
+  const { writtenBy, noteBy } = revision;
+  return {
+    ...payload,
+    revision: {
+      ...revision,
+      ...(writtenBy ? { writtenBy: { ...writtenBy, writers: writtenBy.writers.map(change) } } : {}),
+      ...(noteBy ? { noteBy: change(noteBy) } : {}),
+    },
+  };
 }
 
 /** What a record holds of the one who made it, marked as this computer's. */
@@ -225,6 +249,9 @@ function markedAs(
   }
   return payload;
 }
+
+/** This computer in a paper it has written nothing in: no file has a code like this one. */
+const NOT_YET = 'here';
 
 /** The names of people in files that do not say which computer wrote them: those before 0.2. */
 function olderNames(files: readonly HistoryFile[]): Set<string> {
@@ -256,8 +283,7 @@ function computerAsRead(
   const here = computerHere(root, computers);
   const unsaid = notSaidYet(here, files);
   if (unsaid.length === 0) return here;
-  // No file has a code like this one.
-  const known = here ?? nobodyYet('here');
+  const known = here ?? nobodyYet(NOT_YET);
   const earlier = [...known.earlier, ...unsaid];
   if (known.shown) return { ...known, earlier };
   // Where another computer has the name, nothing is written under it: until there is another one,
@@ -294,10 +320,8 @@ export function readAsNamedNow(files: readonly HistoryFile[], root?: string): Re
   const computers = recorded.map((computer) => (here && isHere(computer) ? here : computer));
   if (here && !recorded.some(isHere)) computers.push(here);
   if (computers.length === 0) return { read: (entry) => entry, here };
-  const byStream = new Map(
-    computers.flatMap((computer) =>
-      computer.codes.map((code) => [streamOfCode(code), computer] as const),
-    ),
+  const byCode = new Map(
+    computers.flatMap((computer) => computer.codes.map((code) => [code, computer] as const)),
   );
   /** Whose a name is that only one computer says is its person's. */
   const ofOne = (says: (computer: HistoryComputer) => readonly string[], others = says) => {
@@ -349,17 +373,33 @@ export function readAsNamedNow(files: readonly HistoryFile[], root?: string): Re
   const read = (entry: PalimtexEvent): PalimtexEvent => {
     const { actor } = entry;
     const whose = entry.origin ? merged : older;
-    const own = byStream.get(entry.streamId ?? '');
+    const own = byCode.get(codeOfStream(entry.streamId) ?? '');
     const theirs = actor.kind === 'human' ? whose.get(actor.name) : undefined;
     const fromComputer = (own ?? theirs)?.key;
     const asNow = now(own ?? whose);
+    /** Somebody of the computer it says; without one, as in a file that does not say it. */
+    const other = ({ computer, ...writer }: Other): Other => {
+      const isPerson = writer.kind === 'human';
+      const known = computer === undefined ? undefined : byCode.get(computer);
+      // The file of that computer is not here yet: as it was written.
+      if (computer !== undefined && !known) return { ...writer, fromComputer: computer };
+      const from = (known ?? (isPerson ? whose.get(writer.name) : undefined))?.key;
+      return {
+        ...writer,
+        ...(isPerson ? { name: now(known ?? whose)(writer.name) } : {}),
+        ...(from ? { fromComputer: from } : {}),
+      };
+    };
+    const payload = withOthers(entry.payload, other);
     const named = isRenamed
       ? {
           ...entry,
-          actor: withPeople(actor, asNow) as EventActor,
-          payload: withPeople(entry.payload, asNow) as PalimtexEvent['payload'],
+          actor: withPeople(actor, asNow, OTHERS_IN) as EventActor,
+          payload: withPeople(payload, asNow, OTHERS_IN) as PalimtexEvent['payload'],
         }
-      : entry;
+      : payload === entry.payload
+        ? entry
+        : { ...entry, payload };
     if (!fromComputer) return named;
     return {
       ...named,
@@ -385,6 +425,15 @@ export function withoutComputer<T>(value: T): T {
 export const withoutNames = (value: unknown): unknown =>
   withoutComputer(withPeople(value, () => ''));
 
+/** A name as it is stored: without what tells it from another one's where it was read. */
+function nameAlone(computers: readonly HistoryComputer[]): (name: string) => string {
+  const apart = [...computers.map(({ key }) => ` (${key})`), WITH_EARLIER_VERSION];
+  return (name) => {
+    const end = apart.find((each) => name.endsWith(each));
+    return end ? name.slice(0, -end.length) : name;
+  };
+}
+
 /**
  * The records of a paper with the names alone, as they are stored: what tells one from another
  * is worked out on reading, and is of the paper it was read in.
@@ -392,16 +441,48 @@ export const withoutNames = (value: unknown): unknown =>
 export function withNamesAlone(
   computers: readonly HistoryComputer[],
 ): (record: PalimtexEvent) => PalimtexEvent {
-  const apart = [...computers.map(({ key }) => ` (${key})`), WITH_EARLIER_VERSION];
-  const alone = (name: string) => {
-    const end = apart.find((each) => name.endsWith(each));
-    return end ? name.slice(0, -end.length) : name;
-  };
+  const alone = nameAlone(computers);
   return (event) => ({
     ...event,
     actor: withPeople(event.actor, alone) as EventActor,
     payload: withPeople(event.payload, alone) as PalimtexEvent['payload'],
   });
+}
+
+/**
+ * A record as this computer stores it: of those who wrote words of a suggestion, the file it is in
+ * says nothing, so each is stored with the name they have alone and the computer they are of.
+ * `code`: of the file it is written to.
+ */
+export function withOthersStored(
+  payload: PalimtexEvent['payload'],
+  { computers, here }: { computers: readonly HistoryComputer[]; here?: HistoryComputer },
+  code: string,
+): PalimtexEvent['payload'] {
+  const alone = nameAlone(here ? [...computers, here] : computers);
+  return withOthers(payload, ({ kind, name, fromComputer }) => ({
+    kind,
+    name: kind === 'human' ? alone(name) : name,
+    ...(fromComputer ? { computer: fromComputer === NOT_YET ? code : fromComputer } : {}),
+  }));
+}
+
+/**
+ * Somebody who writes on this computer now, as what they wrote here before is read: to tell
+ * whether that is theirs, and to be named beside it.
+ */
+export function writerHere(
+  root: string,
+  { here }: { here?: HistoryComputer },
+  { kind, name, fromComputer }: Pick<EventActor, 'kind' | 'name' | 'fromComputer'>,
+): Pick<EventActor, 'kind' | 'name' | 'fromComputer'> {
+  // The one whose name is recorded with their next entry is who had the one before it here.
+  const isPerson = kind === 'human' && name === nameHere(root);
+  return {
+    kind,
+    name: (isPerson && here?.shown) || name,
+    fromComputer: fromComputer ?? here?.key ?? NOT_YET,
+  };
 }
 
 /** The computer this runs on, among those of a paper; undefined when it wrote nothing here. */
@@ -618,3 +699,14 @@ export const nameShownHere = (
   name: string,
 ): string | undefined =>
   here?.shown ?? (here?.people.includes(name) ? told(name, here, computers) : undefined);
+
+/** The same as the one who wrote it, for a view that tells their words from others'. */
+export function personAsRead(
+  state: { here?: HistoryComputer; computers: readonly HistoryComputer[] },
+  name: string,
+): Pick<EventActor, 'kind' | 'name' | 'fromComputer'> | undefined {
+  const shown = nameShownHere(state, name);
+  return shown === undefined
+    ? undefined
+    : { kind: 'human', name: shown, fromComputer: state.here!.key };
+}

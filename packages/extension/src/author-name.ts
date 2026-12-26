@@ -108,7 +108,7 @@ export const nameTaken = (error: unknown): string | undefined =>
     : undefined;
 
 /** Why something was not recorded, for whoever asked for it in a view. */
-export const whyNotWritten = (error: unknown): string => {
+export const whyRefused = (error: unknown): string => {
   const taken = nameTaken(error);
   return taken ? `${taken} Nothing was written.` : errorMessage(error);
 };

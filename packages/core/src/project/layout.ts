@@ -27,6 +27,12 @@ export const NOTES_BACKUPS_DIR = 'palimtex/state/pdf-backups';
  */
 export const OLDER_NOTES_BACKUPS_FOLDER = '.palimtex-pdf-backups';
 
+/**
+ * The cited papers' PDFs and nothing else, for people who drop them in: never a document of the
+ * paper, and left out of staging copies, builds and submission copies (`../references/`).
+ */
+export const BIB_PDFS_DIR = 'bib_pdfs';
+
 export interface LayoutEntry {
   /** Project-relative; folders end in `/`; `<doc>` is a document's name, `<day>` a local day. */
   path: string;
@@ -34,7 +40,11 @@ export interface LayoutEntry {
   holds: string;
   /** Who changes it: the person (and suggestions they accept), or PalimTeX. */
   writer: 'person' | 'palimtex';
-  /** Whether `palimtex/.gitignore` keeps it out of git under the default git policy. */
+  /**
+   * Whether git leaves it out under the default git policy: by `palimtex/.gitignore`, or by one of
+   * its own (`held/`, which projects set up before it have too). `bib_pdfs/` has one of its own
+   * only when PalimTeX makes it.
+   */
   gitIgnored: boolean;
 }
 
@@ -75,6 +85,12 @@ export function projectLayout(renderDir: string = DEFAULT_RENDER_DIR): LayoutEnt
       gitIgnored: false,
     },
     {
+      path: `${BIB_PDFS_DIR}/`,
+      holds: "the cited papers' PDFs and nothing else, when the person keeps them with the paper",
+      writer: 'person',
+      gitIgnored: false,
+    },
+    {
       path: 'palimtex/',
       holds: "PalimTeX's records; never needed by hand",
       writer: 'palimtex',
@@ -107,6 +123,12 @@ export function projectLayout(renderDir: string = DEFAULT_RENDER_DIR): LayoutEnt
     {
       path: 'palimtex/snapshots/',
       holds: "stored text versions (daily, checkpoints, each build's text)",
+      writer: 'palimtex',
+      gitIgnored: true,
+    },
+    {
+      path: 'palimtex/held/',
+      holds: 'what a cleanup removed, for about a month, then deleted for good',
       writer: 'palimtex',
       gitIgnored: true,
     },

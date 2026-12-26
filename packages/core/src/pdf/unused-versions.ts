@@ -3,14 +3,18 @@ import type { CleanupMemory } from '../events/memory.js';
 import { type BlobEntry, blobListSteps } from '../snapshots/blobs.js';
 import {
   type DailyTextVersion,
+  type UnreadDailyVersion,
   dailyTextVersionSteps,
   dailyVersionsDir,
   dayName,
   keepsUnreadDailyVersion,
+  keptFrom,
   lineOfDays,
+  newestDayFirst,
   partitionDailyTextVersions,
   secondOfDay,
 } from '../snapshots/daily.js';
+import type { HeldCopy } from '../snapshots/held.js';
 import {
   type SourceSnapshotManifest,
   type VersionDay,
@@ -44,6 +48,8 @@ export interface NamedVersions {
    * without a folder is missing only if it was there when last seen.
    */
   perhaps: Set<string>;
+  /** Those of them that are named by something, not only because it could not be checked. */
+  named: Set<string>;
   /** Kept by another copy of the history. */
   elsewhere: Set<string>;
 }
@@ -63,6 +69,27 @@ interface AskedVersion {
   isStoredElsewhere?: boolean;
 }
 
+export type { UnreadDailyVersion };
+
+/** A day's record in the holding folder. */
+export interface HeldDay {
+  /** `<document>/<name>.json`, as in the folder of the days. */
+  record: string;
+  version: DailyTextVersion;
+  copy: HeldCopy;
+}
+
+/**
+ * What of the holding folder is looked at as if it were in its place still, to tell what would be
+ * kept then (`give-back.ts`): the days' records (of one held twice, the later), the versions and
+ * the stored files, by the version's ID and the file's hash.
+ */
+export interface AsIfThere {
+  days: readonly HeldDay[];
+  versions: ReadonlyMap<string, readonly HeldCopy[]>;
+  files: ReadonlyMap<string, readonly HeldCopy[]>;
+}
+
 /** The snapshots in use, and what is kept of the daily text versions. */
 export interface VersionsInUse {
   named: NamedVersions;
@@ -78,6 +105,11 @@ export interface VersionsInUse {
   notChecked: CleanupNotChecked[];
   /** Days' records that are older copies: the version of that day is known, and needed. */
   behind: CleanupNotChecked[];
+  /** The days whose records are gone, and the records that could not be read. */
+  goneDays: Array<{ document: string; name: string }>;
+  unreadDays: UnreadDailyVersion[];
+  /** The held days' records that would be kept. */
+  daysBack: HeldDay[];
 }
 
 const versionFolder = (root: string, snapshotId: string) =>
@@ -98,17 +130,26 @@ export function* versionsInUse(
   named: NamedVersions,
   unreadBefore: readonly CleanupNotChecked[],
   now: string,
+  held?: AsIfThere,
   isSecondLook = false,
 ): FileSteps<VersionsInUse> {
-  const { config, memory, held, startedAt } = basis;
+  const { config, memory, startedAt } = basis;
   // Without the project's own rules no day is past its window.
-  const days = held.some((item) => item.what === 'rules')
-    ? A_LIFETIME
-    : config.retention!.dailyTextVersionDays;
+  const areRulesInDoubt = basis.held.some((item) => item.what === 'rules');
+  const days = areRulesInDoubt ? A_LIFETIME : config.retention!.dailyTextVersionDays;
   const split = (all: readonly DailyTextVersion[]) =>
     partitionDailyTextVersions(all, days, new Date(now));
-  const { versions, copies, unread } = yield* dailyTextVersionSteps(root);
+  const { versions: inPlace, copies, unread } = yield* dailyTextVersionSteps(root);
+  const recordAt = ({ file }: UnreadFile) => toPosix(path.relative(dailyVersionsDir(root), file));
+  const unreadRecords = new Set(unread.map(recordAt));
+  // Rules in doubt are no reason for a day to come back, nor does one go over a record that may
+  // be later.
+  const mayReturn = areRulesInDoubt
+    ? []
+    : (held?.days ?? []).filter(({ record }) => !unreadRecords.has(record));
+  const { versions, heldAs } = withHeldDays(inPlace, mayReturn);
   const daily = split(versions);
+  const from = keptFrom(versions, days, new Date(now));
   const needed = new Set([...named.needed, ...named.elsewhere]);
   for (const version of [...daily.kept, ...split([...versions, ...copies]).kept]) {
     needed.add(version.snapshotId);
@@ -133,9 +174,7 @@ export function* versionsInUse(
   const recordOf = ({ document, name }: Pick<KnownDay, 'document' | 'name'>) =>
     `${document}/${name}.json`;
   const here = new Map<string, DailyTextVersion | undefined>([
-    ...unread.map(
-      ({ file }) => [toPosix(path.relative(dailyVersionsDir(root), file)), undefined] as const,
-    ),
+    ...[...unreadRecords].map((record) => [record, undefined] as const),
     ...versions.map(
       (version) =>
         [
@@ -209,25 +248,47 @@ export function* versionsInUse(
   const keptGone = keptOf(gone);
   // A save may have come between looking at the days and at the versions.
   if (!isSecondLook && keptBehind.length + keptGone.length > 0) {
-    return yield* versionsInUse(root, basis, named, unreadBefore, now, true);
+    return yield* versionsInUse(root, basis, named, unreadBefore, now, held, true);
   }
   for (const { snapshotId } of keptBehind) needed.add(snapshotId);
+  const unreadDays = unread.filter((version) => keepsUnreadDailyVersion(version, days, from));
   return {
+    goneDays: keptGone.map(({ document, name }) => ({ document, name })),
+    unreadDays,
     named,
     needed,
-    daily,
+    daily: { kept: daily.kept, expired: daily.expired.filter((day) => !heldAs.has(day)) },
+    daysBack: daily.kept.flatMap((day) => heldAs.get(day) ?? []),
     stored,
     replaced: entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name),
     asked,
     behind: recordsOf(keptBehind, 'its record is an older copy'),
     notChecked: [
       ...unreadBefore,
-      ...unread
-        .filter((version) => keepsUnreadDailyVersion(version, days, new Date(now)))
-        .map((version) => notChecked(root, 'daily_version', version)),
+      ...unreadDays.map((version) => notChecked(root, 'daily_version', version)),
       ...recordsOf(keptGone, 'its record is gone'),
     ],
   };
+}
+
+/** The days' records with the held ones as if in place: of two of one name, the later. */
+function withHeldDays(
+  inPlace: readonly DailyTextVersion[],
+  held: readonly HeldDay[],
+): { versions: DailyTextVersion[]; heldAs: Map<DailyTextVersion, HeldDay> } {
+  const recordOf = (day: DailyTextVersion) => `${rootStorageKey(day.rootTex)}/${dayName(day)}.json`;
+  const here = new Map(inPlace.map((day) => [recordOf(day), day]));
+  const heldAs = new Map<DailyTextVersion, HeldDay>();
+  for (const day of held) {
+    const there = here.get(day.record);
+    if (there && there.savedAt >= day.version.savedAt) continue;
+    here.set(day.record, day.version);
+    heldAs.set(day.version, day);
+  }
+  // Newest day first, as they are listed.
+  const versions = [...here.values()];
+  if (heldAs.size > 0) versions.sort(newestDayFirst);
+  return { versions, heldAs };
 }
 
 /**
@@ -335,6 +396,12 @@ export interface UnusedVersions {
   expired: DailyTextVersion[];
   /** The first cleanup of a project made earlier: it notes what there is, and removes none. */
   isFirst: boolean;
+  /** Held versions and stored files (by ID and hash) that something in use needs. */
+  comesBack: { versions: string[]; files: string[] };
+  /** Versions something in use needs that are not in their place and are held, whole or not. */
+  away: string[];
+  /** The list of files of a version in use could not be read. */
+  isListUnread: boolean;
   /** What to remember, unless something could not be read that may name any version. */
   remember?: Required<Pick<CleanupMemory, 'versions' | 'waiting' | 'leaving' | 'loose'>>;
 }
@@ -353,36 +420,47 @@ const WAIT_MS = 30 * 24 * 3_600_000;
  * A folder is among them only when every record that could name one was read, and nothing can
  * still come to name it (`isDone`): another computer's version can arrive before its record, and
  * waits for it. A blob is only when every manifest in use was read as well, and a version it
- * belonged to is known to have gone. What could not be read is added to `notChecked`.
+ * belonged to is known to have gone: by the notes, or because it is in the holding folder
+ * (`gone`). What could not be read is added to `notChecked`.
  */
 export function* unusedVersions(
   root: string,
   basis: CleanupBasis,
   use: VersionsInUse,
   now: string,
+  { held, gone }: { held?: AsIfThere; gone?: () => AsIfThere['versions'] } = {},
 ): FileSteps<UnusedVersions> {
   const { memory, others, aside } = basis;
   const nowMs = Date.parse(now);
   const isOld = (blob: BlobEntry) => nowMs - blob.mtimeMs > BLOB_GRACE_MS;
   const last = memory?.versions;
   const { blobs, temporary, unread: unreadBlobs } = yield* blobListSteps(root);
-  if (use.notChecked.length > 0) {
-    return {
-      snapshotIds: [],
-      blobs: temporary.filter(isOld),
-      notChecked: [...use.notChecked, ...use.behind],
-      keptElsewhere: 0,
-      waiting: 0,
-      expired: [],
-      isFirst: false,
-    };
+  const isInDoubt = use.notChecked.length > 0;
+  const inDoubt = {
+    snapshotIds: [],
+    blobs: temporary.filter(isOld),
+    notChecked: [...use.notChecked, ...use.behind],
+    keptElsewhere: 0,
+    waiting: 0,
+    expired: [],
+    isFirst: false,
+  };
+  /** Held, and there is a reason for it to come back. */
+  const isWantedBack = (snapshotId: string) =>
+    (held?.versions.has(snapshotId) ?? false) &&
+    [use.needed, use.named.named, new Set(use.stored)].some((ids) => ids.has(snapshotId));
+  if (isInDoubt && !held) {
+    const comesBack = { versions: [], files: [] };
+    return { ...inDoubt, comesBack, away: [], isListUnread: false };
   }
 
   const { named, stored, asked } = use;
   const isStored = new Set(stored);
   const needed = new Set([...use.needed, ...use.replaced]);
   for (const snapshotId of named.perhaps) {
-    if (isStored.has(snapshotId) || last?.includes(snapshotId)) needed.add(snapshotId);
+    if (isStored.has(snapshotId) || isWantedBack(snapshotId) || last?.includes(snapshotId)) {
+      needed.add(snapshotId);
+    }
   }
   const waiting: Record<string, string> = {};
   for (const snapshotId of stored.filter((id) => !needed.has(id))) {
@@ -399,28 +477,64 @@ export function* unusedVersions(
   );
   const referenced = new Set<string>();
   const unread: UnreadFile[] = [];
+  /** Needed, not in place, and in the holding folder. */
+  const away: Array<{ snapshotId: string; missing: UnreadFile }> = [];
   for (const [index, answer] of (yield* answerLooks(files.map(readTextLook))).entries()) {
     const file = files[index]!;
+    const snapshotId = inUse[index]!;
     const manifest =
-      'value' in answer ? parseSnapshotManifest(answer.value, inUse[index]!) : undefined;
+      'value' in answer ? parseSnapshotManifest(answer.value, snapshotId) : undefined;
     if (manifest) for (const digest of digestsOf(manifest)) referenced.add(digest);
-    else unread.push('error' in answer ? { file, error: answer.error } : { file });
+    else {
+      const missing = 'error' in answer ? { file, error: answer.error } : { file };
+      if (isNotThere(missing.error) && isWantedBack(snapshotId)) away.push({ snapshotId, missing });
+      else unread.push(missing);
+    }
   }
+  const versionsBack: string[] = [];
+  const lists = yield* heldManifests(
+    held?.versions,
+    away.map(({ snapshotId }) => snapshotId),
+  );
+  for (const { snapshotId, missing } of away) {
+    const manifest = lists.get(snapshotId);
+    if (!manifest) unread.push(missing);
+    else {
+      versionsBack.push(snapshotId);
+      for (const digest of digestsOf(manifest)) referenced.add(digest);
+    }
+  }
+  const inPlace = new Set(blobs.map((blob) => blob.sha256));
+  const found = {
+    comesBack: {
+      versions: versionsBack,
+      files: [...referenced].filter((digest) => !inPlace.has(digest) && held?.files.has(digest)),
+    },
+    away: away.map(({ snapshotId }) => snapshotId),
+    isListUnread: unread.length > 0,
+  };
+  if (isInDoubt) return { ...inDoubt, ...found };
   const goes = stored.filter((snapshotId) => !needed.has(snapshotId)).sort();
   const released = new Set([
     ...(memory?.loose ?? []),
     ...goes.flatMap((snapshotId) => digestsOf(asked.get(snapshotId)?.manifest)),
   ]);
+  const unreferenced = blobs.filter(({ sha256: digest }) => !referenced.has(digest));
+  let ofGone: ReadonlySet<string> = released;
+  if (last && gone && unreferenced.some(({ sha256: digest }) => !released.has(digest))) {
+    const ids = gone();
+    const versions = yield* heldManifests(ids, [...ids.keys()]);
+    ofGone = new Set([...released, ...[...versions.values()].flatMap(digestsOf)]);
+  }
   // The first time, whatever is not in use was left by versions gone before.
-  const loose = blobs.filter(
-    ({ sha256: digest }) => (!last || released.has(digest)) && !referenced.has(digest),
-  );
+  const loose = unreferenced.filter(({ sha256: digest }) => !last || ofGone.has(digest));
   const unused = unread.length > 0 ? [] : loose.filter(isOld);
   // One that could not be looked at is asked again the next time.
   const unseen = unreadBlobs.map(({ file }) => path.basename(file, '.gz'));
   const isWhole = unread.length === 0 && unreadBlobs.length === 0;
   const isFirst = !last;
   return {
+    ...found,
     snapshotIds: isFirst ? [] : goes,
     blobs: [...(isFirst ? [] : unused), ...temporary.filter(isOld)],
     keptElsewhere: [...new Set([...others, ...aside])].filter(
@@ -447,6 +561,10 @@ export function* unusedVersions(
       loose: [
         ...(last || isWhole ? loose : []).map((blob) => blob.sha256),
         ...unseen.filter((digest) => released.has(digest)),
+        // Not here now (their folder is away): they go when they are back.
+        ...[...released].filter((digest) => {
+          return !inPlace.has(digest) && !referenced.has(digest) && !unseen.includes(digest);
+        }),
       ],
     },
   };
@@ -494,5 +612,24 @@ function isDone(
   });
 }
 
-const digestsOf = (manifest: SourceSnapshotManifest | undefined): string[] =>
+/** The lists of files of held versions, of each the latest that is whole. */
+export function* heldManifests(
+  held: AsIfThere['versions'] | undefined,
+  snapshotIds: readonly string[],
+): FileSteps<Map<string, SourceSnapshotManifest>> {
+  const copies = snapshotIds.flatMap((snapshotId) =>
+    (held?.get(snapshotId) ?? []).map(({ file }) => ({ snapshotId, file })),
+  );
+  const texts = yield* tryLooks(
+    copies.map(({ file }) => readTextLook(path.join(file, 'manifest.json'))),
+  );
+  const found = new Map<string, SourceSnapshotManifest>();
+  for (const [index, { snapshotId }] of copies.entries()) {
+    const manifest = parseSnapshotManifest(texts[index] ?? '', snapshotId);
+    if (manifest && !found.has(snapshotId)) found.set(snapshotId, manifest);
+  }
+  return found;
+}
+
+export const digestsOf = (manifest: SourceSnapshotManifest | undefined): string[] =>
   [...(manifest?.files ?? []), ...(manifest?.binaryFiles ?? [])].map((file) => file.sha256);

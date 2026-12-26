@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MACHINE_DIR_ENV,
   type EventActor,
+  type Revision,
   acceptRevisions,
   addCheckpoint,
+  amendPendingRevision,
   changeDisplayName,
   changesToCheck,
   chooseNameHere,
@@ -20,6 +22,7 @@ import {
   makeOp,
   nameHere,
   nameProblem,
+  noteRevision,
   proposeRevisions,
   readCurrentState,
   readEvents,
@@ -28,6 +31,7 @@ import {
   replyComment,
   requestAgent,
   setDisplayName,
+  supersedeRevisions,
   transact,
   verifyChain,
 } from '@palimtex/core';
@@ -592,10 +596,14 @@ describe('two computers in one paper', () => {
         of(commentId, author),
         ...replies.map(({ replyId, actor }) => of(`${commentId} ${replyId}`, actor)),
       ]),
-      ...[...state.revisions.values()].flatMap(({ revisionId, batchId, decision }) => [
-        of(revisionId, authorOf(state.batches.get(batchId)!)),
-        ...(decision ? [of(`${revisionId} ${decision.outcome}`, decision.actor)] : []),
-      ]),
+      ...[...state.revisions.values()].flatMap(
+        ({ revisionId, batchId, decision, writtenBy, noteBy }) => [
+          of(revisionId, authorOf(state.batches.get(batchId)!)),
+          ...(decision ? [of(`${revisionId} ${decision.outcome}`, decision.actor)] : []),
+          ...(writtenBy?.writers ?? []).map((by, at) => of(`${revisionId} words ${at}`, by)),
+          ...(noteBy ? [of(`${revisionId} note`, noteBy)] : []),
+        ],
+      ),
     ]) as never;
   }
 
@@ -605,9 +613,14 @@ describe('two computers in one paper', () => {
     on('desk', 'Ann');
     const asked = comment(root, 'Which boats?');
     const change = suggest(root, 'noon', 'midday');
+    const rain = suggest(root, 'Rain falls', 'Rain stops');
+    const noted = noteRevision(root, me(root), rain, 'It is dry by then.');
     exchange(root, there);
     on('laptop', 'Ann');
     chooseNameHere(there, 'Ann 2');
+    const { revisionId: reworded } = amendPendingRevision(there, me(there), noted.revisionId, {
+      sourceOps: [{ ...noted.sourceOps[0]!, replacement: 'Rain often stops' }],
+    }).revision;
     replyComment(there, me(there), asked, 'The red ones.');
     const theirs = comment(there, 'And the nets?');
     rejectRevision(there, me(there), change, 'It is later than that.');
@@ -615,8 +628,15 @@ describe('two computers in one paper', () => {
     exchange(root, there);
     const [reply] = readCurrentState(root).comments.get(asked)!.replies;
     const madeOn = {
-      desk: [asked, change],
-      laptop: [`${asked} ${reply!.replyId}`, `${change} rejected`, theirs, later],
+      desk: [
+        ...[asked, change, rain, `${rain} superseded`],
+        ...[noted.revisionId, `${noted.revisionId} note`],
+        ...[`${reworded} words 0`, `${reworded} note`],
+      ],
+      laptop: [
+        ...[`${asked} ${reply!.replyId}`, `${change} rejected`, theirs, later],
+        ...[`${noted.revisionId} superseded`, reworded, `${reworded} words 1`],
+      ],
     };
     const code = (id: string) => idNamePartOf(id);
     const [desk, laptop] = [code(asked), code(theirs)];
@@ -660,6 +680,9 @@ describe('two computers in one paper', () => {
       replies: ['The red ones.'],
       suggestions: [
         ['midday', 'rejected', 'It is later than that.'],
+        ['Rain stops', 'superseded', 'Said what it is for'],
+        ['It is dry by then.', 'superseded', 'Amended pending proposal'],
+        ['It is dry by then.', 'pending', undefined],
         ['nightfall', 'pending', undefined],
       ],
     });
@@ -703,6 +726,191 @@ describe('two computers in one paper', () => {
     exchange(root, there);
     checkWhose({ desk: 'Rowan', laptop: 'Rowan 2' });
     for (const each of [root, there]) expect(counted(each)).toEqual(all);
+  });
+});
+
+describe('who wrote a part of a suggestion, and its note', () => {
+  /** Ann’s suggestion with a note, reworded by Ben on his computer; both have everything. */
+  function byTwo(names = { desk: 'Ann', laptop: 'Ben' }) {
+    const root = paper();
+    const there = copyOf(root);
+    on('desk', names.desk);
+    const first = noteRevision(root, me(root), suggest(root, 'noon', 'midday sharp'), 'Shorter.');
+    exchange(root, there);
+    on('laptop', names.laptop);
+    const sourceOps = [{ ...first.sourceOps[0]!, replacement: 'midday' }];
+    const { revision } = amendPendingRevision(there, me(there), first.revisionId, { sourceOps });
+    exchange(root, there);
+    return { root, there, id: revision.revisionId };
+  }
+  const namesOn = (root: string, id: string) => {
+    const { writtenBy, noteBy } = readCurrentState(root).revisions.get(id)!;
+    return [...writtenBy!.writers.map(({ name }) => name), noteBy!.name];
+  };
+  const stored = (root: string, id: string) => {
+    const made = readEvents(root)
+      .files.flatMap(({ entries }) => entries)
+      .find(({ payload }) => (payload.revision as { revisionId?: string })?.revisionId === id);
+    return made!.payload.revision as Pick<Revision, 'writtenBy' | 'noteBy'>;
+  };
+
+  it('are kept as the computer and the name alone, and follow a name that is changed', () => {
+    const { root, there, id } = byTwo();
+    const [desk, laptop] = [root, there].map((folder) => {
+      on(folder === root ? 'desk' : 'laptop');
+      return idNamePartOf(comment(folder, 'A comment.'));
+    });
+    exchange(root, there);
+    expect(stored(root, id)).toMatchObject({
+      writtenBy: {
+        writers: [
+          { kind: 'human', name: 'Ann', computer: desk },
+          { kind: 'human', name: 'Ben', computer: laptop },
+        ],
+      },
+      noteBy: { kind: 'human', name: 'Ann', computer: desk },
+    });
+    on('desk');
+    changeDisplayName(root, 'Ann Berg');
+    exchange(root, there);
+    on('laptop');
+    changeDisplayName(there, 'Benno');
+    exchange(root, there);
+    for (const folder of [root, there]) {
+      expect(namesOn(folder, id)).toEqual(['Ann Berg', 'Benno', 'Ann Berg']);
+    }
+    expect(JSON.stringify(written(root))).not.toContain('fromComputer');
+  });
+
+  it('while two have one name: read with the code, which is in no name that is kept', () => {
+    const { root, there, id } = byTwo();
+    on('laptop');
+    // Taken before they see each other.
+    transact(there, me(there), () => [
+      { type: 'writer.named', payload: { name: 'Ann', was: 'Ben' } },
+    ]);
+    setDisplayName('Ann');
+    exchange(root, there);
+    on('desk');
+    const clash = namesOn(root, id);
+    expect(clash[0]).toMatch(/^Ann \([a-z0-9]{4}\)$/);
+    expect(clash[1]).toMatch(/^Ann \([a-z0-9]{4}\)$/);
+    expect(clash[2]).toBe(clash[0]);
+    expect(clash[1]).not.toBe(clash[0]);
+    // One edits it again: what was read is written down as whose it is, not as it was read.
+    const revision = readCurrentState(root).revisions.get(id)!;
+    const sourceOps = [{ ...revision.sourceOps[0]!, replacement: 'midday today' }];
+    const again = amendPendingRevision(root, me(root), id, { sourceOps }).revision;
+    expect(namesOn(root, again.revisionId)).toEqual(clash);
+    expect(history(root).join('\n')).not.toMatch(/"Ann \(/);
+    chooseNameHere(root, 'Ann Berg');
+    expect(namesOn(root, again.revisionId)).toEqual(['Ann Berg', 'Ann', 'Ann Berg']);
+  });
+
+  it('a note goes on a change of one’s own: not on that of another of the same name', () => {
+    const root = paper();
+    const there = copyOf(root);
+    on('desk', 'Ann');
+    const hers = suggest(root, 'noon', 'midday');
+    on('laptop', 'Ann');
+    const his = suggest(there, 'dusk', 'nightfall');
+    exchange(root, there);
+    expect(() => noteRevision(there, me(there), hers, 'Mine.')).toThrow(
+      expect.objectContaining({ code: 'NOT_YOUR_SUGGESTION' }),
+    );
+    const { revisionId } = noteRevision(there, me(there), his, 'Later.');
+    expect(stored(there, revisionId).noteBy).toEqual({
+      ...{ kind: 'human', name: 'Ann', computer: idNamePartOf(his) },
+    });
+  });
+
+  for (const mode of ['single', 'per-user'] as const) {
+    it(`of a paper of 0.1 nobody is said to be another, and what is reworded now has both (${mode})`, () => {
+      const root = paper();
+      const old = suggest(root, 'noon', 'midday sharp', person('Ann'));
+      const agents = suggest(root, 'dusk', 'nightfall', claude);
+      const now = asMadeBy01(root, mode);
+      rememberEarlierNames('Ann');
+      setDisplayName('Ann');
+      const sourceOps = (id: string, words: string) => [
+        { ...readCurrentState(root).revisions.get(id)!.sourceOps[0]!, replacement: words },
+      ];
+      const reworded = (id: string, words: string) =>
+        amendPendingRevision(root, me(root), now(id), { sourceOps: sourceOps(now(id), words) })
+          .revision;
+      // Hers of 0.1, reworded by her, is all hers.
+      expect(reworded(old, 'midday')).not.toHaveProperty('writtenBy');
+      const { revisionId } = reworded(agents, 'nightfall today');
+      changeDisplayName(root, 'Ann Berg');
+      const { writtenBy } = readCurrentState(root).revisions.get(revisionId)!;
+      expect(writtenBy!.writers.map(({ kind, name }) => [kind, name])).toEqual([
+        ['agent', 'claude'],
+        ['human', 'Ann Berg'],
+      ]);
+    });
+  }
+
+  it('merged from a folder further down they follow its people’s names there, as its entries do', () => {
+    on('desk', 'Ann');
+    const root = paper();
+    comment(root, 'Of the paper.');
+    const inner = path.join(root, 'papers', 'harbour');
+    fs.cpSync(paper(), inner, { recursive: true });
+    const first = noteRevision(inner, me(inner), suggest(inner, 'noon', 'midday sharp'), 'Why.');
+    const sourceOps = [{ ...first.sourceOps[0]!, replacement: 'midday' }];
+    amendPendingRevision(inner, person('Oskar'), first.revisionId, { sourceOps });
+    expect(consolidateNestedPalimtex(root).refused).toEqual([]);
+    const { revisionId } = [...readCurrentState(root).revisions.values()].at(-1)!;
+    expect(namesOn(root, revisionId)).toEqual(['Ann', 'Oskar', 'Ann']);
+    changeDisplayName(root, 'Ann Berg');
+    expect(namesOn(root, revisionId)).toEqual(['Ann Berg', 'Oskar', 'Ann Berg']);
+    expect(JSON.stringify(written(root))).not.toContain('fromComputer');
+  });
+
+  it('two co-authors’ agents of one name are two: each may suggest beside the other’s, and take the place of its own only', () => {
+    const root = paper();
+    const there = copyOf(root);
+    on('desk', 'Ann');
+    comment(root, 'When is noon?');
+    const hers = suggest(root, 'noon', 'midday', claude);
+    expect(() => suggest(root, 'noon', 'twelve', claude)).toThrow(
+      expect.objectContaining({ code: 'OWN_SUGGESTION_WAITS' }),
+    );
+    on('laptop', 'Ben');
+    comment(there, 'Which boats?');
+    exchange(root, there);
+    const his = suggest(there, 'noon', 'twelve', claude);
+    exchange(root, there);
+    const inPlaceOf = (folder: string, id: string) => {
+      const { sourceOps } = readCurrentState(folder).revisions.get(id)!;
+      const revisions = [{ explanation: 'Said once.', sourceOps }];
+      return supersedeRevisions(folder, claude, [id], { revisions });
+    };
+    expect(() => inPlaceOf(there, hers)).toThrow(
+      expect.objectContaining({
+        code: 'NOT_YOUR_SUGGESTION',
+        message: expect.stringContaining('claude (Ann)'),
+      }),
+    );
+    expect(inPlaceOf(there, his).revisions).toHaveLength(1);
+    on('desk');
+    expect(() => inPlaceOf(root, his)).toThrow(
+      expect.objectContaining({ code: 'NOT_YOUR_SUGGESTION' }),
+    );
+    expect(inPlaceOf(root, hers).revisions).toHaveLength(1);
+  });
+
+  it('an agent goes on from what it suggested with 0.1, where the file does not say on which computer', () => {
+    const root = paper();
+    const old = suggest(root, 'noon', 'midday', claude);
+    const now = asMadeBy01(root, 'per-user')(old);
+    on('desk', 'Ann');
+    expect(() => suggest(root, 'noon', 'twelve', claude)).toThrow(
+      expect.objectContaining({ code: 'OWN_SUGGESTION_WAITS' }),
+    );
+    const { sourceOps } = readCurrentState(root).revisions.get(now)!;
+    const revisions = [{ explanation: 'Said once.', sourceOps }];
+    expect(supersedeRevisions(root, claude, [now], { revisions }).revisions).toHaveLength(1);
   });
 });
 

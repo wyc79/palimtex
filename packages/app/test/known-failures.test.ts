@@ -1066,6 +1066,8 @@ describe('KF-D133 "I don\'t think Command Z now works" (the basic keys, each whe
       ['e', { shiftKey: true }, 'workbench.action.toggleSidebarVisibility'],
       ['b', { altKey: true }, 'workbench.action.toggleAuxiliaryBar'],
       ['f', {}, 'actions.find'],
+      ['g', {}, 'palimtex.app.findNext'],
+      ['g', { shiftKey: true }, 'palimtex.app.findPrevious'],
       ['s', {}, 'workbench.action.files.save'],
       ['w', {}, 'workbench.action.closeActiveEditor'],
       ...PAPER_VIEWS.map((view, i): [string, Partial<KeyPress>, string] => [

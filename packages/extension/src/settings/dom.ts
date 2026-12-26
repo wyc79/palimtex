@@ -1,4 +1,4 @@
-/** Make an element with its properties and children. */
+/** The Settings page's one element builder. */
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {},

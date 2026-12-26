@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  emptyHeld,
   type PdfBuildRecord,
   type PdfBuildType,
   type RenderPdfResult,
@@ -297,6 +298,40 @@ describe('PDF View version history host (Task 5)', () => {
     expect(vscodeState.errors).toEqual([]);
   });
 
+  it('a PDF that a cleanup removed opens from History as if it had never gone, until it is deleted', async () => {
+    const root = makeProject();
+    const old = publish(root, 'canonical', '2026-11-27T09:00:00.000Z');
+    const latest = publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    const manager = makeManager(root, async () => {
+      throw new Error('no compile expected');
+    });
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    vscodeState.settings = { pdfArchiveRecentBuilds: 1, pdfArchiveDailyCanonicalDays: 0 };
+    vscodeState.warningAnswers.push('Remove');
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    expect(vscodeState.infos.at(-1)).toContain('can be put back for about a month');
+    const row = () =>
+      panel.last('pdf.versionState').builds.find((build) => build.buildId === old.buildId);
+    expect(row()).toMatchObject({ availability: 'removed', isHeld: true });
+    expect(fs.existsSync(archivedPdf(root, old))).toBe(false);
+
+    await panel.send({ type: 'pdf.openBuild', buildId: old.buildId });
+    expect(vscodeState.errors).toEqual([]);
+    expect(panel.last('pdf.load').pdfUrl).toContain(old.artifacts.pdfRelPath);
+    expect(row()).toMatchObject({ availability: 'available' });
+    expect(row()).not.toHaveProperty('isHeld');
+
+    // Set aside again, and deleted for good: it says so as before.
+    await panel.send({ type: 'pdf.openLatest' });
+    vscodeState.warningAnswers.push('Remove');
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    emptyHeld(root, { kind: 'human', name: 'tester' });
+    await panel.send({ type: 'pdf.openBuild', buildId: old.buildId });
+    expect(vscodeState.errors.at(-1)).toContain('is no longer available');
+  });
+
   it('KF-D124 v26: tells other views of its cleanup when it removed something, found nothing or failed, not when cancelled', async () => {
     const root = makeProject();
     publish(root, 'canonical', '2026-11-27T09:00:00.000Z');
@@ -326,7 +361,11 @@ describe('PDF View version history host (Task 5)', () => {
     fs.rmSync(daily, { recursive: true, force: true });
     fs.writeFileSync(daily, '');
     await panel.send({ type: 'pdf.cleanupArchive' });
-    expect(vscodeState.errors.at(-1)).toMatch(/ENOTDIR/);
+    // In plain words, without the system's own and the whole path.
+    expect(vscodeState.errors.at(-1)).toContain(
+      'Could not check a folder of what is stored (could not be opened), so everything that may still be needed was kept.',
+    );
+    expect(vscodeState.errors.at(-1)).not.toMatch(/ENOTDIR|snapshots/);
     expect(cleaned).toEqual([root, root, root]);
   });
 
@@ -367,7 +406,9 @@ describe('PDF View version history host (Task 5)', () => {
     await panel.send({ type: 'pdf.cleanupArchive' });
     expect(vscodeState.warnings).toEqual(['Remove 1 unused stored version?']);
     expect(vscodeState.warningDetails[0]).toMatch(/palimtex\/snapshots/);
-    expect(vscodeState.infos).toEqual(['PalimTeX removed 1 unused stored version.']);
+    expect(vscodeState.infos).toEqual([
+      'PalimTeX removed 1 unused stored version. It can be put back for about a month; the space is freed after that.',
+    ]);
     expect(getSourceSnapshot(root, morning!.snapshotId)).toBeNull();
     for (const build of [c1, c2, c3]) {
       expect(getSourceSnapshot(root, build.sourceSnapshotId)).not.toBeNull();
@@ -1591,6 +1632,29 @@ describe('KF-D78 "when switching between original and proposed, if both have bee
     expect(await switchTo('canonical')).toBe(original.buildId);
     expect(await switchTo('proposed')).toBe(rendered);
     expect(runs.map((run) => run.mode)).toEqual(['proposed']);
+  });
+
+  it('a format change’s button shows the Proposed PDF in the same panel, rendered when it lacks the change (0.2 plan)', async () => {
+    const root = makeProject();
+    publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const proposed = publish(root, 'proposed', '2026-12-17T09:01:00.000Z');
+    const { manager, panel, runs, switchTo } = await reopened(root, proposed);
+    await switchTo('canonical');
+    const shown = () => [
+      panel.last('pdf.load').mode,
+      panel.last('pdf.versionState').displayedBuildId,
+    ];
+    expect(await manager.showProposed(root, 'main.tex')).toBe(true);
+    expect(shown()).toEqual(['proposed', proposed.buildId]);
+    expect(runs).toEqual([]);
+
+    await switchTo('canonical');
+    suggest(root, 'Text.', 'Words.');
+    expect(await manager.showProposed(root, 'main.tex')).toBe(true);
+    expect(shown()[0]).toBe('proposed');
+    expect(shown()[1]).not.toBe(proposed.buildId);
+    expect(runs.map((run) => run.mode)).toEqual(['proposed']);
+    expect(vscodeState.panels).toHaveLength(1);
   });
 
   it('v3: an agent rendered a newer one meanwhile: that one is shown', async () => {

@@ -7,7 +7,7 @@
  *   Resources/app.asar        dist/ (main, preload, host, workbench, webview bootstrap) and node-pty
  *   Resources/extension/      the extension as VS Code would get it: package.json, media/ and the
  *                             files its dist/bundle-manifest.json lists (the VSIX ships the same)
- *   Resources/cli/, bin/      the palimtex CLI and the shim the app puts first on its terminals' PATH
+ *   Resources/cli/, bin/      the palimtex CLI with PDF.js beside it, and the shim the app puts first on its terminals' PATH
  * Until an Apple Developer ID is set up the app is signed ad hoc: it opens on the Mac that built
  * it; a downloaded copy needs right-click Open once.
  */
@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath } from 'node:url';
+import { CLI_FILES } from './cli-bundle.mjs';
 
 const require = createRequire(import.meta.url);
 const builder = require('electron-builder');
@@ -47,7 +48,7 @@ for (const built of [
   'main.cjs',
   'host.cjs',
   'agent/pi-engine.mjs',
-  'cli/palimtex.mjs',
+  ...CLI_FILES.map((file) => `cli/${file}`),
   'workbench/workbench.js',
 ]) {
   if (!fs.existsSync(path.join(DIST, built))) {
@@ -93,7 +94,7 @@ const config = {
   asarUnpack: ['**/node_modules/node-pty/**'],
   extraResources: [
     { from: stageExtension(), to: 'extension' },
-    { from: 'dist/cli', to: 'cli', filter: ['palimtex.mjs'] },
+    { from: 'dist/cli', to: 'cli', filter: CLI_FILES },
     {
       from: 'resources/bin',
       to: 'bin',

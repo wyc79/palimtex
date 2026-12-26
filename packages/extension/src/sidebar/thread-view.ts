@@ -1,3 +1,4 @@
+import { drawChange, writerClass } from '@palimtex/webview-doc';
 import { type CalmEntry, whatHappened } from './calm-list.js';
 import type { SidebarThreadEntry } from './protocol.js';
 
@@ -180,9 +181,17 @@ function renderEntry(
     const row = document.createElement('div');
     row.className = 'ptx-sb-thread-change';
     row.title = change.relPath;
+    const { writers } = change;
+    if (writers?.struck) {
+      // Of several writers (KF D132): word by word, by whose each is.
+      drawChange(row, change, Infinity, calm?.me);
+      el.appendChild(row);
+      continue;
+    }
+    if (writers) row.classList.add(writerClass(writers.by));
     if (change.removed) {
       const del = document.createElement('del');
-      del.textContent = change.removed;
+      del.textContent = shortened(change.removed);
       row.appendChild(del);
     }
     if (change.removed && change.inserted) {
@@ -193,7 +202,7 @@ function renderEntry(
     }
     if (change.inserted) {
       const ins = document.createElement('ins');
-      ins.textContent = change.inserted;
+      ins.textContent = shortened(change.inserted);
       row.appendChild(ins);
     }
     el.appendChild(row);
@@ -232,6 +241,9 @@ function renderEntry(
   }
   return el;
 }
+
+/** The words of a change in a conversation: of a whole file (a journal's class), its start. */
+const shortened = (words: string) => (words.length > 600 ? `${words.slice(0, 600)}…` : words);
 
 /**
  * A comment's thread under its card (KF D31, D35): folded to the newest entry with "N earlier"

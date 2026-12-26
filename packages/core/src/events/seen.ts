@@ -40,10 +40,14 @@ export function lastRead(
   return at < 0 ? undefined : { at, isAsItWas };
 }
 
-/** A file of which entries had been read that are not here, and how many it had then. */
+/**
+ * A file of which entries had been read that are not here: how many it had then, and the mark of
+ * each time it was read of which that is so.
+ */
 export interface MissingPart {
   file: string;
   entries: number;
+  marks: string[];
 }
 
 /**
@@ -68,8 +72,10 @@ export function missingParts(files: readonly HistoryFile[]): MissingPart[] {
   return [...marks].flatMap(([file, read]) => {
     const missing = [...read].flatMap((mark) => {
       const named = parseMark(mark);
-      return named && !here.has(named.hash) ? [named.count] : [];
+      return named && !here.has(named.hash) ? [{ mark, count: named.count }] : [];
     });
-    return missing.length > 0 ? [{ file, entries: Math.max(...missing) }] : [];
+    if (missing.length === 0) return [];
+    const entries = Math.max(...missing.map(({ count }) => count));
+    return [{ file, entries, marks: missing.map(({ mark }) => mark) }];
   });
 }

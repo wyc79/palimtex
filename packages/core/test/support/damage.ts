@@ -4,8 +4,8 @@ import * as path from 'node:path';
 
 /**
  * Ways a file or folder cannot be read for a moment, as on a synced or mounted drive. Each takes
- * the real one away, puts something in its place, and gives back what undoes both (whatever was
- * written there meanwhile goes).
+ * the real one away, puts something in its place, and gives back what undoes both: what was there
+ * is as it was, whatever was written over it goes, and what is new in a folder stays.
  */
 type Damage = (target: string) => () => void;
 
@@ -20,11 +20,11 @@ function replace(target: string, put: (original: string) => void): () => void {
     throw error;
   }
   const undo = () => {
-    // With the folder it was in gone, nothing kept it: it goes too.
-    if (fs.existsSync(path.dirname(target))) {
-      clear(target);
-      fs.renameSync(original, target);
-    }
+    // Also where the folder it was in is gone by now, as a sync client does.
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    keepWhatIsNew(target, original);
+    clear(target);
+    fs.renameSync(original, target);
     fs.rmSync(keep, { recursive: true, force: true });
   };
   try {
@@ -35,6 +35,18 @@ function replace(target: string, put: (original: string) => void): () => void {
     throw error;
   }
   return undo;
+}
+
+/** What was put into the folder meanwhile and it did not have stays, as in a synced one. */
+function keepWhatIsNew(from: string, to: string): void {
+  const isFolder = (at: string) => fs.lstatSync(at, { throwIfNoEntry: false })?.isDirectory();
+  if (!isFolder(from) || !isFolder(to)) return;
+  fs.chmodSync(from, 0o755);
+  for (const name of fs.readdirSync(from)) {
+    const [source, target] = [path.join(from, name), path.join(to, name)];
+    if (fs.lstatSync(target, { throwIfNoEntry: false })) keepWhatIsNew(source, target);
+    else fs.renameSync(source, target);
+  }
 }
 
 function clear(target: string): void {

@@ -32,7 +32,7 @@ import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { yaml } from '@codemirror/legacy-modes/mode/yaml';
 import { tags } from '@lezer/highlight';
-import { highlightSelectionMatches, openSearchPanel, search } from '@codemirror/search';
+import { highlightSelectionMatches } from '@codemirror/search';
 import {
   ChangeSet,
   Compartment,
@@ -66,6 +66,8 @@ import {
 import type { RpcEndpoint } from '../shared/rpc.js';
 import type { EditStep } from '../shared/edit-keys.js';
 import { editorKeys } from './editor-keys.js';
+import type { FindIn } from './find.js';
+import { findInSource, sourceFind } from './find-in-source.js';
 import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
 import { onlyRead } from './read-only.js';
 import { cursorInFile, hasJumped, sourceCursor, visitOf } from './source-cursor.js';
@@ -189,7 +191,7 @@ export class TextEditorView {
           rectangularSelection(),
           crosshairCursor(),
           highlightSelectionMatches(),
-          search({ top: true }),
+          sourceFind,
           EditorView.lineWrapping,
           language ? StreamLanguage.define(language) : [],
           keymap.of(editorKeys(() => this.events.save(this))),
@@ -351,8 +353,11 @@ export class TextEditorView {
     this.view.focus();
   }
 
-  find(): void {
-    if (this.view) openSearchPanel(this.view);
+  /** How ⌘F looks through the text; not before it is here. */
+  get findIn(): FindIn | undefined {
+    const { view } = this;
+    const isLatex = this.languageId === 'latex';
+    return view && ((tell, close) => findInSource(view, isLatex, tell, close));
   }
 
   dispose(): void {

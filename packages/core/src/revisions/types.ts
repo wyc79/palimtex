@@ -165,6 +165,32 @@ export interface RevisionDecision {
   supersededBy?: string[];
 }
 
+/**
+ * Words of a suggestion's edit and whose they are, a number into the suggestion's `writers`: the next
+ * `length` letters of the edit, or `words` that one put in and another (`takenOutBy`) took out
+ * again, which are in neither text.
+ */
+export interface WordsBy {
+  by: number;
+  length?: number;
+  words?: string;
+  takenOutBy?: number;
+}
+
+/**
+ * Who wrote which part of a suggestion that somebody changed while it waited (KF D132,
+ * `writers.ts`): for each of its `sourceOps`, in order, the paper's words it takes out by who struck
+ * them, and its new words.
+ */
+export interface RevisionWriters {
+  /**
+   * Whoever wrote or took out something in it; first the one whose suggestion it is. Stored with
+   * the computer each is of (`computer`, `events/names.ts`), as they can be of several.
+   */
+  writers: Array<Pick<EventActor, 'kind' | 'name' | 'fromComputer'>>;
+  edits: Array<{ struck: WordsBy[]; put: WordsBy[] }>;
+}
+
 export interface Revision {
   revisionId: string;
   mergedFrom?: MergedFrom;
@@ -195,6 +221,10 @@ export interface Revision {
   /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */
   restores?: Restores;
   unplaced?: UnplacedEntry[];
+  /** Whose its words are; absent when they are all its batch's author's. */
+  writtenBy?: RevisionWriters;
+  /** The person whose own words `explanation` is, as a note on the change. */
+  noteBy?: Pick<EventActor, 'kind' | 'name' | 'fromComputer'>;
 }
 
 /**

@@ -4,6 +4,7 @@ import { type Anchor, normalizeLegacyAnchor, withPdfDocument } from '../anchors/
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type { CheckpointRecord } from '../snapshots/checkpoints.js';
+import { bundleNames, heldDir } from '../snapshots/held.js';
 import type {
   AgentRequestItem,
   AgentRequestRecord,
@@ -35,6 +36,7 @@ import {
   computersOf,
   namedBefore,
   readAsNamedNow,
+  withOthersStored,
   withoutComputer,
 } from './names.js';
 import { MAKES, inOrder } from './order.js';
@@ -1685,7 +1687,12 @@ export function transact(
         const entries = [
           ...(writer.isNew ? [startOfFile(writer, dated(drafts[0]!.at))] : []),
           ...(named ? [entryOf({ type: 'writer.named', payload: { ...named } }, dated())] : []),
-          ...drafts.map((draft) => entryOf(draft, dated(draft.at))),
+          ...drafts.map(({ payload, ...draft }) =>
+            entryOf(
+              { ...draft, payload: withOthersStored(payload, state, writer.code) },
+              dated(draft.at),
+            ),
+          ),
         ].map((entry) => ({ ...entry, step: (step += 1) }));
         const seen = readSince(files, written, before);
         const [first, ...rest] = entries;
@@ -1700,8 +1707,10 @@ export function transact(
 
       const after = files.filter(({ name }) => name !== written);
       after.push({ name: written, entries: [...before, ...created] });
+      // In its place, or removed by a cleanup and not deleted yet.
+      const places = [root, ...bundleNames(root).map((name) => path.join(heldDir(root), name))];
       const isStored = (snapshotId: string) =>
-        fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId));
+        places.some((dir) => fs.existsSync(path.join(dir, 'palimtex', 'snapshots', snapshotId)));
       rememberForCleanup(root, (memory) => noteHistory(memory, after, isStored));
       return created;
     },

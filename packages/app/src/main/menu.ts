@@ -161,6 +161,8 @@ export function buildApplicationMenu(
         { role: 'selectAll' },
         { type: 'separator' },
         { label: 'Find', ...shown('actions.find') },
+        { label: 'Find Next', ...shown('palimtex.app.findNext') },
+        { label: 'Find Previous', ...shown('palimtex.app.findPrevious') },
       ],
     },
     {

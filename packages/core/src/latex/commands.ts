@@ -1,4 +1,5 @@
 import { blankCommentsInText } from '../project/strip-comments.js';
+import { arxivNumberOf } from './identifiers.js';
 
 export interface BibEntry {
   key: string;
@@ -9,6 +10,10 @@ export interface BibEntry {
   year: string;
   venue: string;
   doi?: string;
+  /** Its arXiv number, without a version. */
+  arxiv?: string;
+  /** Its `file` field as written: where a reference manager says the PDF is. */
+  file?: string;
   bibFile: string;
   registered: boolean;
   hasDuplicateKey: boolean;
@@ -354,6 +359,7 @@ export function parseBibtexEntries(
     const title = fields.title ?? '';
     const year = fields.year ?? '';
     const doi = fields.doi || undefined;
+    const arxiv = arxivNumberOf(fields);
 
     entries.push({
       key,
@@ -364,6 +370,8 @@ export function parseBibtexEntries(
       year,
       venue,
       ...(doi ? { doi } : {}),
+      ...(arxiv ? { arxiv } : {}),
+      ...(fields.file ? { file: fields.file } : {}),
       bibFile: bibRelPath,
       registered,
       hasDuplicateKey: false,

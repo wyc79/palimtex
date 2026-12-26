@@ -14,6 +14,15 @@ export function plural(count: number, word: string): string {
 export const listed = (items: readonly string[]): string =>
   items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 
+/** "12 PDFs and 40 text versions": what a cleanup removed (browser-safe). */
+export const pdfsAndVersions = ({ pdfs, versions }: { pdfs: number; versions: number }): string =>
+  listed(
+    [
+      pdfs > 0 ? plural(pdfs, 'PDF') : '',
+      versions > 0 ? plural(versions, 'text version') : '',
+    ].filter(Boolean),
+  ) || 'stored files';
+
 /** The message of a thrown value: an Error's message, else the value as text (browser-safe). */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

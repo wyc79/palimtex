@@ -67,6 +67,7 @@ import {
   sha256,
   renderPdfAsync,
   listDailyTextVersions,
+  openHeld,
   resolveRedlineAgainst,
   toPosix,
   attachCheckpointPdfs,
@@ -107,6 +108,7 @@ import {
 import {
   PdfBuildSelection,
   ShadowBuildManager,
+  VSCODE_BUILD_ACTOR,
   coreViewerLeaseClient,
   resolveCompileConfig,
 } from './compile-manager.js';
@@ -120,12 +122,13 @@ import {
   startDictation,
 } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings, tellAfterRender } from './archive-settings.js';
-import { decidedTogether } from './sidebar/model.js';
+import { decidedTogether, formatChangesIn } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import {
@@ -133,7 +136,7 @@ import {
   mustAskForName,
   nameTaken,
   offerAnotherName,
-  whyNotWritten,
+  whyRefused,
 } from './author-name.js';
 import { asShown } from './shown.js';
 
@@ -315,6 +318,7 @@ function toHistoryBuild(
     pinned: summary.build.pinned,
     protectedBy: summary.protectionReasons.map((reason) => reason.kind),
     availability: summary.artifactAvailability,
+    ...(summary.isHeld ? { isHeld: true } : {}),
     annotationCount: summary.annotationCount,
     ...(summary.build.rebuiltFrom ? { rebuiltFrom: rebuiltLabel(summary.build, checkpoints) } : {}),
     ...(summary.build.against ? { against: summary.build.against.label } : {}),
@@ -561,7 +565,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-pdf.css'),
     );
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; worker-src ${webview.cspSource} blob:; connect-src ${webview.cspSource} data: blob:; img-src ${webview.cspSource} data: blob:; font-src ${webview.cspSource} data:;" />
@@ -670,6 +674,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       timeStep('PDF View comments', () => ({
         comments: this.readEntryState(entry, state, readText),
         modes: this.modeAvailability(entry, state, readText),
+        formats: formatChangesIn(entry.projectRoot, state, readText),
       })),
     );
     const proposed =
@@ -690,6 +695,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       state,
       me: this.callbacks.resolveAuthor(entry.projectRoot).name,
       comments: picked.comments.shown,
+      unmarked: new Set(picked.formats.flatMap((format) => format.revisionIds)),
       lit: this.litIn(entry),
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
@@ -1674,10 +1680,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** Show an immutable archived build; its SyncTeX and snapshot drive anchoring and overlays. */
   private async displayArchivedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): Promise<void> {
-    this.setArchivedBuild(entry, build);
+    this.setArchivedBuild(entry, this.bringBack(entry.projectRoot, build));
     this.clearBuildFailure(entry);
     await this.postLoad(entry);
     await this.postVersionState(entry);
+  }
+
+  /** A build that a cleanup removed is put back, with its text, while it is not deleted yet. */
+  private bringBack(projectRoot: string, build: PdfBuildRecord): PdfBuildRecord {
+    const pdfPath = build.artifacts.pdfRelPath;
+    const isThere =
+      build.artifactLifecycle !== 'removed' &&
+      pdfPath !== undefined &&
+      fs.existsSync(projectFile(projectRoot, pdfPath));
+    const why = openHeld(projectRoot, VSCODE_BUILD_ACTOR, {
+      ...(isThere ? {} : { buildIds: [build.buildId] }),
+      snapshotIds: [build.sourceSnapshotId],
+    });
+    // Without its text the PDF can still be read.
+    if (why && !isThere) throw new Error(why);
+    return isThere ? build : (readCurrentState(projectRoot).pdfBuilds.get(build.buildId) ?? build);
   }
 
   /** Point a panel at an archived build (its PDF, SyncTeX and snapshot) without posting. */
@@ -1866,6 +1888,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       this.projectPanels.delete(entry.projectRoot);
     });
     entry.panel.webview.html = this.buildHtml(entry.panel.webview);
+    keepColors(entry.panel);
   }
 
   /**
@@ -2178,7 +2201,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                 },
               });
             } catch (error) {
-              this.commentSaved(entry, msg.requestId, whyNotWritten(error));
+              this.commentSaved(entry, msg.requestId, whyRefused(error));
               throw error;
             }
             this.commentRecorded(entry, msg.requestId);
@@ -2326,7 +2349,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
         }
       } catch (err) {
-        const why = asShown(entry.projectRoot, `PalimTeX PDF View: ${whyNotWritten(err)}`);
+        const why = asShown(entry.projectRoot, `PalimTeX PDF View: ${whyRefused(err)}`);
         // The comment box stays open with its words.
         if (nameTaken(err) && msg.type !== 'pdf.createComment') {
           void offerAnotherName(entry.projectRoot, why, () => this.handleMessage(entry, msg));
@@ -2369,7 +2392,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       );
     } catch (err) {
       void vscode.window.showErrorMessage(
-        asShown(entry.projectRoot, `PalimTeX PDF View: ${whyNotWritten(err)}`),
+        asShown(entry.projectRoot, `PalimTeX PDF View: ${whyRefused(err)}`),
       );
     } finally {
       await this.postVersionState(entry);
@@ -2608,6 +2631,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
     }
     if (offset !== undefined) this.scrollToSource(entry, relPath, offset);
+    return true;
+  }
+
+  /**
+   * `document`'s Proposed PDF as its suggestions are now, compiled if need be, at the page being
+   * read when one of the document's PDFs is on screen; false when there is none to show it from.
+   */
+  async showProposed(projectRoot: string, document: string): Promise<boolean> {
+    if (!(await this.showDocumentPdf(projectRoot, document, document))) return false;
+    const entry = this.projectPanels.get(projectRoot)!;
+    entry.selection?.openLatest('proposed');
+    const latest = this.latestRecordedBuild(projectRoot, 'proposed', document);
+    if (!latest || !(await this.isCurrentBuild(projectRoot, latest.buildId))) {
+      entry.mode = 'proposed';
+      await this.runBuildForEntry(entry, 'proposed');
+    } else if (entry.mode !== 'proposed' || entry.buildId !== latest.buildId) {
+      this.ensureResourceRoots(entry, projectFile(projectRoot, latest.artifacts.pdfRelPath!));
+      await this.displayArchivedBuild(entry, latest);
+    }
     return true;
   }
 
@@ -3323,6 +3365,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
     });
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+    keepColors(webviewPanel);
   }
 
   /**

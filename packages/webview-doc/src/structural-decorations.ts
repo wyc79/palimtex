@@ -2,6 +2,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Comment, Revision, SourceOpKind } from '@palimtex/core';
 import {
+  type WrittenEdit,
   anchorSpan,
   findIncludeGraphics,
   isActionableComment,
@@ -9,11 +10,15 @@ import {
   isProposedRevision,
   isTodoComment,
   todoTypeLabel,
+  writersOf,
+  writtenEdits,
 } from '@palimtex/core/browser';
 import { extractBalancedCommandArg } from './preview.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
+import { withPairs } from './track-changes.js';
+import { takenOutElement, writerClass, writerTitle } from './who-wrote.js';
 
 export interface StructuralBadgeSpec {
   revisionId: string;
@@ -67,11 +72,13 @@ function createEquationSuggestionCard(
   viewMode: ViewMode,
   isConflict: boolean,
   explanation: string,
-  renderSuggestionContent?: SuggestionContentRenderer,
+  renderSuggestionContent: SuggestionContentRenderer | undefined,
+  byClass: string,
 ): HTMLElement {
   const card = document.createElement('div');
   card.className = [
     'palimtex-rev-eq-block',
+    byClass,
     viewMode === 'clean_proposed' ? 'palimtex-rev-eq-clean' : '',
     isConflict ? 'palimtex-rev-conflict' : '',
   ]
@@ -120,10 +127,11 @@ function createFigureSuggestionCard(
   text: string,
   isConflict: boolean,
   explanation: string,
+  byClass: string,
   resolveFigureImage?: (rawTarget: string) => string | undefined,
 ): HTMLElement {
   const card = document.createElement('div');
-  card.className = `palimtex-figure-suggestion${isConflict ? ' palimtex-rev-conflict' : ''}`;
+  card.className = `palimtex-figure-suggestion ${byClass}${isConflict ? ' palimtex-rev-conflict' : ''}`;
   card.dataset.revisionId = revisionId;
   card.contentEditable = 'false';
   card.title = explanation ? `${name}: ${explanation}` : name;
@@ -163,6 +171,9 @@ function createInsertionWidget(
   viewMode: ViewMode,
   isConflict: boolean,
   explanation: string,
+  /** Its words by who wrote them, and whether what was taken out of them is shown too. */
+  written: Pick<WrittenEdit, 'put'>,
+  me: string | undefined,
   renderSuggestionContent?: SuggestionContentRenderer,
 ): HTMLElement {
   if (isDisplayEquationLatex(text)) {
@@ -174,23 +185,42 @@ function createInsertionWidget(
       isConflict,
       explanation,
       renderSuggestionContent,
+      /ptx-by-\w+/.exec(className)?.[0] ?? '',
     );
   }
   const span = document.createElement('span');
   span.className = className;
   span.dataset.revisionId = revisionId;
   span.title = explanation ? `${name}: ${explanation}` : name;
-  if (renderSuggestionContent) {
-    renderSuggestionContent(span, text, false);
-  } else {
-    span.textContent = text;
+  const draw = (element: HTMLElement, latex: string) => {
+    if (renderSuggestionContent) renderSuggestionContent(element, latex, false);
+    else element.textContent = latex;
+  };
+  // A part that is half a command cannot be drawn by itself: all of it has one writer's colours.
+  const { put } = written;
+  if (put.length < 2 || put.some((words) => withPairs(words.text) !== words.text)) {
+    draw(span, text);
+    return span;
+  }
+  for (const words of put) {
+    if (words.takenOutBy) {
+      if (viewMode !== 'clean_proposed') {
+        span.append(takenOutElement(words, me, renderSuggestionContent));
+      }
+      continue;
+    }
+    const part = document.createElement('span');
+    part.className = writerClass(words.by);
+    part.title = writerTitle(words, me);
+    draw(part, words.text);
+    span.append(part);
   }
   return span;
 }
 
 /**
- * The person's own words the agent's correction replaced (KF D118), struck in amber between the
- * paper's words and the agent's.
+ * The person's own words the agent's correction replaced (KF D118), struck in the agent's colour
+ * between the paper's words and the agent's.
  */
 function createWasWidget(
   revisionId: string,
@@ -198,7 +228,7 @@ function createWasWidget(
   renderSuggestionContent?: SuggestionContentRenderer,
 ): HTMLElement {
   const span = document.createElement('span');
-  span.className = 'palimtex-rev-was';
+  span.className = 'palimtex-rev-was ptx-by-agent';
   span.dataset.revisionId = revisionId;
   span.title = 'Your words, which the agent replaced';
   if (renderSuggestionContent) renderSuggestionContent(span, text, false);
@@ -298,6 +328,8 @@ export function buildSuggestionDecorations(
   corrections?: Readonly<Record<string, Readonly<Record<string, string>>>>,
   /** What a comment or suggestion is called on screen. */
   nameOf: (id: string) => string = (id) => id,
+  /** The name of whoever is looking. */
+  me?: string,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -345,8 +377,31 @@ export function buildSuggestionDecorations(
       continue;
     }
     const isConflict = rev.status === 'conflicting';
-    for (const op of rev.sourceOps) {
+    const edits = writtenEdits(rev);
+    // Whose suggestion it is: a block, a figure and a badge have one colour (KF D132).
+    const byClass = writerClass(writersOf(rev)[0]!);
+    for (const [index, op] of rev.sourceOps.entries()) {
       if (relPath && op.relPath !== relPath) continue;
+      const written = edits[index]!;
+      /** The struck words, by who struck them, and the words between them. */
+      const strike = (from: number, className: string, title: string) => {
+        let at = from;
+        for (const words of written.struck) {
+          const part =
+            written.struck.length > 1 && proj
+              ? resolveSourceRangeToPmRange(proj, at, at + words.text.length, doc)
+              : mapped;
+          at += words.text.length;
+          if (!part?.inline || part.to <= part.from) continue;
+          decorations.push(
+            Decoration.inline(part.from, part.to, {
+              class: `${className} ${writerClass(words.by)}`,
+              'data-revision-id': rev.revisionId,
+              ...(title ? { title } : {}),
+            }),
+          );
+        }
+      };
 
       const targetBlock =
         blockRanges.find((b) => b.isCaption && op.from >= b.sourceFrom && op.to <= b.sourceTo) ??
@@ -358,7 +413,7 @@ export function buildSuggestionDecorations(
         if (viewMode === 'clean_proposed') {
           decorations.push(
             Decoration.node(targetBlock.pos, targetBlock.end, {
-              class: 'palimtex-clean-proposed-block',
+              class: `palimtex-clean-proposed-block ${byClass}`,
               'data-revision-id': rev.revisionId,
             }),
           );
@@ -373,7 +428,7 @@ export function buildSuggestionDecorations(
         });
         decorations.push(
           Decoration.node(targetBlock.pos, targetBlock.end, {
-            class: `palimtex-struct-suggestion palimtex-struct-${op.kind}`,
+            class: `palimtex-struct-suggestion palimtex-struct-${op.kind} ${byClass}`,
             'data-revision-id': rev.revisionId,
           }),
         );
@@ -382,7 +437,7 @@ export function buildSuggestionDecorations(
             targetBlock.pos + 1,
             () => {
               const badge = document.createElement('span');
-              badge.className = 'palimtex-struct-badge';
+              badge.className = `palimtex-struct-badge ${byClass}`;
               badge.dataset.revisionId = rev.revisionId;
               badge.textContent = `${label} (${nameOf(rev.revisionId)})`;
               return badge;
@@ -400,19 +455,19 @@ export function buildSuggestionDecorations(
       if (isFigureLatex(op.replacement)) {
         if (op.to > op.from) {
           if (mapped && mapped.inline && mapped.to > mapped.from) {
-            decorations.push(
-              Decoration.inline(mapped.from, mapped.to, {
-                class: viewMode === 'clean_proposed' ? 'palimtex-rev-hidden' : 'palimtex-rev-del',
-                'data-revision-id': rev.revisionId,
-              }),
+            strike(
+              op.from,
+              viewMode === 'clean_proposed' ? 'palimtex-rev-hidden' : 'palimtex-rev-del',
+              '',
             );
           } else {
             decorations.push(
               Decoration.node(targetBlock.pos, targetBlock.end, {
-                class:
+                class: `${
                   viewMode === 'clean_proposed'
                     ? 'palimtex-rev-hidden'
-                    : 'palimtex-pending-del-block',
+                    : 'palimtex-pending-del-block'
+                } ${byClass}`,
                 'data-revision-id': rev.revisionId,
               }),
             );
@@ -430,6 +485,7 @@ export function buildSuggestionDecorations(
                 op.replacement,
                 isConflict,
                 rev.explanation,
+                byClass,
                 resolveFigureImage,
               ),
             // The image is part of the key so the card redraws when its preview arrives.
@@ -461,12 +517,12 @@ export function buildSuggestionDecorations(
                     rev.revisionId,
                     nameOf(rev.revisionId),
                     op.replacement,
-                    isConflict
-                      ? 'palimtex-rev-clean-ins palimtex-rev-conflict'
-                      : 'palimtex-rev-clean-ins',
+                    `${isConflict ? 'palimtex-rev-clean-ins palimtex-rev-conflict' : 'palimtex-rev-clean-ins'} ${byClass}`,
                     viewMode,
                     isConflict,
                     rev.explanation,
+                    written,
+                    me,
                     renderSuggestionContent,
                   ),
                 { side: 1, key: `clean-ins-${rev.revisionId}-${op.opId}` },
@@ -475,14 +531,12 @@ export function buildSuggestionDecorations(
           }
         } else {
           if (mapped.to > mapped.from) {
-            decorations.push(
-              Decoration.inline(mapped.from, mapped.to, {
-                class: isConflict ? 'palimtex-rev-del palimtex-rev-conflict' : 'palimtex-rev-del',
-                'data-revision-id': rev.revisionId,
-                title: rev.explanation
-                  ? `${nameOf(rev.revisionId)}: ${rev.explanation}`
-                  : nameOf(rev.revisionId),
-              }),
+            strike(
+              op.from,
+              isConflict ? 'palimtex-rev-del palimtex-rev-conflict' : 'palimtex-rev-del',
+              rev.explanation
+                ? `${nameOf(rev.revisionId)}: ${rev.explanation}`
+                : nameOf(rev.revisionId),
             );
           }
           const yours = corrections?.[rev.revisionId]?.[op.opId];
@@ -504,10 +558,13 @@ export function buildSuggestionDecorations(
                     rev.revisionId,
                     nameOf(rev.revisionId),
                     op.replacement,
-                    isConflict ? 'palimtex-rev-ins palimtex-rev-conflict' : 'palimtex-rev-ins',
+                    `${isConflict ? 'palimtex-rev-ins palimtex-rev-conflict' : 'palimtex-rev-ins'} ${byClass}`,
                     viewMode,
                     isConflict,
                     rev.explanation,
+                    // The agent's correction shows the person's words before its own.
+                    yours ? { put: written.put.filter((words) => !words.takenOutBy) } : written,
+                    me,
                     renderSuggestionContent,
                   ),
                 { side: 1, key: `redline-ins-${rev.revisionId}-${op.opId}` },
@@ -537,7 +594,7 @@ export function buildSuggestionDecorations(
 
       decorations.push(
         Decoration.node(targetBlock.pos, targetBlock.end, {
-          class: blockClass,
+          class: `${blockClass} ${byClass}`,
           'data-revision-id': rev.revisionId,
         }),
       );
@@ -554,6 +611,7 @@ export function buildSuggestionDecorations(
                 isConflict,
                 rev.explanation,
                 renderSuggestionContent,
+                byClass,
               ),
             { side: 1, key: `eq-block-${rev.revisionId}-${op.opId}` },
           ),

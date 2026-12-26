@@ -14,7 +14,7 @@ import {
   buildTexGraph,
   readProjectConfig,
 } from '../project/index.js';
-import { OLDER_DEFAULT_RENDER_DIR, renderedPdfSuffix } from '../project/layout.js';
+import { BIB_PDFS_DIR, OLDER_DEFAULT_RENDER_DIR, renderedPdfSuffix } from '../project/layout.js';
 import {
   type ProjectRootConfig,
   findRootTexForFile,
@@ -359,6 +359,10 @@ export function resolvePdfDocument(
     if (new Set(sameBytes.map(buildDocument)).size === 1) return fromBuild(sameBytes[0]!);
   }
   if (query.viewDocument) return { document: query.viewDocument, source: 'view' };
+  // A cited paper's PDF is none of this paper's documents, whatever its name.
+  if (query.pdfPath && projectRelativePdf(absRoot, query.pdfPath).startsWith(`${BIB_PDFS_DIR}/`)) {
+    return undefined;
+  }
   const roots = rootsOf(absRoot);
   if (roots.length === 1) return { document: roots[0]!.path, source: 'only_document' };
   const byName = query.pdfPath

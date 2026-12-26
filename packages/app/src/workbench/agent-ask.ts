@@ -175,16 +175,16 @@ export class AskCard {
         diff
           ? h(
               'div',
-              { class: 'agent-diff' },
+              { class: 'agent-diff', tabIndex: -1 },
               diffLines(text).map((line) => h('div', { class: line.kind }, line.text || '\u00a0')),
             )
-          : h('pre', {}, text),
+          : h('pre', { tabIndex: -1 }, text),
       ),
     );
   }
 
   /** Its end stays in sight as it grows. */
   private outputPart(): HTMLElement {
-    return h('div', { class: 'agent-ask-output' }, this.output);
+    return h('div', { class: 'agent-ask-output', tabIndex: -1 }, this.output);
   }
 }

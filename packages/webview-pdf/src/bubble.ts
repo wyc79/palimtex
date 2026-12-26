@@ -75,7 +75,8 @@ export function placeUnfolding(
 /** A suggestion's change as the paper would show it: the old words struck, then the new ones. */
 export function changeWords(change: NonNullable<PdfOverlayPin['change']>): HTMLElement {
   const words = part('div', 'ptx-pdf-change-words', '');
-  drawChange(words, change.deleted ?? '', change.inserted ?? '', 240);
+  const { deleted: removed = '', inserted = '', writers } = change;
+  drawChange(words, { removed, inserted, writers }, 240);
   return words;
 }
 

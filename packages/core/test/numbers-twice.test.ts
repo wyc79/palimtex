@@ -16,14 +16,19 @@ import {
   describeUnplaced,
   getPdfBuildStatus,
   initProject,
+  listFormatChanges,
   listPdfBuilds,
   makeOp,
+  noteRevision,
   projectState,
   proposeRevisions,
   readCurrentState,
   readEvents,
   recoverPdfPublications,
   rejectRevision,
+  rememberEarlierNames,
+  setDisplayName,
+  supersedeRevisions,
   transact,
   updatePdfArchiveSettings,
   verifyChain,
@@ -517,6 +522,16 @@ describe('suggestions with one number, whose words go from the file and come bac
     const actor = { kind: 'system', name: 'vscode-extension' } as const;
     return checkRevisionsAgainstDisk(root, { relPaths: [FILE], actor });
   }
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+  /** The one she wrote on with 0.1. */
+  const onAnnsComputer = () => {
+    process.env[MACHINE_DIR_ENV] = tempDir();
+    rememberEarlierNames(ann.name);
+    setDisplayName(ann.name);
+  };
   const by = (root: string, words: string) =>
     [...readCurrentState(root).revisions.values()].find((rev) => rev.explanation === words)!;
   const statuses = (root: string) =>
@@ -572,6 +587,94 @@ describe('suggestions with one number, whose words go from the file and come bac
         large: 'rejected',
         'One old kettle': 'accepted',
       });
+      expectWhole(root);
+    });
+  }
+
+  for (const mode of ['single', 'per-user'] as const) {
+    it(`a note on the one and a change of the other take the place of their own only (${mode})`, () => {
+      const root = paperWith();
+      now(root, 0, ann).comment('before');
+      const other = branchOf(root);
+      onAnnsComputer();
+      const ids = [suggest(root, 1, 'old kettle', 'pot'), suggest(other, 2, 'small', 'large')];
+      const [one, two] = [root, other].map((dir, at) => asMadeBy01(dir, mode)(ids[at]!));
+      expect(two).toBe(one);
+      join(root, other, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl');
+      const was = [by(root, 'pot').revisionId, by(root, 'large').revisionId];
+
+      clockAt(3);
+      const noted = noteRevision(root, ann, by(root, 'pot').revisionId, 'A shorter word.');
+      expect(statuses(root)).toEqual({
+        pot: 'superseded',
+        large: 'pending',
+        'A shorter word.': 'pending',
+      });
+      clockAt(4);
+      const { sourceOps } = by(root, 'large');
+      const wider = [{ ...sourceOps[0]!, replacement: 'big' }];
+      const { revisions } = supersedeRevisions(root, ann, [was[1]!], {
+        batchName: 'big',
+        revisions: [{ sourceOps: wider, explanation: 'big' }],
+      });
+      const all = {
+        pot: 'superseded',
+        large: 'superseded',
+        'A shorter word.': 'pending',
+        big: 'pending',
+      };
+      // The same on another computer, which has the files only.
+      for (const folder of [root, branchOf(root)]) {
+        expect(statuses(folder)).toEqual(all);
+        expect(by(folder, 'pot').decision?.supersededBy).toEqual([noted.revisionId]);
+        expect(by(folder, 'large').decision?.supersededBy).toEqual([revisions[0]!.revisionId]);
+        expectWhole(folder);
+      }
+    });
+
+    it(`two format changes with one number are accepted each on its own (${mode})`, () => {
+      const root = paperWith();
+      const files = {
+        'main.tex': '\\documentclass[11pt]{article}\n\\usepackage[numbers]{natbib}\n',
+        [FILE]: '\\documentclass[10pt]{report}\n\\usepackage[sort]{cite}\n',
+      };
+      for (const [file, text] of Object.entries(files)) {
+        fs.writeFileSync(path.join(root, file), text);
+      }
+      now(root, 0, ann).comment('before');
+      const other = branchOf(root);
+      const helper = { kind: 'agent', name: 'helper' } as const;
+      const inAnotherFormat = (folder: string, clock: number, file: keyof typeof files) => {
+        clockAt(clock);
+        const text = files[file]!;
+        const made = [/\[\d+pt\]\{\w+\}/, /\[[a-z]+\]/].map((words) => {
+          const { index, 0: old } = words.exec(text)!;
+          const put = old.endsWith('}') ? '{harbour}' : '[authoryear]';
+          return {
+            sourceOps: [makeOp(text, file, index, index + old.length, put, 'replace')],
+            explanation: file,
+          };
+        });
+        return proposeRevisions(folder, helper, { batchName: file, revisions: made }).batch.batchId;
+      };
+      const ids = [inAnotherFormat(root, 1, 'main.tex'), inAnotherFormat(other, 2, FILE)];
+      const [one, two] = [root, other].map((dir, at) => asMadeBy01(dir, mode)(ids[at]!));
+      expect(two).toBe(one);
+      join(root, other, mode === 'single' ? 'events.jsonl' : 'users/agent-helper.jsonl');
+
+      const formats = listFormatChanges(root, readCurrentState(root));
+      expect(formats.map(({ explanation }) => explanation).sort()).toEqual(['main.tex', FILE]);
+      const [mine, theirs] = ['main.tex', FILE].map(
+        (file) => formats.find(({ explanation }) => explanation === file)!.revisionIds,
+      );
+      expect([mine!.length, theirs!.length]).toEqual([2, 2]);
+      clockAt(3);
+      expect(acceptRevisions(root, ann, [mine![0]!]).acceptedRevisionIds.sort()).toEqual(
+        [...mine!].sort(),
+      );
+      const { revisions } = readCurrentState(root);
+      expect(theirs!.map((id) => revisions.get(id)!.status)).toEqual(['pending', 'pending']);
+      expect(fs.readFileSync(path.join(root, FILE), 'utf8')).toBe(files[FILE]);
       expectWhole(root);
     });
   }

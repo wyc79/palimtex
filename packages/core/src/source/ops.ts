@@ -279,6 +279,19 @@ export function rangesOverlap(aFrom: number, aTo: number, bFrom: number, bTo: nu
   return Math.max(aFrom, bFrom) < Math.min(aTo, bTo);
 }
 
+/**
+ * Whether two edits are made on the same words: over each other, one put in inside what the other
+ * changes, or both put in at one point. Edits right beside each other are not.
+ */
+export function isOnSameWords(
+  a: Pick<SourceOp, 'from' | 'to'>,
+  b: Pick<SourceOp, 'from' | 'to'>,
+): boolean {
+  if (a.from === a.to && b.from < a.from && a.from < b.to) return true;
+  if (b.from === b.to && a.from < b.from && b.from < a.to) return true;
+  return rangesOverlap(a.from, a.to, b.from, b.to);
+}
+
 /** Replacement-safety overlap, including insertion points inside either range. */
 export function replacementRangesOverlap(
   aFrom: number,

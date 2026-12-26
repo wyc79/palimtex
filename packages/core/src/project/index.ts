@@ -15,7 +15,7 @@ import { resolveInsideRoot, toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { readPaperText } from '../util/paper-text.js';
 import type { SubmissionProfile } from '../submission/profiles.js';
-import { DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
+import { BIB_PDFS_DIR, DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
 import { historyPresence } from '../events/history-files.js';
 
 export { blankCommentsInText, stripComments, stripCommentsFromText };
@@ -29,13 +29,14 @@ export const LEGACY_RENDER_DIRS: readonly string[] = [
 
 /**
  * Folders a walk over a project never enters: PalimTeX's own store, version control,
- * dependencies, and the legacy render output folders.
+ * dependencies, the cited papers' PDFs, and the legacy render output folders.
  * Whether a walk skips them at the top only or at every depth is the walker's choice.
  */
 export const PROJECT_SKIP_DIRS: ReadonlySet<string> = new Set([
   'palimtex',
   '.git',
   'node_modules',
+  BIB_PDFS_DIR,
   ...LEGACY_RENDER_DIRS,
 ]);
 

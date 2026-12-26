@@ -16,6 +16,7 @@ import {
   type PdfBuildRecord,
   type RenderPdfResult,
   acceptBatch,
+  type Revision,
   acceptRevisions,
   agentRequestPrompt,
   anchorPdfSelectionToSource,
@@ -52,6 +53,7 @@ import {
   untrackedPdfVersionPath,
   verifyProject,
   updateCheckpointSettings,
+  usualName,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
 import { nth } from '../../core/test/support/numbers.js';
@@ -169,7 +171,7 @@ import { ProjectInitializationGate } from '../src/project-initialization.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 import type { SendDestination, SidebarSnapshot } from '../src/sidebar/protocol.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
-import { buildSidebarSnapshot } from '../src/sidebar/model.js';
+import { buildSidebarSnapshot, historyOf } from '../src/sidebar/model.js';
 import { openSidebar } from './support/sidebar-view.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -5985,14 +5987,16 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     const longer = more(typed(dir, 'by shift', 'by shifts'), 'by shift', 'by all shifts');
     rejectRevision(dir, HUMAN, longer, reverted, back);
     // Turned down: the person's own with Reject or its words deleted by hand, the agent's with
-    // Reject, and the agent's by taking its words out of the text, changed first or not.
+    // Reject, and the agent's by taking its words out of the text, changed first or not. Three
+    // agents: one has a single suggestion on the same words (KF D131).
+    const [second, third] = ['second', 'third'].map((name) => ({ ...agent, name }));
     const down = [
       [typed(dir, 'Error rates by shift', 'Error rates'), reverted],
       [typed(dir, 'second layout', 'last layout'), undefined],
       [typed(dir, 'second layout', 'new layout', agent), undefined],
-      [typed(dir, 'second layout', 'next layout', agent), reverted],
+      [typed(dir, 'second layout', 'next layout', second), reverted],
       [
-        more(typed(dir, 'second layout', 'best layout', agent), 'second layout', 'good layout'),
+        more(typed(dir, 'second layout', 'best layout', third), 'second layout', 'good layout'),
         reverted,
       ],
     ] as const;
@@ -6035,7 +6039,12 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
         outcome: 'rejected',
         suggestedBy: { name: agent.name, agent: true },
         decidedBy: { name: HUMAN.name, agent: false },
-        changes: [{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' }],
+        changes: [
+          {
+            ...{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' },
+            writers: { by: expect.objectContaining({ kind: 'agent', name: agent.name }) },
+          },
+        ],
         simple: true,
       }),
       expect.objectContaining({
@@ -6046,6 +6055,57 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
         simple: true,
       }),
     ]);
+  });
+
+  it('a note on a change of one’s own is on its card and in History, and an empty one takes it away (0.2 plan)', async () => {
+    appAgent(true);
+    const { dir, sidebar } = sendable();
+    const cards = () =>
+      buildSidebarSnapshot(dir, { includeVerify: false, me: HUMAN.name }).pendingBatches.flatMap(
+        (batch) => batch.revisions,
+      );
+    const mine = typed(dir, 'second layout', 'last layout');
+    expect(cards()[0]).not.toHaveProperty('note');
+    let asked = 0;
+    const note = (revisionId: string, words: string) => {
+      const requestId = `ui-${(asked += 1)}`;
+      return sidebar.send({ type: 'revision.note', revisionId, note: words, requestId });
+    };
+    await note(mine, 'Bo asked for it.');
+    const [card] = cards();
+    expect(card).toMatchObject({ note: 'Bo asked for it.', check: { state: 'toSend' } });
+    // Its card stays the one that is open, under its new number.
+    expect(sidebar.posted).toContainEqual({
+      type: 'sidebar.reveal',
+      kind: 'revision',
+      id: card!.revisionId,
+    });
+
+    // The Edit box leaves it the person's note, and says one the person writes there is theirs.
+    await sidebar.send({
+      type: 'revision.amend',
+      revisionId: card!.revisionId,
+      replacement: 'latest layout',
+      explanation: 'Bo asked for it.',
+    });
+    expect(cards()[0]).toMatchObject({ note: 'Bo asked for it.' });
+    await note(cards()[0]!.revisionId, '');
+    expect(cards()[0]).not.toHaveProperty('note');
+    await note(cards()[0]!.revisionId, 'As Table 1 has it.');
+    acceptRevisions(dir, HUMAN, [cards()[0]!.revisionId]);
+    const { list } = await historyPage(sidebar, dir);
+    expect(list()[0]).toMatchObject({ outcome: 'accepted', note: 'As Table 1 has it.' });
+
+    // An agent's change has its own reason, and takes no note.
+    const agents = typed(dir, 'Error rates by shift', 'Error rates for each shift', agent);
+    await note(agents, 'Mine now.');
+    expect(cards()[0]).not.toHaveProperty('note');
+    expect(sidebar.posted).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringMatching(/of your own/),
+        requestId: `ui-${asked}`,
+      }),
+    );
   });
 
   it('KF-D118 v12: Revert on the page is the person’s own change, to be checked, and the row says it waits', async () => {
@@ -6376,6 +6436,62 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(saved(dir)).toContain('are in Supplementary Figure S2');
   });
 
+  it('KF-D132 v22: a word typed in Document View in an agent’s suggestion is the person’s on its card and in History', async () => {
+    const dir = project();
+    const [first] = suggest(dir, [['the slowest station', 'the longest walk']]) as [string];
+    const { doc, sidebar } = await open(dir);
+    const loaded = lastPosted(doc.posted, 'document.load') as unknown as { revisions: Revision[] };
+    const agent = loaded.revisions[0]!.writtenBy!.writers[0]!;
+    expect(agent.kind).toBe('agent');
+    const text = saved(dir);
+    const at = text.indexOf('the slowest station');
+    const op = makeOp(text, FINDINGS, at, at + 19, 'the longest daily walk', 'replace');
+    await doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-1',
+      ops: [
+        {
+          action: 'supersede',
+          oldRevisionIds: [first],
+          batchName: 'My edits',
+          revisions: [{ explanation: 'Suggested replace in findings.tex', sourceOps: [op] }],
+        },
+      ],
+    } as never);
+    // Whoever is looking is known by what they wrote: from this on.
+    const { me } = lastPosted(doc.posted, 'state.update') as unknown as { me: EventActor };
+    expect(me).toMatchObject({ kind: 'human', name: usualName() });
+    const words = [
+      { text: 'the longest ', by: agent },
+      { text: 'daily ', by: me },
+      { text: 'walk', by: agent },
+    ];
+    const synced = lastPosted(doc.posted, 'suggest.synced') as unknown as { created: Revision[] };
+    const { revisionId } = synced.created[0]!;
+    expect(synced.created[0]!.writtenBy!.writers).toEqual([agent, me]);
+    const shown = () =>
+      (lastPosted(sidebar.posted, 'sidebar.snapshot') as unknown as { snapshot: SidebarSnapshot })
+        .snapshot;
+    const cards = () => shown().pendingBatches.flatMap((batch) => batch.revisions);
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    expect(cards()[0]).toMatchObject({
+      revisionId,
+      suggestedBy: { name: agent.name, agent: true },
+      editedBy: [{ name: me.name, agent: false }],
+      changes: [{ writers: { by: agent, put: words } }],
+    });
+    await sidebar.send({ type: 'revision.accept', revisionIds: [revisionId] } as never);
+    expect(historyOf(dir, readCurrentState(dir))).toMatchObject([
+      {
+        revisionId,
+        outcome: 'accepted',
+        suggestedBy: { name: agent.name, agent: true },
+        editedBy: [{ name: me.name, agent: false }],
+        changes: [{ writers: { put: words } }],
+      },
+    ]);
+  });
+
   it('KF-D122 v2: an Accept refused says which one it was and why, in plain words', async () => {
     const dir = project();
     const [first] = suggest(dir, [['The second layout', 'Layout two']]) as [string];
@@ -6504,7 +6620,9 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page 
     const events = readEvents(dir).events.length;
     vscodeState.warningAnswers.push('Remove');
     await pdf.send({ type: 'pdf.cleanupArchive' });
-    expect(vscodeState.infos).toContain('PalimTeX removed 1 unused stored version.');
+    expect(vscodeState.infos).toContain(
+      'PalimTeX removed 1 unused stored version. It can be put back for about a month; the space is freed after that.',
+    );
     expect(readEvents(dir).events).toHaveLength(events);
     await vi.waitFor(() =>
       expect(counts().at(-1)).toMatchObject({ keptBuilds: 3, removableOther: '' }),

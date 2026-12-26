@@ -1,5 +1,6 @@
 import { drawChange } from '@palimtex/webview-doc';
 import type { SidebarHistoryItem } from './protocol.js';
+import { editedWords } from './calm-view.js';
 import { timeOf } from './thread-view.js';
 
 /** What the History page's rows do (KF D118). */
@@ -10,6 +11,8 @@ export interface HistoryActions {
   show(item: SidebarHistoryItem): void;
   /** Whether a click on this change is still waiting for the host. */
   waiting(revisionId: string): boolean;
+  /** Long changes in full: something is looked for in them. */
+  whole?: boolean;
 }
 
 /** The day a decision is listed under: Today, Yesterday, else its date. */
@@ -46,7 +49,9 @@ export function historyTitle(item: SidebarHistoryItem, me: string | undefined): 
       : decider.agent
         ? ' by the agent'
         : ` by ${decider.name}`;
-  return `${whose} ${what}, ${item.outcome}${decided}`;
+  // Whoever else had a part in it (KF D132): `The agent’s suggestion, edited by you, accepted`.
+  const edited = editedWords(item.editedBy, me)?.replace(/^E/, ', e') ?? '';
+  return `${whose} ${what}${edited}, ${item.outcome}${decided}`;
 }
 
 /** The row's button: put it back as a change of the person's, or ask the agent to. */
@@ -108,9 +113,10 @@ function historyRow(
   for (const change of item.changes) {
     if (!change.removed && !change.inserted) continue;
     const words = el('div', 'ptx-sb-change');
-    drawChange(words, change.removed, change.inserted, 240);
+    drawChange(words, change, actions.whole ? undefined : 240, me);
     row.append(words);
   }
+  if (item.note) row.append(el('div', 'ptx-history-note', item.note));
   if (item.files.length > 0) {
     const files = `${item.files.length === 1 ? 'File' : 'Files'}: ${item.files.join(', ')}`;
     row.append(el('div', 'ptx-history-files', files));

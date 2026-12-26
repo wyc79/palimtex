@@ -3,6 +3,7 @@
  * wait until the page's scripts have run; the page's messages, saved state, shortcuts,
  * right-clicks and focus come back here through the bootstrap.
  */
+import type { Found } from '../shared/find-words.js';
 import type { KeyPress } from '../shared/keybindings.js';
 import {
   HostMethods,
@@ -12,8 +13,10 @@ import {
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { webviewIndexUrl, webviewOrigin } from '../shared/webview-urls.js';
+import type { FindRequest } from '../webview/find-in-view.js';
 import { native } from './bridge.js';
 import { h } from './dom.js';
+import type { FindTarget } from './find.js';
 
 export interface WebviewFrame {
   id: string;
@@ -39,6 +42,8 @@ export interface WebviewEvents {
     info: { x: number; y: number; hasSelection: boolean; editable: boolean },
   ): void;
   focus(frame: WebviewFrame): void;
+  /** A page does not have the cursor any more. */
+  blur(): void;
   /** The person clicked in it, came to it or left it. */
   movedOn(): void;
 }
@@ -46,8 +51,11 @@ export interface WebviewEvents {
 interface FromFrame {
   __palimtexWebview: true;
   id: string;
-  type: 'post' | 'state' | 'loaded' | 'keydown' | 'contextmenu' | 'focus' | 'findResult';
-  found?: boolean;
+  type: 'post' | 'state' | 'loaded' | 'keydown' | 'contextmenu' | 'focus' | 'found' | 'chosen';
+  /** Of `found` and `chosen` (../webview/find-in-view.ts). */
+  count?: number;
+  at?: number;
+  words?: string;
   message?: unknown;
   state?: unknown;
   focused?: boolean;
@@ -67,7 +75,9 @@ export class WebviewFrames {
   private readonly frames = new Map<string, WebviewFrame>();
   private readonly resizes = new ResizeObserver(() => this.scheduleLayout());
   private layoutPending = false;
-  private readonly finds = new Map<string, (found: boolean) => void>();
+  /** The frame ⌘F looks through, and who hears what it finds. */
+  private finding:
+    { id: string; tell: (found: Found) => void; chosen?: (words: string) => void } | undefined;
   host: RpcEndpoint | undefined;
 
   constructor(
@@ -203,27 +213,28 @@ export class WebviewFrames {
     frame.iframe.contentWindow.postMessage({ __palimtex: true, type: 'focus' }, webviewOrigin(id));
   }
 
-  /** Find text in one webview's page; resolves with whether it found a match. */
-  find(id: string, text: string, backwards: boolean): Promise<boolean> {
-    const frame = this.frames.get(id);
-    if (!frame?.iframe.contentWindow) return Promise.resolve(false);
-    this.finds.get(id)?.(false);
-    return new Promise((resolve) => {
-      this.finds.set(id, resolve);
-      frame.iframe.contentWindow!.postMessage(
-        { __palimtex: true, type: 'find', text, backwards },
-        webviewOrigin(id),
-      );
-    });
-  }
-
-  stopFind(id: string): void {
-    this.frames
-      .get(id)
-      ?.iframe.contentWindow?.postMessage(
-        { __palimtex: true, type: 'findStop' },
-        webviewOrigin(id),
-      );
+  /** ⌘F in one frame: its page finds in itself. */
+  findIn(id: string, tell: (found: Found) => void): FindTarget {
+    this.finding = { id, tell };
+    const ask = (request: FindRequest) =>
+      this.frames
+        .get(id)
+        ?.iframe.contentWindow?.postMessage({ __palimtex: true, ...request }, webviewOrigin(id));
+    let looking = '';
+    return {
+      chosen: () =>
+        new Promise((resolve) => {
+          if (this.finding?.id === id) this.finding.chosen = resolve;
+          ask({ type: 'findChosen' });
+        }),
+      look: (words, go) => ask({ type: 'find', words: (looking = words), go }),
+      step: (backwards) =>
+        ask({ type: 'find', words: looking, step: backwards ? 'previous' : 'next' }),
+      stop: (givesBack) => {
+        if (this.finding?.tell === tell) this.finding = undefined;
+        ask({ type: 'findStop', givesBack });
+      },
+    };
   }
 
   dispose(id: string): void {
@@ -276,14 +287,16 @@ export class WebviewFrames {
       }
       case 'focus':
         if (data.focused) this.events.focus(frame);
+        else this.events.blur();
         this.events.movedOn();
         break;
-      case 'findResult': {
-        const resolve = this.finds.get(frame.id);
-        this.finds.delete(frame.id);
-        resolve?.(data.found ?? false);
+      case 'found':
+        if (this.finding?.id === frame.id)
+          this.finding.tell({ count: data.count ?? 0, at: data.at });
         break;
-      }
+      case 'chosen':
+        if (this.finding?.id === frame.id) this.finding.chosen?.(data.words ?? '');
+        break;
     }
   }
 }

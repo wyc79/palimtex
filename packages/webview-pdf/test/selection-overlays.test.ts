@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { PdfTextItem } from '@palimtex/core/browser';
+import type { PdfTextItem, WrittenWords } from '@palimtex/core/browser';
 import {
   type PdfOverlayPin,
   clampRegionRect,
   computePdfTextRangeFromPoints,
+  evenTints,
   extractSelectedPdfRegion,
   groupOverlaysByPage,
   isPointNearRects,
   makePointAnchorRect,
   mergeLineRects,
   orderLineBoxes,
+  othersWords,
   pdfPtPointToViewportPx,
   pinPreview,
   pdfPtRectToViewportPx,
@@ -122,6 +124,69 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
     const grouped = groupOverlaysByPage(overlays);
     expect(grouped.get(1)).toHaveLength(1);
     expect(grouped.get(2)).toHaveLength(1);
+  });
+
+  it('KF-D131 v11: words two changes are on have one tint: the later one has its own part, and the rest to point at', () => {
+    const line = (x: number, w: number, y = 100) => ({ x, y, w, h: 12 });
+    const change = (rects: ReturnType<typeof line>[], chosen = false) => ({ rects, chosen });
+    const boxesOf = (...changes: ReturnType<typeof change>[]) => {
+      const boxes = evenTints(changes);
+      return changes.map((one) => boxes.get(one)!);
+    };
+    const [first, second] = [change([line(100, 80)]), change([line(140, 100), line(72, 60, 114)])];
+    expect(boxesOf(first, second)).toEqual([
+      [{ rect: line(100, 80) }],
+      [
+        { rect: line(140, 100), under: true },
+        { rect: line(180, 60) },
+        // The next line, though its box touches the one above.
+        { rect: line(72, 60, 114) },
+      ],
+    ]);
+    // One around the other: a part on each side of it.
+    expect(boxesOf(first, change([line(80, 160)]))[1]).toEqual([
+      { rect: line(80, 160), under: true },
+      { rect: line(80, 20) },
+      { rect: line(180, 60) },
+    ]);
+    expect(boxesOf(first, change([line(110, 20)]))[1]).toEqual([
+      { rect: line(110, 20), under: true },
+    ]);
+    // The one whose card is open is lit whole, whichever came first.
+    const open = change([line(140, 100)], true);
+    expect(boxesOf(first, open)).toEqual([
+      [{ rect: line(100, 80), under: true }, { rect: line(100, 40) }],
+      [{ rect: line(140, 100) }],
+    ]);
+  });
+
+  it('KF-D132 v33: finds the words others put in a suggestion, each whole and only where there once', () => {
+    const [claude, ana] = [
+      { kind: 'agent' as const, name: 'claude' },
+      { kind: 'human' as const, name: 'ana' },
+    ];
+    const pin = (inserted: string, put: WrittenWords[]): PdfOverlayPin => ({
+      id: 'REV-001',
+      kind: 'revision',
+      page: 1,
+      rects: [],
+      status: 'pending',
+      label: '',
+      change: { kind: 'insert', inserted, writers: { by: claude, struck: [], put } },
+    });
+    const put = [
+      { text: 'a slow walk', by: claude },
+      { text: 's', by: ana },
+      { text: ' and ', by: claude },
+      { text: 'older', by: claude, takenOutBy: ana },
+      { text: 'dull days', by: ana },
+      { text: ' and ', by: ana },
+      { text: 'nights', by: claude },
+    ];
+    expect(othersWords(pin('a slow walks and dull days and nights', put))).toEqual([
+      { text: 'dull days', by: ana },
+    ]);
+    expect(othersWords({ ...pin('', []), change: { kind: 'delete' } })).toEqual([]);
   });
 
   it("previews a pin on hover: its author and first line, a suggestion's explanation, a highlight", () => {

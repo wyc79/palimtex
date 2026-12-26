@@ -4,7 +4,7 @@
  * its name. The whole number (`C-k7qm-012`) stays with the thing, for agents, the command line and
  * copying; hosts send these words to their pages, and no page makes them itself.
  */
-import type { EventActor, MergedFrom, ProjectedState } from '../events/index.js';
+import type { MergedFrom, ProjectedState } from '../events/index.js';
 import {
   type IdKind,
   idKindOf,
@@ -13,6 +13,7 @@ import {
   isSentenceWithNumber,
 } from '../events/ids.js';
 import { authorOf } from './status.js';
+import { type Writer, batchWriter } from './writers.js';
 import type { Revision } from './types.js';
 
 type State = Pick<
@@ -114,9 +115,11 @@ export class ShownNames {
   }
 
   /** Why it was suggested: an agent's words with what they name as {@link in} has it. */
-  explanation({ batchId, explanation }: Pick<Revision, 'batchId' | 'explanation'>): string {
-    const batch = this.state.batches.get(batchId);
-    const isAgents = batch && (batch.provenance.agentName || authorOf(batch).kind === 'agent');
+  explanation(
+    revision: Pick<Revision, 'batchId' | 'explanation' | 'noteBy' | 'writtenBy'>,
+  ): string {
+    const { explanation, noteBy } = revision;
+    const isAgents = !noteBy && this.beganIt(revision)?.kind === 'agent';
     return isAgents ? this.in(explanation) : this.reason(explanation);
   }
 
@@ -124,13 +127,22 @@ export class ShownNames {
    * What somebody is called: an agent with the person whose computer it was on, where another
    * computer has one of that name, `claude (Ann)`.
    */
-  who({ kind, name, fromComputer }: EventActor): string {
+  who({ kind, name, fromComputer }: Writer): string {
     if (kind !== 'agent' || !fromComputer) return name;
     const { computers } = this.state;
     if (!computers.some(({ key, agents }) => key !== fromComputer && agents.includes(name)))
       return name;
-    const own = computers.find(({ key }) => key === fromComputer);
-    return `${name} (${own?.shown ?? fromComputer})`;
+    return `${name} (${this.personAt(computers.find(({ key }) => key === fromComputer)).join(', ')})`;
+  }
+
+  /** Whose a computer is, for people: `Ann`, and her code while another one has that name. */
+  private personAt(computer: ProjectedState['here']): string[] {
+    const { here } = this.state;
+    const isHere = computer !== undefined && computer.key === here?.key;
+    // Nobody has written there by a name yet.
+    const person =
+      (isHere ? here.shown : computer?.shown) ?? (isHere ? 'this computer' : 'another computer');
+    return apartIn(person).flat();
   }
 
   private work(): Map<string, string> {
@@ -166,27 +178,32 @@ export class ShownNames {
 
   /** `PDF 3`; where another computer has one of that number too, whose it is: `PDF 3 (Ann)`. */
   private counted(id: string, { mergedFrom }: { mergedFrom?: MergedFrom }): Named {
-    const { computers, here } = this.state;
     const code = idNamePartOf(id) ?? '';
-    const own = computers.find(({ codes }) => codes.includes(code));
-    const isHere = own !== undefined && own.key === here?.key;
-    // Nobody has written there by a name yet.
-    const person =
-      (isHere ? here.shown : own?.shown) ?? (isHere ? 'this computer' : 'another computer');
+    const own = this.state.computers.find(({ codes }) => codes.includes(code));
     return {
       ...{ id, name: wordAndNumber(id)!, apart: [] },
-      more: [own ? apartIn(person).flat() : [], folderOf(mergedFrom), code ? [code] : []],
+      more: [own ? this.personAt(own) : [], folderOf(mergedFrom), code ? [code] : []],
     };
   }
 
-  /** Whoever suggested it; one an agent made in a session is the agent's. */
-  suggester({ batchId }: Pick<Revision, 'batchId'>): string {
+  /**
+   * Whoever suggested it, also where another has changed it since; one an agent made in a session
+   * is the agent's.
+   */
+  suggester(of: Pick<Revision, 'batchId' | 'writtenBy'>): string {
+    const writer = this.beganIt(of);
+    return writer ? this.who(writer) : '';
+  }
+
+  private beganIt({ batchId, writtenBy }: Pick<Revision, 'batchId' | 'writtenBy'>) {
     const batch = this.state.batches.get(batchId);
-    if (!batch) return '';
-    const { agentName } = batch.provenance;
-    return this.who(
-      agentName ? { ...authorOf(batch), kind: 'agent', name: agentName } : authorOf(batch),
-    );
+    if (!batch || writtenBy) return writtenBy?.writers[0];
+    const { agentName, author } = batch.provenance;
+    return agentName && agentName !== author
+      ? { kind: 'agent' as const, name: agentName }
+      : agentName
+        ? batchWriter(batch)
+        : authorOf(batch);
   }
 }
 

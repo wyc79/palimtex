@@ -19,6 +19,7 @@ import {
   listNotUtf8Files,
   listProjectRoots,
   makeTodo,
+  noteRevision,
   promoteHighlightToComment,
   readCurrentState,
   ShownNames,
@@ -51,6 +52,7 @@ import {
 } from './review-prompts.js';
 import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { agentAnswered } from './sidebar/calm-list.js';
@@ -66,7 +68,7 @@ import type {
   SidebarPdfNoteMessage,
   SidebarWebviewToHostMessage,
 } from './sidebar/protocol.js';
-import { askForName, mustAskForName, whyNotWritten } from './author-name.js';
+import { askForName, mustAskForName, whyRefused } from './author-name.js';
 import { asShown } from './shown.js';
 
 export interface SidebarHostCallbacks {
@@ -102,6 +104,8 @@ export interface SidebarHostCallbacks {
     /** Which of its changes, by where it starts. */
     from?: number,
   ) => Promise<boolean>;
+  /** A document's Proposed PDF, compiled when there is none as its suggestions are now. */
+  showProposedPdf?: (projectRoot: string, document: string) => Promise<void>;
   /** The notes of the reader-mode PDF in front (listed as their own group), if any. */
   readPdfNotes?: () => { fileName: string; comments: readonly Comment[] } | undefined;
   /** An action on one of those notes: saved into that PDF, not the review log. */
@@ -148,8 +152,9 @@ const WRITES: ReadonlySet<SidebarWebviewToHostMessage['type']> = new Set([
   ...(['comment.reopen', 'comment.supersede', 'comment.delete', 'comment.makeTodo'] as const),
   ...(['comment.chooseAnchor', 'todo.add', 'bulk', 'round.start', 'round.complete'] as const),
   ...(['revision.accept', 'revision.reject', 'revision.rejectAndInstruct'] as const),
-  ...(['revision.close', 'revision.amend', 'batch.accept', 'history.restore'] as const),
-  ...(['agent.takeBack', 'agent.send', 'agent.answer', 'pdf.importAnnotations'] as const),
+  ...(['revision.close', 'revision.amend', 'revision.note', 'batch.accept'] as const),
+  ...(['history.restore', 'agent.takeBack', 'agent.send', 'agent.answer'] as const),
+  ...(['pdf.importAnnotations'] as const),
 ]);
 
 /**
@@ -213,7 +218,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-sidebar.css'),
     );
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
@@ -313,6 +318,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       if (this.litBy.has(page)) this.light(page, projectRoot, []);
     });
     panel.webview.html = this.buildHtml(panel.webview, page);
+    keepColors(panel);
     await this.render(projectRoot);
   }
 
@@ -837,8 +843,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.onStateMutated(root);
           break;
         case 'revision.amend': {
-          const [op, ...more] =
-            readCurrentState(root).revisions.get(msg.revisionId)?.sourceOps ?? [];
+          const { sourceOps: [op, ...more] = [], explanation } =
+            readCurrentState(root).revisions.get(msg.revisionId) ?? {};
           if (!op || more.length > 0) {
             throw new Error(
               `${msg.revisionId} cannot be edited here: it does not make exactly one change.`,
@@ -846,11 +852,26 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           }
           amendPendingRevision(root, actor, msg.revisionId, {
             sourceOps: [{ ...op, replacement: msg.replacement }],
-            ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
+            // What the person wrote in its place is theirs, as a note is.
+            ...(msg.explanation !== undefined && msg.explanation !== explanation
+              ? { explanation: msg.explanation, isNote: true }
+              : {}),
             reason: 'Amended pending proposal in the review sidebar',
           });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'revision.note': {
+          const { revisionId } = noteRevision(root, actor, msg.revisionId, msg.note);
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          // It has a new number: its card stays the one that is open.
+          void webview.postMessage({
+            type: 'sidebar.reveal',
+            kind: 'revision',
+            id: revisionId,
+          } satisfies SidebarHostToWebviewMessage);
           break;
         }
         case 'batch.accept':
@@ -885,6 +906,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         case 'number.copy':
           await vscode.env.clipboard.writeText(msg.id);
+          break;
+        case 'pdf.showProposed':
+          await this.callbacks.showProposedPdf?.(root, path.posix.normalize(msg.document));
           break;
         case 'jump.source':
           await this.callbacks.jumpToSourceOffset(
@@ -970,7 +994,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
-      fail(whyNotWritten(err), root);
+      fail(whyRefused(err), root);
     }
   }
 
@@ -1000,5 +1024,6 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     });
 
     webviewView.webview.html = this.buildHtml(webviewView.webview);
+    keepColors(webviewView);
   }
 }

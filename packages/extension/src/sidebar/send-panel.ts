@@ -1,3 +1,4 @@
+import { formatWords } from './format-card.js';
 import type {
   SendDestination,
   SidebarRevisionItem,
@@ -122,6 +123,7 @@ export function chosenChecks(snapshot: SidebarSnapshot, panel: SendPanelState): 
 
 /** A change in a few words: what it puts in, or what it takes out. */
 function changeWords(rev: SidebarRevisionItem): string {
+  if (rev.format) return formatWords(rev.format);
   const [change] = rev.changes;
   if (!change) return rev.explanation;
   if (!change.inserted) return `Delete “${excerpt(change.removed, 60)}”`;
@@ -277,7 +279,17 @@ export function renderSendPanel(
       'Your changes, to be checked',
       'change',
       changes.map((rev) => checkKey(rev.revisionId)),
-      changes.map((rev) => tickRow(checkKey(rev.revisionId), changeWords(rev))),
+      changes.map((rev) => {
+        const row = tickRow(checkKey(rev.revisionId), changeWords(rev));
+        if (rev.note) {
+          // What it is for goes with it.
+          const note = document.createElement('span');
+          note.className = 'ptx-sb-send-about';
+          note.textContent = excerpt(rev.note, 120);
+          row.lastElementChild!.append(note);
+        }
+        return row;
+      }),
       'ptx-sb-send-checks',
     );
     // To-dos apart: Review does not list them, so here a person sees which would go.
