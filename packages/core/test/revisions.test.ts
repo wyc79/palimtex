@@ -555,7 +555,7 @@ describe('a conflicting suggestion whose words are back in its file is pending a
     expect(events.slice(-2)).toEqual(['revision.conflicted', 'revision.reactivated']);
     save(pasted);
     expect(eventsOf(dir)).toEqual(events);
-    expect(verifyChain(readEvents(dir).events)).toMatchObject({ ok: true });
+    expect(verifyChain(readEvents(dir))).toEqual({ ok: true });
     expect(acceptRevisions(dir, person, [id]).acceptedRevisionIds).toEqual([id]);
     expect(fs.readFileSync(path.join(dir, rel), 'utf8')).toBe(pasted.replace('slow', 'red'));
   });
