@@ -749,7 +749,8 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
       entries: file.entries.map((entry) => ({ ...entry, prevHash: '' })),
     }));
     const verified = new Set(relinked.flatMap(({ entries }) => entries.map(({ hash }) => hash)));
-    const check = checkHistory(outer.root, { ...log, files: relinked }, { verified });
+    const events = relinked.flatMap(({ entries }) => entries);
+    const check = checkHistory(outer.root, { ...log, files: relinked, events }, { verified });
     expect(check.problems).toEqual([{ path: '', why: 'entries are missing' }]);
   });
 });
