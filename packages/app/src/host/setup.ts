@@ -34,6 +34,7 @@ import {
   type WhoseText,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { SIDE_TABS_SETTING, sideTabRows, sideTabs } from '../shared/side-tabs.js';
 import { movePlace } from '../shared/text-edits.js';
 import { PaperReader, folderReader, listedDocuments } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
@@ -50,7 +51,14 @@ import { routeQuickInputEvent } from './vscode/quick-input.js';
 import { setRuntime } from './vscode/runtime.js';
 import { TerminalService } from './vscode/terminals.js';
 import { withoutMark } from './vscode/text-file.js';
-import { ExtensionMode, Uri, ViewColumn, uriFromDto, uriToDto } from './vscode/types.js';
+import {
+  ConfigurationTarget,
+  ExtensionMode,
+  Uri,
+  ViewColumn,
+  uriFromDto,
+  uriToDto,
+} from './vscode/types.js';
 import { WebviewService } from './vscode/webviews.js';
 
 export interface HostSetup {
@@ -108,6 +116,18 @@ export function setUpHost(
   services.commands.registerBuiltin('palimtex.app.texMissing', () =>
     texMissing(process.env, currentPlatform()),
   );
+  // The right side's tabs: the Settings page asks for them, and it and a right click on them set
+  // them. They are the person's, never a project's; every open window hears of a change.
+  const { configuration } = services;
+  const savedTabs = () => configuration.inspect(SIDE_TABS_SETTING).globalValue;
+  services.commands.registerBuiltin('palimtex.app.sideTabs', () => sideTabRows(savedTabs()));
+  services.commands.registerBuiltin('palimtex.app.setSideTabs', (tabs) =>
+    configuration.update(SIDE_TABS_SETTING, sideTabs(tabs), ConfigurationTarget.Global),
+  );
+  configuration.onDidChange.event((event) => {
+    if (event.affectsConfiguration(SIDE_TABS_SETTING))
+      workbench.notify(WorkbenchMethods.sideTabs, sideTabs(savedTabs()));
+  });
   return { services, api, contributions, manifest };
 }
 

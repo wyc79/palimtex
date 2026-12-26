@@ -86,14 +86,19 @@ function paperSource(title: string): string {
   ].join('\n');
 }
 
-/** How a paper's history is kept (`palimtex.historyMode` in the app's settings file). */
-export function historyModeSetting(settingsFile: string): HistoryMode {
+/** One of the person's settings, as the app's settings file has it. */
+export function savedSetting(settingsFile: string, key: string): unknown {
   try {
     const settings = parse(fs.readFileSync(settingsFile, 'utf8')) as Record<string, unknown> | null;
-    return settings?.['palimtex.historyMode'] === 'single' ? 'single' : 'per-user';
+    return settings?.[key];
   } catch {
-    return 'per-user'; // no settings of their own yet
+    return undefined; // no settings of their own yet
   }
+}
+
+/** How a paper's history is kept (`palimtex.historyMode` in the app's settings file). */
+export function historyModeSetting(settingsFile: string): HistoryMode {
+  return savedSetting(settingsFile, 'palimtex.historyMode') === 'single' ? 'single' : 'per-user';
 }
 
 function folderProblem(error: unknown, parent: string, name: string): Error {

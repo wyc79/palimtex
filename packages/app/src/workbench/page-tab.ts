@@ -1,7 +1,7 @@
 /**
  * A right panel tab that shows one of the extension's pages (a webview panel): Threads, the
- * Review Threads page (KF D55), and History, what was accepted or rejected (KF D118). The page
- * is drawn in the right panel instead of over the document, unless the person moved it to the
+ * Review Threads page (KF D55), History, what was accepted or rejected (KF D118), and To-dos. The
+ * page is drawn in the right panel instead of over the document, unless the person moved it to the
  * center; where it was last put is kept. Moving it changes only where its frame is drawn, so the
  * page keeps its filters and scroll.
  */
@@ -9,7 +9,7 @@ import { HostMethods, type WebviewCreateParams } from '../shared/protocol.js';
 import type { CommandService } from './commands.js';
 import { h } from './dom.js';
 import type { SidePage } from './side-panel.js';
-import { HISTORY_COMMAND, THREADS_COMMAND } from './title-actions.js';
+import { HISTORY_COMMAND, THREADS_COMMAND, TODOS_COMMAND } from './title-actions.js';
 import type { WebviewFrames } from './webviews.js';
 
 /** Which page a tab shows: its view type, the command that opens it, its name, where it is kept. */
@@ -17,7 +17,8 @@ export interface PageTabKind {
   viewType: string;
   command: string;
   name: string;
-  whereKey: string;
+  /** None: it stays in the right panel. */
+  whereKey?: string;
 }
 
 export const THREADS_TAB: PageTabKind = {
@@ -32,6 +33,13 @@ export const HISTORY_TAB: PageTabKind = {
   command: HISTORY_COMMAND,
   name: 'History',
   whereKey: 'palimtex.historyWhere',
+};
+
+/** A list to tick off beside the paper, so never over it. */
+export const TODOS_TAB: PageTabKind = {
+  viewType: 'palimtex.todos',
+  command: TODOS_COMMAND,
+  name: 'To-dos',
 };
 
 export type PagePlace = 'side' | 'editor';
@@ -88,16 +96,19 @@ export class PageTab implements SidePage {
   }
 
   where(): PagePlace {
+    const { whereKey } = this.kind;
     try {
-      return pagePlace(localStorage.getItem(this.kind.whereKey));
+      return pagePlace(whereKey && localStorage.getItem(whereKey));
     } catch {
       return 'side';
     }
   }
 
   private setWhere(place: PagePlace): void {
+    const { whereKey } = this.kind;
+    if (!whereKey) return;
     try {
-      localStorage.setItem(this.kind.whereKey, place);
+      localStorage.setItem(whereKey, place);
     } catch {
       // not kept
     }
@@ -185,7 +196,7 @@ export class PageTab implements SidePage {
 
   private render(): void {
     const id = this.pageId;
-    this.actions.classList.toggle('hidden', !this.here);
+    this.actions.classList.toggle('hidden', !this.here || !this.kind.whereKey);
     if (id && this.here) {
       this.frames.place(id, this.pane, this.shown);
       this.commands.host?.notify(HostMethods.webviewViewState, {

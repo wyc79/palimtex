@@ -21,7 +21,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.openSettings: open the Settings page (gear on the sidebar title, after Send to Agent… and Review Threads; at its Agent section with `agent` as its argument, D128)
 - palimtex.openSettingsHere: PalimTeX Settings… in both views' right-click menus (not in the palette)
 - palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
-- palimtex.showTodos: show the sidebar's To-dos filter
+- palimtex.showTodos: show the sidebar's To-dos filter (the desktop app shows its To-dos tab instead)
 - palimtex.addCheckpoint: Add Checkpoint… (palette): a name and an optional note, then every document's text, figures and PDF; palimtex.addCheckpointHere: the same in both views' right-click menus, for the view's project (not in the palette; left out for a PDF PalimTeX did not build, context key `palimtex.pdfReaderMode`)
 - palimtex.sendToAgent: Send to Agent… (the sidebar's, PDF View's and Document View's title bars, the palette): the sidebar's list of comments and replies no agent has had, for the whole project or the document in front, then one request and the agent started (KF D31)
 - palimtex.openReviewThreads: Review Threads (the sidebar's title bar, the palette): every comment thread of the project on one page in the editor area, with filters

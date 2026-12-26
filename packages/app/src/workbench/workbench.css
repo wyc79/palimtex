@@ -1280,7 +1280,7 @@ select {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The right panel: Review, Agent, Threads, History, Terminal, Output in tabs (KF D55, D118) */
+/* The right panel: Review, Agent, To-dos, History, Terminal and others in tabs (KF D55, D118) */
 
 .side-panel {
   flex: 1;

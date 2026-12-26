@@ -393,6 +393,7 @@ export {
 export {
   anchorFromLineRange,
   carryAnchor,
+  createDocumentAnchor,
   createPdfAnchor,
   createPdfOnlyAnchor,
   anchorSpan,

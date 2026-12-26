@@ -19,6 +19,13 @@ import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import { savedSetting } from '../src/main/new-paper.js';
+import {
+  SIDE_TABS_SETTING,
+  sideTabRows,
+  sideTabs,
+  type SideTabRow,
+} from '../src/shared/side-tabs.js';
 import {
   HostMethods,
   MainMethods,
@@ -643,6 +650,109 @@ describe('the extension on the app layer', () => {
       process.env.PATH = before;
     }
   });
+
+  it('the To-dos tab’s page takes a to-do typed there, and a to-do’s mark in the paper brings it up', async () => {
+    // The Review list as the app draws it says it lists by the paper's sections.
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id: review } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    const ready = { type: 'sidebar.ready', sections: true };
+    workbench.notify(HostMethods.webviewMessage, { id: review, message: ready });
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === review && (p.message as { type: string }).type === 'sidebar.snapshot',
+    );
+    await services.commands.execute('palimtex.openTodos');
+    const page = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.todos',
+    );
+    const id = page.id as string;
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'todo.add', body: 'Ask for the raw timings.', requestId: 'ui-1' },
+    });
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === id && (p.message as { type: string }).type === 'sidebar.done',
+    );
+    const todo = [...readCurrentState(folder).comments.values()].find(
+      (comment) => comment.body === 'Ask for the raw timings.',
+    )!;
+    expect(todo).toMatchObject({ annotationKind: 'todo', status: 'open' });
+
+    // Clicked in Document View: the page comes up, and the paper keeps the focus.
+    const view = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.documentView',
+    );
+    workbench.notify(HostMethods.webviewMessage, {
+      id: view.id,
+      message: { type: 'sidebar.revealCard', kind: 'comment', id: todo.commentId },
+    });
+    const revealed = await waitForNote(WorkbenchMethods.webviewReveal, (p) => p.id === id);
+    expect(revealed.preserveFocus).toBe(true);
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) =>
+        p.id === id &&
+        (p.message as { type: string; id?: string }).type === 'sidebar.reveal' &&
+        (p.message as { id?: string }).id === todo.commentId,
+    );
+  }, 30_000);
+
+  it('the right side’s tabs are chosen on the Settings page, kept with the person’s settings and told to the window', async () => {
+    await services.commands.execute('palimtex.openSettings');
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.settings',
+    );
+    const id = created.id as string;
+    const listed = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => (n.params.message as { state?: { sideTabs?: SideTabRow[] } }).state?.sideTabs)
+        .filter((tabs) => tabs !== undefined)
+        .at(-1);
+    const told = () => notes.filter((n) => n.method === WorkbenchMethods.sideTabs);
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'settings.ready' } });
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
+
+    const chosen = sideTabs([
+      { id: 'todos', on: true },
+      { id: 'review', on: true },
+      { id: 'terminal', on: false },
+    ]);
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'settings.sideTabs', tabs: chosen },
+    });
+    await vi.waitFor(() => expect(told().at(-1)?.params).toEqual(chosen));
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(chosen)));
+    const file = path.join(init.userDataPath, 'settings.json');
+    expect(sideTabs(savedSetting(file, SIDE_TABS_SETTING))).toEqual(chosen);
+
+    // A right click on the tabs: the open Settings page follows. A paper has no say in it.
+    const project = path.join(folder, '.vscode', 'settings.json');
+    fs.mkdirSync(path.dirname(project), { recursive: true });
+    fs.writeFileSync(
+      project,
+      JSON.stringify({ [SIDE_TABS_SETTING]: [{ id: 'agent', on: false }] }),
+    );
+    const inPaper = () => services.configuration.inspect(SIDE_TABS_SETTING).workspaceValue;
+    // Read once the system says the file changed, which a busy computer says late.
+    await vi.waitFor(() => expect(inPaper()).toBeDefined(), 10_000);
+    await workbench.request(HostMethods.executeCommand, {
+      id: 'palimtex.app.setSideTabs',
+      args: [sideTabs(undefined)],
+    });
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
+    expect(told().at(-1)?.params).toEqual(sideTabs(undefined));
+    fs.rmSync(project);
+    await vi.waitFor(() => expect(inPaper()).toBeUndefined(), 10_000);
+  }, 30_000);
 
   it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
     await services.commands.execute('palimtex.openSettings');

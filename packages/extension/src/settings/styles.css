@@ -162,6 +162,18 @@ code {
   min-width: 150px;
 }
 
+.ptx-row.ptx-side-tab {
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.ptx-side-tab label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 110px;
+}
+
 .ptx-stats {
   color: var(--vscode-descriptionForeground, #6b7280);
 }

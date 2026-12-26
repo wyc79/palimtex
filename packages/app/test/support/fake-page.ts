@@ -1,6 +1,6 @@
 /**
- * Enough of a page to run the left side (`PaperPanel`) and the quick input's boxes without a
- * browser: elements, the few
+ * Enough of a page to run the left side (`PaperPanel`), the quick input's boxes and the right side's
+ * tabs (`SidePanel`) without a browser: elements, the few
  * selectors it asks for (any other throws), and how its two lists scroll, as Chrome does it: a
  * hidden list reads 0, ignores what is written and keeps its place; a list grown shorter than its
  * place is scrolled back, and stays there when it grows again.
@@ -62,6 +62,12 @@ export class FakeElement {
 
   click(): void {
     this.dispatch('click');
+  }
+
+  /** A right click on `target`, in this or this itself, as this hears of it. */
+  rightClick(target: FakeElement = this): void {
+    const event = { target, clientX: 10, clientY: 20, preventDefault: () => undefined };
+    for (const listener of this.listeners.get('contextmenu') ?? []) listener(event);
   }
 
   append(...children: (FakeElement | string)[]): void {

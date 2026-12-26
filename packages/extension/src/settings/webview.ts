@@ -6,6 +6,7 @@ import type {
   PdfHistoryChoice,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsSideTab,
   SettingsState,
   SettingsWebviewToHostMessage,
   SubmissionProfile,
@@ -693,6 +694,53 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return section;
   };
 
+  /** Layout: the tabs of the desktop app's right side, which and in which order (the app only). */
+  const layoutSection = (tabs: SettingsSideTab[]): HTMLElement => {
+    const save = (next: SettingsSideTab[]) =>
+      send({ type: 'settings.sideTabs', tabs: next.map(({ id, on }) => ({ id, on })) });
+    const row = (tab: SettingsSideTab, index: number): HTMLElement => {
+      const box = el('input', { type: 'checkbox', checked: tab.on, disabled: tab.always === true });
+      box.addEventListener('change', () =>
+        save(tabs.map((other) => (other === tab ? { ...tab, on: box.checked } : other))),
+      );
+      const move = (label: string, by: -1 | 1) => {
+        const button = el('button', { type: 'button', textContent: label });
+        button.setAttribute('aria-label', `${label}: ${tab.label}`);
+        button.dataset.move = `${tab.id}:${by}`;
+        button.disabled = tabs[index + by] === undefined;
+        button.addEventListener('click', () => {
+          const next = tabs.filter((other) => other !== tab);
+          next.splice(index + by, 0, tab);
+          save(next);
+        });
+        return button;
+      };
+      return el(
+        'div',
+        { className: 'ptx-row ptx-side-tab' },
+        el('label', {}, box, tab.label),
+        move('Up', -1),
+        move('Down', 1),
+        ...(tab.always
+          ? [el('span', { className: 'ptx-stats', textContent: 'Always shown' })]
+          : []),
+      );
+    };
+    return el(
+      'section',
+      {},
+      el('h2', { textContent: 'Layout' }),
+      el('p', { className: 'ptx-hint', textContent: 'The same for every paper you open.' }),
+      el('h3', { textContent: 'Tabs on the Right Side' }),
+      el('p', {
+        className: 'ptx-hint',
+        textContent:
+          'Which tabs there are; the top one is on the left. One that is off still comes up when something needs it, such as Terminal when you send there, until the window closes. A right click on the tabs offers the same.',
+      }),
+      ...tabs.map(row),
+    );
+  };
+
   /** TeX is missing, so PDFs cannot be rendered, with where to get it (the app only, KF D119). */
   const texNotice = (tex: NonNullable<SettingsState['tex']>): HTMLElement => {
     const download = el('button', { type: 'button', textContent: `Download ${tex.name}` });
@@ -710,6 +758,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   };
 
   const render = (state: SettingsState) => {
+    // Up or Down pressed again goes on with the same tab.
+    const moving = (document.activeElement as HTMLElement | null)?.dataset.move;
     mountEl.replaceChildren(
       el('h1', { textContent: `PalimTeX Settings · ${state.projectName}` }),
       ...(state.tex ? [texNotice(state.tex)] : []),
@@ -735,7 +785,11 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       ),
       agentSection(state),
       userSection(state),
+      ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
+    if (moving) {
+      mountEl.querySelector<HTMLElement>(`[data-move="${CSS.escape(moving)}"]`)?.focus();
+    }
   };
 
   window.addEventListener('message', (event: MessageEvent) => {

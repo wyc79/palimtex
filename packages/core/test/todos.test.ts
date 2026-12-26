@@ -12,7 +12,9 @@ import {
   ReviewError,
   acceptRevisions,
   captureSession,
+  checkRevisionsAgainstDisk,
   createComment,
+  describeAnchorLocation,
   findAddedNoteMarkers,
   getSessionStatus,
   initProject,
@@ -21,12 +23,14 @@ import {
   isOpenTodo,
   makeOp,
   makeTodo,
+  placeComments,
   proposeRevisions,
   readCurrentState,
   readEvents,
   rebaseAnchor,
   reopenComment,
   resolveComment,
+  selectCommentsForPdf,
   startSession,
   suggestedTodoTypeOf,
   todoTypeLabel,
@@ -121,6 +125,44 @@ describe('to-dos are comments people create and mark done', () => {
     expect(moved.current.from).toBe(span.from - 'Collaborative'.length + 'Shared'.length);
     expect(read(dir, INTRO).slice(moved.current.from!, moved.current.to!)).toBe(
       '99.4\\% round-trip fidelity',
+    );
+  });
+
+  it('a to-do about the paper as a whole is on its document, on no words of it, and stays there', () => {
+    const dir = copyBasicPaper();
+    const todo = createComment(dir, human, {
+      body: 'Ask for the raw timings.',
+      annotationKind: 'todo',
+      anchor: { kind: 'document', relPath: 'main.tex' },
+    });
+    expect(isOpenTodo(todo)).toBe(true);
+    expect(describeAnchorLocation(todo.anchor)).toEqual({
+      reliability: 'exact',
+      confidence: 1,
+      source: { relPath: 'main.tex' },
+    });
+    // Listed with its document's comments, as the PDF View and the sidebar ask for them.
+    expect(selectCommentsForPdf(dir, [todo], { document: 'main.tex' }).shown).toEqual([todo]);
+
+    // No words to lose or follow, however its file changes.
+    fs.writeFileSync(path.join(dir, 'main.tex'), `% new\n${read(dir, 'main.tex')}`);
+    const stored = readCurrentState(dir).comments.get(todo.commentId)!;
+    expect(placeComments(dir, [stored])).toEqual([stored]);
+    expect(rebaseAnchor(stored.anchor, read(dir, 'main.tex'))).toEqual(stored.anchor);
+    checkRevisionsAgainstDisk(dir, { actor: human });
+    expect(readCurrentState(dir).comments.get(todo.commentId)!.anchor).toEqual(stored.anchor);
+
+    resolveComment(dir, human, todo.commentId);
+    expect(isDoneTodo(readCurrentState(dir).comments.get(todo.commentId)!)).toBe(true);
+
+    expectReviewError(
+      () =>
+        createComment(dir, human, {
+          body: 'About nothing here.',
+          annotationKind: 'todo',
+          anchor: { kind: 'document', relPath: 'gone.tex' },
+        }),
+      'FILE_NOT_FOUND',
     );
   });
 

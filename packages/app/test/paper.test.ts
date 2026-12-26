@@ -92,6 +92,12 @@ describe('the paper on the left side', () => {
       anchor: at(folder, 'sections/results.tex', '\\section'),
     });
     resolveComment(folder, HUMAN, done.commentId);
+    // A to-do about the paper as a whole is in none of its sections.
+    createComment(folder, HUMAN, {
+      body: 'Ask for the raw timings.',
+      annotationKind: 'todo',
+      anchor: { kind: 'document', relPath: 'main.tex' },
+    });
     const source = fs.readFileSync(path.join(folder, 'sections', 'introduction.tex'), 'utf8');
     const word = source.indexOf('Collaborative');
     proposeRevisions(folder, HUMAN, {

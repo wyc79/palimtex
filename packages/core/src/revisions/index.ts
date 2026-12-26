@@ -5,6 +5,7 @@ import {
   carryAnchor,
   followAnchor,
   type TextStep,
+  createDocumentAnchor,
   createPdfAnchor,
   createPdfOnlyAnchor,
   createSourceAnchor,
@@ -321,7 +322,8 @@ export interface CreateCommentInput {
   /** An agent suggesting this comment become a to-do (`verify`, `evidence` or `write`). */
   suggestedTodoType?: string;
   roundId?: string;
-  anchor: CreateCommentAnchorInput;
+  /** What it is on; `document`: a document as a whole, no passage of it. */
+  anchor: CreateCommentAnchorInput | { kind: 'document'; relPath: string };
   supersedesCommentIds?: string[];
   /** The accepted suggestions, and the comments they answered, that it takes further (KF D86). */
   follows?: Comment['follows'];
@@ -374,6 +376,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
     input.anchor.kind === undefined ||
     input.anchor.kind === 'source_range' ||
     input.anchor.kind === 'source_block' ||
+    input.anchor.kind === 'document' ||
     input.anchor.kind === 'pdf_region'
   ) {
     const absFile = resolveInsideRoot(root, input.anchor.relPath);
@@ -430,6 +433,8 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
           to: input.anchor.to,
           sectionId: input.anchor.sectionId,
         });
+      } else if (input.anchor.kind === 'document') {
+        anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
       } else {
         anchor = createSourceAnchor(
           anchorId,

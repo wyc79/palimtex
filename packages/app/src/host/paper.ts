@@ -186,9 +186,10 @@ export interface ReviewMark {
 function reviewMarks(state: ProjectedState): Map<string, ReviewMark[]> {
   const marks = new Map<string, ReviewMark[]>();
   const add = (relPath: string | undefined, kind: ReviewMark['kind'], at: number | undefined) => {
-    if (!relPath) return;
+    // On no words of a file: on a PDF's page, or about the paper as a whole.
+    if (!relPath || at === undefined) return;
     const list = marks.get(relPath) ?? [];
-    list.push({ kind, at: at ?? 0 });
+    list.push({ kind, at });
     marks.set(relPath, list);
   };
   for (const comment of state.comments.values()) {

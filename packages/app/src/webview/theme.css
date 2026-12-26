@@ -2271,6 +2271,7 @@ body
   :is(
     .ptx-sb-inline-editor textarea,
     .ptx-sb-search,
+    .ptx-todo-add input,
     .ptx-sb-amend-explanation,
     .ptx-doc-snippet-editor,
     .ptx-sb-send-note textarea
@@ -2302,7 +2303,7 @@ body .ptx-sb-send button.primary {
   color: var(--page);
 }
 
-/* Send to Agent's groups (KF D117): the person's changes, then the comments; All and None at the end of each heading. */
+/* Send to Agent's groups (KF D117): the person's changes, the comments, then the to-dos; All and None at the end of each heading. */
 body .ptx-sb-send-group {
   display: flex;
   flex-direction: column;
@@ -2380,6 +2381,17 @@ body .ptx-sb-pdf-notes {
 
 body .ptx-threads-page {
   background: transparent;
+}
+
+/* To-dos: a to-do typed over the list, in line with its cards. */
+body .ptx-todo-add {
+  align-items: center;
+  padding: 8px 12px;
+}
+
+body .ptx-todo-add input {
+  min-width: 0;
+  height: 32px;
 }
 
 /* History (KF D118): what was accepted or rejected, under its day; Revert or Bring back. */

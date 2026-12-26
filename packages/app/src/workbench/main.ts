@@ -34,6 +34,7 @@ import {
   type WebviewOptionsDto,
 } from '../shared/protocol.js';
 import type { AgentItem, AgentStateDto } from '../shared/agent.js';
+import type { SideTabChoice } from '../shared/side-tabs.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { whenHolds, type ContextValue } from '../shared/when.js';
 import { AgentView } from './agent-view.js';
@@ -55,7 +56,7 @@ import { ReviewView } from './review-view.js';
 import { FilesBeingSaved, HeldWindow, askCloseAnyway, askWhoseText } from './saving.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
-import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
+import { HISTORY_TAB, PageTab, THREADS_TAB, TODOS_TAB } from './page-tab.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
@@ -227,16 +228,19 @@ async function start(): Promise<void> {
   });
   layout.centerTitle.append(openWith.element);
 
-  // The right panel: Review, Agent, Threads, History, Terminal and Output in tabs (KF D55, D60,
-  // D118).
+  // The right panel: Review, Agent, To-dos, History, Terminal, Threads and Output in tabs (KF D55,
+  // D60, D118).
   const side = new SidePanel(
     layout.auxbar,
     {
       isVisible: () => layout.isVisible('auxbar'),
       setVisible: (visible) => layout.setVisible('auxbar', visible),
       setMinWidth: (width) => layout.setAuxbarMin(width),
+      popupMenu: native.popupMenu,
+      saveTabs: (tabs) => void commands.run('palimtex.app.setSideTabs', tabs),
     },
     `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
+    info.sideTabs,
   );
   const review = new ReviewView(frames, commands, context);
   const pageDeps = {
@@ -245,8 +249,9 @@ async function start(): Promise<void> {
     revealEditor: (id: string) => editors.reveal(id, undefined, false),
     inEditor: (id: string) => editors.view(id) !== undefined,
   };
-  /** The tabs that show one of the extension's pages: Threads and History. */
+  /** The tabs that show one of the extension's pages: To-dos, Threads and History. */
   const pageTabs = [
+    ['todos', new PageTab(frames, commands, pageDeps, TODOS_TAB)],
     ['threads', new PageTab(frames, commands, pageDeps, THREADS_TAB)],
     ['history', new PageTab(frames, commands, pageDeps, HISTORY_TAB)],
   ] as const;
@@ -840,6 +845,8 @@ async function start(): Promise<void> {
       host?.notify(HostMethods.terminalNew, {});
     },
     'workbench.action.terminal.toggleTerminal': () => side.toggleTab('terminal'),
+    // VS Code's Show To-dos is a filter of the sidebar; here they have a tab.
+    'palimtex.showTodos': () => side.select('todos', true),
     'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
     'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
     'palimtex.app.newAgentSession': () => {
@@ -1065,6 +1072,7 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.contextSet, (p: { key: string; value: ContextValue }) =>
       context.set(p.key, p.value),
     );
+    rpc.on(WorkbenchMethods.sideTabs, (tabs: SideTabChoice[]) => side.setTabs(tabs));
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
     rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
       agent.setItem(p.conversation, p.item),

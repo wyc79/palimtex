@@ -269,7 +269,8 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     anchorStatus: c.anchor.current.status,
     confidence: c.anchor.current.confidence,
     candidateCount: c.anchor.current.candidateCount,
-    ...anchorBadge(c.anchor.current),
+    // One about the paper as a whole is on no words.
+    ...(from === undefined && page === undefined ? {} : anchorBadge(c.anchor.current)),
     ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
     author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,

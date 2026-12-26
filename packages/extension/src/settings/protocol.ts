@@ -57,6 +57,15 @@ export interface SettingsArchiveCounts {
   keptFor?: string;
 }
 
+/** A tab of the desktop app's right side. */
+export interface SettingsSideTab {
+  id: string;
+  label: string;
+  on: boolean;
+  /** Cannot be turned off (Review). */
+  always?: true;
+}
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -114,6 +123,8 @@ export interface SettingsState {
    * the desktop app says (KF D119); VS Code's page never has it.
    */
   tex?: { name: string; url: string };
+  /** The tabs of the right side, in order (the Layout section). Only the desktop app has them. */
+  sideTabs?: SettingsSideTab[];
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -163,6 +174,8 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.changeRenderFolder' }
   | { type: 'settings.notesFolder'; folder: string }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
+  /** Which tabs the desktop app's right side has: all of them, in order. */
+  | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */
   | { type: 'settings.openTexDownload' };

@@ -1,0 +1,372 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      #app {
+        width: 380px;
+      }
+
+      /* The right panel of a small window. */
+      #app .ptx-sb {
+        height: 600px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" data-mode="todos"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      window.__platform = 'MacIntel';
+      Object.defineProperty(Navigator.prototype, 'platform', {
+        configurable: true,
+        get: () => window.__platform,
+      });
+      // Stands in for the app's own key listener on the page.
+      window.__keysSeen = [];
+      window.addEventListener('keydown', (ev) => {
+        if (ev.metaKey || ev.ctrlKey) window.__keysSeen.push(ev.key.toLowerCase());
+      });
+    </script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // To-dos, the desktop app's tab (0.2 plan, "A To-dos tab"): the open ones in the order of
+      // the paper, adding one, and marking one done. Invented content in the two-doc-paper's shape.
+      const MAIN = 'src/article.tex';
+      const FINDINGS = 'src/sections/findings.tex';
+      const item = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        anchorLabel: 'Anchored',
+        confidence: 1,
+        body: `${id} is to do.`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: `Main · ${FINDINGS} · line 2`,
+        relPath: FINDINGS,
+        from: 10,
+        to: 30,
+        quote: 'shortened the slowest station',
+        fromOtherPdf: false,
+        isTodo: true,
+        todoLabel: 'To-do',
+        documents: [MAIN],
+        thread: [],
+        unsentCount: 0,
+        sendState: 'none',
+        ...over,
+      });
+      const whole = (id, over = {}) =>
+        item(id, {
+          relPath: MAIN,
+          from: undefined,
+          to: undefined,
+          quote: undefined,
+          origin: `Main · ${MAIN}`,
+          ...over,
+        });
+      const base = {
+        projectRoot: '/invented/two-doc-paper',
+        me: 'reviewer',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [
+          item('C003', { todoLabel: 'Verify' }),
+          item('C002'),
+          item('C001', { isTodo: false, todoLabel: undefined }),
+          whole('C004', { body: 'Ask for the raw timings.' }),
+        ],
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [{ kind: 'overlap', commentIds: ['C001', 'C002'] }],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [
+          item('C009', { status: 'resolved', done: true, canReopen: true }),
+          item('C008', { isTodo: false, status: 'resolved', canReopen: true }),
+        ],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 3, done: 1 },
+        todoTypes: [{ id: 'verify', label: 'Verify' }],
+        documents: [{ path: MAIN, label: 'Main' }],
+        sections: [{ ids: ['C001', 'C002', 'C003'] }],
+        unsent: [],
+        changeSummaries: [],
+      };
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(40);
+      };
+      const show = (over = {}) =>
+        send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      const started = posted('sidebar.ready');
+      await show();
+      const app = document.getElementById('app');
+      const body = document.querySelector('.ptx-sb-body');
+      const field = () => app.querySelector('.ptx-todo-add input');
+      const cards = () =>
+        [...body.querySelectorAll('.ptx-sb-card')].map((card) => card.dataset.commentId);
+      const cardOf = (id) => body.querySelector(`[data-comment-id="${id}"]`);
+      const open = async (card) => {
+        card.querySelector('.ptx-sb-card-head').click();
+        await wait(20);
+      };
+      const type = (text) => {
+        field().focus();
+        document.execCommand('selectAll');
+        document.execCommand(text ? 'insertText' : 'delete', false, text);
+      };
+      const key = (el, name, over = {}) => {
+        const ev = new KeyboardEvent('keydown', {
+          key: name,
+          bubbles: true,
+          cancelable: true,
+          ...over,
+        });
+        el.dispatchEvent(ev);
+        return ev;
+      };
+
+      scenario(
+        'To-dos v1: the open to-dos, in the order of the paper, each with its box to tick',
+        async () => {
+          check(started[0]?.sections === true, 'not asked for in the paper’s order');
+          check(cards().join() === 'C004,C002,C003', `listed: ${cards()}`);
+          for (const id of cards()) {
+            const box = cardOf(id).querySelector('input[type="checkbox"]');
+            check(box && !box.checked && box.checkVisibility(), `${id} has no box`);
+            check(box.title === 'Mark done', box.title);
+          }
+          check(cardOf('C003').innerText.includes('Verify'), 'its type is not said');
+          // What else waits is Review's to say.
+          check(!app.innerText.includes('conflict'), app.innerText);
+          check(!app.querySelector('select'), 'a choice of what to list');
+        },
+      );
+
+      scenario('To-dos v2: one typed and Enter pressed is added once, for the paper', async () => {
+        check(field().placeholder === 'Add a to-do', field().placeholder);
+        const add = button(app, 'Add');
+        check(add.disabled, 'Add with nothing typed');
+        clearPosted();
+        key(field(), 'Enter');
+        check(posted('todo.add').length === 0, 'nothing was added');
+        type('  Redraw the second figure  ');
+        check(!add.disabled, 'Add waits though something is typed');
+        key(field(), 'Enter');
+        key(field(), 'Enter');
+        add.click();
+        const asked = posted('todo.add');
+        check(asked.length === 1, `asked ${asked.length} times`);
+        check(asked[0].body === 'Redraw the second figure', asked[0].body);
+        // The words stay until they are recorded, also through a redraw.
+        await show();
+        check(field().value.trim() === 'Redraw the second figure', field().value);
+        await show({
+          openComments: [
+            ...base.openComments,
+            whole('C010', {
+              body: 'Redraw the second figure',
+              createdAt: '2026-12-02T00:00:00Z',
+            }),
+          ],
+        });
+        await send({ type: 'sidebar.done', requestId: asked[0].requestId });
+        check(field().value === '', `left in the field: ${field().value}`);
+        check(document.activeElement === field(), 'the next one cannot be typed at once');
+        check(cards()[0] === 'C010', `not on top: ${cards()}`);
+        type('Ask Robin');
+        add.click();
+        check(posted('todo.add').at(-1).body === 'Ask Robin', 'the button does not add');
+        await send({ type: 'sidebar.done', requestId: posted('todo.add').at(-1).requestId });
+        await show();
+      });
+
+      scenario('To-dos v3: one that could not be added keeps its words and says why', async () => {
+        clearPosted();
+        type('Count the stations');
+        key(field(), 'Enter');
+        const [{ requestId }] = posted('todo.add');
+        await send({ type: 'sidebar.error', message: 'The review log is in use.', requestId });
+        await send({ type: 'sidebar.done', requestId });
+        check(field().value === 'Count the stations', field().value);
+        check(app.innerText.includes('The review log is in use.'), app.innerText);
+        key(field(), 'Enter');
+        check(posted('todo.add').length === 2, 'cannot be tried again');
+        check(!app.innerText.includes('The review log is in use.'), 'the reason stays');
+        await send({ type: 'sidebar.done', requestId: posted('todo.add')[1].requestId });
+        check(field().value === '', field().value);
+      });
+
+      scenario(
+        'To-dos v4: the field takes the keys of a text field, and Enter that ends a composed word adds nothing',
+        async () => {
+          for (const [platform, mods] of [
+            ['MacIntel', { metaKey: true }],
+            ['Win32', { ctrlKey: true }],
+          ]) {
+            window.__platform = platform;
+            type('Undo me');
+            window.__keysSeen.length = 0;
+            key(field(), 'z', mods);
+            check(field().value === '', `${platform}: undo left ${field().value}`);
+            key(field(), 'z', { ...mods, shiftKey: true });
+            check(field().value === 'Undo me', `${platform}: redo gave ${field().value}`);
+            check(window.__keysSeen.length === 0, 'the paper’s undo saw the key');
+            // Select all, copy and paste are the field's own.
+            for (const name of ['a', 'c', 'x', 'v']) {
+              check(!key(field(), name, mods).defaultPrevented, `${platform}: ${name} is taken`);
+            }
+            // Back to nothing typed, for the next platform.
+            key(field(), 'z', mods);
+          }
+          window.__platform = 'MacIntel';
+          type('Zusammen');
+          clearPosted();
+          key(field(), 'Enter', { isComposing: true });
+          check(posted('todo.add').length === 0, 'a word being composed was added');
+          type('');
+        },
+      );
+
+      scenario('To-dos v5: ticked is done, under Done, and unticked is open again', async () => {
+        const toggle = () => body.querySelector('.ptx-sb-resolved-toggle');
+        check(toggle().textContent === 'Done (1)', toggle().textContent);
+        check(!cardOf('C009'), 'what is done is not folded');
+        clearPosted();
+        cardOf('C002').querySelector('input[type="checkbox"]').click();
+        check(posted('comment.resolve')[0]?.commentId === 'C002', 'not marked done');
+        check(posted('comment.locate').length === 0, 'the paper moved');
+        toggle().click();
+        await wait(20);
+        check(cards().at(-1) === 'C009' && !cardOf('C008'), `under Done: ${cards()}`);
+        cardOf('C009').querySelector('input[type="checkbox"]').click();
+        check(posted('comment.reopen')[0]?.commentId === 'C009', 'not open again');
+        toggle().click();
+        await wait(20);
+      });
+
+      scenario('To-dos v6: with none open it says what it is for and how to add one', async () => {
+        await show({ openComments: [base.openComments[2]], historicalComments: [] });
+        const text = body.innerText;
+        check(cards().length === 0, `listed: ${cards()}`);
+        check(/still have to do/.test(text), text);
+        check(/Type one above/.test(text), text);
+        check(/right-click/.test(text) && /Add To-do/.test(text), text);
+        check(!body.querySelector('.ptx-sb-resolved'), 'an empty Done');
+        await show();
+      });
+
+      scenario(
+        'To-dos v7: a card opens on the paper at its words; one about the whole paper moves nothing',
+        async () => {
+          clearPosted();
+          await open(cardOf('C002'));
+          check(posted('comment.locate')[0]?.commentId === 'C002', 'the paper did not follow');
+          check(posted('review.lit').at(-1)?.places[0]?.id === 'C002', 'its words are not lit');
+          clearPosted();
+          await open(cardOf('C004'));
+          check(cardOf('C004').classList.contains('active'), 'it does not open');
+          check(posted('comment.locate').length === 0, 'the paper moved');
+          check(cardOf('C004').innerText.includes('The whole paper'), cardOf('C004').innerText);
+          button(cardOf('C004'), 'More').click();
+          const names = [...document.querySelectorAll('.ptx-sb-menu button')].map(
+            (b) => b.textContent,
+          );
+          check(!names.some((name) => name.startsWith('Show in')), names.join());
+          key(document.activeElement, 'Escape');
+          key(body, 'Escape');
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'To-dos v8: a mark clicked in the paper opens its card here, a done one’s too',
+        async () => {
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C003' });
+          check(cardOf('C003').classList.contains('active'), 'not opened');
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C009' });
+          check(cardOf('C009')?.classList.contains('active'), 'a done one is not shown');
+          await show();
+        },
+      );
+
+      scenario('To-dos v9: the agent’s suggestion for a to-do is decided on its card', async () => {
+        const revision = {
+          revisionId: 'REV-001',
+          batchId: 'BATCH-001',
+          status: 'pending',
+          explanation: 'As the table has it.',
+          commentIds: ['C002'],
+          citedHistoryIds: [],
+          verificationFindings: [],
+          relPath: FINDINGS,
+          from: 10,
+          to: 20,
+          diffPreview: '',
+          changes: [{ relPath: FINDINGS, removed: 'by some', inserted: 'by a third' }],
+          updatedAt: '2026-12-01T00:00:00Z',
+          documents: [MAIN],
+        };
+        const other = { ...revision, revisionId: 'REV-002', commentIds: [] };
+        await show({
+          pendingBatches: [
+            {
+              batchId: 'BATCH-001',
+              name: 'Numbers',
+              origin: 'agent_structured',
+              provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+              status: 'open',
+              revisions: [revision, other],
+            },
+          ],
+        });
+        const card = cardOf('C002').querySelector('[data-revision-id="REV-001"]');
+        check(card, 'its suggestion is not on it');
+        check(!body.querySelector('[data-revision-id="REV-002"]'), 'another suggestion is here');
+        clearPosted();
+        button(card, 'Accept and resolve').click();
+        check(posted('revision.accept')[0]?.revisionIds.join() === 'REV-001', 'not accepted');
+        await show();
+      });
+
+      scenario(
+        'To-dos v14: a to-do on the words of another comment says so on its card, with what that says',
+        async () => {
+          const clash = (kind, ...commentIds) => ({
+            kind,
+            relPath: FINDINGS,
+            revisionIds: [],
+            commentIds,
+            message: 'Overlapping comments',
+          });
+          const notices = (id) =>
+            [...cardOf(id).querySelectorAll('.ptx-sb-notice')].map((line) => line.textContent);
+          await show({ conflicts: [clash('contradictory_comments', 'C001', 'C002')] });
+          check(
+            notices('C002').join() === 'Another comment is on these words too: “C001 is to do.”',
+            notices('C002').join(),
+          );
+          check(cardOf('C002').querySelector('.ptx-sb-notice').checkVisibility(), 'not at rest');
+          check(notices('C003').length === 0, notices('C003').join());
+          check(!/conflict/i.test(app.innerText), app.innerText);
+          await show();
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

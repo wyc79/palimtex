@@ -172,6 +172,16 @@ export function createSourceAnchor(
   };
 }
 
+/** An anchor on a document as a whole: on no words of it, so there are none to follow or lose. */
+export function createDocumentAnchor(anchorId: string, relPath: string): Anchor {
+  return {
+    anchorId,
+    kind: 'source_block',
+    historical: { relPath },
+    current: { relPath, status: 'valid', confidence: 1 },
+  };
+}
+
 /**
  * Build a source anchor from 1-based line numbers (useful for CLI/terminal workflows).
  */
@@ -318,6 +328,8 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   }
 
   const { from, to, quote, prefix, suffix, relPath } = lastPlace(anchor);
+  // On the document as a whole (`createDocumentAnchor`).
+  if (from === undefined && quote === undefined && anchor.current.status === 'valid') return anchor;
   if (from === undefined || to === undefined || quote === undefined) {
     return {
       ...anchor,

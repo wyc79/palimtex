@@ -238,6 +238,8 @@ export interface CalmCommentParts {
   edit?: HTMLElement;
   /** A reply being written. */
   reply?: HTMLElement;
+  /** Other comments on its words, where they are not listed with it (the To-dos page). */
+  clash?: string;
   /** Choosing one of the passages its words match. */
   candidates?: HTMLElement;
   /** An agent's suggestion to make it a to-do, or the to-do types to choose from. */
@@ -276,6 +278,7 @@ export function drawCalmComment(
   const notice = calmNotice(c, parts.answering);
   const noticed = notice && el('div', `ptx-sb-notice${notice.warn ? ' warn' : ''}`, notice.text);
   if (noticed && notice.warn) card.append(noticed);
+  if (parts.clash) card.append(el('div', 'ptx-sb-notice warn', parts.clash));
   if (open && parts.candidates) card.append(parts.candidates);
   const who = messageTitle(nameFor(c.author, byAgent, parts.me), open ? parts.sentAt : undefined);
   const title = headLine(
