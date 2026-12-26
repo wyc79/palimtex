@@ -10,14 +10,17 @@ import {
   cleanupPdfArchive,
   createComment,
   deleteCheckpoint,
+  emptyHeld,
   findTextVersion,
   getPdfBuildStatus,
   getSourceSnapshot,
+  initProject,
   listCheckpoints,
   listDailyTextVersions,
   listHeld,
   listPdfBuildSummaries,
   listPdfBuilds,
+  normalizeRenderDir,
   openHeld,
   planPdfArchiveCleanup,
   planPdfArchiveCleanupAsync,
@@ -1183,4 +1186,80 @@ it('tidying the folders leaves what is held alone, and says nothing of it', () =
   ]);
   expect(openHeld(dir, PERSON, { buildIds: [old.buildId] })).toBeUndefined();
   expect(lifecycleOf(dir, old)).toBe('retained');
+});
+
+describe('the cited papers’ PDFs in bib_pdfs/', () => {
+  /** Every file under a folder, with its content. */
+  const filesIn = (dir: string): Record<string, string> =>
+    Object.fromEntries(
+      (fs.readdirSync(dir, { recursive: true }) as string[])
+        .filter((name) => fs.statSync(path.join(dir, name)).isFile())
+        .sort()
+        .map((name) => [name, fs.readFileSync(path.join(dir, name)).toString('base64')]),
+    );
+  const put = (dir: string, name: string, data: string | Buffer) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), data);
+  };
+
+  it.each([
+    ['a folder nobody set anything on', undefined],
+    ['set as the render folder by hand', 'bib_pdfs'],
+  ])(
+    'a cleanup, tidying and a merge leave them as they are, whatever they are called: %s',
+    (_how, renderDir) => {
+      const { dir, old } = withOldPdf();
+      const cited = path.join(dir, 'bib_pdfs');
+      // Named as PalimTeX names its own, and one that is a copy of a PDF it built.
+      const copy = fs.readFileSync(pdfOf(dir, old));
+      for (const name of [
+        ...['article.pdf', 'article_proposed.pdf', 'article_20261130-080902.pdf'],
+        ...['archive/2026-11-30/article.pdf', 'article.synctex.gz', 'holm 2031.pdf'],
+        '.palimtex-pdf-backups/0123456789ab-article.pdf',
+      ]) {
+        put(cited, name, `%PDF-1.4\n${name}\n`);
+      }
+      put(cited, 'article_redline.pdf', copy);
+      // Papers set up for review by themselves: one kept in there, one beside this paper.
+      for (const folder of ['bib_pdfs/their-paper', 'talk']) {
+        put(dir, `${folder}/talk.tex`, '\\documentclass{article}\n');
+        initProject(path.join(dir, folder), { rootTex: 'talk.tex' });
+        addCheckpoint(path.join(dir, folder), PERSON, { name: 'Of the talk' });
+      }
+      put(dir, 'talk/bib_pdfs/lind.pdf', '%PDF-1.4\nlind\n');
+      put(dir, 'palimtex/rendered/article_20261130-080902.pdf', copy);
+      if (renderDir) {
+        const config = storeFile(dir, 'config.json');
+        const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as object;
+        fs.writeFileSync(config, JSON.stringify({ ...settings, renderDir }));
+      }
+      const before = [filesIn(cited), filesIn(path.join(dir, 'talk', 'bib_pdfs'))];
+      const same = () =>
+        expect([filesIn(cited), filesIn(path.join(dir, 'talk', 'bib_pdfs'))]).toEqual(before);
+
+      expect(cleanupPdfArchive(dir, PERSON).removedBuildIds).toEqual([old.buildId]);
+      same();
+      const { report, mergedFolders } = applyProjectLayout(dir, PERSON);
+      expect(mergedFolders.map(({ folder }) => folder)).toEqual(['talk']);
+      same();
+      const { moved, deleted, left, written, emptyFolders } = report!;
+      expect(moved).toHaveLength(1);
+      expect(JSON.stringify({ moved, deleted, left, written, emptyFolders })).not.toContain(
+        'bib_pdfs',
+      );
+      // The merged folder's rules keep more, so the older PDF is back; the rest is deleted for good.
+      expect(emptyHeld(dir, PERSON).cameBack!.buildIds).toEqual([old.buildId]);
+      cleanupPdfArchive(dir, PERSON);
+      same();
+    },
+  );
+
+  it('neither it nor the holding folder can be the render folder', () => {
+    const dir = paper();
+    for (const name of ['bib_pdfs', 'bib_pdfs/new']) {
+      expect(() => normalizeRenderDir(dir, name)).toThrow(/for the PDFs of the papers you cite/);
+    }
+    expect(() => normalizeRenderDir(dir, 'palimtex/held/pdfs')).toThrow(/reserved for PalimTeX/);
+    expect(normalizeRenderDir(dir, 'bib_pdfs_of_mine')).toBe('bib_pdfs_of_mine');
+  });
 });
