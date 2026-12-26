@@ -2668,15 +2668,22 @@ export function whyNotRestored(root: string, build: PdfBuildRecord): string | un
   return missing && `source snapshot is unavailable: ${missing}`;
 }
 
-/** After builds are kept again: the newest of a document is its current PDF. */
+/**
+ * After builds are kept again: the newest of a document is its current PDF, unless the record of
+ * that names one this history does not know (yet), such as a co-author's later one.
+ */
 export function pointToRestored(root: string, buildIds: readonly string[]): void {
   if (buildIds.length === 0) return;
   const state = projectState(readEvents(root).events);
   for (const buildId of buildIds) {
     const build = state.pdfBuilds.get(buildId)!;
-    if (state.pdfBuildStreams.get(build.streamKey)?.latestBuildId === buildId) {
-      writePointer(root, build);
-    }
+    if (state.pdfBuildStreams.get(build.streamKey)?.latestBuildId !== buildId) continue;
+    const current = readPdfBuildPointer(
+      root,
+      build.projectRootTex ?? build.rootTex,
+      build.buildType,
+    );
+    if (!current || state.pdfBuilds.has(current.buildId)) writePointer(root, build);
   }
 }
 

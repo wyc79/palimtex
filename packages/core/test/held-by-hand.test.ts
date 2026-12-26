@@ -18,9 +18,11 @@ import {
   recordDailyTextVersions,
   setPdfBuildPinned,
   updatePdfArchiveSettings,
+  type DailyTextVersion,
   type EventActor,
   type PdfBuildRecord,
 } from '@palimtex/core';
+import { writePointer } from '../src/pdf/archive.js';
 import { readHeld, saidSteps, sizeOnDisk } from '../src/snapshots/held.js';
 import { runFileSteps } from '../src/util/file-steps.js';
 import { rootStorageKey } from '../src/util/paths.js';
@@ -170,6 +172,84 @@ describe('put back by hand', () => {
       removedDailyVersions: [{ rootTex: MAIN }],
     });
     expect(listHeld(dir)).toHaveLength(3);
+  });
+
+  describe('over nothing that is newer', () => {
+    /** Yesterday, at that hour. */
+    const yesterday = (hour: number) => {
+      const day = daysAgo(1);
+      return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour);
+    };
+    const NAMED: Record<string, (morning: DailyTextVersion) => Parameters<typeof putBackHeld>[2]> =
+      {
+        'by its day': ({ date }) => ({ ids: [date], rootTex: MAIN }),
+        'by its ID': ({ snapshotId }) => ({ ids: [snapshotId] }),
+        'with all': () => 'all',
+      };
+
+    it.each(
+      Object.keys(NAMED).flatMap((how) => [
+        [how, 'a later record'],
+        [how, 'a record that cannot be read'],
+      ]),
+    )('a day’s text, %s, where its day has %s now: that stays, the text is back', (how, what) => {
+      const dir = paper();
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 0 });
+      write(dir, 'Newest of all.');
+      publish(dir);
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 365 });
+      write(dir, 'In the morning.');
+      recordDailyTextVersions(dir, { now: yesterday(9) });
+      const [morning] = listDailyTextVersions(dir, MAIN);
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 0 });
+      expect(cleanupPdfArchive(dir, PERSON, { now: later() })).toMatchObject({
+        removedDailyVersions: [{ date: morning!.date }],
+        removedSnapshotIds: [morning!.snapshotId],
+      });
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 365 });
+      write(dir, 'In the evening.');
+      recordDailyTextVersions(dir, { now: yesterday(18) });
+      const day = storeFile(
+        dir,
+        'snapshots',
+        'daily',
+        rootStorageKey(MAIN),
+        `${morning!.date}.json`,
+      );
+      const evening = fs.readFileSync(day);
+      if (what !== 'a later record') fs.writeFileSync(day, evening.subarray(0, 40));
+      const there = fs.readFileSync(day);
+
+      const result = putBackHeld(dir, PERSON, NAMED[how]!(morning!));
+      expect(result.putBack).toHaveLength(1);
+      expect(result.cameBack).toMatchObject({ dailyVersions: [], versions: 1 });
+      expect(result).not.toHaveProperty('notBack');
+      expect(fs.readFileSync(day)).toEqual(there);
+      expectRestorable(dir, morning!.snapshotId, 'In the morning.');
+
+      fs.writeFileSync(day, evening);
+      const next = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      expect(next).not.toHaveProperty('notChecked');
+      expect(fs.readFileSync(day)).toEqual(evening);
+      expectRestorable(dir, listDailyTextVersions(dir, MAIN)[0]!.snapshotId, 'In the evening.');
+      expect(next.removedSnapshotIds).toEqual(how === 'with all' ? [morning!.snapshotId] : []);
+    });
+
+    it('a PDF: the record of the current one stays when it names a PDF not known here yet', () => {
+      const { dir, old } = withHeld();
+      const newest = [...readCurrentState(dir).pdfBuilds.values()].at(-1)!;
+      cleanupPdfArchive(dir, PERSON, {
+        now: later(),
+        forceBuildIds: [newest.buildId, old.buildId],
+      });
+      const record = storeFile(dir, 'build', 'current', rootStorageKey(MAIN), 'canonical.json');
+      // A co-author's newer one: its record has arrived, and the history that tells of it has not.
+      const theirs = { ...newest, buildId: 'BLD-ben-000001', publishedAt: later() };
+      writePointer(dir, theirs);
+      const arrived = fs.readFileSync(record, 'utf8');
+      expect(putBackHeld(dir, PERSON, { ids: [newest.buildId] }).putBack).toHaveLength(1);
+      expect(fs.readFileSync(record, 'utf8')).toBe(arrived);
+    });
   });
 
   it('a day is named with its document, where two have one', () => {

@@ -37,6 +37,7 @@ import {
 import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type FileSteps,
+  isNotThere,
   lstatLook,
   readTextLook,
   runFileSteps,
@@ -466,7 +467,8 @@ export interface BroughtBack {
  * Put back what is needed after all, and what is asked for (`wanted`), under the locks of a
  * cleanup. In this order: stored files, versions, days, PDFs, then the entry that the PDFs are
  * there again; so whatever is in place has what it needs, and one that is stopped is gone on with
- * by the next. Nothing in place is written over but a day's record by a later one.
+ * by the next. Nothing in place is written over but a day's record by a later one, also when an
+ * earlier one is asked for: then its text comes back, and the day keeps its record.
  */
 export const bringBack = (
   root: string,
@@ -533,12 +535,15 @@ export function bringBackAndLook(
       const isWhole = ({ file }: HeldCopy) => isWholeVersion(file, snapshotId);
       if (put(look.asIf.versions.get(snapshotId)!, isWhole)) cameBack.snapshotIds.push(snapshotId);
     }
-    const days = look.days.filter(({ copy }) =>
-      put(
-        [copy],
-        () => true,
-        () => putInPlace(root, copy, { over: true }),
-      ),
+    // Where the day has a record as late as this one, only the text comes back.
+    const days = look.days.filter(
+      (day) =>
+        isLaterThanThere(root, day) &&
+        put(
+          [day.copy],
+          () => true,
+          () => putInPlace(root, day.copy, { over: true }),
+        ),
     );
     cameBack.dailyVersions = days.map(({ version: { rootTex, date } }) => ({ rootTex, date }));
     rememberBack(root, cameBack.snapshotIds, days);
@@ -630,6 +635,17 @@ export function afterItsLast(
     .map(({ at }) => Date.parse(at));
   const last = times.reduce((a, b) => Math.max(a, b), -Infinity);
   return last >= Date.parse(now) ? new Date(last + 1).toISOString() : now;
+}
+
+/** Whether a day's record is later than the one in its place; one that cannot be read may be late. */
+function isLaterThanThere(root: string, { version, copy }: HeldDay): boolean {
+  try {
+    const text = fs.readFileSync(fromProjectRel(root, copy.path), 'utf8');
+    const there = parseDayRecord(text, version.date);
+    return there !== null && there.savedAt < version.savedAt;
+  } catch (error) {
+    return isNotThere(error);
+  }
 }
 
 function isWholeVersion(folder: string, snapshotId: string): boolean {

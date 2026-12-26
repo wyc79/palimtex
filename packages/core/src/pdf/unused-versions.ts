@@ -140,8 +140,14 @@ export function* versionsInUse(
   const split = (all: readonly DailyTextVersion[]) =>
     partitionDailyTextVersions(all, days, new Date(now));
   const { versions: inPlace, copies, unread } = yield* dailyTextVersionSteps(root);
-  // Rules in doubt are no reason for a day to come back.
-  const { versions, heldAs } = withHeldDays(inPlace, areRulesInDoubt ? [] : (held?.days ?? []));
+  const recordAt = ({ file }: UnreadFile) => toPosix(path.relative(dailyVersionsDir(root), file));
+  const unreadRecords = new Set(unread.map(recordAt));
+  // Rules in doubt are no reason for a day to come back, nor does one go over a record that may
+  // be later.
+  const mayReturn = areRulesInDoubt
+    ? []
+    : (held?.days ?? []).filter(({ record }) => !unreadRecords.has(record));
+  const { versions, heldAs } = withHeldDays(inPlace, mayReturn);
   const daily = split(versions);
   const from = keptFrom(versions, days, new Date(now));
   const needed = new Set([...named.needed, ...named.elsewhere]);
@@ -168,9 +174,7 @@ export function* versionsInUse(
   const recordOf = ({ document, name }: Pick<KnownDay, 'document' | 'name'>) =>
     `${document}/${name}.json`;
   const here = new Map<string, DailyTextVersion | undefined>([
-    ...unread.map(
-      ({ file }) => [toPosix(path.relative(dailyVersionsDir(root), file)), undefined] as const,
-    ),
+    ...[...unreadRecords].map((record) => [record, undefined] as const),
     ...versions.map(
       (version) =>
         [
