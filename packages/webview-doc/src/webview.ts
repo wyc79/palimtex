@@ -3151,6 +3151,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
     // What was typed goes along into the message: it is no comment's draft any more.
     discardDocBox();
+    // Drawn again without its mark, the text would keep more than the words asked about selected.
+    window.getSelection()?.removeAllRanges();
   });
 
   /** Where the last right-click landed, for Add To-do at a spot with no selection. */

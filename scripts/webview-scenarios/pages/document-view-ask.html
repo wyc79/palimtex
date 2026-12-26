@@ -81,6 +81,7 @@
         check(recorded.length === 0, `something was recorded: ${JSON.stringify(recorded)}`);
         check(posted('agent.ask').length === 1, `asked ${posted('agent.ask').length} times`);
         check(!boxShown(), 'the box stayed open');
+        check(getSelection().toString() === '', `still selected: ${getSelection()}`);
         return posted('agent.ask')[0];
       };
 

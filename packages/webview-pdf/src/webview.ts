@@ -631,11 +631,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceSection,
   );
   if (calm) {
-    // What else the selection is for in one row, then Cancel and Comment.
+    // What else the selection is for in one row, then Cancel, Ask and Comment.
     const tools = document.createElement('div');
     tools.className = 'ptx-pdf-popover-actions ptx-pdf-popover-tools';
-    tools.append(popTodo.element, popAskBtn, popHighlightBtn, popSuggestBtn, popDictateBtn);
+    tools.append(popTodo.element, popHighlightBtn, popSuggestBtn, popDictateBtn);
     popCommentActions.before(tools);
+    popSubmit.before(popAskBtn);
   }
 
   // Comment drafts (KF D21): text typed in the box is never thrown away without asking. It is
