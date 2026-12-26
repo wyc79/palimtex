@@ -2,28 +2,34 @@ import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
   type CleanupNotChecked,
+  CleanupRunningError,
+  DEFAULT_COPY_STALL_MS,
   type EventActor,
   type PdfArchiveCleanupPlan,
   type PdfArchiveCleanupResult,
-  cleanupPdfArchive,
+  ProjectFileUnavailableError,
+  cleanUpArchiveAfterRenderAsync,
+  cleanupPdfArchiveAsync,
   type RenderPdfResult,
   LockError,
   describeOtherHistory,
   describeStopped,
   ensureProjectIdentity,
   formatBytes,
+  isCleanupRunning,
   listed,
   nameNotChecked,
-  planPdfArchiveCleanup,
+  planPdfArchiveCleanupAsync,
   plural,
   rememberTold,
   rulesInDoubt,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+
 import {
   describeCameBack,
   describeDeletedForGood,
-  describeMuchRemoved,
+  describeRemovedAfterRender,
   logBroughtBack,
   putBackForAMonth,
 } from './held-versions.js';
@@ -206,29 +212,100 @@ function logStopped(problem: string | undefined): void {
  */
 function stoppedBy(projectRoot: string, error: unknown): unknown {
   const { path } = error as NodeJS.ErrnoException;
-  if (path === undefined && !(error instanceof LockError)) return error;
+  const isOurs = error instanceof LockError || error instanceof ProjectFileUnavailableError;
+  if (path === undefined && !isOurs) return error;
   const stopped = describeStopped(projectRoot, error);
   logStopped(stopped.problem);
   return new Error(noticeOf(stopped));
 }
 
+/** Another cleanup of the paper is not begun beside the one that runs. */
+const RUNNING =
+  'A cleanup of this paper is already running. When it is done you can start it again, if there is still something to remove.';
+
+/** A cleanup nobody asked for is not mentioned when it takes no longer than this. */
+const UNMENTIONED_MS = 1_000;
+
+/**
+ * Says that something is being done for as long as it takes; `after`: only when it takes longer
+ * than that. Nothing waits for it. Gives also whether it was said.
+ */
+async function saidMeanwhile<T>(
+  title: string,
+  work: Promise<T>,
+  after = 0,
+): Promise<{ done: T; wasSaid: boolean }> {
+  let wasSaid = false;
+  const say = () => {
+    wasSaid = true;
+    void vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `PalimTeX: ${title}` },
+      () => work.then(noop, noop),
+    );
+  };
+  if (after === 0) say();
+  const timer = after > 0 ? setTimeout(say, after) : undefined;
+  try {
+    return { done: await work, wasSaid };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const noop = () => undefined;
+
+const CLEANING_UP = 'Cleaning up old versions. You can go on working';
+
+/** By the project: whether another render was recorded while the cleanup after one runs. */
+const afterRenders = new Map<string, { again: boolean }>();
+
+/**
+ * The cleanup after a render: once its PDF is shown, and without holding anything up. One runs at
+ * a time; a render recorded meanwhile has it run once more.
+ */
+export async function cleanUpAfterRender(
+  projectRoot: string,
+  { recorded }: Pick<RenderPdfResult, 'recorded'>,
+  actor: EventActor,
+): Promise<void> {
+  if (!recorded) return;
+  const running = afterRenders.get(projectRoot);
+  if (running) {
+    running.again = true;
+    return;
+  }
+  const state = { again: true };
+  afterRenders.set(projectRoot, state);
+  try {
+    while (state.again) {
+      state.again = false;
+      const work = cleanUpArchiveAfterRenderAsync(projectRoot, actor);
+      const { done, wasSaid } = await saidMeanwhile(CLEANING_UP, work, UNMENTIONED_MS);
+      tellAfterRender(projectRoot, done, wasSaid);
+    }
+  } finally {
+    afterRenders.delete(projectRoot);
+  }
+}
+
 /**
  * Tells what the cleanup after a render has to say, once: not after every render. When it removed
- * much it says so each time. What came back, or went for good, is only for the log.
+ * much, or was seen to run (`wasSaid`), it says what it removed each time. What came back, or went
+ * for good, is only for the log.
  */
-export function tellAfterRender(
+function tellAfterRender(
   projectRoot: string,
-  result: Pick<RenderPdfResult, 'archiveCleanup'>,
+  done: RenderPdfResult['archiveCleanup'],
+  wasSaid: boolean,
 ): void {
-  const { archiveCleanup } = result;
-  if (!archiveCleanup) return;
-  logBroughtBack(archiveCleanup);
-  const isNews = archiveCleanup.noteIsNew === true;
-  if (isNews || !archiveCleanup.note) logStopped(archiveCleanup.problem);
-  const notice = [describeMuchRemoved(result), isNews ? noticeOf(archiveCleanup) : ''];
+  if (!done) return;
+  logBroughtBack(done);
+  const isNews = done.noteIsNew === true;
+  if (isNews || !done.note) logStopped(done.problem);
+  const notice = [describeRemovedAfterRender(done, wasSaid), isNews ? noticeOf(done) : ''];
   if (notice.every((sentence) => !sentence)) return;
   void vscode.window.showInformationMessage(`PalimTeX: ${notice.filter(Boolean).join(' ')}`);
-  if (isNews) rememberTold(projectRoot, archiveCleanup);
+  if (isNews) rememberTold(projectRoot, done);
 }
 
 const USE_THESE = 'Use These Rules';
@@ -297,20 +374,32 @@ async function goesByWhatIsHere(plan: PdfArchiveCleanupPlan): Promise<boolean> {
 
 /**
  * Clean Up Now: copy explicit VS Code archive settings into the project, ask once (modal) when
- * there is something to remove, then clean up. Returns the notice to show, and whether any
- * build was removed; undefined when the person cancelled.
+ * there is something to remove, then clean up, without holding up anything else. Returns the
+ * notice to show, and whether any build was removed; undefined when the person cancelled.
  */
 export async function cleanUpArchiveNow(
   projectRoot: string,
   actor: EventActor,
   surface: ArchiveCleanupSurface,
 ): Promise<{ notice: string; cleaned: boolean } | undefined> {
+  if (isCleanupRunning(projectRoot)) return { notice: RUNNING, cleaned: false };
   try {
     return await askAndCleanUp(projectRoot, actor, surface);
   } catch (error) {
+    // Begun by somebody else while the person was asked.
+    if (error instanceof CleanupRunningError) return { notice: RUNNING, cleaned: false };
     throw stoppedBy(projectRoot, error);
   }
 }
+
+const cleanUpMeanwhile = async (
+  projectRoot: string,
+  actor: EventActor,
+  options: { asItIs?: boolean } = {},
+): Promise<PdfArchiveCleanupResult> => {
+  const work = cleanupPdfArchiveAsync(projectRoot, actor, options);
+  return (await saidMeanwhile(CLEANING_UP, work)).done;
+};
 
 async function askAndCleanUp(
   projectRoot: string,
@@ -320,7 +409,11 @@ async function askAndCleanUp(
   const words = CLEANUP_WORDS[surface];
   if (!(await confirmRules(projectRoot))) return undefined;
   const retention = syncArchiveSettings(projectRoot);
-  const plan = planPdfArchiveCleanup(projectRoot);
+  const { done: plan } = await saidMeanwhile(
+    'Looking for old versions that can go',
+    planPdfArchiveCleanupAsync(projectRoot, { stallMs: DEFAULT_COPY_STALL_MS }),
+    UNMENTIONED_MS,
+  );
   if (await goesByWhatIsHere(plan)) {
     return cleanUp(projectRoot, actor, words, retention, plan, { asItIs: true });
   }
@@ -329,7 +422,7 @@ async function askAndCleanUp(
     // What was removed earlier can be needed after all, or its month is over. The first time it
     // removes nothing yet, and notes what there is: the next one cleans up.
     const goesOn = plan.firstTime ?? plan.comesBack ?? plan.forGood;
-    const result = goesOn && cleanupPdfArchive(projectRoot, actor);
+    const result = goesOn && (await cleanUpMeanwhile(projectRoot, actor));
     if (result) logBroughtBack(result);
     const notice = [
       words.nothing(plan.builds.length),
@@ -384,15 +477,15 @@ const earlierRemoved = (result: PdfArchiveCleanupResult) => [
 ];
 
 /** Clean up, and say what was done. */
-function cleanUp(
+async function cleanUp(
   projectRoot: string,
   actor: EventActor,
   words: CleanupWords,
   retention: ArchiveRetentionSettings,
   plan: PdfArchiveCleanupPlan,
   options: { asItIs?: boolean } = {},
-): { notice: string; cleaned: boolean } {
-  const result = cleanupPdfArchive(projectRoot, actor, options);
+): Promise<{ notice: string; cleaned: boolean }> {
+  const result = await cleanUpMeanwhile(projectRoot, actor, options);
   logBroughtBack({ notBack: result.notBack });
   const removedOther = listed(
     [

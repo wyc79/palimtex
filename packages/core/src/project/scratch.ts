@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { isProcessAlive } from '../events/index.js';
 import {
   type FileSteps,
+  type FileStepsAsyncOptions,
   allLooks,
   lstatLook,
   oneLook,
@@ -12,6 +13,7 @@ import {
   readTextLook,
   realpathLook,
   runFileSteps,
+  runFileStepsAsync,
   statLook,
   tryLooks,
 } from '../util/file-steps.js';
@@ -234,4 +236,16 @@ export function removeLeftoverBuildFolders(
     removed.push(leftover);
   }
   return removed;
+}
+
+/** {@link removeLeftoverBuildFolders} without blocking the caller's thread. */
+export async function removeLeftoverBuildFoldersAsync(
+  projectRoot: string,
+  run: FileStepsAsyncOptions,
+): Promise<LeftoverBuildFolder[]> {
+  const absRoot = path.resolve(projectRoot);
+  const leftovers = await runFileStepsAsync(leftoverBuildFolderSteps(absRoot), run);
+  for (const { path: folder } of leftovers)
+    await removeBuildJobDirAsync(path.resolve(absRoot, folder));
+  return leftovers;
 }

@@ -3,7 +3,9 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   captureSourceSnapshot,
+  cleanUpArchiveAfterRenderAsync,
   cleanupPdfArchive,
+  cleanupPdfArchiveAsync,
   emptyHeld,
   initProject,
   planPdfArchiveCleanup,
@@ -166,7 +168,7 @@ function seen(dir: string) {
  */
 async function stopAtEveryChange(
   dir: string,
-  act: () => void,
+  act: () => unknown,
   next: () => ReturnType<typeof cleanupPdfArchive>,
   between: (() => void) | undefined = undefined,
 ): Promise<number> {
@@ -185,7 +187,7 @@ async function stopAtEveryChange(
   };
   again();
   files.made = 0;
-  act();
+  await act();
   const changes = files.made;
   next();
   const whole = seen(dir);
@@ -197,7 +199,7 @@ async function stopAtEveryChange(
     files.made = 0;
     files.stopAt = stop;
     try {
-      act();
+      await act();
     } catch {
       // Switched off.
     }
@@ -220,17 +222,30 @@ async function stopAtEveryChange(
 }
 
 describe('stopped before any single change to the disk, the next cleanup ends as an undisturbed one', () => {
-  it('while things are set aside', async () => {
-    const { dir } = paper();
-    const now = at(0);
-    const cleanUp = () => cleanupPdfArchive(dir, SYSTEM, { now });
-    expect(await stopAtEveryChange(dir, cleanUp, cleanUp)).toBeGreaterThan(20);
-    expect(Object.keys(seen(dir).held).length).toBeGreaterThan(5);
-  }, 120_000);
+  /** At once, and as the app does it: one thing at a time, others let in between (KF-D139). */
+  const LATER = { restMs: 0, holdMs: 0 };
+  const WAYS = {
+    'at once': cleanupPdfArchive,
+    later: (dir, actor, options) => cleanupPdfArchiveAsync(dir, actor, { ...options, ...LATER }),
+  } satisfies Record<string, (...args: Parameters<typeof cleanupPdfArchive>) => unknown>;
+  const ways = Object.keys(WAYS) as Array<keyof typeof WAYS>;
 
-  it.each([false, true])(
-    'while things are put back (publications recovered in between: %s)',
-    async (recovered) => {
+  it.each(ways)(
+    'while things are set aside (%s)',
+    async (way) => {
+      const { dir } = paper();
+      const now = at(0);
+      const cleanUp = () => cleanupPdfArchive(dir, SYSTEM, { now });
+      const act = () => WAYS[way](dir, SYSTEM, { now });
+      expect(await stopAtEveryChange(dir, act, cleanUp)).toBeGreaterThan(20);
+      expect(Object.keys(seen(dir).held).length).toBeGreaterThan(5);
+    },
+    120_000,
+  );
+
+  it.each(ways.flatMap((way) => [false, true].map((recovered) => ({ way, recovered }))))(
+    'while things are put back ($way; publications recovered in between: $recovered)',
+    async ({ way, recovered }) => {
       const { dir, old } = paper();
       const now = at(0);
       cleanupPdfArchive(dir, SYSTEM, { now });
@@ -239,7 +254,7 @@ describe('stopped before any single change to the disk, the next cleanup ends as
       const cleanUp = () => cleanupPdfArchive(dir, SYSTEM, { now });
       await stopAtEveryChange(
         dir,
-        cleanUp,
+        () => WAYS[way](dir, SYSTEM, { now }),
         cleanUp,
         recovered ? () => void recoverPdfPublications(dir, SYSTEM) : undefined,
       );
@@ -248,28 +263,38 @@ describe('stopped before any single change to the disk, the next cleanup ends as
     120_000,
   );
 
-  it('while things are deleted for good', async () => {
-    const { dir } = paper();
-    for (const day of [0, 7, 14, 21, 28]) cleanupPdfArchive(dir, SYSTEM, { now: at(day) });
-    const cleanUp = () => cleanupPdfArchive(dir, SYSTEM, { now: at(30) });
-    await stopAtEveryChange(dir, cleanUp, cleanUp);
-    expect(seen(dir).held).toEqual({});
-    expect(readHeld(dir).bundles).toEqual([]);
-  }, 120_000);
+  it.each(ways)(
+    'while things are deleted for good (%s)',
+    async (way) => {
+      const { dir } = paper();
+      for (const day of [0, 7, 14, 21, 28]) cleanupPdfArchive(dir, SYSTEM, { now: at(day) });
+      const cleanUp = () => cleanupPdfArchive(dir, SYSTEM, { now: at(30) });
+      await stopAtEveryChange(dir, () => WAYS[way](dir, SYSTEM, { now: at(30) }), cleanUp);
+      expect(seen(dir).held).toEqual({});
+      expect(readHeld(dir).bundles).toEqual([]);
+    },
+    120_000,
+  );
 });
 
 describe('a full disk', () => {
-  it('nothing is moved or deleted, and the cleanup after a render says why', () => {
-    const { dir } = paper();
-    const before = seen(dir);
-    files.isDiskFull = true;
-    const after = cleanUpArchiveAfterRender(dir, SYSTEM);
-    files.isDiskFull = false;
-    expect(after).toMatchObject({ removedBuildIds: [], noteIsNew: true });
-    expect(after!.note).toMatch(/^1 PDF.* could not be removed \(the disk is full\), and stay/);
-    expect(seen(dir)).toEqual(before);
-    expect(cleanupPdfArchive(dir, SYSTEM, { now: at(0) }).removedBuildIds).toHaveLength(1);
-  });
+  it.each([
+    ['at once', cleanUpArchiveAfterRender],
+    ['later', cleanUpArchiveAfterRenderAsync],
+  ])(
+    'nothing is moved or deleted, and the cleanup after a render says why (%s)',
+    async (_, act) => {
+      const { dir } = paper();
+      const before = seen(dir);
+      files.isDiskFull = true;
+      const after = await act(dir, SYSTEM);
+      files.isDiskFull = false;
+      expect(after).toMatchObject({ removedBuildIds: [], noteIsNew: true });
+      expect(after!.note).toMatch(/^1 PDF.* could not be removed \(the disk is full\), and stay/);
+      expect(seen(dir)).toEqual(before);
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: at(0) }).removedBuildIds).toHaveLength(1);
+    },
+  );
 
   it('emptying by hand works all the same, and frees the space', () => {
     const { dir } = paper();

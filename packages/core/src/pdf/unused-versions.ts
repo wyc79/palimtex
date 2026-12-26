@@ -30,6 +30,7 @@ import {
   oneLook,
   readDirIfThereLook,
   readTextLook,
+  statLook,
   tryLooks,
 } from '../util/file-steps.js';
 import { localDateKey } from '../util/format.js';
@@ -60,6 +61,8 @@ interface AskedVersion {
   manifest?: SourceSnapshotManifest;
   /** Its files that say when it was stored: for a day, or else for a record written right after. */
   stored: Array<{ file: string; at: string; day?: VersionDay }>;
+  /** When something was last put into its folder: as that was before it was asked. */
+  changedAt?: number;
   /** `unread`: it may say anything. `empty`: there is nothing in its folder. */
   folder: 'listed' | 'unread' | 'empty';
   /** One of an earlier PalimTeX, which does not say what for: when there is a record of its day
@@ -334,6 +337,7 @@ function* askVersions(
   snapshotIds: readonly string[],
 ): FileSteps<Map<string, AskedVersion>> {
   const dirs = snapshotIds.map((id) => versionFolder(root, id));
+  const stats = yield* tryLooks(dirs.map(statLook));
   const texts = yield* answerLooks(
     dirs.map((dir) => readTextLook(path.join(dir, 'manifest.json'))),
   );
@@ -348,6 +352,7 @@ function* askVersions(
     const version: AskedVersion = {
       folder: !names || !(manifest || isNoManifest) ? 'unread' : 'listed',
       stored: [],
+      ...(stats[index] ? { changedAt: stats[index].mtimeMs } : {}),
     };
     if (names?.length === 0) version.folder = 'empty';
     if (manifest) {
@@ -428,7 +433,7 @@ export function* unusedVersions(
   basis: CleanupBasis,
   use: VersionsInUse,
   now: string,
-  { held, gone }: { held?: AsIfThere; gone?: () => AsIfThere['versions'] } = {},
+  { held, gone }: { held?: AsIfThere; gone?: () => FileSteps<AsIfThere['versions']> } = {},
 ): FileSteps<UnusedVersions> {
   const { memory, others, aside } = basis;
   const nowMs = Date.parse(now);
@@ -522,7 +527,7 @@ export function* unusedVersions(
   const unreferenced = blobs.filter(({ sha256: digest }) => !referenced.has(digest));
   let ofGone: ReadonlySet<string> = released;
   if (last && gone && unreferenced.some(({ sha256: digest }) => !released.has(digest))) {
-    const ids = gone();
+    const ids = yield* gone();
     const versions = yield* heldManifests(ids, [...ids.keys()]);
     ofGone = new Set([...released, ...[...versions.values()].flatMap(digestsOf)]);
   }

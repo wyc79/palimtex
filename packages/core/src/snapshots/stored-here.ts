@@ -18,12 +18,14 @@ import { fileAboutFolder } from '../util/this-computer.js';
 /** Of each version, the files written here (`manifest.json`, `again.json`, `day-….json`): when. */
 export type StoredHere = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
-const notesPath = (root: string): string => fileAboutFolder(root, 'stored-versions', '.jsonl');
+/** A line is added to it for each version that is stored, also one that was stored before. */
+export const storedHerePath = (root: string): string =>
+  fileAboutFolder(root, 'stored-versions', '.jsonl');
 
 /** Note a file of a version just written here, with the time it holds. Never throws. */
 export function noteStoredHere(root: string, snapshotId: string, file: string, at: string): void {
   try {
-    const notes = notesPath(root);
+    const notes = storedHerePath(root);
     fs.mkdirSync(path.dirname(notes), { recursive: true });
     fs.appendFileSync(notes, `${JSON.stringify([snapshotId, file, at])}\n`);
   } catch {
@@ -46,14 +48,14 @@ function parse(text: string): Map<string, Map<string, string>> {
 }
 
 export function* storedHereSteps(root: string): FileSteps<StoredHere> {
-  const [text] = yield* tryLooks([readTextLook(notesPath(root))]);
+  const [text] = yield* tryLooks([readTextLook(storedHerePath(root))]);
   return parse(text ?? '');
 }
 
 /** Forget the versions that are gone (after a cleanup), and times written over. Never throws. */
 export function tidyStoredHere(root: string, isStored: (snapshotId: string) => boolean): void {
   try {
-    const notes = notesPath(root);
+    const notes = storedHerePath(root);
     const text = fs.readFileSync(notes, 'utf8');
     const kept = [...parse(text)]
       .filter(([snapshotId]) => isStored(snapshotId))

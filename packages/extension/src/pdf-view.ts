@@ -121,7 +121,7 @@ import {
   saveFilesOfSuggestions,
   startDictation,
 } from './review-prompts.js';
-import { cleanUpArchiveNow, syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { cleanUpAfterRender, cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import { decidedTogether, formatChangesIn } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
@@ -456,8 +456,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   };
   readonly buildManager = new ShadowBuildManager(async (projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
-    const result = await renderPdfAsync(projectRoot, opts);
-    tellAfterRender(projectRoot, result);
+    const result = await renderPdfAsync(projectRoot, { ...opts, withoutCleanup: true });
+    void cleanUpAfterRender(projectRoot, result, opts.actor ?? VSCODE_BUILD_ACTOR);
     return result;
   });
 
@@ -2419,7 +2419,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     // The check before accepting reads what PDF View's banner reads; it may wait for a file, and
     // nothing is accepted before it is done.
     const result = await projectFiles(root).run((readFile) =>
-      makeProposedPdfOriginal(root, actor, buildId, { readFile }),
+      makeProposedPdfOriginal(root, actor, buildId, { readFile, withoutCleanup: true }),
     );
     await this.callbacks.onStateMutated(root, { resyncDocs: true });
     const accepted = plural(result.acceptedRevisionIds.length, 'suggestion');
@@ -2429,7 +2429,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? ` ${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} already in the file and not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`
         : '';
     if (result.render) {
-      tellAfterRender(root, result.render);
+      void cleanUpAfterRender(root, result.render, actor);
       this.buildManager.setLatestResult(result.render, root);
       this.ensureResourceRoots(entry, result.render.pdfPath);
       entry.selection?.openLatest('canonical');

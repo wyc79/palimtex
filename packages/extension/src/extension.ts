@@ -97,7 +97,7 @@ import {
   startDictation,
   unsavedTextsOf,
 } from './review-prompts.js';
-import { syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { cleanUpAfterRender, syncArchiveSettings } from './archive-settings.js';
 import { putBackFromList } from './held-versions.js';
 import {
   type SettingsPanelDeps,
@@ -248,6 +248,7 @@ async function renderPdfForUri(
           currentFileFsPath: docUri.fsPath,
           mode,
           actor: VSCODE_BUILD_ACTOR,
+          withoutCleanup: true,
           allowShellEscape: compile.allowShellEscape,
           ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
           ...(compile.engine ? { engine: compile.engine } : {}),
@@ -299,7 +300,7 @@ async function renderPdfForUri(
   if (result.warningsSummary) {
     outChannel.appendLine(`Warnings / BibTeX notes:\n${result.warningsSummary}`);
   }
-  tellAfterRender(projectRoot, result);
+  void cleanUpAfterRender(projectRoot, result, VSCODE_BUILD_ACTOR);
   if (!result.ok && result.logTail) {
     outChannel.appendLine(result.logTail);
   }
