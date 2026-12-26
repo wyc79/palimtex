@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   type EventActor,
   type PdfBuildRecord,
   type TidyReport,
@@ -15,11 +16,13 @@ import {
   planProjectLayout,
   publishPdfBuild,
   readCurrentState,
+  readEvents,
   sha256,
   transact,
   updateLayoutSettings,
   writeLatestRenderedCopy,
 } from '@palimtex/core';
+import { ownFile } from '../../core/test/support/history.js';
 
 const ui = vi.hoisted(() => ({
   answers: [] as Array<string | undefined>,
@@ -247,6 +250,28 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
     expect(fs.existsSync(olderFolder(root))).toBe(false);
   });
 
+  it('by itself it tidies also where another computer has the person’s name: that is not theirs', async () => {
+    const { root } = olderShape();
+    updateLayoutSettings(root, { tidy: 'auto' });
+    const here = process.env[MACHINE_DIR_ENV]!;
+    process.env[MACHINE_DIR_ENV] = path.join(`${root}-computers`, 'desk');
+    tempDirs.push(`${root}-computers`);
+    transact(root, ACTOR, () => [{ type: 'round.noted', payload: {} }]);
+    process.env[MACHINE_DIR_ENV] = path.join(`${root}-computers`, 'laptop');
+    try {
+      const actor = vi.fn(() => ACTOR);
+      await new LayoutTidier({ actor }).touch(root);
+      expect(actor).not.toHaveBeenCalled();
+      expect(planProjectLayout(root).matches).toBe(true);
+      expect(readEvents(root).events.at(-1)).toMatchObject({
+        type: 'pdf.artifacts_relocated',
+        actor: { kind: 'system' },
+      });
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
   it('tidying without asking leaves a PalimTeX folder further down alone; asked for, it merges it and says so', async () => {
     const { root } = olderShape();
     updateLayoutSettings(root, { tidy: 'auto' });
@@ -260,11 +285,11 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
       { body: 'Is this the right word?', anchor: { relPath: 'main.tex', from: 0, to: 14 } },
     );
     const store = path.join(inner, 'palimtex');
-    const before = fs.readFileSync(path.join(store, 'history', 'events.jsonl'), 'utf8');
+    const before = fs.readFileSync(ownFile(inner), 'utf8');
 
     await new LayoutTidier({ actor: () => ACTOR }).touch(root);
     expect(fs.existsSync(olderFolder(root))).toBe(false);
-    expect(fs.readFileSync(path.join(store, 'history', 'events.jsonl'), 'utf8')).toBe(before);
+    expect(fs.readFileSync(ownFile(inner), 'utf8')).toBe(before);
     expect(readCurrentState(root).comments.size).toBe(0);
 
     // Only the inner folder is left to do: tidying asks nothing, the merge has its own question.

@@ -215,8 +215,8 @@
         const done = pinBox('C002');
         check(open?.classList.contains('todo') && !open.classList.contains('done'), 'open pin');
         check(done?.classList.contains('todo') && done.classList.contains('done'), 'done pin');
-        check(open.textContent === '☐ C001 · Verify', open.textContent);
-        check(done.textContent === '☑ C002 · Write more', done.textContent);
+        check(open.textContent === '☐ reviewer · 1 · Verify', open.textContent);
+        check(done.textContent === '☑ reviewer · 2 · Write more', done.textContent);
         check(!pinBox('C004').classList.contains('todo'), 'a plain comment pin is a to-do');
         check(
           getComputedStyle(open).borderTopColor !== getComputedStyle(pinBox('C004')).borderTopColor,

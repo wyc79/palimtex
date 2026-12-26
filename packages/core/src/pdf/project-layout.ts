@@ -9,6 +9,7 @@ import {
   readEvents,
   withEventLock,
 } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { describeInnerFolder, describeMergedFolder } from '../consolidate/describe.js';
 import {
   type ConsolidateResult,
@@ -636,6 +637,7 @@ export function applyProjectLayout(
   options: { hooks?: RenderMoveHooks; mergeInnerFolders?: boolean } = {},
 ): ProjectLayoutResult {
   const absRoot = path.resolve(root);
+  assertNameIsFree(absRoot, actor);
   const report = startTidyReport(projectRenderDir(absRoot));
   try {
     const result = tidy(absRoot, actor, options, report);
@@ -671,7 +673,9 @@ function tidy(
       report.merged.push({
         from: `${folder.folder}/palimtex`,
         to: `${folder.setAside}/palimtex`,
-        lines: describeMergedFolder(folder).map((line) => withoutFullPaths(absRoot, line)),
+        lines: describeMergedFolder(folder, { isForPage: true }).map((line) =>
+          withoutFullPaths(absRoot, line),
+        ),
         ...(folder.unfinished ? { unfinished: true } : {}),
       });
     }

@@ -9,12 +9,14 @@ import {
   type ProposedChanges,
   type ResolvedPdfTarget,
   type Revision,
+  ShownNames,
   anchorSpan,
   commentedPdfFile,
   isChangingRevision,
   isClosedComment,
   isDoneTodo,
   isHighlightComment,
+  isPersonHere,
   isTodoComment,
   offsetToOneBasedLineCol,
   picturesNamedIn,
@@ -41,11 +43,13 @@ function wordsAndPictures({ body, pictures = [] }: Pick<Comment, 'body' | 'pictu
 export function pinWords(
   comment: Pick<Comment, 'author' | 'replies' | 'externalPdfProvenance'>,
   me?: string,
+  state?: Pick<ProjectedState, 'computers' | 'here'>,
+  names?: ShownNames,
 ): Pick<PdfOverlayPin, 'mine' | 'replies'> {
   const mine = (actor: EventActor) =>
-    actor.kind === 'human' && actor.name === me ? { mine: true as const } : {};
+    me !== undefined && isPersonHere(state, actor, me) ? { mine: true as const } : {};
   const replies = comment.replies.map((reply) => ({
-    author: reply.actor.name,
+    author: names?.who(reply.actor) ?? reply.actor.name,
     text: wordsAndPictures(reply),
     ...mine(reply.actor),
   }));
@@ -136,6 +140,7 @@ export async function resolvePdfOverlaysForState(
   opts: ResolveOverlaysOptions,
 ): Promise<PdfOverlayPin[]> {
   const pins: PdfOverlayPin[] = [];
+  const names = new ShownNames(opts.state);
   const hasPdf = Boolean(opts.pdfPath && fs.existsSync(opts.pdfPath));
   const boxCache = opts.cache ?? new Map<string, ResolvedPdfTarget | null>();
   const build = opts.pdfBuildHash ?? opts.pdfPath ?? '';
@@ -271,6 +276,7 @@ export async function resolvePdfOverlaysForState(
 
     pins.push({
       id: comment.commentId,
+      shown: names.of(comment.commentId),
       kind: isHighlightComment(comment) ? 'highlight' : 'comment',
       page,
       rects,
@@ -279,8 +285,8 @@ export async function resolvePdfOverlaysForState(
       confidence: comment.anchor.current.confidence,
       candidateCount: comment.anchor.current.candidateCount,
       label: wordsAndPictures(comment),
-      author: comment.externalPdfProvenance?.externalAuthor ?? comment.author.name,
-      ...pinWords(comment, opts.me),
+      author: comment.externalPdfProvenance?.externalAuthor ?? names.who(comment.author),
+      ...pinWords(comment, opts.me, opts.state, names),
       ...(relPath ? { relPath } : {}),
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),
@@ -304,11 +310,12 @@ export async function resolvePdfOverlaysForState(
     for (const placed of change.place(boxAt)) {
       pins.push({
         id: rev.revisionId,
+        shown: names.of(rev.revisionId),
         kind: 'revision',
         page: placed.page,
         rects: placed.rects,
         status: rev.status,
-        label: rev.explanation || op.replacement || rev.revisionId,
+        label: names.explanation(rev) || op.replacement || names.of(rev.revisionId),
         relPath: op.relPath,
         from: op.from,
         to: op.to,
@@ -327,6 +334,7 @@ export async function resolvePdfOverlaysForState(
     const text = await sourceTextOf(opts, relPath);
     pins.push({
       id: revision.revisionId,
+      shown: names.of(revision.revisionId),
       kind: 'revision',
       page: box.page,
       rects: box.rects,
@@ -444,6 +452,7 @@ async function suggestionChanges(
   revisions: readonly Revision[],
   opts: ResolveOverlaysOptions,
 ): Promise<SuggestionChange[]> {
+  const names = new ShownNames(opts.state);
   const answers = (revision: Revision) =>
     revision.commentIds
       .map((id) => opts.state.comments.get(id))
@@ -452,7 +461,7 @@ async function suggestionChanges(
       )
       .map((comment) => ({
         commentId: comment.commentId,
-        author: comment.author.name,
+        shown: names.of(comment.commentId),
         body: comment.body,
       }));
   const together = decidedTogether(opts.state);
@@ -465,7 +474,7 @@ async function suggestionChanges(
     revision: Revision,
     isEdit: (op: Revision['sourceOps'][number]) => boolean,
   ) => {
-    const changes = changesOf(revision, opts.state.batches.get(revision.batchId));
+    const changes = changesOf(revision, opts.state.batches.get(revision.batchId), names);
     const { writers } = changes[revision.sourceOps.findIndex(isEdit)] ?? {};
     return writers ? { writers } : {};
   };

@@ -192,6 +192,7 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
   it("previews a pin on hover: its author and first line, a suggestion's explanation, a highlight", () => {
     const pin = (over: Partial<PdfOverlayPin>): PdfOverlayPin => ({
       id: 'C001',
+      shown: 'alice · 1',
       kind: 'comment',
       page: 1,
       rects: [{ x: 72, y: 120, w: 100, h: 14 }],
@@ -201,10 +202,10 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
       ...over,
     });
     expect(pinPreview(pin({}))).toBe(
-      'alice: Axis labels are too small\nC001 · click to show it in the review sidebar, double-click to edit',
+      'alice: Axis labels are too small\nalice · 1 · click to show it in the review sidebar, double-click to edit',
     );
     expect(pinPreview(pin({ todo: { label: 'Verify', done: true } })).split('\n')[1]).toBe(
-      'C001 · To-do: Verify (done) · click to show it in the review sidebar, double-click to edit',
+      'alice · 1 · To-do: Verify (done) · click to show it in the review sidebar, double-click to edit',
     );
     expect(pinPreview(pin({ label: '\n  Only the second line  ', author: undefined }))).toMatch(
       /^Only the second line\n/,
@@ -212,9 +213,9 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
     expect(pinPreview(pin({ label: 'x'.repeat(300) })).split('\n')[0]).toBe(
       `alice: ${'x'.repeat(119)}…`,
     );
-    expect(pinPreview(pin({ id: 'REV-001', kind: 'revision', label: 'Shorten the caption' }))).toBe(
-      'Suggestion: Shorten the caption\nREV-001 · click to show it in the review sidebar',
-    );
+    expect(
+      pinPreview(pin({ shown: 'claude · 2', kind: 'revision', label: 'Shorten the caption' })),
+    ).toBe('Suggestion: Shorten the caption\nclaude · 2 · click to show it in the review sidebar');
     expect(pinPreview(pin({ id: 'C002', kind: 'highlight', label: '' })).split('\n')[0]).toBe(
       'Reading highlight',
     );

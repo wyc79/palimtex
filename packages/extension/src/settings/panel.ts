@@ -2,6 +2,16 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  NameError,
+  type NameProblem,
+  changeDisplayName,
+  chooseNameHere,
+  describeNameProblem,
+  displayName,
+  nameHere,
+  nameProblemNow,
+  setDisplayName,
+  usualName,
   type ArchiveRetentionSettings,
   type EventActor,
   type ProjectedState,
@@ -21,7 +31,6 @@ import {
   projectState,
   readEvents,
   readTidyReport,
-  resolveHistoryMode,
   rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
@@ -44,6 +53,7 @@ import {
   logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
+import { askForName, whyRefused } from '../author-name.js';
 import { emptyHeldNow, putBackFromList } from '../held-versions.js';
 import { chosenColors, colorsAttribute, saveColors } from '../change-colors.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -54,6 +64,7 @@ import {
 } from '../root-documents.js';
 import { agentDecisions, whyNotRead } from './agent-decisions.js';
 import { palimtexOutputChannel } from '../render-progress.js';
+import { asShown } from '../shown.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
 import type {
   ArchiveSettingKey,
@@ -69,9 +80,7 @@ import { ReferencesSection, isReferenceMessage } from './references.js';
 
 export interface SettingsPanelDeps {
   extensionUri: vscode.Uri;
-  resolveAuthor: () => EventActor;
-  /** The name used when `palimtex.authorName` is empty (the OS username). */
-  authorFallback: () => string;
+  resolveAuthor: (projectRoot?: string) => EventActor;
   /** Documents or the render folder changed: other views should refresh. */
   onProjectChanged?: (projectRoot: string, renderFolder?: string) => void;
   /** A stored file that does not answer for this long ends counting (default: as for builds). */
@@ -80,9 +89,15 @@ export interface SettingsPanelDeps {
 
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
   pdfOpenMode: ['builtin', 'external'],
-  historyMode: ['per-user', 'single'],
   'app.agentRounds': ['continue', 'new'],
 };
+
+/** What writes in the paper under the person's name: that is asked for first where it is taken. */
+const WRITES: ReadonlySet<SettingsWebviewToHostMessage['type']> = new Set([
+  ...(['settings.connectBib', 'settings.renameCheckpoint', 'settings.keepCheckpoint'] as const),
+  ...(['settings.deleteCheckpoint', 'settings.cleanUpNow', 'settings.putBack'] as const),
+  ...(['settings.emptyHeld', 'settings.changeRenderFolder'] as const),
+]);
 
 /** The desktop app's answer to whether TeX is missing (KF D119); VS Code has no such command. */
 const APP_TEX_MISSING = 'palimtex.app.texMissing';
@@ -192,7 +207,7 @@ function countProblem(projectRoot: string, err: unknown, stallMs: number): strin
 }
 
 /** Everything the page shows but what the archive holds, which it shows only when asked. */
-function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
+function buildState(projectRoot: string): SettingsState {
   const roots = listProjectRoots(projectRoot);
   const { choices } = initialDocumentChoices(scanRootCandidates(projectRoot), roots);
   const primary = roots.find((root) => root.role === 'main')?.path;
@@ -238,18 +253,48 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       recorded: (config.submission?.profiles?.length ?? 0) > 0,
     },
     agentDecisions: agentDecisions(projectRoot),
-    fixed: { historyMode: resolveHistoryMode(projectRoot), gitPolicy: config.gitPolicy },
+    fixed: { gitPolicy: config.gitPolicy },
     personal: {
-      authorName: cfg.get<string>('authorName', ''),
-      authorFallback: deps.authorFallback(),
+      ...nameSettings(projectRoot),
       pdfOpenMode: cfg.get<'builtin' | 'external'>('pdfOpenMode', 'builtin'),
       autoRefreshProposedPdf: cfg.get<boolean>('autoRefreshProposedPdf', false),
       allowShellEscape: cfg.get<boolean>('allowShellEscape', false),
-      historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },
     agent: agentSettings(),
     colors: chosenColors(),
   };
+}
+
+/** The name somebody asked for last and could not have, by project: said until another is set. */
+const refusedNames = new Map<string, NameProblem>();
+
+function nameSettings(
+  projectRoot: string,
+): Pick<SettingsState['personal'], 'displayName' | 'usualName' | 'nameHere' | 'nameProblem'> {
+  const here = nameHere(projectRoot);
+  const problem = refusedNames.get(projectRoot) ?? nameProblemNow(projectRoot);
+  return {
+    displayName: displayName() ?? '',
+    usualName: usualName(),
+    ...(here === usualName() ? {} : { nameHere: here }),
+    ...(problem ? { nameProblem: { say: describeNameProblem(problem), free: problem.free } } : {}),
+  };
+}
+
+/** What was written here before follows the new name; a taken one is told on the page instead. */
+function saveDisplayName(projectRoot: string, name: string, onlyHere: boolean): void {
+  const refused = refusedNames.get(projectRoot);
+  try {
+    refusedNames.delete(projectRoot);
+    if (onlyHere) {
+      chooseNameHere(projectRoot, name);
+      // The one they could not have here is theirs in every other paper.
+      if (refused) setDisplayName(refused.name);
+    } else changeDisplayName(projectRoot, name);
+  } catch (error) {
+    if (!(error instanceof NameError) || !error.problem) throw error;
+    refusedNames.set(projectRoot, error.problem);
+  }
 }
 
 /** The Settings bundle's page: PalimTeX Settings, or the one after tidying (`tidied-page.ts`). */
@@ -362,7 +407,7 @@ export function openSettingsPanel(
     if (closed) return;
     let state: SettingsState;
     try {
-      state = timeStep('Settings page', () => buildState(projectRoot, deps));
+      state = timeStep('Settings page', () => buildState(projectRoot));
     } catch (err) {
       error = errorMessage(err);
       const why = whyNotRead(projectRoot, err);
@@ -494,7 +539,7 @@ export function openSettingsPanel(
         if (
           await connectBibliography(
             projectRoot,
-            deps.resolveAuthor(),
+            deps.resolveAuthor(projectRoot),
             path.join(projectRoot, msg.path),
           )
         ) {
@@ -523,10 +568,10 @@ export function openSettingsPanel(
         updateCheckpointSettings(projectRoot, { [msg.key]: Number(msg.value) });
         return;
       case 'settings.renameCheckpoint':
-        renameCheckpoint(projectRoot, deps.resolveAuthor(), msg.checkpointId, msg.name);
+        renameCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), msg.checkpointId, msg.name);
         return;
       case 'settings.keepCheckpoint':
-        keepCheckpoint(projectRoot, deps.resolveAuthor(), msg.checkpointId);
+        keepCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), msg.checkpointId);
         return;
       case 'settings.deleteCheckpoint': {
         const checkpoint = listCheckpoints(projectRoot).find(
@@ -543,7 +588,7 @@ export function openSettingsPanel(
           'Delete',
         );
         if (answer !== 'Delete') return;
-        deleteCheckpoint(projectRoot, deps.resolveAuthor(), checkpoint.checkpointId);
+        deleteCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), checkpoint.checkpointId);
         archiveChanged();
         notice = `Deleted the checkpoint “${checkpoint.name}”.`;
         return;
@@ -566,14 +611,21 @@ export function openSettingsPanel(
       case 'settings.cleanUpNow': {
         let cancelled = false;
         try {
-          const result = await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings');
+          const result = await cleanUpArchiveNow(
+            projectRoot,
+            deps.resolveAuthor(projectRoot),
+            'settings',
+          );
           cancelled = !result;
           notice = result?.notice;
           if (notice && !isInSight()) {
             void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
           }
         } catch (err) {
-          if (!isInSight()) void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(err)}`);
+          if (!isInSight()) {
+            const why = asShown(projectRoot, whyRefused(err));
+            void vscode.window.showErrorMessage(`PalimTeX: ${why}`);
+          }
           throw err;
         } finally {
           // Also after "Nothing to remove." or a cleanup that stopped half-way: the numbers
@@ -585,7 +637,7 @@ export function openSettingsPanel(
       case 'settings.putBack':
       case 'settings.emptyHeld': {
         const act = msg.type === 'settings.putBack' ? putBackFromList : emptyHeldNow;
-        notice = await act(projectRoot, deps.resolveAuthor());
+        notice = await act(projectRoot, deps.resolveAuthor(projectRoot));
         if (notice) {
           archiveChanged();
           deps.onProjectChanged?.(projectRoot);
@@ -593,7 +645,7 @@ export function openSettingsPanel(
         return;
       }
       case 'settings.changeRenderFolder': {
-        const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
+        const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor(projectRoot));
         if (chosen) {
           notice = `Render folder: ${projectRenderDir(projectRoot)}`;
           deps.onProjectChanged?.(projectRoot, chosen);
@@ -605,6 +657,10 @@ export function openSettingsPanel(
         return;
       case 'settings.notesFolder':
         updateNotesDir(projectRoot, msg.folder);
+        return;
+      case 'settings.displayName':
+        saveDisplayName(projectRoot, msg.name, msg.onlyHere === true);
+        deps.onProjectChanged?.(projectRoot);
         return;
       case 'settings.agentDecisions':
         updateReviewSettings(
@@ -676,9 +732,11 @@ export function openSettingsPanel(
       return countNow(said);
     }
     try {
+      // Before the author is asked for: they may take another name.
+      if (WRITES.has(msg.type)) await askForName(projectRoot);
       await handle(msg);
     } catch (err) {
-      error = errorMessage(err);
+      error = asShown(projectRoot, whyRefused(err));
     }
     await show();
     // Once the page shows something: looking for PDFs is never what it waits for.

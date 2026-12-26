@@ -4,6 +4,7 @@ export {
   stripCommentsFromText,
 } from './project/strip-comments.js';
 export { errorMessage, formatBytes, listed, pdfsAndVersions, plural } from './util/format.js';
+export { withShownNames } from './revisions/shown.js';
 export {
   CHANGE_COLORS,
   colorsStyle,
@@ -138,6 +139,7 @@ export {
   todoTypeLabel,
   type SuggestedTodoType,
 } from './revisions/todos.js';
+export { describeMayBeOn, describeUnplaced } from './revisions/unplaced.js';
 export {
   findBalanced,
   findIncludeGraphics,

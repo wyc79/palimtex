@@ -1,6 +1,12 @@
 import * as path from 'node:path';
 import { type Anchor, anchorSpan, rebaseAnchor } from '../anchors/index.js';
-import { type PalimtexEvent, type RoundRecord, projectState, readEvents } from '../events/index.js';
+import {
+  type PalimtexEvent,
+  type RoundRecord,
+  projectState,
+  readEvents,
+  readState,
+} from '../events/index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
   type BatchConflict,
@@ -16,6 +22,7 @@ import {
   isHighlightComment,
   isProposedRevision,
 } from '../revisions/index.js';
+import { ShownNames, plainly } from '../revisions/shown.js';
 import { type Block, partition } from '../source/partition.js';
 import { type SourceOp, makeOp, replacementRangesOverlap, validateOp } from '../source/ops.js';
 import { readSnapshotSource } from '../snapshots/index.js';
@@ -101,6 +108,8 @@ export interface SearchHistoryOptions {
   relPath?: string;
   includeRejected?: boolean;
   limit?: number;
+  /** Also by what each is called on screen (`Ann · 12`), for a query that a person types. */
+  byName?: boolean;
 }
 
 function scoreMatch(
@@ -143,8 +152,16 @@ export function searchHistory(
 ): HistorySearchHit[] {
   const includeRejected = opts.includeRejected ?? true;
   const limit = opts.limit ?? 20;
-  const { events } = readEvents(root);
-  const state = projectState(events);
+  const state = readState(root);
+  const names = opts.byName ? new ShownNames(state) : undefined;
+  const typed = plainly(query);
+  /** How well what a thing is called fits what was typed. */
+  const nameScore = (id: string): number => {
+    const name = names?.of(id);
+    if (name === undefined || !typed) return 0;
+    if (plainly(name) === typed || plainly(name, true) === typed) return 100;
+    return typed.length >= 3 && plainly(name).includes(typed) ? 10 : 0;
+  };
 
   const queryLower = query.trim().toLowerCase();
   const queryKeywords = extractKeywords(query);
@@ -162,7 +179,9 @@ export function searchHistory(
       ...comment.replies.map((r) => r.body),
       comment.anchor.historical.quote ?? '',
     ].join(' ');
-    let score = scoreMatch(comment.commentId, corpus, queryLower, queryKeywords);
+    let score =
+      scoreMatch(comment.commentId, corpus, queryLower, queryKeywords) +
+      nameScore(comment.commentId);
     if (queryLower.length === 0 && (opts.sectionId || opts.relPath)) {
       score = 1;
     }
@@ -202,7 +221,8 @@ export function searchHistory(
       rev.decision?.actor.instruction ?? '',
       ...rev.sourceOps.flatMap((o) => [o.expectedOriginal, o.replacement]),
     ].join(' ');
-    let score = scoreMatch(rev.revisionId, corpus, queryLower, queryKeywords);
+    let score =
+      scoreMatch(rev.revisionId, corpus, queryLower, queryKeywords) + nameScore(rev.revisionId);
     if (queryLower.length === 0 && (opts.sectionId || opts.relPath)) {
       score = 1;
     }
@@ -228,7 +248,8 @@ export function searchHistory(
   if (!opts.sectionId && !opts.relPath) {
     for (const batch of state.batches.values()) {
       const corpus = [batch.batchId, batch.name, batch.provenance.instruction ?? ''].join(' ');
-      const score = scoreMatch(batch.batchId, corpus, queryLower, queryKeywords);
+      const score =
+        scoreMatch(batch.batchId, corpus, queryLower, queryKeywords) + nameScore(batch.batchId);
       if (score > 0) {
         hits.push({
           kind: 'batch',
@@ -243,7 +264,8 @@ export function searchHistory(
 
     for (const round of state.rounds.values()) {
       const corpus = [round.roundId, round.name ?? ''].join(' ');
-      const score = scoreMatch(round.roundId, corpus, queryLower, queryKeywords);
+      const score =
+        scoreMatch(round.roundId, corpus, queryLower, queryKeywords) + nameScore(round.roundId);
       if (score > 0) {
         hits.push({
           kind: 'round',

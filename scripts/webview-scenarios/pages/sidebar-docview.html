@@ -272,7 +272,7 @@
           button(revisionCard('REV-002'), 'Edit').click();
           await wait(30);
           let box = amendIn(revisionCard('REV-002'));
-          check(box?.textContent.includes('Amend REV-002'), 'no Edit box');
+          check(box?.textContent.includes('Amend helper-agent · 2'), 'no Edit box');
           const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
           check(rich?.textContent.includes('a '), 'text not in a rich editor');
           check(rich.querySelector('.katex'), 'math not typeset in the editor');
@@ -291,7 +291,7 @@
           check(!button(box, 'Save Amendment').disabled, 'Save still disabled');
           button(box, 'Save Amendment').click();
           check(
-            JSON.stringify(posted('revision.amend')) ===
+            JSON.stringify(unnumbered(posted('revision.amend'))) ===
               JSON.stringify([
                 {
                   type: 'revision.amend',
@@ -305,6 +305,33 @@
           await wait(20);
           box = amendIn(revisionCard('REV-002'));
           check(!box, 'Edit box still open after saving');
+        },
+      );
+
+      scenario(
+        'names v7: an amendment the host refuses, as the person’s name is taken here, is in its Edit box again',
+        async () => {
+          clearPosted();
+          button(revisionCard('REV-002'), 'Edit').click();
+          await wait(30);
+          button(amendIn(revisionCard('REV-002')), 'Raw LaTeX').click();
+          const raw = amendIn(revisionCard('REV-002')).querySelector(
+            'textarea.ptx-doc-snippet-raw',
+          );
+          raw.value = 'a $t^4$ term';
+          raw.dispatchEvent(new Event('input'));
+          button(amendIn(revisionCard('REV-002')), 'Save Amendment').click();
+          await wait(20);
+          const { requestId } = posted('revision.amend')[0];
+          await send({ type: 'sidebar.error', message: 'The name is taken.', requestId });
+          await send({ type: 'sidebar.done', requestId });
+          const box = amendIn(revisionCard('REV-002'));
+          const words = box?.querySelector('textarea.ptx-doc-snippet-raw')?.value;
+          check(words === 'a $t^4$ term', `in the box: ${words}`);
+          check(revisionCard('REV-002').innerText.includes('The name is taken.'), 'not said why');
+          button(box, 'Save Amendment').click();
+          await send({ type: 'sidebar.done', requestId: posted('revision.amend')[1].requestId });
+          check(!amendIn(revisionCard('REV-002')), 'open once it is stored');
         },
       );
 
@@ -418,7 +445,7 @@
           check(card.classList.contains('ptx-sb-flash'), 'card not flashing');
           check(inView(card), 'card not scrolled into view');
           const box = amendIn(card);
-          check(box?.textContent.includes('Amend REV-004'), 'Edit box not opened');
+          check(box?.textContent.includes('Amend author · 4'), 'Edit box not opened');
           check(box.contains(document.activeElement), 'Edit box not focused');
           button(box, 'Cancel').click();
           await wait(20);

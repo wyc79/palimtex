@@ -35,6 +35,7 @@ import {
   validateHistoricalReplacement,
   verifyProject,
 } from '@palimtex/core';
+import { ownFile } from './support/history.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const MALFORMED_PAPER = fileURLToPath(
@@ -502,7 +503,7 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     acceptRevisions(dir, human, [accepted!]);
     rejectRevision(dir, human, rejected!, 'Too strong; unsupported universality');
     resolveComment(dir, human, c1.commentId, 'Qualified appropriately');
-    completeRound(dir, human, { roundId: 'R001' });
+    completeRound(dir, human);
 
     // Round 2 conflicting comment
     startRound(dir, human, { name: 'Round 2' });
@@ -513,9 +514,10 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
       anchor: { relPath: discRel, from: idx2, to: idx2 + 18 },
     });
 
+    const rejectedId = rejected!;
     const hits = searchHistory(dir, 'generalizability fidelity claim', { includeRejected: true });
     expect(hits.some((h) => h.id === c1.commentId)).toBe(true);
-    expect(hits.some((h) => h.id === 'REV-002' && h.status === 'rejected')).toBe(true);
+    expect(hits.some((h) => h.id === rejectedId && h.status === 'rejected')).toBe(true);
 
     const bundle = buildContextBundle(dir, { commentId: c2.commentId });
     expect(bundle.kind).toBe('comment');
@@ -526,10 +528,10 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
       expect(bundle.sameSectionHistoricalComments.some((c) => c.commentId === c1.commentId)).toBe(
         true,
       );
-      expect(bundle.rejectedRevisions.some((r) => r.revisionId === 'REV-002')).toBe(true);
+      expect(bundle.rejectedRevisions.some((r) => r.revisionId === rejectedId)).toBe(true);
     }
 
-    const lookup = getHistoryItem(dir, 'REV-002');
+    const lookup = getHistoryItem(dir, rejectedId);
     expect(lookup?.kind).toBe('revision');
     expect(lookup?.events.length).toBeGreaterThanOrEqual(2);
   });
@@ -915,7 +917,7 @@ describe('D13: verify and context for an agent', () => {
       body: 'say why this matters. ',
       anchor: { relPath: rel, from: from + 6, to: from + 24 },
     });
-    proposeRevisions(dir, agent, {
+    const { revisions } = proposeRevisions(dir, agent, {
       revisions: [
         {
           sourceOps: [makeOp(text, rel, from, from + find.length, 'exact\u00a0joining', 'replace')],
@@ -923,7 +925,7 @@ describe('D13: verify and context for an agent', () => {
         },
       ],
     });
-    const eventsBefore = fs.readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'));
+    const eventsBefore = fs.readFileSync(ownFile(dir));
     const draft = {
       revisionId: 'draft-1',
       batchId: 'draft',
@@ -945,10 +947,11 @@ describe('D13: verify and context for an agent', () => {
     expect(codes).not.toContain('OVERLAPPING_COMMENTS');
     const invisible = report.findings.find((f) => f.code === 'INVISIBLE_CHARACTERS');
     expect(invisible).toMatchObject({ severity: 'warning', relPath: rel });
-    expect(invisible!.details).toMatchObject({ revisionId: 'REV-001', codePoint: 'U+00A0' });
-    expect(fs.readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'))).toEqual(
-      eventsBefore,
-    );
+    expect(invisible!.details).toMatchObject({
+      revisionId: revisions[0]!.revisionId,
+      codePoint: 'U+00A0',
+    });
+    expect(fs.readFileSync(ownFile(dir))).toEqual(eventsBefore);
   });
 
   it('puts the passage first in a comment context and prints the anchor once', () => {

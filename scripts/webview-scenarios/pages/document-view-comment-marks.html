@@ -303,7 +303,7 @@
       });
 
       scenario(
-        'KF-D138 v11: the hover text says what a field’s or a ring’s comment is on',
+        'KF-D138 v11: the hover text says which comment a field’s or a ring’s is, as on its card, and what it is on',
         async () => {
           await load(floats, [
             comment('C1', floats, 'Two lines'),
@@ -319,19 +319,19 @@
           const all = 'Two lines of words, % the second is new with a note between…';
           same(
             field.title,
-            `reviewer on “Two lines”: About Two lines\nthe agent on “${all}”: About Two lines`,
+            `reviewer · 1 on “Two lines”: About Two lines\nthe agent · 2 on “${all}”: About Two lines`,
           );
-          const ring = (words) =>
-            `reviewer on a part of this block that is not shown here, “${words}”: About ${words}`;
+          const ring = (number, words) =>
+            `reviewer · ${number} on a part of this block that is not shown here, “${words}”: About ${words}`;
           const card = editor().querySelector('.palimtex-figure-card');
-          same(card.title, `${ring('\\label{fig:one}')}\n${ring('0.5\\linewidth')}`);
+          same(card.title, `${ring(3, '\\label{fig:one}')}\n${ring(4, '0.5\\linewidth')}`);
           const preamble = editor().querySelector('.palimtex-collapsed-block');
-          same(preamble.title, ring('graphicx'));
+          same(preamble.title, ring(5, 'graphicx'));
           preamble.querySelector('button').click();
           same(preamble.title, '');
           // The words themselves are marked: the mark says whose it is, and the block nothing.
           const code = editor().querySelector('pre [data-comment-id="C6"]');
-          check(code.title.endsWith(': About Move one task'), code.title);
+          same(code.title, 'reviewer · 6: About Move one task');
           same(code.closest('.palimtex-raw-block').title, '');
         },
       );

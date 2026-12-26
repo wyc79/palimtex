@@ -597,7 +597,7 @@ export class PaperPanel {
     if (version.isKeptText) {
       return this.row({
         // Its file, whose text it is and when: all of it is read, on more lines than one.
-        label: version.name,
+        label: version.keptBy ? `${version.name} · ${version.keptBy}` : version.name,
         // Its name too: ⌘F tells a row by its title.
         title: `Read “${version.name}”, see what differs from the file as it is now, or put it back`,
         class: 'kept-text',

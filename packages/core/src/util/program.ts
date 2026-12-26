@@ -1,5 +1,5 @@
 /** Which program left a file for others to read (a lock, a note), and whether it still runs. */
-import { computerNumber, computerStarted } from './this-computer.js';
+import { computerName, computerStarted, isThisComputer } from './this-computer.js';
 
 /** Whether a process with this id runs on this machine (EPERM: it runs as another user). */
 export function isProcessAlive(pid: number): boolean {
@@ -22,12 +22,12 @@ export interface ProgramMark {
   pid: number;
   /** When it signed. */
   at: string;
-  /** The computer's own number (`computerNumber`), where it has one. */
+  /** Which computer it runs on (`computerName`), where that has a number. */
   computer?: string;
 }
 
 export function thisProgram(): ProgramMark {
-  const computer = computerNumber();
+  const computer = computerName();
   return {
     pid: process.pid,
     at: new Date().toISOString(),
@@ -42,7 +42,7 @@ export function thisProgram(): ProgramMark {
 export function hasEnded(mark: unknown, isRunning = isProcessAlive): boolean {
   const { pid, at, computer } = (mark ?? {}) as Partial<ProgramMark>;
   if (typeof pid !== 'number' || computer === undefined) return false;
-  if (computer !== computerNumber()) return false;
+  if (!isThisComputer(computer)) return false;
   const started = computerStarted();
   return !isRunning(pid) || (started !== undefined && Date.parse(String(at)) < started);
 }

@@ -18,6 +18,7 @@ import {
 } from '@palimtex/core';
 import type { BulkReviewConfirm } from './bulk-review.js';
 import { triggerOsDictation } from './dictation.js';
+import { asShown } from './shown.js';
 
 /** Start OS dictation for the focused comment box (Document View and PDF View). */
 export async function startDictation(): Promise<void> {
@@ -144,7 +145,7 @@ export async function acceptBatchFromView(
     if (applied.length > 0) {
       // Not accepted: their change is already in the file (KF D25).
       void vscode.window.showInformationMessage(
-        `PalimTeX: ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file and ${applied.length === 1 ? 'was' : 'were'} not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`,
+        `PalimTeX: ${asShown(projectRoot, applied.join(', '))} ${applied.length === 1 ? 'is' : 'are'} already in the file and ${applied.length === 1 ? 'was' : 'were'} not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`,
       );
     }
   } catch (error) {
@@ -152,7 +153,7 @@ export async function acceptBatchFromView(
       error instanceof ReviewError &&
       (error.code === 'NO_PENDING_REVISIONS' || error.code === 'BATCH_NOT_FOUND')
     ) {
-      void vscode.window.showInformationMessage(`PalimTeX: ${error.message}`);
+      void vscode.window.showInformationMessage(asShown(projectRoot, `PalimTeX: ${error.message}`));
       return;
     }
     throw error;

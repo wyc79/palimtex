@@ -7,10 +7,10 @@ import {
   isProcessAlive,
   projectState,
   readEvents,
-  resolveHistoryMode,
   withEventLock,
 } from '../events/index.js';
 import { memoryFiles } from '../events/memory.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
 import { noteForCleanup, seenRules } from '../pdf/cleanup-checks.js';
@@ -263,14 +263,11 @@ function planOne(
     const days = readDays(ctx);
     checkHistory(ctx, inner, asHistory(outerEvents, drafts));
     const config = readOuterConfig(outerRoot);
-    const historyMode = resolveHistoryMode(outerRoot);
     return {
       ...plan,
       counts: countInner(inner, days.length),
       numbers: changedNumbers(ctx.numbers.numbers),
-      settings: config
-        ? mergeSettings({ ...config, historyMode }, inner.config, folder, outerRoot).changes
-        : [],
+      settings: config ? mergeSettings(config, inner.config, folder, outerRoot).changes : [],
       notes: [...inner.notes, ...damaged],
     };
   } catch (error) {
@@ -308,7 +305,7 @@ function readOuterConfig(outerRoot: string): PalimtexConfig | undefined {
 }
 
 function readDays(ctx: RemapContext): ReturnType<typeof daysFromOuter> {
-  const days = daysFromOuter(ctx, MERGER);
+  const days = daysFromOuter(ctx);
   const unread = countDayFiles(ctx.innerRoot) - days.length;
   if (unread > 0) {
     throw new NotMerged(
@@ -352,12 +349,7 @@ function mergeOne(
     removeUnfinishedFiles(outerRoot);
     // First what is kept: a cleanup after an interruption goes by the wider rules already.
     const outerConfig = ensureProjectIdentity(outerRoot);
-    const merged = mergeSettings(
-      { ...outerConfig, historyMode: resolveHistoryMode(outerRoot) },
-      inner.config,
-      inner.folder,
-      outerRoot,
-    );
+    const merged = mergeSettings(outerConfig, inner.config, inner.folder, outerRoot);
     settings = merged.changes;
     if (canonicalJson(merged.config) !== canonicalJson(outerConfig)) {
       writeFileAtomicSync(configFile, `${JSON.stringify(merged.config, null, 2)}\n`);
@@ -385,12 +377,12 @@ function mergeOne(
       drafted.ctx = ctx;
       importedEvents = draft.fresh.length;
       carryDays(carrier, readDays(ctx));
-      carryDayCopies(carrier, ctx, MERGER);
+      carryDayCopies(carrier, ctx);
       step('days');
       if (importedEvents === 0 && earlier.setAside) return { drafts: [], check: () => undefined };
       // Before the entries that name them; a copy no entry names is replaced by the next session.
       for (const session of openSessions(inner)) {
-        const to = remapRecord(ctx, session, MERGER);
+        const to = remapRecord(ctx, session);
         if (state.sessions.has(to.sessionId)) continue;
         discardSessionCopy(outerRoot, to);
         sessions.push(to);
@@ -398,8 +390,7 @@ function mergeOne(
         step(`session ${to.sessionId}`);
       }
       const theirRound = inner.state.activeRoundId;
-      const activeRoundId =
-        before.activeRoundId ?? (theirRound && ctx.numbers.of(theirRound, MERGER));
+      const activeRoundId = before.activeRoundId ?? (theirRound && ctx.numbers.of(theirRound));
       const record: EventDraft = {
         type: 'project.consolidated',
         payload: {
@@ -497,24 +488,19 @@ function finishMerge(
   step: (name: string) => void,
 ): void {
   const builds = [...inner.state.pdfBuilds.values()];
-  for (const build of builds) placeBuild(carrier, ctx, build, MERGER);
+  for (const build of builds) placeBuild(carrier, ctx, build);
   step('PDFs');
   const state = projectState(readEvents(outerRoot).events);
-  pointAtNewest(outerRoot, state, new Set(builds.map((b) => ctx.numbers.of(b.buildId, MERGER))));
+  pointAtNewest(outerRoot, state, new Set(builds.map((b) => ctx.numbers.of(b.buildId))));
   const documents = [
     inner.config?.rootTex,
     ...(inner.config?.roots ?? []).map((root) => root.path),
   ];
-  carryLatestOutput(
-    carrier,
-    ctx,
-    new Set(documents.filter((doc): doc is string => Boolean(doc))),
-    MERGER,
-  );
+  carryLatestOutput(carrier, ctx, new Set(documents.filter((doc): doc is string => Boolean(doc))));
   step('current PDFs');
 
   for (const session of openSessions(inner)) {
-    const to = { root: outerRoot, session: remapRecord(ctx, session, MERGER) };
+    const to = { root: outerRoot, session: remapRecord(ctx, session) };
     carrySession({ root: inner.root, session }, to, inner.folder);
     if (hasSessionCopy(outerRoot, to.session)) {
       merged.notes.push(
@@ -570,12 +556,12 @@ function readBack(ctx: RemapContext, inner: Inner, carrier: FileCarrier): void {
   const day = readDays(ctx).find((version) => !listed.has(dayKey(version)));
   if (day) throw new NotMerged(`the text version of ${day.date} did not come over`);
   for (const build of inner.state.pdfBuilds.values()) {
-    if (!buildCarried(ctx, build, MERGER)) {
+    if (!buildCarried(ctx, build)) {
       throw new NotMerged(`the PDF ${build.buildId} did not come over`);
     }
   }
   for (const session of openSessions(inner)) {
-    const to = { root: ctx.outerRoot, session: remapRecord(ctx, session, MERGER) };
+    const to = { root: ctx.outerRoot, session: remapRecord(ctx, session) };
     if (!sessionCarried({ root: inner.root, session }, to, inner.folder)) {
       throw new NotMerged(
         `the working copy of the agent session “${session.name}” did not come over`,
@@ -638,6 +624,7 @@ export function consolidateNestedPalimtex(
   options: ConsolidateOptions = {},
 ): ConsolidateResult {
   const outerRoot = path.resolve(rootDir);
+  if (options.actor) assertNameIsFree(outerRoot, options.actor);
   const innerRoots = findNestedPalimtexDirs(outerRoot);
   const result: ConsolidateResult = {
     rootDir: outerRoot,
@@ -657,7 +644,7 @@ export function consolidateNestedPalimtex(
   const copies = copiesAmong(outerRoot, innerRoots);
   const hadFolder = fs.existsSync(path.join(outerRoot, 'palimtex'));
   const hadNotes = memoryFiles(outerRoot);
-  initProjectFor(outerRoot, innerRoots, settingUp || innerRoots.length === 0);
+  initProjectFor(outerRoot, innerRoots);
 
   for (const innerRoot of innerRoots) {
     const folder = toPosix(path.relative(outerRoot, innerRoot));
@@ -712,12 +699,8 @@ function undoSetUp(outerRoot: string, hadFolder: boolean, hadNotes: readonly str
   }
 }
 
-/** The outer project set up, when it is not; its history mode is part of each merge's settings. */
-function initProjectFor(outerRoot: string, innerRoots: string[], perPerson: boolean): void {
-  const hasConfig = fs.existsSync(path.join(outerRoot, 'palimtex', 'config.json'));
-  if (hasConfig && !perPerson) return;
-  initProject(outerRoot, {
-    rootTex: hasConfig ? undefined : firstDocument(outerRoot, innerRoots),
-    historyMode: 'per-user',
-  });
+/** The outer project set up, when it is not. */
+function initProjectFor(outerRoot: string, innerRoots: string[]): void {
+  if (fs.existsSync(path.join(outerRoot, 'palimtex', 'config.json'))) return;
+  initProject(outerRoot, { rootTex: firstDocument(outerRoot, innerRoots) });
 }

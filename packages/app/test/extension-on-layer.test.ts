@@ -456,7 +456,7 @@ describe('the extension on the app layer', () => {
       const said = 'agent got: Use the palimtex-review skill to answer PalimTeX request REQ-001';
       await expect.poll(output, { timeout: 15_000 }).toContain(said);
       expect(messages.at(-1)?.message).toBe(
-        'PalimTeX: sent 2 items as REQ-001 to the agent in the "PalimTeX agent" terminal.',
+        'PalimTeX: sent 2 items to the agent in the "PalimTeX agent" terminal.',
       );
 
       // The agent's terminal is still open: the next request is typed into it, no second one.

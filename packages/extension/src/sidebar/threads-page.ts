@@ -1,3 +1,4 @@
+import type { RoundRecord } from '@palimtex/core';
 import type { SidebarCommentItem, SidebarSnapshot } from './protocol.js';
 
 /** Review Threads' filters; '' is any. */
@@ -22,6 +23,12 @@ export function threadAuthors(c: SidebarCommentItem): string[] {
   return [...new Set([c.author, ...(c.thread ?? []).map((entry) => entry.name)])];
 }
 
+/** A round as people read it: `Round 3 · Second pass`. */
+export const roundName = (
+  { shown }: Pick<SidebarSnapshot, 'shown'>,
+  { roundId, name }: Pick<RoundRecord, 'roundId' | 'name'>,
+): string => [shown[roundId] ?? roundId, ...(name ? [name] : [])].join(' · ');
+
 /** The choices each filter offers, from what the project has. */
 export function threadFilterChoices(snapshot: SidebarSnapshot): {
   rounds: Array<[string, string]>;
@@ -30,10 +37,7 @@ export function threadFilterChoices(snapshot: SidebarSnapshot): {
 } {
   const comments = threadComments(snapshot);
   return {
-    rounds: snapshot.rounds.map((round) => [
-      round.roundId,
-      round.name ? `${round.roundId} · ${round.name}` : round.roundId,
-    ]),
+    rounds: snapshot.rounds.map((round) => [round.roundId, roundName(snapshot, round)]),
     statuses: [...new Set(comments.map((c) => c.status))].sort(),
     authors: [...new Set(comments.flatMap(threadAuthors))].sort((a, b) => a.localeCompare(b)),
   };

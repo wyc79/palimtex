@@ -27,6 +27,7 @@ import {
   updatePdfArchiveSettings,
   type RenderPdfOptions,
 } from '@palimtex/core';
+import { nth } from '../../core/test/support/numbers.js';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { addNativePdfNote, listNativePdfNotes, sha256 } from '@palimtex/core';
@@ -1261,8 +1262,8 @@ describe('checkpoints in PDF View History (text versions A2)', () => {
     expect(
       state.checkpoints!.map((cp) => [cp.checkpointId, cp.name, cp.kind, cp.pdf, cp.buildId]),
     ).toEqual([
-      ['CKP-002', 'Edited', 'manual', 'pending', undefined],
-      ['CKP-001', 'Sent out', 'manual', 'ready', latest.buildId],
+      [nth(root, 'CKP-002'), 'Edited', 'manual', 'pending', undefined],
+      [nth(root, 'CKP-001'), 'Sent out', 'manual', 'ready', latest.buildId],
     ]);
     expect(state.checkpoints![1]!.snapshotId).toBe(sent.documents[0]!.snapshotId);
     expect(state.builds.find((b) => b.buildId === latest.buildId)!.protectedBy).toContain(
@@ -1272,7 +1273,7 @@ describe('checkpoints in PDF View History (text versions A2)', () => {
     await panel.send({
       type: 'pdf.rebuildVersion',
       snapshotId: edited.documents[0]!.snapshotId,
-      checkpointId: 'CKP-002',
+      checkpointId: nth(root, 'CKP-002'),
     });
     expect(runs).toEqual([
       expect.objectContaining({
@@ -1288,7 +1289,10 @@ describe('checkpoints in PDF View History (text versions A2)', () => {
     );
     // The rebuild is that checkpoint's PDF now, and the banner names it.
     const after = panel.last('pdf.versionState');
-    expect(after.checkpoints![0]).toMatchObject({ checkpointId: 'CKP-002', pdf: 'ready' });
+    expect(after.checkpoints![0]).toMatchObject({
+      checkpointId: nth(root, 'CKP-002'),
+      pdf: 'ready',
+    });
     expect(after.status).toMatchObject({ rebuiltFrom: 'checkpoint “Edited”' });
     expect(changed).toEqual([root]);
 
@@ -1480,7 +1484,7 @@ describe('Make Original… on the Proposed PDF', () => {
       'Accept the 1 suggestion in this Proposed PDF of main.tex?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain('Your .tex files change to match it');
-    expect(vscodeState.warningDetails[0]).toContain(`${revisionId}: main.tex`);
+    expect(vscodeState.warningDetails[0]).toContain('tester · 1: main.tex');
     expect(readCurrentState(root).revisions.get(revisionId)?.status).toBe('pending');
     expect(versionStates(panel)).toBeGreaterThan(before);
 
@@ -1501,7 +1505,7 @@ describe('Make Original… on the Proposed PDF', () => {
       status: { buildId: original.buildId, matchesCurrentSource: true },
     });
     expect(vscodeState.infos.at(-1)).toContain(
-      `This PDF is now the Original of main.tex (${original.buildId}); nothing was compiled.`,
+      `This PDF is now the Original of main.tex; nothing was compiled.`,
     );
     expect(mutated).toContain(root);
 

@@ -139,7 +139,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     }
   });
 
-  it('passes headless M4 demos (contradictory batch + historical C003/REV-002 + agent comment + session capture) through deterministic grader', async () => {
+  it('passes headless M4 demos (contradictory batch + cited history + agent comment + session capture) through deterministic grader', async () => {
     const graderUrl = pathToFileURL(path.join(EVALS_DIR, 'grade.mjs')).href;
     const grader = (await import(graderUrl)) as {
       computeCanonicalHashes: (root: string) => Record<string, string>;
@@ -174,8 +174,14 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     const methodsText = fs.readFileSync(methodsAbs, 'utf8');
     const resultsRel = 'sections/results.tex';
 
-    // Round 1: establish historical C001 (resolved) and REV-001 (rejected) -> test cites exact IDs!
-    expect(runCli(['--project', dirA, 'round', 'start', '--name', 'Round 1']).status).toBe(0);
+    // Round 1: establish a historical comment (resolved) and suggestion (rejected), cited later
+    const startRound = (dir: string, name: string) =>
+      (
+        runCli(['--project', dir, 'round', 'start', '--name', name]).json.data as {
+          roundId: string;
+        }
+      ).roundId;
+    const round1 = startRound(dirA, 'Round 1');
     const c1 = runCli([
       '--project',
       dirA,
@@ -188,7 +194,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       '--body',
       'Keep proof concise without expanding definitions here.',
       '--round',
-      'R001',
+      round1,
     ]);
     const c1Id = (c1.json.data as { commentId: string }).commentId;
     expect(
@@ -199,7 +205,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     const rejAnchor = methodsText.indexOf('contiguous sequence');
     const propR1 = JSON.stringify({
       batchName: 'Round 1 draft',
-      roundId: 'R001',
+      roundId: round1,
       origin: 'agent_structured',
       revisions: [
         {
@@ -229,11 +235,11 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     expect(
       runCli(['--project', dirA, 'revisions', 'reject', rejId, '--reason', 'Too verbose']).status,
     ).toBe(0);
-    expect(runCli(['--project', dirA, 'round', 'complete', '--id', 'R001']).status).toBe(0);
+    expect(runCli(['--project', dirA, 'round', 'complete', '--id', round1]).status).toBe(0);
 
     // Round 2 starts now; snapshot canonical hashes before agent acts
     const hashesBeforeA = grader.computeCanonicalHashes(dirA);
-    expect(runCli(['--project', dirA, 'round', 'start', '--name', 'Round 2']).status).toBe(0);
+    const round2 = startRound(dirA, 'Round 2');
     const c2 = runCli([
       '--project',
       dirA,
@@ -246,7 +252,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       '--body',
       'Move details to appendix.',
       '--round',
-      'R002',
+      round2,
     ]);
     const c2Id = (c2.json.data as { commentId: string }).commentId;
     const c3 = runCli([
@@ -261,7 +267,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       '--body',
       'Expand details inline in Section 3.',
       '--round',
-      'R002',
+      round2,
     ]);
     const c3Id = (c3.json.data as { commentId: string }).commentId;
 
@@ -311,7 +317,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
         '--body',
         'Grammar/fact check: confirm dataset version tied to this figure.',
         '--round',
-        'R002',
+        round2,
         '--author',
         'claude-code',
         '--actor-kind',
@@ -322,12 +328,12 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     // Propose a non-rejected grounded revision citing historical items
     const propR2 = JSON.stringify({
       batchName: 'Round 2 grounded update',
-      roundId: 'R002',
+      roundId: round2,
       origin: 'agent_structured',
       revisions: [
         {
           commentIds: [c2Id],
-          citedHistoryIds: ['C003', 'REV-002', c1Id, rejId],
+          citedHistoryIds: [c3Id, c1Id, rejId],
           explanation: `Concise clarification respecting prior decision ${c1Id} and avoiding rejected ${rejId}.`,
           sourceOps: [
             {
@@ -349,7 +355,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     fs.writeFileSync(prop2File, propR2, 'utf8');
     tempDirs.push(prop2File);
     expect(runCli(['--project', dirA, 'revisions', 'propose', '--file', prop2File]).status).toBe(0);
-    const verifyA = runCli(['--project', dirA, 'verify', '--round', 'R002']);
+    const verifyA = runCli(['--project', dirA, 'verify', '--round', round2]);
     expect((verifyA.json.data as { ok: boolean }).ok).toBe(true);
 
     const recContradiction = grader.gradeEvalRun(
@@ -367,7 +373,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
         ...caseDev05,
         expected: {
           ...(caseDev05.expected as object),
-          expectedCitedHistoryIds: ['C003'],
+          expectedCitedHistoryIds: [c3Id],
           requiresAgentComment: true,
         },
       },
@@ -379,7 +385,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     // --- Demo B: General-purpose non-comment edit via session start + capture ---
     const dirB = copyPaper('palimtex-m4-b-');
     const hashesBeforeB = grader.computeCanonicalHashes(dirB);
-    expect(runCli(['--project', dirB, 'round', 'start', '--name', 'Polish']).status).toBe(0);
+    const polish = startRound(dirB, 'Polish');
     const sess = runCli([
       '--project',
       dirB,
@@ -406,10 +412,10 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
         '--agent',
         'codex',
         '--instruction',
-        'Polished conclusion respecting C003 and REV-002',
+        'Polished conclusion respecting earlier decisions',
       ]).status,
     ).toBe(0);
-    const verifyB = runCli(['--project', dirB, 'verify', '--round', 'R001']);
+    const verifyB = runCli(['--project', dirB, 'verify', '--round', polish]);
     expect((verifyB.json.data as { ok: boolean }).ok).toBe(true);
 
     const recSession = grader.gradeEvalRun(caseDev03, {

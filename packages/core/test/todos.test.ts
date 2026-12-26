@@ -36,6 +36,7 @@ import {
   todoTypeLabel,
   type EventActor,
 } from '@palimtex/core';
+import { withoutComputer } from '../src/events/names.js';
 import * as browser from '@palimtex/core/browser';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -274,11 +275,11 @@ describe('agents suggest to-dos; only people make them', () => {
     expect(made.annotationKind).toBe('todo');
     expect(made.todoType).toBe('evidence');
     expect(made.body).toBe('This claim needs a source.');
-    expect(made.author).toEqual(agent);
+    expect(withoutComputer(made.author)).toEqual(agent);
     expect(suggestedTodoTypeOf(made)).toBeUndefined();
     const event = readEvents(dir).events.at(-1)!;
     expect(event.type).toBe('comment.todo_set');
-    expect(event.actor).toEqual(human);
+    expect(withoutComputer(event.actor)).toEqual(human);
 
     // A dismissed (resolved) suggestion made a to-do later is an open to-do again.
     const dismissed = createComment(dir, agent, {

@@ -143,6 +143,16 @@ body,
   gap: 5px;
 }
 
+/* What a thing is called: a press copies its whole number. */
+.ptx-sb-number {
+  cursor: pointer;
+}
+
+.ptx-sb-number:hover {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+
 .ptx-sb-card-head {
   display: flex;
   align-items: center;

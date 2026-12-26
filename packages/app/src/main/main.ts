@@ -31,7 +31,7 @@ import { SAVING_SETTING } from '../shared/saving.js';
 import { SIDE_TABS_SETTING } from '../shared/side-tabs.js';
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
-import { createPaper, historyModeSetting, savedSetting } from './new-paper.js';
+import { createPaper, savedSetting } from './new-paper.js';
 import { OpenWith } from './open-with.js';
 import {
   WebviewContentRegistry,
@@ -209,11 +209,7 @@ async function choosePaperPlace(from: ProjectWindow | undefined): Promise<string
 /** Make a paper and open it; answers why not when it could not be made. */
 function makePaper(from: ProjectWindow | undefined, title: string): string | undefined {
   try {
-    const folder = createPaper({
-      parent: newPapersIn(),
-      title,
-      historyMode: historyModeSetting(settingsFile()),
-    });
+    const folder = createPaper({ parent: newPapersIn(), title });
     openFolderFrom(from, folder, true);
     return undefined;
   } catch (error) {

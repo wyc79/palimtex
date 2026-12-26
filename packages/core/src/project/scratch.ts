@@ -19,6 +19,8 @@ import {
 } from '../util/file-steps.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
+import { thisProgram } from '../util/program.js';
+import { isThisComputer } from '../util/this-computer.js';
 
 const CLOUD_PATH_RE =
   /\/Library\/CloudStorage\/|\/(Google ?Drive|GoogleDrive[^/]*|Dropbox[^/]*|OneDrive[^/]*|iCloud Drive|Box|Box Sync)\/|\/Mobile Documents\/com~apple~CloudDocs\//i;
@@ -42,7 +44,10 @@ const LEGACY_VERIFY_DIR_RE = /^verify-[0-9a-f]{8}$/;
 
 interface JobMarker {
   pid: number;
-  host: string;
+  /** Which computer it runs on (`computerName`), where that has a number. */
+  computer?: string;
+  /** Before 0.2: what that computer is called, often with its owner's name in it. */
+  host?: string;
   startedAt: string;
 }
 
@@ -79,11 +84,8 @@ export function buildScratchRoot(projectRoot: string): string {
 export function createBuildJobDir(projectRoot: string): string {
   const dir = path.join(buildScratchRoot(projectRoot), randomUUID());
   fs.mkdirSync(dir, { recursive: true });
-  const marker: JobMarker = {
-    pid: process.pid,
-    host: os.hostname(),
-    startedAt: new Date().toISOString(),
-  };
+  const { pid, at: startedAt, computer } = thisProgram();
+  const marker: JobMarker = { pid, startedAt, ...(computer ? { computer } : {}) };
   fs.writeFileSync(path.join(dir, JOB_MARKER), JSON.stringify(marker));
   return dir;
 }
@@ -109,7 +111,7 @@ function* readMarker(dir: string): FileSteps<JobMarker | undefined> {
   try {
     const text = yield* oneLook(readTextLook(path.join(dir, JOB_MARKER)));
     const parsed = JSON.parse(text) as JobMarker;
-    return typeof parsed.pid === 'number' && typeof parsed.host === 'string' ? parsed : undefined;
+    return typeof parsed?.pid === 'number' ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -124,10 +126,13 @@ function* lastTouchedMs(dir: string): FileSteps<number> {
   return stats.reduce((newest, stat) => Math.max(newest, stat?.mtimeMs ?? 0), own.mtimeMs);
 }
 
+const isOfThisComputer = ({ computer, host }: JobMarker): boolean =>
+  computer === undefined ? host === os.hostname() : isThisComputer(computer) === true;
+
 /** Whether a running build may still use the folder. */
 function* inUse(dir: string, nowMs: number): FileSteps<boolean> {
   const marker = yield* readMarker(dir);
-  if (marker && marker.host === os.hostname()) {
+  if (marker && isOfThisComputer(marker)) {
     const started = Date.parse(marker.startedAt);
     return isProcessAlive(marker.pid) && nowMs - started < OWNER_MAX_AGE_MS;
   }

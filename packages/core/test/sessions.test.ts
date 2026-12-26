@@ -19,6 +19,7 @@ import {
   startSession,
   transact,
 } from '@palimtex/core';
+import { plain } from './support/numbers.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PNG_BYTES = Buffer.from(
@@ -75,7 +76,7 @@ describe('isolated agent editing staging sessions (T1.7)', () => {
       name: 'polish-intro',
       instruction: 'Tighten intro, add ablation figure, and add citation in references.bib',
     });
-    expect(started.session.sessionId).toBe('SES-001');
+    expect(plain(started.session.sessionId)).toBe('SES-001');
     expect(fs.existsSync(path.join(started.stagingDir, 'palimtex'))).toBe(false);
     expect(fs.existsSync(path.join(started.stagingDir, '.git'))).toBe(false);
     expect(fs.existsSync(path.join(started.stagingDir, 'sections', 'introduction.tex'))).toBe(true);

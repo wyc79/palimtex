@@ -253,6 +253,7 @@
           );
           // The build kept as a checkpoint's PDF is marked in the build list.
           check(buildRow('BLD-0002')?.textContent.includes('Checkpoint'), 'no Checkpoint badge');
+          checkNoNumbers(document.body, 'History');
         },
       );
 

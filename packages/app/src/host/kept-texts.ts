@@ -26,16 +26,25 @@ import {
 import { bytesOf, hasMark, isExact, isMissing, readTextFile } from './vscode/text-file.js';
 import { Uri } from './vscode/types.js';
 
-const WHOSE: Record<KeptTextFrom, string> = {
-  typed: 'what was typed here and not saved,',
-  'other-program': 'what another program wrote in it,',
-  replaced: 'what it had before a kept text was put back,',
+/** Whose text it is, in words; on another computer with whose that is, when that is known. */
+const WHOSE: Record<KeptTextFrom, (kept: KeptText) => string> = {
+  typed: (kept) => `what was typed ${whereKept(kept) ?? 'here'} and not saved,`,
+  'other-program': (kept) =>
+    `what another program wrote in it${kept.isElsewhere ? ` ${whereKept(kept)}` : ''},`,
+  replaced: ({ by, isElsewhere }) =>
+    by
+      ? `what it had before ${by} put a kept text back,`
+      : `what it had before a kept text was put back${isElsewhere ? ' on another computer' : ''},`,
 };
 
+const whereKept = ({ by, isElsewhere }: KeptText): string | undefined =>
+  isElsewhere && (by ? `on ${by}’s computer` : 'on another computer');
+
 /** What a kept text is, said above it: of which file, whose, from when, and that it is no file. */
-function whatItIs({ file, from, keptAt }: KeptText): string {
+function whatItIs(kept: KeptText): string {
+  const { file, from, keptAt } = kept;
   const { date, hours, minutes } = localClock(new Date(keptAt));
-  const whose = from ? `: ${WHOSE[from]}` : ', kept';
+  const whose = from ? `: ${WHOSE[from](kept)}` : ', kept';
   return `This is a kept text of ${path.basename(file)}${whose} on ${date} at ${hours}:${minutes}. It is not the file itself and can only be read and copied.`;
 }
 

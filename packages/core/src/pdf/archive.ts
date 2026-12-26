@@ -162,6 +162,7 @@ import {
   rememberOpenPdfs,
   takeInMemoryCopies,
 } from '../events/memory.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { fromProjectRel, isContained, rootStorageKey, toPosix } from '../util/paths.js';
 
 const ARCHIVE_SCHEMA_VERSION = 1;
@@ -1045,6 +1046,7 @@ function archiveMatchesReservation(
 
 export function recoverPdfPublications(root: string, actor: EventActor): PublicationRecoveryResult {
   const absRoot = path.resolve(root);
+  assertNameIsFree(absRoot, actor);
   return withEventLock(
     absRoot,
     () => {
@@ -2527,6 +2529,7 @@ function* cleanupSteps(
   actor: EventActor,
   options: PdfArchiveCleanupOptions,
 ): CleanupSteps<PdfArchiveCleanupResult> {
+  assertNameIsFree(absRoot, actor);
   // Whatever is stored from here on is left alone: its entry comes after.
   const startedAt = new Date().toISOString();
   const now = normalizeNow(options.now);

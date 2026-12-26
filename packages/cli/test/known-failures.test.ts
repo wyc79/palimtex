@@ -42,6 +42,8 @@ import {
   transact,
   untrackedPdfRecordOf,
 } from '@palimtex/core';
+import { ownFile, writeAs01 } from '../../core/test/support/history.js';
+import { full, plain, plainIds } from '../../core/test/support/numbers.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -1577,23 +1579,29 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     };
     const status = data<{ revisionWarnings: Warning[] }>(cli(dir, 'status'));
     expect(
-      status.revisionWarnings.map((w) => [w.kind, w.revisionId, w.codePoint, w.name, w.line]),
+      status.revisionWarnings.map((w) => [
+        w.kind,
+        plain(w.revisionId),
+        w.codePoint,
+        w.name,
+        w.line,
+      ]),
     ).toEqual([
       ['invisible_characters', 'REV-001', 'U+00A0', 'NO-BREAK SPACE', 2],
       ['invisible_characters', 'REV-002', 'U+200B', 'ZERO WIDTH SPACE', 3],
     ]);
     const verify = data<{ findings: Finding[] }>(cli(dir, 'verify'));
     const invisible = verify.findings.filter((f) => f.code === 'INVISIBLE_CHARACTERS');
-    expect(invisible.map((f) => [f.relPath, f.details?.revisionId])).toEqual([
+    expect(plainIds(invisible.map((f) => [f.relPath, f.details?.revisionId]))).toEqual([
       [FINDINGS, 'REV-001'],
       [FINDINGS, 'REV-002'],
     ]);
     const listed = data<{ revisions: Revision[] }>(cli(dir, 'revisions', 'list')).revisions;
-    expect(listed.find((r) => r.revisionId === 'REV-001')?.warnings?.[0]).toMatchObject({
+    expect(listed.find((r) => plain(r.revisionId) === 'REV-001')?.warnings?.[0]).toMatchObject({
       codePoint: 'U+00A0',
       name: 'NO-BREAK SPACE',
     });
-    expect(listed.find((r) => r.revisionId === 'REV-003')).not.toHaveProperty('warnings');
+    expect(listed.find((r) => plain(r.revisionId) === 'REV-003')).not.toHaveProperty('warnings');
   });
 
   it('v4: propose --dry-run returns what would be recorded (offsets, lines, context, round, overlaps, warnings) and records nothing', () => {
@@ -1642,7 +1650,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     const approach = textOf(dir, APPROACH);
     const insertAt =
       approach.indexOf('one week of regular shifts.') + 'one week of regular shifts.'.length;
-    expect(preview).toMatchObject({
+    expect(plainIds(preview)).toMatchObject({
       recorded: false,
       round: { roundId: 'R001', name: 'Second pass', chosenBy: 'active' },
       conflicts: [expect.objectContaining({ revisionIds: ['REV-001', 'draft-1'] })],
@@ -1670,7 +1678,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     expect(validated.warnings.map(same)).toEqual(preview.warnings.map(same));
     expect(filesOf(dir)).toEqual(before);
     const real = data<{ revisions: Revision[] }>(propose(dir, draft));
-    expect(real.revisions[0]!.revisionId).toBe('REV-002');
+    expect(plain(real.revisions[0]!.revisionId)).toBe('REV-002');
   });
 
   it('v5: a dry run with --compile builds the draft in a scratch folder, reports its LaTeX errors, and leaves nothing behind', async () => {
@@ -1886,7 +1894,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     };
     const rounds = () => data<{ activeRounds: Round[] }>(cli(dir, 'status')).activeRounds;
     expect(
-      rounds().map((r) => [r.roundId, r.name ?? null, r.current, r.comments, r.revisions]),
+      rounds().map((r) => [plain(r.roundId), r.name ?? null, r.current, r.comments, r.revisions]),
     ).toEqual([
       ['R001', null, false, 0, 0],
       ['R002', null, false, 0, 0],
@@ -1897,18 +1905,19 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     const joined = data<{ round: Preview['round']; batch: { roundId?: string } }>(
       propose(dir, { revisions: [{ explanation: 'x', sourceOps: [op] }] }),
     );
+    const [first, second, third] = rounds().map((r) => r.roundId) as [string, string, string];
     expect(joined.round).toMatchObject({
-      roundId: 'R003',
+      roundId: third,
       name: 'Second pass',
       chosenBy: 'active',
     });
     // The stray empty round is closed; the current one stays current.
-    expect(data<{ status: string }>(cli(dir, 'round', 'complete', '--id', 'R001')).status).toBe(
+    expect(data<{ status: string }>(cli(dir, 'round', 'complete', '--id', first)).status).toBe(
       'completed',
     );
     expect(rounds().map((r) => [r.roundId, r.current])).toEqual([
-      ['R002', false],
-      ['R003', true],
+      [second, false],
+      [third, true],
     ]);
     // Once the current round is completed, a proposal that names none joins none, and says so.
     data(cli(dir, 'round', 'complete'));
@@ -1926,7 +1935,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     expect(none.batch.roundId).toBeUndefined();
     const named = data<{ round: Preview['round'] }>(
       propose(dir, {
-        roundId: 'R002',
+        roundId: second,
         revisions: [
           {
             explanation: 'x',
@@ -1935,7 +1944,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
         ],
       }),
     );
-    expect(named.round).toMatchObject({ roundId: 'R002', chosenBy: 'named' });
+    expect(named.round).toMatchObject({ roundId: second, chosenBy: 'named' });
   });
 
   it('v9: context --comment prints the passage first and the anchor once', () => {
@@ -1969,7 +1978,8 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     const late = '2026-12-02T00:30:00.000Z';
     const text = textOf(dir, FINDINGS);
     const from = text.indexOf('slowest station');
-    transact(dir, PERSON, () => [
+    // As 0.1 dated them.
+    const said = [
       { type: 'round.started', at: late, payload: { roundId: 'R001', name: 'Second pass' } },
       {
         type: 'comment.created',
@@ -1995,7 +2005,8 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
           },
         },
       },
-    ]);
+    ];
+    writeAs01(dir, PERSON, () => said, 'single');
     // A build published at that time, archived by the local day of where PalimTeX ran.
     const previousTz = process.env.TZ;
     process.env.TZ = 'America/Los_Angeles';
@@ -2051,9 +2062,9 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     expect(listed.localDates).toEqual({ createdAt: laDay, updatedAt: laDay });
     // East of UTC the evening before is already the next day.
     const evening = '2026-12-01T20:00:00.000Z';
-    transact(dir, PERSON, () => [
-      { type: 'round.started', at: evening, payload: { roundId: 'R002', name: 'Round 5' } },
-    ]);
+    const round = { roundId: 'R002', name: 'Round 5' };
+    const started = { type: 'round.started', at: evening, payload: round };
+    writeAs01(dir, PERSON, () => [started], 'single');
     const tokyo = (
       read('Asia/Tokyo', 'status') as { activeRounds: Array<{ roundId: string } & Dated> }
     ).activeRounds;
@@ -2941,6 +2952,7 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     expect(brief).not.toContain('"current"');
     expect(listed[6]).toEqual({
       id: ids[6],
+      shown: 'human · 7',
       status: 'open',
       author: 'human',
       file: FINDINGS,
@@ -2973,6 +2985,7 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     ).comments;
     expect(listed).toEqual({
       id,
+      shown: 'author · 1',
       status: 'open',
       author: 'author',
       page: 3,
@@ -3031,10 +3044,7 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     return events.filter((e) => e.type === 'revision.proposed').map((e) => e.actor);
   };
   function readEventsOf(dir: string) {
-    const lines = fs
-      .readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'), 'utf8')
-      .split('\n')
-      .filter(Boolean);
+    const lines = fs.readFileSync(ownFile(dir), 'utf8').split('\n').filter(Boolean);
     return { events: lines.map((l) => JSON.parse(l) as { type: string; actor: unknown }) };
   }
 
@@ -3064,7 +3074,7 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     expect(res.batch.provenance.author).toBe('flag-agent');
     expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'flag-agent' }]);
     // The same words once more, in place of the first (KF D131).
-    const again = ['--file', file, '--dry-run', '--replaces', 'REV-001'];
+    const again = ['--file', file, '--dry-run', '--replaces', full(dir, 'REV-001')];
     const dry = data<{ revisions: Array<{ batchId: string }>; author?: string }>(
       cli(dir, 'revisions', 'propose', ...again, '--author', 'flag-agent'),
     );
@@ -3689,7 +3699,14 @@ describe('KF-D32 "`comments list` is hard to read … the agent piped the JSON t
       expect.objectContaining({
         id,
         status: 'proposed',
-        linkedRevisions: [{ id: revisionId, batch: proposed.batch.batchId, status: 'pending' }],
+        linkedRevisions: [
+          {
+            id: revisionId,
+            shown: 'review-agent · 2',
+            batch: proposed.batch.batchId,
+            status: 'pending',
+          },
+        ],
       }),
     ]);
   });
@@ -3803,7 +3820,7 @@ describe('KF-D34 "A compile dry run doesn\'t report a page count … the agent h
     const dir = project({ init: true });
     const built = await original(dir);
     // The build as an older PalimTeX recorded it: no pageCount.
-    const log = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const log = ownFile(dir);
     const lines = fs.readFileSync(log, 'utf8').split('\n');
     const older = lines.map((line) => {
       if (!line.includes('"pdf.build_published"')) return line;
@@ -3906,7 +3923,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
   it("original: the agreement is a reply on each suggestion's thread, and the request shows the agent which", () => {
     const dir = project({ init: true });
     const { c1, c2, r1, r2, requestId } = agreedOnBoth(dir);
-    expect(requestId).toBe('SEND-001');
+    expect(plain(requestId)).toBe('SEND-001');
     const shown = data<Shown>(cli(dir, 'requests', 'show', requestId));
     expect(shown.note).toBe('Agree with the two proposed changes.');
     expect(shown.comments.map((c) => c.id)).toEqual([c1, c2]);
@@ -4039,8 +4056,9 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     const r1 = suggest(dir, c1, words, `${words} by a third`);
     const told = rejectAndInstruct(dir, person, [r1], { instruct: 'Give the minutes.' }).comment;
     const replyId = told.replies.at(-1)!.replyId;
-    resolveComment(dir, person, add(dir, 'Error rates by shift', 'Which shifts?'));
-    const r2 = suggest(dir, 'C002', 'Error rates by shift', 'Error rates by day');
+    const c2 = add(dir, 'Error rates by shift', 'Which shifts?');
+    resolveComment(dir, person, c2);
+    const r2 = suggest(dir, c2, 'Error rates by shift', 'Error rates by day');
     const anew = rejectAndInstruct(dir, person, [r2], { instruct: 'Shifts matter.' }).comment;
     const { requestId } = requestAgent(dir, person, {
       items: [{ commentId: c1, replyId }, { commentId: anew.commentId }],
@@ -4932,7 +4950,16 @@ describe('KF-D69, D71 (CLI): an agent finishes a request, and says what it will 
       ifApproved: 'I name the one by the door.',
     });
     const done = data<{ unanswered?: string[]; warning?: string }>(
-      cli(dir, 'requests', 'done', 'SEND-001', '--note', 'Both answered.', '--author', 'helper'),
+      cli(
+        dir,
+        'requests',
+        'done',
+        full(dir, 'SEND-001'),
+        '--note',
+        'Both answered.',
+        '--author',
+        'helper',
+      ),
     );
     expect(done.unanswered).toEqual([ids[1]]);
     expect(done.warning).toContain(ids[1]);
@@ -4974,12 +5001,19 @@ describe('KF-D60 "you can\'t automatically create new session on every round" (t
         ],
       }),
     );
-    return cli(dir, 'revisions', 'propose', '--file', file, '--author', author, ...extra);
+    const given = extra.map((word) =>
+      word
+        .split(',')
+        .map((id) => full(dir, id))
+        .join(','),
+    );
+    return cli(dir, 'revisions', 'propose', '--file', file, '--author', author, ...given);
   }
+  /** By the numbers without the code of this computer's file. */
   const statuses = (dir: string) =>
     Object.fromEntries(
       data<Listed>(cli(dir, 'revisions', 'list', '--all')).revisions.map((revision) => [
-        revision.revisionId,
+        plain(revision.revisionId),
         revision.status,
       ]),
     );
@@ -4991,7 +5025,7 @@ describe('KF-D60 "you can\'t automatically create new session on every round" (t
     const dir = project({ init: true });
     data(suggest(dir, 'helper', 'station that takes the longest'));
     const next = data<Proposed>(suggest(dir, 'helper', 'busiest station', '--replaces', 'REV-001'));
-    expect(next.replacedRevisionIds).toEqual(['REV-001']);
+    expect(plainIds(next.replacedRevisionIds)).toEqual(['REV-001']);
     expect(statuses(dir)).toEqual({ 'REV-001': 'superseded', 'REV-002': 'pending' });
     expect(overlaps(dir)).toEqual([]);
   });
@@ -5027,8 +5061,8 @@ describe('KF-D60 "you can\'t automatically create new session on every round" (t
 
     const own = project({ init: true });
     data(suggest(own, 'helper', 'station that takes the longest'));
-    const { sourceOps } = readCurrentState(own).revisions.get('REV-001')!;
-    amendPendingRevision(own, { kind: 'human', name: 'Ana' }, 'REV-001', {
+    const [{ revisionId, sourceOps }] = [...readCurrentState(own).revisions.values()] as const;
+    amendPendingRevision(own, { kind: 'human', name: 'Ana' }, revisionId, {
       sourceOps: [{ ...sourceOps[0]!, replacement: 'station that takes longest' }],
     });
     expect(
@@ -5086,26 +5120,28 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
   const waiting = (dir: string) =>
     [...readCurrentState(dir).revisions.values()]
       .filter((revision) => revision.status === 'pending')
-      .map((revision) => revision.revisionId);
+      .map((revision) => plain(revision.revisionId));
+  /** With one suggestion of the agent, `first`. */
   const paper = () => {
     const dir = project({ init: true });
-    data(propose(dir, 'helper', [{ original: 'the slowest station', replacement: 'one station' }]));
-    return dir;
+    const edits = [{ original: 'the slowest station', replacement: 'one station' }];
+    const first = data<Proposed>(propose(dir, 'helper', edits)).revisions[0]!.revisionId;
+    return { dir, first };
   };
 
   it('original: a second one on overlapping words is refused, and it is told to send one change in its place', () => {
-    const dir = paper();
+    const { dir, first } = paper();
     const events = readEvents(dir).events.length;
     const { error } = propose(dir, 'helper', [
       { original: 'slowest station', replacement: 'last station' },
     ]).json;
     expect(error?.code).toBe('OWN_SUGGESTION_WAITS');
     expect(error?.message).toBe(
-      'REV-001 is your own suggestion for the same words and still waits, so the person could accept only one. Send one suggestion that makes the whole change in place of it: --replaces REV-001.',
+      `${first} is your own suggestion for the same words and still waits, so the person could accept only one. Send one suggestion that makes the whole change in place of it: --replaces ${first}.`,
     );
     expect(readEvents(dir).events).toHaveLength(events);
     const both = [{ original: 'the slowest station', replacement: 'the last station' }];
-    data(propose(dir, 'helper', both, '--replaces', 'REV-001'));
+    data(propose(dir, 'helper', both, '--replaces', first));
     expect(waiting(dir)).toEqual(['REV-002']);
   });
 
@@ -5126,7 +5162,7 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
   });
 
   it('v2: words put in inside what the other changes are on the same words; right beside it they are not', () => {
-    const dir = paper();
+    const { dir } = paper();
     const put = (before: string) =>
       propose(dir, 'helper', [{ original: '', replacement: ' and oldest', before }]);
     expect(put('the slowest').json.error?.code).toBe('OWN_SUGGESTION_WAITS');
@@ -5135,7 +5171,7 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
   });
 
   it('v3: the paper changed above it since: it is known by its words, not by its old place', () => {
-    const dir = paper();
+    const { dir } = paper();
     edit(dir, FINDINGS, (text) => `An invented first line, put in by hand.\n\n${text}`);
     const again = [{ original: 'slowest station', replacement: 'last station' }];
     expect(propose(dir, 'helper', again).json.error?.code).toBe('OWN_SUGGESTION_WAITS');
@@ -5148,19 +5184,22 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
     const from = text.indexOf('the slowest station');
     const sourceOps = [makeOp(text, FINDINGS, from, from + 19, 'one station', 'replace')];
     const person = { kind: 'human', name: 'helper' } as const;
-    proposeRevisions(dir, person, { revisions: [{ sourceOps, explanation: 'Shorter.' }] });
+    const { revisions } = proposeRevisions(dir, person, {
+      revisions: [{ sourceOps, explanation: 'Shorter.' }],
+    });
+    const theirs = revisions[0]!.revisionId;
     const own = [{ original: 'slowest station', replacement: 'last station' }];
-    const { error } = propose(dir, 'helper', own, '--replaces', 'REV-001').json;
+    const { error } = propose(dir, 'helper', own, '--replaces', theirs).json;
     expect(error?.code).toBe('NOT_YOUR_SUGGESTION');
     data(propose(dir, 'helper', own));
     expect(waiting(dir)).toEqual(['REV-001', 'REV-002']);
     const again = propose(dir, 'helper', own).json.error;
     expect(again?.code).toBe('OWN_SUGGESTION_WAITS');
-    expect(again?.message).toContain('--replaces REV-002.');
+    expect(again?.message).toContain(`--replaces ${full(dir, 'REV-002')}.`);
   });
 
   it('v13: one whose own words are gone from the paper holds none: not those now in its old place', () => {
-    const dir = paper();
+    const { dir } = paper();
     const at = fs.readFileSync(path.join(dir, FINDINGS), 'utf8').indexOf('the slowest station');
     const tides = Array.from({ length: at }, (_, day) => `Tide ${day} was low.`);
     const first = tides.join(' ');
@@ -5176,7 +5215,7 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
   });
 
   it('v4: on a person’s words, or another agent’s, it may wait beside theirs', () => {
-    const dir = paper();
+    const { dir } = paper();
     const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
     const from = text.indexOf('Error rates');
     proposeRevisions(
@@ -5197,26 +5236,26 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
   });
 
   it('v5: once the earlier one is rejected, or its words are in the paper, nothing waits there', () => {
-    const dir = paper();
+    const { dir, first } = paper();
     const next = [{ original: 'slowest station', replacement: 'last station' }];
-    rejectRevision(dir, { kind: 'human', name: 'ana' }, 'REV-001');
+    rejectRevision(dir, { kind: 'human', name: 'ana' }, first);
     data(propose(dir, 'helper', next));
-    acceptRevisions(dir, { kind: 'human', name: 'ana' }, ['REV-002']);
+    acceptRevisions(dir, { kind: 'human', name: 'ana' }, [full(dir, 'REV-002')]);
     data(propose(dir, 'helper', [{ original: 'last station', replacement: 'final station' }]));
     expect(waiting(dir)).toEqual(['REV-003']);
   });
 
   it('v6: a dry run refuses it too, before anything is sent', () => {
-    const dir = paper();
+    const { dir, first } = paper();
     const again = [{ original: 'slowest station', replacement: 'last station' }];
     expect(propose(dir, 'helper', again, '--dry-run').json.error?.code).toBe(
       'OWN_SUGGESTION_WAITS',
     );
-    data(propose(dir, 'helper', again, '--dry-run', '--replaces', 'REV-001'));
+    data(propose(dir, 'helper', again, '--dry-run', '--replaces', first));
   });
 
   it('v7: changes made in a staged copy are refused before they are captured, and can take its place', () => {
-    const dir = paper();
+    const { dir, first } = paper();
     type Session = { session: { sessionId: string }; stagingDir: string };
     const { session, stagingDir } = data<Session>(cli(dir, 'session', 'start', '--name', 'Polish'));
     edit(stagingDir, FINDINGS, (text) => text.replace('slowest station', 'last station'));
@@ -5226,9 +5265,9 @@ describe('KF-D131 several changes of one agent on overlapping words, drawn over 
     expect(capture().json.error?.code).toBe('OWN_SUGGESTION_WAITS');
     const staged = path.join(dir, 'palimtex/staging/assets');
     expect(fs.existsSync(staged) ? fs.readdirSync(staged) : []).toEqual([]);
-    const { revisions } = data<Proposed>(capture('--replaces', 'REV-001'));
-    expect(waiting(dir)).toEqual(revisions.map((revision) => revision.revisionId));
-    expect(readCurrentState(dir).revisions.get('REV-001')?.status).toBe('superseded');
+    const { revisions } = data<Proposed>(capture('--replaces', first));
+    expect(waiting(dir)).toEqual(revisions.map((revision) => plain(revision.revisionId)));
+    expect(readCurrentState(dir).revisions.get(first)?.status).toBe('superseded');
   });
 
   it('v8: a staged copy captured in steps goes on from its own earlier step', () => {
@@ -5290,7 +5329,7 @@ describe('KF-D80 (CLI): a repository with the paper in a subfolder, and a figure
       ),
     );
     expect(fs.readFileSync(picture, 'utf8')).toBe('the picture as it was');
-    data(cli(repo, 'revisions', 'accept', 'REV-001', '--human-confirm'));
+    data(cli(repo, 'revisions', 'accept', full(repo, 'REV-001'), '--human-confirm'));
     expect(fs.readFileSync(picture, 'utf8')).toBe('the new picture');
   });
 
@@ -5474,7 +5513,11 @@ describe('KF-D118 "a history tab that can bring back changes … if it’s a sim
       cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human'),
     );
     expect(restored.kind).toBe('revert');
-    expect(restored.revision.restores).toEqual({ revisionId: id, kind: 'revert' });
+    expect(restored.revision.restores).toEqual({
+      revisionId: id,
+      shown: 'helper · 1',
+      kind: 'revert',
+    });
     const revert = restored.revision.revisionId;
     const { requestId } = requestAgent(dir, person, { items: [], checks: [revert] });
     expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({

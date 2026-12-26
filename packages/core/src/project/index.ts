@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { type HistoryMode, withEventLock } from '../events/index.js';
+import { withEventLock } from '../events/index.js';
 import { recallCleanup, startMemory } from '../events/memory.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { runFileSteps } from '../util/file-steps.js';
@@ -72,7 +72,8 @@ export interface PalimtexConfig {
   rootTex: string;
   gitPolicy: 'track-history' | 'ignore-all';
   compileMode: 'latexmk' | 'latex-workshop' | 'pdflatex';
-  historyMode?: HistoryMode;
+  /** How versions before 0.2 keep the history (theirs to read: this one does not go by it). */
+  historyMode?: 'single' | 'per-user';
   projectId?: string;
   retention?: ArchiveRetentionSettings;
   search?: HistorySearchSettings;
@@ -1036,7 +1037,6 @@ function buildTexGraphWith(
 export interface InitProjectOptions {
   rootTex?: string;
   gitPolicy?: 'track-history' | 'ignore-all';
-  historyMode?: HistoryMode;
 }
 
 export interface InitProjectResult {
@@ -1179,7 +1179,6 @@ function discoverInitialRootTex(absDir: string): string {
 export function initProject(dir: string, opts: InitProjectOptions = {}): InitProjectResult {
   const absDir = path.resolve(dir);
   const palimtexDir = path.join(absDir, 'palimtex');
-  const historyMode: HistoryMode = opts.historyMode ?? 'single';
   const configPath = path.join(palimtexDir, 'config.json');
   // Never set a project up on a root file that does not exist (nothing is created first).
   let newRootTex: string | undefined;
@@ -1198,7 +1197,6 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   const dirs = [
     palimtexDir,
     path.join(palimtexDir, 'history'),
-    ...(historyMode === 'per-user' ? [path.join(palimtexDir, 'history', 'users')] : []),
     path.join(palimtexDir, 'state'),
     path.join(palimtexDir, 'staging', 'assets'),
     path.join(palimtexDir, 'staging', 'sessions'),
@@ -1214,11 +1212,6 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   }
 
   if (fs.existsSync(configPath)) {
-    const existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) as PalimtexConfig;
-    if (opts.historyMode && existing.historyMode !== opts.historyMode) {
-      existing.historyMode = opts.historyMode;
-      fs.writeFileSync(configPath, `${JSON.stringify(existing, null, 2)}\n`, 'utf8');
-    }
     return {
       rootDir: absDir,
       config: ensureProjectIdentity(absDir),
@@ -1237,7 +1230,6 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     // The settings of a paper that has a history were lost, and with them whether agents may decide.
     ...(history === 'there' ? { review: { delegatedDecisions: 'off' } } : {}),
     compileMode: 'latexmk',
-    ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
     renderDir: DEFAULT_RENDER_DIR,
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');

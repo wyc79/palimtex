@@ -492,7 +492,7 @@
           editor.dispatchEvent(new Event('input'));
           button(cardOf('C007'), 'Convert').click();
           check(
-            JSON.stringify(posted('comment.promote')[0]) ===
+            JSON.stringify(unnumbered(posted('comment.promote'))[0]) ===
               JSON.stringify({
                 type: 'comment.promote',
                 commentId: 'C007',
@@ -821,9 +821,10 @@
             revisionIds: [],
             message: 'Comments C001 and C008 have the same text over overlapping ranges',
           };
-          await snapshot({ conflicts: [duplicate] });
+          const twins = { C008: 'author · 8', C012: 'author · 12' };
+          await snapshot({ conflicts: [duplicate], shown: twins });
           check(
-            alert().textContent === 'Attention: 1 duplicate comment (C001 and C008)',
+            alert().textContent === 'Attention: 1 duplicate comment (author · 1 and author · 8)',
             alert().textContent,
           );
           const contradictory = {
@@ -834,10 +835,11 @@
           };
           await snapshot({
             conflicts: [duplicate, contradictory, { ...duplicate, commentIds: ['C002', 'C012'] }],
+            shown: twins,
           });
           check(
             alert().textContent ===
-              'Attention: 1 conflict(s) · 2 duplicate comments (C001 and C008, C002 and C012)',
+              'Attention: 1 conflict(s) · 2 duplicate comments (author · 1 and author · 8, author · 2 and author · 12)',
             alert().textContent,
           );
           await snapshot();
@@ -856,9 +858,9 @@
             revisionIds: [],
             message: "Comment C010 (agent) is about C001: it sits inside C001's range",
           };
-          await snapshot({ conflicts: [related] });
+          await snapshot({ conflicts: [related], shown: { C010: 'claude · 10' } });
           check(
-            alert().textContent === 'Attention: 1 related comment (C001 and C010)',
+            alert().textContent === 'Attention: 1 related comment (author · 1 and claude · 10)',
             alert().textContent,
           );
           const contradictory = {
@@ -867,9 +869,13 @@
             commentIds: ['C001', 'C009'],
             message: 'Overlapping comments C001 and C009',
           };
-          await snapshot({ conflicts: [related, contradictory] });
+          await snapshot({
+            conflicts: [related, contradictory],
+            shown: { C010: 'claude · 10' },
+          });
           check(
-            alert().textContent === 'Attention: 1 conflict(s) · 1 related comment (C001 and C010)',
+            alert().textContent ===
+              'Attention: 1 conflict(s) · 1 related comment (author · 1 and claude · 10)',
             alert().textContent,
           );
           await snapshot();
@@ -1014,7 +1020,7 @@
           editorIn(noteCard('pdf-note-1')).value = 'From table 2.';
           button(noteCard('pdf-note-1'), 'Send').click();
           check(
-            JSON.stringify(posted('comment.reply')[0]) ===
+            JSON.stringify(unnumbered(posted('comment.reply'))[0]) ===
               JSON.stringify({
                 type: 'comment.reply',
                 commentId: 'pdf-note-1',
@@ -1096,6 +1102,85 @@
         await snapshot();
         check(!body.querySelector('.ptx-sb-pdf-notes'), 'notes group still shown');
       });
+
+      scenario(
+        'names v3: cards, the Edit box, the group of what is settled, search and rounds show names, and a click copies the whole number',
+        async () => {
+          await resetView();
+          await snapshot({
+            openComments: [
+              item('C-k7qm-012', {
+                author: 'Ann',
+                body: 'Say by how much.',
+                sendState: 'waiting',
+                lastRequestId: 'SEND-k7qm-001',
+                linkedRevisionIds: ['REV-ben-007'],
+              }),
+              item('C001', { body: 'Which shifts?', conflictsWithCommentIds: ['C-k7qm-012'] }),
+            ],
+            highlights: [],
+            pendingBatches: [
+              {
+                batchId: 'BATCH-k7qm-002',
+                name: 'Wording',
+                origin: 'agent_structured',
+                provenance: { author: 'Ben', createdAt: '2026-12-01T00:00:00Z' },
+                status: 'open',
+                revisions: [
+                  revision('REV-ben-007', {
+                    batchId: 'BATCH-k7qm-002',
+                    explanation: 'Shorter.',
+                    editableText: 'cut',
+                    commentIds: ['C-k7qm-012'],
+                  }),
+                ],
+              },
+            ],
+            historicalRevisions: [revision('REV-003', { status: 'accepted', explanation: '' })],
+            shown: { 'REV-003': 'Ben · 3' },
+            conflicts: [
+              {
+                kind: 'duplicate_comments',
+                relPath: MAIN,
+                commentIds: ['C001', 'C-k7qm-012'],
+                revisionIds: [],
+                message: '',
+              },
+            ],
+          });
+          const app = document.getElementById('app');
+          checkNoNumbers(app, 'the list');
+          await setResolvedOpen(true);
+          checkNoNumbers(app, 'what is settled');
+          button(revisionCard('REV-ben-007'), 'Edit').click();
+          await wait(30);
+          const amend = revisionCard('REV-ben-007').innerText;
+          check(amend.includes('Amend Ben · 7'), amend);
+          checkNoNumbers(app, 'the Edit box');
+          button(revisionCard('REV-ben-007'), 'Cancel').click();
+          clearPosted();
+          const name = (card) => card.querySelector('.ptx-sb-number');
+          check(name(cardOf('C-k7qm-012')).textContent === 'Ann · 12', 'the comment');
+          name(cardOf('C-k7qm-012')).click();
+          name(revisionCard('REV-ben-007')).click();
+          const copied = posted('number.copy').map(({ id }) => id);
+          check(copied.join() === 'C-k7qm-012,REV-ben-007', copied.join());
+          check(posted('comment.locate').length === 0, 'the click also moved the paper');
+          await wait(1300);
+          tab('History').click();
+          await snapshot({
+            rounds: [{ roundId: 'R-k7qm-002', name: 'Second look', status: 'closed' }],
+            searchHits: [
+              { id: 'C-k7qm-012', kind: 'comment', status: 'open', snippet: 'Say by how much.' },
+            ],
+            shown: { 'C-k7qm-012': 'Ann · 12' },
+          });
+          checkNoNumbers(app, 'History');
+          check(app.innerText.includes('Ann · 12 (comment)'), app.innerText);
+          await snapshot();
+          await resetView();
+        },
+      );
 
       await finish();
     </script>

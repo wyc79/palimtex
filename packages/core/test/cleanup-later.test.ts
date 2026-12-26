@@ -1,9 +1,12 @@
-import * as fs from 'node:fs';
+import nodeFs, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type CleanupLaterOptions,
   CleanupRunningError,
+  type EventActor,
+  NameError,
   acceptRevisions,
   acquireViewerLease,
   addCheckpoint,
@@ -25,6 +28,7 @@ import {
   listHeld,
   makeOp,
   moveRenderFolder,
+  nameProblem,
   pictureShelf,
   planPdfArchiveCleanup,
   proposeRevisions,
@@ -35,6 +39,7 @@ import {
   readKeptText,
   recordDailyTextVersions,
   replyComment,
+  setDisplayName,
   setPdfBuildPinned,
   updatePdfArchiveSettings,
   verifyChain,
@@ -52,6 +57,7 @@ import {
   removeTempDirs,
   tempDir,
 } from './support/stored-paper.js';
+import { atComputer, fileOfTheOther } from './support/history.js';
 import { makePng } from './support/images.js';
 
 /**
@@ -513,6 +519,109 @@ describe('KF-D139: a cleanup does not hold up the paper', () => {
     expect(listHeld(dir).map(({ id }) => id)).not.toContain(pdf.id);
     expect(listHeld(dir).map(({ snapshotId }) => snapshotId)).not.toContain(text.snapshotId);
     expectWhole('put back');
+  });
+
+  describe('in a paper that another computer writes in', () => {
+    const [ann, ben] = ['Ann', 'Ben'].map((name): EventActor => ({ kind: 'human', name }));
+    afterEach(syncBuiltinESMExports);
+
+    /** Something done to the paper on another computer. Returned: its files arrive here. */
+    function onAnother(
+      { name }: EventActor,
+      act: (copy: string) => unknown,
+      changed: (copy: string) => string = (copy) => fileOfTheOther(copy, dir),
+    ): () => void {
+      const copy = path.join(tempDir(), 'paper');
+      fs.cpSync(dir, copy, { recursive: true, preserveTimestamps: true });
+      atComputer(tempDir(), () => {
+        setDisplayName(name);
+        act(copy);
+      });
+      const file = changed(copy);
+      const bytes = fs.readFileSync(file);
+      const place = path.join(dir, path.relative(copy, file));
+      return () => {
+        fs.mkdirSync(path.dirname(place), { recursive: true });
+        fs.writeFileSync(place, bytes);
+      };
+    }
+    /** Runs `act` once, right after the first PDF was moved out of its place. */
+    function onceOneHasGone(act: () => void): void {
+      const real = nodeFs.renameSync.bind(nodeFs);
+      let isDone = false;
+      vi.spyOn(nodeFs, 'renameSync').mockImplementation((from, to) => {
+        real(from, to);
+        if (isDone || !/held.*archive.*BLD-/.test(String(to))) return;
+        isDone = true;
+        act();
+      });
+      syncBuiltinESMExports();
+    }
+
+    it('v22: what arrives from there while a thing is moved counts for the next one', async () => {
+      const [first, second] = readCurrentState(dir).pdfBuilds.keys();
+      const config = (root: string) => store(root, 'config.json');
+      for (const [what, arrives] of [
+        ['a pin', onAnother(ben!, (copy) => setPdfBuildPinned(copy, ben!, second!, true))],
+        [
+          'a rule that keeps more',
+          onAnother(ben!, (copy) => updatePdfArchiveSettings(copy, { recentBuilds: 9 }), config),
+        ],
+      ] as const) {
+        again();
+        onceOneHasGone(arrives);
+        await cleanUp();
+        const state = (id: string) => readCurrentState(dir).pdfBuilds.get(id)!.artifactLifecycle;
+        expect([state(first!), state(second!)], what).toEqual(['removed', 'retained']);
+        expectWhole(what);
+        vi.restoreAllMocks();
+        syncBuiltinESMExports();
+      }
+    });
+
+    it('v23: a name that is taken there is asked for once, before anything is moved', async () => {
+      setDisplayName('Ann');
+      const arrives = onAnother(ann!, (copy) =>
+        createComment(copy, ann!, {
+          body: 'From the other computer.',
+          anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [] } },
+        }),
+      );
+      keepAsItIs();
+      const cleanUpAsAnn = (options: CleanupLaterOptions = {}) =>
+        cleanupPdfArchiveAsync(dir, ann!, { ...PLAN, ...ONE_BY_ONE, ...options });
+      const { removedBuildIds } = await cleanUpAsAnn();
+      const whole = seen();
+      let rests = 0;
+      again();
+      await cleanUpAsAnn({ onRest: () => void (rests += 1) });
+
+      again();
+      arrives();
+      const before = [seen(), readEvents(dir).events.length];
+      await expect(cleanUpAsAnn()).rejects.toThrowError(NameError);
+      expect(() => cleanupPdfArchive(dir, ann!, PLAN)).toThrowError(NameError);
+      expect([seen(), readEvents(dir).events.length]).toEqual(before);
+      expect(isCleanupRunning(dir)).toBe(false);
+
+      // Taken once it had begun: it goes on, and tells all that it did.
+      for (let rest = 0; rest < rests; rest += 2) {
+        again();
+        let at = 0;
+        const result = await cleanUpAsAnn({
+          onRest: () => (at++ === rest ? arrives() : undefined),
+        });
+        const where = `rest ${rest} of ${rests}`;
+        expect(result.removedBuildIds, where).toEqual(removedBuildIds);
+        expect(seen(), where).toEqual(whole);
+        expect(nameProblem(dir), where).toMatchObject({ name: 'Ann', isTaken: false });
+        expectWhole(where);
+      }
+      again();
+      onceOneHasGone(arrives);
+      await cleanUpAsAnn();
+      expect(seen()).toEqual(whole);
+    }, 120_000);
   });
 
   describe('beside pictures in comments, kept texts and the cited papers’ PDFs', () => {

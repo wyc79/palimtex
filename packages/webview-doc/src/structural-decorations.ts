@@ -68,6 +68,7 @@ export type SuggestionContentRenderer = (
 
 function createEquationSuggestionCard(
   revisionId: string,
+  name: string,
   text: string,
   viewMode: ViewMode,
   isConflict: boolean,
@@ -85,11 +86,11 @@ function createEquationSuggestionCard(
     .filter(Boolean)
     .join(' ');
   card.dataset.revisionId = revisionId;
-  card.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  card.title = explanation ? `${name}: ${explanation}` : name;
 
   const head = document.createElement('div');
   head.className = 'palimtex-rev-eq-head';
-  head.textContent = `${viewMode === 'clean_proposed' ? 'Proposed Equation' : 'Suggested Equation'} · ${revisionId}`;
+  head.textContent = `${viewMode === 'clean_proposed' ? 'Proposed Equation' : 'Suggested Equation'} · ${name}`;
 
   const body = document.createElement('div');
   body.className = 'palimtex-rev-eq-body';
@@ -123,6 +124,7 @@ function figureImageOf(text: string): string | undefined {
 /** A proposed figure as a card between blocks: its image (when renderable) and caption. */
 function createFigureSuggestionCard(
   revisionId: string,
+  name: string,
   text: string,
   isConflict: boolean,
   explanation: string,
@@ -133,10 +135,10 @@ function createFigureSuggestionCard(
   card.className = `palimtex-figure-suggestion ${byClass}${isConflict ? ' palimtex-rev-conflict' : ''}`;
   card.dataset.revisionId = revisionId;
   card.contentEditable = 'false';
-  card.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  card.title = explanation ? `${name}: ${explanation}` : name;
   const head = document.createElement('div');
   head.className = 'palimtex-figure-suggestion-head';
-  head.textContent = `Proposed figure · ${revisionId}`;
+  head.textContent = `Proposed figure · ${name}`;
   card.appendChild(head);
   const target = figureImageOf(text);
   const uri = target ? resolveFigureImage?.(target) : undefined;
@@ -164,6 +166,7 @@ function createFigureSuggestionCard(
 
 function createInsertionWidget(
   revisionId: string,
+  name: string,
   text: string,
   className: string,
   viewMode: ViewMode,
@@ -177,6 +180,7 @@ function createInsertionWidget(
   if (isDisplayEquationLatex(text)) {
     return createEquationSuggestionCard(
       revisionId,
+      name,
       text,
       viewMode,
       isConflict,
@@ -188,7 +192,7 @@ function createInsertionWidget(
   const span = document.createElement('span');
   span.className = className;
   span.dataset.revisionId = revisionId;
-  span.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  span.title = explanation ? `${name}: ${explanation}` : name;
   const draw = (element: HTMLElement, latex: string) => {
     if (renderSuggestionContent) renderSuggestionContent(element, latex, false);
     else element.textContent = latex;
@@ -293,9 +297,19 @@ function todoMarker(pos: number, commentId: string, title: string): Decoration {
   );
 }
 
-/** What a mark of a comment carries: how it looks, whose it is, and what it says under the mouse. */
+/** What a comment is called where the mouse is over it, as on its card: `Ann · 12`; a to-do, that. */
+export const commentName = (comment: Comment, nameOf: (id: string) => string): string =>
+  isTodoComment(comment)
+    ? `${nameOf(comment.commentId)}, to-do (${todoTypeLabel(comment.todoType)})`
+    : nameOf(comment.commentId);
+
+/**
+ * What a mark of a comment carries: how it looks, which comment it is (its whole number, however
+ * that is shown), and what it says under the mouse.
+ */
 export function commentMark(
   comment: Comment,
+  nameOf: (id: string) => string,
   isActive: boolean,
   ...classes: string[]
 ): { class: string; 'data-comment-id': string; title: string } {
@@ -307,13 +321,10 @@ export function commentMark(
     isTodo ? 'palimtex-todo-highlight' : '',
     isActive ? 'palimtex-comment-active' : '',
   ];
-  const what = isTodo
-    ? `To-do (${todoTypeLabel(comment.todoType)})`
-    : `(${author.kind}: ${author.name})`;
   return {
     class: cls.filter(Boolean).join(' '),
     'data-comment-id': commentId,
-    title: `${commentId} ${what}: ${body}`,
+    title: `${commentName(comment, nameOf)}: ${body}`,
   };
 }
 
@@ -347,6 +358,8 @@ export function buildSuggestionDecorations(
   hydratedRevisionIds?: ReadonlySet<string>,
   resolveFigureImage?: (rawTarget: string) => string | undefined,
   corrections?: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  /** What a comment or suggestion is called on screen. */
+  nameOf: (id: string) => string = (id) => id,
   /** The name of whoever is looking. */
   me?: string,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
@@ -458,7 +471,7 @@ export function buildSuggestionDecorations(
               const badge = document.createElement('span');
               badge.className = `palimtex-struct-badge ${byClass}`;
               badge.dataset.revisionId = rev.revisionId;
-              badge.textContent = `${label} (${rev.revisionId})`;
+              badge.textContent = `${label} (${nameOf(rev.revisionId)})`;
               return badge;
             },
             { side: -1 },
@@ -500,6 +513,7 @@ export function buildSuggestionDecorations(
             () =>
               createFigureSuggestionCard(
                 rev.revisionId,
+                nameOf(rev.revisionId),
                 op.replacement,
                 isConflict,
                 rev.explanation,
@@ -533,6 +547,7 @@ export function buildSuggestionDecorations(
                 () =>
                   createInsertionWidget(
                     rev.revisionId,
+                    nameOf(rev.revisionId),
                     op.replacement,
                     `${isConflict ? 'palimtex-rev-clean-ins palimtex-rev-conflict' : 'palimtex-rev-clean-ins'} ${byClass}`,
                     viewMode,
@@ -551,7 +566,9 @@ export function buildSuggestionDecorations(
             strike(
               op.from,
               isConflict ? 'palimtex-rev-del palimtex-rev-conflict' : 'palimtex-rev-del',
-              rev.explanation ? `${rev.revisionId}: ${rev.explanation}` : rev.revisionId,
+              rev.explanation
+                ? `${nameOf(rev.revisionId)}: ${rev.explanation}`
+                : nameOf(rev.revisionId),
             );
           }
           const yours = corrections?.[rev.revisionId]?.[op.opId];
@@ -571,6 +588,7 @@ export function buildSuggestionDecorations(
                 () =>
                   createInsertionWidget(
                     rev.revisionId,
+                    nameOf(rev.revisionId),
                     op.replacement,
                     `${isConflict ? 'palimtex-rev-ins palimtex-rev-conflict' : 'palimtex-rev-ins'} ${byClass}`,
                     viewMode,
@@ -619,6 +637,7 @@ export function buildSuggestionDecorations(
             () =>
               createEquationSuggestionCard(
                 rev.revisionId,
+                nameOf(rev.revisionId),
                 op.replacement,
                 viewMode,
                 isConflict,
@@ -646,7 +665,7 @@ export function buildSuggestionDecorations(
       const isAgent = comment.author.kind === 'agent';
       const isActive = comment.commentId === activeCommentId;
       const isTodo = isTodoComment(comment);
-      const mark = (...classes: string[]) => commentMark(comment, isActive, ...classes);
+      const mark = (...classes: string[]) => commentMark(comment, nameOf, isActive, ...classes);
       const { title } = mark();
       if (!mapped || !mapped.inline || mapped.to <= mapped.from) {
         // A comment on a whole block (a figure, table or equation) outlines that block (#1).

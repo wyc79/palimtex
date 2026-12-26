@@ -53,7 +53,11 @@ import {
   untrackedPdfVersionPath,
   verifyProject,
   updateCheckpointSettings,
+  usualName,
 } from '@palimtex/core';
+import { idNamePartOf } from '../../core/src/events/ids.js';
+import { withoutComputer } from '../../core/src/events/names.js';
+import { nth } from '../../core/test/support/numbers.js';
 import {
   type PdfCommentDraft,
   type PdfHostToWebviewMessage,
@@ -63,6 +67,7 @@ import {
   localTimeLabel,
 } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
+import { asShown } from '../src/shown.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { describeChanges, projectFiles } from '../src/project-updates.js';
 import { calmNotice } from '../src/sidebar/calm-list.js';
@@ -586,16 +591,13 @@ describe('KF-P5/#9 "when initializing: ask which .tex files are main and which a
   it('v1: a two-document folder asks once, with the backup copy marked to ignore', async () => {
     const dir = copyFixture();
     const asked: string[][] = [];
-    const gate = new ProjectInitializationGate(
-      () => 'per-user',
-      async (_root, candidates) => {
-        asked.push(candidates.map((c) => `${c.path}:${c.suggestedRole}`));
-        return [
-          { path: MAIN, role: 'main' },
-          { path: SUPP, role: 'supplement' },
-        ];
-      },
-    );
+    const gate = new ProjectInitializationGate(async (_root, candidates) => {
+      asked.push(candidates.map((c) => `${c.path}:${c.suggestedRole}`));
+      return [
+        { path: MAIN, role: 'main' },
+        { path: SUPP, role: 'supplement' },
+      ];
+    });
     expect(await gate.ensure(dir, async () => 'initialize')).toBe(true);
     expect(asked).toEqual([
       [`${MAIN}:main`, 'src/backup_old/article_old.tex:ignore', `${SUPP}:supplement`],
@@ -612,10 +614,7 @@ describe('KF-P5/#9 "when initializing: ask which .tex files are main and which a
 
   it('v2: cancelling the question sets nothing up', async () => {
     const dir = copyFixture();
-    const gate = new ProjectInitializationGate(
-      () => 'per-user',
-      async () => undefined,
-    );
+    const gate = new ProjectInitializationGate(async () => undefined);
     expect(await gate.ensure(dir, async () => 'initialize')).toBe(false);
     expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
   });
@@ -624,13 +623,10 @@ describe('KF-P5/#9 "when initializing: ask which .tex files are main and which a
     const dir = copyFixture();
     fs.rmSync(path.join(dir, SUPP));
     let asked = 0;
-    const gate = new ProjectInitializationGate(
-      () => 'per-user',
-      async () => {
-        asked += 1;
-        return undefined;
-      },
-    );
+    const gate = new ProjectInitializationGate(async () => {
+      asked += 1;
+      return undefined;
+    });
     expect(await gate.ensure(dir, async () => 'initialize')).toBe(true);
     expect(asked).toBe(0);
     expect(
@@ -646,10 +642,7 @@ describe('KF-P5/#9 "when initializing: ask which .tex files are main and which a
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-empty-'));
     tempDirs.push(dir);
     fs.writeFileSync(path.join(dir, 'notes.txt'), 'no LaTeX here\n');
-    const gate = new ProjectInitializationGate(
-      () => 'per-user',
-      async () => undefined,
-    );
+    const gate = new ProjectInitializationGate(async () => undefined);
     await expect(gate.ensure(dir, async () => 'initialize')).rejects.toThrow(/No root \.tex/);
     expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
   });
@@ -2469,7 +2462,13 @@ describe('KF-D22 "the agent changed the paper, and PDF View did not show what it
       kind: 'replace',
       inserted: 'cut the slowest station by a fifth',
       deleted: SENTENCE,
-      answers: [{ commentId: batch.commentId, author: HUMAN.name, body: `About: ${SENTENCE}` }],
+      answers: [
+        {
+          commentId: batch.commentId,
+          shown: `${HUMAN.name} · ${Number(batch.commentId.slice(-3))}`,
+          body: `About: ${SENTENCE}`,
+        },
+      ],
     });
   }, 120_000);
 
@@ -2844,7 +2843,7 @@ describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)
     const batchId = readCurrentState(dir).revisions.get(applied!)!.batchId;
     await sidebar.send({ type: 'batch.accept', batchId });
     expect(vscodeState.infos).toContain(
-      `PalimTeX: ${applied} is already in the file and was not accepted: close it on its card.`,
+      `PalimTeX: ${asShown(dir, applied!)} is already in the file and was not accepted: close it on its card.`,
     );
   });
 });
@@ -3440,7 +3439,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       'Accept the 2 suggestions and make them the Original before sending?',
     ]);
     // One request, recorded, with both replies; the agent started in the project folder.
-    const request = readCurrentState(dir).agentRequests.get('SEND-001')!;
+    const request = readCurrentState(dir).agentRequests.get(nth(dir, 'SEND-001'))!;
     expect(request.items).toEqual(
       listed.map((item) => ({ commentId: item.commentId, replyId: item.replyId })),
     );
@@ -3448,7 +3447,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     expect(vscodeState.terminals).toHaveLength(1);
     expect(vscodeState.terminals[0]).toMatchObject({ name: 'PalimTeX agent', cwd: dir });
     expect(vscodeState.terminals[0]!.sentText).toEqual([
-      `claude '${agentRequestPrompt('SEND-001')}'`,
+      `claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`,
     ]);
     expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'send-1' });
     // Each card's thread says it was sent; nothing is left to send.
@@ -3456,23 +3455,29 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     expect(card(dir, c1).thread!.at(-1)).toMatchObject({
       kind: 'sent',
       who: 'reviewer',
-      summary: 'sent a reply to the agent in SEND-001',
+      summary: 'sent a reply to the agent',
     });
-    expect(card(dir, c1)).toMatchObject({ sendState: 'waiting', lastRequestId: 'SEND-001' });
+    expect(card(dir, c1)).toMatchObject({
+      sendState: 'waiting',
+      lastRequestId: nth(dir, 'SEND-001'),
+    });
     // The agent answers in each thread and says it is done: the cards show it.
     replyComment(dir, agent, c1, 'Applied: the change stands as proposed.');
-    answerAgentRequest(dir, agent, 'SEND-001', 'Both changes kept.');
+    answerAgentRequest(dir, agent, nth(dir, 'SEND-001'), 'Both changes kept.');
     const thread = card(dir, c1).thread!;
     expect(thread.slice(-2).map((entry) => [entry.who, entry.byAgent, entry.summary])).toEqual([
       ['review-agent', true, 'replied'],
-      ['review-agent', true, 'answered SEND-001 (summary at the top)'],
+      ['review-agent', true, 'answered it (summary at the top)'],
     ]);
     // Its note is the summary at the top of the list, not in each thread (KF D52).
     expect(thread.at(-1)!.text).toBeUndefined();
     expect(snap(dir).changeSummaries).toMatchObject([
-      { requestId: 'SEND-001', text: 'Both changes kept.' },
+      { requestId: nth(dir, 'SEND-001'), text: 'Both changes kept.' },
     ]);
-    expect(card(dir, c1)).toMatchObject({ sendState: 'answered', lastRequestId: 'SEND-001' });
+    expect(card(dir, c1)).toMatchObject({
+      sendState: 'answered',
+      lastRequestId: nth(dir, 'SEND-001'),
+    });
   });
 
   it('v1: an unticked reply is left out, the note goes with the request, and the reply is listed next time', async () => {
@@ -3488,7 +3493,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       items: [{ commentId: first!.commentId, replyId: first!.replyId }],
       note: 'Only the first one for now.',
     });
-    expect(readCurrentState(dir).agentRequests.get('SEND-001')).toMatchObject({
+    expect(readCurrentState(dir).agentRequests.get(nth(dir, 'SEND-001'))).toMatchObject({
       items: [{ commentId: c1, replyId: first!.replyId }],
       note: 'Only the first one for now.',
     });
@@ -3513,7 +3518,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       items: inSupplement.map((item) => ({ commentId: item.commentId })),
       document: SUPP,
     });
-    expect(readCurrentState(dir).agentRequests.get('SEND-001')).toMatchObject({
+    expect(readCurrentState(dir).agentRequests.get(nth(dir, 'SEND-001'))).toMatchObject({
       items: [{ commentId: supp }],
       document: SUPP,
     });
@@ -3529,14 +3534,14 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
     const requests = [...readCurrentState(dir).agentRequests.values()];
     expect(requests.map((request) => [request.requestId, request.items])).toEqual([
-      ['SEND-001', [{ commentId: c1 }]],
-      ['SEND-002', [{ commentId: c1 }]],
+      [nth(dir, 'SEND-001'), [{ commentId: c1 }]],
+      [nth(dir, 'SEND-002'), [{ commentId: c1 }]],
     ]);
     // The agent terminal still open gets the second prompt typed in; no second terminal.
     expect(vscodeState.terminals).toHaveLength(1);
     expect(vscodeState.terminals[0]!.sentText).toEqual([
-      `claude '${agentRequestPrompt('SEND-001')}'`,
-      agentRequestPrompt('SEND-002'),
+      `claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`,
+      agentRequestPrompt(nth(dir, 'SEND-002')),
     ]);
   });
 
@@ -3546,7 +3551,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     const sidebar = openSidebar(dir, HUMAN);
     vscodeState.settings['agentLaunch'] = 'clipboard';
     await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
-    expect(vscodeState.clipboard).toEqual([agentRequestPrompt('SEND-001')]);
+    expect(vscodeState.clipboard).toEqual([agentRequestPrompt(nth(dir, 'SEND-001'))]);
     expect(vscodeState.terminals).toEqual([]);
     expect(vscodeState.infos.at(-1)).toContain('The prompt is copied');
     vscodeState.settings['agentLaunch'] = 'none';
@@ -3561,8 +3566,8 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     vscodeState.terminals[0]!.dispose();
     await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
     expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
-      [`my-agent --resume '${agentRequestPrompt('SEND-003')}'`],
-      [`my-agent --resume '${agentRequestPrompt('SEND-004')}'`],
+      [`my-agent --resume '${agentRequestPrompt(nth(dir, 'SEND-003'))}'`],
+      [`my-agent --resume '${agentRequestPrompt(nth(dir, 'SEND-004'))}'`],
     ]);
   });
 
@@ -3617,7 +3622,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       replyComment(dir, agent, id, '“Cut” or “reduced”? I would take “cut”.', {
         ...(offer ? { ifApproved: offer } : {}),
       });
-      answerAgentRequest(dir, agent, 'SEND-001', 'One question.');
+      answerAgentRequest(dir, agent, nth(dir, 'SEND-001'), 'One question.');
       return id;
     }
     const waits = (dir: string, id: string) => {
@@ -3645,7 +3650,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       expect(reply).toMatchObject({ body: 'Approved: I suggest “cut”.', actor: HUMAN });
       expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'answer-1' });
       // Nothing goes out by itself.
-      expect([...state.agentRequests.keys()]).toEqual(['SEND-001']);
+      expect([...state.agentRequests.keys()]).toEqual([nth(dir, 'SEND-001')]);
       expect(vscodeState.terminals).toEqual([]);
       expect(snap(dir).unsent.map((item) => [item.commentId, item.replyId])).toEqual([
         [id, reply.replyId],
@@ -3692,7 +3697,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({ type: 'agent.answer', commentId: id, entryId: seen });
       expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
-        message: `${id} has changed since you looked. Read what is there now, then decide.`,
+        message: `${asShown(dir, id)} has changed since you looked. Read what is there now, then decide.`,
       });
       expect(readCurrentState(dir).agentRequests.size).toBe(1);
       expect(vscodeState.terminals).toEqual([]);
@@ -3742,7 +3747,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const id = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
       requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
       expect(card(dir, id).agentSaid).toBeUndefined();
-      answerAgentRequest(dir, agent, 'SEND-001', 'Recorded two suggestions.');
+      answerAgentRequest(dir, agent, nth(dir, 'SEND-001'), 'Recorded two suggestions.');
       expect(card(dir, id).agentSaid).toEqual({ kind: 'nothing' });
       expect(calmNotice(card(dir, id))).toEqual({
         text: 'The agent finished without an answer here',
@@ -3780,7 +3785,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const dir = project();
       const id = accepted(dir);
       replyComment(dir, agent, id, 'I changed the script.');
-      answerAgentRequest(dir, agent, 'SEND-001', 'Done.');
+      answerAgentRequest(dir, agent, nth(dir, 'SEND-001'), 'Done.');
       const second = sayMore(dir, id);
       expect(card(dir, id).agentSaid).toBeUndefined();
       replyComment(dir, agent, id, 'The picture was never made anew.', { ifApproved: OFFER });
@@ -3812,7 +3817,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const quote = 'shortened the slowest station';
       const revisionId = suggest(dir, id, quote, 'cut the slowest station');
       acceptRevisions(dir, HUMAN, [revisionId]);
-      answerAgentRequest(dir, agent, 'SEND-001', 'Done.');
+      answerAgentRequest(dir, agent, nth(dir, 'SEND-001'), 'Done.');
       expect(card(dir, id).agentSaid).toBeUndefined();
     });
 
@@ -3857,7 +3862,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const first = offerOn(dir, c1, 'I suggest “cut”.');
       const second = offerOn(dir, c2, 'I name both shifts.');
       offerOn(dir, c3, 'I call it Layout B.');
-      answerAgentRequest(dir, agent, 'SEND-001');
+      answerAgentRequest(dir, agent, nth(dir, 'SEND-001'));
 
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({ type: 'agent.answer', commentId: c1, entryId: first });
@@ -3882,10 +3887,10 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
           ...(replyId ? { replyId } : {}),
         })),
       });
-      expect(readCurrentState(dir).agentRequests.get('SEND-002')!.items).toHaveLength(4);
+      expect(readCurrentState(dir).agentRequests.get(nth(dir, 'SEND-002'))!.items).toHaveLength(4);
       expect(vscodeState.terminals).toHaveLength(1);
       expect(vscodeState.terminals[0]!.sentText).toEqual([
-        `claude '${agentRequestPrompt('SEND-002')}'`,
+        `claude '${agentRequestPrompt(nth(dir, 'SEND-002'))}'`,
       ]);
       expect(snap(dir).unsent).toEqual([]);
     });
@@ -3923,7 +3928,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({
         type: 'revision.accept',
-        revisionIds: ['REV-001'],
+        revisionIds: [nth(dir, 'REV-001')],
         resolve: true,
         requestId: 'accept-1',
       });
@@ -3939,19 +3944,19 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({
         type: 'revision.accept',
-        revisionIds: ['REV-001'],
+        revisionIds: [nth(dir, 'REV-001')],
         resolve: true,
         instruct: 'Say which station.',
       });
       const open = snap(dir).openComments;
-      expect(open.map((c) => c.commentId)).toEqual([c2, 'C003']);
+      expect(open.map((c) => c.commentId)).toEqual([c2, nth(dir, 'C003')]);
       expect(open[1]).toMatchObject({
         body: 'Say which station.',
         quote: 'cut the slowest station by a third',
         follows: [c1],
         sendState: 'unsent',
       });
-      expect(snap(dir).unsent.map((item) => item.commentId)).toEqual(['C003']);
+      expect(snap(dir).unsent.map((item) => item.commentId)).toEqual([nth(dir, 'C003')]);
       expect(readCurrentState(dir).agentRequests.size).toBe(0);
       expect(vscodeState.terminals).toEqual([]);
     });
@@ -3964,7 +3969,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({
         type: 'revision.accept',
-        revisionIds: ['REV-001'],
+        revisionIds: [nth(dir, 'REV-001')],
         resolve: true,
         instruct: 'Say which station.',
         requestId: 'accept-2',
@@ -3982,7 +3987,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const dir = project();
       const { c1 } = agreedOnBoth(dir);
       const sidebar = openSidebar(dir, HUMAN);
-      await sidebar.send({ type: 'revision.accept', revisionIds: ['REV-001'] });
+      await sidebar.send({ type: 'revision.accept', revisionIds: [nth(dir, 'REV-001')] });
       expect(card(dir, c1)).toMatchObject({ status: 'addressed', canReopen: false });
       expect(card(dir, c1).thread!.at(-1)).toMatchObject({ kind: 'decided', canResolve: true });
     });
@@ -3996,7 +4001,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     const sidebar = openSidebar(dir, HUMAN);
     await sidebar.send({
       type: 'revision.rejectAndInstruct',
-      revisionIds: ['REV-001'],
+      revisionIds: [nth(dir, 'REV-001')],
       instruct: 'Say which station instead.',
       commentId: c1,
       requestId: 'reject-1',
@@ -4008,7 +4013,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     expect(snap(dir).unsent).toHaveLength(unsentBefore + 1);
     expect(snap(dir).unsent.map((item) => item.body)).toContain('Say which station instead.');
     expect(snap(dir).pendingBatches.flatMap((b) => b.revisions.map((r) => r.revisionId))).toEqual([
-      'REV-002',
+      nth(dir, 'REV-002'),
     ]);
     expect(vscodeState.terminals).toEqual([]);
 
@@ -4016,7 +4021,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     resolveComment(dir, HUMAN, c2);
     await sidebar.send({
       type: 'revision.rejectAndInstruct',
-      revisionIds: ['REV-002'],
+      revisionIds: [nth(dir, 'REV-002')],
       instruct: 'Nor this one.',
       commentId: c2,
       requestId: 'reject-2',
@@ -4034,7 +4039,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const { c1, c2 } = agreedOnBoth(dir);
       const sidebar = openSidebar(dir, HUMAN);
       vscodeState.warningAnswers.push(YES);
-      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      await sidebar.send({ ...acceptAll, ids: [nth(dir, 'REV-001'), nth(dir, 'REV-002')] });
       expect(vscodeState.warnings).toEqual([
         'Accept 2 suggestions and resolve the 2 comments they answer?',
       ]);
@@ -4054,7 +4059,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'And by line.' });
       vscodeState.warningAnswers.push(YES);
-      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      await sidebar.send({ ...acceptAll, ids: [nth(dir, 'REV-001'), nth(dir, 'REV-002')] });
       expect(vscodeState.warnings).toEqual([
         'Accept 2 suggestions and resolve the comment they answer?',
       ]);
@@ -4071,7 +4076,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       agreedOnBoth(dir);
       const before = textOf(dir);
       const sidebar = openSidebar(dir, HUMAN);
-      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      await sidebar.send({ ...acceptAll, ids: [nth(dir, 'REV-001'), nth(dir, 'REV-002')] });
       expect(vscodeState.warnings).toHaveLength(1);
       expect(textOf(dir)).toBe(before);
       expect(snap(dir).openComments).toHaveLength(2);
@@ -4086,7 +4091,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       );
       const sidebar = openSidebar(dir, HUMAN);
       vscodeState.warningAnswers.push(YES);
-      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      await sidebar.send({ ...acceptAll, ids: [nth(dir, 'REV-001'), nth(dir, 'REV-002')] });
       expect(vscodeState.warnings).toEqual([
         'Accept 1 suggestion and resolve the comment it answers?',
       ]);
@@ -4098,7 +4103,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const dir = project();
       const { c1, c2 } = agreedOnBoth(dir);
       const sidebar = openSidebar(dir, HUMAN);
-      await sidebar.send({ type: 'batch.accept', batchId: 'BATCH-001', resolve: true });
+      await sidebar.send({ type: 'batch.accept', batchId: nth(dir, 'BATCH-001'), resolve: true });
       expect(card(dir, c1).status).toBe('resolved');
       expect(card(dir, c2).canReopen).toBe(false);
     });
@@ -4129,7 +4134,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       await sidebar.send({
         type: 'bulk',
         action: 'acceptSuggestions',
-        ids: ['REV-001', 'REV-002'],
+        ids: [nth(dir, 'REV-001'), nth(dir, 'REV-002')],
       });
       expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
       expect(card(dir, c1)).toMatchObject({ status: 'addressed', canReopen: false });
@@ -4177,7 +4182,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       kind: 'proposed',
       who: 'review-agent',
       byAgent: true,
-      summary: `proposed ${revisionId} in BATCH-001 (Numbers)`,
+      summary: `suggested a change (${asShown(dir, revisionId)}) in “Numbers”`,
       text: 'Give the number',
       changes: [
         { relPath: FINDINGS, removed: FROM, inserted: 'cut the slowest station by a third' },
@@ -4192,7 +4197,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
     expect(after.thread!.at(-1)).toMatchObject({
       kind: 'decided',
       who: 'reviewer',
-      summary: `accepted ${revisionId}`,
+      summary: `accepted ${asShown(dir, revisionId)}`,
       canResolve: true,
     });
     expect(after.thread!.find((entry) => entry.kind === 'proposed')).toMatchObject({
@@ -4216,7 +4221,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
     expect(c.status).toBe('open');
     expect(c.thread!.at(-1)).toMatchObject({
       kind: 'decided',
-      summary: `rejected ${revisionId}`,
+      summary: `rejected ${asShown(dir, revisionId)}`,
       text: 'Keep the original',
     });
     expect(c.thread!.some((entry) => entry.canResolve)).toBe(false);
@@ -4237,7 +4242,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       const c = cardOf(dir, commentId);
       expect(c.status).toBe('addressed');
       expect(c.thread!.at(-1)).toMatchObject({
-        summary: `closed as already in the text ${revisionId}`,
+        summary: `closed ${asShown(dir, revisionId)}: already in the text`,
         canResolve: true,
       });
     });
@@ -4251,7 +4256,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       kind: 'decided',
       who: 'review-agent on behalf of reviewer: "accept it"',
       name: 'review-agent',
-      summary: `accepted ${revisionId}`,
+      summary: `accepted ${asShown(dir, revisionId)}`,
       canResolve: true,
     });
   });
@@ -4282,8 +4287,8 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
     acceptBatch(dir, HUMAN, more.batch.batchId);
     const decided = cardOf(dir, commentId).thread!.filter((entry) => entry.kind === 'decided');
     expect(decided.map((entry) => [entry.revisionId, entry.canResolve ?? false])).toEqual([
-      ['REV-001', false],
-      ['REV-002', true],
+      [nth(dir, 'REV-001'), false],
+      [nth(dir, 'REV-002'), true],
     ]);
   });
 });
@@ -4353,13 +4358,13 @@ describe('KF-D49 "if you edit the comment, it will show a nested added comment �
   it('v4: edited after it was sent, the thread still says it was sent and has no entry for the edit', async () => {
     const dir = project();
     const id = commentOn(dir, 'Error rates by shift', 'Which shift?');
-    const { requestId } = requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+    requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
     const sidebar = openSidebar(dir, HUMAN);
     await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Which shift, exactly?' });
     const card = cardOf(dir, id);
     expect(card.body).toBe('Which shift, exactly?');
     expect(card.thread!.map((entry) => entry.kind)).toEqual(['sent']);
-    expect(card.thread![0]!.summary).toBe(`sent it to the agent in ${requestId}`);
+    expect(card.thread![0]!.summary).toBe('sent it to the agent');
   });
 });
 
@@ -4459,7 +4464,7 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
         requestId,
         at: readCurrentState(dir).agentRequests.get(requestId)!.answeredAt,
         who: 'review-agent',
-        text: SUMMARY,
+        text: asShown(dir, SUMMARY),
         commentIds: ids,
       },
     ]);
@@ -4470,7 +4475,7 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
       const last = s.openComments.find((c) => c.commentId === id)!.thread!.at(-1)!;
       expect(last).toMatchObject({
         kind: 'answered',
-        summary: `answered ${requestId} (summary at the top)`,
+        summary: 'answered it (summary at the top)',
       });
       expect(last.text).toBeUndefined();
     }
@@ -4489,17 +4494,17 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
     answerAgentRequest(dir, agent, second, 'Second round: the interval.');
     expect(snapshot(dir).changeSummaries.map((x) => [x.requestId, x.text])).toEqual([
       [second, 'Second round: the interval.'],
-      ['SEND-001', 'First round: three answers.'],
+      [nth(dir, 'SEND-001'), 'First round: three answers.'],
     ]);
   });
 
   it('v2: a request finished without a note has no summary, and its threads say only that it was answered', () => {
     const dir = project();
-    const { ids, requestId } = answeredRound(dir);
+    const { ids } = answeredRound(dir);
     const s = snapshot(dir);
     expect(s.changeSummaries).toEqual([]);
     expect(s.openComments.find((c) => c.commentId === ids[0])!.thread!.at(-1)).toMatchObject({
-      summary: `answered ${requestId}`,
+      summary: 'answered it',
     });
   });
 
@@ -4509,7 +4514,7 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
     for (const id of ids) resolveComment(dir, HUMAN, id);
     const s = snapshot(dir);
     expect(s.openComments).toEqual([]);
-    expect(s.changeSummaries.map((x) => x.text)).toEqual([SUMMARY]);
+    expect(s.changeSummaries.map((x) => x.text)).toEqual([asShown(dir, SUMMARY)]);
   });
 });
 
@@ -4561,42 +4566,42 @@ describe('KF-D53 "is it possible to send to the current repo\'s currently opened
     const { dir, commentId, sidebar } = sendable();
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(readCurrentState(dir).agentRequests.size).toBe(1);
-    expect(chats).toEqual([newChat(agentRequestPrompt('SEND-001'))]);
+    expect(chats).toEqual([newChat(agentRequestPrompt(nth(dir, 'SEND-001')))]);
     expect(vscodeState.terminals).toEqual([]);
     expect(vscodeState.infos.at(-1)).toBe(
-      'PalimTeX: sent 1 item as SEND-001 to a new Claude Code chat. Press Enter there to send it to the agent.',
+      `PalimTeX: sent 1 item to a new Claude Code chat. Press Enter there to send it to the agent.`,
     );
   });
 
   it('v1: each Send opens a new chat for its own request, never a terminal', async () => {
     const chats = installClaudeCode();
-    const { commentId, sidebar } = sendable();
+    const { dir, commentId, sidebar } = sendable();
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(chats).toEqual([
-      newChat(agentRequestPrompt('SEND-001')),
-      newChat(agentRequestPrompt('SEND-002')),
+      newChat(agentRequestPrompt(nth(dir, 'SEND-001'))),
+      newChat(agentRequestPrompt(nth(dir, 'SEND-002'))),
     ]);
     expect(vscodeState.terminals).toEqual([]);
   });
 
   it('v2 (guard): without Claude Code installed, the agent starts in the "PalimTeX agent" terminal as before', async () => {
-    const { commentId, sidebar } = sendable();
+    const { dir, commentId, sidebar } = sendable();
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
-      [`claude '${agentRequestPrompt('SEND-001')}'`],
+      [`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`],
     ]);
     expect(vscodeState.infos.at(-1)).toBe(
-      'PalimTeX: sent 1 item as SEND-001 to the agent in the "PalimTeX agent" terminal.',
+      `PalimTeX: sent 1 item to the agent in the "PalimTeX agent" terminal.`,
     );
   });
 
   it('v3: Claude Code installed but not started yet is started first, then the chat opens', async () => {
     const chats = installClaudeCode({ active: false });
-    const { commentId, sidebar } = sendable();
+    const { dir, commentId, sidebar } = sendable();
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(vscodeState.extensions.get(CLAUDE_CODE)!.activations).toBe(1);
-    expect(chats).toEqual([newChat(agentRequestPrompt('SEND-001'))]);
+    expect(chats).toEqual([newChat(agentRequestPrompt(nth(dir, 'SEND-001')))]);
     expect(vscodeState.terminals).toEqual([]);
   });
 
@@ -4606,24 +4611,24 @@ describe('KF-D53 "is it possible to send to the current repo\'s currently opened
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(readCurrentState(dir).agentRequests.size).toBe(1);
     expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
-      [`claude '${agentRequestPrompt('SEND-001')}'`],
+      [`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`],
     ]);
     expect(vscodeState.infos.at(-1)).toBe(
-      'PalimTeX: sent 1 item as SEND-001 to the agent in the "PalimTeX agent" terminal. Claude Code could not open a chat: the chat could not start.',
+      `PalimTeX: sent 1 item to the agent in the "PalimTeX agent" terminal. Claude Code could not open a chat: the chat could not start.`,
     );
     expect(vscodeState.errors).toEqual([]);
   });
 
   it('v5: agentLaunch "terminal" or "clipboard" is kept with Claude Code installed', async () => {
     const chats = installClaudeCode();
-    const { commentId, sidebar } = sendable();
+    const { dir, commentId, sidebar } = sendable();
     vscodeState.settings['agentLaunch'] = 'terminal';
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     vscodeState.settings['agentLaunch'] = 'clipboard';
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(chats).toEqual([]);
     expect(vscodeState.terminals).toHaveLength(1);
-    expect(vscodeState.clipboard).toEqual([agentRequestPrompt('SEND-002')]);
+    expect(vscodeState.clipboard).toEqual([agentRequestPrompt(nth(dir, 'SEND-002'))]);
   });
 
   it("v6: a project that is not the window's first folder: the chat's prompt names the project's folder for its commands", async () => {
@@ -4632,9 +4637,9 @@ describe('KF-D53 "is it possible to send to the current repo\'s currently opened
     const other = copyFixture();
     vscodeState.workspaceFolders = [{ uri: { fsPath: other } }, { uri: { fsPath: dir } }];
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
-    expect(chats).toEqual([newChat(agentRequestPrompt('SEND-001', dir))]);
+    expect(chats).toEqual([newChat(agentRequestPrompt(nth(dir, 'SEND-001'), dir))]);
     expect(chats[0]![1]).toBe(
-      `Use the palimtex-review skill to answer PalimTeX request SEND-001 in the project at "${dir}" (palimtex --project "${dir}" requests show SEND-001).`,
+      `Use the palimtex-review skill to answer PalimTeX request ${nth(dir, 'SEND-001')} in the project at "${dir}" (palimtex --project "${dir}" requests show ${nth(dir, 'SEND-001')}).`,
     );
   });
 });
@@ -4778,12 +4783,12 @@ describe('KF-D39 "--no-archive did the opposite of its help text … produced pa
       (build) => build.buildType === 'proposed',
     );
     expect(proposed).toHaveLength(1);
-    expect(getPdfBuildStatus(dir, proposed[0]!.buildId).builtBy).toEqual({
+    expect(withoutComputer(getPdfBuildStatus(dir, proposed[0]!.buildId).builtBy)).toEqual({
       kind: 'system',
       name: 'palimtex-vscode',
     });
     // The Original built outside VS Code keeps the CLI's name (guard).
-    expect(getPdfBuildStatus(dir, original.buildId!).builtBy).toEqual({
+    expect(withoutComputer(getPdfBuildStatus(dir, original.buildId!).builtBy)).toEqual({
       kind: 'system',
       name: 'palimtex-render',
     });
@@ -4894,7 +4899,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
       'Accept the 1 suggestion and make it the Original before sending?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain(
-      `${MAIN}: 1 suggestion (${revisionIds[0]}). Its Proposed PDF ${proposed.buildId} becomes the Original; nothing is compiled.`,
+      `${MAIN}: 1 suggestion (${asShown(dir, revisionIds[0]!)}). Its Proposed ${asShown(dir, proposed.buildId!)} becomes the Original; nothing is compiled.`,
     );
     const state = readCurrentState(dir);
     expect(state.revisions.get(revisionIds[0]!)?.status).toBe('accepted');
@@ -4913,7 +4918,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
     expect(placed).toMatchObject({ status: 'valid', relPath: FINDINGS });
     expect(read(dir, FINDINGS).slice(placed.from, placed.to)).toBe(ADDED);
     // Then the request: recorded after the acceptance, and the agent started.
-    expect(state.agentRequests.get('SEND-001')).toMatchObject({
+    expect(state.agentRequests.get(nth(dir, 'SEND-001'))).toMatchObject({
       items: [{ commentId }],
       note: 'Second round.',
     });
@@ -4937,7 +4942,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
     ]);
     const state = readCurrentState(dir);
     expect(state.revisions.get(revisionIds[0]!)?.status).toBe('pending');
-    expect(state.agentRequests.get('SEND-001')?.items).toEqual([{ commentId }]);
+    expect(state.agentRequests.get(nth(dir, 'SEND-001'))?.items).toEqual([{ commentId }]);
     expect(state.comments.get(commentId)!.anchor.current.status).toBe('orphaned');
     expect(fs.readdirSync(renderFolder(dir))).toContain('article_proposed.pdf');
     expect(runs).toEqual([]);
@@ -4975,7 +4980,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
       'Accept the 2 suggestions and make them the Original before sending?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain(
-      `${MAIN}: 2 suggestions (${revisionIds[0]}, ${later}). The Original is compiled after accepting.`,
+      `${MAIN}: 2 suggestions (${asShown(dir, `${revisionIds[0]}, ${later}`)}). The Original is compiled after accepting.`,
     );
     const state = readCurrentState(dir);
     expect([revisionIds[0], later].map((id) => state.revisions.get(id!)?.status)).toEqual([
@@ -4988,7 +4993,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
     expect(original).toMatchObject({ buildType: 'canonical' });
     expect(original.fromProposed).toBeUndefined();
     expect(state.comments.get(commentId)!.anchor.current.status).toBe('valid');
-    expect(state.agentRequests.get('SEND-001')?.items).toEqual([{ commentId }]);
+    expect(state.agentRequests.get(nth(dir, 'SEND-001'))?.items).toEqual([{ commentId }]);
   }, 90_000);
 
   it('v4: no PDF View open and no Proposed PDF built: accepted, and the Original compiled in the background before sending', async () => {
@@ -5055,10 +5060,10 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
       'Accept the 2 suggestions and make them the Original before sending?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain(
-      `${MAIN}: 1 suggestion (${revisionIds[0]}). Its Proposed PDF ${proposed.buildId} becomes the Original`,
+      `${MAIN}: 1 suggestion (${asShown(dir, revisionIds[0]!)}). Its Proposed ${asShown(dir, proposed.buildId!)} becomes the Original`,
     );
     expect(vscodeState.warningDetails[0]).toContain(
-      `${SUPP}: 1 suggestion (${inSupp}). The Original is compiled after accepting.`,
+      `${SUPP}: 1 suggestion (${asShown(dir, inSupp)}). The Original is compiled after accepting.`,
     );
     const state = readCurrentState(dir);
     expect([revisionIds[0], inSupp].map((id) => state.revisions.get(id!)?.status)).toEqual([
@@ -5067,7 +5072,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
     ]);
     expect(runs.map((run) => [run.mode, run.rootTex])).toEqual([['canonical', 'supplement.tex']]);
     expect(fs.readdirSync(renderFolder(dir)).sort()).toEqual(['article.pdf', 'supplement.pdf']);
-    expect(state.agentRequests.get('SEND-001')?.items).toEqual([
+    expect(state.agentRequests.get(nth(dir, 'SEND-001'))?.items).toEqual([
       { commentId: asked },
       { commentId: onSupp },
     ]);
@@ -5418,23 +5423,27 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
     const given = appChat(true);
     const { dir, commentId, sidebar } = sendable();
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
-    expect(given).toEqual([{ projectRoot: dir, requestId: 'SEND-001', itemCount: 1 }]);
+    expect(given).toEqual([{ projectRoot: dir, requestId: nth(dir, 'SEND-001'), itemCount: 1 }]);
     expect(vscodeState.terminals).toEqual([]);
     expect(vscodeState.infos).toEqual([]);
   });
 
   it('v2: when the chat does not take it, or there is none, the agent starts in the terminal', async () => {
-    const inTerminal = [[`claude '${agentRequestPrompt('SEND-001')}'`]];
+    const inTerminal = (dir: string) => [[`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`]];
     appChat(false);
     const refused = sendable();
     await refused.sidebar.send({ type: 'agent.send', items: [{ commentId: refused.commentId }] });
-    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(inTerminal);
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(
+      inTerminal(refused.dir),
+    );
 
     vscodeState.extensions.clear();
     vscodeState.terminals.length = 0;
     const alone = sendable();
     await alone.sidebar.send({ type: 'agent.send', items: [{ commentId: alone.commentId }] });
-    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(inTerminal);
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(
+      inTerminal(alone.dir),
+    );
   });
 
   it('KF-D101 "send to a new chat … versus send to a current chat": the list offers it, and it goes with the request', async () => {
@@ -5452,12 +5461,12 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
 
     await sidebar.send({ type: 'agent.send', items: [{ commentId }], chat: 'current' });
     expect(given).toEqual([
-      { projectRoot: dir, requestId: 'SEND-001', itemCount: 1, chat: 'current' },
+      { projectRoot: dir, requestId: nth(dir, 'SEND-001'), itemCount: 1, chat: 'current' },
     ]);
   });
 
   it('KF-D101 v3: in the Terminal, New session starts the agent again beside the one at work', async () => {
-    const { commentId, sidebar } = sendable();
+    const { dir, commentId, sidebar } = sendable();
     vscodeState.settings['agentLaunch'] = 'terminal';
     const offered = async () => {
       await sidebar.send({ type: 'agent.openSend' });
@@ -5471,14 +5480,14 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
     expect(await offered()).toBe('current');
     await send('new');
     expect(sent()).toEqual([
-      [`claude '${agentRequestPrompt('SEND-001')}'`],
-      [`claude '${agentRequestPrompt('SEND-002')}'`],
+      [`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`],
+      [`claude '${agentRequestPrompt(nth(dir, 'SEND-002'))}'`],
     ]);
     // From then on the new one is the current one.
     await send('current');
     expect(sent()[1]).toEqual([
-      `claude '${agentRequestPrompt('SEND-002')}'`,
-      agentRequestPrompt('SEND-003'),
+      `claude '${agentRequestPrompt(nth(dir, 'SEND-002'))}'`,
+      agentRequestPrompt(nth(dir, 'SEND-003')),
     ]);
   });
 
@@ -5566,14 +5575,14 @@ describe('KF-D128 which agent Send to Agent goes to, the app’s or the Terminal
     await sidebar.send({ type: 'agent.send', items: [{ commentId }], to: 'terminal' });
     expect(told).toEqual([]);
     expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
-      [`claude '${agentRequestPrompt('SEND-001')}'`],
+      [`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`],
     ]);
     // The next one goes where Settings say again.
     expect(await offered()).toEqual(inApp);
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(told.at(-1)).toEqual([
       'sendToAgent',
-      { projectRoot: dir, requestId: 'SEND-002', itemCount: 1 },
+      { projectRoot: dir, requestId: nth(dir, 'SEND-002'), itemCount: 1 },
     ]);
     expect(vscodeState.terminals).toHaveLength(1);
   });
@@ -5585,13 +5594,16 @@ describe('KF-D128 which agent Send to Agent goes to, the app’s or the Terminal
     await sidebar.send({ type: 'agent.send', items: [{ commentId }], to: 'app', chat: 'new' });
     expect(told).toEqual([
       ['agentReady', { projectRoot: dir }],
-      ['sendToAgent', { projectRoot: dir, requestId: 'SEND-001', itemCount: 1, chat: 'new' }],
+      [
+        'sendToAgent',
+        { projectRoot: dir, requestId: nth(dir, 'SEND-001'), itemCount: 1, chat: 'new' },
+      ],
     ]);
     expect(vscodeState.terminals).toEqual([]);
     await sidebar.send({ type: 'agent.takeBack', commentIds: [commentId] });
     expect(told.at(-1)).toEqual([
       'takenBack',
-      { projectRoot: dir, requests: [{ id: 'SEND-001', items: 0 }] },
+      { projectRoot: dir, requests: [{ id: nth(dir, 'SEND-001'), items: 0 }] },
     ]);
   });
 
@@ -5815,7 +5827,7 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     expect(unsent(dir)).toEqual([commentId]);
     expect(told.at(-1)).toEqual([
       'takenBack',
-      { projectRoot: dir, requests: [{ id: 'SEND-001', items: 0 }] },
+      { projectRoot: dir, requests: [{ id: nth(dir, 'SEND-001'), items: 0 }] },
     ]);
     expect(lastPosted(sidebar.posted, 'sidebar.done')).toMatchObject({ requestId: 'ui-2' });
   });
@@ -5867,13 +5879,13 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
       checks: [mine],
       requestId: 'ui-1',
     });
-    expect(readCurrentState(dir).agentRequests.get('SEND-001')!.checks).toEqual([mine]);
+    expect(readCurrentState(dir).agentRequests.get(nth(dir, 'SEND-001'))!.checks).toEqual([mine]);
     // Asked about the agent's and the other person's suggestions only.
     expect(vscodeState.warnings).toEqual([
       'Accept the 2 suggestions and make them the Original before sending?',
     ]);
     expect(told.find(([name]) => name === 'sendToAgent')?.[1]).toMatchObject({
-      requestId: 'SEND-001',
+      requestId: nth(dir, 'SEND-001'),
       itemCount: 2,
     });
     expect(checkOf(dir, mine)).toEqual({ state: 'sent' });
@@ -5920,7 +5932,7 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     await sidebar.send({ type: 'agent.takeBack', commentIds: [], revisionIds: [mine] });
     expect(checkOf(dir, mine)).toEqual({ state: 'toSend' });
     expect(told.filter(([name]) => name === 'takenBack')).toEqual([
-      ['takenBack', { projectRoot: dir, requests: [{ id: 'SEND-001', items: 0 }] }],
+      ['takenBack', { projectRoot: dir, requests: [{ id: nth(dir, 'SEND-001'), items: 0 }] }],
     ]);
   });
 
@@ -6033,7 +6045,9 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
         changes: [
           {
             ...{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' },
-            writers: { by: { kind: 'agent', name: agent.name } },
+            writers: {
+              by: { kind: 'agent', name: agent.name, fromComputer: idNamePartOf(agents) },
+            },
           },
         ],
         simple: true,
@@ -6144,7 +6158,7 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
       },
       'Spelling',
     ).revisions;
-    expect(requestId).toBe('SEND-001');
+    expect(requestId).toBe(nth(dir, 'SEND-001'));
     const context = { extensionUri: vscode.Uri.file(path.join(dir, 'ext')), subscriptions: [] };
     activate(context as unknown as vscode.ExtensionContext);
     contexts.push(context);
@@ -6200,8 +6214,8 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
         {
           projectRoot: dir,
           requests: [
-            { id: 'SEND-001', items: 0 },
-            { id: 'SEND-002', items: 0 },
+            { id: nth(dir, 'SEND-001'), items: 0 },
+            { id: nth(dir, 'SEND-002'), items: 0 },
           ],
         },
       ],
@@ -6530,10 +6544,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     const dir = project();
     const [first] = suggest(dir, [['the slowest station', 'the longest walk']]) as [string];
     const { doc, sidebar } = await open(dir);
-    const loaded = lastPosted(doc.posted, 'document.load') as unknown as {
-      me: string;
-      revisions: Revision[];
-    };
+    const loaded = lastPosted(doc.posted, 'document.load') as unknown as { revisions: Revision[] };
     const agent = loaded.revisions[0]!.writtenBy!.writers[0]!;
     expect(agent.kind).toBe('agent');
     const text = saved(dir);
@@ -6551,14 +6562,18 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
         },
       ],
     } as never);
-    const me = { kind: 'human', name: loaded.me };
+    // Whoever is looking is known by what they wrote: from this on.
+    const { me } = lastPosted(doc.posted, 'state.update') as unknown as { me: EventActor };
+    const synced = lastPosted(doc.posted, 'suggest.synced') as unknown as { created: Revision[] };
+    const { revisionId } = synced.created[0]!;
+    expect(me).toEqual({
+      ...{ kind: 'human', name: usualName(), fromComputer: idNamePartOf(revisionId) },
+    });
     const words = [
       { text: 'the longest ', by: agent },
       { text: 'daily ', by: me },
       { text: 'walk', by: agent },
     ];
-    const synced = lastPosted(doc.posted, 'suggest.synced') as unknown as { created: Revision[] };
-    const { revisionId } = synced.created[0]!;
     expect(synced.created[0]!.writtenBy!.writers).toEqual([agent, me]);
     const shown = () =>
       (lastPosted(sidebar.posted, 'sidebar.snapshot') as unknown as { snapshot: SidebarSnapshot })
@@ -6568,7 +6583,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(cards()[0]).toMatchObject({
       revisionId,
       suggestedBy: { name: agent.name, agent: true },
-      editedBy: [{ name: loaded.me, agent: false }],
+      editedBy: [{ name: me.name, agent: false }],
       changes: [{ writers: { by: agent, put: words } }],
     });
     await sidebar.send({ type: 'revision.accept', revisionIds: [revisionId] } as never);
@@ -6577,7 +6592,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
         revisionId,
         outcome: 'accepted',
         suggestedBy: { name: agent.name, agent: true },
-        editedBy: [{ name: loaded.me, agent: false }],
+        editedBy: [{ name: me.name, agent: false }],
         changes: [{ writers: { put: words } }],
       },
     ]);
@@ -6596,7 +6611,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(lastPosted(sidebar.posted, 'sidebar.error')).toEqual({
       type: 'sidebar.error',
       requestId: 'accept-2',
-      message: `${first} was already accepted, so it cannot be accepted. Nothing was changed.`,
+      message: `${asShown(dir, first)} was already accepted, so it cannot be accepted. Nothing was changed.`,
     });
   });
 });

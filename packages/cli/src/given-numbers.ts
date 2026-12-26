@@ -7,12 +7,17 @@ import {
   listed,
   meaningsOf,
   readCurrentState,
+  thingsCalled,
+  whySeveral,
 } from '@palimtex/core';
 
 /**
  * The numbers a command was given (`C001`, `papers/a:C001`), after PalimTeX folders were merged into
  * the project: one from before a merge can mean two things. A command that reads takes it for the
  * project's own and says so in its answer; one that writes does nothing until it is told which.
+ *
+ * What a person reads on a card (`Ann · 12`) stands for its number too, where only one thing is
+ * called so; the answer says which was taken.
  */
 
 /** Commands that write nothing. Any other refuses a number that can mean two things. */
@@ -27,6 +32,11 @@ const OPTIONS = new Set([
   ...['round', 'comment', 'batch', 'revisions', 'replaces', 'supersedes', 'id', 'force'],
   ...['fromBuild', 'fromVersion', 'against', 'redlineAgainst'],
 ]);
+/** Options where a name is a checkpoint's own, or a day. */
+const BY_NAME = new Set(['fromVersion', 'against', 'redlineAgainst']);
+/** `Ann · 12`, `Ann 12`, `PDF 42`, `Ann · 12 (k7qm)`: words and a number. */
+const LIKE_A_NAME = /\S\s*[\s·]\s*\d+(?:\s*\([^()]+\))?$/;
+
 /** An option whose text lists several, with commas: `--replaces <ids>`. */
 const LISTS = /<ids>$/;
 
@@ -59,10 +69,30 @@ export class GivenNumbers {
     return meaningsOf(this.state, given);
   }
 
+  /** The number of what a card calls `given`; undefined for text that is nothing like that. */
+  private called(given: string): string | undefined {
+    if (!LIKE_A_NAME.test(given)) return undefined;
+    this.state ??= readCurrentState(this.root);
+    const found = thingsCalled(this.state, given);
+    const [one, ...others] = found;
+    if (one && others.length === 0) {
+      this.notes.push(`“${given}” was taken for ${one.id}, ${one.what}.`);
+      return one.id;
+    }
+    const how =
+      'Commands take the whole number, such as C-k7qm-012: click the name on its card to copy it.';
+    throw new ReviewError(
+      one ? 'AMBIGUOUS_NUMBER' : 'NUMBER_NOT_FOUND',
+      one
+        ? `“${given}” can mean ${found.length} things: ${named(found)}. Nothing was done: say which.`
+        : `Nothing in this paper is called “${given}”. ${how}`,
+    );
+  }
+
   /** The number now of what is meant by `given`; any other text as it is. */
-  private now(given: string): string {
+  private now(given: string, isName = false): string {
     const meanings = this.meanings(given);
-    if (!meanings) return given;
+    if (!meanings) return (isName ? undefined : this.called(given)) ?? given;
     const [first, ...others] = meanings as [NumberMeaning, ...NumberMeaning[]];
     if (others.length > 0 && !this.doubtful.has(given)) {
       this.doubtful.set(given, meanings);
@@ -76,9 +106,9 @@ export class GivenNumbers {
   }
 
   /** A number, or each of a list; anything else stays as it is. */
-  all<T>(given: T): T {
-    if (typeof given === 'string') return this.now(given) as T;
-    return Array.isArray(given) ? (given.map((item) => this.all(item)) as T) : given;
+  all<T>(given: T, isName = false): T {
+    if (typeof given === 'string') return this.now(given, isName) as T;
+    return Array.isArray(given) ? (given.map((item) => this.all(item, isName)) as T) : given;
   }
 
   /** The same for a text that lists them with commas; a folder's name may have one too. */
@@ -106,7 +136,8 @@ export class GivenNumbers {
       if (command.getOptionValueSource(name) !== 'cli' || !OPTIONS.has(name)) continue;
       const given: unknown = command.getOptionValue(name);
       const isText = typeof given === 'string' && LISTS.test(option.flags);
-      command.setOptionValueWithSource(name, isText ? this.inText(given) : this.all(given), 'cli');
+      const now = isText ? this.inText(given) : this.all(given, BY_NAME.has(name));
+      command.setOptionValueWithSource(name, now, 'cli');
     }
     this.settle();
   }
@@ -119,7 +150,7 @@ export class GivenNumbers {
     throw new ReviewError(
       'AMBIGUOUS_NUMBER',
       [
-        `${given} can mean ${count} things since a PalimTeX folder was merged into this project: ${named(meanings)}.`,
+        `${given} can mean ${count} things ${whySeveral(this.state!, given)}: ${named(meanings)}.`,
         ...others.map(([other, what]) => `${other} can mean ${named(what)}.`),
         'Nothing was done: say which.',
       ].join(' '),

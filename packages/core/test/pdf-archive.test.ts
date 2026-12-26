@@ -44,6 +44,7 @@ import {
   type PdfBuildRecord,
   type PdfBuildType,
 } from '@palimtex/core';
+import { plain } from './support/numbers.js';
 
 const ACTOR: EventActor = { kind: 'system', name: 'archive-test' };
 const PUBLISHED_AT = '2026-11-30T20:15:30.000Z';
@@ -168,7 +169,7 @@ describe('PDF archive retention, protection, and availability', () => {
       publish(root, 'canonical', 'latest', 'main.tex', '2026-11-29T12:00:00.000Z'),
     ];
     setPdfBuildPinned(root, ACTOR, builds[0]!.buildId, true);
-    proposeRevisions(
+    const { revisions } = proposeRevisions(
       root,
       { kind: 'agent', name: 'reviewer' },
       {
@@ -202,7 +203,7 @@ describe('PDF archive retention, protection, and availability', () => {
       expect.objectContaining({ kind: 'pinned' }),
     );
     expect(plan.builds.find((item) => item.buildId === builds[1]!.buildId)?.reasons).toContainEqual(
-      expect.objectContaining({ kind: 'revision', relationshipId: 'REV-001' }),
+      expect.objectContaining({ kind: 'revision', relationshipId: revisions[0]!.revisionId }),
     );
     expect(plan.builds.find((item) => item.buildId === builds[2]!.buildId)?.reasons).toContainEqual(
       expect.objectContaining({ kind: 'annotation', relationshipId: 'C001' }),
@@ -216,7 +217,7 @@ describe('PDF archive retention, protection, and availability', () => {
     transact(root, ACTOR, () => [
       {
         type: 'pdf.build_protection_released',
-        payload: { ownerId: 'REV-001', buildId: builds[1]!.buildId },
+        payload: { ownerId: revisions[0]!.revisionId, buildId: builds[1]!.buildId },
       },
     ]);
     expect(releaseViewerLease(root, lease.leaseId)).toBe(true);
@@ -688,7 +689,6 @@ describe('PDF archive retention, protection, and availability', () => {
       '2026-11-28T00:00:00.000Z',
     );
     publish(root, 'canonical', 'concurrent-latest', 'main.tex', '2026-11-29T00:00:00.000Z');
-    initProject(root, { historyMode: 'per-user' });
 
     const result = cleanupPdfArchive(root, ACTOR, {
       now: '2026-11-30T00:00:00.000Z',
@@ -1095,13 +1095,9 @@ describe('event-native PDF archive publication', () => {
     const redline = publish(root, 'redline', 'redline');
     const supplement = publish(root, 'canonical', 'supplement', 'supplement.tex');
 
-    expect([
-      canonical1.buildId,
-      canonical2.buildId,
-      proposed.buildId,
-      redline.buildId,
-      supplement.buildId,
-    ]).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000003', 'BLD-000004', 'BLD-000005']);
+    expect(
+      [canonical1, canonical2, proposed, redline, supplement].map(({ buildId }) => plain(buildId)),
+    ).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000003', 'BLD-000004', 'BLD-000005']);
     for (const build of [canonical1, canonical2, proposed, redline, supplement]) {
       // Filed on the local day it was published (KF D19).
       expect(build.artifacts.manifestRelPath).toContain(
@@ -1160,7 +1156,7 @@ describe('event-native PDF archive publication', () => {
     ).toThrow(/PDF/i);
     expect(readPdfBuildPointer(root, 'main.tex', 'canonical')).toEqual(pointerBeforeFailure);
     expect(listPdfBuilds(root)).toHaveLength(5);
-    expect(publish(root, 'canonical', 'after-invalid').buildId).toBe('BLD-000006');
+    expect(plain(publish(root, 'canonical', 'after-invalid').buildId)).toBe('BLD-000006');
   });
 
   it('publishes the isolated build snapshot even if canonical source changes before publication', () => {
@@ -1241,7 +1237,7 @@ describe('event-native PDF archive publication', () => {
 
     await Promise.all([run('w1'), run('w2'), run('w3'), run('w4')]);
     const builds = listPdfBuilds(root);
-    expect(builds.map((build) => build.buildId).sort()).toEqual([
+    expect(builds.map((build) => plain(build.buildId)).sort()).toEqual([
       'BLD-000001',
       'BLD-000002',
       'BLD-000003',

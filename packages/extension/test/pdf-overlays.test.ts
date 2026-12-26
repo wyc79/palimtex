@@ -18,6 +18,8 @@ import {
   replyComment,
   type PdfRect,
 } from '@palimtex/core';
+import { idNamePartOf } from '../../core/src/events/ids.js';
+import { nth } from '../../core/test/support/numbers.js';
 import type { LitPlace } from '@palimtex/webview-doc';
 import { pinWords, resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { notesToComments, notesToOverlays } from '../src/pdf-reader-mode.js';
@@ -101,33 +103,36 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       state,
     });
 
-    expect(overlays.some((o) => o.id === 'C001' && o.kind === 'comment' && o.page === 1)).toBe(
-      true,
-    );
+    expect(
+      overlays.some((o) => o.id === nth(dir, 'C001') && o.kind === 'comment' && o.page === 1),
+    ).toBe(true);
     expect(
       overlays.some(
         (o) =>
-          o.id === 'C002' && o.kind === 'comment' && o.anchorStatus === 'pdf_only' && o.page === 1,
+          o.id === nth(dir, 'C002') &&
+          o.kind === 'comment' &&
+          o.anchorStatus === 'pdf_only' &&
+          o.page === 1,
       ),
     ).toBe(true);
-    expect(overlays.some((o) => o.id === 'REV-001' && o.kind === 'revision' && o.page === 1)).toBe(
-      true,
-    );
+    expect(
+      overlays.some((o) => o.id === nth(dir, 'REV-001') && o.kind === 'revision' && o.page === 1),
+    ).toBe(true);
     // Line boxes from SyncTeX are approximate and carry the quoted words, so PDF View can
     // clip them to part of a sentence (#6); stored PDF selections stay exact.
-    expect(overlays.find((o) => o.id === 'C001')).toMatchObject({
+    expect(overlays.find((o) => o.id === nth(dir, 'C001'))).toMatchObject({
       approximate: true,
       quote: introText.slice(idx, idx + 18),
     });
-    expect(overlays.find((o) => o.id === 'REV-001')).toMatchObject({
+    expect(overlays.find((o) => o.id === nth(dir, 'REV-001'))).toMatchObject({
       approximate: true,
       quote: 'explicit human approval',
     });
     // Whose its words are, so the mark has their colours (KF D132).
-    expect(overlays.find((o) => o.id === 'REV-001')?.change?.writers).toEqual({
-      by: { kind: 'agent', name: 'agent' },
+    expect(overlays.find((o) => o.id === nth(dir, 'REV-001'))?.change?.writers).toEqual({
+      by: { kind: 'agent', name: 'agent', fromComputer: idNamePartOf(nth(dir, 'REV-001')) },
     });
-    expect(overlays.find((o) => o.id === 'C002')?.approximate).toBeUndefined();
+    expect(overlays.find((o) => o.id === nth(dir, 'C002'))?.approximate).toBeUndefined();
 
     // Redline mode keeps PDF-only coordinates while never running canonical SyncTeX lookups
     const redlineOverlays = await resolvePdfOverlaysForState({
@@ -136,18 +141,21 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       isRedline: true,
       state,
     });
-    expect(redlineOverlays.some((o) => o.id === 'REV-001')).toBe(false);
-    expect(redlineOverlays.some((o) => o.id === 'C002')).toBe(true);
+    expect(redlineOverlays.some((o) => o.id === nth(dir, 'REV-001'))).toBe(false);
+    expect(redlineOverlays.some((o) => o.id === nth(dir, 'C002'))).toBe(true);
 
     // Once settled or resolved they are not drawn, though SyncTeX still places them (KF D10).
     const drawnWith = async (revisionStatus: string, commentStatus: string, over = {}) => {
       const revisions = new Map(state.revisions);
-      revisions.set('REV-001', {
-        ...state.revisions.get('REV-001')!,
+      revisions.set(nth(dir, 'REV-001'), {
+        ...state.revisions.get(nth(dir, 'REV-001'))!,
         status: revisionStatus as never,
       });
       const comments = new Map(state.comments);
-      comments.set('C001', { ...state.comments.get('C001')!, status: commentStatus as never });
+      comments.set(nth(dir, 'C001'), {
+        ...state.comments.get(nth(dir, 'C001'))!,
+        status: commentStatus as never,
+      });
       return (
         await resolvePdfOverlaysForState({
           projectRoot: dir,
@@ -162,13 +170,13 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       ).map((o) => o.id);
     };
     expect(await drawnWith('conflicting', 'reopened')).toEqual(
-      expect.arrayContaining(['REV-001', 'C001']),
+      expect.arrayContaining([nth(dir, 'REV-001'), nth(dir, 'C001')]),
     );
     // One that changes only how the paper is set has no marks: they would hide its look.
-    const unmarked = new Set(['REV-001']);
+    const unmarked = new Set([nth(dir, 'REV-001')]);
     const drawn = await drawnWith('pending', 'reopened', { unmarked });
-    expect(drawn).toContain('C001');
-    expect(drawn).not.toContain('REV-001');
+    expect(drawn).toContain(nth(dir, 'C001'));
+    expect(drawn).not.toContain(nth(dir, 'REV-001'));
     for (const [revisionStatus, commentStatus] of [
       ['accepted', 'resolved'],
       ['rejected', 'superseded'],
@@ -178,8 +186,8 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       ['closed_as_applied', 'resolved'],
     ]) {
       const drawn = await drawnWith(revisionStatus!, commentStatus!);
-      expect(drawn).not.toContain('REV-001');
-      expect(drawn).not.toContain('C001');
+      expect(drawn).not.toContain(nth(dir, 'REV-001'));
+      expect(drawn).not.toContain(nth(dir, 'C001'));
     }
   }, 45_000);
 });

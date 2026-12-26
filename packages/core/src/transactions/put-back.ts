@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type EventActor, LockError, transact } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { findKeptText } from '../pdf/give-back.js';
 import { assertMayDecide, checkRevisionsAgainstDisk } from '../revisions/index.js';
 import { assertWholeFileFits } from '../revisions/letters.js';
@@ -107,6 +108,8 @@ export async function putKeptTextBack(
 ): Promise<KeptTextPutBack> {
   const absRoot = path.resolve(root);
   assertMayDecide(absRoot, actor, 'put-back');
+  // Before a text is stored for an entry that could not be written.
+  assertNameIsFree(absRoot, actor);
   const { bytes, ...kept } = findKeptText(absRoot, PALIMTEX, idOrName);
   const { file } = kept;
   assertFree(absRoot, file);

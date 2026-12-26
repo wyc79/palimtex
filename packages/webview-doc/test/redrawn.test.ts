@@ -9,7 +9,7 @@ import {
   safeBackspace,
   safeEnterCommand,
 } from '@palimtex/webview-doc';
-import { changesMade, drawnAnew, placesAfter, textOfPage } from '../src/redrawn.js';
+import { changesMade, drawnAnew, endOfChanges, placesAfter, textOfPage } from '../src/redrawn.js';
 
 /** Document View in Editing without a browser: keys, and the text drawn anew when it comes back. */
 class Page {
@@ -403,15 +403,9 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
             const done = history[which]();
             if (!done) return false;
             ({ history } = done);
-            const { end } = done.changes.reduce(
-              ({ grown }, { from, removed, inserted }) => ({
-                end: from + grown + inserted.length,
-                grown: grown + inserted.length - removed.length,
-              }),
-              { end: 0, grown: 0 },
-            );
             const { changes } = done;
-            page.drawn(applyTextChanges(page.text, changes), { changes, to: end });
+            const to = endOfChanges(changes);
+            page.drawn(applyTextChanges(page.text, changes), { changes, to });
             return true;
           };
           for (let i = texts.length - 2; step('undo'); i--) expect(page.text).toBe(texts[i]);
@@ -424,6 +418,20 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
       ),
       { numRuns: 1500 },
     );
+  });
+
+  it('⌘Y of a letter typed at the end of a line, where a space was taken out: the cursor is after it', () => {
+    const page = new Page('Two lines of\none paragraph.\n').at('of');
+    press(page, 'c ').drawn();
+    press(page, 'back');
+    const before = page.text;
+    press(page, 'b');
+    const changes = changesMade(before, page.text, 'b', true);
+    // The space there gives way to the letter, and the line has its break again.
+    expect(changes).toEqual([{ from: 13, removed: ' ', inserted: 'b\n' }]);
+    page.drawn(before);
+    page.drawn(applyTextChanges(before, changes), { changes, to: endOfChanges(changes) });
+    expect(page.type('ZZ').text).toBe('Two lines ofcbZZ\none paragraph.\n');
   });
 
   it('⌘Z right after Enter and a pause: the cursor is where Enter was pressed', () => {

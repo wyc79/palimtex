@@ -100,8 +100,8 @@ window.settingsState = () => ({
   agentDecisions: { chosen: 'allowed' },
   fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
   personal: {
-    authorName: '',
-    authorFallback: 'reviewer',
+    displayName: '',
+    usualName: 'reviewer',
     pdfOpenMode: 'builtin',
     autoRefreshProposedPdf: true,
     allowShellEscape: false,

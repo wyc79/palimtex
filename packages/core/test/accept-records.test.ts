@@ -13,7 +13,6 @@ import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
-  type HistoryMode,
   LockError,
   type PalimtexConfig,
   type RecoveryResult,
@@ -44,6 +43,7 @@ import {
   updateReviewSettings,
 } from '@palimtex/core';
 import { stampOf } from '../src/transactions/index.js';
+import { type HistoryMode, asMadeBy01, ownFile } from './support/history.js';
 import { surroundings } from '../src/util/lock-file.js';
 
 const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
@@ -82,12 +82,13 @@ interface Paper {
 
 function newPaper(
   change: (dir: string) => void = () => {},
-  historyMode: HistoryMode = 'single',
+  /** Made by a version before 0.2, which kept its history so. */
+  madeBy01?: HistoryMode,
 ): Paper {
   const dir = tempDir('palimtex-accept-record-');
   fs.cpSync(BASIC_PAPER, dir, { recursive: true });
   change(dir);
-  initProject(dir, { historyMode });
+  initProject(dir);
   const drawn = tempDir('palimtex-drawn-');
   const draw = (name: string, bytes: string) => {
     fs.writeFileSync(path.join(drawn, name), bytes);
@@ -113,7 +114,8 @@ function newPaper(
       },
     ],
   });
-  return { dir, batchId: batch.batchId, ids: revisions.map((rev) => rev.revisionId) };
+  const now = madeBy01 ? asMadeBy01(dir, madeBy01) : (id: string) => id;
+  return { dir, batchId: now(batch.batchId), ids: revisions.map((rev) => now(rev.revisionId)) };
 }
 
 function replaceOp(dir: string, rel: string, find: string, by: string) {
@@ -582,7 +584,7 @@ describe('an accept that stopped half way', () => {
     const before = paperFiles(dir);
     stopAccept(dir, ids, 'sources_applied');
     const stopped = paperFiles(dir);
-    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const history = ownFile(dir);
     const whole = fs.readFileSync(history, 'utf8');
     const refused = () => {
       let code: unknown;
@@ -977,7 +979,7 @@ describe('an accept that only some file of the history knows of', () => {
     stopAccept(dir, [first], 'sources_applied');
     const older = copyState(dir);
     recoverIncompleteTransaction(dir);
-    // The same person on another computer, who writes something else there.
+    // The same person on another computer, who writes something else there; both with 0.1.
     const elsewhere = tempDir('palimtex-elsewhere-');
     fs.cpSync(dir, elsewhere, { recursive: true });
     createComment(elsewhere, PERSON, {
@@ -985,6 +987,7 @@ describe('an accept that only some file of the history knows of', () => {
       anchor: { relPath: METHODS, from: 0, to: 9 },
     });
     acceptRevisions(dir, PERSON, [first]);
+    for (const each of [elsewhere, dir]) asMadeBy01(each, 'per-user');
     const users = path.join('palimtex', 'history', 'users');
     fs.copyFileSync(
       path.join(elsewhere, users, 'human-alice.jsonl'),
@@ -1001,7 +1004,7 @@ describe('an accept that only some file of the history knows of', () => {
   });
 
   it('only in a conflict copy of the one history file, whole, damaged or not on this computer yet', () => {
-    const { dir, ids } = newPaper();
+    const { dir, ids } = newPaper(undefined, 'single');
     const history = path.join(dir, 'palimtex', 'history');
     const copy = path.join(history, 'events 2.jsonl');
     stopAccept(dir, ids, 'sources_applied');
@@ -1009,6 +1012,7 @@ describe('an accept that only some file of the history knows of', () => {
     const without = fs.readFileSync(path.join(history, 'events.jsonl'));
     recoverIncompleteTransaction(dir);
     acceptRevisions(dir, PERSON, ids);
+    asMadeBy01(dir, 'single');
     fs.renameSync(path.join(history, 'events.jsonl'), copy);
     fs.writeFileSync(path.join(history, 'events.jsonl'), without);
     putStateBack(dir, older);
@@ -1217,7 +1221,7 @@ describe('recovery that did not come to its end, and what is written before it i
     // A history that cannot be written to.
     const one = newPaper();
     const before = paperFiles(one.dir);
-    const history = path.join(one.dir, 'palimtex', 'history', 'events.jsonl');
+    const history = ownFile(one.dir);
     const first = closed(history, one.dir, one.ids);
     // Another suggestion’s file that cannot be read.
     const two = newPaper();
@@ -1247,19 +1251,15 @@ describe('recovery that did not come to its end, and what is written before it i
   });
 
   it('cut off in the middle of writing to the history: the next run reads it, and ends it', () => {
-    for (const mode of ['single', 'per-user'] as const) {
-      const { dir, ids } = newPaper(undefined, mode);
+    for (const madeBy01 of [undefined, 'per-user'] as const) {
+      const { dir, ids } = newPaper(undefined, madeBy01);
       const before = paperFiles(dir);
       stopAccept(dir, ids, 'sources_applied');
       checkRevisionsAgainstDisk(dir);
       const unlock = lockHistory(dir);
       failure(() => recoverIncompleteTransaction(dir));
       unlock();
-      const history = path.join(dir, 'palimtex', 'history');
-      const file = path.join(
-        history,
-        mode === 'single' ? 'events.jsonl' : 'users/system-palimtex.jsonl',
-      );
+      const file = ownFile(dir);
       fs.appendFileSync(file, '{"schemaVersion":2,"seq":9,"eventId":"EVT-0000');
       fs.utimesSync(file, new Date(), new Date(Date.now() - 60_000));
       expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
@@ -1367,24 +1367,19 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
     };
   }
 
-  it('the history locked, in either kind of history, by any of its locks: nothing is changed', () => {
-    for (const [mode, locks] of [
-      ['single', ['events.lock']],
-      ['per-user', ['events.lock', 'events-human-alice.lock']],
-    ] as const) {
-      const { dir, batchId, ids } = newPaper(undefined, mode);
+  it('the history locked, in a new paper and in one of 0.1: nothing is changed', () => {
+    for (const madeBy01 of [undefined, 'per-user'] as const) {
+      const { dir, batchId, ids } = newPaper(undefined, madeBy01);
       const before = paperFiles(dir);
-      for (const name of locks) {
-        const lock = path.join(stateDir(dir), name);
-        // Held by a program that runs: this one.
-        fs.writeFileSync(lock, JSON.stringify(thisProgram()));
-        const refused = failure(() => acceptBatch(dir, PERSON, batchId));
-        expect(refused).toMatchObject({ code: 'LOCK_TIMEOUT', exitCode: 3 });
-        expect(refused.message).toMatch(/Nothing was changed\. Try again in a minute\.$/);
-        expect(paperFiles(dir)).toEqual(before);
-        expect(fs.existsSync(recordFile(dir))).toBe(false);
-        fs.rmSync(lock);
-      }
+      const lock = path.join(stateDir(dir), 'events.lock');
+      // Held by a program that runs: this one.
+      fs.writeFileSync(lock, JSON.stringify(thisProgram()));
+      const refused = failure(() => acceptBatch(dir, PERSON, batchId));
+      expect(refused).toMatchObject({ code: 'LOCK_TIMEOUT', exitCode: 3 });
+      expect(refused.message).toMatch(/Nothing was changed\. Try again in a minute\.$/);
+      expect(paperFiles(dir)).toEqual(before);
+      expect(fs.existsSync(recordFile(dir))).toBe(false);
+      fs.rmSync(lock);
       expect(acceptBatch(dir, PERSON, batchId).acceptedRevisionIds).toEqual(ids);
     }
   });
@@ -1423,7 +1418,7 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
         `${NEW_PICTURE} could not be written: permission denied.`,
       ],
       [
-        'palimtex/history/events.jsonl',
+        path.relative(dir, ownFile(dir)),
         0o444,
         'ACCEPT_NOT_FINISHED',
         'The accept could not be written to the history of the paper: permission denied.',
@@ -1447,8 +1442,8 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
     const NAMES = ['writeSync', 'copyFileSync', 'mkdirSync', 'appendFileSync'] as const;
     const raw = nodeFs as unknown as Record<string, (...args: unknown[]) => unknown>;
     const real = Object.fromEntries(NAMES.map((name) => [name, raw[name]!]));
-    for (const mode of ['single', 'per-user'] as const) {
-      const paper = newPaper(undefined, mode);
+    for (const madeBy01 of [undefined, 'per-user'] as const) {
+      const paper = newPaper(undefined, madeBy01);
       const seen = new Set<string>();
       for (let from = 1, reached = true; reached; from += 1) {
         const dir = tempDir('palimtex-full-disk-');
@@ -1544,11 +1539,10 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
   });
 
   it('the end of the history cut off, or still arriving: that comes before any file is changed', () => {
-    for (const mode of ['single', 'per-user'] as const) {
-      const { dir, batchId, ids } = newPaper(undefined, mode);
-      const name = mode === 'single' ? 'events.jsonl' : 'users/human-alice.jsonl';
-      const history = path.join(dir, 'palimtex', 'history', name);
+    for (const madeBy01 of [undefined, 'per-user'] as const) {
+      const { dir, batchId, ids } = newPaper(undefined, madeBy01);
       transact(dir, PERSON, () => [{ type: 'round.started', payload: { roundId: 'R001' } }]);
+      const history = ownFile(dir);
       fs.appendFileSync(history, '{"half');
       const before = paperFiles(dir);
       // It grows each time it is looked at again, and time goes by.
@@ -1662,6 +1656,16 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
 });
 
 describe('suggestions after an undo, with others at work on the paper', () => {
+  /** The history file started elsewhere is synced to this folder. */
+  function arrivesFrom(elsewhere: string, dir: string): void {
+    const [from, to] = [elsewhere, dir].map((root) =>
+      path.join(root, 'palimtex', 'history', 'users'),
+    ) as [string, string];
+    const theirs = fs.readdirSync(from).filter((name) => !fs.existsSync(path.join(to, name)));
+    expect(theirs).toHaveLength(1);
+    fs.copyFileSync(path.join(from, theirs[0]!), path.join(to, theirs[0]!));
+  }
+
   it('a co-author’s on the same words that came after the accept began waits, once looked at', () => {
     const { dir, ids } = newPaper();
     const op = replaceOp(dir, INTRO, 'explicit human', 'spoken');
@@ -1732,8 +1736,7 @@ describe('suggestions after an undo, with others at work on the paper', () => {
       checkRevisionsAgainstDisk(dir);
       recoverIncompleteTransaction(dir);
       expect(statusOf(dir, first)).toBe('pending');
-      const users = path.join('palimtex', 'history', 'users', 'human-bob.jsonl');
-      fs.copyFileSync(path.join(elsewhere, users), path.join(dir, users));
+      arrivesFrom(elsewhere, dir);
       const shown = readCurrentState(dir).revisions.get(first)!;
       expect(shown.status).toBe(status);
       expect(shown.decision?.actor.name).toBe('bob');
@@ -1758,8 +1761,7 @@ describe('suggestions after an undo, with others at work on the paper', () => {
       const before = readCurrentState(dir).revisions.get(first)!;
       expect(before.status).toBe(looked);
       if (looked === 'pending') expect(before.sourceOps).not.toEqual(sourceOps);
-      const users = path.join('palimtex', 'history', 'users', 'human-bob.jsonl');
-      fs.copyFileSync(path.join(elsewhere, users), path.join(dir, users));
+      arrivesFrom(elsewhere, dir);
       const shown = readCurrentState(dir).revisions.get(first)!;
       expect(shown.status).toBe('rejected');
       expect(shown.sourceOps).toEqual(sourceOps);
@@ -1772,7 +1774,7 @@ describe('a record that is not one of this paper, or not whole', () => {
   it('that says it finished, with a history from just before that accept', () => {
     for (const from of ['this version', '0.1'] as const) {
       const { dir, ids } = newPaper();
-      const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+      const history = ownFile(dir);
       const before = fs.readFileSync(history);
       stopAccept(dir, ids, 'committed');
       if (from === '0.1') asWrittenBy01(dir);
@@ -1785,10 +1787,10 @@ describe('a record that is not one of this paper, or not whole', () => {
 
   it("another paper's, with the same file names and numbers", () => {
     for (const from of ['this version', '0.1'] as const) {
-      const other = newPaper((copy) => typeIn(copy, INTRO, 'Only in the other paper.'));
+      const other = newPaper((copy) => typeIn(copy, INTRO, 'Only in the other paper.'), 'single');
       stopAccept(other.dir, other.ids, 'sources_applied');
       if (from === '0.1') asWrittenBy01(other.dir);
-      const { dir, ids } = newPaper();
+      const { dir, ids } = newPaper(undefined, 'single');
       putStateBack(dir, copyState(other.dir));
       const result = recoverLeavingAlone(
         dir,
@@ -1826,7 +1828,7 @@ describe('a record that is not one of this paper, or not whole', () => {
 
   it('newer than the history, which is an older copy', () => {
     const { dir, ids } = newPaper();
-    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const history = ownFile(dir);
     const older = fs.readFileSync(history, 'utf8');
     suggest(dir, replaceOp(dir, METHODS, 'byte-exact', 'exact'));
     stopAccept(dir, ids, 'committed');

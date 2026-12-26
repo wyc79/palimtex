@@ -2,20 +2,29 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  answerAgentRequest,
+  requestAgent,
   type AnchorCurrent,
+  type EventActor,
+  MACHINE_DIR_ENV,
   acceptRevisions,
+  amendPendingRevision,
   captureSession,
   completeRound,
   createComment,
   initProject,
   makeOp,
+  nameHere,
   proposeRevisions,
   readCurrentState,
   rejectRevision,
+  rememberEarlierNames,
   reopenComment,
+  replyComment,
   resolveComment,
+  setDisplayName,
   setProjectRoots,
   startRound,
   startSession,
@@ -23,7 +32,15 @@ import {
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
 } from '@palimtex/core';
+import {
+  asMadeBy01,
+  nextIdAs01,
+  person,
+  writeAs01,
+  writesWith,
+} from '../../core/test/support/history.js';
 import { runBulkReview } from '../src/bulk-review.js';
+import { pinWords } from '../src/pdf-overlays.js';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
 
@@ -206,7 +223,7 @@ describe('Unified Review Sidebar snapshot model (T3.5)', () => {
     const afterReopen = buildSidebarSnapshot(dir);
     expect(
       afterReopen.historicalComments.some(
-        (c) => c.commentId === c1.commentId && c.supersededByCommentId === cSup.commentId,
+        (c) => c.commentId === c1.commentId && c.supersededBy === afterReopen.shown[cSup.commentId],
       ),
     ).toBe(true);
     expect(afterReopen.openComments.some((c) => c.commentId === cSup.commentId)).toBe(true);
@@ -1093,14 +1110,14 @@ describe('marks beside text that is not saved are compared in one text (KF-D136 
       ],
       reasons: [[words], [words]],
     });
-    // One accepted: what core keeps as the reason names it by its number, and the card does not.
+    // One accepted: what core keeps as the reason names it by its number, and the card as its card.
     fs.writeFileSync(path.join(dir, rel), TYPED);
     checkRevisionsAgainstDisk(dir, { relPaths: [rel] });
     const [first] = [...readCurrentState(dir).revisions.keys()];
     acceptRevisions(dir, human, [first!]);
     expect([...readCurrentState(dir).revisions.values()][1]!.conflictReason).toMatch(/\(REV-/);
     expect(said(true).reasons).toEqual([
-      [`A suggestion accepted just now changed the same text in ${rel}.`],
+      [`A suggestion accepted just now (alice · 1) changed the same text in ${rel}.`],
     ]);
   });
 });
@@ -1378,5 +1395,388 @@ describe("the calm list gets the paper's sections and each suggestion's words (K
     rejectRevision(dir, human, id, 'Keep it');
     const settled = buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions;
     expect(settled).toMatchObject([{ revisionId: id, changes }]);
+  });
+});
+
+describe('two computers whose people have one name in a paper', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+
+  it('“you” is only the one at this computer, in cards, replies, history and pins', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-two-computers-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const write = (body: string, words: string) => {
+      const from = text.indexOf(words);
+      const anchor = { relPath, from, to: from + words.length };
+      const { commentId } = createComment(dir, ann, { body, anchor });
+      const op = makeOp(text, relPath, from, from + words.length, body, 'replace');
+      const [change] = proposeRevisions(dir, ann, {
+        origin: 'manual_suggesting',
+        revisions: [{ sourceOps: [op], explanation: body }],
+      }).revisions;
+      return { commentId, revisionId: change!.revisionId };
+    };
+    // Each computer's own files; both take the name before they see each other's.
+    const [desk, laptop] = ['desk', 'laptop'].map((name) =>
+      path.join(dir, '..', `${path.basename(dir)}-${name}`),
+    ) as [string, string];
+    tempDirs.push(desk, laptop);
+    const on = (place: string) => (process.env[MACHINE_DIR_ENV] = place);
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    on(desk);
+    setDisplayName('Ann');
+    const mine = write('Mine', 'explicit human approval');
+    const [file] = fs.readdirSync(users) as [string];
+    fs.renameSync(path.join(users, file), path.join(dir, file));
+    on(laptop);
+    setDisplayName('Ann');
+    const theirs = write('Theirs', 'reconciling direct prose authoring');
+    fs.renameSync(path.join(dir, file), path.join(users, file));
+    replyComment(dir, ann, mine.commentId, 'A reply from the laptop');
+    rejectRevision(dir, ann, theirs.revisionId, 'No longer');
+
+    const seenOn = (place: string) => {
+      on(place);
+      const snapshot = buildSidebarSnapshot(dir, {
+        includeVerify: false,
+        me: 'Ann',
+        history: true,
+      });
+      const state = readCurrentState(dir);
+      const isYou = (name: string | undefined) => name === snapshot.me;
+      const card = snapshot.openComments.find((c) => c.commentId === mine.commentId)!;
+      return {
+        cards: snapshot.openComments.filter((c) => isYou(c.author)).map((c) => c.body),
+        reply: isYou(card.thread!.find((entry) => entry.kind === 'reply')!.name),
+        decided: isYou(snapshot.history![0]!.decidedBy.name),
+        toSend: snapshot.pendingBatches
+          .flatMap((batch) => batch.revisions)
+          .filter((revision) => revision.check)
+          .map((revision) => revision.revisionId),
+        pins: [...state.comments.values()]
+          .filter((c) => pinWords(c, 'Ann', state).mine)
+          .map((c) => c.body),
+        replyPin: pinWords(state.comments.get(mine.commentId)!, 'Ann', state).replies![0]!.mine,
+      };
+    };
+    expect(seenOn(desk)).toEqual({
+      ...{ cards: ['Mine'], reply: false, decided: false, toSend: [mine.revisionId] },
+      ...{ pins: ['Mine'], replyPin: undefined },
+    });
+    expect(seenOn(laptop)).toEqual({
+      ...{ cards: ['Theirs'], reply: true, decided: true, toSend: [] },
+      ...{ pins: ['Theirs'], replyPin: true },
+    });
+  });
+});
+
+describe('a paper this computer has written nothing in with this version', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+  /** A paper Ann wrote in: a comment, a reply, a change of her own and one she accepted. */
+  function annsPaper(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-first-look-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const ann = person('Ann');
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const at = (words: string) => text.indexOf(words);
+    const change = (words: string) =>
+      proposeRevisions(dir, ann, {
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [
+              makeOp(text, relPath, at(words), at(words) + words.length, 'else', 'replace'),
+            ],
+            explanation: '',
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    const words = 'explicit human approval';
+    const { commentId } = createComment(dir, ann, {
+      body: 'Shorter?',
+      anchor: { relPath, from: at(words), to: at(words) + words.length },
+    });
+    replyComment(dir, ann, commentId, 'Or leave it.');
+    change(words);
+    rejectRevision(dir, ann, change('reconciling direct prose authoring'), 'No longer');
+    return dir;
+  }
+  /** What the sidebar and PDF View take for the words of whoever is looking. */
+  function yours(dir: string) {
+    const name = nameHere(dir);
+    const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me: name, history: true });
+    const state = readCurrentState(dir);
+    const [card] = snapshot.openComments;
+    const isYou = (author: string | undefined) => author !== undefined && author === snapshot.me;
+    const pin = pinWords([...state.comments.values()][0]!, name, state);
+    return {
+      card: isYou(card!.author),
+      reply: isYou(card!.thread!.find((entry) => entry.kind === 'reply')!.name),
+      decided: isYou(snapshot.history![0]!.decidedBy.name),
+      toSend: snapshot.pendingBatches.flatMap((b) => b.revisions).some((r) => r.check),
+      pin: [pin.mine, pin.replies![0]!.mine].some(Boolean),
+    };
+  }
+  const all = (is: boolean) => ({ card: is, reply: is, decided: is, toSend: is, pin: is });
+  const on = (name: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `palimtex-${name}-`));
+    tempDirs.push(dir);
+    process.env[MACHINE_DIR_ENV] = dir;
+  };
+
+  it('nothing in it is “you”, also when somebody else there has the same name', () => {
+    on('desk');
+    setDisplayName('Ann');
+    const dir = annsPaper();
+    expect(yours(dir)).toEqual(all(true));
+    on('laptop');
+    setDisplayName('Ann');
+    expect(yours(dir)).toEqual(all(false));
+    // As the file check does when the paper is opened.
+    checkRevisionsAgainstDisk(dir);
+    replyComment(
+      dir,
+      { kind: 'agent', name: 'claude' },
+      [...readCurrentState(dir).comments.keys()][0]!,
+      'Shorter.',
+    );
+    expect(yours(dir)).toEqual(all(false));
+  });
+
+  it.each(['single', 'per-user'] as const)(
+    'what this computer wrote there with 0.1 is “you”, under the name of now (%s)',
+    (mode) => {
+      on('desk');
+      const dir = annsPaper();
+      asMadeBy01(dir, mode);
+      rememberEarlierNames('Ann');
+      setDisplayName('Ann');
+      setDisplayName('Ann Berg');
+      expect(yours(dir)).toEqual(all(true));
+      expect(buildSidebarSnapshot(dir, { includeVerify: false }).openComments[0]!.author).toBe(
+        'Ann Berg',
+      );
+      // Another Ann, who opens the paper for the first time.
+      on('laptop');
+      setDisplayName('Ann');
+      expect(yours(dir)).toEqual(all(false));
+    },
+  );
+});
+
+describe('the sidebar names things as people do, never by their numbers', () => {
+  const NUMBER = /(?<![\w/.-])(?:C|R|REV-|BATCH-|SEND-)(?:-?[a-z0-9]{3,}-)?\d{3,}/;
+  /** Every sentence the cards and pages are sent, without the ids that go beside them. */
+  function sentences(value: unknown, key = ''): string[] {
+    if (typeof value === 'string') return /(Id|Ids|^id|entryId)$/.test(key) ? [] : [value];
+    if (Array.isArray(value)) return value.flatMap((item) => sentences(item, key));
+    if (!value || typeof value !== 'object') return [];
+    return Object.entries(value).flatMap(([name, item]) =>
+      ['shown', 'sections', 'replies', 'sends'].includes(name) ? [] : sentences(item, name),
+    );
+  }
+
+  it('cards, threads, history, conflicts: `Ann · 1`, and an agent’s words with what it names', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-shown-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const claude = { kind: 'agent' as const, name: 'claude' };
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const words = 'explicit human approval';
+    const from = text.indexOf(words);
+    startRound(dir, ann, {});
+    const { commentId } = createComment(dir, ann, {
+      body: 'Shorter?',
+      anchor: { relPath, from, to: from + words.length },
+    });
+    const { requestId } = requestAgent(dir, ann, { items: [{ commentId }] });
+    const suggest = (agent: EventActor, by: string) =>
+      proposeRevisions(dir, agent, {
+        revisions: [
+          {
+            commentIds: [commentId],
+            citedHistoryIds: [commentId],
+            sourceOps: [makeOp(text, relPath, from, from + words.length, by, 'replace')],
+            explanation: `As ${commentId} asks.`,
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    const helper = { kind: 'agent' as const, name: 'helper' };
+    const [one, two] = [suggest(claude, 'approval'), suggest(helper, 'a yes')];
+    replyComment(dir, claude, commentId, `${one} is the shorter one.`);
+    answerAgentRequest(dir, claude, requestId, `Two for ${commentId}.`);
+    acceptRevisions(dir, ann, [one]);
+    checkRevisionsAgainstDisk(dir);
+
+    const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me: 'Ann', history: true });
+    expect(snapshot.shown).toMatchObject({
+      ...{ [commentId]: 'Ann · 1', [one]: 'claude · 2', [two]: 'helper · 3' },
+      ...{ [requestId]: 'Request 1' },
+    });
+    const [card] = snapshot.openComments;
+    expect(card!.thread!.map(({ who, summary, happened }) => [who, summary, happened])).toEqual([
+      ['Ann', 'sent it to the agent', 'sent it to the agent'],
+      ['claude', 'suggested a change (claude · 2)', 'suggested a change'],
+      ['helper', 'suggested a change (helper · 3)', 'suggested a change'],
+      ['claude', 'replied', 'replied'],
+      ['claude', 'answered it (summary at the top)', 'finished without an answer here'],
+      ['Ann', 'accepted claude · 2', 'accepted the change'],
+    ]);
+    expect(card!.thread![3]!.text).toBe('claude · 2 is the shorter one.');
+    expect(snapshot.changeSummaries[0]!.text).toBe('Two for Ann · 1.');
+    const waiting = snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+    expect(waiting).toMatchObject([
+      {
+        revisionId: two,
+        cited: ['Ann · 1'],
+        conflictReasons: [expect.stringContaining('(claude · 2) changed the same text')],
+      },
+    ]);
+    expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
+
+    // The search finds a card by what it shows.
+    const found = (searchQuery: string) =>
+      buildSidebarSnapshot(dir, { includeVerify: false, searchQuery }).searchHits.map((h) => h.id);
+    for (const typed of ['Ann · 1', 'ann 1']) expect(found(typed)[0]).toBe(commentId);
+    expect(found('helper · 3')[0]).toBe(two);
+    expect(found('Ann')).toContain(commentId);
+    expect(found(commentId)[0]).toBe(commentId);
+  });
+
+  it('who changed what: people and their agents by the names on screen, on two computers', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-writers-'));
+    tempDirs.push(dir);
+    const computer = process.env[MACHINE_DIR_ENV];
+    const relPath = 'main.tex';
+    const text = 'Boats leave at noon. Nets dry at dusk.\n';
+    fs.writeFileSync(path.join(dir, relPath), text);
+    initProject(dir, { rootTex: relPath });
+    const claude = { kind: 'agent' as const, name: 'claude' };
+    const suggest = (was: string, by: string) => {
+      const from = text.indexOf(was);
+      const op = makeOp(text, relPath, from, from + was.length, by, 'replace');
+      return proposeRevisions(dir, claude, {
+        revisions: [{ sourceOps: [op], explanation: 'Plainer.' }],
+      }).revisions[0]!;
+    };
+    /** Somebody at a computer of their own, whose name the paper has once they have written. */
+    const at = (name: string) => {
+      process.env[MACHINE_DIR_ENV] = path.join(`${dir}-computers`, name);
+      setDisplayName(name);
+      createComment(dir, person(name), {
+        body: `${name} was here.`,
+        anchor: { relPath, from: 0, to: 5 },
+      });
+    };
+    tempDirs.push(`${dir}-computers`);
+    try {
+      at('Ann');
+      const hers = suggest('noon', 'midday sharp');
+      at('Ben');
+      const his = suggest('dusk', 'nightfall');
+      const { revision } = amendPendingRevision(dir, person('Ben'), hers.revisionId, {
+        sourceOps: [{ ...hers.sourceOps[0]!, replacement: 'midday' }],
+      });
+      const cards = (me: string) => {
+        const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me });
+        expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
+        const revisions = snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+        const cardOf = (id: string) => revisions.find((card) => card.revisionId === id)!;
+        return {
+          shown: snapshot.shown,
+          edited: cardOf(revision.revisionId),
+          his: cardOf(his.revisionId),
+        };
+      };
+      const { shown, edited, his: other } = cards('Ben');
+      expect(edited).toMatchObject({
+        suggestedBy: { name: 'claude (Ann)', agent: true },
+        editedBy: [{ name: 'Ben', agent: false }],
+        changes: [
+          {
+            writers: {
+              put: [
+                { text: 'midday', by: { name: 'claude (Ann)' } },
+                { takenOutBy: { name: 'Ben' }, by: { name: 'claude (Ann)' } },
+              ],
+            },
+          },
+        ],
+      });
+      expect(other).toMatchObject({
+        suggestedBy: { name: 'claude (Ben)', agent: true },
+        changes: [{ writers: { by: { name: 'claude (Ben)' } } }],
+      });
+      expect(shown[his.revisionId]).toMatch(/^claude \(Ben\) · \d+$/);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = computer;
+    }
+  });
+
+  it('what 0.1 left open is said on both, in words, and decides nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-doubt-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n');
+    initProject(dir);
+    const [ann, ben] = [person('Ann'), person('Ben')];
+    const by01 = (root: string) =>
+      writesWith((at, actor, work) => writeAs01(at, actor, work, 'per-user'), nextIdAs01).bind(
+        undefined,
+        root,
+      );
+    const other = `${dir}-other`;
+    tempDirs.push(other);
+    by01(dir)(0, ann).comment('before');
+    fs.cpSync(dir, other, { recursive: true });
+    // On two git branches, one number each; an accept and a reply that can be of either.
+    for (const [root, minute] of [
+      [dir, 1],
+      [other, 2],
+    ] as const) {
+      const write = by01(root)(minute, ann);
+      write.suggestion([write.comment(`on ${minute}`)], `change ${minute}`);
+    }
+    by01(other)(5, ben).accept('REV-ann-001');
+    by01(other)(6, ben).reply('C-ann-002', 'which?');
+    vi.useRealTimers();
+    const file = (root: string, name: string) =>
+      path.join(root, 'palimtex', 'history', 'users', `human-${name}.jsonl`);
+    const common = fs.readFileSync(file(dir, 'ann'), 'utf8').split('\n')[0]!.length + 1;
+    fs.appendFileSync(file(dir, 'ann'), fs.readFileSync(file(other, 'ann'), 'utf8').slice(common));
+    fs.copyFileSync(file(other, 'ben'), file(dir, 'ben'));
+
+    const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me: 'Ann' });
+    const suggestions = snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+    expect(suggestions).toHaveLength(2);
+    for (const { revisionId, status, doubts } of suggestions) {
+      const [another] = suggestions.filter((each) => each.revisionId !== revisionId);
+      expect(status).toBe('pending');
+      expect(doubts).toEqual([
+        `Ben accepted this suggestion or ${snapshot.shown[another!.revisionId]}. They had the same number, and nothing says which one was meant, so nothing was changed.`,
+      ]);
+    }
+    const doubtful = snapshot.openComments.filter((c) => c.body !== 'before');
+    expect(doubtful.flatMap((c) => c.thread!.filter((e) => e.kind === 'unplaced'))).toHaveLength(2);
+    const replies = doubtful.flatMap((c) => c.thread!.filter((e) => e.kind === 'reply'));
+    expect(replies.map(({ text, doubt }) => [text, doubt])).toEqual([
+      ['which?', expect.stringMatching(/^On this comment or Ann · 2.*nothing says which/)],
+    ]);
+    expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
   });
 });

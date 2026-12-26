@@ -11,6 +11,7 @@ import {
   PROJECT_SKIP_DIRS,
   ReviewError,
   acceptRevisions,
+  assertNameIsFree,
   assertUtf8Files,
   buildTexGraph,
   findIncludeGraphics,
@@ -145,6 +146,8 @@ export function insertFigureTransaction(
   }
 
   const absRoot = path.resolve(projectRoot);
+  // Before a copy of the picture is stored for a suggestion that could not be written.
+  assertNameIsFree(absRoot, actor);
   const absTex = path.resolve(absRoot, opts.relPath);
   if (!fs.existsSync(absTex)) {
     throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.relPath}`);

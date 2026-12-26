@@ -9,6 +9,7 @@ import {
   readEvents,
 } from '../events/index.js';
 import { historyFiles } from '../events/history-files.js';
+import { computersOf, withNamesAlone } from '../events/names.js';
 import { SCHEMA_VERSION } from '../index.js';
 import { isStoredUnderItsNumber } from '../pdf/builds.js';
 import { type PaperNote, readPaperInstructions, readPaperNotes } from '../project/agent-notes.js';
@@ -117,7 +118,8 @@ export function readHistory(root: string, whose: string): PalimtexEvent[] {
   try {
     // Looked at before: a folder that cannot be opened must not pass for an empty history.
     historyFiles(root).forEach((file) => fs.closeSync(fs.openSync(file, 'r')));
-    read = readEvents(root);
+    // What is written from it is the same on whichever computer it is merged.
+    read = readEvents(root, { isForAll: true });
   } catch (error) {
     throw new NotMerged(`the history of ${whose} cannot be read (${errorMessage(error)})`);
   }
@@ -165,7 +167,8 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
     throw new NotMerged(`${its}${toPosix(notHere)} is not downloaded to this computer`);
   }
 
-  const events = readHistory(innerRoot, its);
+  const read = readHistory(innerRoot, its);
+  const events = read.map(withNamesAlone(computersOf(read)));
   const unknown = events.find(
     (event) => event.schemaVersion > SCHEMA_VERSION || !knowsEventType(event.type),
   );
@@ -223,9 +226,9 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
   return { folder, root: innerRoot, events, state, config, agentNotes, instructions, notes };
 }
 
-/** The entries that say something of a paper; the one that sets a project up does not. */
+/** The entries that say something of a paper: not the one that sets it up, nor whose a file is. */
 const ofPaper = (events: readonly PalimtexEvent[]) =>
-  events.filter((event) => event.type !== 'project.initialized');
+  events.filter(({ type }) => type !== 'project.initialized' && !type.startsWith('writer.'));
 
 /** What a history shares with another one it is a copy of: how many entries it has besides. */
 function copied(events: readonly PalimtexEvent[], others: ReadonlySet<string>): number | undefined {

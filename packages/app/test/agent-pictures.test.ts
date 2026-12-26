@@ -352,6 +352,7 @@ describe('the message box', () => {
     running: false,
     allowedRuns: { everything: false, runs: [] },
     others: [],
+    shown: {},
   };
   const picture: CommentPicture = { sha256: 'a'.repeat(64), kind: 'png', name: 'quay.png' };
 

@@ -1,6 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type PalimtexEvent, projectState, readEvents } from '../events/index.js';
+import {
+  type EventActor,
+  type PalimtexEvent,
+  type ProjectedState,
+  readEvents,
+  readState,
+} from '../events/index.js';
+import { isDelegatedActor } from '../revisions/decisions.js';
+import { ShownNames } from '../revisions/shown.js';
 import { localClock } from '../util/format.js';
 import { linePatch } from '../source/line-diff.js';
 import { decodePaperText, readPaperText } from '../util/paper-text.js';
@@ -33,6 +41,13 @@ export interface KeptText {
   file: string;
   /** Not known when nobody can tell any more (made by hand, say). */
   from?: KeptTextFrom;
+  /**
+   * Who kept it, by the name on screen: the person or agent that put another text in its place, or
+   * whoever's computer PalimTeX kept it on by itself, when that was another one.
+   */
+  by?: string;
+  /** Kept on another computer: “here” in its name is there. */
+  isElsewhere?: true;
   keptAt: string;
   note?: string;
   /** The documents that list it. */
@@ -75,27 +90,45 @@ function fromOf(name: string): KeptTextFrom | undefined {
   );
 }
 
-/** What each checkpoint was called when it was made: a person can rename it since. */
-function firstNames(events: readonly PalimtexEvent[]): Map<string, string> {
-  const names = new Map<string, string>();
-  for (const { type, payload } of events) {
-    const made = type === 'checkpoint.created' && (payload.checkpoint as CheckpointRecord);
-    if (made) names.set(made.checkpointId, String(made.name));
-  }
-  return names;
+/** How each checkpoint was made: what it was called then (a person can rename it since), by whom. */
+function howMade(
+  state: ProjectedState,
+  events: readonly PalimtexEvent[],
+): Map<string, { firstName: string } & Pick<KeptText, 'by' | 'isElsewhere'>> {
+  const names = new ShownNames(state);
+  const by = (actor: EventActor): string | undefined => {
+    if (actor.kind === 'system') return names.elsewhere(actor)?.person;
+    const who = names.who(actor);
+    return isDelegatedActor(actor) ? `${who} on behalf of ${actor.onBehalfOf!.trim()}` : who;
+  };
+  return new Map(
+    events.flatMap(({ type, payload, actor }) => {
+      const made = type === 'checkpoint.created' && (payload.checkpoint as CheckpointRecord);
+      if (!made) return [];
+      const who = by(actor);
+      const how = {
+        firstName: String(made.name),
+        ...(who ? { by: who } : {}),
+        ...(names.elsewhere(actor) ? { isElsewhere: true as const } : {}),
+      };
+      return [[made.checkpointId, how] as const];
+    }),
+  );
 }
 
 /** `keptFile`: the checkpoint keeps a text of that file, and is not one of the whole paper. */
 function keptTextOf(
   checkpoint: CheckpointRecord & { keptFile: string },
-  firstName: string | undefined,
+  made: ReturnType<typeof howMade>,
 ): KeptText {
-  const from = fromOf(firstName ?? checkpoint.name);
+  const { firstName = checkpoint.name, ...who } = made.get(checkpoint.checkpointId) ?? {};
+  const from = fromOf(firstName);
   return {
     id: checkpoint.checkpointId,
     name: checkpoint.name,
     file: checkpoint.keptFile,
     ...(from ? { from } : {}),
+    ...who,
     keptAt: checkpoint.createdAt,
     ...(checkpoint.note ? { note: checkpoint.note } : {}),
     documents: checkpoint.documents.map(({ rootTex }) => rootTex),
@@ -107,22 +140,24 @@ const isKeptText = (it: CheckpointRecord): it is CheckpointRecord & { keptFile: 
 
 /** The texts kept with a paper, newest first; only those of `file` (project-relative) when given. */
 export function listKeptTexts(root: string, options: { file?: string } = {}): KeptText[] {
-  const { events } = readEvents(path.resolve(root));
-  const names = firstNames(events);
+  const log = readEvents(path.resolve(root));
+  const state = readState(root, log);
+  const made = howMade(state, log.events);
   const file = options.file && toPosix(path.normalize(options.file));
-  return [...projectState(events).checkpoints.values()]
+  return [...state.checkpoints.values()]
     .filter((checkpoint) => !checkpoint.deletedAt)
     .filter(isKeptText)
     .filter((checkpoint) => !file || checkpoint.keptFile === file)
-    .map((checkpoint) => keptTextOf(checkpoint, names.get(checkpoint.checkpointId)))
+    .map((checkpoint) => keptTextOf(checkpoint, made))
     .sort((a, b) => b.keptAt.localeCompare(a.keptAt) || b.id.localeCompare(a.id));
 }
 
 /** One kept text, by its checkpoint's ID or exact name, with the bytes the file had. */
 export function readKeptText(root: string, idOrName: string): KeptText & { bytes: Buffer } {
   const absRoot = path.resolve(root);
-  const { events } = readEvents(absRoot);
-  const checkpoint = findCheckpoint(projectState(events), idOrName);
+  const log = readEvents(absRoot);
+  const state = readState(absRoot, log);
+  const checkpoint = findCheckpoint(state, idOrName);
   if (!checkpoint) {
     throw new CheckpointError('KEPT_TEXT_NOT_FOUND', `There is no kept text ${idOrName.trim()}.`);
   }
@@ -132,7 +167,7 @@ export function readKeptText(root: string, idOrName: string): KeptText & { bytes
       `“${checkpoint.name}” is a checkpoint of the whole paper, not a kept text of one file.`,
     );
   }
-  const kept = keptTextOf(checkpoint, firstNames(events).get(checkpoint.checkpointId));
+  const kept = keptTextOf(checkpoint, howMade(state, log.events));
   for (const { rootTex, snapshotId } of checkpoint.documents) {
     // A version names its files as seen from its document's folder.
     const relPath = path.posix.relative(path.posix.dirname(rootTex), kept.file);

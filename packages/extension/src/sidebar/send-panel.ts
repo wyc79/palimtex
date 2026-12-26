@@ -172,6 +172,7 @@ export function renderSendPanel(
   panel: SendPanelState,
   handlers: SendPanelHandlers,
 ): HTMLElement {
+  const nameOf = (id: string) => snapshot.shown[id] ?? id;
   /** What someone wrote, and how many pictures go with it. */
   const itemWords = ({ body, attached }: SidebarUnsentItem) =>
     attached ? `${excerpt(body)} · ${plural(attached, 'picture')}` : excerpt(body);
@@ -251,13 +252,13 @@ export function renderSendPanel(
     block.dataset.commentId = commentId;
     const own = group.find((item) => !item.replyId);
     if (own) {
-      block.appendChild(tick(own, `${commentId} · ${own.author}: ${itemWords(own)}`));
+      block.appendChild(tick(own, `${nameOf(commentId)}: ${itemWords(own)}`));
     } else {
       // Only replies are new: the comment they answer, for context.
       const context = document.createElement('div');
       context.className = 'ptx-sb-send-context';
       const comment = comments.get(commentId);
-      context.textContent = `${commentId}${comment ? ` · ${comment.author}: ${excerpt(comment.body)}` : ''}`;
+      context.textContent = `${nameOf(commentId)}${comment ? `: ${excerpt(comment.body)}` : ''}`;
       block.appendChild(context);
     }
     for (const reply of group.filter((item) => item.replyId)) {

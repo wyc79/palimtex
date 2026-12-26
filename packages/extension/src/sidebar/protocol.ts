@@ -3,7 +3,6 @@ import type {
   AnchorStatus,
   BatchConflict,
   BatchOrigin,
-  BatchProvenance,
   CommentPicture,
   CommentReply,
   HistorySearchHit,
@@ -42,19 +41,23 @@ export interface SidebarThreadEntry {
   entryId: string;
   /** A reply's own ID, to edit it by (KF D96). */
   replyId?: string;
-  kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
+  kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered' | 'unplaced';
   at: string;
   /** Who: `alice`, `claude`, or `claude on behalf of alice: "accept the rest"`. */
   who: string;
   /** Their own name (the Review Threads page's author filter). */
   name: string;
   byAgent: boolean;
-  /** What happened, after who: `replied`, `proposed REV-016 in BATCH-003 (Tighten wording)`, … */
+  /** What happened, after who: `replied`, `suggested a change (Ann · 16) in “Tighten wording”`, … */
   summary: string;
+  /** The same on a card that is about it already: `accepted the change`. */
+  happened: string;
   /** The words: a reply, an edit, a suggestion's explanation, a reason, an agent's note. */
   text?: string;
   /** What the agent will do when the person approves its reply, while it waits for that (D71). */
   ifApproved?: string;
+  /** Under a reply that may be on another comment: which, and why nothing says so. */
+  doubt?: string;
   /** A suggestion's change in each place: the text it takes out and the text it puts in. */
   changes?: SidebarChange[];
   revisionId?: string;
@@ -107,6 +110,8 @@ export interface SidebarCommentItem {
   commentId: string;
   /** Its number in a PalimTeX folder merged into this project, in words (the number's tooltip). */
   formerly?: string;
+  /** What somebody did here or to another thing, where nothing says to which: nothing was changed. */
+  doubts?: string[];
   roundId?: string;
   surface: SidebarCommentSurface;
   status: string;
@@ -138,7 +143,8 @@ export interface SidebarCommentItem {
   externalSource?: string;
   replies: CommentReply[];
   linkedRevisionIds: string[];
-  supersededByCommentId?: string;
+  /** The comment in its place, as it is called on screen. */
+  supersededBy?: string;
   /** The comments answered by the suggestions it was written on accepting (KF D86). */
   follows?: string[];
   createdAt: string;
@@ -204,6 +210,8 @@ export interface SidebarRevisionItem {
   revisionId: string;
   /** As a comment's: its number in a merged folder. */
   formerly?: string;
+  /** As a comment's: decisions on it or on another suggestion. */
+  doubts?: string[];
   batchId: string;
   roundId?: string;
   groupId?: string;
@@ -214,7 +222,8 @@ export interface SidebarRevisionItem {
   /** It and those decided with it change only how the paper is set: they are this one card. */
   format?: SidebarFormatChange;
   commentIds: string[];
-  citedHistoryIds: string[];
+  /** What it cites of the review, as it is called on screen. */
+  cited: string[];
   verificationFindings: string[];
   relPath?: string;
   from?: number;
@@ -281,7 +290,9 @@ export interface SidebarBatchItem {
   name: string;
   roundId?: string;
   origin: BatchOrigin;
-  provenance: BatchProvenance;
+  /** Who suggested it, as they are called on screen. */
+  by: string;
+  sessionId?: string;
   status: string;
   revisions: SidebarRevisionItem[];
 }
@@ -321,6 +332,8 @@ export interface SidebarSnapshot {
   projectRoot: string;
   /** The name of whoever is looking, as their comments carry it. */
   me?: string;
+  /** What each thing is called on screen, by its number: `Ann · 12` (core's `ShownNames`). */
+  shown: Record<string, string>;
   initialized: boolean;
   activeRound: RoundRecord | null;
   rounds: RoundRecord[];
@@ -480,9 +493,10 @@ export type SidebarWebviewToHostMessage =
       PictureScope &
       RequestScope)
   /** New words for a comment, or for the person's own reply on it (`replyId`, KF D96). */
-  | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope)
+  | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope &
+      RequestScope)
   /** Add Comment on a reading highlight: it becomes a comment with this text. */
-  | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope)
+  | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope & RequestScope)
   | ({ type: 'comment.resolve'; commentId: string } & NoteScope & RequestScope)
   | ({ type: 'comment.reopen'; commentId: string } & NoteScope)
   | { type: 'comment.supersede'; commentId: string; body?: string }
@@ -538,7 +552,12 @@ export type SidebarWebviewToHostMessage =
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
-  | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
+  | ({
+      type: 'revision.amend';
+      revisionId: string;
+      replacement: string;
+      explanation?: string;
+    } & RequestScope)
   /** A document's Proposed PDF, at the page being read when one of its PDFs is on screen. */
   | { type: 'pdf.showProposed'; document: string }
   /** What a change of the person's own is for, as its note; an empty one takes the note away. */
@@ -563,6 +582,8 @@ export type SidebarWebviewToHostMessage =
       revisionId?: string;
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
+  /** Copy a thing's whole number, for an agent or the command line. */
+  | { type: 'number.copy'; id: string }
   /**
    * The cards open in the review sidebar changed, or their words moved: every place they are about,
    * which Document View and PDF View keep lit until the next one (KF D127). None: nothing is open.

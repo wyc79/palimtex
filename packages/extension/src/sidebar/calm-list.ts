@@ -283,9 +283,10 @@ export function calmNotice(
   if (c.anchorStatus === 'ambiguous') return warn('Several places match its words');
   if (c.anchorStatus === 'orphaned') return warn('Its words are no longer in the paper');
   if (c.anchorStatus === 'deleted') return warn('Its words were deleted');
-  if (c.supersededByCommentId) {
-    return { text: `Superseded by ${c.supersededByCommentId}`, warn: false };
+  if (c.doubts || c.thread?.some((entry) => entry.doubt)) {
+    return warn('Nothing says for certain whether all of this was meant for this comment');
   }
+  if (c.supersededBy) return { text: `Superseded by ${c.supersededBy}`, warn: false };
   if (c.canReopen) return undefined;
   if (c.agentSaid?.kind === 'nothing') {
     return warn('The agent finished without an answer here');
@@ -322,14 +323,7 @@ export function quoteWords(c: SidebarCommentItem): string | undefined {
 }
 
 /** What an entry that is no message says happened. */
-export function whatHappened(entry: SidebarThreadEntry): string {
-  if (entry.kind === 'proposed') return 'suggested a change';
-  if (entry.kind === 'answered') return 'finished without an answer here';
-  return entry.summary
-    .replace(/ in SEND-\d+/, '')
-    .replace(/^closed as already in the text REV-\d+$/, 'closed the change: already in the text')
-    .replace(/ REV-\d+$/, ' the change');
-}
+export const whatHappened = (entry: SidebarThreadEntry): string => entry.happened;
 
 /** A thread's entry as a card draws it. */
 export type CalmEntry = SidebarThreadEntry & {
@@ -359,7 +353,7 @@ function withSends(c: SidebarCommentItem): { thread: CalmEntry[]; sentAt?: strin
     const taken = named.length > 0 ? named : fresh;
     for (const id of taken) sentAt.set(id, entry.at);
     if (taken.length > 0) return [];
-    return [own.length > 0 ? { ...entry, summary: `${whatHappened(entry)} again` } : entry];
+    return [own.length > 0 ? { ...entry, happened: `${entry.happened} again` } : entry];
   });
   const sent = sentAt.get(c.commentId);
   return {

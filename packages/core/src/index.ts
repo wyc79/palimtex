@@ -112,8 +112,6 @@ export {
   nextId,
   projectState,
   readEvents,
-  resolveHistoryMode,
-  sanitizeActorSlug,
   transact,
   verifyChain,
   withEventLock,
@@ -121,7 +119,6 @@ export {
   type EventActor,
   type EventDraft,
   type EventType,
-  type HistoryMode,
   type IdKind,
   type LockOptions,
   type MergedFolderRecord,
@@ -130,8 +127,37 @@ export {
   type ProjectedCounters,
   type ProjectedState,
   type RoundRecord,
+  type StateOf,
 } from './events/index.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
+export {
+  NameError,
+  displayName,
+  earlierNames,
+  isPersonHere,
+  usualName,
+  isSameName,
+  nameHere,
+  nameProblemIn,
+  nameShownHere,
+  personAsRead,
+  rememberEarlierNames,
+  writerHere,
+  type HistoryComputer,
+  type NameProblem,
+} from './events/names.js';
+export { ShownNames, withShownNames } from './revisions/shown.js';
+export { nameProblemNow, shownNamesNow } from './revisions/shown-now.js';
+export { missingParts, type MissingPart } from './events/seen.js';
+export {
+  assertNameIsFree,
+  changeDisplayName,
+  chooseNameHere,
+  describeNameProblem,
+  nameProblem,
+  renameHere,
+  setDisplayName,
+} from './events/naming.js';
 export {
   AGENT_NOTES_DIR,
   AgentNotesError,
@@ -220,6 +246,8 @@ export {
 export {
   describeCopy,
   describeFormerNumber,
+  thingsCalled,
+  whySeveral,
   describeInnerFolder,
   describeMergedFolder,
   describeMergedMeanwhile,
@@ -463,6 +491,7 @@ export {
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
   SETTLED_REVISION_STATUSES,
+  authorOf,
   checkWaitingIn,
   isActionableComment,
   placeComments,
@@ -589,7 +618,13 @@ export {
   type TakenBack,
   type UnsentAgentItem,
 } from './revisions/requests.js';
-export type { AgentRequestItem, AgentRequestRecord, CheckAnswer } from './revisions/types.js';
+export type {
+  AgentRequestItem,
+  AgentRequestRecord,
+  CheckAnswer,
+  UnplacedEntry,
+} from './revisions/types.js';
+export { describeMayBeOn, describeUnplaced } from './revisions/unplaced.js';
 export {
   MAX_PICTURES,
   MAX_PICTURE_BYTES,

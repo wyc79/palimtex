@@ -8,9 +8,12 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   acceptRevisions,
   addCheckpoint,
+  changeDisplayName,
   checkRevisionsAgainstDisk,
+  chooseNameHere,
   cleanupPdfArchive,
   createComment,
   deleteCheckpoint,
@@ -22,6 +25,7 @@ import {
   listHeld,
   listKeptTexts,
   makeOp,
+  nameHere,
   proposeRevisions,
   putBackHeld,
   putKeptTextBack,
@@ -31,6 +35,7 @@ import {
   rejectRevision,
   renameCheckpoint,
   reviewSettings,
+  setDisplayName,
   setProjectRoots,
   updatePdfArchiveSettings,
   updateReviewSettings,
@@ -38,6 +43,8 @@ import {
   type KeptText,
   type KeptTextFrom,
 } from '@palimtex/core';
+import { idNamePartOf } from '../src/events/ids.js';
+import { ownFile } from './support/history.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const SYSTEM: EventActor = { kind: 'system', name: 'palimtex' };
@@ -168,6 +175,77 @@ describe('a kept text is read', () => {
   });
 });
 
+describe('kept texts on two computers', () => {
+  const here = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = here;
+  });
+  /** Somebody at a computer of their own; without a name they have written nothing yet. */
+  const at = (computer: string, name?: string) => {
+    process.env[MACHINE_DIR_ENV] = path.join(tempDirs[0]!, '.computers', computer);
+    if (name) setDisplayName(name);
+  };
+  const comment = (dir: string) =>
+    createComment(
+      dir,
+      { kind: 'human', name: nameHere(dir) },
+      { body: 'Here.', anchor: { relPath: INTRO, from: 0, to: 4 } },
+    );
+  const listed = (dir: string) =>
+    listKeptTexts(dir).map(({ id, by, isElsewhere }) => [id, by, isElsewhere]);
+
+  it('say on whose it was kept, and who put one back, by the names of now', async () => {
+    const dir = paper();
+    at('desk', 'Ann');
+    const typed = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    // PalimTeX kept it here by itself: there is nobody to name.
+    expect(listed(dir)).toEqual([[typed, undefined, undefined]]);
+    at('laptop', 'Ben');
+    expect(listed(dir)).toEqual([[typed, undefined, true]]);
+    at('desk');
+    comment(dir);
+    at('laptop');
+    expect(listed(dir)).toEqual([[typed, 'Ann', true]]);
+
+    const ben: EventActor = { kind: 'human', name: 'Ben' };
+    const first = (await putKeptTextBack(dir, ben, typed)).replaced;
+    const claude: EventActor = { kind: 'agent', name: 'claude' };
+    const asked = { ...claude, onBehalfOf: 'Ben', instruction: 'put it back' };
+    const second = (await putKeptTextBack(dir, asked, first.id)).replaced;
+    expect([first.by, second.by]).toEqual(['Ben', 'claude on behalf of Ben']);
+    changeDisplayName(dir, 'Benno');
+    at('desk');
+    expect(new Set(listed(dir))).toEqual(
+      new Set([
+        [typed, undefined, undefined],
+        [first.id, 'Benno', true],
+        [second.id, 'claude on behalf of Benno', true],
+      ]),
+    );
+  });
+
+  it('one is not put back under a name another computer has: nothing is stored or changed', async () => {
+    const dir = paper();
+    at('desk', 'Ann');
+    comment(dir);
+    at('laptop', 'Ann');
+    const id = await keep(dir, INTRO, 'Their words.\n');
+    const files = () =>
+      Object.fromEntries(
+        (fs.readdirSync(dir, { recursive: true }) as string[])
+          .filter((name) => fs.statSync(path.join(dir, name)).isFile() && !name.endsWith('.lock'))
+          .map((name) => [name, fs.readFileSync(path.join(dir, name), 'base64')]),
+      );
+    const before = files();
+    const ann: EventActor = { kind: 'human', name: 'Ann' };
+    await expect(putKeptTextBack(dir, ann, id)).rejects.toMatchObject({ code: 'NAME_TAKEN' });
+    expect(files()).toEqual(before);
+    chooseNameHere(dir, 'Ann 2');
+    await putKeptTextBack(dir, { kind: 'human', name: 'Ann 2' }, id);
+    expect(textOf(dir, INTRO)).toBe('Their words.\n');
+  });
+});
+
 describe('a kept text is put back', () => {
   it('into its file, the text it replaces kept first, so that putting that one back undoes it', async () => {
     const dir = paper();
@@ -235,7 +313,8 @@ describe('a kept text is put back', () => {
       ({ payload }) =>
         (payload.checkpoint as { checkpointId?: string })?.checkpointId === replaced.id,
     );
-    expect(made!.actor).toEqual(ON_REQUEST);
+    const fromComputer = idNamePartOf(replaced.id);
+    expect(made!.actor).toEqual({ ...ON_REQUEST, fromComputer });
   });
 
   it('or not at all, with the reason, nothing changed and nothing kept', async () => {
@@ -493,7 +572,7 @@ describe('a kept text and what cleanups remove', () => {
     const dir = paper();
     createComment(dir, PERSON, { body: 'Hm.', anchor: { relPath: INTRO, from: 0, to: 5 } });
     const id = await keep(dir, INTRO, 'Mine.\n', 'typed');
-    const events = path.join(dir, 'palimtex/history/events.jsonl');
+    const events = ownFile(dir);
     const whole = fs.readFileSync(events, 'utf8');
     const without = whole.split('\n').filter((line) => !line.includes('"checkpoint.created"'));
     fs.writeFileSync(events, without.join('\n'));

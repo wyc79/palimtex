@@ -390,7 +390,7 @@ export class Suggesting {
   get colored(): string {
     const { doc } = this.state;
     const drawn = writerDecorations(doc, this.shown.written(doc), {
-      me: ANA.name,
+      me: ANA,
       firstWriterOf: (id) => {
         const rev = this.revisions.find((one) => one.revisionId === id);
         return rev && writersOf(rev)[0];

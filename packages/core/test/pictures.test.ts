@@ -13,6 +13,7 @@ import {
   addCheckpoint,
   applyProjectLayout,
   buildTexGraph,
+  changeDisplayName,
   checkRevisionsAgainstDisk,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
@@ -39,6 +40,7 @@ import {
   rejectAndInstruct,
   replyComment,
   requestAgent,
+  setDisplayName,
   sha256,
   startSession,
   transact,
@@ -47,6 +49,7 @@ import {
   type NewPicture,
 } from '../src/index.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
+import { atComputer } from './support/history.js';
 import { makeJpeg, makePng } from './support/images.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pictures-'));
@@ -357,6 +360,47 @@ describe('pictures in comments', () => {
       createComment(paper, ana, { body: 'Words.', anchor: ON, pictures: [picture(3)] }),
     ).toThrow();
     expect(events()).toHaveLength(before);
+  });
+
+  it('are not stored for a person whose name another computer has here: nothing is', () => {
+    const [desk, laptop] = ['desk', 'laptop'].map((name) => path.join(paper, '..', name));
+    const { commentId } = atComputer(desk!, () => {
+      setDisplayName('Ana');
+      return createComment(paper, ana, { body: 'From the desk.', anchor: ON });
+    });
+    const before = events().length;
+    atComputer(laptop!, () => {
+      setDisplayName('Ana');
+      const pictures = [picture(3)];
+      for (const write of [
+        () => createComment(paper, ana, { body: 'From the laptop.', anchor: ON, pictures }),
+        () => replyComment(paper, ana, commentId, 'From the laptop.', { pictures }),
+        () => requestAgent(paper, ana, { items: [{ commentId }], pictures }),
+      ])
+        expect(write).toThrowError(/^“Ana” is already used in this paper from another computer/);
+    });
+    expect([events().length, files()]).toEqual([before, []]);
+  });
+
+  it('stay with their comment when its person is called something else, on every computer', () => {
+    const [desk, laptop] = ['desk', 'laptop'].map((name) => path.join(paper, '..', name));
+    const { commentId } = atComputer(laptop!, () => {
+      setDisplayName('Ben');
+      const made = createComment(paper, ben, { body: 'So.', anchor: ON, pictures: [picture(3)] });
+      replyComment(paper, ben, made.commentId, 'Or so.', { pictures: [picture(4, 'Ben')] });
+      changeDisplayName(paper, 'Benno');
+      return made;
+    });
+    atComputer(desk!, () => {
+      const comment = readCurrentState(paper).comments.get(commentId)!;
+      const [reply] = comment.replies;
+      expect([comment.author.name, reply!.actor.name]).toEqual(['Benno', 'Benno']);
+      // What a file is called is nobody's name.
+      expect(reply!.pictures!.map(({ name }) => name)).toEqual(['Ben']);
+      for (const { pictures } of [comment, reply!]) {
+        expect(pictureShelf(paper).read(pictures![0]!)).toBeDefined();
+      }
+    });
   });
 
   it('that are not there leave the words, and are said to be missing', () => {

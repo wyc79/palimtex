@@ -4,8 +4,11 @@ import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
+  applyProjectLayout,
   captureSourceSnapshot,
+  chooseNameHere,
   cleanupPdfArchive,
+  consolidateNestedPalimtex,
   createComment,
   emptyHeld,
   findTextVersion,
@@ -14,9 +17,16 @@ import {
   initProject,
   listDailyTextVersions,
   listPdfBuilds,
+  moveRenderFolder,
+  nextId,
+  openHeld,
   publishPdfBuild,
+  putBackHeld,
   recordDailyTextVersions,
+  recoverPdfPublications,
+  setDisplayName,
   setPdfBuildPinned,
+  transact,
   updatePdfArchiveSettings,
   type EventActor,
   type PdfBuildRecord,
@@ -49,6 +59,13 @@ interface Computer {
   /** What the sync client saw last: the paper's files, by name. */
   synced: Map<string, Buffer>;
 }
+
+const computerOf = (who: EventActor): Computer => ({
+  who,
+  dir: tempDir(),
+  own: tempDir(),
+  synced: new Map(),
+});
 
 /** Do something on that computer. */
 function on<T>(computer: Computer, act: (dir: string) => T): T {
@@ -142,15 +159,10 @@ const SHARED = 'What both have.';
 
 /** A paper both have: an older PDF with its text, and a text replaced the same day. */
 function together() {
-  const [ann, ben] = [ANN, BEN].map((who): Computer => ({
-    who,
-    dir: tempDir(),
-    own: tempDir(),
-    synced: new Map(),
-  })) as [Computer, Computer];
+  const [ann, ben] = [computerOf(ANN), computerOf(BEN)];
   const old = on(ann, (dir) => {
     write(dir, SHARED);
-    initProject(dir, { rootTex: MAIN, historyMode: 'per-user' });
+    initProject(dir, { rootTex: MAIN });
     updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
     const build = publish(dir, ANN);
     write(dir, 'In the morning.');
@@ -329,18 +341,18 @@ describe('two computers, one synced folder', () => {
 });
 
 describe('"go by what is here" said about a co-author’s part of the history', () => {
-  /** His part as it arrives: cut short, or not at all while the readable copy beside it does. */
+  /** His part as it arrives: cut short, or not at all while that of a third, who has read it, does. */
   const ARRIVES: Record<string, { how: (data: Buffer) => Buffer | undefined; why: string }> = {
     'cut short': {
       how: (data) => data.subarray(0, data.length - 20),
       why: 'its end is missing',
     },
-    away: { how: () => undefined, why: "a person's part is missing" },
+    away: { how: () => undefined, why: 'entries are missing' },
   };
   /** What he did arrives, but for his own notes for cleanups (palimtex/state/), which are late. */
   const send = (ben: Computer, ann: Computer, how: (data: Buffer) => Buffer | undefined) => {
     const changes = changesOn(ben).flatMap(({ name, data }): Change[] => {
-      const arrives = data && /ben\.jsonl$/.test(name) ? how(data) : data;
+      const arrives = data && /[/\\]w-\w+\.jsonl$/.test(name) ? how(data) : data;
       return arrives && !name.includes(`${path.sep}state${path.sep}`)
         ? [{ name, data: arrives }]
         : [];
@@ -361,8 +373,22 @@ describe('"go by what is here" said about a co-author’s part of the history', 
       const { ann, ben, old } = together();
       on(ann, (dir) => updatePdfArchiveSettings(dir, { recentBuilds: 2 }));
       syncAll(ann, ben);
+      const cem = computerOf({ kind: 'human', name: 'cem' });
+      fs.cpSync(ben.dir, cem.dir, { recursive: true });
+      inStep(cem);
+      /** What Ben did arrives, and what Cem writes once he has it. */
+      const sendBoth = () => {
+        if (state === 'away') {
+          send({ ...ben }, cem, (data) => data);
+          inStep(cem);
+          on(cem, (dir) => transact(dir, cem.who, () => [{ type: 'round.noted', payload: {} }]));
+          send(cem, ann, (data) => data);
+          inStep(cem);
+        }
+        send(ben, ann, how);
+      };
       on(ben, (dir) => addCheckpoint(dir, BEN, { name: 'Sent out' }));
-      send(ben, ann, how);
+      sendBoth();
       expect(cleanUp(ann).notChecked).toMatchObject([{ what: 'history', why }]);
       expect(on(ann, () => asItIs(ann))).not.toHaveProperty('notChecked');
       expect(cleanUp(ann)).not.toHaveProperty('notChecked');
@@ -373,7 +399,7 @@ describe('"go by what is here" said about a co-author’s part of the history', 
         publish(dir, ANN);
       });
       on(ben, (dir) => setPdfBuildPinned(dir, BEN, old.buildId, true));
-      send(ben, ann, how);
+      sendBoth();
       expect(cleanUp(ann)).toMatchObject({
         removedBuildIds: [],
         notChecked: [{ what: 'history', why }],
@@ -395,6 +421,98 @@ describe('"go by what is here" said about a co-author’s part of the history', 
     expect(cleanUp(ann)).toMatchObject({
       removedBuildIds: [],
       notChecked: [{ what: 'history', why: 'its end is missing' }],
+    });
+  });
+});
+
+describe('a person whose name another computer has here: files are only touched once there is another', () => {
+  const PLACES = ['palimtex/rendered', 'papers/harbour', 'rendered_pdfs/archive/2026-12-01'];
+  const TEMPORARY = `${PLACES[2]}/.ptx-tmp-BLD-000009.pdf`;
+  const later = () => new Date(Date.now() + 2 * HOUR).toISOString();
+  /** What Ann does, at her laptop: `old` is held, and there is more to do for each. */
+  const ACTS: Record<string, (dir: string, who: EventActor, old: PdfBuildRecord) => unknown> = {
+    'Clean Up Now': (dir, who) => cleanupPdfArchive(dir, who, { now: later() }),
+    '“Go by what is here”': (dir, who) =>
+      cleanupPdfArchive(dir, who, { now: later(), asItIs: true }),
+    'Put Back, a PDF': (dir, who, old) => putBackHeld(dir, who, { ids: [old.buildId] }),
+    'Put Back, all': (dir, who) => putBackHeld(dir, who, 'all'),
+    'Empty Now': (dir, who) => emptyHeld(dir, who),
+    'a held PDF opened, to keep it': (dir, who, old) =>
+      openHeld(dir, who, { buildIds: [old.buildId] }),
+    'another render folder': (dir, who) => moveRenderFolder(dir, who, 'pdfs'),
+    'tidying the folders': (dir, who) => applyProjectLayout(dir, who, { mergeInnerFolders: false }),
+    'merging a folder further down': (dir, who) => consolidateNestedPalimtex(dir, { actor: who }),
+    'finishing what was cut off': (dir, who) => recoverPdfPublications(dir, who),
+    'a checkpoint': (dir, who) => addCheckpoint(dir, who, { name: 'Sent out' }),
+  };
+
+  function atHerLaptop() {
+    const { ann, old } = together();
+    on(ann, () => setDisplayName('ann'));
+    cleanUp(ann);
+    on(ann, (dir) => {
+      write(dir, 'Newer.');
+      publish(dir, ANN);
+      const [older, inner, temporary] = PLACES.map((place) => path.join(dir, place));
+      for (const folder of [older!, inner!, temporary!]) {
+        fs.mkdirSync(folder, { recursive: true });
+      }
+      fs.writeFileSync(path.join(older!, 'main_20261130-080902.pdf'), '%PDF-1.4\nolder\n');
+      write(inner!, 'Of the harbour.');
+      initProject(inner!, { rootTex: MAIN });
+      createComment(inner!, BEN, {
+        body: 'Which harbour?',
+        anchor: { relPath: MAIN, from: 0, to: 14 },
+      });
+      fs.writeFileSync(path.join(dir, 'rendered_pdfs', 'main.pdf'), '%PDF-1.4\ncurrent\n');
+      // Two builds that were stopped, one of them by an older version.
+      fs.writeFileSync(path.join(dir, TEMPORARY), '%PDF-1.4\n');
+      transact(dir, ANN, (state) => {
+        const [last] = [...state.pdfBuildReservations.values()].slice(-1);
+        const reservation = { ...last!, buildId: nextId(state, 'build'), status: 'reserved' };
+        return [{ type: 'pdf.build_reserved', payload: { reservation } }];
+      });
+      write(dir, 'Not kept yet.');
+    });
+    const laptop = computerOf(ANN);
+    on(laptop, () => setDisplayName('ann'));
+    fs.cpSync(ann.dir, laptop.dir, { recursive: true, preserveTimestamps: true });
+    return { laptop, old };
+  }
+  /** Every file but the locks, those being written too. */
+  const everyFile = ({ dir }: Computer) =>
+    Object.fromEntries(
+      (fs.readdirSync(dir, { recursive: true }) as string[])
+        .filter((name) => fs.statSync(path.join(dir, name)).isFile() && !name.endsWith('.lock'))
+        .sort()
+        .map((name) => [name, fs.readFileSync(path.join(dir, name)).toString('base64')]),
+    );
+
+  it.each(Object.keys(ACTS))('%s', (name) => {
+    const { laptop, old } = atHerLaptop();
+    const before = everyFile(laptop);
+    expect(before).toHaveProperty([TEMPORARY]);
+    const act = (who: EventActor) => on(laptop, (dir) => ACTS[name]!(dir, who, old));
+    expect(() => act(ANN)).toThrow(expect.objectContaining({ code: 'NAME_TAKEN' }));
+    expect(everyFile(laptop)).toEqual(before);
+    // It would have done something.
+    on(laptop, (dir) => chooseNameHere(dir, 'ann 2'));
+    const named = everyFile(laptop);
+    act({ kind: 'human', name: 'ann 2' });
+    expect(everyFile(laptop)).not.toEqual(named);
+  });
+
+  it('a PDF she put back stays with the next cleanup', () => {
+    const { laptop, old } = atHerLaptop();
+    on(laptop, (dir) => chooseNameHere(dir, 'ann 2'));
+    const who: EventActor = { kind: 'human', name: 'ann 2' };
+    expect(on(laptop, (dir) => putBackHeld(dir, who, { ids: [old.buildId] })).putBack).toEqual([
+      old.buildId,
+    ]);
+    cleanUp({ ...laptop, who });
+    expect(getPdfBuildStatus(laptop.dir, old.buildId)).toMatchObject({
+      artifactAvailability: 'available',
+      build: { pinned: true },
     });
   });
 });

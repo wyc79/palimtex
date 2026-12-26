@@ -363,7 +363,7 @@ describe('project discovery and .tex graph', () => {
     );
 
     // Create both an overarching root store and a stray nested store
-    initProject(ws, { rootTex: 'src/article.tex', historyMode: 'per-user' });
+    initProject(ws, { rootTex: 'src/article.tex' });
     initProject(nested, { rootTex: 'article.tex' });
     createComment(
       nested,

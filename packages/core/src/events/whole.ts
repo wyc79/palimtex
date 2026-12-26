@@ -8,9 +8,11 @@ import {
   computeEventHash,
   historyDir,
   isConflictCopy,
+  isSharedCopy,
   parseJsonlEventsFile,
 } from './index.js';
 import { byFile, inOrder } from './order.js';
+import { missingParts } from './seen.js';
 
 export interface HistoryCheck {
   /** Why something it says may be missing; empty when it is all there. */
@@ -69,6 +71,11 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
   }
   const more: PalimtexEvent[] = [];
   const read = new Set(files.map((file) => file.name));
+  for (const file of files) {
+    if (file.isCut && isSharedCopy(file)) {
+      problems.push({ path: file.name, why: 'its end is missing' });
+    }
+  }
   const namesOf = (dir: string) => {
     try {
       return fs.readdirSync(path.join(historyDir(root), dir));
@@ -109,6 +116,7 @@ export function checkHistory(
 ): HistoryCheck {
   const { problems, more } = besides(root, files, isPerPerson);
   if (truncatedTail) problems.push({ path: '', why: 'its end is missing' });
+  for (const { file } of missingParts(files)) problems.push({ path: file, why: MISSING });
 
   const entries = new Map<string, PalimtexEvent>();
   for (const entry of [...files.flatMap((file) => file.entries), ...more]) {

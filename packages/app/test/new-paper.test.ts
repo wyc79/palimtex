@@ -15,7 +15,7 @@ import {
 import { PaperReader } from '../src/host/paper.js';
 import { projectDocuments } from '../src/host/setup.js';
 import { AppStateStore } from '../src/main/app-state.js';
-import { createPaper, historyModeSetting, titleSource } from '../src/main/new-paper.js';
+import { createPaper, titleSource } from '../src/main/new-paper.js';
 import { paperFolderName } from '../src/shared/new-paper.js';
 import { shortPath } from '../src/workbench/labels.js';
 
@@ -133,13 +133,9 @@ describe('KF-D59 "in this view there should be a button to create paper"', () =>
     expect(long).toBe('a-very-long-title-about-widget-assembly-a-very-long-title');
   });
 
-  it('v8: the history setting is followed, and the last place is offered again', () => {
-    const settings = path.join(temp, 'settings.json');
-    expect(historyModeSetting(settings)).toBe('per-user');
-    fs.writeFileSync(settings, '{ // own\n "palimtex.historyMode": "single", }');
-    expect(historyModeSetting(settings)).toBe('single');
-    const folder = createPaper({ parent: place('v8'), title: 'A', historyMode: 'single' });
-    expect(readProjectConfig(folder)?.historyMode).toBe('single');
+  it('v8: how the history is kept is no choice any more, and the last place is offered again', () => {
+    const folder = createPaper({ parent: place('v8'), title: 'A' });
+    expect(readProjectConfig(folder)).not.toHaveProperty('historyMode');
 
     const file = path.join(temp, 'state', 'app-state.json');
     const store = new AppStateStore(file);

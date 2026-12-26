@@ -31,10 +31,13 @@ const ID_SHAPES = (Object.keys(ID_CONFIG) as IdKind[]).map(
   (kind) => [kind, new RegExp(`^${ID_CONFIG[kind].prefix}(?:-?[a-z0-9]+-)?\\d+$`)] as const,
 );
 
+const isDigit = (code: number): boolean => code >= 48 && code <= 57;
+
 /** What an ID names (`C-ann-004`: a comment), undefined for any other text. */
 export function idKindOf(id: string): IdKind | undefined {
-  // Nearly every text is not one: only a short one is looked at.
-  return id.length > 40 ? undefined : ID_SHAPES.find(([, shape]) => shape.test(id))?.[0];
+  // Nearly every text is not one: only a short one that ends in a digit is looked at.
+  if (id.length > 40 || !isDigit(id.charCodeAt(id.length - 1))) return undefined;
+  return ID_SHAPES.find(([, shape]) => shape.test(id))?.[0];
 }
 
 /** The number at the end of a text that begins with `prefix`; 0 when there is none. */

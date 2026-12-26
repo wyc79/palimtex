@@ -47,6 +47,8 @@ import {
   supersedeRevisions,
   updateReviewSettings,
 } from '@palimtex/core';
+import { withoutComputer } from '../src/events/names.js';
+import { ownFile } from './support/history.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PNG_BYTES = Buffer.from(
@@ -296,9 +298,9 @@ describe('asset staging, WAL transactions, and crash recovery (T1.6)', () => {
       ],
     });
 
-    // Accepting only REV-002 must automatically commit the entire group (REV-001 + REV-002)
+    // Accepting only the second must automatically commit the entire group
     const res = acceptRevisions(dir, human, [proposed.revisions[1]!.revisionId]);
-    expect(res.acceptedRevisionIds).toEqual(['REV-001', 'REV-002']);
+    expect(res.acceptedRevisionIds).toEqual(proposed.revisions.map((r) => r.revisionId));
     expect(fs.readFileSync(path.join(dir, bibRel), 'utf8')).toContain('palimtex2026');
     expect(fs.readFileSync(path.join(dir, introRel), 'utf8')).toContain('palimtex2026');
   });
@@ -391,7 +393,7 @@ describe("D24: an agent accepts or rejects on the person's instruction, recorded
   };
   const decisionEvents = (dir: string) =>
     fs
-      .readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'), 'utf8')
+      .readFileSync(ownFile(dir), 'utf8')
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { type: string; actor: Record<string, unknown> })
@@ -408,7 +410,7 @@ describe("D24: an agent accepts or rejects on the person's instruction, recorded
       { kind: 'agent', name: 'claude', onBehalfOf: 'alice', instruction: words },
     ]);
     const decided = readCurrentState(dir).revisions.get(revisions[0]!.revisionId)!;
-    expect(decided.decision?.actor).toEqual(delegated);
+    expect(withoutComputer(decided.decision?.actor)).toEqual(delegated);
     expect(describeDecision(decided.decision!)).toBe(
       `accepted by claude on behalf of alice: "${words}"`,
     );
@@ -467,7 +469,8 @@ describe("D24: an agent accepts or rejects on the person's instruction, recorded
       'rejected by claude on behalf of alice: "drop the first one"',
     );
     // People reject as before.
-    expect(rejectRevision(dir, person, second!, 'Keep it').decision?.actor).toEqual(person);
+    const { decision } = rejectRevision(dir, person, second!, 'Keep it');
+    expect(withoutComputer(decision?.actor)).toEqual(person);
     expect(describeDecision(readCurrentState(dir).revisions.get(second!)!.decision!)).toBe(
       'rejected by alice: Keep it',
     );

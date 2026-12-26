@@ -16,6 +16,7 @@ import {
   initProject,
   makeOp,
   proposeRevisions,
+  readCurrentState,
   recordDailyTextVersions,
   renderPdf,
   renderPdfAsync,
@@ -143,7 +144,8 @@ describe('what a build compiles', () => {
       const seen = tempDir();
       // latexmk reads this in the folder it compiles.
       fs.writeFileSync(path.join(dir, 'latexmkrc'), `system('cp -R . "${seen}"');\n`);
-      const { summary } = verifyProject(dir, { shadowCompile: true, batchId: 'BATCH-001' });
+      const [batchId] = readCurrentState(dir).batches.keys();
+      const { summary } = verifyProject(dir, { shadowCompile: true, batchId });
       expect(summary.shadowCompile?.ok).toBe(true);
       expect(kept(seen, 'plain.tex').toString()).toBe('A file with words only.\n');
       for (const file of ['main.tex', 'results.tex', 'refs.bib']) {

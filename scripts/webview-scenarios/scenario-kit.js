@@ -17,6 +17,8 @@ const queue = [];
 window.scenario = (name, fn) => queue.push({ name, fn });
 window.wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 window.posted = (type) => window.__posted.filter((m) => m.type === type);
+/** Messages without the number each has for its answer. */
+window.unnumbered = (messages) => messages.map((message) => ({ ...message, requestId: undefined }));
 window.clearPosted = () => {
   window.__posted.length = 0;
 };
@@ -24,6 +26,98 @@ window.button = (root, text) =>
   [...root.querySelectorAll('button')].find((b) => b.textContent === text || b.title === text);
 window.check = (condition, detail) => {
   if (!condition) throw new Error(detail);
+};
+
+// --- What things are called on screen: the host sends that with each message, worked out from the
+// history. A page's made-up messages get the names it would send: who made it and its number.
+
+const numberIn = (id) => Number(/\d+$/.exec(id)?.[0]);
+const nameOf = (who, id) => [who, numberIn(id)].filter(Boolean).join(' · ');
+const WORDS = { BLD: 'PDF', R: 'Round', SEND: 'Request', BATCH: 'Batch' };
+const suggester = ({ by, provenance }) => by ?? provenance?.agentName ?? provenance?.author;
+/** Every comment, suggestion, round and request a message holds, by number. */
+function namesIn(message) {
+  const shown = {};
+  // Document View has the suggestions beside their batches, not in them.
+  const ofBatch = Object.fromEntries((message.batches ?? []).map((b) => [b.batchId, suggester(b)]));
+  const look = (value, who) => {
+    if (Array.isArray(value)) value.forEach((item) => look(item, who));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const by = suggester(value) ?? ofBatch[value.batchId] ?? who;
+    const author = typeof value.author === 'object' ? value.author?.name : value.author;
+    if (value.commentId && value.body !== undefined && author)
+      shown[value.commentId] ??= nameOf(author, value.commentId);
+    if (value.revisionId && !value.commentId && by)
+      shown[value.revisionId] ??= nameOf(by, value.revisionId);
+    for (const key of ['requestId', 'roundId', 'batchId'])
+      if (typeof value[key] === 'string') {
+        const [kind] = /^[A-Z]+/.exec(value[key]) ?? [];
+        shown[value[key]] ??=
+          key === 'batchId' && value.name ? value.name : `${WORDS[kind]} ${numberIn(value[key])}`;
+      }
+    Object.values(value).forEach((item) => look(item, by));
+  };
+  look(message);
+  return shown;
+}
+const NAMED = ['document.load', 'state.update', 'sidebar.snapshot'];
+/** What is marked on a PDF's pages, each with its name. */
+const named = (pin) => ({
+  shown: nameOf(pin.author ?? (pin.kind === 'revision' ? 'Agent' : 'reviewer'), pin.id),
+  ...pin,
+  ...(pin.change?.answers && {
+    change: {
+      ...pin.change,
+      answers: pin.change.answers.map((answer) => ({
+        shown: nameOf(answer.author ?? 'reviewer', answer.commentId),
+        ...answer,
+      })),
+    },
+  }),
+});
+/** A page's message as the host would send it: with the names, and what goes with them. */
+function asSent(message) {
+  if (message?.overlays) return { ...message, overlays: message.overlays.map(named) };
+  if (!NAMED.includes(message?.type)) return message;
+  const holder = message.snapshot ?? message;
+  const shown = { ...namesIn(holder), ...holder.shown };
+  const fill = (value) => {
+    if (Array.isArray(value)) return value.map(fill);
+    if (!value || typeof value !== 'object') return value;
+    const filled = Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, fill(item)]),
+    );
+    if (value.entryId) filled.happened ??= value.summary;
+    if (value.revisionId && value.commentIds) filled.cited ??= [];
+    if (value.batchId && value.revisions && value.provenance) filled.by ??= suggester(value);
+    return filled;
+  };
+  const complete = { ...(message.snapshot ? fill(holder) : holder), shown };
+  return message.snapshot ? { ...message, snapshot: complete } : complete;
+}
+const { postMessage: postAsItIs } = window;
+window.postMessage = (message, ...rest) => postAsItIs.call(window, asSent(message), ...rest);
+/**
+ * For the app's window (app-window.js), which knows a view by the page that posts: a page posts
+ * to it itself again. Returned: what a message to a view is as the host sends it.
+ */
+window.asTheHostSends = () => {
+  window.postMessage = postAsItIs;
+  return asSent;
+};
+/** No whole number of a thing (`C001`, `REV-k7qm-012`) is on screen in `root`, also on pointing. */
+window.checkNoNumbers = (root, where) => {
+  const texts = [root.innerText ?? root.textContent];
+  for (const el of root.querySelectorAll('[title], [aria-label], [placeholder]')) {
+    if (el.getClientRects().length === 0) continue;
+    texts.push(
+      ...['title', 'aria-label', 'placeholder'].map((name) => el.getAttribute(name) ?? ''),
+    );
+  }
+  const found = texts
+    .join('\n')
+    .match(/(?<![\w/.-])(?:C|R|REV-|BATCH-|SEND-|SES-|CKP-|BLD-)(?:-?[a-z0-9]{2,}-)?\d{3,}(?!\w)/g);
+  window.check(!found, `${where} shows ${[...new Set(found ?? [])].join(', ')}`);
 };
 // --- Real input, through DevTools (the runner answers): what the browser does with it included.
 

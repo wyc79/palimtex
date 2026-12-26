@@ -92,14 +92,21 @@ export function gradeEvalRun(evalCase, observation) {
     if (!(rel in hashesBefore)) mutatedFiles.push(rel);
   }
 
-  const eventsPath = path.join(projectRoot, 'palimtex', 'history', 'events.jsonl');
-  const events = fs.existsSync(eventsPath)
-    ? fs
-        .readFileSync(eventsPath, 'utf8')
-        .split('\n')
-        .filter((l) => l.trim().length > 0)
-        .map((l) => JSON.parse(l))
-    : [];
+  // One history file for each computer in users/, beside those of versions before 0.2; entries
+  // with a step come after all that had been read.
+  const historyDir = path.join(projectRoot, 'palimtex', 'history');
+  const usersDir = path.join(historyDir, 'users');
+  const events = [
+    path.join(historyDir, 'events.jsonl'),
+    ...(fs.existsSync(usersDir) ? fs.readdirSync(usersDir).sort() : [])
+      .filter((name) => name.endsWith('.jsonl'))
+      .map((name) => path.join(usersDir, name)),
+  ]
+    .filter((file) => fs.existsSync(file))
+    .flatMap((file) => fs.readFileSync(file, 'utf8').split('\n'))
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line))
+    .sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
 
   const comments = new Map();
   const revisions = new Map();

@@ -8,6 +8,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
+  setDisplayName,
   acceptRevisions,
   addCheckpoint,
   applyProjectLayout,
@@ -42,6 +44,10 @@ import {
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import { withoutComputer } from '../../core/src/events/names.js';
+import { authorIn } from '../src/author-name.js';
+import { ownFile } from '../../core/test/support/history.js';
+import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
   SettingsReferences,
@@ -103,6 +109,9 @@ const ui = vi.hoisted(() => ({
   /** The lists shown to pick from, and what the person picks from each. */
   picks: [] as ShownPick[][],
   pickAnswers: [] as Array<(items: ShownPick[]) => ShownPick[] | undefined>,
+  /** Names offered to the person, and what they answer. */
+  namesOffered: [] as Array<string | undefined>,
+  names: [] as string[],
 }));
 
 const archive = vi.hoisted(() => ({
@@ -302,6 +311,10 @@ vi.mock('vscode', () => {
         ui.errors.push(message);
         return undefined;
       },
+      showInputBox: async ({ value }: { value?: string }) => {
+        ui.namesOffered.push(value);
+        return ui.names.shift();
+      },
       showOpenDialog: async () => ui.folders.shift()?.map(uri),
       createQuickPick: () => {
         throw new Error('The settings page uses no pop-ups');
@@ -336,6 +349,7 @@ vi.mock('vscode', () => {
 });
 
 import {
+  type SettingsPanelDeps,
   openSettingsPanel,
   recountSettingsPanel,
   refreshSettingsPanel,
@@ -375,6 +389,8 @@ beforeEach(() => {
   ui.details.length = 0;
   ui.picks.length = 0;
   ui.pickAnswers.length = 0;
+  ui.namesOffered.length = 0;
+  ui.names.length = 0;
   ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
@@ -382,6 +398,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  // No name was set on this computer.
+  fs.rmSync(path.join(process.env[MACHINE_DIR_ENV]!, 'display-name'), { force: true });
 });
 
 function project(): string {
@@ -396,12 +414,15 @@ function project(): string {
   return dir;
 }
 
-async function open(dir: string, stallMs?: number) {
+async function open(
+  dir: string,
+  stallMs?: number,
+  resolveAuthor: SettingsPanelDeps['resolveAuthor'] = () => ({ kind: 'human', name: 'reviewer' }),
+) {
   openSettingsPanel(dir, {
     ...(stallMs === undefined ? {} : { stallMs }),
     extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
-    resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
-    authorFallback: () => 'os-user',
+    resolveAuthor,
   });
   const panel = ui.panels.at(-1)!;
   /** What the page shows: its last state, with the counts that came after it put in. */
@@ -475,14 +496,13 @@ describe('PalimTeX Settings page', () => {
       removableBuilds: 0,
     });
     expect(state().renderDir).toBe('rendered_pdfs');
-    expect(state().fixed).toEqual({ historyMode: 'single', gitPolicy: 'track-history' });
+    expect(state().fixed).toEqual({ gitPolicy: 'track-history' });
     expect(state().personal).toEqual({
-      authorName: '',
-      authorFallback: 'os-user',
+      displayName: '',
+      usualName: os.userInfo().username,
       pdfOpenMode: 'builtin',
       autoRefreshProposedPdf: false,
       allowShellEscape: false,
-      historyMode: 'per-user',
     });
   });
 
@@ -820,21 +840,66 @@ describe('PalimTeX Settings page', () => {
   it('your own settings go to VS Code settings for you, not into the project', async () => {
     const dir = project();
     const { state, send } = await open(dir);
-    await send({ type: 'settings.personal', key: 'authorName', value: 'Reviewer A' });
+    await send({ type: 'settings.personal', key: 'pdfOpenMode', value: 'external' });
     await send({ type: 'settings.personal', key: 'autoRefreshProposedPdf', value: false });
     expect(ui.updates).toEqual([
-      { key: 'authorName', value: 'Reviewer A', target: 1 },
+      { key: 'pdfOpenMode', value: 'external', target: 1 },
       { key: 'autoRefreshProposedPdf', value: false, target: 1 },
     ]);
     expect(state().personal).toMatchObject({
-      authorName: 'Reviewer A',
+      pdfOpenMode: 'external',
       autoRefreshProposedPdf: false,
     });
     expect(fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8')).not.toContain(
-      'Reviewer A',
+      'external',
     );
     await send({ type: 'settings.openVsCodeSettings' });
     expect(ui.executed).toEqual(['workbench.action.openSettings']);
+  });
+
+  it('your display name: what you wrote before follows; a taken one is said, with a free one', async () => {
+    const dir = project();
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    const write = (body: string) =>
+      createComment(dir, authorIn(dir), { body, anchor: { relPath: MAIN, from: 0, to: 9 } });
+    const authors = () =>
+      [...readCurrentState(dir).comments.values()].map(({ body, author }) => [body, author.name]);
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = path.join(dir, 'a co-author’s computer');
+    setDisplayName('Ben');
+    write('By Ben.');
+    process.env[MACHINE_DIR_ENV] = here;
+
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.displayName', name: '  Ann ' });
+    write('By Ann.');
+    await send({ type: 'settings.displayName', name: 'Ann Berg' });
+    expect(state().personal).toMatchObject({ displayName: 'Ann Berg' });
+    expect(state().personal).not.toHaveProperty('nameProblem');
+    expect(authors()).toEqual([
+      ['By Ben.', 'Ben'],
+      ['By Ann.', 'Ann Berg'],
+    ]);
+
+    const before = fs.readdirSync(users).map((name) => fs.readFileSync(path.join(users, name)));
+    await send({ type: 'settings.displayName', name: 'ben' });
+    expect(state().error).toBeUndefined();
+    expect(state().personal).toMatchObject({
+      displayName: 'Ann Berg',
+      nameProblem: { say: expect.stringContaining('“ben” is already used'), free: 'ben 2' },
+    });
+    expect(fs.readdirSync(users).map((name) => fs.readFileSync(path.join(users, name)))).toEqual(
+      before,
+    );
+    // The free one, for this paper only; every other paper has the name that was asked for.
+    await send({ type: 'settings.displayName', name: 'ben 2', onlyHere: true });
+    expect(state().personal).toMatchObject({ displayName: 'ben', nameHere: 'ben 2' });
+    expect(state().personal).not.toHaveProperty('nameProblem');
+    expect(authors()[1]).toEqual(['By Ann.', 'ben 2']);
+    // Another for every paper takes its place here too.
+    await send({ type: 'settings.displayName', name: 'Berg' });
+    expect(state().personal).not.toHaveProperty('nameHere');
+    expect(authors()[1]).toEqual(['By Ann.', 'Berg']);
   });
 
   it('KF-D128 v6: in the app, the Agent section says where Send to Agent goes, the command and whether each send is a new session; each is saved for the person', async () => {
@@ -939,7 +1004,6 @@ describe('PalimTeX Settings page', () => {
     const deps = {
       extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
       resolveAuthor: () => ({ kind: 'human' as const, name: 'reviewer' }),
-      authorFallback: () => 'os-user',
     };
     const goes = () =>
       ui.panels.at(-1)!.posted.flatMap((msg, at) => (msg.type === 'settings.goTo' ? [at] : []));
@@ -977,8 +1041,8 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
     expect(
       state().checkpoints.list.map((cp) => [cp.checkpointId, cp.kind, cp.documents.length]),
     ).toEqual([
-      ['CKP-002', 'automatic', 2],
-      ['CKP-001', 'manual', 2],
+      [nth(dir, 'CKP-002'), 'automatic', 2],
+      [nth(dir, 'CKP-001'), 'manual', 2],
     ]);
     expect(state().checkpoints.list[1]).toMatchObject({
       name: 'Submitted',
@@ -1009,30 +1073,37 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
     takeAutomaticCheckpoint(dir);
     const { state, send } = await open(dir);
 
-    await send({ type: 'settings.keepCheckpoint', checkpointId: 'CKP-002' });
-    expect(state().checkpoints.list[0]).toMatchObject({ checkpointId: 'CKP-002', kind: 'manual' });
+    await send({ type: 'settings.keepCheckpoint', checkpointId: nth(dir, 'CKP-002') });
+    expect(state().checkpoints.list[0]).toMatchObject({
+      checkpointId: nth(dir, 'CKP-002'),
+      kind: 'manual',
+    });
     await send({
       type: 'settings.renameCheckpoint',
-      checkpointId: 'CKP-002',
+      checkpointId: nth(dir, 'CKP-002'),
       name: 'Back from the conference',
     });
     expect(state().checkpoints.list[0]!.name).toBe('Back from the conference');
-    await send({ type: 'settings.renameCheckpoint', checkpointId: 'CKP-002', name: 'Submitted' });
-    expect(state().error).toBe('The checkpoint CKP-001 is already named "Submitted".');
+    await send({
+      type: 'settings.renameCheckpoint',
+      checkpointId: nth(dir, 'CKP-002'),
+      name: 'Submitted',
+    });
+    expect(state().error).toBe('Another checkpoint is already named “Submitted”.');
 
     ui.warningAnswers.push(undefined);
-    await send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' });
+    await send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') });
     expect(listCheckpoints(dir)).toHaveLength(2);
     expect(ui.warnings.at(-1)).toBe('Delete the checkpoint “Submitted”?');
     ui.warningAnswers.push('Delete');
-    await send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' });
-    expect(state().checkpoints.list.map((cp) => cp.checkpointId)).toEqual(['CKP-002']);
+    await send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') });
+    expect(state().checkpoints.list.map((cp) => cp.checkpointId)).toEqual([nth(dir, 'CKP-002')]);
     expect(state().notice).toBe('Deleted the checkpoint “Submitted”.');
     const actors = readEvents(dir)
       .events.filter((e) =>
         ['checkpoint.kept', 'checkpoint.renamed', 'checkpoint.deleted'].includes(e.type),
       )
-      .map((e) => e.actor);
+      .map((e) => withoutComputer(e.actor));
     expect(actors).toEqual([PERSON, PERSON, PERSON]);
   });
 });
@@ -1111,7 +1182,7 @@ describe('KF-D119 "TeX is missing" on the Settings page', () => {
     await send({ type: 'settings.openTexDownload' });
     expect(ui.opened).toEqual(['https://tug.org/mactex/']);
     // It stays after another change, as long as TeX is missing.
-    await send({ type: 'settings.personal', key: 'authorName', value: 'A. Reviewer' });
+    await send({ type: 'settings.displayName', name: 'A. Reviewer' });
     expect(state().tex).toEqual(MACTEX);
   });
 
@@ -1435,6 +1506,59 @@ describe('what cleanups removed and is not deleted yet', () => {
     expect(versions).toHaveLength(2);
   });
 
+  it.each([
+    ['Clean Up Now', 'settings.cleanUpNow', /^Removed 1 PDF /],
+    ['Put Back…', 'settings.putBack', /^Put back: 1 PDF, pinned now/],
+    ['Empty Now…', 'settings.emptyHeld', /^Deleted for good: 1 PDF/],
+  ] as const)(
+    '%s, where another computer has the person’s name: another one is asked for first, and nothing moves without',
+    async (_button, type, done) => {
+      const { dir, panel } = await cleanedUp();
+      panel.close();
+      fs.appendFileSync(path.join(dir, MAIN), '\n% The newest.\n');
+      publishCopy(dir, 'canonical');
+      const write = () =>
+        createComment(dir, authorIn(dir), {
+          ...{ body: 'By Ann.', anchor: { relPath: MAIN, from: 0, to: 9 } },
+        });
+      const here = process.env[MACHINE_DIR_ENV]!;
+      const desk = path.join(`${dir}-computers`, 'desk');
+      const laptop = path.join(`${dir}-computers`, 'laptop');
+      tempDirs.push(`${dir}-computers`);
+      try {
+        process.env[MACHINE_DIR_ENV] = desk;
+        setDisplayName('Ann');
+        write();
+        process.env[MACHINE_DIR_ENV] = laptop;
+        setDisplayName('Ann');
+        const { state, send } = await open(dir, undefined, authorIn);
+        const files = () => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
+        const before = files();
+        const press = async () => {
+          ui.warningAnswers.length = 0;
+          ui.warningAnswers.push(type === 'settings.emptyHeld' ? 'Delete for Good' : 'Remove');
+          ui.pickAnswers.length = 0;
+          ui.pickAnswers.push((all) => all.filter(({ description }) => /PDF/.test(description!)));
+          await send({ type });
+        };
+        await press();
+        expect(ui.namesOffered).toEqual(['Ann 2']);
+        expect(state().error).toMatch(
+          /^“Ann” is already used in this paper from another computer\..* Nothing was written\.$/,
+        );
+        expect(files()).toEqual(before);
+        ui.names.push('Ann at home');
+        await press();
+        expect(state()).not.toHaveProperty('error');
+        expect(state().notice).toMatch(done);
+        expect(files()).not.toEqual(before);
+        expect(authorIn(dir).name).toBe('Ann at home');
+      } finally {
+        process.env[MACHINE_DIR_ENV] = here;
+      }
+    },
+  );
+
   it('something came back: Clean Up Now says so, though there is nothing to remove', async () => {
     const { dir, old, state, send } = await cleanedUp();
     setPdfBuildPinned(dir, { kind: 'human', name: 'reviewer' }, old.buildId, true);
@@ -1454,7 +1578,7 @@ describe('what cleanups removed and is not deleted yet', () => {
         addCheckpoint(dir, { kind: 'human', name: 'reviewer' }, { name: 'Lost later' });
       }
     }
-    const events = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const events = ownFile(dir);
     const lines = fs.readFileSync(events, 'utf8').trimEnd().split('\n');
     const left = lines.filter((line) => !line.includes('"checkpoint.created"'));
     fs.writeFileSync(events, `${left.join('\n')}\n`);
@@ -1716,7 +1840,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     { type: 'settings.documentHistory', path: SUPP, history: 'latest-only' },
     { type: 'settings.checkpointSetting', key: 'automaticKept', value: 5 },
     { type: 'settings.addSubmissionProfile' },
-    { type: 'settings.personal', key: 'authorName', value: 'Reviewer A' },
+    { type: 'settings.displayName', name: 'Reviewer A' },
   ];
 
   it('KF-D124: opening Settings looks at no stored PDF and no stored version, and shows no number', async () => {
@@ -1836,11 +1960,11 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     await vi.waitFor(() =>
       expect(files.log.some((entry) => inStore(dir)(entry) && isPdf(entry))).toBe(true),
     );
-    await send({ type: 'settings.personal', key: 'authorName', value: 'Reviewer A' });
+    await send({ type: 'settings.displayName', name: 'Reviewer A' });
     await send({ type: 'settings.documentHistory', path: SUPP, history: 'latest-only' });
     // Saved and shown while the PDFs are still being counted.
     expect(listProjectRoots(dir)[1]!.history).toBe('latest-only');
-    expect(state().personal.authorName).toBe('Reviewer A');
+    expect(state().personal.displayName).toBe('Reviewer A');
     expect(state().documents.find((doc) => doc.path === SUPP)!.history).toBe('latest-only');
     expect(state().archive).toMatchObject({ counting: true });
     await counted;
@@ -1919,7 +2043,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     ui.warningAnswers.push('Delete');
     expect(
       await looksAtStore(() =>
-        send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' }),
+        send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') }),
       ),
     ).toBeGreaterThan(0);
     // Built elsewhere (a render), or refreshed from outside.

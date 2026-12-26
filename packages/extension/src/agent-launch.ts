@@ -238,18 +238,18 @@ export async function launchAgentForRequest(
 ): Promise<AgentLaunchMode> {
   const root = path.resolve(projectRoot);
   const prompt = agentRequestPrompt(requestId);
-  const items = `${itemCount} item${itemCount === 1 ? '' : 's'}`;
+  const sent = `PalimTeX: sent ${itemCount} item${itemCount === 1 ? '' : 's'}`;
   const mode = to ?? launchMode();
   if (mode === 'clipboard') {
     await vscode.env.clipboard.writeText(prompt);
     void vscode.window.showInformationMessage(
-      `PalimTeX: sent ${items} as ${requestId}. The prompt is copied: paste it into your agent.`,
+      `${sent}. The prompt is copied: paste it into your agent.`,
     );
     return mode;
   }
   if (mode === 'none') {
     void vscode.window.showInformationMessage(
-      `PalimTeX: sent ${items} as ${requestId}. An agent finds it with "palimtex requests list --open".`,
+      `${sent}. An agent finds it with "palimtex requests list --open".`,
     );
     return mode;
   }
@@ -259,7 +259,7 @@ export async function launchAgentForRequest(
     const claude = await openClaudeCodeChat(root, requestId);
     if (claude.opened) {
       void vscode.window.showInformationMessage(
-        `PalimTeX: sent ${items} as ${requestId} to a new Claude Code chat. Press Enter there to send it to the agent.`,
+        `${sent} to a new Claude Code chat. Press Enter there to send it to the agent.`,
       );
       return mode;
     }
@@ -278,7 +278,7 @@ export async function launchAgentForRequest(
     terminal.sendText(`${terminalCommand()} ${shellWord(prompt)}`);
   }
   void vscode.window.showInformationMessage(
-    `PalimTeX: sent ${items} as ${requestId} to the agent in the "${AGENT_TERMINAL_NAME}" terminal.${why}`,
+    `${sent} to the agent in the "${AGENT_TERMINAL_NAME}" terminal.${why}`,
   );
   return 'terminal';
 }

@@ -107,6 +107,23 @@ describe('pictures in comments', () => {
     });
   });
 
+  it('are asked for by the comment’s number, or by what its card calls it', () => {
+    const { commentId } = palimtex(
+      ...['comments', 'add', ...place, '--body', 'And here.', '--author', 'Ana'],
+      ...['--picture', 'pier.png'],
+    ).data;
+    const byNumber = palimtex('comments', 'pictures', commentId).data;
+    expect(byNumber).toMatchObject({ commentId, shown: expect.stringMatching(/^Ana · \d+$/) });
+    expect(byNumber.pictures).toHaveLength(1);
+    const { numberNotes, ...byName } = palimtex(
+      ...['comments', 'pictures', String(byNumber.shown)],
+    ).data;
+    expect(byName).toEqual(byNumber);
+    expect(numberNotes).toEqual([
+      `“${byNumber.shown}” was taken for ${commentId}, the comment “And here.”.`,
+    ]);
+  });
+
   it('are refused by what they are, with nothing saved', () => {
     const before = palimtex('comments', 'list').data;
     const add = (file: string) =>

@@ -21,6 +21,7 @@ import {
   readCurrentState,
   replyComment,
   resolveComment,
+  shownNamesNow,
 } from '@palimtex/core';
 import {
   AUTHOR,
@@ -191,7 +192,7 @@ scenario(
       answerAgentRequest(root, agent, requestId, 'One comment answered.');
       await waitFor(
         'the answer as the card’s newest entry',
-        async () => (await cardText(commentId))?.includes(`answered ${requestId}`),
+        async () => (await cardText(commentId))?.includes('answered it'),
         { timeout: 20000 },
       );
       // Folded to that newest entry; unfolded, the whole thread in order.
@@ -214,9 +215,9 @@ scenario(
       const order = [
         'Name the measure',
         'Agreed, go ahead.',
-        `sent a reply to the agent in ${requestId}`,
+        'sent a reply to the agent',
         'Applied as proposed.',
-        `answered ${requestId} (summary at the top)`,
+        'answered it (summary at the top)',
       ].map((part) => thread.indexOf(part));
       check(
         order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])),
@@ -229,7 +230,8 @@ scenario(
         (doc) => doc.querySelector('.ptx-sb-summaries .ptx-sb-summary')?.innerText,
       );
       check(
-        summary?.includes('One comment answered.') && summary.includes(requestId),
+        summary?.includes('One comment answered.') &&
+          summary.includes(shownNamesNow(root).of(requestId)),
         `the summary at the top: ${summary}`,
       );
 
@@ -237,7 +239,7 @@ scenario(
       await vscode.commands.executeCommand('palimtex.openReviewThreads');
       const page = await waitFor('the Review Threads page to list it', async () => {
         const shown = await cardText(commentId, PAGE);
-        return shown?.includes(`answered ${requestId}`) ? shown : undefined;
+        return shown?.includes('answered it') ? shown : undefined;
       });
       check(page.includes('Agreed, go ahead.'), 'the page does not show the whole thread');
       const pageSummary = await inWebview(

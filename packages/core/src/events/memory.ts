@@ -11,6 +11,7 @@ import {
   runFileSteps,
 } from '../util/file-steps.js';
 import type { ArchiveRetentionSettings } from '../project/index.js';
+import { historyPresence } from './history-files.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 
 /**
@@ -247,8 +248,9 @@ const noOpenPdfs = (lost: boolean): OpenPdfMemory => ({ ...fresh(lost), open: {}
  */
 export function startMemory(root: string, rules: SeenRules): void {
   const absRoot = path.resolve(root);
-  const kept = ['snapshots', 'build/archive', 'history/events.jsonl', `state/${FILES.cleanup}`];
+  const kept = ['snapshots', 'build/archive', `state/${FILES.cleanup}`];
   if (kept.some((name) => fs.existsSync(path.join(absRoot, 'palimtex', name)))) return;
+  if (historyPresence(absRoot) !== 'none') return;
   const memory: CleanupMemory = { ...noCleanupMemory(false), versions: [], loose: [], rules };
   try {
     writeIfNone(cleanupMemoryPath(absRoot), memory);
@@ -360,10 +362,23 @@ const endsOf = (files: readonly HistoryFile[]): SeenHistory['ends'] =>
       .map(({ name, entries }) => [name, { last: entries.at(-1)!.hash, entries: entries.length }]),
   );
 
+/** The versions that PDFs were made of: whatever keeps a PDF, as a pin or a comment, keeps them. */
+function versionsOfPdfs(pdfs: ReadonlySet<string>, files: readonly HistoryFile[]): string[] {
+  if (pdfs.size === 0) return [];
+  const published = files.flatMap(({ entries }) =>
+    entries.filter(
+      ({ type, payload }) =>
+        type === 'pdf.build_published' &&
+        pdfs.has((payload.build as { buildId?: string } | undefined)?.buildId ?? ''),
+    ),
+  );
+  return [...namesIn(published)].filter((name) => name.startsWith('SRC-'));
+}
+
 /**
  * Note the history as it is now (`files`). `keeps` is what a cleanup found it to keep; when an
  * entry was just written it is a test of whether a version is stored, and the history keeps what
- * it did and all its new entries name.
+ * it did, all its new entries name, and the versions of the PDFs these name.
  */
 export function noteHistory(
   memory: CleanupMemory,
@@ -374,16 +389,21 @@ export function noteHistory(
   const isNew = typeof keeps === 'function';
   const kept = new Set<string>(isNew ? within.flatMap((history) => history.keeps) : keeps);
   if (isNew) {
+    const pdfs = new Set<string>();
     for (const { name, entries } of files) {
       // From after the last one seen, or all of them where that is not in this file.
       const seenTo = within.map((history) =>
         entries.findIndex((entry) => entry.hash === history.ends[name]?.last),
       );
       const from = within.length > 0 ? Math.min(...seenTo) + 1 : 0;
-      for (const id of namesIn(entries.slice(from))) {
+      const unseen = entries.slice(from);
+      for (const id of namesIn(unseen)) {
         if (!id.startsWith('SRC-') || kept.has(id) || keeps(id)) kept.add(id);
       }
+      const isAbout = ({ type }: PalimtexEvent) => !type.startsWith('pdf.build_artifacts_');
+      for (const id of namesIn(unseen.filter(isAbout))) if (id.startsWith('BLD-')) pdfs.add(id);
     }
+    for (const id of versionsOfPdfs(pdfs, files)) if (keeps(id)) kept.add(id);
   }
   memory.histories = [...others, { ends: endsOf(files), keeps: [...kept].sort() }];
 }

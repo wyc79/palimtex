@@ -127,21 +127,22 @@
       });
 
       scenario(
-        'KF-D22 v1b: clicking a mark shows its card (REV id, the change, the comment it answers) and asks the sidebar for its card, with no list beside the pages',
+        'KF-D22 v1b: clicking a mark shows its card (what it is called, the change, the comment it answers) and asks the sidebar for its card, with no list beside the pages',
         async () => {
           clearPosted();
           click(marks('REV-001')[0]);
           await wait(30);
           check(shown(card()), 'no card');
           const text = card().innerText;
-          check(text.includes('REV-001 · Say by how much'), text);
+          check(text.includes('Agent · 1: Say by how much'), text);
           check(
             text.includes(
               'Replaced “shortened the slowest station” with “cut the slowest station by a fifth”',
             ),
             text,
           );
-          check(text.includes('Answers C002 · reviewer: Say by how much.'), text);
+          check(text.includes('Answers reviewer · 2: Say by how much.'), text);
+          checkNoNumbers(document.body, 'the change’s card');
           check(
             posted('pdf.revealCard').some((m) => m.id === 'REV-001'),
             'the sidebar was not asked',

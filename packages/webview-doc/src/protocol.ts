@@ -8,6 +8,7 @@ import type {
   ProposeRevisionItemInput,
   Revision,
   SourceOp,
+  Writer,
 } from '@palimtex/core';
 import type { CommentDraft, SourceDraftAnchor } from './comment-box.js';
 import type { PictureAddMessage, PictureAnswer, PictureOpenMessage } from './pictures.js';
@@ -92,8 +93,13 @@ export type HostToWebviewMessage =
       comments: Comment[];
       /** Each says whose its words are (`writtenBy`, KF D132). */
       revisions: Revision[];
-      /** The name of whoever is looking: what they type is theirs. */
-      me?: string;
+      /** What each of them is called on screen, by its number (core's `ShownNames`). */
+      shown: Record<string, string>;
+      /**
+       * Whoever is looking, as what they wrote is read: what they type is theirs. Absent where
+       * nothing here is, whoever has the same name.
+       */
+      me?: Writer;
       /**
        * The person's own words under the agent's corrections of their changes (KF D118):
        * correction id → op id → words, struck before the agent's.
@@ -111,8 +117,13 @@ export type HostToWebviewMessage =
       comments: Comment[];
       /** Each says whose its words are (`writtenBy`, KF D132). */
       revisions: Revision[];
-      /** The name of whoever is looking: what they type is theirs. */
-      me?: string;
+      /** What each of them is called on screen, by its number (core's `ShownNames`). */
+      shown: Record<string, string>;
+      /**
+       * Whoever is looking, as what they wrote is read: what they type is theirs. Absent where
+       * nothing here is, whoever has the same name.
+       */
+      me?: Writer;
       /**
        * The person's own words under the agent's corrections of their changes (KF D118):
        * correction id → op id → words, struck before the agent's.

@@ -79,7 +79,7 @@ function setUp(seed: number, { below, one }: Numbers): string {
   const dir = path.join(base, `project-${seed}`);
   fs.mkdirSync(dir);
   for (const name of ROOTS) fs.writeFileSync(path.join(dir, name), `${name}\n`);
-  initProject(dir, { rootTex: ROOTS[0]!, historyMode: seed % 2 ? 'per-user' : 'single' });
+  initProject(dir, { rootTex: ROOTS[0]! });
   setProjectRoots(
     dir,
     ROOTS.map((name, i) => ({ path: name, role: i === 0 ? 'main' : 'supplement' })),
@@ -437,7 +437,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
     const after = stored(dir);
     const state = readCurrentState(dir);
     const isKept = (file: string) => {
-      const [id] = /BLD-(?:[a-z]+-)?\d+/.exec(file) ?? [];
+      const [id] = /BLD-(?:[a-z0-9]+-)?\d+/.exec(file) ?? [];
       const build = id && state.pdfBuilds.get(id);
       return !build || build.artifactLifecycle === 'retained';
     };
@@ -581,7 +581,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           !file.includes('cleanup-memory') && (file.includes(id) || textOf(file).includes(id));
         const isOfVersion = (file: string) => file.endsWith('manifest.json') && idIn(file) !== '';
         const pdfs = gone.filter((file) => {
-          const [id] = /BLD-(?:[a-z]+-)?\d+/.exec(file) ?? [];
+          const [id] = /BLD-(?:[a-z0-9]+-)?\d+/.exec(file) ?? [];
           return id && late.some((other) => /history|viewers/.test(other) && says(other, id));
         });
         const ofPdfs = pdfs.filter((file) => file.endsWith('manifest.json')).map(textOf);

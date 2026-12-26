@@ -22,6 +22,7 @@ import {
   stageAsset,
   transact,
 } from '@palimtex/core';
+import { nth } from '../../core/test/support/numbers.js';
 import {
   type Encoding,
   READ_ONLY,
@@ -632,7 +633,9 @@ describe('Accept and Send with suggestions on two documents', () => {
       fs.writeFileSync(second, text('Rewritten by hand.'));
       checkRevisionsAgainstDisk(dir, { relPaths: ['supp/second.tex'] });
     });
-    await expect(send()).rejects.toThrow(/REV-002 is conflicting: .*Nothing was changed/);
+    await expect(send()).rejects.toThrow(
+      new RegExp(`${nth(dir, 'REV-002')} is conflicting: .*Nothing was changed`),
+    );
     expect(words()).toEqual(['A first text.', 'Rewritten by hand.']);
     expect(statuses()).toEqual(['pending', 'conflicting']);
     expect(compiled).toEqual([]);
@@ -662,7 +665,9 @@ describe('Accept and Send with suggestions on two documents', () => {
     const { textDocuments } = vscode.workspace as unknown as { textDocuments: unknown[] };
     // Typed by the time the question is answered: seen earlier, the question would not name it.
     whileAsked(() => textDocuments.splice(0, textDocuments.length, document));
-    await expect(send()).rejects.toThrow(/REV-002 is conflicting: .*Nothing was changed/);
+    await expect(send()).rejects.toThrow(
+      new RegExp(`${nth(dir, 'REV-002')} is conflicting: .*Nothing was changed`),
+    );
     textDocuments.length = 0;
     expect(words()).toEqual(['A first text.', 'Typed anew.']);
     expect(statuses()).toEqual(['pending', 'conflicting']);
@@ -672,7 +677,9 @@ describe('Accept and Send with suggestions on two documents', () => {
   it('one rejected while the question is open: none is accepted; one accepted: the other is', async () => {
     const rejected = twoDocuments();
     whileAsked(() => rejectRevision(rejected.dir, person, rejected.ids[0]!));
-    await expect(rejected.send()).rejects.toThrow(/REV-001 was already rejected.*Nothing was/);
+    await expect(rejected.send()).rejects.toThrow(
+      new RegExp(`${rejected.ids[0]!} was already rejected.*Nothing was`),
+    );
     expect(rejected.statuses()).toEqual(['rejected', 'pending']);
     vi.restoreAllMocks();
     const accepted = twoDocuments();

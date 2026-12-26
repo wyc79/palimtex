@@ -9,6 +9,7 @@ import {
   withEventLock,
 } from '../events/index.js';
 import { rememberForCleanup } from '../events/memory.js';
+import { assertNameIsFree } from '../events/naming.js';
 import type { LeftoverBuildFolder } from '../project/scratch.js';
 import { blobDigest, findBlob, isWholeBlob } from '../snapshots/blobs.js';
 import { CheckpointError, findCheckpoint } from '../snapshots/checkpoints.js';
@@ -510,15 +511,17 @@ export function bringBack(
   options: LookOptions & { wanted?: Wanted },
 ): BroughtBack {
   if (bundleNames(root).length === 0) return {};
+  assertNameIsFree(root, actor);
   return withEventLock(root, () => runNow(bringBackSteps(root, actor, options)).back, PUBLISH);
 }
 
 /**
- * {@link bringBack} as a part of a cleanup; also how the paper looked, unless that changed it. In
- * this order: stored files, versions, days, PDFs, then the entry that the PDFs are there again; so
- * whatever is in place has what it needs, and one that is stopped is gone on with by the next.
- * Nothing in place is written over but a day's record by a later one, also when an earlier one is
- * asked for: then its text comes back, and the day keeps its record.
+ * {@link bringBack} as a part of a cleanup, which asked for the person's name first; also how the
+ * paper looked, unless that changed it. In this order: stored files, versions, days, PDFs, then the
+ * entry that the PDFs are there again; so whatever is in place has what it needs, and one that is
+ * stopped is gone on with by the next. Nothing in place is written over but a day's record by a
+ * later one, also when an earlier one is asked for: then its text comes back, and the day keeps its
+ * record.
  */
 export function* bringBackSteps(
   root: string,
@@ -1266,6 +1269,7 @@ export async function tendHeldAsync(
 }
 
 function* tendHeldSteps(root: string, actor: EventActor): CleanupSteps<BroughtBack & ForGood> {
+  assertNameIsFree(root, actor);
   const options = { now: new Date().toISOString(), startedAt: new Date().toISOString() };
   const { back } = yield* bringBackSteps(root, actor, options);
   return { ...back, ...(yield* deleteDueSteps(root, actor, options)) };

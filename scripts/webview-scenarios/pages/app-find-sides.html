@@ -528,6 +528,21 @@
         await goesOnIn(review, noteBox);
       });
 
+      scenario('⌘F v46: a card by what it is called, in a part that is folded too', async () => {
+        // Beside it a comment with the agent: the list has two parts.
+        const [asked, ...comments] = snapshot.openComments;
+        const { review, cardOf } = await reviewWith([{ ...suggested, revisionId: 'REV-050' }], {
+          openComments: [{ ...asked, sendState: 'waiting' }, ...comments],
+        });
+        await lookFor(review, [['helper · 50', 1]]);
+        await escape();
+        const part = cardOf('REV-050').closest('.ptx-sb-part');
+        await clickOn(part.querySelector('.ptx-sb-part-name'));
+        await until(() => !cardOf('REV-050'), 'its part is not folded');
+        await lookFor(review, [['helper · 50', 1]]);
+        await escape();
+      });
+
       scenario(
         '⌘F v36: words of two writers on a card, and the other places it changes',
         async () => {

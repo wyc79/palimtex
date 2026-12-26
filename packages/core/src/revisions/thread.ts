@@ -3,8 +3,9 @@ import {
   type EventActor,
   type PalimtexEvent,
   type ProjectedState,
-  projectState,
+  readState,
   readEvents,
+  unplacedEntry,
 } from '../events/index.js';
 import { inReadingOrder } from '../events/order.js';
 import { type CommentPicture, picturesIn } from './picture-rules.js';
@@ -16,6 +17,7 @@ import type {
   Revision,
   RevisionBatch,
   RevisionStatus,
+  UnplacedEntry,
 } from './types.js';
 
 /** What a suggestion changes in one place: the text it takes out and the text it puts in. */
@@ -51,8 +53,12 @@ export type ThreadEntry =
       replyId: string;
       body: string;
       ifApproved?: string;
+      /** Other comments it may be on instead (`CommentReply.mayBeOn`). */
+      mayBeOn?: string[];
       pictures?: CommentPicture[];
     })
+  /** What nothing says which of several things it is about: in the thread of each. */
+  | (ThreadEntryBase & { kind: 'unplaced' } & Omit<UnplacedEntry, 'at' | 'actor'>)
   | (ThreadEntryBase & {
       kind: 'proposed';
       revisionId: string;
@@ -124,7 +130,13 @@ export function buildCommentThreads(
     // Two entries can have one number: an entry is known by its hash.
     const eventKey = event.hash || event.eventId;
     const p = event.payload;
-    if (event.type === 'comment.created') {
+    const unplaced = event.actor.kind === 'system' ? undefined : unplacedEntry(event);
+    if (unplaced) {
+      const { mayBe } = unplaced;
+      for (const id of new Set(mayBe.flatMap((each) => revisionComments.get(each) ?? each))) {
+        push(id, { ...unplaced, entryId: `${eventKey}:${id}`, kind: 'unplaced' });
+      }
+    } else if (event.type === 'comment.created') {
       const comment = p.comment as Comment | undefined;
       if (!comment) continue;
       const quote = comment.anchor ? anchorSpan(comment.anchor).quote : undefined;
@@ -146,6 +158,7 @@ export function buildCommentThreads(
         replyId: reply.replyId,
         body: reply.body,
         ...(reply.ifApproved ? { ifApproved: reply.ifApproved } : {}),
+        ...(event.unsure?.[p.commentId] ? { mayBeOn: event.unsure[p.commentId] } : {}),
         ...picturesOf(reply),
       });
     } else if (event.type === 'comment.edited') {
@@ -254,9 +267,9 @@ export function readCommentThreads(projectRoot: string): {
   state: ProjectedState;
   threads: Map<string, ThreadEntry[]>;
 } {
-  const { events } = readEvents(projectRoot);
-  const state = projectState(events);
-  return { state, threads: buildCommentThreads(events, state) };
+  const log = readEvents(projectRoot);
+  const state = readState(projectRoot, log);
+  return { state, threads: buildCommentThreads(log.events, state) };
 }
 
 /** One comment's thread (`palimtex comments thread`); undefined for an unknown comment. */

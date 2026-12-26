@@ -27,12 +27,6 @@ export function mergeSettings(
 ): MergedSettings {
   const config: PalimtexConfig = { ...outer };
   const changes: string[] = [];
-  if (outer.historyMode !== 'per-user') {
-    config.historyMode = 'per-user';
-    changes.push(
-      'Each person’s new comments are kept in a file of their own, and their numbers carry the person’s name.',
-    );
-  }
   if (!inner) return { config, changes };
 
   addDocuments(config, inner, folder, outerRoot, changes);

@@ -41,7 +41,16 @@ import { cleanupMemoryPath } from '../src/events/memory.js';
 import { readHeld, sizeOnDisk } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
+import { computerName } from '../src/util/this-computer.js';
 import { asMadeEarlier } from './support/damage.js';
+import {
+  asMadeBy01,
+  fileOfTheOther,
+  filesOfComputers,
+  historyNow,
+  ownFile,
+} from './support/history.js';
+import { nth } from './support/numbers.js';
 import {
   DAY,
   HOUR,
@@ -157,7 +166,7 @@ describe('a cleanup sets aside what it removes', () => {
     );
     for (const list of lists) {
       expect(list).toMatchObject({ at: now, by: { kind: 'human', name: 'reviewer' } });
-      expect(list.computer).toMatch(/^[0-9a-f]{8}$/);
+      expect(list.computer).toBe(computerName());
     }
     // Git does not carry it, also in a paper whose own .gitignore is of before.
     expect(fs.readFileSync(storeFile(dir, 'held', '.gitignore'), 'utf8')).toBe('*\n');
@@ -236,7 +245,7 @@ describe('a cleanup sets aside what it removes', () => {
       publish(dir);
       const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
       expect(result).toMatchObject({
-        removedBuildIds: ['BLD-000002'],
+        removedBuildIds: [nth(dir, 'BLD-000002')],
         notRemoved: [{ what: 'pdf', path: older }],
         note: "1 PDF could not be removed (it is not in the project's render folder), and stays where it is.",
       });
@@ -383,9 +392,9 @@ describe('what is needed after all comes back by itself', () => {
     const force = { now: later(), forceBuildIds: [named.buildId] };
     const removed = cleanupPdfArchive(dir, PERSON, force).removedBuildIds;
     // The second newest went too, while the named one was counted.
-    expect(removed).toEqual([old.buildId, 'BLD-000002', named.buildId]);
+    expect(removed).toEqual([old.buildId, nth(dir, 'BLD-000002'), named.buildId]);
     const { cameBack, removedBuildIds } = cleanupPdfArchive(dir, SYSTEM, { now: later() });
-    expect(cameBack!.buildIds).toEqual(['BLD-000002']);
+    expect(cameBack!.buildIds).toEqual([nth(dir, 'BLD-000002')]);
     expect(removedBuildIds).toEqual([]);
     expect(lifecycleOf(dir, named)).toBe('removed');
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).not.toHaveProperty('cameBack');
@@ -395,7 +404,7 @@ describe('what is needed after all comes back by itself', () => {
     const { dir } = withOldPdf();
     cleanupPdfArchive(dir, SYSTEM, { now: later() });
     const there = inPlace(dir);
-    const events = storeFile(dir, 'history', 'events.jsonl');
+    const events = ownFile(dir);
     const whole = fs.readFileSync(events);
     fs.writeFileSync(events, whole.subarray(0, whole.length - 20));
     const during = cleanupPdfArchive(dir, SYSTEM, { now: later() });
@@ -413,6 +422,22 @@ describe('what is needed after all comes back by itself', () => {
     expect(lost.notChecked).toMatchObject([{ what: 'rules' }]);
     expect(lost).not.toHaveProperty('cameBack');
     expect(inPlace(dir)).toEqual(there);
+  });
+
+  it('a PDF pinned while it is held: its text is known to be needed when the history is away', () => {
+    const { dir, old } = withOldPdf();
+    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    setPdfBuildPinned(dir, PERSON, old.buildId, true);
+    // Such as on a git branch from before the paper was set up.
+    const back = historyNow(dir);
+    for (const file of filesOfComputers(dir)) fs.rmSync(file);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).cameBack).toMatchObject({
+      snapshotIds: [old.sourceSnapshotId],
+    });
+    expectRestorable(dir, old.sourceSnapshotId, 'Older text.');
+    back();
+    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    expect(getPdfBuildStatus(dir, old.buildId).artifactAvailability).toBe('available');
   });
 
   it('a day that is back and then really lost is noticed', () => {
@@ -460,7 +485,7 @@ describe('what is needed after all comes back by itself', () => {
   describe('the history and the files disagree', () => {
     it('it says kept, the files are held (another git branch): they are put back without an entry', () => {
       const { dir, old } = withOldPdf();
-      const events = storeFile(dir, 'history', 'events.jsonl');
+      const events = ownFile(dir);
       const before = fs.readFileSync(events, 'utf8');
       cleanupPdfArchive(dir, SYSTEM, { now: later() });
       // The other branch keeps more, and was there before the cleanup.
@@ -478,10 +503,9 @@ describe('what is needed after all comes back by itself', () => {
         const { dir, old } = withOldPdf();
         cleanupPdfArchive(dir, SYSTEM, { now: later() });
         setPdfBuildPinned(dir, PERSON, old.buildId, true);
-        const events = storeFile(dir, 'history', 'events.jsonl');
-        const before = fs.readFileSync(events, 'utf8');
+        const asBefore = historyNow(dir);
         cleanupPdfArchive(dir, SYSTEM, { now: later() });
-        fs.writeFileSync(events, before);
+        asBefore();
         expect(lifecycleOf(dir, old)).toBe('removed');
         if (recovered) expect(recoverPdfPublications(dir, SYSTEM).quarantinedRelPaths).toEqual([]);
         expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).cameBack).toMatchObject({
@@ -530,7 +554,6 @@ describe('what is needed after all comes back by itself', () => {
 
 /** The wrong removal, the record put right, and everything is back with the same bytes. */
 describe('the cases in which a cleanup is known to remove what is needed', () => {
-  const eventsFile = (dir: string) => storeFile(dir, 'history', 'events.jsonl');
   const dayFileOf = (dir: string, date: string) =>
     storeFile(dir, 'snapshots', 'daily', rootStorageKey(MAIN), `${date}.json`);
 
@@ -538,7 +561,7 @@ describe('the cases in which a cleanup is known to remove what is needed', () =>
     const dir = paper();
     updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
     write(dir, 'Text of days ago.');
-    publish(dir);
+    const { buildId } = publish(dir);
     recordDailyTextVersions(dir, { now: daysAgo(3) });
     const [day] = listDailyTextVersions(dir, MAIN);
     write(dir, 'Newest text.');
@@ -560,7 +583,7 @@ describe('the cases in which a cleanup is known to remove what is needed', () =>
     });
     expectRestorable(dir, day!.snapshotId, 'Text of days ago.');
     // But for the old PDF, which the rules let go.
-    const isOfOldPdf = (name: string) => name.includes('BLD-000001');
+    const isOfOldPdf = (name: string) => name.includes(buildId);
     expect(inPlace(dir)).toEqual(
       Object.fromEntries(Object.entries(before).filter(([name]) => !isOfOldPdf(name))),
     );
@@ -661,12 +684,13 @@ describe('the cases in which a cleanup is known to remove what is needed', () =>
       cleanupPdfArchive(dir, SYSTEM, { now: later() });
       cleanupPdfArchive(dir, SYSTEM, { now: later() });
       expect(getSourceSnapshot(dir, old.sourceSnapshotId)).toBeNull();
-      // Opened before their record arrives, or once it has: as a conflict copy beside the one here.
+      // Opened before their record arrives, or once it has.
       expect(openHeld(dir, SYSTEM, { snapshotIds: [old.sourceSnapshotId] })).toBeUndefined();
       expectRestorable(dir, old.sourceSnapshotId, 'Used again.');
       fs.rmSync(storeFile(dir, 'snapshots', 'daily'), { recursive: true, force: true });
       cleanupPdfArchive(dir, SYSTEM, { now: later() });
-      fs.cpSync(eventsFile(theirs), storeFile(dir, 'history', 'events (1).jsonl'));
+      const record = fileOfTheOther(theirs, dir);
+      fs.cpSync(record, storeFile(dir, 'history', 'users', path.basename(record)));
       cleanupPdfArchive(dir, SYSTEM, { now: later() });
       expectRestorable(dir, old.sourceSnapshotId, 'Used again.');
     },
@@ -687,12 +711,10 @@ describe('the cases in which a cleanup is known to remove what is needed', () =>
           anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [], buildId: old.buildId } },
         });
       }
-      const mine = fs.readFileSync(eventsFile(dir), 'utf8');
-      const late = fs.readFileSync(eventsFile(theirs), 'utf8').slice(mine.length);
+      const late = fileOfTheOther(theirs, dir);
       cleanupPdfArchive(dir, SYSTEM, { now: later() });
       expect(lifecycleOf(dir, old)).toBe('removed');
-      // Merged by hand: the lines of both.
-      fs.appendFileSync(eventsFile(dir), late);
+      fs.cpSync(late, storeFile(dir, 'history', 'users', path.basename(late)));
       const { cameBack } = cleanupPdfArchive(dir, SYSTEM, { now: later() });
       expect(cameBack).toMatchObject({ snapshotIds: [old.sourceSnapshotId], files: 1 });
       expect(inPlace(dir)).toEqual(before);
@@ -894,7 +916,7 @@ describe('what is held is deleted for good after 30 days', () => {
     const { dir } = heldNow();
     const aside = held(dir);
     lookOn(dir, ...TO_DAY_29);
-    const events = storeFile(dir, 'history', 'events.jsonl');
+    const events = ownFile(dir);
     const whole = fs.readFileSync(events);
     fs.writeFileSync(events, whole.subarray(0, whole.length - 20));
     expect(planPdfArchiveCleanup(dir, onDay(35))).not.toHaveProperty('forGood');
@@ -964,11 +986,11 @@ describe('what is held is deleted for good after 30 days', () => {
   it('after a render: counted when there is nothing else to do, and deleted then', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      const { dir } = withOldPdf();
+      const { dir, old } = withOldPdf();
       const start = Date.now() + 2 * HOUR;
       vi.setSystemTime(start);
       expect(cleanUpArchiveAfterRender(dir, SYSTEM)).toMatchObject({
-        removedBuildIds: ['BLD-000001'],
+        removedBuildIds: [old.buildId],
       });
       for (const day of TO_DAY_29) {
         vi.setSystemTime(start + day * DAY);
@@ -1023,6 +1045,11 @@ describe('two PDFs with one number, their histories joined', () => {
     updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
     return dir;
   };
+  /** All of it as 0.1 makes it, which counts each from one. */
+  const by01 = (dir: string, build: PdfBuildRecord): PdfBuildRecord =>
+    JSON.parse(
+      JSON.stringify(build).replaceAll(build.buildId, asMadeBy01(dir, 'single')(build.buildId)),
+    ) as PdfBuildRecord;
   /** An older PDF and a checkpoint; with `isCleaned` a newer PDF too, and the older one removed. */
   function work(
     dir: string,
@@ -1034,7 +1061,7 @@ describe('two PDFs with one number, their histories joined', () => {
     write(dir, `Of ${name}.`);
     const old = publish(dir, MAIN, 'canonical', at.toISOString());
     addCheckpoint(dir, PERSON, { name });
-    if (!isCleaned) return old;
+    if (!isCleaned) return by01(dir, old);
     deleteCheckpoint(dir, PERSON, listCheckpoints(dir)[0]!.checkpointId);
     write(dir, `Newer, of ${name}.`);
     const next = new Date(at.getTime() + 1.5 * DAY);
@@ -1044,7 +1071,7 @@ describe('two PDFs with one number, their histories joined', () => {
     expect(cleanupPdfArchive(dir, PERSON, { forceBuildIds }).removedBuildIds).toEqual(
       forceBuildIds.length > 0 ? forceBuildIds : [old.buildId],
     );
-    return old;
+    return by01(dir, old);
   }
   /** As it is read once both are there. */
   const now = (dir: string, old: PdfBuildRecord) =>
@@ -1056,8 +1083,9 @@ describe('two PDFs with one number, their histories joined', () => {
   function joined({ isCleaned = false } = {}) {
     const dir = newPaper();
     const before = read(dir);
+    const asBefore = historyNow(dir);
     const branch = (name: string, ago: number) => {
-      fs.writeFileSync(historyOf(dir), before);
+      asBefore();
       const old = work(dir, name, daysAgo(ago), isCleaned);
       return { old, entries: read(dir).slice(before.length) };
     };

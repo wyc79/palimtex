@@ -20,6 +20,7 @@ import {
   parseDrafts,
   pictureRow,
 } from '@palimtex/webview-doc';
+import { withShownNames } from '@palimtex/core/browser';
 import type { CommentPicture } from '@palimtex/core';
 import { drawAlsoChanges } from './also-changes.js';
 import {
@@ -41,8 +42,10 @@ import {
 } from './calm-list.js';
 import {
   type CardAction,
+  type CardNumber,
   WHOLE_FILE,
   actionButton,
+  copiesNumber,
   drawCalmComment,
   drawCalmRevision,
   editedWords,
@@ -73,6 +76,7 @@ import {
   NO_THREAD_FILTERS,
   type ThreadFilters,
   groupThreads,
+  roundName,
   threadFilterChoices,
 } from './threads-page.js';
 import { NO_TODOS, createTodoField } from './todos-page.js';
@@ -453,9 +457,38 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     button?: HTMLButtonElement,
   ) => {
     if (waiting.has(key)) return;
-    const requestId = `${key}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const requestId = requestIdFor(key);
     waiting.set(key, requestId);
     if (button) button.disabled = true;
+    post(send(requestId));
+  };
+  /**
+   * What was sent from a box that closed with it, until the host answers: if it refuses (the
+   * person's name is taken here and they chose no other), the words are in their box again.
+   */
+  const sent = new Map<string, { about: string; putBack: () => void; isKept?: () => void }>();
+  const requestIdFor = (what: string) =>
+    `${what}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  /** Words sent from `box`, which closes. */
+  const sendFrom = (
+    box: OpenEditor,
+    body: string,
+    send: (requestId: string) => SidebarWebviewToHostMessage,
+  ) => {
+    const requestId = requestIdFor(box.mode);
+    const key = editorKey(box);
+    sent.set(requestId, {
+      about: `${box.mode}:${box.commentId}`,
+      putBack() {
+        // Something else may have been written there meanwhile: both stay.
+        const newer = drafts.get(key) ?? '';
+        drafts.set(key, hasDraftText(newer) ? `${body}\n\n${newer}` : body);
+        draftBoxes.set(key, { box, updatedAt: Date.now() });
+        storeDrafts();
+        if (openEditor) render();
+        else startEditor(box);
+      },
+    });
     post(send(requestId));
   };
   /** Messages from a reader-mode note's card go to its PDF (`pdfNote`). */
@@ -775,7 +808,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         return;
       }
       if (editor.mode === 'instruct') {
-        answerAgent(editor.commentId, { body: text });
+        const { commentId } = editor;
+        // An answer still on its way: the words wait in the box.
+        if (waiting.has(`answer:${commentId}`)) return;
+        sendFrom(editor, text, (requestId) => {
+          waiting.set(`answer:${commentId}`, requestId);
+          return { type: 'agent.answer', commentId, body: text, requestId };
+        });
         closeEditor();
         return;
       }
@@ -785,13 +824,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           : editor.mode === 'edit'
             ? 'comment.edit'
             : 'comment.promote';
-      post({
+      sendFrom(editor, text, (requestId) => ({
         type,
         commentId: editor.commentId,
         ...(editor.mode === 'edit' && editor.replyId ? { replyId: editor.replyId } : {}),
         body: text,
         ...noteScope(editor.pdfNote),
-      });
+        requestId,
+      }));
       closeEditor();
     };
     textarea.addEventListener('keydown', (ev) => {
@@ -871,7 +911,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       text.append(where, context);
       const choose = document.createElement('button');
       choose.textContent = 'Choose';
-      choose.title = `Anchor ${c.commentId} at ${candidate.relPath}, line ${candidate.line}`;
+      choose.title = `Anchor ${nameOf(c.commentId)} at ${candidate.relPath}, line ${candidate.line}`;
       choose.disabled = waiting.has(chooseKey);
       choose.addEventListener('click', () => {
         for (const button of buttons) button.disabled = true;
@@ -897,9 +937,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       case 'unsent':
         return `${c.unsentCount} not sent to the agent`;
       case 'waiting':
-        return `Sent in ${c.lastRequestId} · waiting for the agent`;
+        return 'Sent · waiting for the agent';
       case 'answered':
-        return `Agent answered ${c.lastRequestId}`;
+        return 'The agent answered';
       default:
         return undefined;
     }
@@ -940,7 +980,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     );
 
   /** The person's answer to the agent on a comment (KF D71), for the next send (KF D87). */
-  const answerAgent = (commentId: string, answer: { entryId?: string; body?: string }) =>
+  const answerAgent = (commentId: string, answer: { entryId?: string }) =>
     requestOnce(`answer:${commentId}`, (requestId) => ({
       type: 'agent.answer',
       commentId,
@@ -1204,11 +1244,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       isFound(...otherPlaces(rev.revisionId).map(({ where }) => where)));
   const isFoundInThread = (c: SidebarCommentItem) =>
     (c.thread ?? []).some((e) => isFound(e.text, e.ifApproved, ...wordsOfChanges(e.changes)));
-  const isFoundOn = (c: SidebarCommentItem) => isFound(quoteWords(c), c.body) || isFoundInThread(c);
+  const isFoundOn = (c: SidebarCommentItem) =>
+    isFound(quoteWords(c), wordsOf(c)) || isFoundInThread(c);
+  /** By what a card is called too (`Ann · 12`), which it shows however much is folded on it. */
+  const isFoundByName = (id: string) => hasLookedFor !== undefined && isFound(nameOf(id));
+  const isFoundComment = (c: SidebarCommentItem) => isFoundByName(c.commentId) || isFoundOn(c);
+  const isFoundRevision = (rev: SidebarRevisionItem) =>
+    isFoundByName(rev.revisionId) || isFoundInChange(rev);
   const isFoundIn = (item: CalmItem) =>
     'comment' in item
-      ? isFoundOn(item.comment) || item.answers.some(isFoundInChange)
-      : isFoundInChange(item.revision);
+      ? isFoundComment(item.comment) || item.answers.some(isFoundRevision)
+      : isFoundRevision(item.revision);
 
   /**
    * A click on a card (not its controls) opens it and shows it in the paper, and never closes it:
@@ -1307,45 +1353,52 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
     const clash = todosPage && snapshot ? clashWords(c, snapshot) : undefined;
     const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
-    drawCalmComment(card, c, {
-      open,
-      toggle,
-      ...(mine
-        ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
-        : {}),
-      ...(snapshot?.me ? { me: snapshot.me } : {}),
-      actions,
-      ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
-      ...(editing?.mode === 'edit' && !replyEdited ? { edit: renderEditor(editing, c.body) } : {}),
-      ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
-      ...(clash ? { clash } : {}),
-      ...(!pdfNote && !isHistory && c.anchorCandidates?.length
-        ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
-        : {}),
-      ...(todo ? { todo } : {}),
-      thread: renderThread(c.commentId, entries, {
-        open: true,
-        foldable: false,
-        onToggle: render,
-        actions: threadActions(c, pdfNote),
-        calm: {
-          me: snapshot?.me,
-          own: (entry, message) => {
-            if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
+    drawCalmComment(
+      card,
+      { ...c, body: wordsOf(c) },
+      {
+        number: numberOf(c.commentId),
+        open,
+        toggle,
+        ...(mine
+          ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
+          : {}),
+        ...(snapshot?.me ? { me: snapshot.me } : {}),
+        actions,
+        ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
+        ...(editing?.mode === 'edit' && !replyEdited
+          ? { edit: renderEditor(editing, c.body) }
+          : {}),
+        ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
+        ...(clash ? { clash } : {}),
+        ...(!pdfNote && !isHistory && c.anchorCandidates?.length
+          ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
+          : {}),
+        ...(todo ? { todo } : {}),
+        thread: renderThread(c.commentId, entries, {
+          open: true,
+          foldable: false,
+          onToggle: render,
+          actions: threadActions(c, pdfNote),
+          calm: {
+            me: snapshot?.me,
+            own: (entry, message) => {
+              if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
+            },
+            edit: (entry) =>
+              editing && replyEdited && entry.replyId === replyEdited
+                ? renderEditor(editing, entry.text ?? '')
+                : undefined,
           },
-          edit: (entry) =>
-            editing && replyEdited && entry.replyId === replyEdited
-              ? renderEditor(editing, entry.text ?? '')
-              : undefined,
-        },
-      }),
-      more,
-      answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
-      answering,
-      place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
-      ...(sentAt ? { sentAt } : {}),
-      ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
-    });
+        }),
+        more,
+        answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
+        answering,
+        place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
+        ...(sentAt ? { sentAt } : {}),
+        ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
+      },
+    );
     return card;
   }
 
@@ -1377,7 +1430,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     drawCalmRevision(card, rev, {
       open,
       toggle,
-      who: by?.name ?? batch?.provenance.agentName ?? batch?.provenance.author ?? '',
+      number: numberOf(rev.revisionId),
+      who: by?.name ?? batch?.by ?? '',
       byAgent: by?.agent ?? batch?.origin.startsWith('agent_') ?? false,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
       // The note is written on the card that is open.
@@ -1397,6 +1451,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     return card;
   }
+
+  /** What a thing is called on screen; its number while the host has not said. */
+  const nameOf = (id: string): string => snapshot?.shown[id] ?? id;
+  const numberOf = (id: string): CardNumber => ({
+    name: nameOf(id),
+    copy: () => post({ type: 'number.copy', id }),
+  });
+  /** A comment's words; an agent's with what it names as people read it. */
+  const wordsOf = (c: SidebarCommentItem): string =>
+    c.byAgent && snapshot ? withShownNames(c.body, snapshot.shown) : c.body;
 
   /**
    * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
@@ -1424,8 +1488,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const head = document.createElement('div');
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
-    title.textContent = `${c.commentId} · ${c.author}`;
+    const name = pdfNote ? c.author : nameOf(c.commentId);
+    title.textContent = name;
     if (c.formerly) title.title = `Was ${c.formerly}`;
+    if (!pdfNote) copiesNumber(title, numberOf(c.commentId));
     if (c.isTodo) {
       const check = todoCheck(c, pdfNote);
       const titleWrap = document.createElement('span');
@@ -1477,7 +1543,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       card.appendChild(renderEditor(editing, c.body));
     } else if (c.body) {
       const bodyEl = document.createElement('div');
-      bodyEl.textContent = c.body;
+      bodyEl.textContent = wordsOf(c);
       card.appendChild(bodyEl);
     }
     if (c.attached) card.appendChild(drawAttached(c.attached));
@@ -1488,7 +1554,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       c.relPath,
       c.page ? `p.${c.page}` : undefined,
       c.externalSource,
-      c.supersededByCommentId ? `Superseded by ${c.supersededByCommentId}` : undefined,
+      c.supersededBy ? `Superseded by ${c.supersededBy}` : undefined,
       // Replies are in the thread; a reader-mode PDF's notes have none, so they are counted.
       !c.thread && c.replies.length > 0
         ? `${c.replies.length} repl${c.replies.length === 1 ? 'y' : 'ies'}`
@@ -1538,7 +1604,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const head = document.createElement('div');
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
-    title.textContent = `Amend ${rev.revisionId}`;
+    title.textContent = `Amend ${nameOf(rev.revisionId)}`;
     const modeBtn = document.createElement('button');
     head.append(title, modeBtn);
     const editorHost = document.createElement('div');
@@ -1561,13 +1627,30 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const submit = () => {
       const { latex, changed } = editor.getValue();
       if (!changed && !changedExplanation()) return;
+      const why = explanation.value.trim();
+      const requestId = requestIdFor('amend');
+      const box = amendBox!;
+      sent.set(requestId, {
+        about: `amend:${rev.revisionId}`,
+        putBack() {
+          // Another suggestion is edited by now: this one keeps its text for its own Edit.
+          if (amendBox) return;
+          amendBox = box;
+          focusAmend = true;
+          render();
+        },
+        isKept: () => box.editor.destroy(),
+      });
+      amendBox = null;
+      render();
       post({
         type: 'revision.amend',
         revisionId: rev.revisionId,
         replacement: latex,
-        explanation: explanation.value.trim() || rev.explanation,
+        // Left as it is, it stays as it was written: here it names things as people read them.
+        ...(why && changedExplanation() ? { explanation: why } : {}),
+        requestId,
       });
-      closeAmend();
     };
     const editor = createDocSnippetEditor(editorHost, {
       onChange: (_latex, changed) => {
@@ -1880,12 +1963,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const rHead = document.createElement('div');
     rHead.className = 'ptx-sb-card-head';
     const rId = document.createElement('strong');
-    rId.textContent = `${rev.revisionId} (${rev.status})`;
+    rId.textContent = nameOf(rev.revisionId);
     if (rev.formerly) rId.title = `Was ${rev.formerly}`;
+    copiesNumber(rId, numberOf(rev.revisionId));
+    const rTitle = document.createElement('span');
+    rTitle.append(rId, ` (${rev.status})`);
     const rPill = document.createElement('span');
     rPill.className = `ptx-sb-pill${conflicting ? ' warn' : ''}`;
     rPill.textContent = rev.format ? 'format' : (rev.relPath ?? 'asset');
-    rHead.append(rId, rPill);
+    rHead.append(rTitle, rPill);
 
     const rExp = document.createElement('div');
     rExp.textContent = rev.explanation || 'Pending revision';
@@ -1897,10 +1983,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       warn.textContent = `Conflict: ${rev.conflictReasons.join('; ')}`;
       rBox.appendChild(warn);
     }
-    if (rev.citedHistoryIds.length > 0) {
+    if (rev.cited.length > 0) {
       const cited = document.createElement('div');
       cited.className = 'ptx-sb-meta';
-      cited.textContent = `Cited history: ${rev.citedHistoryIds.join(', ')}`;
+      cited.textContent = `Cited history: ${rev.cited.join(', ')}`;
       rBox.appendChild(cited);
     }
     if (rev.assetFiles?.length) {
@@ -1923,6 +2009,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       by.className = 'ptx-sb-meta ptx-sb-edited';
       by.textContent = edited;
       rBox.appendChild(by);
+    }
+    for (const doubt of rev.doubts ?? []) {
+      const warn = document.createElement('div');
+      warn.className = 'ptx-sb-conflict';
+      warn.textContent = doubt;
+      rBox.appendChild(warn);
     }
     rBox.append(...drawDiff(rev));
     if (rev.status === 'already_applied') {
@@ -1971,12 +2063,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const head = document.createElement('div');
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
-    title.textContent = `${rev.revisionId} (${rev.status})`;
+    title.textContent = nameOf(rev.revisionId);
     if (rev.formerly) title.title = `Was ${rev.formerly}`;
+    copiesNumber(title, numberOf(rev.revisionId));
+    const titled = document.createElement('span');
+    titled.append(title, ` (${rev.status})`);
     const pill = document.createElement('span');
     pill.className = 'ptx-sb-pill';
-    pill.textContent = rev.relPath ?? rev.batchId;
-    head.append(title, pill);
+    pill.textContent = rev.relPath ?? nameOf(rev.batchId);
+    head.append(titled, pill);
     const explanation = document.createElement('div');
     explanation.textContent = rev.explanation;
     card.append(head, explanation);
@@ -2336,7 +2431,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const isShown =
       resolvedOpen ||
       items.some((item) =>
-        'comment' in item ? isFoundOn(item.comment) : isFoundInChange(item.revision),
+        'comment' in item ? isFoundComment(item.comment) : isFoundRevision(item.revision),
       );
     const group = document.createElement('div');
     group.className = 'ptx-sb-resolved';
@@ -2633,7 +2728,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   const changeSummaries = (s: SidebarSnapshot, preview = false) =>
-    renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render, preview, isFound);
+    renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render, nameOf, preview, isFound);
 
   /** The History page (KF D118): Revert and Bring back, a click shows the change. */
   function renderChangeHistory(shown: SidebarSnapshot): void {
@@ -2792,14 +2887,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       alerts.push(calm ? count(conflictCount, 'conflict') : `${conflictCount} conflict(s)`);
     }
     if (duplicates.length > 0) {
-      const pairs = duplicates.map((c) => c.commentIds.join(' and ')).join(', ');
+      const pairs = duplicates.map((c) => c.commentIds.map(nameOf).join(' and ')).join(', ');
       alerts.push(
         `${duplicates.length} duplicate comment${duplicates.length === 1 ? '' : 's'} (${pairs})`,
       );
     }
     // Nothing to act on, so not over the calm list.
     if (related.length > 0 && !calm) {
-      const pairs = related.map((c) => c.commentIds.join(' and ')).join(', ');
+      const pairs = related.map((c) => c.commentIds.map(nameOf).join(' and ')).join(', ');
       alerts.push(`${related.length} related comment${related.length === 1 ? '' : 's'} (${pairs})`);
     }
     if (s.unsavedDirtyPaths.length > 0) {
@@ -2910,7 +3005,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         const head = document.createElement('div');
         head.className = 'ptx-sb-card-head';
         const id = document.createElement('strong');
-        id.textContent = `${hit.id} (${hit.kind})`;
+        id.textContent = `${nameOf(hit.id)} (${hit.kind})`;
         const st = document.createElement('span');
         st.className = 'ptx-sb-pill';
         st.textContent = hit.status;
@@ -2929,7 +3024,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     for (const rnd of [...s.rounds].reverse()) {
       const card = document.createElement('div');
       card.className = 'ptx-sb-card';
-      card.textContent = `${rnd.roundId}${rnd.name ? ` · ${rnd.name}` : ''} (${rnd.status})`;
+      card.textContent = `${roundName(s, rnd)} (${rnd.status})`;
       body.appendChild(card);
     }
   }
@@ -3008,9 +3103,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         },
         {
           name: 'round',
-          label: round
-            ? `Complete round ${round.roundId}${round.name ? ` · ${round.name}` : ''}`
-            : 'Start a review round',
+          label: round ? `Complete ${roundName(s, round)}` : 'Start a review round',
           disabled: !round && waiting.has('round.start'),
           run: (button) => changeRound(s, button),
         },
@@ -3160,7 +3253,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   function renderBody(snapshot: SidebarSnapshot): void {
     roundLabel.textContent = snapshot.activeRound
-      ? `${snapshot.activeRound.roundId}${snapshot.activeRound.name ? ` · ${snapshot.activeRound.name}` : ''}`
+      ? roundName(snapshot, snapshot.activeRound)
       : 'No Active Round';
     roundActionBtn.textContent = snapshot.activeRound ? 'Complete Round' : 'Start Round';
     roundActionBtn.className = snapshot.activeRound ? '' : 'primary';
@@ -3312,7 +3405,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           const bHead = document.createElement('div');
           bHead.className = 'ptx-sb-card-head';
           const bTitleEl = document.createElement('strong');
-          bTitleEl.textContent = `${batch.batchId} · ${batch.name}`;
+          bTitleEl.textContent = nameOf(batch.batchId);
           const acceptBatchBtn = document.createElement('button');
           acceptBatchBtn.className = 'primary';
           acceptBatchBtn.textContent = 'Accept Batch';
@@ -3324,7 +3417,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
           const bMeta = document.createElement('div');
           bMeta.className = 'ptx-sb-meta';
-          bMeta.textContent = `${batch.origin} · ${batch.provenance.agentName ?? batch.provenance.author}${batch.provenance.sessionId ? ` · ${batch.provenance.sessionId}` : ''}`;
+          bMeta.textContent = `${batch.origin} · ${batch.by}${batch.sessionId ? ` · ${nameOf(batch.sessionId)}` : ''}`;
           bCard.append(bHead, bMeta);
 
           for (const rev of batch.revisions) bCard.appendChild(renderRevisionCard(rev));
@@ -3377,6 +3470,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'sidebar.reveal') {
       reveal(msg);
     } else if (msg.type === 'sidebar.done') {
+      sent.get(msg.requestId)?.isKept?.();
+      sent.delete(msg.requestId);
       for (const [key, requestId] of waiting) {
         if (requestId !== msg.requestId) continue;
         waiting.delete(key);
@@ -3385,17 +3480,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         if (key === 'agent.send' && !sendFailed && !msg.kept) sendPanel = null;
         if (key === 'todo.add') todoField?.answered(refused?.request !== key);
         // Stored: no draft any more, also when another box was opened meanwhile.
-        const sent = following.get(key);
+        const stays = following.get(key);
         following.delete(key);
-        if (sent && !sent.failed) dropBox(sent.box);
+        if (stays && !stays.failed) dropBox(stays.box);
       }
       render();
     } else if (msg.type === 'sidebar.error') {
       if (waiting.has('agent.send')) sendFailed = true;
-      const request = [...waiting].find(([, requestId]) => requestId === msg.requestId)?.[0];
+      const back = msg.requestId === undefined ? undefined : sent.get(msg.requestId);
+      if (msg.requestId !== undefined) sent.delete(msg.requestId);
+      const waited = [...waiting].find(([, requestId]) => requestId === msg.requestId)?.[0];
+      const request = back?.about ?? waited;
       // One that names no request can be about any of them.
-      for (const [key, sent] of following) if (!request || key === request) sent.failed = true;
+      for (const [key, box] of following) if (!request || key === waited) box.failed = true;
       refused = { message: msg.message, ...(request ? { request } : {}) };
+      back?.putBack();
       sayRefusal();
       body.querySelector('.ptx-sb-refused')?.scrollIntoView({ block: 'nearest' });
     } else if (msg.type === 'sidebar.sendPanel') {

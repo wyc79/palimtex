@@ -11,6 +11,7 @@ import {
   assertLettersKept,
   assertUtf8Files,
   assertWholeFileFits,
+  batchWriter,
   buildDiffSourceOps,
   decodePaperText,
   encodePaperText,
@@ -18,6 +19,7 @@ import {
   formatRevisionDiff,
   fromProjectRel,
   isContained,
+  isSameWriter,
   notToBeConverted,
   ownSuggestionsOn,
   plural,
@@ -29,6 +31,7 @@ import {
   stageAsset,
   supersedeRevisions,
   toPosix,
+  writerHere,
   type ProposeRevisionsInput,
   type Revision,
 } from '@palimtex/core';
@@ -526,7 +529,10 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
   }
 
-  /** The agent's own suggestion of this very picture, for the same comments: it stays (KF D103). */
+  /**
+   * An agent's suggestion of this very picture, for the same comments: it stays (KF D103), also
+   * where the agent on another computer made it.
+   */
   function waitingAlready(
     file: string,
     now: string,
@@ -546,22 +552,22 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     )?.revisionId;
   }
 
-  /** The agent's own suggestions still waiting for the same pictures or words. */
+  /** The agent's own suggestions, made on this computer, still waiting for the same pictures or words. */
   function ownOnTheSame(
     proposal: ProposeRevisionsInput,
     files: readonly string[],
   ): { id: string; files: string[] }[] {
     const state = readCurrentState(root);
     const ops = proposal.revisions.flatMap((revision) => revision.sourceOps ?? []);
-    const overlapping = new Set(
-      ownSuggestionsOn(root, state, { kind: 'agent', name: AGENT_NAME }, ops),
-    );
+    const agent = { kind: 'agent', name: AGENT_NAME } as const;
+    const own = writerHere(root, state, agent);
+    const overlapping = new Set(ownSuggestionsOn(root, state, agent, ops));
     return [...state.revisions.values()]
       .filter(
         (revision) =>
           overlapping.has(revision.revisionId) ||
           (revision.status === 'pending' &&
-            state.batches.get(revision.batchId)?.provenance.author === AGENT_NAME &&
+            isSameWriter(batchWriter(state.batches.get(revision.batchId)), own) &&
             revision.assetOps.some((op) => files.includes(toPosix(op.targetRelPath)))),
       )
       .map((revision) => ({ id: revision.revisionId, files: filesOf(revision) }));

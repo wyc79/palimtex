@@ -13,7 +13,7 @@ import {
   PDFString,
 } from 'pdf-lib';
 import type { PdfRect } from '../anchors/index.js';
-import type { EventActor, HistoryMode } from '../events/index.js';
+import type { EventActor } from '../events/index.js';
 import {
   type Comment,
   type ExternalPdfAnnotationProvenance,
@@ -445,7 +445,6 @@ export interface ImportExternalPdfAnnotationsOptions {
   synctexPath?: string;
   roundId?: string;
   usePdfAuthor?: boolean;
-  historyMode?: HistoryMode;
   extractPageTextItems?: ParseExternalPdfAnnotationsOptions['extractPageTextItems'];
 }
 
@@ -652,7 +651,6 @@ export async function importExternalPdfAnnotations(
         anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
       },
       externalPdfProvenance: provenance,
-      historyMode: opts.historyMode,
     });
 
     seenFingerprints.add(annot.fingerprint);

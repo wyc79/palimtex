@@ -236,6 +236,8 @@ export interface AgentStateDto {
   helper: string;
   conversation: AgentConversationDto;
   items: AgentItem[];
+  /** What the things named in there are called on screen, by number (core's `ShownNames`). */
+  shown: Record<string, string>;
   waiting: AgentWaiting[];
   running: boolean;
   allowedRuns: AgentAllowedRuns;
@@ -444,6 +446,9 @@ export const REVIEW_IDS = {
   suggestion: /REV-(?:[a-z0-9]{1,12}-)?\d{3,}/,
   request: /SEND-(?:[a-z0-9]{1,12}-)?\d{3,}/,
   batch: /BATCH-(?:[a-z0-9]{1,12}-)?\d{3,}/,
+  round: /R(?:\d{3,}|-[a-z0-9]{1,12}-\d{3,})/,
+  pdf: /BLD-(?:[a-z0-9]{1,12}-)?\d{3,}/,
+  checkpoint: /CKP-(?:[a-z0-9]{1,12}-)?\d{3,}/,
 } as const;
 
 /**

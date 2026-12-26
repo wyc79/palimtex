@@ -17,10 +17,29 @@ export type CommentStatus =
 /** A review comment, a reading highlight, or a to-do (a comment the author has to act on). */
 export type CommentAnnotationKind = 'comment' | 'highlight' | 'todo';
 
+/**
+ * What somebody did to one of several things that had one number in a version before 0.2, where
+ * nothing they wrote says to which (`events/twice.ts`). It is with each of those things, and has
+ * changed none of them.
+ */
+export interface UnplacedEntry {
+  /** The entry's type: `revision.accepted`, `comment.status_changed` … */
+  what: string;
+  actor: EventActor;
+  at: string;
+  /** Every thing it can be about, the likeliest first. */
+  mayBe: string[];
+  /** The new words, or why. */
+  text?: string;
+  status?: CommentStatus;
+}
+
 export interface CommentReply {
   replyId: string;
   actor: EventActor;
   body: string;
+  /** Other comments it may be on instead, as nothing in it says which (`events/twice.ts`). */
+  mayBeOn?: string[];
   /** What the agent that wrote it will do when the person approves, in one sentence (KF D71). */
   ifApproved?: string;
   at: string;
@@ -68,6 +87,7 @@ export interface Comment {
   restores?: Restores;
   conflictsWithCommentIds: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
+  unplaced?: UnplacedEntry[];
   createdAt: string;
   updatedAt: string;
   /** Pictures that go with the words; their files are in `palimtex/attachments/`. */
@@ -170,8 +190,11 @@ export interface WordsBy {
  * them, and its new words.
  */
 export interface RevisionWriters {
-  /** Whoever wrote or took out something in it; first the one whose suggestion it is. */
-  writers: Array<Pick<EventActor, 'kind' | 'name'>>;
+  /**
+   * Whoever wrote or took out something in it; first the one whose suggestion it is. Stored with
+   * the computer each is of (`computer`, `events/names.ts`), as they can be of several.
+   */
+  writers: Array<Pick<EventActor, 'kind' | 'name' | 'fromComputer'>>;
   edits: Array<{ struck: WordsBy[]; put: WordsBy[] }>;
 }
 
@@ -209,10 +232,11 @@ export interface Revision {
   appliedReason?: string;
   /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */
   restores?: Restores;
+  unplaced?: UnplacedEntry[];
   /** Whose its words are; absent when they are all its batch's author's. */
   writtenBy?: RevisionWriters;
   /** The person whose own words `explanation` is, as a note on the change. */
-  noteBy?: Pick<EventActor, 'kind' | 'name'>;
+  noteBy?: Pick<EventActor, 'kind' | 'name' | 'fromComputer'>;
 }
 
 /**
@@ -235,6 +259,8 @@ export interface BatchProvenance {
   sessionId?: string;
   instruction?: string;
   createdAt: string;
+  /** Never stored: the computer it was made on (`EventActor.fromComputer`). */
+  fromComputer?: string;
 }
 
 export interface RevisionBatch {

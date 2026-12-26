@@ -55,6 +55,7 @@ import {
   verifyChain,
 } from '@palimtex/core';
 import * as browser from '@palimtex/core/browser';
+import { plain, plainIds } from './support/numbers.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 
@@ -150,7 +151,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     const agent = { kind: 'agent' as const, name: 'claude' };
 
     const round1 = startRound(dir, human, { name: 'Round 1' });
-    expect(round1.roundId).toBe('R001');
+    expect(plain(round1.roundId)).toBe('R001');
 
     const introRel = 'sections/introduction.tex';
     const introAbs = path.join(dir, introRel);
@@ -164,7 +165,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
       body: 'Make phrasing sharper',
       anchor: { relPath: introRel, from: idx, to: idx + target.length },
     });
-    expect(c1.commentId).toBe('C001');
+    expect(plain(c1.commentId)).toBe('C001');
     expect(c1.status).toBe('open');
 
     // Agent asks clarification -> needs_clarification; human replies -> open
@@ -210,26 +211,30 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
         },
       ],
     });
-    expect(proposed.batch.batchId).toBe('BATCH-001');
-    expect(proposed.revisions.map((r) => r.revisionId)).toEqual(['REV-001', 'REV-002']);
+    expect(plain(proposed.batch.batchId)).toBe('BATCH-001');
+    const [rev1Id, rev2Id] = proposed.revisions.map((r) => r.revisionId) as [string, string];
+    // Counted on from the comment.
+    expect([rev1Id, rev2Id].map(plain)).toEqual(['REV-002', 'REV-003']);
 
     // Canonical files remain completely untouched
     expect(sha256(fs.readFileSync(introAbs, 'utf8'))).toBe(introShaBefore);
     expect(readCurrentState(dir).comments.get(c1.commentId)?.status).toBe('proposed');
 
-    // Rejecting REV-001 reverts C001 back to open while keeping REV-001 in history
-    const rejected = rejectRevision(dir, human, 'REV-001', 'Too brief');
+    // Rejecting the first reverts the comment back to open while keeping it in history
+    const rejected = rejectRevision(dir, human, rev1Id, 'Too brief');
     expect(rejected.status).toBe('rejected');
     expect(readCurrentState(dir).comments.get(c1.commentId)?.status).toBe('open');
-    expect(readCurrentState(dir).batches.get('BATCH-001')?.status).toBe('partially_decided');
+    expect(readCurrentState(dir).batches.get(proposed.batch.batchId)?.status).toBe(
+      'partially_decided',
+    );
 
     // Propose and simulate acceptance event -> comment becomes addressed (never resolved by agent!)
-    const replacement = supersedeRevision(dir, agent, 'REV-002', {
+    const replacement = supersedeRevision(dir, agent, rev2Id, {
       revisions: [{ commentIds: [c1.commentId], sourceOps: [op1], explanation: 'Second attempt' }],
     });
-    expect(readCurrentState(dir).revisions.get('REV-002')?.status).toBe('superseded');
+    expect(readCurrentState(dir).revisions.get(rev2Id)?.status).toBe('superseded');
     const rev3Id = replacement.revisions[0]!.revisionId;
-    expect(rev3Id).toBe('REV-003');
+    expect(plain(rev3Id)).toBe('REV-004');
 
     transact(dir, human, () => [{ type: 'revision.accepted', payload: { revisionId: rev3Id } }]);
     expect(readCurrentState(dir).comments.get(c1.commentId)?.status).toBe('addressed');
@@ -242,7 +247,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
       expect((err as ReviewError).code).toBe('AGENT_CANNOT_RESOLVE');
     }
 
-    // Human resolves, then reopens, then supersedes with C002
+    // Human resolves, then reopens, then supersedes with another
     const resolved = resolveComment(dir, human, c1.commentId);
     expect(resolved.status).toBe('resolved');
     expect(reopenComment(dir, human, c1.commentId).status).toBe('reopened');
@@ -252,12 +257,14 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
       anchor: { relPath: introRel, from: idx, to: idx + target.length },
       supersedesCommentIds: [c1.commentId],
     });
-    expect(c2.commentId).toBe('C002');
+    expect(plain(c2.commentId)).toBe('C005');
     expect(readCurrentState(dir).comments.get(c1.commentId)?.status).toBe('superseded');
-    expect(readCurrentState(dir).comments.get(c1.commentId)?.supersededByCommentId).toBe('C002');
+    expect(readCurrentState(dir).comments.get(c1.commentId)?.supersededByCommentId).toBe(
+      c2.commentId,
+    );
 
-    completeRound(dir, human, { roundId: 'R001', gitCommit: 'deadbeef' });
-    expect(readCurrentState(dir).rounds.get('R001')?.status).toBe('completed');
+    completeRound(dir, human, { roundId: round1.roundId, gitCommit: 'deadbeef' });
+    expect(readCurrentState(dir).rounds.get(round1.roundId)?.status).toBe('completed');
   });
 
   it('rejects bad expectedOriginal ops, detects overlaps, and resolves dependency groups + cycles', () => {
@@ -315,12 +322,13 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(revConflicts[0]?.kind).toBe('pending_op_overlap');
 
     const group = getDependencyGroup(state, b2.revisions[0]!.revisionId);
-    expect(group.map((r) => r.revisionId)).toEqual(['REV-001', 'REV-002']);
+    const [first, second] = [b1, b2].map(({ revisions }) => revisions[0]!.revisionId);
+    expect(group.map((r) => r.revisionId)).toEqual([first, second]);
 
     // Dependency cycle detection
-    const r1 = state.revisions.get('REV-001')!;
-    r1.dependsOnRevisionIds.push('REV-002');
-    expect(() => getDependencyGroup(state, 'REV-002')).toThrowError(ReviewError);
+    const r1 = state.revisions.get(first!)!;
+    r1.dependsOnRevisionIds.push(second!);
+    expect(() => getDependencyGroup(state, second!)).toThrowError(ReviewError);
   });
 
   it('edits comment body, reanchors range, deletes comment (human only), and preserves chain integrity', () => {
@@ -1318,7 +1326,7 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
     });
     expect(preview.revisions[0]).toMatchObject({ revisionId: 'draft-1', status: 'pending' });
     expect(preview.revisions[0]!.sourceOps[0]).toMatchObject({ from: idx, line: 4 });
-    expect(preview.conflicts.map((c) => c.revisionIds)).toEqual([['REV-001', 'draft-1']]);
+    expect(plainIds(preview.conflicts.map((c) => c.revisionIds))).toEqual([['REV-001', 'draft-1']]);
     expect(preview.warnings.map((w) => [w.revisionId, w.codePoint])).toEqual([
       ['draft-1', 'U+00A0'],
     ]);

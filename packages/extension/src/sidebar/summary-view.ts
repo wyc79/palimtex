@@ -14,6 +14,7 @@ function summaryBox(
   open: boolean,
   onToggle: () => void,
   calm: boolean,
+  nameOf: (id: string) => string,
 ): HTMLElement {
   const box = document.createElement('div');
   box.className = `ptx-sb-summary${open ? ' open' : ''}`;
@@ -29,7 +30,7 @@ function summaryBox(
   meta.textContent = [
     summary.who,
     // Which request it was says nothing to a person (KF D91).
-    calm ? '' : summary.requestId,
+    calm ? '' : nameOf(summary.requestId),
     `${comments} comment${comments === 1 ? '' : 's'}`,
     entryTime(summary.at),
   ]
@@ -63,6 +64,8 @@ export function renderChangeSummaries(
   summaries: readonly SidebarChangeSummary[],
   folds: SummaryFolds,
   redraw: () => void,
+  /** What a request is called on screen. */
+  nameOf: (id: string) => string,
   preview = false,
   /** Whether a text has the words looked for (⌘F in the app): it is open then. */
   isFound: (text: string) => boolean = () => false,
@@ -76,7 +79,7 @@ export function renderChangeSummaries(
     redraw();
   };
   const newestOpen = isFound(newest!.text) || (folds.open.get(newest!.requestId) ?? !preview);
-  const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen), preview);
+  const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen), preview, nameOf);
   if (preview && !newestOpen && !folds.open.has(newest!.requestId)) {
     const start = document.createElement('div');
     start.className = 'ptx-sb-summary-text preview';
@@ -99,7 +102,7 @@ export function renderChangeSummaries(
     if (isEarlierShown) {
       for (const summary of earlier) {
         const open = isFound(summary.text) || (folds.open.get(summary.requestId) ?? false);
-        section.appendChild(summaryBox(summary, open, toggle(summary, open), preview));
+        section.appendChild(summaryBox(summary, open, toggle(summary, open), preview, nameOf));
       }
     }
   }

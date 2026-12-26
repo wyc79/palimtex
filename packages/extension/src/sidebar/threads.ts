@@ -4,9 +4,14 @@ import {
   type CommentPicture,
   type EventActor,
   type ProjectedState,
+  type RevisionDecision,
+  ShownNames,
   type ThreadEntry,
   type UnsentAgentItem,
   describeActor,
+  describeDecision,
+  describeMayBeOn,
+  describeUnplaced,
   isClosedComment,
   isDelegatedActor,
   isProposedRevision,
@@ -25,9 +30,18 @@ import type {
 } from './protocol.js';
 
 /** Who did it: the name, or `claude on behalf of alice: "accept the rest"` (KF D24). */
-function who(actor: EventActor): string {
-  return isDelegatedActor(actor) ? describeActor(actor) : actor.name;
+function who(actor: EventActor, names: ShownNames): string {
+  const name = names.who(actor);
+  return isDelegatedActor(actor) ? describeActor({ ...actor, name }) : name;
 }
+
+/** `accepted by alice`, with the reason as people read it. */
+export const decisionWords = (decision: RevisionDecision, names: ShownNames): string =>
+  describeDecision({
+    ...decision,
+    actor: { ...decision.actor, name: names.who(decision.actor) },
+    ...(decision.reason ? { reason: names.reason(decision.reason) } : {}),
+  });
 
 const STATUS_WORDS: Record<string, string> = {
   resolved: 'resolved it',
@@ -38,62 +52,81 @@ const STATUS_WORDS: Record<string, string> = {
   needs_clarification: 'asked for clarification',
 };
 
-const DECISION_WORDS = {
-  accepted: 'accepted',
-  rejected: 'rejected',
-  closed: 'closed as already in the text',
-} as const;
+/** The name somebody gave the suggestions made together, if they did. */
+function batchWords(batchId: string, names: ShownNames): string {
+  const name = names.of(batchId);
+  return /^Batch \d+/.test(name) ? '' : ` in “${name}”`;
+}
 
-/** What one entry says after who did it. */
-function summaryOf(entry: ThreadEntry): string {
+/** What was decided on `what`: the suggestion by its name, or where that is plain, the change. */
+const decided = (decision: 'accepted' | 'rejected' | 'closed', what: string): string =>
+  decision === 'closed' ? `closed ${what}: already in the text` : `${decision} ${what}`;
+
+/**
+ * What one entry says after who did it. `names`: things by what they are called; without, on a
+ * card that is about them.
+ */
+function summaryOf(
+  entry: ThreadEntry,
+  commentId: string,
+  all: ShownNames,
+  names?: ShownNames,
+): string {
   switch (entry.kind) {
     case 'comment':
       return 'commented';
     case 'reply':
       return 'replied';
+    case 'unplaced':
+      return describeUnplaced(entry, commentId, (id) => all.of(id));
     case 'proposed':
-      return `proposed ${entry.revisionId} in ${entry.batchId}${entry.batchName ? ` (${entry.batchName})` : ''}`;
+      return names
+        ? `suggested a change (${names.of(entry.revisionId)})${batchWords(entry.batchId, names)}`
+        : 'suggested a change';
     case 'decided':
-      return `${DECISION_WORDS[entry.decision]} ${entry.revisionId}`;
+      return decided(entry.decision, names?.of(entry.revisionId) ?? 'the change');
     case 'status':
       if (entry.status === 'superseded') {
         return entry.supersededByCommentId
-          ? `superseded it with ${entry.supersededByCommentId}`
+          ? `superseded it with ${all.of(entry.supersededByCommentId)}`
           : 'superseded it';
       }
       return STATUS_WORDS[entry.status] ?? `marked it ${entry.status}`;
     case 'sent':
-      return `sent it to the agent in ${entry.requestId}`;
+      return 'sent it to the agent';
     case 'answered':
+      if (!names) return 'finished without an answer here';
       // Its note is the summary of the whole change, shown once at the top (KF D52).
-      return `answered ${entry.requestId}${entry.note ? ' (summary at the top)' : ''}`;
+      return `answered it${entry.note ? ' (summary at the top)' : ''}`;
   }
 }
 
-/** The words an entry carries, if any. */
-function textOf(entry: ThreadEntry): string | undefined {
+/** The words an entry carries, if any; an agent's with what it names as people read it. */
+function textOf(entry: ThreadEntry, names: ShownNames): string | undefined {
+  const words = (text: string) => (entry.actor.kind === 'human' ? text : names.in(text));
   switch (entry.kind) {
     case 'comment':
     case 'reply':
-      return entry.body;
+      return words(entry.body);
     case 'proposed':
-      return entry.explanation;
+      return names.reason(words(entry.explanation));
     case 'decided':
     case 'status':
-      return entry.reason;
+      return entry.reason && names.reason(words(entry.reason));
     case 'answered':
     case 'sent':
+    case 'unplaced':
       return undefined;
   }
 }
 
-/** One request's items on one comment, said once: `sent it and 2 replies to the agent in SEND-002`. */
-function sentSummary(requestId: string, comment: boolean, replies: number): string {
+/** One request's items on one comment, said once: `sent it and 2 replies to the agent`. */
+function sentSummary(comment: boolean, replies: number): string {
   const parts = [
     ...(comment ? ['it'] : []),
     ...(replies > 0 ? [replies === 1 ? 'a reply' : `${replies} replies`] : []),
   ];
-  return `sent ${parts.join(' and ')} to the agent in ${requestId}`;
+  return `sent ${parts.join(' and ')} to the agent`;
 }
 
 /**
@@ -107,6 +140,7 @@ export function sidebarThread(
   comment: Comment,
   entries: readonly ThreadEntry[],
   state: Pick<ProjectedState, 'revisions' | 'batches'>,
+  names: ShownNames,
   /** A reply's pictures with their files. */
   attachedTo?: (pictures: readonly CommentPicture[] | undefined) => PictureView[] | undefined,
 ): SidebarThreadEntry[] {
@@ -131,24 +165,27 @@ export function sidebarThread(
       if (already) {
         if (entry.replyId) already.replies += 1;
         else already.comment = true;
-        already.entry.summary = sentSummary(entry.requestId, already.comment, already.replies);
+        already.entry.summary = sentSummary(already.comment, already.replies);
+        already.entry.happened = already.entry.summary;
         already.entry.sends!.push(sent(entry));
         continue;
       }
     }
-    const text = textOf(entry);
+    const text = textOf(entry, names);
     const item: SidebarThreadEntry = {
       entryId: entry.entryId,
       kind: entry.kind,
       at: entry.at,
-      who: who(entry.actor),
-      name: entry.actor.name,
+      who: who(entry.actor, names),
+      name: names.who(entry.actor),
       byAgent: entry.actor.kind !== 'human',
-      summary: summaryOf(entry),
+      summary: summaryOf(entry, comment.commentId, names, names),
+      happened: summaryOf(entry, comment.commentId, names),
       ...(text ? { text } : {}),
     };
     if (entry.kind === 'reply') {
       item.replyId = entry.replyId;
+      if (entry.mayBeOn) item.doubt = describeMayBeOn(entry.mayBeOn, (id) => names.of(id));
       const attached = attachedTo?.(entry.pictures);
       if (attached) item.attached = attached;
     } else if (entry.kind === 'proposed') {
@@ -156,7 +193,7 @@ export function sidebarThread(
       item.revisionId = entry.revisionId;
       item.revisionStatus = revision?.status ?? entry.status;
       item.changes = revision
-        ? changesOf(revision, state.batches.get(revision.batchId))
+        ? changesOf(revision, state.batches.get(revision.batchId), names)
         : entry.changes;
       if (isProposedRevision(revision)) item.canDecide = true;
     } else if (entry.kind === 'decided') {
@@ -167,7 +204,7 @@ export function sidebarThread(
     }
     if (entry.kind === 'sent') {
       const record = { entry: item, comment: !entry.replyId, replies: entry.replyId ? 1 : 0 };
-      item.summary = sentSummary(entry.requestId, record.comment, record.replies);
+      item.summary = item.happened = sentSummary(record.comment, record.replies);
       item.sends = [sent(entry)];
       sentAt.set(entry.requestId, record);
     }
@@ -265,6 +302,7 @@ export function sendStateOf(
  */
 export function sidebarChangeSummaries(
   requests: Iterable<AgentRequestRecord>,
+  names: ShownNames,
 ): SidebarChangeSummary[] {
   return [...requests]
     .flatMap((request) => {
@@ -274,8 +312,8 @@ export function sidebarChangeSummaries(
         {
           requestId: request.requestId,
           at: request.answeredAt,
-          who: request.answeredBy ? who(request.answeredBy) : 'agent',
-          text,
+          who: request.answeredBy ? who(request.answeredBy, names) : 'agent',
+          text: names.in(text),
           commentIds: [...new Set(request.items.map((item) => item.commentId))],
         },
       ];
@@ -286,6 +324,7 @@ export function sidebarChangeSummaries(
 /** Send to Agent's list: each unsent comment and reply, with the documents that list it. */
 export function sidebarUnsentItems(
   unsent: readonly UnsentAgentItem[],
+  names: ShownNames,
   documentsOf: (commentId: string) => string[],
 ): SidebarUnsentItem[] {
   return unsent.map((item) => ({
@@ -293,7 +332,7 @@ export function sidebarUnsentItems(
     ...(item.replyId ? { replyId: item.replyId } : {}),
     kind: item.kind,
     body: item.body,
-    author: item.author.name,
+    author: names.who(item.author),
     at: item.at,
     documents: documentsOf(item.commentId),
     ...(item.pictures ? { attached: item.pictures.length } : {}),

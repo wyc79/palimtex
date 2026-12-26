@@ -22,6 +22,8 @@ import {
   updateReviewSettings,
 } from '@palimtex/core';
 import { createProgram } from '../src/index.js';
+import { asMadeBy01 } from '../../core/test/support/history.js';
+import { full } from '../../core/test/support/numbers.js';
 
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const FIXTURES = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
@@ -141,6 +143,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     // The paper had PalimTeX by itself first; then the folder around it was set up.
     await data(inner, 'init', '--root', 'main.tex');
     await comment(inner, 'Say what kind of writing.');
+    asMadeBy01(inner, 'single');
     await data(
       inner,
       'comments',
@@ -179,11 +182,12 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       ...['versions', 'list'],
     );
     const pdf = sha256(fs.readFileSync(build.pdfPath));
+    const buildId = asMadeBy01(inner, 'single')(build.buildId);
 
     await data(root, 'init', '--root', 'main.tex');
     await comment(root, 'About the paper at the top.');
     const theirs = (await comment(root, 'The second one at the top.')).commentId;
-    expect(theirs).toBe('C002');
+    expect(asMadeBy01(root, 'single')(theirs)).toBe('C002');
 
     // No command starts it by itself, and --check changes nothing.
     await data(root, 'status');
@@ -193,7 +197,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     expect(plan.summary[0]).toBe(
       'papers/harbour/ has a PalimTeX folder of its own, with 1 comment, 1 suggestion, 1 checkpoint, 1 text version and 1 PDF.',
     );
-    expect(plan.summary[1]).toContain('C001 becomes C-mira-003');
+    expect(plan.summary[1]).toMatch(/C001 becomes C-[a-z0-9]{4}-003/);
     expect(filesIn(path.join(inner, 'palimtex'))).toEqual(store);
 
     const result = await data<{
@@ -267,7 +271,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       artifactAvailability: string;
       matchesCurrentSource: boolean;
       build: { artifacts: { pdfRelPath: string } };
-    }>(root, 'pdf', 'info', now[build.buildId] ?? build.buildId);
+    }>(root, 'pdf', 'info', now[buildId] ?? buildId);
     expect(info).toMatchObject({ artifactAvailability: 'available', matchesCurrentSource: true });
     const pdfPath = path.join(root, info.build.artifacts.pdfRelPath);
     expect(sha256(fs.readFileSync(pdfPath))).toBe(pdf);
@@ -308,6 +312,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     const { root, inner } = twoPapers();
     await data(inner, 'init', '--root', 'main.tex');
     await comment(inner, 'Say what kind of writing.');
+    asMadeBy01(inner, 'single');
     await data(root, 'init', '--root', 'main.tex');
     const history = path.join(inner, 'palimtex', 'history', 'events.jsonl');
     fs.truncateSync(history, fs.statSync(history).size - 30);
@@ -368,6 +373,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     const { root, inner } = twoPapers();
     await data(inner, 'init', '--root', 'main.tex');
     await comment(inner, 'Say what kind of writing.');
+    asMadeBy01(inner, 'single');
     await data(root, 'init', '--root', 'main.tex');
     const check = await data<{ changes: Array<{ kind: string; detail: string }> }>(
       root,
@@ -421,16 +427,18 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       );
       await at(-60, inner, 'init');
       await at(-59, inner, 'revisions', 'propose', '--file', proposal);
-      await at(-58, inner, ...add, '--body', 'Is this the title?');
-      await at(-57, inner, 'comments', 'resolve', 'C001');
+      const asked = (await at(-58, inner, ...add, '--body', 'Is this the title?')) as Listed;
+      await at(-57, inner, 'comments', 'resolve', asked.commentId);
       // Found in the text already, taken out again, and the comment reopened: a day ahead.
       fs.writeFileSync(conclusion, text.replace(before, after));
       await at(DAY - 50, inner, 'status');
       fs.writeFileSync(conclusion, text);
       await at(DAY - 49, inner, 'status');
-      await at(DAY - 48, inner, 'comments', 'reopen', 'C001');
+      await at(DAY - 48, inner, 'comments', 'reopen', asked.commentId);
+      asMadeBy01(inner, 'single');
       await at(-30, root, 'init');
       await at(-29, root, ...add, '--body', 'Top');
+      asMadeBy01(root, 'single');
       await at(-20, root, 'consolidate');
       const { comments, revisions } = readCurrentState(root);
       const comment = [...comments.values()].find(({ mergedFrom }) => mergedFrom)!.commentId;
@@ -446,10 +454,12 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       const { root, inner } = twoPapers();
       await at(-60, inner, 'init');
       await at(-59, inner, ...add, '--body', 'Inner');
+      asMadeBy01(inner, 'single');
       await at(-58, root, 'init');
-      await at(-57, root, ...add, '--body', 'Top');
-      await at(DAY - 56, root, 'comments', 'resolve', 'C001');
-      await at(DAY - 55, root, 'comments', 'reopen', 'C001');
+      const { commentId } = (await at(-57, root, ...add, '--body', 'Top')) as Listed;
+      await at(DAY - 56, root, 'comments', 'resolve', commentId);
+      await at(DAY - 55, root, 'comments', 'reopen', commentId);
+      asMadeBy01(root, 'single');
       await at(-20, root, 'consolidate');
       expect(await statusOf(root, '.:C001')).toBe('reopened');
       await at(0, root, 'comments', 'resolve', '.:C001');
@@ -457,7 +467,10 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     });
   });
 
-  /** Both papers with one of each thing of their own (a comment, a round, a PDF …), merged. */
+  /**
+   * Both papers with one of each thing of their own (a comment, a round, a PDF …), as 0.1 numbered
+   * them, merged.
+   */
   async function mergedPapers(folder = INNER) {
     const { root, inner } = twoPapers(folder);
     // One after the other: a command in the inner folder is the outer project's once there is one.
@@ -468,6 +481,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       initProject(dir, { rootTex: 'main.tex' });
       await data(dir, 'round', 'start', '--name', `Round of the ${whose} paper`);
       await comment(dir, `About the ${whose} paper.`);
+      asMadeBy01(dir, 'single');
       const file = path.join(root, `${whose}.json`);
       const { proposal } = suggesting(`For the ${whose} paper`, whose);
       fs.writeFileSync(file, JSON.stringify(proposal));
@@ -485,6 +499,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       publishStandIn(dir, whose);
       startSession(dir, { kind: 'agent', name: 'claude' }, { name: `${whose}-paper` });
       requestAgent(dir, { kind: 'human', name: 'mira' }, { items: [{ commentId: 'C001' }] });
+      asMadeBy01(dir, 'single');
     }
     // Written before the merge, about the harbour paper's comment and suggestion.
     const { proposal } = suggesting('Written before the merge', 'later', 'Across all');
@@ -809,7 +824,8 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     const text = fs.readFileSync(path.join(root, INTRO), 'utf8');
     const accept = await palimtex(
       root,
-      ...['revisions', 'accept', 'REV-001', '--actor-kind', 'agent', '--author', 'claude'],
+      ...['revisions', 'accept', full(root, 'REV-001'), '--actor-kind', 'agent'],
+      ...['--author', 'claude'],
       ...['--on-behalf-of', 'mira', '--instruction', 'accept it'],
     );
     expect(accept.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');

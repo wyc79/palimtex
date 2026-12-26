@@ -19,6 +19,7 @@ import {
 import { rememberTold } from '../src/pdf/cleanup-checks.js';
 import { readHeld } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
+import { nth } from './support/numbers.js';
 import {
   DAY,
   HOUR,
@@ -258,7 +259,7 @@ describe('stopped before any single change to the disk, the next cleanup ends as
         cleanUp,
         recovered ? () => void recoverPdfPublications(dir, SYSTEM) : undefined,
       );
-      expect(seen(dir).kept).toEqual([`${old} retained`, 'BLD-000002 retained']);
+      expect(seen(dir).kept).toEqual([`${old} retained`, `${nth(dir, 'BLD-000002')} retained`]);
     },
     120_000,
   );
@@ -343,7 +344,7 @@ describe('a folder of what is held cannot be listed for a moment', () => {
     const after = cleanupPdfArchive(dir, SYSTEM, { now: at(30) });
     expect(after.cameBack).toMatchObject({ buildIds: [old] });
     expect(after).not.toHaveProperty('notChecked');
-    expect(seen(dir).kept).toEqual([`${old} retained`, 'BLD-000002 retained']);
+    expect(seen(dir).kept).toEqual([`${old} retained`, `${nth(dir, 'BLD-000002')} retained`]);
     // And the rest goes then.
     expect(after.deletedForGood).toMatchObject({ pdfs: 0 });
     expect(readHeld(dir).bundles).toEqual([]);

@@ -776,7 +776,7 @@ export function captureSession(
   const replaces = [...new Set(opts.replaces ?? [])];
   /** Its own suggestions on the same words, but those it replaces and this session's earlier ones. */
   const refuseWaiting = (state: ProjectedState) => {
-    assertMayReplace(state, actor, replaces);
+    assertMayReplace(absRoot, state, actor, replaces);
     const captured = state.sessions.get(sessionId)?.capturedBatchIds ?? [];
     const earlier = captured.flatMap((id) => state.batches.get(id)?.revisionIds ?? []);
     const changes = [...opsByFile.values()].map((sourceOps) => ({ sourceOps }));
@@ -884,7 +884,7 @@ export function captureSession(
       opsByFile,
       textAt,
       () => Object.keys(baseline.textSnapshots),
-      formatGroupOf(ownWaitingIn(state, actor, roundId, replaces)),
+      formatGroupOf(ownWaitingIn(absRoot, state, actor, roundId, replaces)),
     );
     const setting = [...(apart?.files.values() ?? [])];
     const isOfFormat =

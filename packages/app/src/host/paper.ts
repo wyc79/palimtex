@@ -20,6 +20,7 @@ import {
   isActiveRevision,
   isActionableComment,
   listCheckpoints,
+  listKeptTexts,
   listDailyTextVersions,
   localDateKey,
   parseBibtexEntries,
@@ -315,13 +316,25 @@ function versionsOf(projectRoot: string, rootTex: string): PaperVersionDto[] {
   if (!hasProjectConfig(projectRoot)) return [];
   try {
     const today = localDateKey(new Date());
+    const checkpoints = listCheckpoints(projectRoot, { rootTex });
+    // Whose, where it was kept on another computer: “typed here” in its name is there.
+    const others = new Map(
+      checkpoints.some(({ keptFile }) => keptFile)
+        ? listKeptTexts(projectRoot).flatMap(({ id, by, isElsewhere }) =>
+            isElsewhere ? [[id, by ?? 'another computer'] as const] : [],
+          )
+        : [],
+    );
     return [
-      ...listCheckpoints(projectRoot, { rootTex }).map((checkpoint): PaperVersionDto => ({
+      ...checkpoints.map((checkpoint): PaperVersionDto => ({
         kind: 'checkpoint',
         against: checkpoint.checkpointId,
         name: checkpoint.name,
         savedAt: checkpoint.createdAt,
         ...(checkpoint.keptFile ? { isKeptText: true } : {}),
+        ...(others.has(checkpoint.checkpointId)
+          ? { keptBy: others.get(checkpoint.checkpointId)! }
+          : {}),
       })),
       ...listDailyTextVersions(projectRoot, rootTex)
         .filter((version) => version.date !== today)

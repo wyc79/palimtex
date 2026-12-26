@@ -227,6 +227,16 @@
       );
 
       scenario(
+        'names v5: a mark on the page is called by who made it and its number, on it and when pointed at',
+        () => {
+          const pins = [...document.querySelectorAll('.ptx-pdf-viewport [data-pin-id]')];
+          const said = pins.map((el) => `${el.textContent} ${el.title}`).join(' | ');
+          check(said.includes('reviewer · 1') && said.includes('Agent · 1'), said);
+          checkNoNumbers(document.body, 'PDF View');
+        },
+      );
+
+      scenario(
         '#14 v1: a sidebar card click (scroll to its id) shows and pulses its box on the page',
         async () => {
           viewport.scrollTop = viewport.scrollHeight;

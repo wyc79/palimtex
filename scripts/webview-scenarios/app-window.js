@@ -9,6 +9,7 @@
  * the menu what a view leaves.
  */
 const { clickAt, pressKey, wait } = window;
+const asSent = window.asTheHostSends();
 
 const FOLDER = '/invented/station-paper';
 const isMac = /Mac/.test(navigator.platform);
@@ -87,7 +88,10 @@ const OPENS = {
 };
 
 function hostOn(port) {
-  const tell = (m, p) => port.postMessage({ k: 'ntf', m, p });
+  const tell = (m, p) => {
+    const sent = m === 'webview.post' ? { ...p, message: asSent(p.message) } : p;
+    port.postMessage({ k: 'ntf', m, p: sent });
+  };
   const versions = {};
   /** The files with something typed in them that is not saved, by path. */
   const unsaved = new Map();

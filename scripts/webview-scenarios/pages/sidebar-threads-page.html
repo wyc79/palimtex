@@ -74,7 +74,7 @@
             sendState: 'waiting',
             lastRequestId: 'SEND-001',
             thread: [
-              entry('E1', { kind: 'sent', summary: 'sent it to the agent in SEND-001' }),
+              entry('E1', { kind: 'sent', summary: 'sent it to the agent' }),
               entry('E2', {
                 kind: 'reply',
                 who: 'review-agent',
@@ -88,7 +88,7 @@
                 who: 'review-agent',
                 name: 'review-agent',
                 byAgent: true,
-                summary: 'proposed REV-001 in BATCH-001 (Wording)',
+                summary: 'suggested a change (review-agent · 1) in “Wording”',
                 text: 'Shorter',
                 changes: [{ relPath: FINDINGS, removed: 'second', inserted: 'new' }],
                 revisionId: 'REV-001',

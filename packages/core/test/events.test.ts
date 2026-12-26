@@ -10,7 +10,6 @@ import {
   LockError,
   MACHINE_DIR_ENV,
   type EventActor,
-  type HistoryMode,
   type PalimtexEvent,
   canonicalJson,
   createComment,
@@ -19,14 +18,23 @@ import {
   pdfBuildStreamKey,
   projectState,
   readEvents,
-  sanitizeActorSlug,
   thisProgram,
   transact,
   verifyChain,
   verifyProject,
 } from '@palimtex/core';
 import { mendHistoryFile, putAsideFromHistory } from '../src/events/history-files.js';
-import { MINUTE, person, writesWith } from './support/history.js';
+import { idNamePartOf } from '../src/events/ids.js';
+import {
+  MINUTE,
+  nextIdAs01,
+  ownFile,
+  person,
+  slugOf,
+  writeAs01,
+  writesWith,
+} from './support/history.js';
+import { plain } from './support/numbers.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
@@ -60,24 +68,27 @@ describe('event log, locking, and state projector', () => {
   it('appends events, verifies hash chain, and projects round state', () => {
     const root = makeTempProject();
     const actor = { kind: 'human' as const, name: 'alice' };
+    let roundId = '';
 
     const batch1 = transact(root, actor, (state) => {
-      const roundId = nextId(state, 'round');
-      expect(roundId).toBe('R001');
-      expect(nextId(state, 'comment')).toBe('C001');
-      expect(nextId(state, 'revision')).toBe('REV-001');
-      expect(nextId(state, 'batch')).toBe('BATCH-001');
-      expect(nextId(state, 'anchor')).toBe('ANC-0001');
-      expect(nextId(state, 'session')).toBe('SES-001');
+      roundId = nextId(state, 'round');
+      expect(roundId).toMatch(/^R-[a-z0-9]{4}-001$/);
+      const next = (kind: Parameters<typeof nextId>[1]) => plain(nextId(state, kind));
+      // Comments and suggestions are counted together.
+      expect([next('comment'), next('revision')]).toEqual(['C001', 'REV-002']);
+      expect(next('batch')).toBe('BATCH-001');
+      expect(next('anchor')).toBe('ANC-0001');
+      expect(next('session')).toBe('SES-001');
       return [
         { type: 'project.initialized', payload: { rootTex: 'main.tex' } },
         { type: 'round.started', payload: { roundId, name: 'Initial review' } },
       ];
     });
     expect(batch1).toHaveLength(2);
-    expect(batch1[0]?.seq).toBe(1);
-    expect(batch1[0]?.eventId).toBe('EVT-000001');
-    expect(batch1[1]?.seq).toBe(2);
+    // After the entry that says whose file it is.
+    expect(batch1[0]?.seq).toBe(2);
+    expect(batch1[0]?.eventId).toMatch(/^EVT-w-[a-z0-9]{4}-000002$/);
+    expect(batch1[1]?.seq).toBe(3);
 
     transact(root, actor, (state) => [
       { type: 'round.completed', payload: { roundId: state.activeRoundId, gitCommit: 'abc123' } },
@@ -88,25 +99,25 @@ describe('event log, locking, and state projector', () => {
     const log = readEvents(root);
     const { events, truncatedTail } = log;
     expect(truncatedTail).toBe(false);
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(5);
     expect(verifyChain(log)).toEqual({ ok: true });
 
     const state = projectState(events);
     expect(state.initialized).toBe(true);
     expect(state.rootTex).toBe('main.tex');
     expect(state.activeRoundId).toBeUndefined();
-    expect(state.rounds.get('R001')).toMatchObject({
-      roundId: 'R001',
+    expect(state.rounds.get(roundId)).toMatchObject({
+      roundId,
       status: 'completed',
       gitCommit: 'abc123',
     });
 
     // Tamper detection
-    const tampered = events.map((e, idx) =>
-      idx === 1 ? { ...e, payload: { ...e.payload, name: 'tampered' } } : e,
+    const tampered = log.files[0]!.entries.map((e, idx) =>
+      idx === 2 ? { ...e, payload: { ...e.payload, name: 'tampered' } } : e,
     );
     const files = [{ name: 'events.jsonl', entries: tampered }];
-    expect(verifyChain({ files })).toEqual({ ok: false, badSeq: 2 });
+    expect(verifyChain({ files })).toEqual({ ok: false, badSeq: 3 });
   });
 
   it('replays schema-1 events with empty version-aware history state', () => {
@@ -200,28 +211,28 @@ describe('event log, locking, and state projector', () => {
     const aborted = publish('main.tex', 'proposed', true);
     const proposed = publish('main.tex', 'proposed');
     const supplement = publish('supplement.tex', 'canonical');
-    expect(canonical[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000001' });
-    expect(aborted[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000002' });
-    expect(proposed[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000003' });
-    expect(supplement[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000004' });
+    const ids = [canonical, aborted, proposed, supplement].map(
+      ([event]) => (event!.payload.reservation as { buildId: string }).buildId,
+    ) as [string, string, string, string];
+    expect(ids.map(plain)).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000003', 'BLD-000004']);
 
     const state = projectState(readEvents(root).events);
     expect(state.counters.build).toBe(4);
     expect(state.pdfBuilds.size).toBe(3);
-    expect(state.pdfBuildReservations.get('BLD-000002')).toMatchObject({
+    expect(state.pdfBuildReservations.get(ids[1])).toMatchObject({
       status: 'aborted',
       abortReason: 'simulated failure',
     });
     expect(state.pdfBuildStreams.get(pdfBuildStreamKey('main.tex', 'canonical'))).toMatchObject({
-      latestBuildId: 'BLD-000001',
+      latestBuildId: ids[0],
     });
     expect(state.pdfBuildStreams.get(pdfBuildStreamKey('main.tex', 'proposed'))).toMatchObject({
-      latestBuildId: 'BLD-000003',
+      latestBuildId: ids[2],
     });
     expect(
       state.pdfBuildStreams.get(pdfBuildStreamKey('supplement.tex', 'canonical')),
-    ).toMatchObject({ latestBuildId: 'BLD-000004' });
-    expect(state.pdfBuilds.get('BLD-000001')).toMatchObject({
+    ).toMatchObject({ latestBuildId: ids[3] });
+    expect(state.pdfBuilds.get(ids[0])).toMatchObject({
       rootTex: 'main.tex',
       buildType: 'canonical',
       pinned: false,
@@ -231,12 +242,6 @@ describe('event log, locking, and state projector', () => {
 
   it('does not downgrade a terminal build reservation when per-user streams merge out of order', () => {
     const root = makeTempProject();
-    const configPath = path.join(root, 'palimtex', 'config.json');
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
-    fs.writeFileSync(
-      configPath,
-      `${JSON.stringify({ ...config, historyMode: 'per-user' }, null, 2)}\n`,
-    );
     const at = '2026-11-30T20:00:00.000Z';
     const buildId = 'BLD-000001';
     const streamKey = pdfBuildStreamKey('main.tex', 'canonical');
@@ -263,12 +268,18 @@ describe('event log, locking, and state projector', () => {
       pinned: false,
     };
 
-    transact(root, { kind: 'human', name: 'z' }, () => [
-      { type: 'pdf.build_reserved', payload: { reservation }, at },
-    ]);
-    transact(root, { kind: 'agent', name: 'a' }, () => [
-      { type: 'pdf.build_published', payload: { build }, at },
-    ]);
+    const [z, a]: EventActor[] = [
+      { kind: 'human', name: 'z' },
+      { kind: 'agent', name: 'a' },
+    ];
+    const reserved = [{ type: 'pdf.build_reserved', payload: { reservation }, at }];
+    writeAs01(root, z!, () => reserved, 'per-user');
+    writeAs01(
+      root,
+      a!,
+      () => [{ type: 'pdf.build_published', payload: { build }, at }],
+      'per-user',
+    );
 
     const events = readEvents(root).events;
     expect(events.map((event) => event.type)).toEqual([
@@ -281,9 +292,8 @@ describe('event log, locking, and state projector', () => {
   it('tolerates a truncated final line without newline and rejects mid-file corruption', () => {
     const root = makeTempProject();
     const actor = { kind: 'system' as const, name: 'test' };
-    transact(root, actor, () => [
-      { type: 'project.initialized', payload: { rootTex: 'main.tex' } },
-    ]);
+    const setUp = { type: 'project.initialized', payload: { rootTex: 'main.tex' } };
+    writeAs01(root, actor, () => [setUp], 'single');
 
     const eventsPath = path.join(root, 'palimtex', 'history', 'events.jsonl');
     fs.appendFileSync(eventsPath, '{"schemaVersion":1,"seq":2,"trun');
@@ -367,8 +377,10 @@ describe('event log, locking, and state projector', () => {
     const log = readEvents(root);
     const { events, truncatedTail } = log;
     expect(truncatedTail).toBe(false);
-    expect(events).toHaveLength(100);
-    expect(events.map((e) => e.seq)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
+    // One computer, so one file, whichever program wrote.
+    expect(events).toHaveLength(101);
+    expect(events.map((e) => e.seq)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
+    expect(new Set(events.map((e) => e.streamId)).size).toBe(1);
     expect(verifyChain(log)).toEqual({ ok: true });
   }, 15_000);
 
@@ -387,7 +399,7 @@ describe('event log, locking, and state projector', () => {
     });
 
     const { events } = readEvents(root);
-    expect(events).toHaveLength(2000);
+    expect(events).toHaveLength(2001);
 
     // Warmup + timed replay
     projectState(events);
@@ -399,66 +411,43 @@ describe('event log, locking, and state projector', () => {
     expect(elapsed).toBeLessThan(50);
   });
 
-  it('writes conflict-free per-user streams + Markdown diff logs and deduplicates cloud-sync copies', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-peruser-'));
-    tempDirs.push(dir);
-    fs.writeFileSync(
-      path.join(dir, 'main.tex'),
-      '\\documentclass{article}\n\\begin{document}\nFirst sentence here. Second sentence here.\n\\end{document}\n',
-      'utf8',
-    );
-    initProject(dir, { historyMode: 'per-user' });
+  it('two computers write a file each, whoever acts there, and a sync client’s copy counts once', () => {
+    const dir = makeTempProject();
+    const text =
+      '\\documentclass{article}\n\\begin{document}\nFirst sentence here.\n\\end{document}\n';
+    fs.writeFileSync(path.join(dir, 'main.tex'), text, 'utf8');
+    const say = (actor: EventActor, body: string) =>
+      createComment(dir, actor, {
+        body,
+        anchor: { relPath: 'main.tex', from: text.indexOf('First'), to: text.indexOf(' here') },
+      }).commentId;
+    const [alice, bob, claude]: EventActor[] = [
+      person('Alice'),
+      person('Bob'),
+      { kind: 'agent', name: 'claude' },
+    ];
+    const here = [say(alice!, 'Clarify it.'), say(claude!, 'I can.'), say(person('Al'), 'Do.')];
+    const machineDir = process.env[MACHINE_DIR_ENV]!;
+    process.env[MACHINE_DIR_ENV] = path.join(dir, 'the other computer');
+    const there = say(bob!, 'Expand it.');
+    process.env[MACHINE_DIR_ENV] = machineDir;
 
-    const text = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
-    const cAlice = createComment(
-      dir,
-      { kind: 'human', name: 'Alice' },
-      {
-        body: 'Clarify first sentence.',
-        anchor: {
-          relPath: 'main.tex',
-          from: text.indexOf('First'),
-          to: text.indexOf('First') + 'First sentence'.length,
-        },
-      },
-    );
-    const cBob = createComment(
-      dir,
-      { kind: 'human', name: 'Bob' },
-      {
-        body: 'Expand second sentence.',
-        anchor: {
-          relPath: 'main.tex',
-          from: text.indexOf('Second'),
-          to: text.indexOf('Second') + 'Second sentence'.length,
-        },
-      },
-    );
+    expect(new Set(here.map(idNamePartOf)).size).toBe(1);
+    expect(idNamePartOf(there)).not.toBe(idNamePartOf(here[0]!));
+    expect([...here, there].map(plain)).toEqual(['C001', 'C002', 'C003', 'C001']);
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    const files = fs.readdirSync(users).sort();
+    expect(files).toEqual([here[0]!, there].map((id) => `w-${idNamePartOf(id)}.jsonl`).sort());
+    expect(fs.existsSync(path.join(users, '..', 'events.jsonl'))).toBe(false);
 
-    expect(cAlice.commentId).toMatch(/^C-alice-/);
-    expect(cBob.commentId).toMatch(/^C-bob-/);
-
-    const aliceJsonl = path.join(dir, 'palimtex', 'history', 'users', 'human-alice.jsonl');
-    const aliceDiff = path.join(dir, 'palimtex', 'history', 'users', 'human-alice.diff.md');
-    const bobJsonl = path.join(dir, 'palimtex', 'history', 'users', 'human-bob.jsonl');
-    expect(fs.existsSync(aliceJsonl)).toBe(true);
-    expect(fs.existsSync(bobJsonl)).toBe(true);
-    expect(fs.existsSync(aliceDiff)).toBe(true);
-    expect(fs.readFileSync(aliceDiff, 'utf8')).toContain('Clarify first sentence.');
-
-    // Simulate a Google Drive / Box conflict copy of Alice's stream file
     fs.copyFileSync(
-      aliceJsonl,
-      path.join(dir, 'palimtex', 'history', 'users', 'human-alice (1).jsonl'),
+      path.join(users, files[0]!),
+      path.join(users, files[0]!.replace('.jsonl', ' (1).jsonl')),
     );
-
     const log = readEvents(dir);
-    const { events, truncatedTail } = log;
-    expect(truncatedTail).toBe(false);
-    expect(events).toHaveLength(2);
+    expect(log.truncatedTail).toBe(false);
     expect(verifyChain(log)).toEqual({ ok: true });
-    const projected = projectState(events);
-    expect(projected.comments.size).toBe(2);
+    expect(projectState(log.events).comments.size).toBe(4);
   });
 });
 
@@ -470,8 +459,9 @@ describe('the order of a history kept in several files, when a clock was wrong',
     EventActor,
   ];
 
-  const writes = writesWith((root, actor, work) =>
-    transact(root, actor, work, { historyMode: 'per-user' }),
+  const writes = writesWith(
+    (root, actor, work) => writeAs01(root, actor, work, 'per-user', true),
+    nextIdAs01,
   );
 
   /** The order by each entry's time alone, as versions before this one read. */
@@ -628,7 +618,7 @@ describe('the order of a history kept in several files, when a clock was wrong',
           expect(notShown(events)).toEqual([]);
           expect(verifyChain(log)).toEqual({ ok: true });
           // Each file's entries are in the order they were written.
-          for (const streamId of [ann, ben, cara].map(sanitizeActorSlug)) {
+          for (const streamId of [ann, ben, cara].map(slugOf)) {
             const numbers = events.filter((e) => e.streamId === streamId).map(({ seq }) => seq);
             expect(numbers).toEqual(numbers.map((_seq, index) => index + 1));
           }
@@ -754,24 +744,22 @@ describe('whose lock it is, and whether that program has ended', () => {
 
 describe('a history file cut short: its whole lines are read, and the next entry gets its own', () => {
   const WRITER = { kind: 'human', name: 'ann' } as const;
-  const MODES = ['single', 'per-user'] as const;
-  function paper(mode: HistoryMode): { root: string; file: string } {
-    const root = makeTempProject();
-    initProject(root, { historyMode: mode });
-    const history = path.join(root, 'palimtex', 'history');
-    return {
-      root,
-      file: path.join(history, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl'),
-    };
-  }
   const write = (root: string, name: string) =>
     transact(root, WRITER, () => [{ type: 'round.started', payload: { roundId: name } }]);
+  /** A paper with these entries, and the file they are in. */
+  function paper(...names: string[]): { root: string; file: string } {
+    const root = makeTempProject();
+    for (const name of names) write(root, name);
+    return { root, file: ownFile(root) };
+  }
+  /** The names read, without the entries that say whose a file is. */
+  const namesIn = (root: string) =>
+    readEvents(root).events.flatMap(({ payload }) => (payload.roundId as string | undefined) ?? []);
   const namesRead = (root: string) => {
     const log = readEvents(root);
-    const { events, truncatedTail } = log;
     expect(verifyChain(log)).toEqual({ ok: true });
-    expect(truncatedTail).toBe(false);
-    return events.map(({ payload }) => payload.roundId);
+    expect(log.truncatedTail).toBe(false);
+    return namesIn(root);
   };
   /** Cut to `length` bytes, by a program stopped a while ago. */
   const cutTo = (file: string, bytes: Buffer, length: number) => {
@@ -785,81 +773,99 @@ describe('a history file cut short: its whole lines are read, and the next entry
       : [];
   };
 
-  for (const mode of MODES) {
-    it(`at every byte of the last line, then written to, then read (${mode})`, () => {
-      const { root, file } = paper(mode);
-      for (const name of ['R1', 'R2', 'R3']) write(root, name);
+  // Every fourth byte in each: all of them in one test take half a minute on a busy computer.
+  it.each([0, 1, 2, 3])(
+    'at byte %i of the last line and every fourth after, then written to, then read',
+    (first) => {
+      const { root, file } = paper('R1', 'R2', 'R3');
+      const users = path.dirname(file);
+      const state = path.join(root, 'palimtex', 'state');
+      const kept = path.join(root, 'kept');
+      fs.cpSync(state, kept, { recursive: true });
+      const note = path.join(process.env[MACHINE_DIR_ENV]!, 'writers');
+      fs.cpSync(note, path.join(root, 'kept note'), { recursive: true });
       const bytes = fs.readFileSync(file);
       const last = bytes.lastIndexOf(0x0a, bytes.length - 2) + 1;
-      for (let length = last; length < bytes.length; length += 1) {
-        fs.rmSync(path.join(root, 'palimtex', 'state', 'unfinished-history'), {
-          recursive: true,
-          force: true,
-        });
+      for (let length = last + first; length < bytes.length; length += 4) {
+        for (const [from, to] of [
+          [kept, state],
+          [path.join(root, 'kept note'), note],
+        ] as const) {
+          fs.rmSync(to, { recursive: true, force: true });
+          fs.cpSync(from, to, { recursive: true });
+        }
+        for (const name of fs.readdirSync(users)) fs.rmSync(path.join(users, name));
         cutTo(file, bytes, length);
         // Read as it is, without what is unfinished; whole but for its line end, it counts.
         const whole = length === bytes.length - 1 ? ['R1', 'R2', 'R3'] : ['R1', 'R2'];
-        expect(readEvents(root).events.map(({ payload }) => payload.roundId)).toEqual(whole);
+        expect(namesIn(root)).toEqual(whole);
         write(root, 'R4');
         expect(namesRead(root), `cut at ${length - last}`).toEqual([...whole, 'R4']);
+        // The file goes on only where it was left; without its last entry, another one is started.
+        expect(fs.readdirSync(users)).toHaveLength(length === bytes.length - 1 ? 1 : 2);
         // As every version reads it: one whole entry on each line.
         const lines = fs.readFileSync(file, 'utf8').split('\n');
         expect(lines.pop()).toBe('');
         for (const line of lines) expect(JSON.parse(line)).toHaveProperty('seq');
         // The unfinished bytes are kept.
-        const kept = keptFiles(root);
-        expect(kept).toHaveLength(length === last ? 0 : 1);
-        if (length > last) expect(kept[0]!.equals(bytes.subarray(0, length))).toBe(true);
+        const aside = keptFiles(root);
+        expect(aside).toHaveLength(length === last ? 0 : 1);
+        if (length > last) expect(aside[0]!.equals(bytes.subarray(0, length))).toBe(true);
       }
-    });
-  }
+    },
+  );
 
   it('whole entries before a cut are always read back, whatever is written and cut after', () => {
     const step = fc.oneof(
       fc.record({ write: fc.integer({ min: 1, max: 3 }) }),
-      fc.record({ cutOff: fc.integer({ min: 1, max: 900 }) }),
+      fc.record({ cutOff: fc.integer({ min: 1, max: 2500 }) }),
     );
     fc.assert(
-      fc.property(
-        fc.constantFrom(...MODES),
-        fc.array(step, { minLength: 2, maxLength: 8 }),
-        (mode, steps) => {
-          const { root, file } = paper(mode);
-          let count = 0;
-          let expected: string[] = [];
-          for (const each of steps) {
-            if ('write' in each) {
-              for (let n = 0; n < each.write; n += 1) {
-                const name = `R${(count += 1)} ü ${'x'.repeat(count % 7)}`;
-                write(root, name);
-                expected.push(name);
-              }
-              expect(namesRead(root)).toEqual(expected);
-            } else if (fs.existsSync(file)) {
-              const bytes = fs.readFileSync(file);
-              const length = Math.max(0, bytes.length - each.cutOff);
-              cutTo(file, bytes, length);
-              const left = bytes.subarray(0, length);
-              const ends = left.filter((byte) => byte === 0x0a).length;
-              // Only its line end is gone: that one is whole as well.
-              const alsoWhole = length > 0 && left.at(-1) !== 0x0a && bytes[length] === 0x0a;
-              expected = expected.slice(0, ends + (alsoWhole ? 1 : 0));
-              expect(readEvents(root).events.map(({ payload }) => payload.roundId)).toEqual(
-                expected,
-              );
+      fc.property(fc.array(step, { minLength: 2, maxLength: 8 }), (steps) => {
+        const { root } = paper('R0');
+        const users = path.join(root, 'palimtex', 'history', 'users');
+        let count = 0;
+        let expected = ['R0'];
+        /** The file written last, and the names in it. */
+        const written = () => {
+          const { streamId } = readEvents(root).events.at(-1)!;
+          const file = path.join(users, `${streamId}.jsonl`);
+          const { entries } = readEvents(root).files.find(
+            ({ name }) => name === `users/${streamId}.jsonl`,
+          )!;
+          return { file, names: entries.map(({ payload }) => payload.roundId) };
+        };
+        for (const each of steps) {
+          if ('write' in each) {
+            for (let n = 0; n < each.write; n += 1) {
+              const name = `R${(count += 1)} ü ${'x'.repeat(count % 7)}`;
+              write(root, name);
+              expected.push(name);
             }
+            expect(namesRead(root)).toEqual(expected);
+          } else if (expected.length > 0 && !readEvents(root).truncatedTail) {
+            const { file, names } = written();
+            const bytes = fs.readFileSync(file);
+            const length = Math.max(0, bytes.length - each.cutOff);
+            cutTo(file, bytes, length);
+            const left = bytes.subarray(0, length);
+            const ends = left.filter((byte) => byte === 0x0a).length;
+            // Only its line end is gone: that one is whole as well.
+            const alsoWhole = length > 0 && left.at(-1) !== 0x0a && bytes[length] === 0x0a;
+            const gone = names.slice(ends + (alsoWhole ? 1 : 0));
+            expected = expected.filter((name) => !gone.includes(name));
+            expect(namesIn(root)).toEqual(expected);
           }
-          write(root, 'the last');
-          expect(namesRead(root)).toEqual([...expected, 'the last']);
-        },
-      ),
+        }
+        write(root, 'the last');
+        expect(namesRead(root)).toEqual([...expected, 'the last']);
+      }),
       { numRuns: 40, endOnFailure: true },
     );
   });
 
   it('its end still on its way into the same file: waited for, and nothing of it is lost', async () => {
-    const { root, file } = paper('single');
-    for (const name of ['R1', 'R2', 'R3', 'R4']) write(root, name);
+    const { root, file } = paper('R1', 'R2', 'R3', 'R4');
     const bytes = fs.readFileSync(file);
     const half = bytes.length - 330;
     fs.writeFileSync(file, bytes.subarray(0, half));
@@ -884,8 +890,7 @@ describe('a history file cut short: its whole lines are read, and the next entry
   });
 
   it('its end arriving after all, later than anybody waits: it goes into the kept file', () => {
-    const { root, file } = paper('single');
-    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const { root, file } = paper('R1', 'R2', 'R3');
     const bytes = fs.readFileSync(file);
     cutTo(file, bytes, bytes.length - 40);
     const fd = fs.openSync(file, 'r+');
@@ -897,40 +902,36 @@ describe('a history file cut short: its whole lines are read, and the next entry
   });
 
   it('what was put aside is told, by the write that did it too, until nothing of it is missing', () => {
-    for (const mode of MODES) {
-      const { root, file } = paper(mode);
-      for (const name of ['R1', 'R2', 'R3']) write(root, name);
-      const bytes = fs.readFileSync(file);
-      const told = () =>
-        verifyProject(root).findings.filter(({ code }) => code === 'TRUNCATED_EVENT_TAIL');
-      const before = putAsideFromHistory(root);
-      expect([before, told()]).toEqual([undefined, []]);
-      // Only its line end was missing: the entry is in the history, and nothing is.
-      cutTo(file, bytes, bytes.length - 1);
-      write(root, 'R4');
-      expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
+    const { root, file } = paper('R1', 'R2', 'R3');
+    const bytes = fs.readFileSync(file);
+    const told = () =>
+      verifyProject(root).findings.filter(({ code }) => code === 'TRUNCATED_EVENT_TAIL');
+    const before = putAsideFromHistory(root);
+    expect([before, told()]).toEqual([undefined, []]);
+    // Only its line end was missing: the entry is in the history, and nothing is.
+    cutTo(file, bytes, bytes.length - 1);
+    write(root, 'R4');
+    expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
 
-      const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
-      const earlier = fs.readdirSync(folder);
-      const whole = fs.readFileSync(file);
-      cutTo(file, whole, whole.length - 40);
-      write(root, 'R5');
-      const kept = fs.readdirSync(folder).find((name) => !earlier.includes(name))!;
-      const said = putAsideFromHistory(root)!;
-      expect(said).toContain(`palimtex/state/unfinished-history/${kept}`);
-      expect(said).toMatch(/^The last entry of the paper’s history was not whole/);
-      expect(told()).toMatchObject([{ severity: 'warning', message: said }]);
-      // Its rest arrives where it was put: its entry is still not in the history.
-      fs.writeFileSync(path.join(folder, kept), whole);
-      expect(putAsideFromHistory(root)).toBe(said);
-      fs.rmSync(path.join(folder, kept));
-      expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
-    }
+    const folder = path.join(root, 'palimtex', 'state', 'unfinished-history');
+    const earlier = fs.readdirSync(folder);
+    const whole = fs.readFileSync(file);
+    cutTo(file, whole, whole.length - 40);
+    write(root, 'R5');
+    const kept = fs.readdirSync(folder).find((name) => !earlier.includes(name))!;
+    const said = putAsideFromHistory(root)!;
+    expect(said).toContain(`palimtex/state/unfinished-history/${kept}`);
+    expect(said).toMatch(/^The last entry of the paper’s history was not whole/);
+    expect(told()).toMatchObject([{ severity: 'warning', message: said }]);
+    // Its rest arrives where it was put: its entry is still not in the history.
+    fs.writeFileSync(path.join(folder, kept), whole);
+    expect(putAsideFromHistory(root)).toBe(said);
+    fs.rmSync(path.join(folder, kept));
+    expect([putAsideFromHistory(root), told()]).toEqual([undefined, []]);
   });
 
   it('on a drive that allows no second name for a file, its rest goes into the kept file too', () => {
-    const { root, file } = paper('single');
-    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const { root, file } = paper('R1', 'R2', 'R3');
     const bytes = fs.readFileSync(file);
     cutTo(file, bytes, bytes.length - 40);
     const fd = fs.openSync(file, 'r+');
@@ -952,8 +953,7 @@ describe('a history file cut short: its whole lines are read, and the next entry
   });
 
   it('on a drive whose clock is behind, it is waited for all the same', () => {
-    const { root, file } = paper('single');
-    for (const name of ['R1', 'R2', 'R3']) write(root, name);
+    const { root, file } = paper('R1', 'R2', 'R3');
     const bytes = fs.readFileSync(file);
     // Written just now, by the drive's clock, which is a minute behind.
     cutTo(file, bytes, bytes.length - 40);
@@ -981,8 +981,7 @@ describe('a history file cut short: its whole lines are read, and the next entry
   });
 
   it('one that never stops changing is not written to: that is said, and nothing is changed', () => {
-    const { root, file } = paper('single');
-    write(root, 'R1');
+    const { root, file } = paper('R1');
     fs.appendFileSync(file, '{"half');
     const now = fs.readFileSync(file, 'utf8');
     expect(() =>

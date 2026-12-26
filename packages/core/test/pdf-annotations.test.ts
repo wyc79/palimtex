@@ -16,15 +16,16 @@ import {
   renderPdf,
   resolveSourceOffsetsToPdfBoxes,
 } from '@palimtex/core';
+import { ownFile } from './support/history.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const tempDirs: string[] = [];
 
-function copyBasicPaper(historyMode: 'single' | 'per-user' = 'per-user'): string {
+function copyBasicPaper(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pdf-annots-'));
   tempDirs.push(dir);
   fs.cpSync(BASIC_PAPER, dir, { recursive: true });
-  initProject(dir, { historyMode });
+  initProject(dir);
   return dir;
 }
 
@@ -42,7 +43,7 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
   });
 
   it('imports /Text, /Highlight (QuadPoints), /StrikeOut, /Underline, /FreeText with SyncTeX anchoring, provenance, and deduplication', async () => {
-    const dir = copyBasicPaper('per-user');
+    const dir = copyBasicPaper();
     const canonical = renderPdf(dir, {
       mode: 'canonical',
       timestamp: false,
@@ -219,12 +220,10 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
       page: targetBox!.page,
     });
 
-    // Verify per-user .jsonl and .diff.md persisted full provenance
-    const diffMdPath = path.join(dir, 'palimtex', 'history', 'users', 'human-alice.diff.md');
-    expect(fs.existsSync(diffMdPath)).toBe(true);
-    const diffMd = fs.readFileSync(diffMdPath, 'utf8');
-    expect(diffMd).toContain('External PDF: `reviewed-by-external.pdf`');
-    expect(diffMd).toContain('preview-hl-001');
+    // The history file has the full provenance.
+    const written = fs.readFileSync(ownFile(dir), 'utf8');
+    expect(written).toContain('"sourcePdfFileName":"reviewed-by-external.pdf"');
+    expect(written).toContain('preview-hl-001');
 
     // Second import of the same PDF must deduplicate cleanly (0 new imports)
     const secondImport = await importExternalPdfAnnotations(
@@ -238,7 +237,7 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
     expect(secondImport.imported).toHaveLength(0);
     expect(secondImport.skippedDuplicates).toBe(5);
 
-    const corruptDir = copyBasicPaper('single');
+    const corruptDir = copyBasicPaper();
     const corruptSnapshot = captureSourceSnapshot(corruptDir, { rootTex: 'main.tex' });
     const corruptBuild = publishPdfBuild(
       corruptDir,
@@ -290,7 +289,7 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
     const standalonePath = path.join(os.tmpdir(), `palimtex-standalone-${Date.now()}.pdf`);
     fs.writeFileSync(standalonePath, await standaloneDoc.save());
     try {
-      const noSynDir = copyBasicPaper('single');
+      const noSynDir = copyBasicPaper();
       const noSynSnapshot = captureSourceSnapshot(noSynDir, { rootTex: 'main.tex' });
       publishPdfBuild(
         noSynDir,

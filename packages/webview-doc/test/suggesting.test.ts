@@ -112,33 +112,35 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
         explanation: d.explanation,
       })),
     });
-    expect(proposed.revisions.map((r) => r.revisionId)).toEqual(['REV-001', 'REV-002']);
+    const [first, second] = proposed.revisions.map((r) => r.revisionId) as [string, string];
+    expect(proposed.revisions).toHaveLength(2);
 
     // Canonical methods.tex MUST remain SHA-256 identical prior to human accept
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
 
-    // Edit REV-001 in place via supersedeRevision -> REV-003
+    // Edit the first in place via supersedeRevision, which gives a third
     const edited = ctrl.buildEditInPlaceProposal(
       proposed.revisions[0]!,
       ' rigorously verified',
       'Refine phrasing in place',
     );
-    const superseded = supersedeRevision(dir, human, 'REV-001', {
+    const superseded = supersedeRevision(dir, human, first, {
       batchName: edited.batchName,
       origin: 'manual_suggesting',
       revisions: [{ sourceOps: edited.sourceOps, explanation: edited.explanation }],
     });
-    expect(superseded.revisions[0]?.revisionId).toBe('REV-003');
-    expect(readCurrentState(dir).revisions.get('REV-001')?.status).toBe('superseded');
+    const third = superseded.revisions[0]!.revisionId;
+    expect([...readCurrentState(dir).revisions.keys()]).toEqual([first, second, third]);
+    expect(readCurrentState(dir).revisions.get(first)?.status).toBe('superseded');
 
-    // Accept REV-003, reject REV-002
-    acceptRevisions(dir, human, ['REV-003']);
-    rejectRevision(dir, human, 'REV-002', 'Keep original proof sketch');
+    // Accept the third, reject the second
+    acceptRevisions(dir, human, [third]);
+    rejectRevision(dir, human, second, 'Keep original proof sketch');
 
     const finalText = fs.readFileSync(methodsAbs, 'utf8');
     expect(finalText).toContain('contiguous sequence rigorously verified');
     expect(finalText).not.toContain('carefully now!');
-    expect(readCurrentState(dir).revisions.get('REV-002')?.status).toBe('rejected');
+    expect(readCurrentState(dir).revisions.get(second)?.status).toBe('rejected');
   });
 
   it('preserves pending revisions across mode switches and reconciles Editing-over-Pending conflicts', () => {
@@ -168,7 +170,7 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
     ctrl.setMode('reviewing');
     ctrl.setMode('suggesting');
     // Switching modes must never discard or mutate pending revisions
-    expect(readCurrentState(dir).revisions.get('REV-001')?.status).toBe('pending');
+    expect(readCurrentState(dir).revisions.get(revisions[0]!.revisionId)?.status).toBe('pending');
 
     // Non-overlapping direct edit earlier in file -> pending revision rebases cleanly
     // (judged by the core check the editor's live edits go through)
@@ -200,7 +202,9 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
       dir,
       liveText(applyOps(methodsSource, [overlapOp])),
     );
-    expect(recConflict.conflicted.map((item) => item.revisionId)).toEqual(['REV-001']);
+    expect(recConflict.conflicted.map((item) => item.revisionId)).toEqual([
+      revisions[0]!.revisionId,
+    ]);
 
     // Redline vs Clean Proposed viewMode toggle
     const proj = projectLatexToDoc(methodsSource);

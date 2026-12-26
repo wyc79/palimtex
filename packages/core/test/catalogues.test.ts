@@ -23,6 +23,7 @@ const CATALOGUES = [
   'packages/cli',
   'packages/extension',
   'packages/extension/src',
+  'packages/extension/src/settings',
   'packages/extension/src/sidebar',
   'packages/extension/test',
   'packages/webview-doc',

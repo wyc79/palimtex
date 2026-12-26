@@ -142,20 +142,22 @@ export function writerDecorations(
   doc: PMNode,
   runs: readonly WrittenRun[],
   options: {
-    me?: string;
+    /** Whoever is looking. */
+    me?: Writer;
     firstWriterOf: (revisionId: string) => Writer | undefined;
     /** Not in the clean view, which shows only what the Proposed PDF has. */
     showTakenOut: boolean;
     render?: (el: HTMLElement, latex: string, isDisplayBlock: boolean) => void;
   },
 ): Decoration[] {
-  const { me, firstWriterOf, showTakenOut, render } = options;
+  const { firstWriterOf, showTakenOut, render } = options;
+  const me = options.me?.name;
   const decorations: Decoration[] = [];
   const done = new Set<number>();
   for (const written of runs) {
     for (const { from } of written.run.drawnAt) done.add(from);
     // One's own is in the colours a change has by itself.
-    if (isAllBy(written.edits, { kind: 'human', name: me ?? '' })) continue;
+    if (isAllBy(written.edits, options.me ?? { kind: 'human', name: '' })) continue;
     const parts = drawnParts(doc, written);
     parts.forEach(({ words, from, to }, index) => {
       if (words.takenOutBy) {

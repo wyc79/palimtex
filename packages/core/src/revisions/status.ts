@@ -2,6 +2,7 @@
  * The one place that says which statuses count as what, for suggestions and comments. Browser-safe
  * (re-exported by `@palimtex/core/browser`): no `node:` imports.
  */
+import type { EventActor } from '../events/index.js';
 import type {
   AgentRequestRecord,
   Comment,
@@ -10,8 +11,19 @@ import type {
   CommentStatus,
   Restores,
   Revision,
+  RevisionBatch,
   RevisionStatus,
 } from './types.js';
+
+/** Who suggested what is in a batch. */
+export const authorOf = ({
+  origin,
+  provenance: { author: name, fromComputer },
+}: Pick<RevisionBatch, 'origin' | 'provenance'>): EventActor => ({
+  kind: origin.startsWith('agent_') ? 'agent' : 'human',
+  name,
+  ...(fromComputer ? { fromComputer } : {}),
+});
 
 /**
  * Suggestions still waiting for a decision: shown, counted and checked (pending, draft,

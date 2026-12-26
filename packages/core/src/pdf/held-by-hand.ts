@@ -1,6 +1,14 @@
 import * as path from 'node:path';
-import { type EventActor, type ProjectedState, projectState, readEvents } from '../events/index.js';
+import {
+  type EventActor,
+  type ProjectedState,
+  projectState,
+  readEvents,
+  readState,
+} from '../events/index.js';
+import { readAsAt } from '../events/names.js';
 import { listProjectRoots } from '../project/roots.js';
+import { ShownNames } from '../revisions/shown.js';
 import { CheckpointError, createCheckpoint } from '../snapshots/checkpoints.js';
 import {
   type Held,
@@ -50,6 +58,7 @@ export interface HeldItem {
   keptText?: { name: string; file: string };
   why: HeldWhy;
   removedAt: string;
+  /** What that person, or agent, is called now. */
   removedBy?: string;
   /** About how long it is still held, by this computer's count. */
   daysLeft: number;
@@ -65,17 +74,20 @@ export function listHeld(root: string): HeldItem[] {
   const absRoot = path.resolve(root);
   const held = readHeld(absRoot);
   if (held.bundles.length === 0) return [];
-  const state = projectState(readEvents(absRoot).events);
+  const state = readState(absRoot);
+  const names = new ShownNames(state);
   const left = daysLeft(absRoot, held);
   const from = (relPath: string) => {
     const [copy] = held.copies.get(relPath) ?? [];
     const lists = ({ list }: HeldBundle) => list?.things.find(({ path: at }) => at === relPath);
     const bundle = copy?.bundle ?? held.bundles.find(lists)!;
-    const by = bundle.list?.by.name;
+    const { by, computer } = bundle.list ?? {};
+    // Somebody else can have written the list.
+    const isNamed = typeof by?.name === 'string' && by.name !== '';
     return {
       why: lists(bundle)?.why ?? 'unused',
       removedAt: bundle.at,
-      ...(by ? { removedBy: by } : {}),
+      ...(isNamed ? { removedBy: names.who(readAsAt(state.computers, by, computer)) } : {}),
       daysLeft: left(bundle),
       ...(copy ? {} : { isOnItsWay: true as const }),
     };

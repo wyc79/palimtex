@@ -51,6 +51,8 @@ import {
   type RenderPdfOptions,
   type RenderPdfResult,
 } from '@palimtex/core';
+import { withoutComputer } from '../src/events/names.js';
+import { plain, plainIds } from './support/numbers.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const PERSON = { kind: 'human' as const, name: 'reviewer' };
@@ -132,14 +134,14 @@ afterEach(() => {
 });
 
 describe('checkpoints are event-logged (text versions A2, decision 1)', () => {
-  it('saves the text and figures of every document under CKP-001, then CKP-002', () => {
+  it('saves the text and figures of every document under one number, then the next', () => {
     const dir = twoDocProject();
     const first = addCheckpoint(dir, PERSON, {
       name: 'Before the second round',
       note: 'As sent to the co-authors',
       now: onDay(20),
     });
-    expect(first).toMatchObject({
+    expect(plainIds(first)).toMatchObject({
       checkpointId: 'CKP-001',
       name: 'Before the second round',
       note: 'As sent to the co-authors',
@@ -163,14 +165,17 @@ describe('checkpoints are event-logged (text versions A2, decision 1)', () => {
 
     const created = readEvents(dir).events.filter((event) => event.type === 'checkpoint.created');
     expect(created).toHaveLength(1);
-    expect(created[0]!.actor).toEqual(PERSON);
+    expect(withoutComputer(created[0]!.actor)).toEqual(PERSON);
 
     appendToSupplement(dir, 'A later sentence.');
     const second = addCheckpoint(dir, AGENT, { name: 'After edits' });
-    expect(second).toMatchObject({ checkpointId: 'CKP-002', author: 'helper-agent' });
+    expect(plainIds(second)).toMatchObject({ checkpointId: 'CKP-002', author: 'helper-agent' });
     const newSupp = second.documents.find((doc) => doc.rootTex === SUPP)!;
     expect(newSupp.snapshotId).not.toBe(supp.snapshotId);
-    expect(listCheckpoints(dir).map((cp) => cp.checkpointId)).toEqual(['CKP-002', 'CKP-001']);
+    expect(listCheckpoints(dir).map((cp) => plain(cp.checkpointId))).toEqual([
+      'CKP-002',
+      'CKP-001',
+    ]);
     expect(listCheckpoints(dir, { rootTex: SUPP })).toHaveLength(2);
   });
 
@@ -182,6 +187,7 @@ describe('checkpoints are event-logged (text versions A2, decision 1)', () => {
       [' Submitted ', 'CHECKPOINT_NAME_TAKEN'],
       ['2026-11-20', 'CHECKPOINT_NAME_INVALID'],
       ['CKP-004', 'CHECKPOINT_NAME_INVALID'],
+      ['CKP-k7qm-004', 'CHECKPOINT_NAME_INVALID'],
       [`SRC-${'a'.repeat(12)}`, 'CHECKPOINT_NAME_INVALID'],
     ]) {
       expect(() => addCheckpoint(dir, PERSON, { name: name! }), name).toThrow(
@@ -236,7 +242,7 @@ describe("each checkpoint keeps every document's Original PDF (decision 2)", () 
     expect(suppBuild.sourceSnapshotId).not.toBe(supp.snapshotId);
     expect(checkpoint.documents.find((doc) => doc.rootTex === MAIN)!.pdf).toBe('pending');
     expect(pendingCheckpointPdfs(dir)).toEqual([
-      expect.objectContaining({ checkpointId: 'CKP-001', rootTex: MAIN }),
+      expect.objectContaining({ checkpointId: checkpoint.checkpointId, rootTex: MAIN }),
     ]);
 
     // Changed text: the old build is not this version's PDF.
@@ -279,7 +285,11 @@ describe("each checkpoint keeps every document's Original PDF (decision 2)", () 
       rebuiltFrom: { snapshotId: mainPending!.snapshotId },
     });
     expect(attachCheckpointPdfs(dir, SYSTEM)).toEqual([
-      { checkpointId: 'CKP-001', rootTex: MAIN, buildId: mainRebuild.buildId },
+      {
+        checkpointId: listCheckpoints(dir)[0]!.checkpointId,
+        rootTex: MAIN,
+        buildId: mainRebuild.buildId,
+      },
     ]);
     docs = listCheckpoints(dir)[0]!.documents;
     expect(docs.map((doc) => doc.pdf)).toEqual(['ready', 'ready']);
@@ -298,7 +308,7 @@ describe("each checkpoint keeps every document's Original PDF (decision 2)", () 
     const newer = publishBuild(dir, SUPP);
 
     expect(reasonsOf(dir, old.buildId)).toEqual([
-      { kind: 'checkpoint', relationshipId: 'CKP-001' },
+      { kind: 'checkpoint', relationshipId: checkpoint.checkpointId },
     ]);
     const forced = cleanupPdfArchive(dir, PERSON, { forceBuildIds: [old.buildId] });
     expect(forced.removedBuildIds).toEqual([]);
@@ -375,7 +385,7 @@ describe('the automatic return checkpoint (decision 4)', () => {
 
     const taken = takeAutomaticCheckpoint(dir, { now: onDay(21, 8) })!;
     expect(taken.pruned).toEqual([]);
-    expect(taken.checkpoint).toMatchObject({
+    expect(plainIds(taken.checkpoint)).toMatchObject({
       checkpointId: 'CKP-001',
       kind: 'automatic',
       name: 'Automatic: as left on 2026-11-10 (back after 11 days)',
@@ -391,7 +401,7 @@ describe('the automatic return checkpoint (decision 4)', () => {
 
     // The same absence never gives a second one: not on the next touch, not after deleting it.
     expect(takeAutomaticCheckpoint(dir, { now: onDay(21, 9) })).toBeNull();
-    deleteCheckpoint(dir, PERSON, 'CKP-001');
+    deleteCheckpoint(dir, PERSON, taken.checkpoint.checkpointId);
     expect(takeAutomaticCheckpoint(dir, { now: onDay(28) })).toBeNull();
     expect(readEvents(dir).events.filter((e) => e.type === 'checkpoint.created')).toHaveLength(1);
   });
@@ -505,19 +515,25 @@ describe('the automatic return checkpoint (decision 4)', () => {
     expect(second.pruned).toEqual([]);
     const third = absence(17, 25, 'Third stretch.');
     expect(third.pruned.map((cp) => cp.checkpointId)).toEqual([first.checkpoint.checkpointId]);
-    expect(listCheckpoints(dir).map((cp) => cp.checkpointId)).toEqual(['CKP-003', 'CKP-002']);
+    expect(listCheckpoints(dir).map((cp) => plain(cp.checkpointId))).toEqual([
+      'CKP-003',
+      'CKP-002',
+    ]);
     const prunedEvent = readEvents(dir).events.find((e) => e.type === 'checkpoint.deleted')!;
-    expect(prunedEvent.payload).toMatchObject({ checkpointId: 'CKP-001', reason: 'pruned' });
+    expect(plainIds(prunedEvent.payload)).toMatchObject({
+      checkpointId: 'CKP-001',
+      reason: 'pruned',
+    });
 
     // Kept by the person: manual now, never pruned, and not counted against the cap.
-    keepCheckpoint(dir, PERSON, 'CKP-002');
-    renameCheckpoint(dir, PERSON, 'CKP-003', 'Back from the conference');
+    keepCheckpoint(dir, PERSON, second.checkpoint.checkpointId);
+    renameCheckpoint(dir, PERSON, third.checkpoint.checkpointId, 'Back from the conference');
     const fourth = absence(25, 33, 'Fourth stretch.');
     const fifth = absence(33, 41, 'Fifth stretch.');
     const sixth = absence(41, 49, 'Sixth stretch.');
     expect([fourth, fifth].map((taken) => taken.pruned)).toEqual([[], []]);
     expect(sixth.pruned.map((cp) => cp.checkpointId)).toEqual([fourth.checkpoint.checkpointId]);
-    expect(listCheckpoints(dir).map((cp) => [cp.checkpointId, cp.kind])).toEqual([
+    expect(listCheckpoints(dir).map((cp) => [plain(cp.checkpointId), cp.kind])).toEqual([
       ['CKP-006', 'automatic'],
       ['CKP-005', 'automatic'],
       ['CKP-003', 'manual'],
@@ -571,7 +587,7 @@ describe('checkpoints as stored versions (decision 5)', () => {
       snapshotId: checkpoint.documents[0]!.snapshotId,
     });
     expect(() => resolveTextVersion(dir, MAIN, 'Supplement only')).toThrow(
-      /Checkpoint CKP-001 \(Supplement only\) has no version of src\/article\.tex/,
+      /Checkpoint CKP-[a-z0-9]{4}-001 \(Supplement only\) has no version of src\/article\.tex/,
     );
     deleteCheckpoint(dir, PERSON, 'Both documents');
     expect(() => resolveTextVersion(dir, SUPP, 'Both documents')).toThrow(TextVersionError);
@@ -583,12 +599,12 @@ describe('checkpoints as stored versions (decision 5)', () => {
   it('listTextVersions lists each document’s checkpoints with their PDFs', () => {
     const dir = twoDocProject();
     const build = publishBuild(dir, SUPP);
-    addCheckpoint(dir, PERSON, { name: 'Listed', note: 'A note' });
+    const { checkpointId } = addCheckpoint(dir, PERSON, { name: 'Listed', note: 'A note' });
     const listing = listTextVersions(dir);
     const supp = listing.documents.find((doc) => doc.rootTex === SUPP)!;
     expect(supp.checkpoints).toEqual([
       expect.objectContaining({
-        checkpointId: 'CKP-001',
+        checkpointId,
         name: 'Listed',
         note: 'A note',
         kind: 'manual',
@@ -633,7 +649,7 @@ describe('building the PDFs a checkpoint still needs (decisions 2 and 4)', () =>
       { rootTex: MAIN, mode: 'canonical', snapshotId: second.documents[0]!.snapshotId },
     ]);
     expect(
-      outcomes.map((item) => [item.checkpointId, item.rootTex, item.error ?? 'built']),
+      outcomes.map((item) => [plain(item.checkpointId), item.rootTex, item.error ?? 'built']),
     ).toEqual([
       ['CKP-001', MAIN, 'Undefined control sequence.'],
       ['CKP-001', SUPP, 'built'],

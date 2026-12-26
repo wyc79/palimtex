@@ -14,9 +14,8 @@ import {
   runFileSteps,
   tryLooks,
 } from '../util/file-steps.js';
-import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, resolveInsideRoot, toPosix } from '../util/paths.js';
-import { computerNumber } from '../util/this-computer.js';
+import { computerName } from '../util/this-computer.js';
 
 /**
  * The holding folder, `palimtex/held/`: what a cleanup removes is set aside here, and deleted for
@@ -52,7 +51,7 @@ export interface HeldList {
   schemaVersion: number;
   at: string;
   by: { kind: EventActor['kind']; name: string };
-  /** Only tells this computer from another one. */
+  /** On which computer that was (`computerName`; before, only its first eight signs). */
   computer?: string;
   things: HeldThing[];
 }
@@ -229,12 +228,6 @@ export const isOnItsWay = ({ bundles, copies }: Held, relPath: string): boolean 
 /** The size on disk of a file, or of everything in a folder; 0 for one that is not there. */
 export const sizeOnDisk = (file: string): number => runFileSteps(sizesOnDisk([file]))[0]!;
 
-/** A hash of this computer's number, only to tell it from another one. */
-export const thisComputer = (): string | undefined => {
-  const number = computerNumber();
-  return number && sha256(number).slice(0, 8);
-};
-
 const inHeld = (root: string, ...names: string[]) => path.join(heldDir(root), ...names);
 
 /** The holding folder, which git does not carry. Fails when it leads out of the project. */
@@ -264,7 +257,7 @@ export function newBundle(
   makeHeldDir(root);
   const name = newName(at);
   const dir = inHeld(root, name);
-  const computer = thisComputer();
+  const computer = computerName();
   const list: HeldList = {
     schemaVersion: SCHEMA,
     at,

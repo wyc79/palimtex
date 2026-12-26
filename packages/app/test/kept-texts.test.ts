@@ -12,11 +12,15 @@ import { EditorView } from '@codemirror/view';
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   addCheckpoint,
+  changeDisplayName,
+  createComment,
   initProject,
   keepFileText,
   keptTextName,
   listKeptTexts,
+  nameHere,
   readKeptText,
   type KeptTextFrom,
 } from '@palimtex/core';
@@ -191,6 +195,37 @@ describe('a kept text is read beside its file', () => {
         languageId: 'latex',
         whyReadOnly: `This is a kept text of kettle.tex: ${said[from]} on 2026-11-20 at 09:05. It is not the file itself and can only be read and copied.`,
       });
+    }
+  });
+
+  it('kept on another computer it says whose, above it and on the left', async () => {
+    const here = process.env[MACHINE_DIR_ENV];
+    const id = await keep(KEPT, CHAPTER, 'typed');
+    const listed = async () =>
+      (await rpc.request<PaperDto>(HostMethods.readPaper, { root: folder })).documents[0]!.versions;
+    expect(await listed()).toMatchObject([{ against: id, isKeptText: true }]);
+    expect((await listed())[0]).not.toHaveProperty('keptBy');
+    try {
+      process.env[MACHINE_DIR_ENV] = path.join(folder, '.computers', 'other');
+      expect((await read(id)).text.whyReadOnly).toContain(
+        ': what was typed on another computer and not saved, on 2026-11-20',
+      );
+      expect(await listed()).toMatchObject([{ against: id, keptBy: 'another computer' }]);
+      process.env[MACHINE_DIR_ENV] = here;
+      createComment(
+        folder,
+        { kind: 'human', name: nameHere(folder) },
+        { body: 'Here.', anchor: { relPath: CHAPTER, from: 0, to: 3 } },
+      );
+      changeDisplayName(folder, 'Ann');
+      process.env[MACHINE_DIR_ENV] = path.join(folder, '.computers', 'other');
+      expect((await read(id)).text.whyReadOnly).toContain(
+        ': what was typed on Ann’s computer and not saved, on 2026-11-20',
+      );
+      expect(await listed()).toMatchObject([{ against: id, keptBy: 'Ann' }]);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+      fs.rmSync(path.join(here!, 'display-name'), { force: true });
     }
   });
 
@@ -398,6 +433,10 @@ describe('in the window', () => {
     const versions: PaperVersionDto[] = [
       { kind: 'checkpoint', against: 'CKP-002', name, savedAt: '2026-11-20', isKeptText: true },
       { kind: 'checkpoint', against: 'CKP-001', name: 'Sent', savedAt: '2026-11-19' },
+      {
+        ...{ kind: 'checkpoint', against: 'CKP-003', name: 'kettle.tex as typed here, not saved' },
+        ...{ savedAt: '2026-11-18', isKeptText: true, keptBy: 'Ann' },
+      },
     ];
     const none = { texFiles: [], unused: [], notes: [], notesFolder: '' };
     const document = { path: 'main.tex', role: 'main', contents: [], files: [], figures: [] };
@@ -411,6 +450,9 @@ describe('in the window', () => {
     // Not cut off, and no second day beside its own.
     expect(row('kettle.tex').textContent).toBe(name);
     expect(row('kettle.tex').classList.contains('kept-text')).toBe(true);
+    // One of another computer with whose that is.
+    const theirs = 'kettle.tex as typed here, not saved · Ann';
+    expect(row(theirs).textContent).toBe(theirs);
     row('kettle.tex').click();
     row('Sent').click();
     expect(opened).toEqual([

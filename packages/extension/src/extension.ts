@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  ShownNames,
   type AsyncProjectFileReader,
   type Comment,
-  type HistoryMode,
   type ProjectedState,
   type ProposeRevisionItemInput,
   type RenderPdfResult,
@@ -68,6 +67,8 @@ import {
   toPosix,
   type UnsavedTexts,
   validateOp,
+  type Writer,
+  personAsRead,
   withWriters,
 } from '@palimtex/core';
 import {
@@ -91,12 +92,7 @@ import {
   rootTexForFile,
   setDocumentPdfHistory,
 } from './root-documents.js';
-import {
-  EDITED_MEANWHILE,
-  inPlainWords,
-  startDictation,
-  unsavedTextsOf,
-} from './review-prompts.js';
+import { EDITED_MEANWHILE, startDictation, unsavedTextsOf } from './review-prompts.js';
 import { cleanUpAfterRender, syncArchiveSettings } from './archive-settings.js';
 import { putBackFromList } from './held-versions.js';
 import {
@@ -149,30 +145,26 @@ import { colorsAttribute, keepColors } from './change-colors.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
 import { exportSubmissionCopy } from './submission-export.js';
+import {
+  askForName,
+  askedAuthorIn,
+  authorIn,
+  mustAskForName,
+  nameTaken,
+  offerAnotherName,
+  takeOverAuthorName,
+  tellOfSameName,
+  whyRefused,
+} from './author-name.js';
+import { asShown } from './shown.js';
+import { writersShown } from './sidebar/writers.js';
 
-/** The name used when `palimtex.authorName` is empty: the OS username. */
-function fallbackAuthorName(): string {
-  try {
-    const user = os.userInfo().username.trim();
-    if (user) return user;
-  } catch {
-    // Fallback below if OS userInfo unavailable.
-  }
-  return 'human';
-}
-
-function resolveAuthorName(): string {
-  const configured = vscode.workspace
-    .getConfiguration('palimtex')
-    .get<string>('authorName', '')
-    .trim();
-  return configured || fallbackAuthorName();
-}
-
-function resolveConfiguredHistoryMode(): HistoryMode {
-  const raw = vscode.workspace.getConfiguration('palimtex').get<string>('historyMode', 'per-user');
-  return raw === 'single' ? 'single' : 'per-user';
-}
+/** What Document View asks for that is recorded as the person's. */
+const WRITES: ReadonlySet<WebviewToHostMessage['type']> = new Set([
+  ...(['suggest.propose', 'suggest.supersede', 'suggest.sync', 'comment.create'] as const),
+  ...(['comment.reanchor', 'revision.amend', 'figure.insertExisting'] as const),
+  ...(['figure.importLocal', 'figure.dropImage', 'figure.updateCard'] as const),
+]);
 
 function resolveProjectRootForUri(uri: vscode.Uri): string {
   const wsFolder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
@@ -232,7 +224,7 @@ async function renderPdfForUri(
   const relToCompile = toPosix(path.relative(compileRoot, docUri.fsPath));
   const unsavedOverrides =
     isDirty && !relToCompile.startsWith('..') ? { [relToCompile]: docText } : undefined;
-  const actor = { kind: 'human' as const, name: resolveAuthorName() };
+  const actor = authorIn(projectRoot);
   offerPendingRenderMoveOnce(projectRoot, actor);
   syncArchiveSettings(projectRoot);
 
@@ -346,7 +338,7 @@ async function renderPdfForUri(
     } else if (action === 'Show Log') {
       outChannel.show(true);
     } else if (action === 'Change Output Folder') {
-      const updated = await chooseRenderFolder(projectRoot, actor);
+      const updated = await chooseRenderFolder(projectRoot, await askedAuthorIn(projectRoot));
       if (updated) onOutputDirChanged?.(updated);
     }
   } else {
@@ -501,7 +493,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   /** One update of the project's Document Views: comments and suggestions, or the whole text. */
   async applyUpdate(update: ProjectUpdate): Promise<void> {
-    const revisions = writtenRevisions(update.state);
+    const names = new ShownNames(update.state);
+    const shown = names.all();
+    const revisions = writtenRevisions(update.state, names);
     const posts: Promise<void>[] = [];
     for (const entry of this.webviews) {
       if (entry.projectRoot !== update.projectRoot) continue;
@@ -519,7 +513,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             type: 'state.update',
             comments: commentsShownIn(entry, update.state),
             revisions,
-            me: resolveAuthorName(),
+            shown,
+            ...whoIsLooking(update.state, update.projectRoot),
             ...correctionsFor(update.state),
             ...entry.images,
           };
@@ -589,7 +584,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       state = createInitialState();
     }
     const comments = commentsShownIn(entry, state);
-    const revisions = writtenRevisions(state);
+    const names = new ShownNames(state);
+    const revisions = writtenRevisions(state, names);
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
     entry.readOnly = await whyReadOnly(files, document.uri.fsPath, relPath);
@@ -643,7 +639,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline: read.outline,
       comments,
       revisions,
-      me: resolveAuthorName(),
+      shown: names.all(),
+      ...whoIsLooking(state, projectRoot),
       ...correctionsFor(state),
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
@@ -883,7 +880,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       throw new NotUtf8Error([relPath]);
     };
     const handle = async (msg: WebviewToHostMessage): Promise<void> => {
-      const actor = { kind: 'human' as const, name: resolveAuthorName() };
+      if (WRITES.has(msg.type) && mustAskForName(projectRoot, msg.type === 'suggest.sync'))
+        await askForName(projectRoot);
+      const actor = authorIn(projectRoot);
       try {
         const pictureDone = this.draftPictures.handle(webviewPanel.webview, msg, projectRoot);
         if (pictureDone) return await pictureDone;
@@ -955,8 +954,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               created: [],
               settled: [],
             };
-            const madeOf = ({ revisions, batch }: ReturnType<typeof proposeRevisions>) =>
-              revisions.map((rev) => withWriters(rev, batch));
             let next = 0;
             try {
               for (const [i, item] of msg.ops.entries()) {
@@ -975,7 +972,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                       origin: 'manual_suggesting',
                       ...now,
                     });
-                    reply.created.push(...madeOf(proposed));
+                    reply.created.push(...proposed.revisions);
                   } else if (item.action === 'supersede') {
                     const state = readCurrentState(projectRoot);
                     const activeOldIds = item.oldRevisionIds.filter((id) =>
@@ -993,7 +990,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                         },
                         item.reason,
                       );
-                      reply.created.push(...madeOf(replaced));
+                      reply.created.push(...replaced.revisions);
                       for (const revisionId of replaced.supersededRevisionIds) {
                         reply.settled.push({ revisionId, status: 'superseded' });
                       }
@@ -1003,7 +1000,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                         origin: 'manual_suggesting',
                         ...now,
                       });
-                      reply.created.push(...madeOf(proposed));
+                      reply.created.push(...proposed.revisions);
                     }
                   } else if (item.action === 'reject') {
                     const state = readCurrentState(projectRoot);
@@ -1015,10 +1012,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                     }
                   }
                 } catch (error) {
-                  if (!isAboutLetters(error)) throw error;
+                  const taken = nameTaken(error);
+                  if (!taken && !isAboutLetters(error)) throw error;
                   // The rest is stored; the view has the reason, and its words stay on the page.
                   (reply.refused ??= []).push(i);
-                  reply.why = errorMessage(error);
+                  reply.why = taken
+                    ? `The last change is not stored yet: ${taken} What you typed is on this page, and is stored by itself once you have.`
+                    : errorMessage(error);
                 }
               }
             } catch (error) {
@@ -1028,13 +1028,21 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               palimtexOutputChannel().appendLine(`Not stored: ${errorMessage(error)}`);
             }
             // Once, not each time the view sends them again.
-            if (reply.why && reply.why !== record.toldWhy) {
+            // A taken name was just asked about.
+            if (reply.why && reply.why !== record.toldWhy && !mustAskForName(projectRoot)) {
               void vscode.window.showErrorMessage(`PalimTeX: ${reply.why}`);
             }
             record.toldWhy = reply.why;
             // After its views' update (one per change, coalesced with others: KF D8), also after a
             // failure, so Document View does not wait for it forever.
             await this.requestUpdate(projectRoot);
+            if (reply.created.length > 0) {
+              // As that update has them: with whose their words are.
+              const state = readCurrentState(projectRoot);
+              const all = writtenRevisions(state, new ShownNames(state));
+              const made = new Set(reply.created.map(({ revisionId }) => revisionId));
+              reply.created = all.filter(({ revisionId }) => made.has(revisionId));
+            }
             void webviewPanel.webview.postMessage(reply);
             break;
           }
@@ -1062,7 +1070,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 pictures: this.draftPictures.read(msg.pictures),
               });
             } catch (error) {
-              saved(errorMessage(error));
+              saved(whyRefused(error));
               throw error;
             }
             // Recorded: its draft goes, also if the view closes before it hears back (KF D21).
@@ -1298,10 +1306,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'pdf.chooseOutputDir': {
-            const newDir = await chooseRenderFolder(projectRoot, {
-              kind: 'human',
-              name: resolveAuthorName(),
-            });
+            const newDir = await chooseRenderFolder(projectRoot, await askedAuthorIn(projectRoot));
             if (newDir) {
               this.notifyOutputDirChanged(newDir);
             }
@@ -1311,7 +1316,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(`PalimTeX: ${inPlainWords(err)}`);
+        const why = asShown(projectRoot, `PalimTeX: ${whyRefused(err)}`);
+        // The comment box stays open with its words; what is typed is on the page (`suggest.sync`).
+        if (nameTaken(err) && msg.type !== 'comment.create') {
+          void offerAnotherName(projectRoot, why, () => handle(msg));
+        } else void vscode.window.showErrorMessage(why);
       }
     };
 
@@ -1446,9 +1455,20 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   }
 }
 
-/** Every suggestion with whose its words are, which a view that has no batches needs (KF D132). */
-const writtenRevisions = ({ revisions, batches }: ProjectedState): Revision[] =>
-  [...revisions.values()].map((rev) => withWriters(rev, batches.get(rev.batchId)));
+/**
+ * Every suggestion with whose its words are, which a view that has no batches needs (KF D132), by
+ * the names people read.
+ */
+const writtenRevisions = ({ revisions, batches }: ProjectedState, names: ShownNames): Revision[] =>
+  [...revisions.values()].map((rev) =>
+    writersShown(withWriters(rev, batches.get(rev.batchId)), names),
+  );
+
+/** Whose what is typed is, for a view: nobody it knows until something here is theirs. */
+function whoIsLooking(state: ProjectedState, projectRoot: string): { me?: Writer } {
+  const me = personAsRead(state, authorIn(projectRoot).name);
+  return me ? { me } : {};
+}
 
 /**
  * The person's own words under the agent's corrections of their changes (KF D118), for Document
@@ -1481,6 +1501,7 @@ function commentsShownIn(entry: DocumentViewEntry, state: ProjectedState): Comme
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  takeOverAuthorName();
   // PDF View's builds read the palimtex.engine setting through the build manager.
   useCompileSettings(vscode.workspace);
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -1520,9 +1541,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     preparedBufferRoots.add(key);
   };
-  const initializationGate = new ProjectInitializationGate(
-    resolveConfiguredHistoryMode,
-    (root, candidates) => pickProjectRoots(root, candidates),
+  const initializationGate = new ProjectInitializationGate((root, candidates) =>
+    pickProjectRoots(root, candidates),
   );
   // Checkpoints: the automatic return checkpoint on the first use of a set-up project this
   // session, checkpoint PDFs built in the background, Add Checkpoint… and Save as checkpoint.
@@ -1535,7 +1555,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   // A project in an older folder shape is tidied, or asked about once (layout.tidy).
   const layoutTidier = new LayoutTidier({
-    actor: () => ({ kind: 'human', name: resolveAuthorName() }),
+    actor: askedAuthorIn,
     onTidied: (root) => {
       pdfManager.refreshHistory(root);
       refreshSettingsPanel(root);
@@ -1565,12 +1585,14 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }
   };
-  // The first use of a set-up project this session: its checkpoints, its folders, and its open
-  // comments back on their words where files changed while nothing kept them there (KF D120).
+  // The first use of a set-up project this session: its checkpoints, its folders, its open
+  // comments back on their words where files changed while nothing kept them there (KF D120), and
+  // a name that two computers have: their entries may have met while this was closed.
   const touchProject = (root: string): void => {
     checkpoints.touch(root);
     void layoutTidier.touch(root);
     void followFiles(root);
+    if (hasProjectConfig(root)) void tellOfSameName(root);
   };
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
@@ -1621,6 +1643,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // What the person just wrote came after an entry that was cut off.
       const putAside = putAsideJustNow();
       if (putAside) void vscode.window.showWarningMessage(`PalimTeX: ${putAside}`);
+      void tellOfSameName(update.projectRoot);
     },
   });
   const provider = new PalimtexDocumentEditorProvider(
@@ -1632,7 +1655,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const pdfManager: PalimtexPdfViewManager = new PalimtexPdfViewManager(context, {
     ensureInitialized,
-    resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
+    resolveAuthor: authorIn,
     resolveOutputDir: (root) => resolveProjectRenderFolder(root),
     onStateMutated: (root, opts) => updates.request(root, opts),
     watchProject: (root) => void updates.watch(root),
@@ -1645,7 +1668,7 @@ export function activate(context: vscode.ExtensionContext): void {
     revealInSidebar: (root, card) => sidebarProvider.revealCard(root, card),
     onReaderNotesChanged: () => sidebarProvider.refresh(),
     saveBuildAsCheckpoint: (root, buildId) =>
-      checkpoints.saveBuild(root, { kind: 'human', name: resolveAuthorName() }, buildId),
+      askForName(root).then(() => checkpoints.saveBuild(root, authorIn(root), buildId)),
     onCheckpointsChanged: (root) => refreshSettingsPanel(root),
     onArchiveCleaned: (root) => recountSettingsPanel(root),
   });
@@ -1696,7 +1719,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const sidebarProvider: PalimtexSidebarProvider = new PalimtexSidebarProvider(context, {
     resolveProjectRoot: resolveActiveProjectRoot,
     ensureInitialized,
-    resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
+    resolveAuthor: authorIn,
     onStateMutated: (root, opts) => updates.request(root, opts),
     openPdfView: async (root) => {
       await pdfManager.openOrCompileProjectPdf(root, 'proposed');
@@ -1773,8 +1796,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
     const deps: SettingsPanelDeps = {
       extensionUri: context.extensionUri,
-      resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
-      authorFallback: fallbackAuthorName,
+      resolveAuthor: authorIn,
       onProjectChanged: (root, renderFolder) => {
         sidebarProvider.refresh(root);
         if (renderFolder) provider.notifyOutputDirChanged(renderFolder);
@@ -1810,6 +1832,7 @@ export function activate(context: vscode.ExtensionContext): void {
       'Merge',
     );
     if (answer !== 'Merge' || !(await ensureInitialized(targetRoot))) return;
+    const actor = await askedAuthorIn(targetRoot);
     const res = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -1818,16 +1841,14 @@ export function activate(context: vscode.ExtensionContext): void {
       async () => {
         // The notice first: the merge reads and compares every stored file.
         await new Promise((resolve) => setTimeout(resolve, 50));
-        return consolidateNestedPalimtex(targetRoot, {
-          actor: { kind: 'human', name: resolveAuthorName() },
-        });
+        return consolidateNestedPalimtex(targetRoot, { actor });
       },
     );
     provider.refreshAllForRoot(res.rootDir);
     const out = palimtexOutputChannel();
     const refused = res.refused.map(({ folder, reason }) => describeNotMerged(folder, reason));
     const lines = [
-      ...res.merged.flatMap(describeMergedFolder),
+      ...res.merged.flatMap((folder) => describeMergedFolder(folder)),
       ...refused,
       ...res.mergedMeanwhile.map(describeMergedMeanwhile),
     ];
@@ -1969,11 +1990,7 @@ export function activate(context: vscode.ExtensionContext): void {
           obviousProjectRoots(candidates) ??
           (candidates.length > 0 ? await pickProjectRoots(targetRoot, candidates) : undefined);
         if (candidates.length > 0 && !roots) return;
-        const result = initializeExtensionProject(
-          targetRoot,
-          resolveConfiguredHistoryMode(),
-          roots,
-        );
+        const result = initializeExtensionProject(targetRoot, roots);
         prepareBuffers(targetRoot);
         provider.refreshAllForRoot(targetRoot);
         sidebarProvider.refresh(targetRoot);
@@ -1989,15 +2006,16 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('palimtex.addCheckpoint', async () => {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
-      await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
+      await askForName(targetRoot);
+      await checkpoints.addFromPalette(targetRoot, authorIn(targetRoot));
     }),
     // What cleanups removed and is not deleted yet (also Put Back… on the Settings page).
     vscode.commands.registerCommand('palimtex.putBackRemoved', async () => {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       try {
-        const actor = { kind: 'human', name: resolveAuthorName() } as const;
-        const notice = await putBackFromList(targetRoot, actor);
+        await askForName(targetRoot);
+        const notice = await putBackFromList(targetRoot, authorIn(targetRoot));
         if (!notice) return;
         void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
         recountSettingsPanel(targetRoot);
@@ -2025,7 +2043,8 @@ export function activate(context: vscode.ExtensionContext): void {
           ? viewUri.fsPath
           : resolveProjectRootForUri(viewUri);
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
-      await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
+      await askForName(targetRoot);
+      await checkpoints.addFromPalette(targetRoot, authorIn(targetRoot));
     }),
     // `section`: the desktop app's Agent tab opens its own; a title bar's button passes others.
     vscode.commands.registerCommand('palimtex.openSettings', async (section?: unknown) => {
@@ -2111,9 +2130,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       try {
+        await askForName(targetRoot);
         const changed = await connectBibliography(
           targetRoot,
-          { kind: 'human', name: resolveAuthorName() },
+          authorIn(targetRoot),
           vscode.window.activeTextEditor?.document.uri.fsPath,
         );
         if (changed) {
@@ -2224,14 +2244,15 @@ export function activate(context: vscode.ExtensionContext): void {
       const root = resolveProjectRootForUri(uri);
       if (!(await ensureInitialized(root))) return;
       try {
-        const actor = { kind: 'human' as const, name: resolveAuthorName() };
+        await askForName(root);
+        const actor = authorIn(root);
         const id = await addFileToDocument(root, actor, uri.fsPath);
         if (!id) return;
         provider.refreshAllForRoot(root);
         sidebarProvider.refresh(root);
         await sidebarProvider.showItem(root, id);
       } catch (error) {
-        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+        void vscode.window.showErrorMessage(asShown(root, `PalimTeX: ${errorMessage(error)}`));
       }
     }),
     vscode.commands.registerCommand(
@@ -2267,7 +2288,9 @@ export function activate(context: vscode.ExtensionContext): void {
             typeof against === 'string' ? against : undefined,
           );
         } catch (error) {
-          void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+          void vscode.window.showErrorMessage(
+            asShown(targetRoot, `PalimTeX: ${errorMessage(error)}`),
+          );
           return;
         }
         if (!chosen) return;
@@ -2307,7 +2330,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return exportSubmissionCopy(targetRoot, {
           ...(file ? { file } : {}),
           ...(typeof profile === 'string' ? { profile } : {}),
-          actor: { kind: 'human', name: resolveAuthorName() },
+          actor: authorIn(targetRoot),
         });
       },
     ),
@@ -2342,17 +2365,17 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (!(await ensureInitialized(targetRoot))) return;
+      // First: the round's name would be typed for nothing.
+      await askForName(targetRoot);
       const name = await vscode.window.showInputBox({
         prompt: 'Review Round name (optional)',
         placeHolder: 'e.g. Round 2 — Camera-Ready',
       });
-      const created = startRound(
-        targetRoot,
-        { kind: 'human', name: resolveAuthorName() },
-        { ...(name ? { name } : {}) },
-      );
+      const created = startRound(targetRoot, authorIn(targetRoot), { ...(name ? { name } : {}) });
       provider.refreshAllForRoot(targetRoot);
-      void vscode.window.showInformationMessage(`PalimTeX started ${created.roundId}.`);
+      void vscode.window.showInformationMessage(
+        asShown(targetRoot, `PalimTeX started ${created.roundId}.`),
+      );
     }),
     vscode.commands.registerCommand('palimtex.completeRound', async () => {
       const targetRoot = resolveActiveProjectRoot();
@@ -2361,9 +2384,12 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (!(await ensureInitialized(targetRoot))) return;
-      const completed = completeRound(targetRoot, { kind: 'human', name: resolveAuthorName() });
+      await askForName(targetRoot);
+      const completed = completeRound(targetRoot, authorIn(targetRoot));
       provider.refreshAllForRoot(targetRoot);
-      void vscode.window.showInformationMessage(`PalimTeX completed ${completed.roundId}.`);
+      void vscode.window.showInformationMessage(
+        asShown(targetRoot, `PalimTeX completed ${completed.roundId}.`),
+      );
     }),
     vscode.commands.registerCommand('palimtex.consolidateStores', async () => {
       const targetRoot =
@@ -2382,7 +2408,7 @@ export function activate(context: vscode.ExtensionContext): void {
         projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
       const targetRoot = uri ? (findProjectRoot(uri.fsPath) ?? fallbackRoot) : fallbackRoot;
       if (!(await ensureInitialized(targetRoot))) return;
-      await tidyProjectFolders(targetRoot, { kind: 'human', name: resolveAuthorName() }, (root) => {
+      await tidyProjectFolders(targetRoot, await askedAuthorIn(targetRoot), (root) => {
         pdfManager.refreshHistory(root);
         refreshSettingsPanel(root);
         void updates.request(root);
@@ -2403,11 +2429,8 @@ export function activate(context: vscode.ExtensionContext): void {
           ? (findProjectRoot(folderUri.fsPath) ?? fallbackRoot)
           : fallbackRoot;
         if (!(await ensureInitialized(targetRoot))) return;
-        const chosen = await chooseRenderFolder(
-          targetRoot,
-          { kind: 'human', name: resolveAuthorName() },
-          folderUri,
-        );
+        const author = await askedAuthorIn(targetRoot);
+        const chosen = await chooseRenderFolder(targetRoot, author, folderUri);
         if (chosen) {
           provider.notifyOutputDirChanged(chosen);
         }

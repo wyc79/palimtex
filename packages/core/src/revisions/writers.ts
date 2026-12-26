@@ -10,8 +10,11 @@ import { tokenizeInline } from '../source/inline.js';
 import type { SourceOp } from '../source/ops.js';
 import type { Revision, RevisionBatch, RevisionWriters, WordsBy } from './types.js';
 
-/** Whose words are: a person or an agent, by name. */
-export type Writer = Pick<EventActor, 'kind' | 'name'>;
+/**
+ * Whose words are: a person or an agent, and which computer they are of, as the history is read
+ * (`EventActor.fromComputer`): two people can have one name, and two people's agents often do.
+ */
+export type Writer = Pick<EventActor, 'kind' | 'name' | 'fromComputer'>;
 
 /** Words of an edit and whose they are; `takenOutBy`: put in by one and taken out by another. */
 export interface WrittenWords {
@@ -28,15 +31,23 @@ export interface WrittenEdit {
   put: WrittenWords[];
 }
 
+/**
+ * What a version before 0.2 wrote does not say of which computer an agent is: one of the same name
+ * is taken for it, as it was then. A person's name says it where that is known (`readAsNamedNow`).
+ */
 export const isSameWriter = (a: Writer, b: Writer): boolean =>
-  a.kind === b.kind && a.name === b.name;
+  a.kind === b.kind &&
+  a.name === b.name &&
+  (a.fromComputer === b.fromComputer ||
+    (a.kind === 'agent' && !(a.fromComputer && b.fromComputer)));
 
 /** Who a batch's suggestions are from: an agent's own, or a person's (also one they reworded). */
 export function batchWriter(batch: Pick<RevisionBatch, 'provenance'> | undefined): Writer {
-  const { author = '', agentName } = batch?.provenance ?? {};
+  const { author = '', agentName, fromComputer } = batch?.provenance ?? {};
   return {
     kind: agentName !== undefined && agentName === author ? 'agent' : 'human',
     name: author,
+    ...(fromComputer ? { fromComputer } : {}),
   };
 }
 
@@ -130,7 +141,10 @@ export function recordWriters(
         : { by: numberOf(by), length: text.length },
     );
   return {
-    writers: all.map(({ kind, name }) => ({ kind, name })),
+    writers: all.map(({ kind, name, fromComputer }) => ({
+      ...{ kind, name },
+      ...(fromComputer ? { fromComputer } : {}),
+    })),
     edits: edits.map(({ struck, put }) => ({ struck: record(struck), put: record(put) })),
   };
 }

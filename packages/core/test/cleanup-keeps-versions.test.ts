@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   acquireViewerLease,
   addCheckpoint,
   captureSourceSnapshot,
@@ -40,6 +41,7 @@ import { type CleanupMemory, cleanupMemoryPath } from '../src/events/memory.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
 import { FILE_DAMAGE as DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
+import { asMadeBy01, ownFile } from './support/history.js';
 import {
   DAY,
   HOUR,
@@ -490,7 +492,7 @@ describe('a cleanup never removes a PDF whose use it could not check', () => {
 });
 
 describe('a cleanup removes nothing the history might name while the history is not all there', () => {
-  const eventsFile = (dir: string) => storeFile(dir, 'history', 'events.jsonl');
+  const eventsFile = ownFile;
 
   /** Two builds, a checkpoint on text of its own, and newer text. */
   function withHistory(): { dir: string; snapshotIds: string[]; builds: PdfBuildRecord[] } {
@@ -609,16 +611,17 @@ describe('a cleanup removes nothing the history might name while the history is 
   }, 30_000);
 
   it('an entry after the archive’s last PDF missing (another git branch), said once by the PDF', () => {
-    const { dir, snapshotIds } = withHistory();
-    // An older PalimTeX remembered nothing; on this branch the next PDF has a number taken.
+    const { dir, snapshotIds, builds } = withHistory();
+    // An older PalimTeX remembered nothing.
     asMadeEarlier(dir);
     const events = eventsFile(dir);
     const whole = fs.readFileSync(events);
     const lines = linesOf(whole);
-    const second = lines.findIndex((line) => line.includes('"BLD-000002"'));
+    const second = lines.findIndex((line) => line.includes(builds[1]!.buildId));
     fs.writeFileSync(events, joined(lines.slice(0, second)));
     write(dir, 'Text of the other branch.');
-    expect(() => publish(dir)).toThrow(/already exists/);
+    // Its number is not one the other branch has given.
+    expect(builds.map(({ buildId }) => buildId)).not.toContain(publish(dir).buildId);
     const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     expect(result).toMatchObject({ removedSnapshotIds: [], notChecked: [{ what: 'history' }] });
     fs.writeFileSync(events, whole);
@@ -632,17 +635,20 @@ describe('a cleanup removes nothing the history might name while the history is 
     (merged) => {
       const dir = paper();
       updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+      // All of it by 0.1, which gave both checkpoints one number.
+      const events = storeFile(dir, 'history', 'events.jsonl');
       write(dir, 'First text.');
-      const first = publish(dir);
-      const events = eventsFile(dir);
+      const { buildId } = publish(dir);
+      const first = { buildId: asMadeBy01(dir, 'single')(buildId) };
       const common = fs.readFileSync(events, 'utf8');
       write(dir, 'Text sent out.');
       const sent = addCheckpoint(dir, PERSON, { name: 'Sent out' });
+      const number = asMadeBy01(dir, 'single')(sent.checkpointId);
       const theirs = fs.readFileSync(events, 'utf8').slice(common.length);
       fs.writeFileSync(events, common);
       write(dir, 'Text for the talk.');
       const talk = addCheckpoint(dir, PERSON, { name: 'For the talk' });
-      expect(talk.checkpointId).toBe(sent.checkpointId);
+      expect(asMadeBy01(dir, 'single')(talk.checkpointId)).toBe(number);
       const ours = fs.readFileSync(events, 'utf8').slice(common.length);
       if (merged) fs.writeFileSync(events, common + theirs + ours);
       else fs.writeFileSync(events.replace('.jsonl', ' (1).jsonl'), common + theirs);
@@ -659,26 +665,20 @@ describe('a cleanup removes nothing the history might name while the history is 
     },
   );
 
-  /** A paper whose history has a file for each person. */
-  function perPerson(): string {
-    const dir = paper();
-    const config = storeFile(dir, 'config.json');
-    const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as object;
-    fs.writeFileSync(config, JSON.stringify({ ...settings, historyMode: 'per-user' }));
-    return dir;
-  }
-
   it('a conflict copy of it, with an entry that has the number of another one', () => {
-    const dir = perPerson();
+    const dir = paper();
     const mine = storeFile(dir, 'history', 'users', 'human-reviewer.jsonl');
     transact(dir, PERSON, () => [{ type: 'project.initialized', payload: { rootTex: MAIN } }]);
+    asMadeBy01(dir, 'per-user');
     const before = fs.readFileSync(mine);
     write(dir, 'Text sent out from the other computer.');
     const checkpoint = addCheckpoint(dir, PERSON, { name: 'Sent out' });
+    asMadeBy01(dir, 'per-user');
     const there = fs.readFileSync(mine);
     // Meanwhile on this one, not synced yet: something else, with the same number.
     fs.writeFileSync(mine, before);
     transact(dir, PERSON, () => [{ type: 'round.noted', payload: {} }]);
+    asMadeBy01(dir, 'per-user');
     fs.renameSync(mine, mine.replace('.jsonl', ' (1).jsonl'));
     fs.writeFileSync(mine, there);
     write(dir, 'Newer text.');
@@ -696,13 +696,17 @@ describe('a cleanup removes nothing the history might name while the history is 
     );
   });
 
-  /** Ben's checkpoint, with its PDF recorded by the system's own part of the history. */
-  function withBen() {
-    const dir = perPerson();
+  /** Ben's checkpoint, made on his computer, with its PDF recorded on this one. */
+  function withBen(madeBy01: boolean) {
+    const dir = paper();
     updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
     const ben: EventActor = { kind: 'human', name: 'Ben' };
     write(dir, "Ben's text.");
+    const here = process.env[MACHINE_DIR_ENV]!;
+    process.env[MACHINE_DIR_ENV] = path.join(tempDir(), "Ben's computer");
     const checkpoint = addCheckpoint(dir, ben, { name: 'Sent out' });
+    process.env[MACHINE_DIR_ENV] = here;
+    const his = path.basename(ownFile(dir));
     const build = publish(dir);
     recordCheckpointPdf(dir, SYSTEM, {
       checkpointId: checkpoint.checkpointId,
@@ -712,28 +716,43 @@ describe('a cleanup removes nothing the history might name while the history is 
     write(dir, 'Newer text.');
     publish(dir);
     const users = storeFile(dir, 'history', 'users');
-    return { dir, snapshotId: checkpoint.documents[0]!.snapshotId, build, users };
+    const mine = fs.readdirSync(users).find((name) => name !== his)!;
+    const { snapshotId } = checkpoint.documents[0]!;
+    if (!madeBy01) return { dir, snapshotId, build, users, files: { his, mine } };
+    const { buildId, artifacts } = build;
+    const now = asMadeBy01(dir, 'per-user')(buildId);
+    // The changes that 0.1 wrote beside each file for people.
+    const files = { his: 'human-ben.jsonl', mine: 'system-cleanup-test.jsonl' };
+    for (const name of Object.values(files)) {
+      fs.writeFileSync(path.join(users, name.replace('.jsonl', '.diff.md')), '## Changes\n');
+    }
+    const pdfRelPath = artifacts.pdfRelPath!.replace(buildId, now);
+    return { dir, snapshotId, build: { artifacts: { pdfRelPath } }, users, files };
   }
 
-  it.each([
-    // The changes written beside it for people are still there.
-    ['its file not there', ['human-ben.jsonl'], true],
-    ['its file not there, nothing remembered', ['human-ben.jsonl'], false],
-    // Another part of the history tells of a checkpoint nobody made.
-    ['both its files not there', ['human-ben.jsonl', 'human-ben.diff.md'], true],
-    ['both not there, nothing remembered', ['human-ben.jsonl', 'human-ben.diff.md'], false],
-    ["PalimTeX's own part not there", ['system-cleanup-test.jsonl'], true],
-    ["PalimTeX's own part not there, nothing remembered", ['system-cleanup-test.jsonl'], false],
-  ] as const)("a co-author's part of it: %s", (_, files, remembered) => {
-    const { dir, snapshotId, build, users } = withBen();
-    if (!remembered) asMadeEarlier(dir);
-    const undo = files.map((file) => DAMAGE['not there'](path.join(users, file)));
-    const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
-    for (const back of undo) back();
-    expect(result.notChecked).toMatchObject(result.notChecked!.map(() => ({ what: 'history' })));
-    expectRestorable(dir, snapshotId, "Ben's text.");
-    expect(fs.existsSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')))).toBe(true);
-  });
+  it.each(
+    [false, true].flatMap((madeBy01) =>
+      (['his', 'mine'] as const).flatMap((gone) =>
+        [true, false].map((remembered) => ({ madeBy01, gone, remembered })),
+      ),
+    ),
+  )(
+    "a co-author's part of it, or this computer's own, not there: $gone (made by 0.1: $madeBy01, remembered: $remembered)",
+    ({ madeBy01, gone, remembered }) => {
+      const { dir, snapshotId, build, users, files } = withBen(madeBy01);
+      if (!remembered) asMadeEarlier(dir);
+      const undo = DAMAGE['not there'](path.join(users, files[gone]));
+      const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      undo();
+      // Ben's file was there before mine was, so nothing in it tells of mine: only the notes know.
+      const isOnlyNoted = !madeBy01 && gone === 'mine' && remembered;
+      expect(new Set(result.notChecked?.map(({ what }) => what))).toEqual(
+        new Set(isOnlyNoted ? [] : ['history']),
+      );
+      expectRestorable(dir, snapshotId, "Ben's text.");
+      expect(fs.existsSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')))).toBe(true);
+    },
+  );
 
   it('in a folder that cannot be opened, it fails and removes nothing', () => {
     const { dir, snapshotIds } = withHistory();
@@ -1037,9 +1056,9 @@ describe('a version that no record names yet', () => {
     const dir = paper();
     write(dir, OLD_TEXT);
     const snapshotId = storedOnly(dir);
-    const events = storeFile(dir, 'history', 'events.jsonl');
     const say = () => transact(dir, PERSON, () => [{ type: 'round.noted', payload: {} }]);
     say();
+    const events = ownFile(dir);
     const [before, whole] = [fs.readFileSync(events), (say(), fs.readFileSync(events))];
     fs.writeFileSync(events, before);
     const cleaned = cleanupPdfArchive(dir, SYSTEM, { now: later() });
@@ -1712,17 +1731,21 @@ describe('the notes a cleanup goes by', () => {
   it('a PDF another side of a merge keeps is not removed even by name', () => {
     const dir = paper();
     updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    // Two branches of a paper made by 0.1.
     write(dir, 'First text.');
     publish(dir);
+    asMadeBy01(dir, 'single');
     const events = storeFile(dir, 'history', 'events.jsonl');
     const common = fs.readFileSync(events, 'utf8');
     write(dir, 'Text sent out.');
-    const theirs = publish(dir);
+    const { buildId } = publish(dir);
     addCheckpoint(dir, PERSON, { name: 'Sent out' });
+    const theirs = { buildId: asMadeBy01(dir, 'single')(buildId) };
     const side = fs.readFileSync(events, 'utf8').slice(common.length);
     fs.writeFileSync(events, common);
     // Theirs has the same number; both are in the list, and theirs keeps its PDF.
     addCheckpoint(dir, PERSON, { name: 'Before the review' });
+    asMadeBy01(dir, 'single');
     const ours = fs.readFileSync(events, 'utf8').slice(common.length);
     fs.writeFileSync(events, common + side + ours);
     expect(
@@ -1744,7 +1767,7 @@ describe('the notes a cleanup goes by', () => {
     updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
     write(dir, 'Text sent out.');
     const sent = publish(dir);
-    const events = storeFile(dir, 'history', 'events.jsonl');
+    const events = ownFile(dir);
     const common = fs.readFileSync(events, 'utf8');
     addCheckpoint(dir, PERSON, { name: 'Sent out' });
     fs.writeFileSync(events, common);
@@ -1756,7 +1779,7 @@ describe('the notes a cleanup goes by', () => {
     expect(result.removedBuildIds).not.toContain(sent.buildId);
     expect(result.refused).toMatchObject([{ buildId: sent.buildId }]);
     expect(result.note).toBe(
-      'BLD-000001 was not removed: another copy of the history keeps it: another git branch, or the other side of a merge.',
+      `${sent.buildId} was not removed: another copy of the history keeps it: another git branch, or the other side of a merge.`,
     );
   });
 });

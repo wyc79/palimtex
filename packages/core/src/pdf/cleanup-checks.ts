@@ -20,6 +20,8 @@ import {
   splitHistories,
 } from '../events/memory.js';
 import { putAsideSteps } from '../events/history-files.js';
+import { NameError } from '../events/names.js';
+import { missingParts } from '../events/seen.js';
 import { type HistoryCheck, checkHistory } from '../events/whole.js';
 import {
   type ArchiveRetentionSettings,
@@ -370,8 +372,8 @@ function missedMemory(
  * Names for each part of the history that a problem says is missing or damaged, so that a person
  * who goes on without it does so without this part, and not without what goes missing later: the
  * entry that others follow, the entry that is damaged, the PDF or checkpoint whose first entry is
- * gone, and a file always with what it holds now. Undefined when a file only could not be opened
- * now, or all of them are gone.
+ * gone, what others had read of a computer's file, and one that is cut short or away with what is
+ * there of it now. Undefined when a file only could not be opened now, or all of them are gone.
  */
 function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: HistoryCheck) {
   const read = (file: string) => fs.readFileSync(path.join(historyDir(root), ...file.split('/')));
@@ -386,10 +388,15 @@ function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: H
       return withContent(file, read(file.replace(/\.jsonl$/, '.diff.md')));
     }
   };
+  /** By what others had read of it and is not here, however far the file has gone on since. */
+  const readBefore = (file: string) =>
+    missingParts(files)
+      .find((part) => part.file === file)
+      ?.marks.map((mark) => `${file} ${mark}`);
   return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
     try {
+      if (/entries/.test(why)) return file ? readBefore(file) : missing;
       if (file) return [nameOfFile(file)];
-      if (/entries/.test(why)) return missing;
       if (/damaged/.test(why)) return damaged;
       // Which file is cut short is not said. All of them gone: that has no name.
       return /its end/.test(why)
@@ -554,6 +561,9 @@ export function describeStopped(
       note: `Old versions were not cleaned up this time: ${whyNotWritten(error)}.`,
       problem,
     };
+  }
+  if (error instanceof NameError) {
+    return { note: `Old versions were not cleaned up this time. ${error.message}`, problem };
   }
   if (file) {
     const what = isContained(historyDir(root), file) ? 'history' : 'folder';

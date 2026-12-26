@@ -12,6 +12,7 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
   type CheckpointSettings,
@@ -185,13 +186,13 @@ function checkName(state: ProjectedState, raw: string, except?: string): string 
       `"${name}" reads as a day or an ID; choose a name with words.`,
     );
   }
-  const taken = liveCheckpoints(state).find(
+  const isTaken = liveCheckpoints(state).some(
     (checkpoint) => checkpoint.name === name && checkpoint.checkpointId !== except,
   );
-  if (taken) {
+  if (isTaken) {
     throw new CheckpointError(
       'CHECKPOINT_NAME_TAKEN',
-      `The checkpoint ${taken.checkpointId} is already named "${name}".`,
+      `Another checkpoint is already named “${name}”.`,
     );
   }
   return name;
@@ -429,7 +430,8 @@ export function addCheckpoint(
   input: { name: string; note?: string; now?: Date },
 ): CheckpointSummary {
   const absRoot = path.resolve(root);
-  // Checked first, so a refused name stores nothing.
+  // Checked first, so a refused name, the person's or the checkpoint's, stores nothing.
+  assertNameIsFree(absRoot, actor);
   checkName(projectState(readEvents(absRoot).events), input.name);
   const documents = checkpointDocuments(absRoot).map((rootTex) => ({
     rootTex,

@@ -3,7 +3,9 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
+  changeDisplayName,
   cleanupPdfArchive,
+  createComment,
   deleteCheckpoint,
   emptyHeld,
   getPdfBuildStatus,
@@ -16,6 +18,7 @@ import {
   putBackHeld,
   readCurrentState,
   recordDailyTextVersions,
+  setDisplayName,
   setPdfBuildPinned,
   updatePdfArchiveSettings,
   type DailyTextVersion,
@@ -27,6 +30,14 @@ import { readHeld, saidSteps, sizeOnDisk } from '../src/snapshots/held.js';
 import { runFileSteps } from '../src/util/file-steps.js';
 import { rootStorageKey } from '../src/util/paths.js';
 import { asMadeEarlier } from './support/damage.js';
+import {
+  asMadeBy01,
+  atComputer,
+  fileOfTheOther,
+  filesOfComputers,
+  historyNow,
+  ownFile,
+} from './support/history.js';
 import {
   DAY,
   MAIN,
@@ -116,6 +127,57 @@ describe('what cleanups removed, listed', () => {
     });
     // Looking at it changes nothing, and is not asked for by a plan that nobody wants it of.
     expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('held');
+  });
+
+  it('by whom, by the name of now, whichever computer it was on', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const [desk, laptop] = [tempDir(), tempDir()];
+    const cleanUpAt = (computer: string, by: EventActor, words: string) =>
+      atComputer(computer, () => {
+        if (by.kind === 'human') setDisplayName(by.name);
+        write(dir, words);
+        publish(dir);
+        cleanupPdfArchive(dir, by, { now: later() });
+      });
+    const claude: EventActor = { kind: 'agent', name: 'claude' };
+    const removedBy = () => listHeld(dir).map((item) => item.removedBy);
+    write(dir, 'The first.');
+    publish(dir);
+    cleanUpAt(desk, { kind: 'human', name: 'Ann' }, 'The second.');
+    cleanUpAt(laptop, { kind: 'human', name: 'Ben' }, 'The third.');
+    cleanUpAt(laptop, claude, 'The fourth.');
+    atComputer(desk, () =>
+      createComment(dir, claude, {
+        body: 'Here too.',
+        anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [] } },
+      }),
+    );
+    expect(removedBy()).toEqual(['claude (Ben)', 'Ben', 'Ann']);
+    atComputer(laptop, () => changeDisplayName(dir, 'Benno'));
+    expect(removedBy()).toEqual(['claude (Benno)', 'Benno', 'Ann']);
+
+    // As the lists were written before, with the beginning of the computer's code; of one that
+    // wrote nothing here; and of one that has no code.
+    const rewrite = (change: (computer: string) => string | undefined) => {
+      for (const bundle of readHeld(dir).bundles) {
+        const file = path.join(bundle.dir, 'list.json');
+        const list = { ...bundle.list!, computer: change(bundle.list!.computer!) };
+        fs.writeFileSync(file, JSON.stringify(list));
+      }
+    };
+    rewrite((computer) => computer.slice(0, 8));
+    expect(removedBy()).toEqual(['claude (Benno)', 'Benno', 'Ann']);
+    rewrite(() => '01234567');
+    expect(removedBy()).toEqual(['claude', 'Ben', 'Ann']);
+    rewrite(() => undefined);
+    expect(removedBy()).toEqual(['claude', 'Ben', 'Ann']);
+    // Somebody else's, with nobody in it.
+    for (const bundle of readHeld(dir).bundles) {
+      const list = { ...bundle.list!, by: {}, computer: 7 };
+      fs.writeFileSync(path.join(bundle.dir, 'list.json'), JSON.stringify(list));
+    }
+    expect(removedBy()).toEqual([undefined, undefined, undefined]);
   });
 
   it('its size is the size on disk', () => {
@@ -308,7 +370,7 @@ describe('emptied by hand', () => {
 
   it('something could not be checked: it says so, and still does what the person asked', () => {
     const { dir } = withHeld();
-    const events = storeFile(dir, 'history', 'events.jsonl');
+    const events = ownFile(dir);
     const lines = fs.readFileSync(events, 'utf8').trimEnd().split('\n');
     fs.writeFileSync(events, `${lines.filter((_, at) => at !== 2).join('\n')}\n`);
     const plan = emptyHeld(dir, PERSON, { isPlan: true });
@@ -417,15 +479,13 @@ describe('a holding folder that came from somebody else', () => {
 });
 
 describe('go by what is here', () => {
-  const eventsFile = (dir: string) => storeFile(dir, 'history', 'events.jsonl');
-  const linesOf = (dir: string) => fs.readFileSync(eventsFile(dir), 'utf8').trimEnd().split('\n');
-  const without = (dir: string, isGone: (line: string) => boolean) =>
-    fs.writeFileSync(
-      eventsFile(dir),
-      `${linesOf(dir)
-        .filter((line) => !isGone(line))
-        .join('\n')}\n`,
-    );
+  const withoutIn = (file: string, isGone: (line: string) => boolean) => {
+    const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+    fs.writeFileSync(file, `${lines.filter((line) => !isGone(line)).join('\n')}\n`);
+  };
+  const without = (dir: string, isGone: (line: string) => boolean) => {
+    for (const file of filesOfComputers(dir)) withoutIn(file, isGone);
+  };
   const asItIs = (dir: string, actor = PERSON) =>
     cleanupPdfArchive(dir, actor, { now: later(), asItIs: true });
   const kept = (dir: string, build: PdfBuildRecord) =>
@@ -491,19 +551,28 @@ describe('go by what is here', () => {
     });
   });
 
-  it.each([false, true])(
-    'entries missing before one of a conflict copy hold cleanups (others were settled before: %s)',
-    (isSettled) => {
+  it.each(
+    [false, true].flatMap((isSettled) =>
+      [false, true].map((madeBy01) => ({ isSettled, madeBy01 })),
+    ),
+  )(
+    'entries missing before one of a co-author’s hold cleanups (others were settled before: $isSettled; in a conflict copy of 0.1’s one file: $madeBy01)',
+    ({ isSettled, madeBy01 }) => {
       const dir = paper();
       updatePdfArchiveSettings(dir, { recentBuilds: 2, dailyCanonicalDays: 0 });
       write(dir, 'Older text.');
-      const old = publish(dir);
+      const made = publish(dir);
       addCheckpoint(dir, PERSON, { name: 'Sent out' });
       write(dir, 'Newer text.');
       publish(dir);
+      const shared = (root: string) => storeFile(root, 'history', 'events.jsonl');
+      const buildId = madeBy01 ? asMadeBy01(dir, 'single')(made.buildId) : made.buildId;
+      const pdfRelPath = made.artifacts.pdfRelPath!.replace(made.buildId, buildId);
+      const old = { ...made, buildId, artifacts: { ...made.artifacts, pdfRelPath } };
       asMadeEarlier(dir);
       if (isSettled) {
-        without(dir, (line) => line.includes('"checkpoint.created"'));
+        const file = madeBy01 ? shared(dir) : ownFile(dir);
+        withoutIn(file, (line) => line.includes('"checkpoint.created"'));
         expect(asItIs(dir)).toMatchObject({ removedBuildIds: [] });
       }
       // A co-author pinned the older PDF. That entry has not arrived, and one after it has.
@@ -511,8 +580,11 @@ describe('go by what is here', () => {
       fs.cpSync(dir, theirs, { recursive: true });
       setPdfBuildPinned(theirs, PERSON, old.buildId, true);
       addCheckpoint(theirs, PERSON, { name: 'Sent again' });
-      without(theirs, (line) => line.includes('"pdf.build_pin_changed"'));
-      fs.copyFileSync(eventsFile(theirs), storeFile(dir, 'history', 'events (1).jsonl'));
+      if (madeBy01) asMadeBy01(theirs, 'single');
+      const file = madeBy01 ? shared(theirs) : fileOfTheOther(theirs, dir);
+      withoutIn(file, (line) => line.includes('"pdf.build_pin_changed"'));
+      const name = madeBy01 ? 'events (1).jsonl' : `users/${path.basename(file)}`;
+      fs.copyFileSync(file, storeFile(dir, 'history', name));
       if (!isSettled) {
         // Nothing else keeps it.
         const { checkpointId } = listCheckpoints(dir)[0]!;
@@ -539,10 +611,11 @@ describe('go by what is here', () => {
     const { dir } = withGap();
     asItIs(dir);
     addCheckpoint(dir, PERSON, { name: 'The last entry' });
-    const whole = fs.readFileSync(eventsFile(dir));
-    fs.writeFileSync(eventsFile(dir), whole.subarray(0, whole.length - 20));
+    const last = filesOfComputers(dir).at(-1)!;
+    const whole = fs.readFileSync(last);
+    fs.writeFileSync(last, whole.subarray(0, whole.length - 20));
     const longAgo = daysAgo(1);
-    fs.utimesSync(eventsFile(dir), longAgo, longAgo);
+    fs.utimesSync(last, longAgo, longAgo);
     asMadeEarlier(dir);
     expect(planPdfArchiveCleanup(dir)).toMatchObject({ mayGoAsItIs: true });
     expect(asItIs(dir)).not.toHaveProperty('notChecked');
@@ -605,10 +678,10 @@ describe('go by what is here', () => {
     updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
     write(dir, 'Older text.');
     const old = publish(dir);
-    const common = fs.readFileSync(eventsFile(dir), 'utf8');
+    const toThisBranch = historyNow(dir);
     setPdfBuildPinned(dir, PERSON, old.buildId, true);
-    const theirs = fs.readFileSync(eventsFile(dir), 'utf8');
-    fs.writeFileSync(eventsFile(dir), common);
+    const toTheOther = historyNow(dir);
+    toThisBranch();
     write(dir, 'Newest text.');
     publish(dir);
     const plan = planPdfArchiveCleanup(dir, { now: later() });
@@ -616,7 +689,7 @@ describe('go by what is here', () => {
     // Nothing is missing, so nobody is asked; the command line has it.
     expect(plan).not.toHaveProperty('mayGoAsItIs');
     expect(asItIs(dir).removedBuildIds).toEqual([old.buildId]);
-    fs.writeFileSync(eventsFile(dir), theirs);
+    toTheOther();
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).cameBack).toMatchObject({
       snapshotIds: [old.sourceSnapshotId],
     });
@@ -625,11 +698,12 @@ describe('go by what is here', () => {
 
   it('a history that only cannot be opened now, or is gone altogether, is not settled so', () => {
     const { dir, old } = withGap();
-    const away = `${eventsFile(dir)}.away`;
-    fs.renameSync(eventsFile(dir), away);
+    const file = ownFile(dir);
+    const away = `${file}.away`;
+    fs.renameSync(file, away);
     expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('mayGoAsItIs');
     expect(() => asItIs(dir)).toThrow(/could not be opened just now, or all of it is gone/);
-    fs.renameSync(away, eventsFile(dir));
+    fs.renameSync(away, file);
     expect(kept(dir, old)).toBe(true);
     expect(readCurrentState(dir).pdfBuilds.size).toBe(2);
   });

@@ -15,16 +15,18 @@ import {
 } from '../anchors/index.js';
 import {
   nextId,
-  projectState,
-  readEvents,
+  readState,
   transact,
   type EventActor,
   type EventDraft,
+  type StateOf,
   type ProjectedState,
   type RoundRecord,
 } from '../events/index.js';
+import { isPersonHere, writerHere } from '../events/names.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
+  authorOf,
   checkWaitingIn,
   isActionableComment,
   isActiveRevision,
@@ -51,6 +53,7 @@ import {
   writersOf,
   writtenEdits,
 } from './writers.js';
+import { ShownNames } from './shown.js';
 import { formatGroupOf, paperFilesOf, tieFormatChanges } from './format-changes.js';
 import { readDecisionRule } from '../project/index.js';
 import {
@@ -109,6 +112,7 @@ const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new ReviewError('PATH_OUTSIDE_ROOT', message));
 
 export {
+  authorOf,
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
@@ -204,9 +208,8 @@ export class ReviewError extends Error {
   }
 }
 
-export function readCurrentState(root: string): ProjectedState {
-  const { events } = readEvents(root);
-  return projectState(events);
+export function readCurrentState(root: string, log?: StateOf): ProjectedState {
+  return readState(root, log);
 }
 
 export function startRound(
@@ -365,7 +368,6 @@ export interface CreateCommentInput {
   restores?: Restores;
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
-  historyMode?: 'single' | 'per-user';
   /** As in `ProposeRevisionsInput`: the words of an anchor with a source range are in that text. */
   unsavedTexts?: UnsavedTexts;
   /** Pictures that go with the words; with one, the words may be left out. */
@@ -431,114 +433,106 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
 
   let createdComment: Comment | undefined;
 
-  transact(
-    root,
-    actor,
-    (state) => {
-      const roundId = input.roundId ?? state.activeRoundId;
-      if (input.roundId && !state.rounds.has(input.roundId)) {
-        throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
+  transact(root, actor, (state) => {
+    const roundId = input.roundId ?? state.activeRoundId;
+    if (input.roundId && !state.rounds.has(input.roundId)) {
+      throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
+    }
+
+    const supersedes = input.supersedesCommentIds ?? [];
+    for (const oldId of supersedes) {
+      if (!state.comments.has(oldId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
       }
+    }
 
-      const supersedes = input.supersedesCommentIds ?? [];
-      for (const oldId of supersedes) {
-        if (!state.comments.has(oldId)) {
-          throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
-        }
+    const conflictsWith = input.conflictsWithCommentIds ?? [];
+    for (const conflictId of conflictsWith) {
+      if (!state.comments.has(conflictId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Conflicting comment not found: ${conflictId}`);
       }
+    }
 
-      const conflictsWith = input.conflictsWithCommentIds ?? [];
-      for (const conflictId of conflictsWith) {
-        if (!state.comments.has(conflictId)) {
-          throw new ReviewError(
-            'COMMENT_NOT_FOUND',
-            `Conflicting comment not found: ${conflictId}`,
-          );
-        }
-      }
+    const commentId = nextId(state, 'comment');
+    const anchorId = nextId(state, 'anchor');
+    const at = new Date().toISOString();
 
-      const commentId = nextId(state, 'comment');
-      const anchorId = nextId(state, 'anchor');
-      const at = new Date().toISOString();
-
-      let anchor: Anchor;
-      if (input.anchor.kind === 'prebuilt') {
-        anchor = { ...input.anchor.anchor, anchorId };
-      } else if (input.anchor.kind === 'pdf_only') {
-        anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
-          sectionId: input.anchor.sectionId,
-        });
-      } else if (input.anchor.kind === 'pdf_region') {
-        anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
-          relPath: input.anchor.relPath,
-          text: preloadedText!,
-          from: input.anchor.from,
-          to: input.anchor.to,
-          sectionId: input.anchor.sectionId,
-        });
-      } else if (input.anchor.kind === 'document') {
-        anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
-      } else {
-        const { relPath, from, to } = input.anchor;
-        const saved = preloadedText!;
-        const shown = input.unsavedTexts?.[toPosix(relPath)] ?? saved;
-        const how = {
-          kind: input.anchor.kind ?? 'source_range',
-          sectionId: input.anchor.sectionId,
-          fileId: input.anchor.fileId,
-        };
-        anchor =
-          shown === saved
-            ? createSourceAnchor(anchorId, relPath, saved, from, to, how)
-            : createUnsavedAnchor(anchorId, relPath, { shown, saved }, from, to, how);
-      }
-
-      createdComment = {
-        commentId,
-        roundId,
-        ...(annotationKind !== 'comment' ? { annotationKind } : {}),
-        ...(todoType ? { todoType } : {}),
-        ...(suggestedTodoType ? { suggestedTodoType } : {}),
-        anchor,
-        body: annotationKind === 'highlight' ? (body ?? '') : body,
-        author: actor,
-        status: 'open',
-        replies: [],
-        linkedRevisionIds: [],
-        ...(input.follows ? { follows: input.follows } : {}),
-        ...(input.restores ? { restores: { ...input.restores } } : {}),
-        conflictsWithCommentIds: [...conflictsWith],
-        ...(input.externalPdfProvenance
-          ? { externalPdfProvenance: input.externalPdfProvenance }
-          : {}),
-        createdAt: at,
-        updatedAt: at,
-        ...storePictures(root, pictures),
+    let anchor: Anchor;
+    if (input.anchor.kind === 'prebuilt') {
+      anchor = { ...input.anchor.anchor, anchorId };
+    } else if (input.anchor.kind === 'pdf_only') {
+      anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
+        sectionId: input.anchor.sectionId,
+      });
+    } else if (input.anchor.kind === 'pdf_region') {
+      anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
+        relPath: input.anchor.relPath,
+        text: preloadedText!,
+        from: input.anchor.from,
+        to: input.anchor.to,
+        sectionId: input.anchor.sectionId,
+      });
+    } else if (input.anchor.kind === 'document') {
+      anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
+    } else {
+      const { relPath, from, to } = input.anchor;
+      const saved = preloadedText!;
+      const shown = input.unsavedTexts?.[toPosix(relPath)] ?? saved;
+      const how = {
+        kind: input.anchor.kind ?? 'source_range',
+        sectionId: input.anchor.sectionId,
+        fileId: input.anchor.fileId,
       };
+      anchor =
+        shown === saved
+          ? createSourceAnchor(anchorId, relPath, saved, from, to, how)
+          : createUnsavedAnchor(anchorId, relPath, { shown, saved }, from, to, how);
+    }
 
-      const drafts: EventDraft[] = [
-        {
-          type: 'comment.created',
-          at,
-          payload: { comment: createdComment },
+    createdComment = {
+      commentId,
+      roundId,
+      ...(annotationKind !== 'comment' ? { annotationKind } : {}),
+      ...(todoType ? { todoType } : {}),
+      ...(suggestedTodoType ? { suggestedTodoType } : {}),
+      anchor,
+      body: annotationKind === 'highlight' ? (body ?? '') : body,
+      author: actor,
+      status: 'open',
+      replies: [],
+      linkedRevisionIds: [],
+      ...(input.follows ? { follows: input.follows } : {}),
+      ...(input.restores ? { restores: { ...input.restores } } : {}),
+      conflictsWithCommentIds: [...conflictsWith],
+      ...(input.externalPdfProvenance
+        ? { externalPdfProvenance: input.externalPdfProvenance }
+        : {}),
+      createdAt: at,
+      updatedAt: at,
+      ...storePictures(root, actor, pictures),
+    };
+
+    const drafts: EventDraft[] = [
+      {
+        type: 'comment.created',
+        at,
+        payload: { comment: createdComment },
+      },
+    ];
+
+    for (const oldId of supersedes) {
+      drafts.push({
+        type: 'comment.superseded',
+        at,
+        payload: {
+          commentId: oldId,
+          supersededByCommentId: commentId,
         },
-      ];
+      });
+    }
 
-      for (const oldId of supersedes) {
-        drafts.push({
-          type: 'comment.superseded',
-          at,
-          payload: {
-            commentId: oldId,
-            supersededByCommentId: commentId,
-          },
-        });
-      }
-
-      return drafts;
-    },
-    input.historyMode ? { historyMode: input.historyMode } : undefined,
-  );
+    return drafts;
+  });
 
   return createdComment!;
 }
@@ -580,7 +574,7 @@ export function replyComment(
       body: words,
       at,
       ...(ifApproved ? { ifApproved } : {}),
-      ...storePictures(root, pictures),
+      ...storePictures(root, actor, pictures),
     };
     return [
       {
@@ -693,7 +687,11 @@ export function editComment(
     if (!reply) {
       throw new ReviewError('REPLY_NOT_FOUND', `Reply not found on ${commentId}: ${replyId}`);
     }
-    if (reply.actor.kind !== actor.kind || reply.actor.name !== actor.name) {
+    const isTheirs =
+      actor.kind === 'human'
+        ? isPersonHere(state, reply.actor, actor.name)
+        : isSameWriter(reply.actor, writerHere(root, state, actor));
+    if (!isTheirs) {
       throw new ReviewError('NOT_YOUR_REPLY', `Only ${reply.actor.name} may edit this reply`);
     }
     return [{ type: 'comment.reply_edited', at, payload: { commentId, replyId, body } }];
@@ -1618,11 +1616,11 @@ function buildProposedDrafts(
     status: 'open',
     revisionIds: [],
   };
-  noteWriters(state, actor, { batch, revisions }, replaces, (ops) =>
+  noteWriters(root, state, actor, { batch, revisions }, replaces, (ops) =>
     inOneText(ops, savedOf, textNow),
   );
   if (actor.kind === 'agent') {
-    const waiting = asShown(ownWaitingIn(state, actor, roundId, replaces));
+    const waiting = asShown(ownWaitingIn(root, state, actor, roundId, replaces));
     const shown = asShown(revisions);
     tieFormatChanges(batchId, shown, waiting, textNow, paperFilesOf(root));
     shown.forEach(({ groupId }, i) => (revisions[i]!.groupId = groupId));
@@ -1647,19 +1645,20 @@ function buildProposedDrafts(
 
 /** An agent's own suggestions that wait in a round, those a person has edited since too. */
 export function ownWaitingIn(
+  root: string,
   state: ProjectedState,
   agent: EventActor,
   roundId: string | undefined,
   replaces: readonly string[],
 ): Revision[] {
-  return [...state.revisions.values()].filter((rev) => {
-    return (
-      state.batches.get(rev.batchId)?.provenance.agentName === agent.name &&
+  const writer = writerHere(root, state, agent);
+  return [...state.revisions.values()].filter(
+    (rev) =>
       isProposedRevision(rev) &&
       rev.roundId === roundId &&
-      !replaces.includes(rev.revisionId)
-    );
-  });
+      !replaces.includes(rev.revisionId) &&
+      isSameWriter(writersOf(rev, state.batches.get(rev.batchId))[0]!, writer),
+  );
 }
 
 /**
@@ -1669,6 +1668,7 @@ export function ownWaitingIn(
  * text they are compared in.
  */
 function noteWriters(
+  root: string,
   state: ProjectedState,
   actor: EventActor,
   { batch, revisions }: { batch: RevisionBatch; revisions: readonly Revision[] },
@@ -1684,16 +1684,18 @@ function noteWriters(
     const ops = placed(rev.sourceOps);
     return writtenEdits(rev, of).map((edit, i) => ({ ...edit, op: ops[i]! }));
   });
-  const writers = [...before.flatMap(({ rev, batch: of }) => writersOf(rev, of)), actor];
+  const writer = writerHere(root, state, actor);
+  const writers = [...before.flatMap(({ rev, batch: of }) => writersOf(rev, of)), writer];
   const edits = editsAfter(
     old,
     revisions.flatMap((rev) => placed(rev.sourceOps)),
-    { kind: actor.kind, name: actor.name },
+    writer,
   );
   let next = 0;
   for (const rev of revisions) {
     const own = edits.slice(next, (next += rev.sourceOps.length));
-    if (!isAllBy(own, batchWriter(batch))) rev.writtenBy = recordWriters(own, writers);
+    // The new batch is this writer's.
+    if (!isAllBy(own, writer)) rev.writtenBy = recordWriters(own, writers);
   }
   const agent = revisions.flatMap((rev) => rev.writtenBy?.writers.slice(0, 1) ?? [])[0];
   const theirs = before.find(({ rev, batch: of }) => {
@@ -1808,11 +1810,12 @@ export function ownSuggestionsOn(
   textOf: (relPath: string) => string | undefined = textReader(root),
 ): string[] {
   const files = new Set(ops.map((op) => toPosix(op.relPath)));
+  const own = writerHere(root, state, writer);
   const savedOf = textReader(root);
   return [...state.revisions.values()]
     .filter((rev) => {
       if (!isChangingRevision(rev)) return false;
-      if (!isSameWriter(batchWriter(state.batches.get(rev.batchId)), writer)) return false;
+      if (!isSameWriter(batchWriter(state.batches.get(rev.batchId)), own)) return false;
       if (!rev.sourceOps.some((op) => files.has(toPosix(op.relPath)))) return false;
       // One whose words are gone, or are only there after another's, holds none of these.
       const fit = fitRevisionOps(inOneText(rev.sourceOps, savedOf, textOf), textOf);
@@ -1913,7 +1916,8 @@ function ownFromTheStart(state: ProjectedState, revisionId: string, name: string
   const chain = [revisionId];
   for (const id of chain) {
     const batch = state.batches.get(state.revisions.get(id)!.batchId);
-    if (batch?.provenance.author !== name || batch.origin.startsWith('agent_')) return false;
+    if (!batch || batch.origin.startsWith('agent_')) return false;
+    if (!isPersonHere(state, authorOf(batch), name)) return false;
     chain.push(
       ...all
         .filter(
@@ -2042,10 +2046,12 @@ export function closeAppliedRevision(
  * but for a change a person sent it to check (KF D116), which it may correct while it waits.
  */
 export function assertMayReplace(
+  root: string,
   state: ProjectedState,
   actor: EventActor,
   revisionIds: readonly string[],
 ): void {
+  const own = writerHere(root, state, actor);
   for (const id of revisionIds) {
     const revision = state.revisions.get(id);
     if (!revision) {
@@ -2059,10 +2065,10 @@ export function assertMayReplace(
     }
     const writer = batchWriter(state.batches.get(revision.batchId));
     const sentToCheck = checkWaitingIn(state.agentRequests.values(), id);
-    if (actor.kind === 'agent' && !isSameWriter(writer, actor) && !sentToCheck) {
+    if (actor.kind === 'agent' && !isSameWriter(writer, own) && !sentToCheck) {
       throw new ReviewError(
         'NOT_YOUR_SUGGESTION',
-        `${id} is ${writer.name || 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
+        `${id} is ${new ShownNames(state).who(writer) || 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
       );
     }
   }
@@ -2133,7 +2139,7 @@ export function supersedeRevisions(
   let out: ReturnType<typeof supersedeRevisions> | undefined;
 
   transact(root, actor, (state) => {
-    assertMayReplace(state, actor, uniqueOldIds);
+    assertMayReplace(root, state, actor, uniqueOldIds);
     const at = new Date().toISOString();
     // A revert or a suggestion brought back, worded anew, is still that (KF D118).
     const restores = uniqueOldIds.map((id) => state.revisions.get(id)?.restores).find(Boolean);
@@ -2243,7 +2249,7 @@ export function amendPendingRevision(
             assetOps: [...oldRev.assetOps],
             explanation: input.explanation?.trim() || oldRev.explanation || `Amended ${revisionId}`,
             ...(input.isNote
-              ? { noteBy: { kind: actor.kind, name: actor.name } }
+              ? { noteBy: writerHere(root, state, actor) }
               : oldRev.noteBy && input.isNote === undefined
                 ? { noteBy: oldRev.noteBy }
                 : {}),
@@ -2295,7 +2301,7 @@ export function noteRevision(
   const revision = state.revisions.get(revisionId);
   if (!revision) throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
   const [first] = writersOf(revision, state.batches.get(revision.batchId));
-  if (actor.kind !== 'human' || !isSameWriter(first!, { kind: 'human', name: actor.name })) {
+  if (actor.kind !== 'human' || !isSameWriter(first!, writerHere(root, state, actor))) {
     throw new ReviewError(
       'NOT_YOUR_SUGGESTION',
       'A note goes on a change of your own: comment on this one instead.',
@@ -2572,7 +2578,7 @@ export function validateProposalInputs(
   replaces: readonly string[] = [],
 ): ProposalPreview {
   const state = readCurrentState(root);
-  assertMayReplace(state, actor, replaces);
+  assertMayReplace(root, state, actor, replaces);
   const at = new Date().toISOString();
   const built = buildProposedDrafts(root, actor, state, input, at, replaces);
   const draftIds = new Map(built.revisions.map((rev, i) => [rev.revisionId, `draft-${i + 1}`]));

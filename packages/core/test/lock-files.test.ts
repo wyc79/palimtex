@@ -25,7 +25,13 @@ import {
   surroundings,
   takeLockFile,
 } from '../src/util/lock-file.js';
-import { MACHINE_DIR_ENV } from '../src/util/this-computer.js';
+import {
+  MACHINE_DIR_ENV,
+  computerName,
+  computerNumber,
+  machineDataDir,
+} from '../src/util/this-computer.js';
+import { plain } from './support/numbers.js';
 
 /**
  * Lock files that are in the way, by whoever left them (KF-D140, KF-D141). The clock, and which
@@ -61,11 +67,11 @@ afterEach(() => {
   for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
 });
 
-function paper(historyMode: 'single' | 'per-user' = 'single'): string {
+function paper(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-locks-'));
   folders.push(dir);
   fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\nText.\n');
-  initProject(dir, { rootTex: 'main.tex', historyMode });
+  initProject(dir, { rootTex: 'main.tex' });
   return dir;
 }
 const lockOf = (dir: string, name = 'events.lock') => path.join(dir, 'palimtex', 'state', name);
@@ -89,7 +95,10 @@ const remark = (dir: string, body = 'A remark.') =>
     anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [] } },
   });
 const remarks = (dir: string) =>
-  [...readCurrentState(dir).comments.values()].map(({ commentId, body }) => [commentId, body]);
+  [...readCurrentState(dir).comments.values()].map(({ commentId, body }) => [
+    plain(commentId),
+    body,
+  ]);
 const waitedFor = (act: () => unknown): number => {
   const before = slept;
   act();
@@ -117,7 +126,6 @@ describe('KF-D140: a lock file left by another computer, naming a number in use 
   it('v2: so is every lock PalimTeX has in the paper', () => {
     for (const [name, act] of [
       ['events.lock', remark],
-      ['events-human-ann.lock', remark],
       ['build-publish.lock', (dir) => updatePdfArchiveSettings(dir, { recentBuilds: 3 })],
       [
         'agent-notes.lock',
@@ -131,7 +139,7 @@ describe('KF-D140: a lock file left by another computer, naming a number in use 
       ['accept.lock', (dir) => withEventLock(dir, () => 1, { lockName: 'accept.lock' })],
     ] as Array<[string, (dir: string) => unknown]>) {
       for (const text of [elsewhere(), '']) {
-        const dir = paper('per-user');
+        const dir = paper();
         fs.writeFileSync(lockOf(dir, name), text);
         const waited = waitedFor(() => act(dir));
         expect(waited, name).toBeGreaterThanOrEqual(2 * SECOND);
@@ -187,8 +195,29 @@ describe('KF-D140: a lock file left by another computer, naming a number in use 
     expect(JSON.parse(text)).toMatchObject({
       pid: process.pid,
       at: expect.stringMatching(/^\d{4}-.*Z$/) as string,
+      // As the history calls it. A synced folder has the lock: the number itself stays here.
+      computer: computerName(),
     });
-    expect(text).not.toContain(os.hostname());
+    for (const own of [os.hostname(), os.userInfo().username, machineDataDir(), computerNumber()!])
+      expect(text).not.toContain(own);
+  });
+
+  it('v9: one that has the number of this computer itself, as they had before, is of this one', () => {
+    const dir = paper();
+    const before = { ...(JSON.parse(here()) as object), computer: computerNumber() };
+    fs.writeFileSync(lockOf(dir), JSON.stringify(before));
+    // No other clock tells here when a program was started: only the computer says that it is held.
+    running.set(4242, undefined);
+    for (let n = 0; n < 40; n += 1) expect(() => remark(dir)).toThrowError(LockError);
+    expect(slept).toBeGreaterThanOrEqual(2 * MINUTE);
+    running.delete(4242);
+    expect(waitedFor(() => remark(dir))).toBe(0);
+    // One of another computer, by its name.
+    running.set(4242, 0);
+    const other = { ...(JSON.parse(elsewhere()) as object), computer: '0123456789ab' };
+    fs.writeFileSync(lockOf(dir), JSON.stringify(other));
+    expect(waitedFor(() => remark(dir))).toBeGreaterThanOrEqual(2 * SECOND);
+    expect(remarks(dir)).toHaveLength(2);
   });
 
   describe('v8: two programs of one computer that have a PalimTeX folder each', () => {
@@ -269,7 +298,7 @@ describe('KF-D140: a lock file left by another computer, naming a number in use 
       vi.spyOn(Date, 'now').mockImplementation(() => later);
       expect(() => remark(dir)).toThrowError(LockError);
       running.set(4242, 60 * MINUTE);
-      expect(remark(dir).commentId).toBe('C001');
+      expect(plain(remark(dir).commentId)).toBe('C001');
     });
   });
 });
@@ -358,7 +387,7 @@ describe('KF-D141: a lock file with nothing in it, left by a command that was ki
       const inner = path.join(outer, 'part');
       fs.mkdirSync(inner);
       fs.writeFileSync(path.join(inner, 'part.tex'), '\\documentclass{article}\nA part.\n');
-      initProject(inner, { rootTex: 'part.tex', historyMode: 'single' });
+      initProject(inner, { rootTex: 'part.tex' });
       remark(inner, 'In the part.');
       fs.writeFileSync(lockOf(path.join(outer, folder), name), '');
       let result!: ReturnType<typeof consolidateNestedPalimtex>;
@@ -519,13 +548,13 @@ describe('two programs that find a lock nobody holds at the same moment', () => 
   it('several real programs on a lock left behind: each entry once, no number twice', async () => {
     vi.restoreAllMocks();
     const dir = paper();
-    const script = `import { transact } from ${JSON.stringify(CORE_DIST)};
+    const script = `import { nextId, transact } from ${JSON.stringify(CORE_DIST)};
       const [, dir, name] = process.argv;
       process.stdin.once('data', () => {
         for (let i = 0; i < 5; i += 1) {
           transact(dir, { kind: 'agent', name }, (state) => [{
             type: 'round.started',
-            payload: { roundId: 'R' + String(state.counters.round + 1).padStart(3, '0'), name },
+            payload: { roundId: nextId(state, 'round'), name },
           }], { timeoutMs: 20_000 });
         }
         process.exit(0);
@@ -546,7 +575,7 @@ describe('two programs that find a lock nobody holds at the same moment', () => 
     const log = readEvents(dir);
     expect(verifyChain(log)).toEqual({ ok: true });
     const rounds = log.events.filter(({ type }) => type === 'round.started');
-    expect(rounds.map(({ payload }) => payload.roundId)).toEqual(
+    expect(rounds.map(({ payload }) => plain(String(payload.roundId)))).toEqual(
       Array.from({ length: 20 }, (_none, n) => `R${String(n + 1).padStart(3, '0')}`),
     );
     expect(locksIn(dir)).toEqual([]);

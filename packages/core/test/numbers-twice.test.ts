@@ -4,14 +4,16 @@ import * as path from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  type HistoryMode,
+  MACHINE_DIR_ENV,
   type PalimtexEvent,
   type PdfBuildRecord,
+  type ProjectedState,
   acceptRevisions,
   buildCommentThreads,
   checkRevisionsAgainstDisk,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
+  describeUnplaced,
   getPdfBuildStatus,
   initProject,
   listFormatChanges,
@@ -24,16 +26,23 @@ import {
   readEvents,
   recoverPdfPublications,
   rejectRevision,
+  rememberEarlierNames,
+  setDisplayName,
   supersedeRevisions,
   transact,
   updatePdfArchiveSettings,
   verifyChain,
 } from '@palimtex/core';
 import { byFile, inOrder } from '../src/events/order.js';
+import { checkHistory } from '../src/events/whole.js';
 import {
+  type HistoryMode,
   MINUTE,
   START,
+  asMadeBy01,
+  entryAfter,
   mergeAs01,
+  nextIdAs01,
   person,
   readAs01,
   shown,
@@ -69,7 +78,7 @@ function paper(): string {
 }
 
 const old = (mode: HistoryMode) =>
-  writesWith((root, actor, work) => writeAs01(root, actor, work, mode));
+  writesWith((root, actor, work) => writeAs01(root, actor, work, mode), nextIdAs01);
 const perUser = old('per-user');
 const shared = old('single');
 /** The writer of this version. */
@@ -295,6 +304,76 @@ describe('a number given twice by 0.1', () => {
     expectWhole(root);
   });
 
+  it('an accept that can be of either of two suggestions is of neither, and both say so', () => {
+    const root = paper();
+    perUser(root, 0, ann).comment('before');
+    const other = branchOf(root);
+    const [one, two] = [root, other].map((branch, index) => {
+      const write = perUser(branch, 1 + index, ann);
+      const id = write.suggestion([write.comment(`on ${index}`)], `change ${index}`);
+      if (index === 1) {
+        perUser(branch, 5, ben).accept(id);
+        perUser(branch, 6, ben).reply('C-ann-002', 'which?');
+        perUser(branch, 7, ben).resolve('C-ann-002');
+      }
+      return id;
+    });
+    expect(two).toBe(one);
+    join(root, other, 'users/human-ann.jsonl');
+    fs.copyFileSync(
+      historyFile(other, 'users/human-ben.jsonl'),
+      historyFile(root, 'users/human-ben.jsonl'),
+    );
+    const { events } = readEvents(root);
+    const state = projectState(events);
+    const [first, second] = [...state.revisions.values()].map(({ revisionId }) => revisionId);
+    for (const { status, unplaced } of state.revisions.values()) {
+      expect(status).toBe('pending');
+      expect(unplaced).toMatchObject([{ what: 'revision.accepted', actor: ben }]);
+      expect([...unplaced![0]!.mayBe].sort()).toEqual([first, second].sort());
+    }
+    const [, on0, on1] = [...state.comments.values()];
+    for (const comment of [on0!, on1!]) {
+      expect(comment.status).toBe('proposed');
+      expect(comment.unplaced).toMatchObject([{ status: 'resolved', actor: ben }]);
+      const thread = buildCommentThreads(events, state).get(comment.commentId)!;
+      const kinds = thread.map((entry) => entry.kind);
+      expect(kinds.filter((kind) => kind === 'unplaced')).toHaveLength(2);
+      expect(kinds[0]).toBe('comment');
+    }
+    // The reply is with the likelier, and says that it may be on the other.
+    expect([on0!, on1!].flatMap(({ replies }) => replies)).toMatchObject([
+      { body: 'which?', mayBeOn: [on0!.commentId] },
+    ]);
+    const say = describeUnplaced(
+      state.revisions.get(first!)!.unplaced![0]!,
+      first!,
+      (id) => `<${id}>`,
+    );
+    expect(say).toBe(
+      `accepted this suggestion or <${second}>. They had the same number, and nothing says which one was meant, so nothing was changed.`,
+    );
+    expectWhole(root);
+  });
+
+  it('eight thousand comments on each side of a join are read', () => {
+    const root = paper();
+    const side = (from: PalimtexEvent | undefined, name: string, hour: number) => {
+      const entries: PalimtexEvent[] = [];
+      for (let n = 1, last = from; n <= 8000; n += 1) {
+        const at = new Date(START + hour * 60 * MINUTE + n * 1000).toISOString();
+        const commentId = `C${String(n).padStart(3, '0')}`;
+        const comment = { commentId, body: `${name} ${n}`, author: ann, status: 'open' };
+        last = entryAfter(last, '', { at, type: 'comment.created', payload: { comment } });
+        entries.push(last);
+      }
+      return entries;
+    };
+    const lines = [...side(undefined, 'one', 0), ...side(undefined, 'two', 10)];
+    fs.writeFileSync(historyFile(root), lines.map((e) => `${JSON.stringify(e)}\n`).join(''));
+    expect(readCurrentState(root).comments.size).toBe(16_000);
+  });
+
   it('in a file whose lines somebody put in another order: every reply is under its comment', () => {
     const root = paper();
     shared(root, 0, ann).comment('before');
@@ -322,21 +401,26 @@ describe('a number given twice by 0.1', () => {
     shared(other, 5, ann).comment('on two');
     join(root, other);
     now(root, 10, ben).comment('by this version');
-    const seen = projectState(readAs01(root)).comments.get(number)!.body;
-    expect(seen).toBe('on two');
+    const { body } = projectState(readAs01(root)).comments.get(number)!;
     shared(root, 11, ann).reply(number, 'to what 0.1 shows');
-    expect(shown(readCurrentState(root)).comments).toMatchObject({
-      'on one': { replies: [] },
-      [seen]: { replies: ['to what 0.1 shows'] },
-    });
+    const { comments } = shown(readCurrentState(root));
+    expect(comments[body]!.replies).toEqual(['to what 0.1 shows']);
     expectWhole(root);
   });
 
-  it('a copy of a history file that cannot be read keeps nobody from the paper', () => {
+  it('a copy of a history file that cannot be read, or is cut short, keeps nobody from the paper', () => {
     const root = paper();
     shared(root, 0, ann).comment('here');
-    fs.writeFileSync(historyFile(root, 'events (1).jsonl'), 'nothing of ours\n');
+    const copy = historyFile(root, 'events (1).jsonl');
+    fs.writeFileSync(copy, 'nothing of ours\n');
     expect(bodies(readEvents(root).events)).toEqual(['here']);
+    // Its end would be missing for ever, as nobody writes it on: a cleanup goes by it, no more.
+    fs.writeFileSync(copy, `${fs.readFileSync(historyFile(root), 'utf8')}{"seq`);
+    const log = readEvents(root);
+    expect([bodies(log.events), log.truncatedTail]).toEqual([['here'], false]);
+    expect(checkHistory(root, log, {}).problems).toEqual([
+      { path: 'events (1).jsonl', why: 'its end is missing' },
+    ]);
   });
 
   it('a sentence of PalimTeX’s own names the suggestion it is about', () => {
@@ -367,12 +451,12 @@ describe('a number given twice by 0.1', () => {
       label: 'Paper',
       doc: 'main.tex',
       section: 'sections/introduction.tex',
-      historyMode: 'single',
     });
     const history = historyFile(root);
     const made = (publishedAt: string) => {
       const buildId = publish(p, 'canonical', publishedAt);
-      return readCurrentState(root).pdfBuilds.get(buildId)!;
+      const now = asMadeBy01(root, 'single');
+      return readCurrentState(root).pdfBuilds.get(now(buildId))!;
     };
     const first = made('2026-11-20T12:00:00.000Z');
     const onOne = fs.readFileSync(history, 'utf8');
@@ -410,13 +494,12 @@ describe('suggestions with one number, whose words go from the file and come bac
   const KETTLE = 'The slow old kettle sings, and the small lamp beside it stays cold.\n\n';
   const TEXT = `A first invented paragraph.\n\n${KETTLE}A last invented paragraph.\n`;
   const GONE = TEXT.replace(KETTLE, '');
-  const SYSTEM = 'users/system-vscode-extension.jsonl';
 
-  function paperWith(historyMode: HistoryMode): string {
+  function paperWith(): string {
     const root = tempDir();
     fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n');
     fs.writeFileSync(path.join(root, FILE), TEXT);
-    initProject(root, { historyMode });
+    initProject(root);
     return root;
   }
   const clockAt = (minutes: number) => {
@@ -439,6 +522,16 @@ describe('suggestions with one number, whose words go from the file and come bac
     const actor = { kind: 'system', name: 'vscode-extension' } as const;
     return checkRevisionsAgainstDisk(root, { relPaths: [FILE], actor });
   }
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+  /** The one she wrote on with 0.1. */
+  const onAnnsComputer = () => {
+    process.env[MACHINE_DIR_ENV] = tempDir();
+    rememberEarlierNames(ann.name);
+    setDisplayName(ann.name);
+  };
   const by = (root: string, words: string) =>
     [...readCurrentState(root).revisions.values()].find((rev) => rev.explanation === words)!;
   const statuses = (root: string) =>
@@ -448,11 +541,13 @@ describe('suggestions with one number, whose words go from the file and come bac
 
   for (const mode of ['single', 'per-user'] as const) {
     it(`each waits again on its own words, but for one an accept made conflict (${mode})`, () => {
-      const root = paperWith(mode);
+      const root = paperWith();
       now(root, 0, ann).comment('before');
       const other = branchOf(root);
-      const number = suggest(root, 1, 'old kettle', 'pot');
-      expect(suggest(other, 2, 'small', 'large')).toBe(number);
+      const ids = [suggest(root, 1, 'old kettle', 'pot'), suggest(other, 2, 'small', 'large')];
+      // By 0.1, which gave both one number.
+      const [one, two] = [root, other].map((dir, at) => asMadeBy01(dir, mode)(ids[at]!));
+      expect(two).toBe(one);
       join(root, other, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl');
       expect(statuses(root)).toEqual({ pot: 'pending', large: 'pending' });
 
@@ -498,11 +593,13 @@ describe('suggestions with one number, whose words go from the file and come bac
 
   for (const mode of ['single', 'per-user'] as const) {
     it(`a note on the one and a change of the other take the place of their own only (${mode})`, () => {
-      const root = paperWith(mode);
+      const root = paperWith();
       now(root, 0, ann).comment('before');
       const other = branchOf(root);
-      const number = suggest(root, 1, 'old kettle', 'pot');
-      expect(suggest(other, 2, 'small', 'large')).toBe(number);
+      onAnnsComputer();
+      const ids = [suggest(root, 1, 'old kettle', 'pot'), suggest(other, 2, 'small', 'large')];
+      const [one, two] = [root, other].map((dir, at) => asMadeBy01(dir, mode)(ids[at]!));
+      expect(two).toBe(one);
       join(root, other, mode === 'single' ? 'events.jsonl' : 'users/human-ann.jsonl');
       const was = [by(root, 'pot').revisionId, by(root, 'large').revisionId];
 
@@ -536,7 +633,7 @@ describe('suggestions with one number, whose words go from the file and come bac
     });
 
     it(`two format changes with one number are accepted each on its own (${mode})`, () => {
-      const root = paperWith(mode);
+      const root = paperWith();
       const files = {
         'main.tex': '\\documentclass[11pt]{article}\n\\usepackage[numbers]{natbib}\n',
         [FILE]: '\\documentclass[10pt]{report}\n\\usepackage[sort]{cite}\n',
@@ -560,8 +657,9 @@ describe('suggestions with one number, whose words go from the file and come bac
         });
         return proposeRevisions(folder, helper, { batchName: file, revisions: made }).batch.batchId;
       };
-      const number = inAnotherFormat(root, 1, 'main.tex');
-      expect(inAnotherFormat(other, 2, FILE)).toBe(number);
+      const ids = [inAnotherFormat(root, 1, 'main.tex'), inAnotherFormat(other, 2, FILE)];
+      const [one, two] = [root, other].map((dir, at) => asMadeBy01(dir, mode)(ids[at]!));
+      expect(two).toBe(one);
       join(root, other, mode === 'single' ? 'events.jsonl' : 'users/agent-helper.jsonl');
 
       const formats = listFormatChanges(root, readCurrentState(root));
@@ -581,16 +679,35 @@ describe('suggestions with one number, whose words go from the file and come bac
     });
   }
 
-  it('found gone on two computers, whose files a sync client kept side by side: waits again on both', () => {
-    const root = paperWith('per-user');
+  it('found gone on two computers, each in its own file: waits again on both', () => {
+    const root = paperWith();
     suggest(root, 0, 'slow', 'red');
     suggest(root, 1, 'old kettle', 'pot');
     const other = branchOf(root);
+    const here = process.env[MACHINE_DIR_ENV];
+    const theOther = tempDir();
+    const saveThere = (clock: number, text: string) => {
+      process.env[MACHINE_DIR_ENV] = theOther;
+      try {
+        return save(other, clock, text);
+      } finally {
+        process.env[MACHINE_DIR_ENV] = here;
+      }
+    };
+    /** What a sync client brings: each computer's files, as far as they are. */
+    const arrives = (from: string, to: string) => {
+      const [there, mine] = [historyFile(from, 'users'), historyFile(to, 'users')];
+      for (const name of fs.readdirSync(there)) {
+        const [file, own] = [path.join(there, name), path.join(mine, name)];
+        if (!fs.existsSync(own) || fs.statSync(own).size < fs.statSync(file).size)
+          fs.copyFileSync(file, own);
+      }
+    };
     // Each computer's own look at the file, before it heard of the other's.
     save(root, 10, GONE);
-    save(other, 10.5, GONE);
-    const copy = SYSTEM.replace('.jsonl', ' (conflicted copy).jsonl');
-    fs.copyFileSync(historyFile(other, SYSTEM), historyFile(root, copy));
+    saveThere(10.5, GONE);
+    arrives(other, root);
+    expect(fs.readdirSync(historyFile(root, 'users'))).toHaveLength(2);
     expect(statuses(root)).toEqual({ red: 'conflicting', pot: 'conflicting' });
     expect(save(root, 11, TEXT).reactivatedRevisionIds).toHaveLength(2);
     expect(statuses(root)).toEqual({ red: 'pending', pot: 'pending' });
@@ -601,20 +718,21 @@ describe('suggestions with one number, whose words go from the file and come bac
     const third = suggest(root, 12, 'The slow old kettle', 'One old kettle');
     acceptRevisions(root, ann, [third]);
     const accepted = fs.readFileSync(path.join(root, FILE), 'utf8');
-    save(other, 14, accepted);
-    for (const name of fs.readdirSync(historyFile(root, 'users')))
-      if (name.endsWith('.jsonl') && `users/${name}` !== SYSTEM && `users/${name}` !== copy)
-        fs.copyFileSync(historyFile(root, `users/${name}`), historyFile(other, `users/${name}`));
-    fs.copyFileSync(historyFile(root, SYSTEM), historyFile(other, copy));
+    saveThere(13, TEXT);
+    saveThere(14, accepted);
+    arrives(root, other);
+    const decided = { red: 'conflicting', pot: 'conflicting', 'One old kettle': 'accepted' };
     for (const [n, text] of [accepted, TEXT, accepted].entries()) {
-      expect(save(other, 15 + n, text).reactivatedRevisionIds).toEqual([]);
-      expect(statuses(other)).toEqual({
-        red: 'conflicting',
-        pot: 'conflicting',
-        'One old kettle': 'accepted',
-      });
+      expect(saveThere(15 + n, text).reactivatedRevisionIds).toEqual([]);
+      expect(statuses(other)).toEqual(decided);
     }
     expectWhole(other);
+    // The same on both, whatever each had written before it heard of the other.
+    arrives(other, root);
+    expect(statuses(root)).toEqual(decided);
+    expect(readEvents(root).events.map(({ hash }) => hash)).toEqual(
+      readEvents(other).events.map(({ hash }) => hash),
+    );
   });
 });
 
@@ -624,13 +742,12 @@ describe('two PDFs with one number and one folder', () => {
     vi.setSystemTime(Date.parse('2026-11-25T12:00:00.000Z'));
     const root = copyFixture('basic-paper', tempDir());
     const doc = { doc: 'main.tex', section: 'sections/introduction.tex' };
-    const set = { label: 'Paper', ...doc, historyMode: 'single' as const };
-    const p = setUpProject(root, set);
+    const p = setUpProject(root, { label: 'Paper', ...doc });
     updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
     const other = branchOf(root);
     const first = publish(p, 'canonical', '2026-11-20T11:00:00.000Z');
     const second = publish({ ...p, root: other, n: 50 }, 'canonical', '2026-11-20T12:00:00.000Z');
-    expect(second).toBe(first);
+    expect(asMadeBy01(other, 'single')(second)).toBe(asMadeBy01(root, 'single')(first));
     for (const [here, there] of [
       [branchOf(root), other],
       [branchOf(other), root],
@@ -765,6 +882,23 @@ describe('any history 0.1 can have written', () => {
     accepted: new Set(),
   });
 
+  /** What stands on another thing than it was meant for says so, and decides nothing. */
+  function expectNothingSilent({ comments, revisions }: ProjectedState, said: Said): void {
+    const on = new Map(said.replies);
+    for (const comment of comments.values()) {
+      for (const { body, mayBeOn = [] } of comment.replies) {
+        const possible = [comment, ...mayBeOn.map((id) => comments.get(id)!)];
+        expect(possible.map((each) => each.body)).toContain(on.get(body));
+      }
+    }
+    for (const { explanation, status, unplaced = [] } of revisions.values()) {
+      if (status === 'accepted') expect(said.accepted).toContain(explanation);
+      else if (said.accepted.has(explanation)) {
+        expect(unplaced.map(({ what }) => what)).toContain('revision.accepted');
+      }
+    }
+  }
+
   /**
    * All that was said is there; `onIts`: and on what it was on. Where each person has a file, which
    * of two things with one number another person means is told by time alone: not between two git
@@ -773,6 +907,7 @@ describe('any history 0.1 can have written', () => {
   function expectSaid(root: string, said: Said, onIts = true): void {
     const { events } = readEvents(root);
     const state = projectState(events);
+    expectNothingSilent(state, said);
     const { comments, suggestions } = shown(state);
     expect(Object.keys(comments).sort()).toEqual([...said.comments].sort());
     expect(Object.keys(suggestions).sort()).toEqual(said.suggestions.map(([text]) => text).sort());

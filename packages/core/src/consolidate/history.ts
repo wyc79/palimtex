@@ -8,8 +8,10 @@ import {
   projectState,
   transact,
 } from '../events/index.js';
-import { idsNamedIn } from '../events/ids.js';
+import { idNamePartOf, idsNamedIn } from '../events/ids.js';
+import { withoutNames } from '../events/names.js';
 import { byFile, inOrder } from '../events/order.js';
+import { newCode } from '../events/writer.js';
 import { SCHEMA_VERSION } from '../index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
@@ -111,7 +113,7 @@ export function draftMerge(
       inner: innerIds,
       known: earlier.numbers,
       knownGroups: earlier.groups,
-      perPerson: true,
+      code: newCode([], outerEvents, [...innerIds].map(idNamePartOf), whatItBrings(inner)),
     }),
     stagedNames: input.stagedNames,
     inner: inner.state,
@@ -122,7 +124,7 @@ export function draftMerge(
   // The Proposed PDF of the suggestions waiting there is still the one of those suggestions.
   const waiting = [...inner.state.revisions.values()];
   const was = computeProposalFingerprint(waiting);
-  const now = computeProposalFingerprint(waiting.map((rev) => remapRecord(ctx, rev, MERGER)));
+  const now = computeProposalFingerprint(waiting.map((rev) => remapRecord(ctx, rev)));
   if (was && now) {
     ctx.proposal = { was, now };
     for (const { payload } of drafts) {
@@ -182,9 +184,12 @@ const THINGS: ReadonlyArray<[keyof Things, string]> = [
   ['agentRequests', 'request to an agent'],
 ];
 
-/** A thing as it is written, but for where it came from; undefined for none. */
+/**
+ * A thing as it is written, but for where it came from and what its people are called: a person of
+ * the inner folder can have another name in this project now. Undefined for none.
+ */
 const asRecorded = (thing: object | undefined): string | undefined =>
-  thing && canonicalJson({ ...thing, mergedFrom: undefined });
+  thing && canonicalJson(withoutNames({ ...thing, mergedFrom: undefined }));
 
 /**
  * Whether a history holds everything of the inner folder, each thing as it is there but for its
@@ -207,8 +212,8 @@ export function checkHistory(
   const alone = projectState(mine);
   for (const [key, what] of THINGS) {
     for (const [id, thing] of inner.state[key] as Map<string, object>) {
-      const carried = alone[key].get(ctx.numbers.of(id, MERGER));
-      if (asRecorded(carried) !== asRecorded(remapRecord(ctx, thing, MERGER))) {
+      const carried = alone[key].get(ctx.numbers.of(id));
+      if (asRecorded(carried) !== asRecorded(remapRecord(ctx, thing))) {
         throw new NotMerged(`the ${what} ${id} would not be the same afterwards`);
       }
     }
@@ -233,12 +238,15 @@ export function checkHistory(
   }
 }
 
+const whatItBrings = (inner: Inner): string =>
+  sha256(canonicalJson([inner.folder, inner.events.map((event) => event.hash)]));
+
 /**
  * The new history file a merge writes, named after what it brings: the same folder merged on two
  * computers gives one file, not two that say the same.
  */
 export function mergedHistoryFile(outerRoot: string, inner: Inner): { id: string; path: string } {
-  const what = sha256(canonicalJson([inner.folder, inner.events.map((event) => event.hash)]));
+  const what = whatItBrings(inner);
   // It is in every entry's own number: plain letters, like a person's file.
   const name = inner.folder.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   const id = `merged-${name}-${what.slice(0, 8)}`.replace(/-{2,}/g, '-').slice(-60);

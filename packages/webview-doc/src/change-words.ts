@@ -1,4 +1,4 @@
-import type { Writer, WrittenWords } from '@palimtex/core/browser';
+import { type Writer, type WrittenWords, isSameWriter } from '@palimtex/core/browser';
 import { writerClass, writerTitle } from './who-wrote.js';
 
 /**
@@ -113,7 +113,8 @@ function wordPieces(words: readonly WrittenWords[], kind: 'del' | 'ins'): Change
       };
       const last = word?.at(-1);
       // Letters taken out of a word are in it; a word typed in the place of another is apart.
-      const isTypedInItsPlace = last?.takenOutBy?.name === by.name && !takenOutBy;
+      const isTypedInItsPlace =
+        last?.takenOutBy !== undefined && isSameWriter(last.takenOutBy, by) && !takenOutBy;
       const isLetters = last && LETTER.test(last.text.at(-1)!) && LETTER.test(piece[0]!);
       const isInText = last && !last.takenOutBy && !takenOutBy;
       if (word && (isInText || (isLetters && !isTypedInItsPlace))) {
@@ -169,7 +170,7 @@ export function writtenParts(
   strike();
 
   const parts: ChangePart[] = [];
-  const isSame = (a?: Writer, b?: Writer) => a?.kind === b?.kind && a?.name === b?.name;
+  const isSame = (a?: Writer, b?: Writer) => (a && b ? isSameWriter(a, b) : a === b);
   for (const piece of pieces) {
     const last = parts.at(-1);
     if (

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   MAX_NOTES,
   acceptRevisions,
   answerAgentRequest,
@@ -15,14 +16,18 @@ import {
   readCurrentState,
   readPaperNotes,
   readUnsentAgentItems,
+  rememberEarlierNames,
   replyComment,
   requestAgent,
   restoreChange,
   resolveComment,
   savePaperNote,
+  setDisplayName,
   takeBackFromAgent,
   writePaperInstructions,
 } from '@palimtex/core';
+import { asMadeBy01 } from '../../core/test/support/history.js';
+import { named, nth, short } from '../../core/test/support/numbers.js';
 import {
   CHEAP_MODEL,
   MAIN_MODEL,
@@ -119,11 +124,15 @@ function newService(): AgentService {
 /** The conversation once nothing is running or waiting to be sent. */
 const settled = (of = service) => whenSettled(of);
 
+/** With each thing named as the n-th of its kind (`REV-001`), as the script names it. */
 const words = (items: AgentItem[]) =>
   items.map((item) =>
-    item.kind === 'ask'
-      ? `asked: ${item.subject}`
-      : `${item.kind === 'step' ? `${item.state} step` : item.kind}: ${item.text}`,
+    short(
+      paper,
+      item.kind === 'ask'
+        ? `asked: ${item.subject}`
+        : `${item.kind === 'step' ? `${item.state} step` : item.kind}: ${item.text}`,
+    ),
   );
 
 const ask = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
@@ -140,7 +149,7 @@ const sources = () =>
 
 beforeEach(() => {
   paper = newPaper();
-  pi = scriptedPi({ dataDir: dataDir() });
+  pi = scriptedPi({ dataDir: dataDir(), named: (text) => named(paper, text) });
   settings = { sendTo: 'chat', rounds: 'continue', model: undefined, helper: undefined };
   cliScript = CLI;
   agreesToSetUp = true;
@@ -198,14 +207,14 @@ describe('a round with the built-in agent', () => {
     ]);
 
     const state = readCurrentState(paper);
-    expect(state.revisions.get('REV-001')).toMatchObject({
+    expect(state.revisions.get(nth(paper, 'REV-001'))).toMatchObject({
       status: 'pending',
-      commentIds: ['C001'],
+      commentIds: [comment.commentId],
     });
-    const after = state.comments.get('C001')!;
+    const after = state.comments.get(comment.commentId)!;
     expect(after.replies[0]).toMatchObject({ actor: { kind: 'agent', name: AGENT_NAME } });
     expect(after.status).not.toBe('resolved');
-    expect(state.agentRequests.get('SEND-001')?.answerNote).toBe('One shorter title.');
+    expect(state.agentRequests.get(request.requestId)?.answerNote).toBe('One shorter title.');
     expect(sources()).toBe(before);
     // The comment's words reached the model through the tool, the paper's place did not.
     expect(pi.requests[1]).toContain('Shorter title for this section');
@@ -257,7 +266,7 @@ process.stdout.write(run.stdout);
       'done step: Suggested 1 edit: REV-001',
       'notice: Stopped.',
     ]);
-    expect(readCurrentState(paper).revisions.get('REV-001')?.status).toBe('pending');
+    expect(readCurrentState(paper).revisions.get(nth(paper, 'REV-001'))?.status).toBe('pending');
   });
 
   it('asked to change its suggestion, puts the new one in its place; a second on the same words is refused', async () => {
@@ -277,15 +286,17 @@ process.stdout.write(run.stdout);
       'done step: Suggested 1 edit: REV-002 instead of REV-001',
       'agent: REV-002 instead.',
     ]);
-    expect(pi.requests[3]).toContain('REV-001 is your own suggestion for the same words');
+    expect(short(paper, pi.requests[3]!)).toContain(
+      'REV-001 is your own suggestion for the same words',
+    );
     // The person reads what happened, not what the model is told to do about it.
     expect((await service.state()).items[4]).toMatchObject({
-      detail: 'REV-001 still waits on the same words.',
+      detail: `${nth(paper, 'REV-001')} still waits on the same words.`,
     });
     const { revisions } = readCurrentState(paper);
     expect([...revisions.values()].map(({ revisionId, status }) => [revisionId, status])).toEqual([
-      ['REV-001', 'superseded'],
-      ['REV-002', 'pending'],
+      [nth(paper, 'REV-001'), 'superseded'],
+      [nth(paper, 'REV-002'), 'pending'],
     ]);
   });
 
@@ -321,7 +332,7 @@ process.stdout.write(run.stdout);
       'done',
     ]);
     expect(pi.requests[1]).toContain('may replace only its own');
-    expect(pi.requests[2]).toContain('REV-001');
+    expect(short(paper, pi.requests[2]!)).toContain('REV-001');
     const { revisions } = readCurrentState(paper);
     expect([...revisions.values()].map(({ status }) => status)).toEqual(['pending', 'pending']);
   });
@@ -376,8 +387,8 @@ process.stdout.write(run.stdout);
     expect(pi.requests[1]).toContain('SEND-011');
     expect(pi.requests[2]).not.toContain('SEND-011');
     expect(service.conversations().map((c) => c.title)).toEqual([
-      'SEND-012, 1 item',
-      'SEND-011, 1 item',
+      'Request 12, 1 item',
+      'Request 11, 1 item',
     ]);
   });
 
@@ -596,9 +607,9 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     await asked(1);
     service.sendRequest({ id: 'SEND-012', items: 2 });
     expect(words(await settled())).toEqual(['person: Sent 2 items from Review', 'agent: Two.']);
-    expect(await othersNow()).toEqual(['SEND-011, 1 item: working']);
+    expect(await othersNow()).toEqual(['Request 11, 1 item: working']);
     first.release();
-    await expect.poll(othersNow).toEqual(['SEND-011, 1 item: finished']);
+    await expect.poll(othersNow).toEqual(['Request 11, 1 item: finished']);
   });
 
   it('KF-D101 v6: a request for this session waits for it, and stays in it over a restart', async () => {
@@ -653,7 +664,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     settings.rounds = 'new';
     const inView = await shownId();
     first.release();
-    await expect.poll(othersNow).toContain('SEND-011, 1 item: finished');
+    await expect.poll(othersNow).toContain('Request 11, 1 item: finished');
     expect(await shownId()).toBe(inView);
     second.release();
     expect(words(await settled())).toEqual(['person: Second', 'agent: Two.']);
@@ -820,7 +831,7 @@ describe('KF-D66 "there’s no delete session"', () => {
     service.send('A plainer title.');
     await settled();
     await service.deleteConversation(await shownId());
-    expect(readCurrentState(paper).revisions.get('REV-001')?.status).toBe('pending');
+    expect(readCurrentState(paper).revisions.get(nth(paper, 'REV-001'))?.status).toBe('pending');
   });
 
   it('v4: a name that is no session’s deletes nothing', async () => {
@@ -912,8 +923,8 @@ describe('KF-D69: the agent says it suggested edits it only checked', () => {
   });
 
   it('v3: an answer from an earlier round does not count for this one', async () => {
-    const { request, first } = send();
-    for (const id of [first, 'C002']) {
+    const { request, first, second } = send();
+    for (const id of [first, second]) {
       replyComment(paper, { kind: 'agent', name: AGENT_NAME }, id, 'Which one?');
     }
     answerAgentRequest(paper, { kind: 'agent', name: AGENT_NAME }, request, 'Asked.');
@@ -923,7 +934,7 @@ describe('KF-D69: the agent says it suggested edits it only checked', () => {
       fauxAssistantMessage('Done.'),
     );
     service.sendRequest({ id: again, items: 1 });
-    expect(words(await settled())).toContain(`failed step: Finishing ${again}`);
+    expect(words(await settled())).toContain(short(paper, `failed step: Finishing ${again}`));
     expect(readCurrentState(paper).agentRequests.get(again)?.answeredAt).toBeUndefined();
   });
 });
@@ -1997,23 +2008,25 @@ describe('KF-D114 "wait for the answer to generate all and recheck, and if corre
   });
 });
 
-describe('KF-D115 a paper whose history is kept per person, as the app makes new papers (ids like C-ana-001)', () => {
+describe('KF-D115 a paper whose history is kept per person, as the app makes new papers (ids like C-ana-001 in 0.1, C-k7qm-001 now)', () => {
   beforeEach(() => {
     service.dispose();
     paper = neverReviewed();
-    initProject(paper, { rootTex: 'main.tex', historyMode: 'per-user' });
+    initProject(paper, { rootTex: 'main.tex' });
     service = newService();
   });
 
   it('original: the agent reads the request and answers the comment by their ids', async () => {
     const { commentId, requestId } = sent('Shorter?');
-    expect([commentId, requestId]).toEqual(['C-ana-001', 'SEND-ana-001']);
+    expect(commentId).toMatch(/^C-[a-z0-9]{4}-001$/);
+    expect(requestId).toMatch(/^SEND-[a-z0-9]{4}-001$/);
+    const said = `I answered ${commentId}: see \`BLD-k7qm-000042\`, of R-k7qm-003.`;
     pi.say(
       ask('read_request', { request_id: requestId }),
       ask('read_comment', { comment_id: commentId }),
       ask('reply_to_comment', { comment_id: commentId, reply: `${commentId} is short enough.` }),
       ask('finish_request', { request_id: requestId, summary: `Answered ${commentId}.` }),
-      fauxAssistantMessage(`I answered ${commentId}.`),
+      fauxAssistantMessage(said),
     );
     service.sendRequest({ id: requestId, items: 1 });
     const items = await settled();
@@ -2022,7 +2035,12 @@ describe('KF-D115 a paper whose history is kept per person, as the app makes new
     expect(readCurrentState(paper).agentRequests.get(requestId)!.answerNote).toBe(
       `Answered ${commentId}.`,
     );
-    expect(items.at(-1)).toEqual(expect.objectContaining({ text: `I answered ${commentId}.` }));
+    expect(items.at(-1)).toEqual(expect.objectContaining({ text: said }));
+    expect((await service.state()).shown).toMatchObject({
+      [commentId]: `${person.name} · 1`,
+      [requestId]: 'Request 1',
+      ...{ 'BLD-k7qm-000042': 'PDF 42', 'R-k7qm-003': 'Round 3' },
+    });
     expect(items.at(-1)).not.toHaveProperty('notInReview');
   });
 
@@ -2107,10 +2125,12 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
       ],
     });
     expect(words(items)).toEqual(
-      expect.arrayContaining([
-        `done step: Checked ${right}: right as it is`,
-        `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
-      ]),
+      expect.arrayContaining(
+        [
+          `done step: Checked ${right}: right as it is`,
+          `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+        ].map((step) => short(paper, step)),
+      ),
     );
   });
 
@@ -2163,6 +2183,16 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
 });
 
 describe('a paper that another PalimTeX folder was merged into', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  beforeEach(() => {
+    // One where the person wrote with 0.1, under the name they have.
+    process.env[MACHINE_DIR_ENV] = path.join(temp, 'their-computer');
+    rememberEarlierNames(person.name);
+    setDisplayName(person.name);
+  });
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
   const INTRO = 'sections/introduction.tex';
   const suggest = (root: string, revision: { commentIds?: string[] } = {}) => {
     const text = fs.readFileSync(path.join(root, INTRO), 'utf8');
@@ -2177,10 +2207,13 @@ describe('a paper that another PalimTeX folder was merged into', () => {
     const inner = copyPaper(path.join(paper, 'papers', 'harbour'), { reviewed: true });
     const comment = (root: string, body: string) =>
       createComment(root, person, { body, anchor: { relPath: INTRO, from: 0, to: 9 } }).commentId;
-    const commentId = comment(paper, 'Ours');
-    expect(comment(inner, 'Theirs')).toBe(commentId);
-    const wrong = suggest(paper);
-    expect(suggest(inner)).toBe(wrong);
+    // Both made by 0.1, which gave them the same numbers.
+    const [ours, theirs] = [paper, inner].map((root) => {
+      const ids = [comment(root, root === paper ? 'Ours' : 'Theirs'), suggest(root)];
+      return ids.map(asMadeBy01(root, 'single'));
+    }) as [[string, string], string[]];
+    expect(theirs).toEqual(ours);
+    const [commentId, wrong] = ours;
     const [folder] = consolidateNestedPalimtex(paper).merged;
     expect(folder!.numbers.map(({ was }) => was)).toEqual(
       expect.arrayContaining([wrong, commentId]),
@@ -2226,11 +2259,13 @@ describe('a paper that another PalimTeX folder was merged into', () => {
     const correction = [...revisions.keys()].at(-1)!;
     expect(agentRequests.get(requestId)!.answeredAt).toBeDefined();
     expect(words(items)).toEqual(
-      expect.arrayContaining([
-        `done step: Replied to ${commentId}`,
-        `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
-        `done step: Finished ${requestId}`,
-      ]),
+      expect.arrayContaining(
+        [
+          `done step: Replied to ${commentId}`,
+          `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+          `done step: Finished ${requestId}`,
+        ].map((step) => short(paper, step)),
+      ),
     );
   });
 });
@@ -2268,7 +2303,9 @@ describe('KF-D118 a change brought back from History', () => {
       messages: { content: { text?: string }[] }[];
     };
     const told = messages.at(-1)!.content[0]!.text!;
-    expect(told).toMatch(/"restores":\s*\{\s*"kind":\s*"revert",\s*"change":\s*"REV-\d+"/);
+    expect(told).toMatch(
+      /"restores":\s*\{\s*"kind":\s*"revert",\s*"change":\s*"REV-[a-z0-9]{4}-\d+"/,
+    );
     expect(readCurrentState(paper).agentRequests.get(requestId)!.checked).toMatchObject([
       { revisionId: revert, outcome: 'right' },
     ]);
@@ -2644,7 +2681,10 @@ describe('the tools', () => {
 
     it('asks the person to set it up at the first suggestion, then records it', async () => {
       const result = await use('suggest_edits', { summary: 'Shorter title', edits });
-      expect([result.failed, result.text]).toEqual([undefined, expect.stringContaining('REV-001')]);
+      expect([result.failed, result.text]).toEqual([
+        undefined,
+        expect.stringContaining(nth(paper, 'REV-001')),
+      ]);
       await use('add_comment', { file: 'main.tex', quote: '\\maketitle', comment: 'Hm.' });
       expect(askedToSetUp).toBe(1);
     });
@@ -2773,10 +2813,12 @@ describe('the tools', () => {
         comment: 'Where is this measured?',
         todo: 'evidence',
       }),
-    ).toMatchObject({ done: 'Commented on introduction.tex, C001' });
+    ).toMatchObject({
+      done: expect.stringMatching(/^Commented on introduction\.tex, C-.{4}-001$/),
+    });
     const open = JSON.parse((await use('open_items')).text) as { comments: { id: string }[] };
-    expect(open.comments.map((one) => one.id)).toEqual(['C001']);
-    const read = await use('read_comment', { comment_id: 'C001' });
+    expect(open.comments.map((one) => one.id)).toEqual([nth(paper, 'C001')]);
+    const read = await use('read_comment', { comment_id: nth(paper, 'C001') });
     expect(read.text).toContain('Where is this measured?');
     expect(read.text).not.toContain(paper);
     expect(JSON.parse((await use('check_paper')).text)).toMatchObject({ ok: true });

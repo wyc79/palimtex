@@ -1,5 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { EventActor } from '../events/index.js';
+import { assertNameIsFree } from '../events/naming.js';
 import { ATTACHMENTS_DIR } from '../project/layout.js';
 import { readFigureInfo } from '../submission/figures.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
@@ -94,15 +96,20 @@ export function checkPictures(pictures: readonly NewPicture[] = []): NewPicture[
 
 /**
  * Store an entry's pictures and give what it names them by. Called while the history is held for
- * the entry, right before it is written, so that none names a picture that is not there.
+ * the entry, right before it is written, so that none names a picture that is not there. Nothing
+ * is stored for one that will be refused, as its person's name is another computer's here: a
+ * picture is never removed.
  */
 export function storePictures(
   projectRoot: string,
+  actor: EventActor,
   pictures: readonly NewPicture[],
 ): { pictures?: CommentPicture[] } {
+  if (pictures.length === 0) return {};
+  assertNameIsFree(projectRoot, actor);
   const shelf = pictureShelf(projectRoot);
   const kept = pictures.map((picture) => shelf.put(picture));
-  return kept.length > 0 ? { pictures: kept } : {};
+  return { pictures: kept };
 }
 
 /** A folder of pictures named by their content: the paper's, or one of drafts on this computer. */

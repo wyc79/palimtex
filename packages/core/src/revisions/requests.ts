@@ -6,10 +6,12 @@ import {
   projectState,
   transact,
 } from '../events/index.js';
+import { isPersonHere } from '../events/names.js';
 import { ReviewError } from './index.js';
 import { type CommentPicture, wordsWithPictures } from './picture-rules.js';
 import { type NewPicture, checkPictures, storePictures } from './pictures.js';
 import {
+  authorOf,
   checkWaitingIn,
   isActionableComment,
   isActiveRevision,
@@ -132,7 +134,7 @@ const isEmpty = (request: AgentRequestRecord) =>
  * comment (KF D116): what they may send to be checked.
  */
 function isOwnChange(
-  state: Pick<ProjectedState, 'batches'>,
+  state: Pick<ProjectedState, 'batches' | 'computers' | 'here'>,
   revision: Revision,
   person: string,
 ): boolean {
@@ -140,7 +142,7 @@ function isOwnChange(
   return (
     revision.commentIds.length === 0 &&
     (batch?.origin === 'manual_suggesting' || batch?.origin === 'manual_replace') &&
-    batch.provenance.author === person
+    isPersonHere(state, authorOf(batch), person)
   );
 }
 
@@ -150,7 +152,7 @@ function isOwnChange(
  * by a request the agent finished, is theirs to send again.
  */
 export function changesToCheck(
-  state: Pick<ProjectedState, 'revisions' | 'batches' | 'agentRequests'>,
+  state: Pick<ProjectedState, 'revisions' | 'batches' | 'agentRequests' | 'computers' | 'here'>,
   person: string,
 ): string[] {
   const sent = new Set(
@@ -365,7 +367,7 @@ export function requestAgent(
           ...(checks.length > 0 ? { checks } : {}),
           ...(note ? { note } : {}),
           ...(input.document ? { document: input.document } : {}),
-          ...storePictures(projectRoot, pictures),
+          ...storePictures(projectRoot, actor, pictures),
         },
       },
     ];

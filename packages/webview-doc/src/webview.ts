@@ -20,6 +20,7 @@ import type {
   LatexProjectIndex,
   Revision,
   SourceOp,
+  Writer,
 } from '@palimtex/core';
 import {
   EditHistory,
@@ -42,6 +43,7 @@ import {
   textChanges,
   tokenizeInline,
   typedChange,
+  withShownNames,
   writersOf,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
@@ -132,6 +134,7 @@ import {
   blocksAfter,
   changesMade,
   drawnAnew,
+  endOfChanges,
   placesAfter,
   textOfPage,
 } from './redrawn.js';
@@ -172,16 +175,6 @@ const NOT_SAVED =
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
 const STAYS = ' Until then this stays in Suggesting.';
-
-/** Where the last of `changes` ends in the text they make: the cursor is put there. */
-const endOfChanges = (changes: readonly TextChange[]): number =>
-  changes.reduce(
-    ({ grown }, { from, removed, inserted }) => ({
-      end: from + grown + inserted.length,
-      grown: grown + inserted.length - removed.length,
-    }),
-    { end: 0, grown: 0 },
-  ).end;
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
@@ -1420,9 +1413,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentViewMode: ViewMode = 'redline';
   let currentProj: ProjectionResult = projectLatexToDoc('');
   let currentComments: Comment[] = [];
+  /** What things are called on screen, as the host says; one stored just now it has not yet. */
+  let currentShown: Record<string, string> = {};
+  const nameOf = (id: string): string => currentShown[id] ?? 'New suggestion';
   let currentRevisions: Revision[] = [];
-  /** The name of whoever is looking. */
-  let currentMe = '';
+  /** Whoever is looking, as what they wrote is read; nobody while nothing here is theirs. */
+  let currentMe: Writer | undefined;
   /** The person's words under the agent's corrections, struck before the agent's (KF D118). */
   let currentCorrections: Record<string, Record<string, string>> = {};
   let currentImageUris: Record<string, string> = {};
@@ -2431,7 +2427,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           parameterPicker.open(
             {
               kind: 'citation',
-              title: `Edit Pending Citation (${targetRev.revisionId})`,
+              title: `Edit Pending Citation (${nameOf(targetRev.revisionId)})`,
               command: parsed.command,
               starred: parsed.starred,
               keys: parsed.keys,
@@ -2457,7 +2453,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           parameterPicker.open(
             {
               kind: 'reference',
-              title: `Edit Pending Reference (${targetRev.revisionId})`,
+              title: `Edit Pending Reference (${nameOf(targetRev.revisionId)})`,
               command: parsed.command,
               target: parsed.target,
               rawLatex: raw,
@@ -2647,7 +2643,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
             idsInText(),
             resolveFigureImage,
             currentCorrections,
-            currentMe,
+            nameOf,
+            currentMe?.name,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -2666,7 +2663,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
               idsInText(),
               resolveFigureImage,
               currentCorrections,
-              currentMe,
+              nameOf,
+              currentMe?.name,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -2815,12 +2813,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const suggested = new SuggestedText();
-  const setMe = (name = '') => {
-    currentMe = name;
-    suggested.me = { kind: 'human', name };
+  const setMe = (me?: Writer) => {
+    currentMe = me;
+    suggested.me = me ?? { kind: 'human', name: '' };
   };
+  /** To draw, each with what its reason names as people read it. */
   const shownRevisions = () =>
-    currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions;
+    (currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions).map((revision) => ({
+      ...revision,
+      explanation: withShownNames(revision.explanation, currentShown),
+    }));
   const idsInText = (): ReadonlySet<string> =>
     currentMode === 'suggesting' ? suggested.inText : new Set();
   /** Edits suggested from here beside the text (a citation picked), until the host has them. */
@@ -3026,7 +3028,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       });
     const file = { relPath: currentRelPath, source: currentSource };
-    drawCommentMarks(editorHost, file, openComments, activeCommentId);
+    drawCommentMarks(editorHost, file, openComments, nameOf, activeCommentId);
   };
 
   /**
@@ -3938,6 +3940,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentMode = readOnly === null ? msg.mode : 'reviewing';
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
+        currentShown = msg.shown;
         currentRevisions = syncTracker.overlay(msg.revisions);
         currentCorrections = msg.corrections ?? {};
         setMe(msg.me);
@@ -3997,6 +4000,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       } else if (msg.type === 'state.update') {
         currentComments = msg.comments;
+        currentShown = msg.shown;
         // A state older than a sync reply already in keeps that reply's suggestions (D9).
         currentRevisions = syncTracker.overlay(msg.revisions);
         currentCorrections = msg.corrections ?? {};

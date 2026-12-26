@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { sha256 } from '@palimtex/core';
+import { ownFile } from '../../core/test/support/history.js';
 
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const CORE = pathToFileURL(
@@ -224,14 +225,13 @@ describe('palimtex recover', () => {
   });
 
   it('after which the same suggestions are accepted, though `status` had looked half way', () => {
-    const { dir, batchId, ids } = paper();
-    const before = paperFiles(dir);
-    for (const [asked, accept] of [
-      [ids, ['batch', 'accept', batchId]],
-      [[ids[0]!], ['revisions', 'accept', ids[0]!]],
-    ] as const) {
+    for (const what of ['batch', 'revisions'] as const) {
+      const { dir, batchId, ids } = paper();
+      const before = paperFiles(dir);
+      const asked = what === 'batch' ? ids : [ids[0]!];
+      const accept = [what, 'accept', what === 'batch' ? batchId : ids[0]!];
       // Ended after the first of the files was written.
-      dieAccepting(dir, [...asked], 'assets_copied');
+      dieAccepting(dir, asked, 'assets_copied');
       const intro = read(dir, INTRO).replace('explicit human approval', 'direct human approval');
       fs.writeFileSync(path.join(dir, INTRO), intro);
       const record = JSON.parse(fs.readFileSync(recordFile(dir), 'utf8')) as object;
@@ -246,12 +246,6 @@ describe('palimtex recover', () => {
       expect(accepted).toMatchObject({ acceptedRevisionIds: asked, alreadyAppliedRevisionIds: [] });
       expect(accepted).not.toHaveProperty('notice');
       expect(read(dir, INTRO)).toBe(intro);
-      if (asked.length === 2) {
-        // The second time on a paper of its own.
-        const next = paper();
-        fs.rmSync(dir, { recursive: true });
-        fs.renameSync(next.dir, dir);
-      }
     }
   });
 
@@ -505,14 +499,14 @@ describe('in an agent’s sandbox that does not let a program ask when the compu
 describe('an entry of the history that was cut off', () => {
   it('is put aside: the command that did it says so and where, and `status` and `verify` do', () => {
     const { dir } = paper();
-    const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const history = ownFile(dir);
     const about = ['--file', INTRO, '--line', '1', '--author', 'sam', '--body'];
     data(cli(dir, 'comments', 'add', ...about, 'The one that is cut off'));
     expect(data(cli(dir, 'status'))).not.toHaveProperty('historyProblem');
     fs.truncateSync(history, fs.statSync(history).size - 40);
     fs.utimesSync(history, new Date(), new Date(Date.now() - 60_000));
     const added = data(cli(dir, 'comments', 'add', ...about, 'The next one'));
-    const where = /palimtex\/state\/unfinished-history\/[\d-]+-events\.jsonl/;
+    const where = /palimtex\/state\/unfinished-history\/[\d-]+-w-[a-z0-9]{4}\.jsonl/;
     expect(added.historyProblem).toMatch(where);
     expect(data(cli(dir, 'status')).historyProblem).toBe(added.historyProblem);
     expect(data(cli(dir, 'verify')).findings).toContainEqual({

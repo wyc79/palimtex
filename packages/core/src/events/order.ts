@@ -6,7 +6,9 @@ import { hashStart, markedHash } from './seen.js';
  * be wrong for a while, so an entry's time alone does not say what came first.
  *
  * Entries with a step (`step`: one more than the highest their writer had read) are ordered by it,
- * then by their file and their number there. No clock has a part in that.
+ * then by their file and their number there; of two with one step, neither writer had read the
+ * other's, and what somebody did comes before what PalimTeX found by itself, such as that a
+ * suggestion's words are gone. No clock has a part in that.
  *
  * The files of earlier versions have no steps:
  *
@@ -49,22 +51,40 @@ export function madeBy(event: PalimtexEvent): string | undefined {
   return typeof id === 'string' ? id : undefined;
 }
 
-const ABOUT = ['commentId', 'replyId', 'revisionId', 'requestId', 'checkpointId', 'sessionId'];
-const OF_RECORD = ['batchId', 'commentIds', 'dependsOnRevisionIds', 'conflictsWithCommentIds'];
+const ABOUT = [
+  ...['commentId', 'replyId', 'revisionId', 'requestId', 'checkpointId', 'sessionId', 'buildId'],
+  'roundId',
+];
+const OF_RECORD = [
+  ...['batchId', 'commentIds', 'dependsOnRevisionIds', 'conflictsWithCommentIds', 'roundId'],
+];
+const OF_ITEM = ['commentId', 'replyId', 'buildId'];
 
 /** What must be there before an entry says anything: what it is about, or a new record names. */
 function isAbout(event: PalimtexEvent): string[] {
-  const { payload } = event;
-  const record = madeRecord(event);
+  const { payload, unsure } = event;
+  const own = madeBy(event);
+  const ids: string[] = [];
+  const add = (id: unknown) => {
+    if (typeof id === 'string' && id !== own) ids.push(id);
+  };
+  for (const key of ABOUT) add(payload[key]);
+  if (MAKES[event.type]?.record) {
+    const record = madeRecord(event);
+    for (const key of OF_RECORD) {
+      const value = record[key];
+      if (Array.isArray(value)) value.forEach(add);
+      else add(value);
+    }
+  }
   // The comments sent to an agent, and the PDFs that were moved.
-  const items = [payload.items, payload.builds].flatMap((list) =>
-    Array.isArray(list) ? (list as Fields[]) : [],
-  );
-  return [
-    ...[...ABOUT, 'buildId', 'roundId'].map((key) => payload[key]),
-    ...(MAKES[event.type]?.record ? [...OF_RECORD, 'roundId'].flatMap((key) => record[key]) : []),
-    ...items.flatMap((item) => [item?.commentId, item?.replyId, item?.buildId]),
-  ].filter((id): id is string => typeof id === 'string' && id !== madeBy(event));
+  for (const list of [payload.items, payload.builds]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list as Fields[]) for (const key of OF_ITEM) add(item?.[key]);
+  }
+  // Whichever of several it means, it was there.
+  if (unsure) for (const others of Object.values(unsure)) others.forEach(add);
+  return ids;
 }
 
 /** Entries that a merge found written: up to `seq`, none is later than `at`. */
@@ -188,14 +208,18 @@ function byStep(entries: PalimtexEvent[]): PalimtexEvent[] {
   return entries.sort(
     (a, b) =>
       a.step! - b.step! ||
+      Number(a.actor.kind === 'system') - Number(b.actor.kind === 'system') ||
       compare(a.streamId ?? '', b.streamId ?? '') ||
       a.seq - b.seq ||
       compare(a.hash, b.hash),
   );
 }
 
-/** The entries of every file (each entry once, each file's in its order) in one order. */
-export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
+/**
+ * The entries of every file (each entry once, each file's in its order) in one order. `isTold`:
+ * what some of them mean was told apart (`twice.ts`), so one can stand before that in its own file.
+ */
+export function inOrder(files: readonly HistoryFile[], isTold = false): PalimtexEvent[] {
   const hasStep = ({ step }: PalimtexEvent) => step !== undefined;
   const numbered = byStep(files.flatMap(({ entries }) => entries.filter(hasStep)));
   const old = files
@@ -205,7 +229,9 @@ export function inOrder(files: readonly HistoryFile[]): PalimtexEvent[] {
     }))
     .filter(({ entries }) => entries.length > 0);
   if (old.length === 0) return numbered;
-  if (old.length === 1 && numbered.length === 0) return [...old[0]!.entries];
+  if (old.length === 1 && numbered.length === 0) {
+    return isTold ? afterSubjects(old[0]!.entries) : [...old[0]!.entries];
+  }
 
   const limits = limitsOf(old);
   const start = (entries: PalimtexEvent[], times: string[]): Line => ({
@@ -296,7 +322,9 @@ export function afterSubjects(events: readonly PalimtexEvent[]): PalimtexEvent[]
     for (let event = next.shift(); event; event = next.shift()) {
       const missing = isAbout(event).find((id) => toCome.has(id));
       if (missing !== undefined && isWaiting) {
-        waiting.set(missing, [...(waiting.get(missing) ?? []), event]);
+        const others = waiting.get(missing);
+        if (others) others.push(event);
+        else waiting.set(missing, [event]);
         continue;
       }
       placed.add(event);

@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { renameWithWindowsRetrySync, sleepSync } from './atomic-file.js';
 import { sha256 } from './hash.js';
 import { type ProgramMark, hasEnded, isProcessAlive, thisProgram } from './program.js';
-import { computerNumber } from './this-computer.js';
+import { isThisComputer } from './this-computer.js';
 
 /**
  * What a lock is judged by, besides itself: tests give another clock, and say what runs.
@@ -132,12 +132,11 @@ function whose({ text, isClosed }: Pick<Found, 'text' | 'isClosed'>): Whose {
   if (isClosed) return 'unsure';
   const mark = markIn(text);
   if (!mark) return 'left';
-  const here = computerNumber();
-  const isNamed = mark.computer !== undefined && here !== undefined;
-  if (isNamed && mark.computer !== here) return 'left';
+  const isHere = mark.computer === undefined ? undefined : isThisComputer(mark.computer);
+  if (isHere === false) return 'left';
   const { isRunning } = surroundings;
   if (!isRunning(mark.pid!) || hasEnded(mark, isRunning)) return 'ended';
-  return isNamed ? 'held' : 'unsure';
+  return isHere ? 'held' : 'unsure';
 }
 
 /** Whether another program of this computer holds the lock with this text, as far as can be told. */

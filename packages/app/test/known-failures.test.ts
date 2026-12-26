@@ -523,6 +523,7 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
   });
   const state = (more: Partial<AgentStateDto>): AgentStateDto => ({
     sendTo: 'chat',
+    shown: {},
     rounds: 'continue',
     accounts: [],
     signInWays: [],

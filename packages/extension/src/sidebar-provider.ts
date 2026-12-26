@@ -23,6 +23,7 @@ import {
   placeComments,
   promoteHighlightToComment,
   readCurrentState,
+  ShownNames,
   readCommentThreads,
   rejectAndInstruct,
   rejectRevision,
@@ -47,7 +48,6 @@ import {
   acceptBatchFromView,
   acceptRevisionsFromView,
   confirmBulkReview,
-  inPlainWords,
   saveFilesOfSuggestions,
   startDictation,
   unsavedTextsOf,
@@ -71,11 +71,13 @@ import type {
   SidebarPdfNoteMessage,
   SidebarWebviewToHostMessage,
 } from './sidebar/protocol.js';
+import { askForName, mustAskForName, whyRefused } from './author-name.js';
+import { asShown } from './shown.js';
 
 export interface SidebarHostCallbacks {
   resolveProjectRoot: () => string | null;
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
-  resolveAuthor: () => EventActor;
+  resolveAuthor: (projectRoot?: string) => EventActor;
   /** Review state changed: every view of the project is updated (resolves once they are). */
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void | Promise<void>;
   openPdfView: (projectRoot: string) => Promise<void>;
@@ -146,6 +148,17 @@ type Page = keyof typeof PAGES;
 
 const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNoteMessage =>
   'pdfNote' in msg && msg.pdfNote === true;
+
+/** What the sidebar and its pages ask for that is recorded as the person's. */
+const WRITES: ReadonlySet<SidebarWebviewToHostMessage['type']> = new Set([
+  ...(['comment.reply', 'comment.edit', 'comment.promote', 'comment.resolve'] as const),
+  ...(['comment.reopen', 'comment.supersede', 'comment.delete', 'comment.makeTodo'] as const),
+  ...(['comment.chooseAnchor', 'todo.add', 'bulk', 'round.start', 'round.complete'] as const),
+  ...(['revision.accept', 'revision.reject', 'revision.rejectAndInstruct'] as const),
+  ...(['revision.close', 'revision.amend', 'revision.note', 'batch.accept'] as const),
+  ...(['history.restore', 'agent.takeBack', 'agent.send', 'agent.answer'] as const),
+  ...(['pdf.importAnnotations'] as const),
+]);
 
 /**
  * VS Code WebviewViewProvider powering the Unified Review Sidebar (`palimtex.reviewSidebar`).
@@ -351,7 +364,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     const { state, threads } = readCommentThreads(projectRoot);
     const comment = state.comments.get(card.id);
     if (!comment || !isTodoComment(comment)) return false;
-    return !agentAnswered({ thread: sidebarThread(comment, threads.get(card.id) ?? [], state) });
+    const thread = threads.get(card.id) ?? [];
+    return !agentAnswered({
+      thread: sidebarThread(comment, thread, state, new ShownNames(state)),
+    });
   }
 
   private tellTodosPage(card: SidebarCardRef): void {
@@ -502,7 +518,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           readingOrder: this.pages.has('threads'),
           // Only a list in the paper's order needs them.
           sections: this.listsSections || this.pages.has('todos'),
-          me: this.callbacks.resolveAuthor().name,
+          me: this.callbacks.resolveAuthor(root).name,
           // Only the History page lists what was decided, and where it is now.
           history: this.pages.has('history'),
         }),
@@ -599,10 +615,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       this.done(webview, requestId);
       return;
     }
-    const fail = (message: string) => {
+    const fail = (message: string, projectRoot?: string) => {
       void webview.postMessage({
         type: 'sidebar.error',
-        message,
+        message: projectRoot ? asShown(projectRoot, message) : message,
         ...(requestId === undefined ? {} : { requestId }),
       } satisfies SidebarHostToWebviewMessage);
       this.done(webview, requestId);
@@ -635,7 +651,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       );
       return;
     }
-    const actor = this.callbacks.resolveAuthor();
+    if (WRITES.has(msg.type) && mustAskForName(root)) await askForName(root);
+    const actor = this.callbacks.resolveAuthor(root);
 
     try {
       switch (msg.type) {
@@ -727,10 +744,12 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         case 'comment.edit':
           editComment(root, actor, msg.commentId, msg.body, { replyId: msg.replyId });
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'comment.promote':
           promoteHighlightToComment(root, actor, msg.commentId, msg.body);
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'bulk':
@@ -756,7 +775,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           const newBody =
             msg.body ??
             (await vscode.window.showInputBox({
-              prompt: `New editorial instruction superseding ${msg.commentId}`,
+              prompt: `New editorial instruction superseding ${asShown(root, msg.commentId)}`,
               value: oldComment.body,
             }));
           if (!newBody || !newBody.trim()) break;
@@ -875,6 +894,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             reason: 'Amended pending proposal in the review sidebar',
             unsavedTexts: unsavedTextsOf(root),
           });
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         }
@@ -921,6 +941,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             msg.commentId,
             msg.revisionId,
           );
+          break;
+        case 'number.copy':
+          await vscode.env.clipboard.writeText(msg.id);
           break;
         case 'pdf.showProposed':
           await this.callbacks.showProposedPdf?.(root, path.posix.normalize(msg.document));
@@ -1011,7 +1034,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
-      fail(inPlainWords(err));
+      fail(whyRefused(err), root);
     }
   }
 

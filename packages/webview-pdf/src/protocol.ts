@@ -13,6 +13,8 @@ export type PdfSelectionTool = 'text' | 'region';
 
 export interface PdfOverlayPin {
   id: string;
+  /** What it is called on screen, `Ann · 12`; none for a note in the PDF itself. */
+  shown?: string;
   kind: 'comment' | 'revision' | 'highlight';
   page: number;
   rects: PdfRect[];
@@ -375,8 +377,8 @@ export interface PdfChangeMark {
   kind: 'insert' | 'replace' | 'delete';
   inserted?: string;
   deleted?: string;
-  /** The comments the suggestion answers: ID, author and text. */
-  answers?: Array<{ commentId: string; author?: string; body: string }>;
+  /** The comments the suggestion answers: ID, what it is called on screen, and text. */
+  answers?: Array<{ commentId: string; shown: string; body: string }>;
   /** Pages of the Original PDF the changed text is on, when its SyncTeX says. */
   originalPages?: number[];
   /** Whose its words are: of one writer, or part by part (KF D132). */

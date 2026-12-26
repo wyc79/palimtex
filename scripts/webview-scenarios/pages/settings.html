@@ -121,6 +121,37 @@
       );
 
       scenario(
+        'names v1: a display name another computer has is said, and the free one is a press away',
+        async () => {
+          clearPosted();
+          const state = baseState();
+          const say =
+            '“Ann” is already used in this paper from another computer, last on 24 December.';
+          show({
+            ...state,
+            personal: {
+              ...state.personal,
+              displayName: 'Ann',
+              nameProblem: { say, free: 'Ann 2' },
+            },
+          });
+          const problem = app.querySelector('.ptx-name-problem');
+          check(problem?.textContent.includes(say), 'the reason is not shown');
+          button(problem, 'Use “Ann 2” in this paper').click();
+          const [sent] = posted('settings.displayName');
+          check(sent?.name === 'Ann 2' && sent.onlyHere === true, JSON.stringify(sent));
+          show({
+            ...state,
+            personal: { ...state.personal, displayName: 'Ann', nameHere: 'Ann 2' },
+          });
+          check(!app.querySelector('.ptx-name-problem'), 'still said');
+          check(app.textContent.includes('In this paper you are “Ann 2”'), 'the name here');
+          show({ ...state, personal: { ...state.personal, displayName: 'Ann' } });
+          check(!app.textContent.includes('In this paper you are'), 'one name everywhere');
+        },
+      );
+
+      scenario(
         'settings v4: your own settings save as you change them, and errors and results show at the top',
         async () => {
           clearPosted();
@@ -131,13 +162,17 @@
           const name = user.querySelector('input[type="text"]');
           check(name.placeholder === 'reviewer', name.placeholder);
           change(name, '  Reviewer A  ');
+          check(
+            posted('settings.displayName')[0]?.name.trim() === 'Reviewer A',
+            'the display name is sent',
+          );
           const refresh = [...user.querySelectorAll('input[type="checkbox"]')][0];
           refresh.checked = false;
           refresh.dispatchEvent(new Event('change'));
           const sent = posted('settings.personal')
             .map((m) => `${m.key}=${m.value}`)
             .join(',');
-          check(sent === 'authorName=Reviewer A,autoRefreshProposedPdf=false', sent);
+          check(sent === 'autoRefreshProposedPdf=false', sent);
           show({ ...baseState(), error: 'Keep at least one main document.' });
           check(
             app.querySelector('.ptx-error')?.textContent === 'Keep at least one main document.',
@@ -198,6 +233,7 @@
               'Automatic: as left on 2026-11-20 (back after 10 days)|Sent to co-authors',
             names.join('|'),
           );
+          checkNoNumbers(app, 'Settings');
           check(rows[0].textContent.includes('Automatic'), 'no Automatic badge');
           check(!rows[1].textContent.includes('Automatic'), 'a manual one marked Automatic');
           check(rows[1].textContent.includes('Round one'), 'note not shown');

@@ -1,6 +1,6 @@
 import type { PdfOverlayPin } from './protocol.js';
 
-/** What a suggestion's mark says when clicked (KF D22): its REV id, the change, the comments it answers. */
+/** What a suggestion's mark says when clicked (KF D22): its name, the change, the comments it answers. */
 export interface ChangeMarkCard {
   title: string;
   lines: string[];
@@ -14,6 +14,9 @@ function excerpt(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length > EXCERPT_LENGTH ? `${flat.slice(0, EXCERPT_LENGTH - 1)}…` : flat;
 }
+
+/** What a pin is called: a note in the PDF itself has only the number it has there. */
+export const pinName = (pin: PdfOverlayPin): string => pin.shown ?? pin.id;
 
 /** The card of a suggestion's mark; undefined for a pin that is not one. */
 export function describeChangeMark(pin: PdfOverlayPin): ChangeMarkCard | undefined {
@@ -29,12 +32,9 @@ export function describeChangeMark(pin: PdfOverlayPin): ChangeMarkCard | undefin
         ? `Inserted “${inserted}”`
         : `Deleted “${deleted}”`;
   return {
-    title: label ? `${pin.id} · ${label}` : pin.id,
+    title: label ? `${pinName(pin)}: ${label}` : pinName(pin),
     lines: [line],
-    answers: (change.answers ?? []).map(
-      (answer) =>
-        `${answer.commentId}${answer.author ? ` · ${answer.author}` : ''}: ${excerpt(answer.body)}`,
-    ),
+    answers: (change.answers ?? []).map((answer) => `${answer.shown}: ${excerpt(answer.body)}`),
   };
 }
 

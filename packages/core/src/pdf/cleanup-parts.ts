@@ -9,6 +9,8 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { historyFiles } from '../events/history-files.js';
+import { ownHistoryFiles } from '../events/writer.js';
 import { stalledFileError } from '../snapshots/daily.js';
 import { SNAPSHOTS_LOCK } from '../snapshots/index.js';
 import { storedHerePath } from '../snapshots/stored-here.js';
@@ -19,6 +21,7 @@ import {
   runFileStepsAsync,
 } from '../util/file-steps.js';
 import { isLockHeld, takeLockFile } from '../util/lock-file.js';
+import { isContained } from '../util/paths.js';
 import { DEFAULT_COPY_STALL_MS } from '../verify/shadow-tree.js';
 import { readViewerLeases } from './archive.js';
 
@@ -110,14 +113,17 @@ export const part = <L>(
 ): CleanupSteps<boolean> =>
   step({
     now: () => {
-      transact(root, actor, (_state, events) => doBit(root, what, events), AS_IT_LIES);
+      transact(root, actor, (_state, events) => doBit(root, what, events), IN_STEPS);
       return true;
     },
     later: (run) => doLater(root, actor, what, run),
   });
 
-/** A history cut short is not made whole first: whether it is all there decides what may go. */
-export const AS_IT_LIES = { asItLies: true } as const;
+/**
+ * A history cut short is not made whole first: whether it is all there decides what may go. And the
+ * person's name was asked for when the cleanup began, before anything was moved.
+ */
+const IN_STEPS = { asItLies: true, isNameAsked: true } as const;
 
 /** The whole part, at once. */
 function doBit<L>(root: string, { look: lookNow, act }: CleanupPart<L>, events: PalimtexEvent[]) {
@@ -155,7 +161,7 @@ async function doLater<L>(
       found = await runFileStepsAsync(lookLater(), run);
     } catch (error) {
       // What it was about to read can have been moved.
-      if (stampOf(root) !== stamp) continue;
+      if (!isSame(stampOf(root), stamp)) continue;
       throw error;
     }
     await run.onRest?.(name);
@@ -166,7 +172,7 @@ async function doLater<L>(
     /** A bit of it, or its end when the paper was written to since. */
     const doBitLater = (): 'going' | 'done' | 'changed' => {
       const began = performance.now();
-      const isChanged = stampOf(root) !== stamp;
+      const isChanged = !isSame(stampOf(root), stamp);
       let isDone = false;
       const go = (_state: unknown, events: PalimtexEvent[]) => {
         history.events = events;
@@ -176,8 +182,8 @@ async function doLater<L>(
         return entries.splice(0);
       };
       if (isSilent) go(undefined, []);
-      else transact(root, actor, go, AS_IT_LIES);
-      stamp = stampOf(root);
+      else transact(root, actor, go, IN_STEPS);
+      stamp = stampAfter(root, stamp);
       return isChanged ? 'changed' : isDone ? 'done' : 'going';
     };
     for (;;) {
@@ -230,32 +236,58 @@ async function whenFree<T>(root: string, fn: () => T): Promise<T> {
  * the same only when no program of this computer wrote since. Few files: they are asked for while
  * the locks are held.
  */
-function stampOf(root: string): string {
-  const history = historyDir(root);
+type Stamp = Map<string, string>;
+
+function stampOf(root: string): Stamp {
   const snapshots = path.join(root, 'palimtex', 'snapshots');
-  const inside = (dir: string) => namesIn(dir).map((name) => path.join(dir, name));
+  const daily = path.join(snapshots, 'daily');
   const files = [
-    ...[history, path.join(history, 'users')].flatMap(inside).filter((at) => /\.jsonl$/.test(at)),
-    path.join(root, 'palimtex', 'config.json'),
+    ...listed(() => historyFiles(root)),
+    rulesOf(root),
     storedHerePath(root),
     snapshots,
-    ...inside(path.join(snapshots, 'daily')),
+    ...listed(() => fs.readdirSync(daily).map((name) => path.join(daily, name))),
   ];
   const now = Date.now();
   const { leases, unread } = readViewerLeases(root);
-  return JSON.stringify([
-    files.map((file) => {
+  const open = leases.map(({ buildId, expiresAt }) => Date.parse(expiresAt) > now && buildId);
+  return new Map([
+    ...files.map((file): [string, string] => {
       const stat = fs.statSync(file, { throwIfNoEntry: false });
-      return [file, stat && [stat.isFile() ? stat.size : 0, stat.mtimeMs, stat.ino]];
+      return [file, stat ? [stat.isFile() ? stat.size : 0, stat.mtimeMs, stat.ino].join() : ''];
     }),
-    leases.map(({ buildId, expiresAt }) => Date.parse(expiresAt) > now && buildId).sort(),
-    unread.length,
+    ['open PDFs', JSON.stringify([open.sort(), unread.length])],
   ]);
 }
 
-const namesIn = (dir: string): string[] => {
+const isSame = (a: Stamp, b: Stamp): boolean =>
+  a.size === b.size && [...a].every(([file, was]) => b.get(file) === was);
+
+const rulesOf = (root: string) => path.join(root, 'palimtex', 'config.json');
+
+/**
+ * The stamp once something was done under the locks, as the cleanup knows it. Another computer's
+ * part of the history, and the rules, arrive at any moment, locks or not: what the cleanup itself
+ * never writes stays as it was looked at, so that the next bit sees that it has changed.
+ */
+function stampAfter(root: string, before: Stamp): Stamp {
+  const after = stampOf(root);
+  const own = new Set(ownHistoryFiles(root).map((name) => path.join(historyDir(root), name)));
+  const isOthers = (file: string) =>
+    file === rulesOf(root) || (isContained(historyDir(root), file) && !own.has(file));
+  for (const file of new Set([...before.keys(), ...after.keys()])) {
+    if (!isOthers(file)) continue;
+    const was = before.get(file);
+    if (was === undefined) after.delete(file);
+    else after.set(file, was);
+  }
+  return after;
+}
+
+/** What cannot be listed has nothing in it. */
+const listed = (list: () => string[]): string[] => {
   try {
-    return fs.readdirSync(dir).sort();
+    return list();
   } catch {
     return [];
   }

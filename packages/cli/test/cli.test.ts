@@ -23,10 +23,14 @@ import {
   renewViewerLease,
   resolveComment,
   restoreSnapshotFiles,
+  setDisplayName,
   setProjectRoots,
   sha256,
   updateCheckpointSettings,
 } from '@palimtex/core';
+import { plain } from '../../core/test/support/numbers.js';
+import { MACHINE_DIR_ENV } from '../../core/src/util/this-computer.js';
+import { writeAs01 } from '../../core/test/support/history.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -407,9 +411,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     // 2. status
     const stRes = runCli(['--project', dir, 'status']);
     expect(stRes.status).toBe(0);
-    expect((stRes.json.data as { activeRoundId: string; chainValid: boolean }).activeRoundId).toBe(
-      'R001',
-    );
+    expect(plain((stRes.json.data as { activeRoundId: string }).activeRoundId)).toBe('R001');
     expect((stRes.json.data as { chainValid: boolean }).chainValid).toBe(true);
 
     // 3. comments add (--quote and --line) + reply --needs-clarification
@@ -426,7 +428,9 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       'Tighten phrasing in intro',
     ]);
     expect(c1Res.status).toBe(0);
-    expect((c1Res.json.data as { commentId: string }).commentId).toBe('C001');
+    const c1 = (c1Res.json.data as { commentId: string }).commentId;
+    // The whole number, with the code of this computer's file in it.
+    expect(c1).toMatch(/^C-[a-z0-9]{4}-001$/);
 
     const c2Res = runCli([
       '--project',
@@ -441,6 +445,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       'Check related work heading',
     ]);
     expect(c2Res.status).toBe(0);
+    const c2 = (c2Res.json.data as { commentId: string }).commentId;
 
     const listOpen = runCli(['--project', dir, 'comments', 'list', '--open']);
     expect((listOpen.json.data as { comments: unknown[] }).comments).toHaveLength(2);
@@ -450,7 +455,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       dir,
       'comments',
       'reply',
-      'C001',
+      c1,
       '--body',
       'Keep formal tone?',
       '--needs-clarification',
@@ -470,7 +475,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
         batchName: 'Intro & Related polish',
         revisions: [
           {
-            commentIds: ['C001'],
+            commentIds: [c1],
             sourceOps: [
               {
                 relPath: 'sections/introduction.tex',
@@ -481,7 +486,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
             explanation: 'Sharpen intro verb',
           },
           {
-            commentIds: ['C002'],
+            commentIds: [c2],
             sourceOps: [
               {
                 relPath: 'sections/related.tex',
@@ -501,11 +506,14 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
 
     const propRes = runCli(['--project', dir, 'revisions', 'propose', '--file', proposalPath]);
     expect(propRes.status).toBe(0);
+    const [rev1, rev2] = (
+      propRes.json.data as { revisions: Array<{ revisionId: string }> }
+    ).revisions.map(({ revisionId }) => revisionId) as [string, string];
 
     // Canonical still 100% untouched
     expect(snapshotCanonicalHashes(dir)).toEqual(hashesBefore);
 
-    const showDiff = runCli(['--project', dir, 'revisions', 'show', 'REV-001', '--diff']);
+    const showDiff = runCli(['--project', dir, 'revisions', 'show', rev1, '--diff']);
     expect(showDiff.status).toBe(0);
     expect((showDiff.json.data as { diff: string }).diff).toContain(
       '-Collaborative academic writing in \\LaTeX{} requires reconciling direct prose authoring',
@@ -515,13 +523,13 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     );
 
     // Unguarded accept MUST fail with exit code 2 (HUMAN_CONFIRM_REQUIRED)
-    const unguardedAccept = runCli(['--project', dir, 'revisions', 'accept', 'REV-001']);
+    const unguardedAccept = runCli(['--project', dir, 'revisions', 'accept', rev1]);
     expect(unguardedAccept.status).toBe(2);
     expect((unguardedAccept.json.error as { code: string }).code).toBe('HUMAN_CONFIRM_REQUIRED');
     expect(snapshotCanonicalHashes(dir)).toEqual(hashesBefore);
 
     // Human-confirmed accept + reject
-    const acc1 = runCli(['--project', dir, 'revisions', 'accept', 'REV-001', '--human-confirm']);
+    const acc1 = runCli(['--project', dir, 'revisions', 'accept', rev1, '--human-confirm']);
     expect(acc1.status).toBe(0);
     expect(fs.readFileSync(path.join(dir, 'sections', 'introduction.tex'), 'utf8')).toContain(
       'unifying direct prose authoring',
@@ -532,7 +540,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       dir,
       'revisions',
       'reject',
-      'REV-002',
+      rev2,
       '--reason',
       'Keep standard Related Work title',
     ]);
@@ -584,13 +592,13 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       '--batch-name',
       'GP Ablation Batch',
       '--comment',
-      'C001',
+      c1,
     ]);
     expect(sesCap.status).toBe(0);
     const capBatchId = (sesCap.json.data as { batch: { batchId: string } }).batch.batchId;
     const capRevisions = (sesCap.json.data as { revisions: Array<{ commentIds: string[] }> })
       .revisions;
-    expect(capRevisions.every((revision) => revision.commentIds.includes('C001'))).toBe(true);
+    expect(capRevisions.every((revision) => revision.commentIds.includes(c1))).toBe(true);
 
     // Canonical still untouched after capture!
     expect(snapshotCanonicalHashes(dir)).toEqual(hashesBeforeSessionAccept);
@@ -627,11 +635,11 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     expect(histSearch.status).toBe(0);
     expect(
       (histSearch.json.data as { hits: Array<{ id: string; status: string }> }).hits.some(
-        (h) => h.id === 'REV-002' && h.status === 'rejected',
+        (h) => h.id === rev2 && h.status === 'rejected',
       ),
     ).toBe(true);
 
-    const ctxRes = runCli(['--project', dir, 'context', '--comment', 'C001']);
+    const ctxRes = runCli(['--project', dir, 'context', '--comment', c1]);
     expect(ctxRes.status).toBe(0);
     expect((ctxRes.json.data as { kind: string }).kind).toBe('comment');
 
@@ -1321,12 +1329,28 @@ describe('pdf archive held, put-back, empty and cleanup --as-it-is', () => {
 
 /* Papers for the cleanup after a render: the real CLI, TeX and git. */
 
+const historyFilesOf = (dir: string) => {
+  const users = path.join(dir, 'palimtex', 'history', 'users');
+  return fs.existsSync(users) ? fs.readdirSync(users) : [];
+};
+
+function tempFolder(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
 /** A paper; each command's result, its project named. */
 function realPaper(...init: string[]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-after-render-cli-'));
   tempDirs.push(dir);
   fs.cpSync(BASIC_PAPER, dir, { recursive: true });
   const run = async (...args: string[]) => (await runCliAsync(['--project', dir, ...args])).json;
+  const elsewhere = tempFolder('palimtex-their-data-');
+  /** The same from a co-author's computer, which has this very folder. */
+  const ben = async (...args: string[]) =>
+    (await runCliAsync(['--project', dir, ...args], undefined, { [MACHINE_DIR_ENV]: elsewhere }))
+      .json;
   const git = (...args: string[]) => {
     const res = spawnSync(
       'git',
@@ -1347,7 +1371,7 @@ function realPaper(...init: string[]) {
     await run('pdf', 'archive', 'configure', '--recent', '1', '--daily-days', '0');
     await run('checkpoint', 'configure', '--automatic-after-days', '0');
   };
-  return { dir, run, git, write, start };
+  return { dir, run, ben, git, write, start };
 }
 const checkpointOf = (made: Record<string, unknown>) =>
   (
@@ -1398,21 +1422,25 @@ describe('the cleanup after a render, with git branches and co-authors', () => {
     git('stash', '-q');
     git('switch', '-q', 'submission');
     expectKept(dir, sent, 'Text as submitted.');
-    // The cleanup went on meanwhile: of the PDFs made on main only the newest is left (the first
-    // of the three had a number that was taken).
+    // The cleanup went on meanwhile: of the PDFs made on main only the newest is left. No
+    // number was given twice, on either branch.
     const pdfs = fs
       .readdirSync(path.join(dir, 'palimtex', 'build', 'archive'), { recursive: true })
       .map((file) => path.basename(String(file)))
       .filter((name) => name.startsWith('BLD-'));
-    expect(pdfs.sort()).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000004']);
+    expect(pdfs.map(plain).sort()).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000005']);
   }, 180_000);
 
   it("a co-author's part of the history away for one render leaves their checkpoint", async () => {
-    const { dir, run, write, start } = realPaper('--history-mode', 'per-user');
+    const { dir, run, ben, write, start } = realPaper();
     await start();
+    await run('render');
+    const mine = historyFilesOf(dir);
     write("Ben's text.");
-    const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
-    const theirs = path.join(dir, 'palimtex', 'history', 'users', 'human-ben.jsonl');
+    const sent = checkpointOf(await ben('checkpoint', 'add', 'Sent out', '--author', 'Ben'));
+    const [file, ...more] = historyFilesOf(dir).filter((name) => !mine.includes(name));
+    expect(more).toEqual([]);
+    const theirs = path.join(dir, 'palimtex', 'history', 'users', file!);
     write('Newer text.');
     await run('render');
     fs.renameSync(theirs, path.join(os.tmpdir(), `${path.basename(dir)}.away`));
@@ -1453,29 +1481,27 @@ describe('the cleanup after a render, with git branches and co-authors', () => {
     expectKept(dir, sent, 'Text sent out.');
   }, 180_000);
 
-  it('two branches merged keeping the lines of both leave the checkpoint of each', async () => {
+  it('two branches that git merges by itself leave the checkpoint of each', async () => {
     const { dir, run, git, write, start } = realPaper();
     await start();
     await run('render');
     git('init', '-q', '-b', 'main');
     git('add', '-A');
     git('commit', '-q', '-m', 'Start');
-    const events = path.join(dir, 'palimtex', 'history', 'events.jsonl');
-    const common = fs.readFileSync(events, 'utf8');
     git('switch', '-q', '-c', 'submission');
     write('Text as submitted.');
     const sent = checkpointOf(await run('checkpoint', 'add', 'Sent out'));
-    git('commit', '-q', '-a', '-m', 'Submitted');
-    const theirs = fs.readFileSync(events, 'utf8').slice(common.length);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Submitted');
 
     git('switch', '-q', 'main');
     write('Text for the talk.');
-    await run('render'); // Its number is taken by the other branch's PDF.
+    await run('render');
     const talk = checkpointOf(await run('checkpoint', 'add', 'For the talk'));
-    git('commit', '-q', '-a', '-m', 'Talk');
-    const ours = fs.readFileSync(events, 'utf8').slice(common.length);
-    // Merged by hand, the lines of both sides kept.
-    fs.writeFileSync(events, common + theirs + ours);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Talk');
+    // Both changed the last line of the paper; nothing else has to be joined by hand.
+    git('merge', '-q', '--no-edit', '-X', 'ours', 'submission');
     for (const text of ['Work goes on.', 'And on.']) {
       write(text);
       anHourLater(dir);
@@ -1500,13 +1526,14 @@ describe('a synced folder that is a little behind, or has an older copy of a rec
   const arrives = (from: string, to: string, ...rel: string[]) =>
     fs.cpSync(store(from, ...rel), store(to, ...rel), { recursive: true });
 
-  it.each(['single', 'per-user'])(
-    'the text of a co-author’s checkpoint has arrived, the history not yet (%s history)',
-    async (mode) => {
-      const { dir, run, write, start } = realPaper('--history-mode', mode);
+  it.each(['one more file', 'a conflict copy'])(
+    'the text of a co-author’s checkpoint has arrived, the history not yet: it comes as %s',
+    async (as) => {
+      const { dir, run, write, start } = realPaper();
       await start();
       await run('render');
       await run('pdf', 'archive', 'cleanup');
+      const mine = historyFilesOf(dir);
       const { other, run: ben } = onTheOther(dir);
       const text = "Ben's text.";
       fs.appendFileSync(path.join(other, 'main.tex'), `% ${text}\n`);
@@ -1516,14 +1543,11 @@ describe('a synced folder that is a little behind, or has an older copy of a rec
       write('Mine goes on.');
       anHourLater(dir);
       expect(await run('render')).toMatchObject({ ok: true });
-      // The rest arrives: as one more file, or as a conflict copy.
-      if (mode === 'per-user') arrives(other, dir, 'history', 'users', 'human-ben.jsonl');
-      else {
-        fs.cpSync(
-          store(other, 'history', 'events.jsonl'),
-          store(dir, 'history', 'events (1).jsonl'),
-        );
-      }
+      // The rest arrives.
+      const [file, ...more] = historyFilesOf(other).filter((name) => !mine.includes(name));
+      expect(more).toEqual([]);
+      const name = as === 'one more file' ? file! : file!.replace('.jsonl', ' (1).jsonl');
+      fs.cpSync(store(other, 'history', 'users', file!), store(dir, 'history', 'users', name));
       arrives(other, dir, 'build', 'archive');
       expectKept(dir, sent, text);
     },
@@ -1731,8 +1755,8 @@ describe('checkpoints (text versions A2)', () => {
       checkpoint: Checkpoint & { note: string };
       pdfs: Array<{ rootTex: string; buildId?: string }>;
     };
+    expect(plain(checkpoint.checkpointId)).toBe('CKP-001');
     expect(checkpoint).toMatchObject({
-      checkpointId: 'CKP-001',
       name: 'Sent to co-authors',
       note: 'Round one',
       kind: 'manual',
@@ -1751,7 +1775,7 @@ describe('checkpoints (text versions A2)', () => {
     expect(info.json.data).toMatchObject({
       build: { buildType: 'canonical', rebuiltFrom: { snapshotId: suppDoc.snapshotId } },
       protectionReasons: expect.arrayContaining([
-        { kind: 'checkpoint', relationshipId: 'CKP-001' },
+        { kind: 'checkpoint', relationshipId: checkpoint.checkpointId },
       ]),
     });
 
@@ -1760,7 +1784,11 @@ describe('checkpoints (text versions A2)', () => {
       (versions.json.data as { documents: Array<{ checkpoints: unknown[] }> }).documents[0]!
         .checkpoints,
     ).toEqual([
-      expect.objectContaining({ checkpointId: 'CKP-001', pdf: 'ready', buildId: suppDoc.buildId }),
+      expect.objectContaining({
+        checkpointId: checkpoint.checkpointId,
+        pdf: 'ready',
+        buildId: suppDoc.buildId,
+      }),
     ]);
     // A checkpoint is a stored version: render --from-version takes its name or ID.
     const rebuilt = runCli([
@@ -1790,10 +1818,11 @@ describe('checkpoints (text versions A2)', () => {
       'helper-agent',
     ]);
     expect(byAgent.status).toBe(0);
+    const theirs = (byAgent.json.data as { checkpoint: Checkpoint }).checkpoint.checkpointId;
     for (const args of [
-      ['delete', 'CKP-002'],
-      ['rename', 'CKP-002', 'Renamed'],
-      ['keep', 'CKP-002'],
+      ['delete', theirs],
+      ['rename', theirs, 'Renamed'],
+      ['keep', theirs],
     ]) {
       const refused = runCli(['--project', dir, 'checkpoint', ...args, '--actor-kind', 'agent']);
       expect(refused.status).toBe(2);
@@ -1803,11 +1832,11 @@ describe('checkpoints (text versions A2)', () => {
       runCli(['--project', dir, 'checkpoint', 'add', 'Sent to co-authors']).json,
     ).toMatchObject({ ok: false, error: { code: 'CHECKPOINT_NAME_TAKEN' } });
     expect(
-      runCli(['--project', dir, 'checkpoint', 'rename', 'CKP-002', 'Checked by me']).json.data,
+      runCli(['--project', dir, 'checkpoint', 'rename', theirs, 'Checked by me']).json.data,
     ).toMatchObject({ name: 'Checked by me' });
     expect(runCli(['--project', dir, 'checkpoint', 'keep', 'Checked by me']).status).toBe(0);
     expect(runCli(['--project', dir, 'checkpoint', 'delete', 'Checked by me']).status).toBe(0);
-    expect(listed(dir).map((item) => item.checkpointId)).toEqual(['CKP-001']);
+    expect(listed(dir).map((item) => item.checkpointId)).toEqual([checkpoint.checkpointId]);
   }, 300_000);
 
   it('checkpoint add --from-build keeps that build and pins it; only Original builds', () => {
@@ -1873,7 +1902,8 @@ describe('checkpoints (text versions A2)', () => {
     // Taken before today's version (which holds the edit).
     expect(status.data.dailyTextVersions.find((v) => v.rootTex === SUPP)!.outcome).toBe('created');
     const [automatic] = listed(dir);
-    expect(automatic).toMatchObject({ kind: 'automatic', checkpointId: 'CKP-001' });
+    expect(automatic).toMatchObject({ kind: 'automatic' });
+    expect(plain(automatic!.checkpointId)).toBe('CKP-001');
     expect(automatic!.documents.find((doc) => doc.rootTex === SUPP)).toMatchObject({
       snapshotId: left!.snapshotId,
       pdf: 'pending',
@@ -2035,9 +2065,13 @@ describe('Redline against an earlier version (B)', () => {
 function runCliAsync(
   args: string[],
   cwd?: string,
+  env: NodeJS.ProcessEnv = {},
 ): Promise<{ status: number; json: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_BIN, ...args], { cwd: cwd ?? REPO_ROOT });
+    const child = spawn(process.execPath, [CLI_BIN, ...args], {
+      cwd: cwd ?? REPO_ROOT,
+      env: { ...process.env, ...env },
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
@@ -2215,6 +2249,205 @@ describe('placing what an agent anchors or proposes (D13)', () => {
       (runCli(['--project', dir, 'revisions', 'list', '--all']).json.data as { revisions: [] })
         .revisions,
     ).toEqual([]);
+  });
+});
+
+describe('the name a person writes under', () => {
+  it('is refused when another computer has it in this paper, with a free one; nothing is written', () => {
+    const dir = tempFolder('palimtex-name-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const here = process.env[MACHINE_DIR_ENV];
+    try {
+      process.env[MACHINE_DIR_ENV] = tempFolder('palimtex-their-data-');
+      setDisplayName('Ann');
+      expect(runCli(['--project', dir, 'init']).status).toBe(0);
+      const add = ['comments', 'add', '--file', 'main.tex', '--line', '1', '--body', 'Hm.'];
+      const first = runCli(['--project', dir, ...add, '--author', 'Ann']);
+      expect(first.json.data).toMatchObject({ author: { kind: 'human', name: 'Ann' } });
+      // Which computer it is of is for the program alone.
+      expect(
+        JSON.stringify(runCli(['--project', dir, 'comments', 'list', '--all']).json),
+      ).not.toContain('fromComputer');
+      const [file] = historyFilesOf(dir);
+      const before = fs.readFileSync(path.join(dir, 'palimtex', 'history', 'users', file!), 'utf8');
+
+      process.env[MACHINE_DIR_ENV] = here;
+      const refused = runCli(['--project', dir, ...add, '--author', 'ann']);
+      expect(refused.status).toBe(2);
+      expect(refused.json.error).toEqual({
+        code: 'NAME_TAKEN',
+        message:
+          '“ann” is already used in this paper from another computer. Nothing was written. Choose another name, such as “ann 2”. Set it for this paper: palimtex name "ann 2" --only-here',
+        exitCode: 2,
+      });
+      expect(historyFilesOf(dir)).toEqual([file]);
+      expect(fs.readFileSync(path.join(dir, 'palimtex', 'history', 'users', file!), 'utf8')).toBe(
+        before,
+      );
+      expect(runCli(['--project', dir, ...add, '--author', 'ann 2']).status).toBe(0);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
+  it('`palimtex name` says it and changes it; status says a taken one, and what has not arrived', () => {
+    const dir = tempFolder('palimtex-name-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const here = process.env[MACHINE_DIR_ENV];
+    const run = (...args: string[]) => runCli(['--project', dir, ...args]).json.data;
+    const [mine, theirs] = [tempFolder('palimtex-my-data-'), tempFolder('palimtex-their-data-')];
+    const on = (computer: string) => (process.env[MACHINE_DIR_ENV] = computer);
+    const add = (body: string) =>
+      run('comments', 'add', '--file', 'main.tex', '--line', '1', '--body', body) as {
+        commentId: string;
+        shown: string;
+        author: { name: string };
+      };
+    try {
+      on(mine);
+      run('init');
+      // Outside every paper too: the name is the computer's.
+      expect(run('name', 'Ann')).toEqual({ name: 'Ann', everyPaper: 'Ann' });
+      expect(add('Mine.')).toMatchObject({ shown: 'Ann · 1', author: { name: 'Ann' } });
+      const [file] = historyFilesOf(dir) as [string];
+      on(theirs);
+      setDisplayName('Ann');
+      const taken = {
+        ...{ name: 'Ann', isTaken: true, free: 'Ann 2' },
+        say: expect.stringMatching(
+          /^“Ann” is already used in this paper from another computer, last on /,
+        ),
+      };
+      expect(run('status')).toMatchObject({ nameProblem: taken });
+      expect(run('name', 'Ann 2', '--only-here')).toEqual({ name: 'Ann 2', everyPaper: 'Ann' });
+      const { commentId } = add('Theirs.');
+      expect(run('comments', 'list', '--all')).toMatchObject({
+        comments: [
+          { shown: 'Ann · 1', body: 'Mine.' },
+          { commentId, shown: 'Ann 2 · 1', body: 'Theirs.' },
+        ],
+      });
+      const status = run('status');
+      expect(status).not.toHaveProperty('nameProblem');
+      expect(status).not.toHaveProperty('history');
+      // The other computer's file has not been synced yet.
+      const place = path.join(dir, 'palimtex', 'history', 'users', file);
+      fs.renameSync(place, path.join(theirs, file));
+      expect(run('status')).toMatchObject({
+        history: { missing: [{ file: `users/${file}`, entries: expect.any(Number) as number }] },
+      });
+      fs.renameSync(path.join(theirs, file), place);
+      expect(run('name', 'Berg')).toEqual({ name: 'Berg', everyPaper: 'Berg' });
+      expect(run('comments', 'get', commentId)).toMatchObject({ author: { name: 'Berg' } });
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
+  it('what a card shows stands for its number: said which was taken, and refused where it is not one thing', () => {
+    const dir = tempFolder('palimtex-called-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const here = process.env[MACHINE_DIR_ENV];
+    const run = (...args: string[]) => runCli(['--project', dir, ...args]).json;
+    const add = (body: string) =>
+      (
+        run('comments', 'add', '--file', 'main.tex', '--line', '1', '--body', body).data as {
+          commentId: string;
+        }
+      ).commentId;
+    const statusOf = (id: string) => (run('comments', 'get', id).data as { status: string }).status;
+    try {
+      process.env[MACHINE_DIR_ENV] = tempFolder('palimtex-my-data-');
+      run('init');
+      setDisplayName('Ann');
+      const [one, two] = [add('Which boats?'), add('And the nets?')];
+      expect(run('comments', 'get', 'Ann · 1').data).toMatchObject({
+        commentId: one,
+        shown: 'Ann · 1',
+        numberNotes: [`“Ann · 1” was taken for ${one}, the comment “Which boats?”.`],
+      });
+      expect(run('comments', 'resolve', 'ann 2').data).toMatchObject({ commentId: two });
+      expect([statusOf(one), statusOf(two)]).toEqual(['open', 'resolved']);
+      expect(run('history', 'search', 'Ann 2').data).toMatchObject({ hits: [{ id: two }] });
+
+      expect(run('comments', 'resolve', 'Ann · 9').error).toMatchObject({
+        code: 'NUMBER_NOT_FOUND',
+        message:
+          'Nothing in this paper is called “Ann · 9”. Commands take the whole number, such as C-k7qm-012: click the name on its card to copy it.',
+      });
+
+      // Another Ann, from before they saw each other's.
+      const [file] = historyFilesOf(dir) as [string];
+      const place = path.join(dir, 'palimtex', 'history', 'users', file);
+      fs.renameSync(place, path.join(dir, file));
+      process.env[MACHINE_DIR_ENV] = tempFolder('palimtex-their-data-');
+      setDisplayName('Ann');
+      const theirs = add('Whose boats?');
+      fs.renameSync(path.join(dir, file), place);
+      const { code, message } = run('comments', 'resolve', 'Ann · 1').error as Record<
+        string,
+        string
+      >;
+      expect(code).toBe('AMBIGUOUS_NUMBER');
+      for (const each of [
+        `the comment “Which boats?” (write ${one})`,
+        `the comment “Whose boats?” (write ${theirs})`,
+        'Nothing was done',
+      ]) {
+        expect(message).toContain(each);
+      }
+      expect([statusOf(one), statusOf(theirs)]).toEqual(['open', 'open']);
+      // With what the card says after it, it is one of them.
+      const { shown } = run('comments', 'get', theirs).data as { shown: string };
+      expect(run('comments', 'get', shown).data).toMatchObject({ commentId: theirs });
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
+  it('a number 0.1 gave to two things: read as one of them, saying so; nothing is written to it', () => {
+    const dir = tempFolder('palimtex-twice-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    runCli(['--project', dir, 'init']);
+    const made = (body: string, minute: number) => {
+      const at = `2026-06-01T10:0${minute}:00.000Z`;
+      const comment = {
+        ...{ commentId: 'C001', body, author: { kind: 'human', name: 'Ann' }, status: 'open' },
+        ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
+        anchor: { anchorId: 'ANC-0001', kind: 'pdf_only', historical: {}, current: {} },
+        ...{ createdAt: at, updatedAt: at },
+      };
+      return { type: 'comment.created', at, payload: { comment } };
+    };
+    // Two git branches, joined with the lines of both.
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const events = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    writeAs01(dir, ann, () => [made('On one', 1)], 'single');
+    const one = fs.readFileSync(events, 'utf8');
+    fs.rmSync(events);
+    writeAs01(dir, ann, () => [made('On two', 2)], 'single');
+    fs.appendFileSync(events, one);
+
+    const read = runCli(['--project', dir, 'comments', 'get', 'C001']).json;
+    expect(read.data).toMatchObject({
+      body: 'On one',
+      numberNotes: [
+        expect.stringMatching(
+          /^C001 was taken for the comment “On one” \(write \.:C001\)\. It can also mean the comment “On two” \(write C-[0-9a-f]{4}-001\)\.$/,
+        ),
+      ],
+    });
+    const reply = ['comments', 'reply', 'C001', '--body', 'Yes.'];
+    const refused = runCli(['--project', dir, ...reply]).json.error;
+    expect(refused).toMatchObject({
+      code: 'AMBIGUOUS_NUMBER',
+      message: expect.stringContaining(
+        'C001 can mean two things as an earlier version of PalimTeX gave it to more than one: ',
+      ),
+    });
+    const [other] = /C-[0-9a-f]{4}-001/.exec((refused as { message: string }).message)!;
+    reply[2] = other;
+    expect(runCli(['--project', dir, ...reply]).json.data).toMatchObject({ body: 'On two' });
   });
 });
 

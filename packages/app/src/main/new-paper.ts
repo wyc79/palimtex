@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse } from 'jsonc-parser';
-import { initProject, type HistoryMode } from '@palimtex/core';
+import { initProject } from '@palimtex/core';
 import { paperFolderName } from '../shared/new-paper.js';
 
 /** Chinese, Japanese and Korean letters: pdfLaTeX has no fonts for them by itself. */
@@ -96,11 +96,6 @@ export function savedSetting(settingsFile: string, key: string): unknown {
   }
 }
 
-/** How a paper's history is kept (`palimtex.historyMode` in the app's settings file). */
-export function historyModeSetting(settingsFile: string): HistoryMode {
-  return savedSetting(settingsFile, 'palimtex.historyMode') === 'single' ? 'single' : 'per-user';
-}
-
 function folderProblem(error: unknown, parent: string, name: string): Error {
   const place = path.basename(parent) || parent;
   switch ((error as NodeJS.ErrnoException).code) {
@@ -121,11 +116,7 @@ function folderProblem(error: unknown, parent: string, name: string): Error {
 }
 
 /** Make the paper's folder in `parent` and answer its path; an error's message is for people. */
-export function createPaper(paper: {
-  parent: string;
-  title: string;
-  historyMode?: HistoryMode;
-}): string {
+export function createPaper(paper: { parent: string; title: string }): string {
   const name = paperFolderName(paper.title);
   if (!name) throw new Error('Give the paper a title.');
   const folder = path.join(paper.parent, name);
@@ -137,7 +128,7 @@ export function createPaper(paper: {
   try {
     fs.writeFileSync(path.join(folder, 'main.tex'), paperSource(paper.title), 'utf8');
     fs.writeFileSync(path.join(folder, 'references.bib'), '', 'utf8');
-    initProject(folder, { rootTex: 'main.tex', historyMode: paper.historyMode ?? 'per-user' });
+    initProject(folder, { rootTex: 'main.tex' });
   } catch (error) {
     fs.rmSync(folder, { recursive: true, force: true }); // made just above, nothing else in it
     throw error;

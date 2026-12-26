@@ -104,7 +104,7 @@
             entry('3', 'proposed', {
               who: 'claude',
               byAgent: true,
-              summary: 'proposed REV-001 in BATCH-001',
+              summary: 'suggested a change',
               revisionId: 'REV-001',
               revisionStatus: 'pending',
               canDecide: true,
@@ -233,8 +233,9 @@
 
       // Owner, 2026-12-19, of a section's name over its comments: "What is a dial, not a keypad…
       // Do not have these" things whose meaning is not clear.
+      // But for the dot in what a comment is called, `Ann · 12`.
       const unexplained = (text) =>
-        text.match(/(BATCH|SEND|BLD|SES|ANC)-\d+|Main ·|·/g)?.join(' ') ?? '';
+        text.match(/(BATCH|SEND|BLD|SES|ANC)-\d+|Main ·|·(?! \d)/g)?.join(' ') ?? '';
       scenario(
         'KF-D91 original: the list has no line nobody explains: only cards under whose move it is',
         async () => {
@@ -260,13 +261,13 @@
             openComments: [
               item('C001', {
                 thread: [
-                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('1', 'sent', { summary: 'sent it to the agent' }),
                   entry('2', 'proposed', {
                     byAgent: true,
                     revisionId: 'REV-009',
-                    summary: 'proposed REV-009 in BATCH-002 (Wording)',
+                    summary: 'suggested a change',
                   }),
-                  entry('3', 'decided', { summary: 'rejected REV-009' }),
+                  entry('3', 'decided', { summary: 'rejected the change' }),
                 ],
               }),
             ],
@@ -291,7 +292,8 @@
           }
           // What is left, a card's own number, says what it is for.
           const id = cardOf('C001').querySelector('.ptx-sb-id');
-          check(id.title === 'Say C001 to the agent to mean this one', id.title);
+          check(id.textContent === 'reviewer · 1', id.textContent);
+          check(id.title === 'Click to copy its number for an agent or the command line', id.title);
           press(body, 'Escape');
           await snapshot();
         },
@@ -640,7 +642,7 @@
           );
           check(
             lines.join(' / ') ===
-              'C001 · reviewer: Check this number against the table. / Reply · reviewer: Table 2, not Table 1.',
+              'reviewer · 1: Check this number against the table. / Reply · reviewer: Table 2, not Table 1.',
             lines.join(' / '),
           );
           button(list, 'Cancel').click();
@@ -752,7 +754,7 @@
         item('C037', {
           body: 'A better name for this section?',
           thread: [
-            entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+            entry('1', 'sent', { summary: 'sent it to the agent' }),
             entry('2', 'reply', {
               who: 'PalimTeX agent',
               byAgent: true,
@@ -843,7 +845,7 @@
               offered({
                 commentId: 'C039',
                 thread: [
-                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('1', 'sent', { summary: 'sent it to the agent' }),
                   entry('3', 'answered', { who: 'PalimTeX agent', byAgent: true }),
                 ],
                 agentSaid: { kind: 'nothing' },
@@ -1330,7 +1332,7 @@
           const decide = (n, over = {}) =>
             entry(`d${n}`, 'decided', {
               revisionId: `REV-00${n}`,
-              summary: `accepted REV-00${n}`,
+              summary: 'accepted the change',
               ...over,
             });
           const thread = [
@@ -1348,7 +1350,7 @@
             change(4, { changes: [] }),
             decide(1),
             decide(2),
-            decide(3, { summary: 'rejected REV-003', text: 'Bay is right here.' }),
+            decide(3, { summary: 'rejected the change', text: 'Bay is right here.' }),
             decide(4, { canResolve: true }),
           ];
           await atRest();
@@ -1412,7 +1414,7 @@
         'KF-D88 original: what goes with the next send is on top, the newest first; what is sent is last',
         async () => {
           const replied = (at) => [
-            entry('1', 'sent', { summary: 'sent it to the agent in SEND-001' }),
+            entry('1', 'sent', { summary: 'sent it to the agent' }),
             entry('2', 'reply', { who: 'claude', name: 'claude', byAgent: true, text: 'Which?' }),
             entry('3', 'reply', { text: 'The first.', at }),
           ];
@@ -1940,7 +1942,7 @@
               offered({
                 status: 'proposed',
                 thread: [
-                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('1', 'sent', { summary: 'sent it to the agent' }),
                   entry('2', 'reply', {
                     who: 'PalimTeX agent',
                     name: 'PalimTeX agent',
@@ -1950,7 +1952,7 @@
                   entry('3', 'answered', {
                     who: 'PalimTeX agent',
                     byAgent: true,
-                    summary: 'answered SEND-004',
+                    summary: 'finished without an answer here',
                   }),
                   entry('4', 'reply', { text: 'Then the first.' }),
                   entry('5', 'reply', { who: 'alex', name: 'alex', text: 'The second, please.' }),
@@ -2005,8 +2007,8 @@
           openComments: [
             offered({
               thread: [
-                entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
-                entry('2', 'decided', { summary: 'accepted REV-003' }),
+                entry('1', 'sent', { summary: 'sent it to the agent' }),
+                entry('2', 'decided', { summary: 'accepted the change' }),
                 entry('3', 'status', { summary: 'reopened it' }),
                 entry('4', 'reply', {
                   who: 'claude',
@@ -2017,7 +2019,7 @@
                 entry('5', 'answered', {
                   who: 'claude',
                   byAgent: true,
-                  summary: 'answered SEND-004',
+                  summary: 'finished without an answer here',
                 }),
               ],
             }),
@@ -2087,12 +2089,12 @@
           await atRest();
           const quoted = { quote: 'one kind and one size', body: 'Which size? Name one.' };
           const thread = [
-            entry('s1', 'sent', { sends: ['C037'], summary: 'sent it to the agent in SEND-004' }),
+            entry('s1', 'sent', { sends: ['C037'], summary: 'sent it to the agent' }),
             entry('r1', 'reply', { who: 'claude', name: 'claude', byAgent: true, text: 'Which?' }),
             entry('r2', 'reply', { text: 'The larger one.' }),
             entry('s2', 'sent', {
               sends: ['r2'],
-              summary: 'sent a reply to the agent in SEND-005',
+              summary: 'sent a reply to the agent',
             }),
           ];
           await snapshot({ openComments: [offered({ ...quoted, thread }), unsent('C002')] });
@@ -2104,7 +2106,7 @@
             const how = opened ? 'opened' : 'at rest';
             check(card().firstElementChild === on(), `${how}: the passage is not on top`);
             const top = on().innerText.replace(/\s+/g, ' ').trim();
-            check(top === '“one kind and one size” C037', `${how}: ${top}`);
+            check(top === '“one kind and one size” reviewer · 37', `${how}: ${top}`);
             check(linesOf(on()) === 1, `${how}: the passage takes more than a line`);
             check(card().innerText.split('one kind and one size').length === 2, 'said twice');
           }
@@ -3173,6 +3175,81 @@
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());
       });
+
+      scenario(
+        'names v2: everything is called by who made it and its number, at rest and open; a click copies the whole number',
+        async () => {
+          await snapshot({
+            me: 'Ann',
+            openComments: [
+              item('C-k7qm-012', {
+                author: 'Ann',
+                body: 'Say by how much.',
+                status: 'proposed',
+                linkedRevisionIds: ['REV-k7qm-013'],
+                thread: [
+                  entry('1', 'sent', { name: 'Ann', summary: 'sent it to the agent' }),
+                  entry('2', 'proposed', {
+                    who: 'claude',
+                    byAgent: true,
+                    summary: 'suggested a change',
+                    revisionId: 'REV-k7qm-013',
+                    revisionStatus: 'pending',
+                    canDecide: true,
+                  }),
+                ],
+              }),
+              // As versions before 0.2 numbered them.
+              item('C-ben-004', { author: 'Ben', body: 'Which shifts?', sendState: 'waiting' }),
+              item('C003', {
+                author: 'claude',
+                byAgent: true,
+                body: 'Once C-ben-004 is settled, REV-k7qm-013 can say it too.',
+              }),
+            ],
+            pendingBatches: [
+              {
+                ...base.pendingBatches[0],
+                revisions: [
+                  revision('REV-k7qm-013', { commentIds: ['C-k7qm-012'] }),
+                  revision('REV-002'),
+                ],
+              },
+            ],
+            sections: [],
+          });
+          const numbers = () =>
+            [...body.querySelectorAll('.ptx-sb-id')].map((el) => el.textContent).sort();
+          check(
+            numbers().join() === 'Ann · 12,Ben · 4,claude · 13,claude · 2,claude · 3',
+            numbers().join(),
+          );
+          const app = document.getElementById('app');
+          checkNoNumbers(app, 'at rest');
+          for (const card of [
+            cardOf('C-k7qm-012'),
+            cardOf('C-ben-004'),
+            cardOf('C003'),
+            revisionCard('REV-002'),
+          ]) {
+            const id = card.dataset.commentId ?? card.dataset.revisionId;
+            await open(card);
+            checkNoNumbers(app, `${id}, open,`);
+          }
+          const words = cardOf('C003').querySelector('.ptx-sb-words').textContent;
+          check(words === 'Once Ben · 4 is settled, claude · 13 can say it too.', words);
+          await atRest();
+          clearPosted();
+          const tag = cardOf('C-k7qm-012').querySelector('.ptx-sb-id');
+          tag.click();
+          check(posted('number.copy')[0]?.id === 'C-k7qm-012', JSON.stringify(window.__posted));
+          check(tag.textContent === 'Copied', tag.textContent);
+          check(!cardOf('C-k7qm-012').classList.contains('active'), 'the click opened its card');
+          await wait(1300);
+          check(tag.textContent === 'Ann · 12', tag.textContent);
+          await snapshot();
+        },
+      );
 
       scenario(
         'KF-D132 v31: an agent’s suggestion the person edited is still the agent’s, says who edited it, and is in both colours',
