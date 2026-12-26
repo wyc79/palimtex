@@ -11,6 +11,7 @@ import {
   applyOps,
   captureSession,
   captureSourceSnapshot,
+  checkRevisionsAgainstDisk,
   computeProposalFingerprint,
   initProject,
   isActiveRevision,
@@ -478,6 +479,67 @@ describe('no part of a format change is accepted alone', () => {
     expect(texts(root)[1]).toBe(
       INTRO.replaceAll('\\cite', '\\citep').replace('ring', 'ring twice'),
     );
+  });
+
+  /** The file saved with this text, and looked at as after every save (also one by itself). */
+  const save = (root: string, file: string, text: string) => {
+    fs.writeFileSync(path.join(root, file), text);
+    return checkRevisionsAgainstDisk(root, {
+      relPaths: [file],
+      actor: { kind: 'system', name: 'vscode-extension' },
+    });
+  };
+  const statuses = (root: string) =>
+    [...readCurrentState(root).revisions.values()].map((rev) => rev.status);
+  const inThreeParts = (root: string) =>
+    proposeRevisions(root, claude, {
+      batchName: 'Format',
+      revisions: [
+        [inMain(root, '[11pt]{article}', '{harbour}')],
+        [inMain(root, '\\cite{ito2018}; it', '\\citep{ito2018}; it')],
+        [
+          inIntro(root, '\\cite{ward2019}', '\\citep{ward2019}'),
+          inIntro(root, '\\cite{hale2020}', '\\citep{hale2020}'),
+        ],
+      ].map((sourceOps) => ({ sourceOps, explanation: 'Asked.' })),
+    }).revisions.map((rev) => rev.revisionId);
+
+  it('nor while the words of one part are cut from the paper; put back, all of it waits as one again', () => {
+    const root = withIntro();
+    const made = inThreeParts(root);
+    const [main] = texts(root) as [string];
+    const [card] = formats(root);
+    expect(card!.revisionIds).toEqual(made);
+
+    save(root, 'intro.tex', 'Bells ring at noon.\n');
+    expect(statuses(root)).toEqual(['pending', 'pending', 'conflicting']);
+    for (const id of made) {
+      expect(() => acceptRevisions(root, ana, [id])).toThrow();
+      expect(texts(root)).toEqual([main, 'Bells ring at noon.\n']);
+      expect(statuses(root)).toEqual(['pending', 'pending', 'conflicting']);
+    }
+
+    // The words are back, a line further down.
+    save(root, 'intro.tex', `One line more.\n\n${INTRO}`);
+    expect(statuses(root)).toEqual(['pending', 'pending', 'pending']);
+    expect(formats(root)).toEqual([card]);
+    expect(acceptRevisions(root, ana, [made[1]!]).acceptedRevisionIds.sort()).toEqual(made);
+    expect(texts(root)[0]).toContain('{harbour}');
+    expect(texts(root)[1]).toBe(`One line more.\n\n${INTRO.replaceAll('\\cite', '\\citep')}`);
+  });
+
+  it('nor when another change accepted on the words of one part made it conflict, also once they are back', () => {
+    const root = withIntro();
+    const made = inThreeParts(root);
+    const other = one(root, ana, [inIntro(root, 'Few \\cite{hale2020} rest', 'None rest')]);
+    acceptRevisions(root, ana, [other.revisionId]);
+    const accepted = texts(root);
+    for (const text of [accepted[1]!, INTRO, accepted[1]!]) {
+      save(root, 'intro.tex', text);
+      expect(statuses(root)).toEqual(['pending', 'pending', 'conflicting', 'accepted']);
+      for (const id of made) expect(() => acceptRevisions(root, ana, [id])).toThrow();
+      expect(texts(root)).toEqual([accepted[0], text]);
+    }
   });
 
   it('nor from a staged copy captured in steps, which goes on with the format change', () => {

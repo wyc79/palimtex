@@ -135,8 +135,10 @@ export function idsNamedIn(value: unknown, found = new Set<string>()): Set<strin
   return found;
 }
 
-/** Suggestions a session captured together are named after their batch. */
-const GROUP_OF_BATCH = 'GRP-';
+/** What the group of an agent's format change is called: core made it, so core knows it again. */
+export const FORMAT_GROUP = 'format-change-';
+/** Groups are named after a batch: suggestions a session captured together, and a format change. */
+const GROUPS_OF_BATCH = ['GRP-', FORMAT_GROUP];
 
 /**
  * A record with every number in it as `now` gives it; the record itself when none changes. Words,
@@ -150,9 +152,8 @@ function renamed(value: unknown, key: string, now: (id: string) => string): unkn
   if (typeof value === 'string') {
     if (isSentenceWithNumber(key, value)) return rewordSentence(value, now);
     if (WORDS.has(key) || PLAIN.has(key) || PATHS.has(key)) return value;
-    if (key === 'groupId' && value.startsWith(GROUP_OF_BATCH)) {
-      return `${GROUP_OF_BATCH}${renamed(value.slice(GROUP_OF_BATCH.length), '', now) as string}`;
-    }
+    const group = key === 'groupId' && GROUPS_OF_BATCH.find((name) => value.startsWith(name));
+    if (group) return `${group}${renamed(value.slice(group.length), '', now) as string}`;
     if (key === 'citedHistoryIds') {
       return value
         .split(':')

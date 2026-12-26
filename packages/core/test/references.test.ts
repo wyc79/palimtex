@@ -7,16 +7,21 @@ import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ReferenceRow,
+  acceptRevisions,
   checkCitedQuote,
   confirmReference,
   createCommentQuoting,
   discoverProjectBibliography,
   getSessionStatus,
   initProject,
+  listFormatChanges,
   lookForReferences,
   machineDataDir,
   makeBibPdfsFolder,
+  makeOp,
   parseBibtexEntries,
+  placeComments,
+  proposeRevisions,
   readReferencePages,
   readCurrentState,
   referencesAsLastSeen,
@@ -850,6 +855,50 @@ describe('reading a reference', () => {
       { key: 'lanterns', page: 2, words: 'lanterns made no difference' },
     );
     expect(anchor.historical.quote).toBe('Hello.');
+  });
+
+  it('keeps such a comment on its sentence while another citation format waits there, and once it is accepted', async () => {
+    const file = path.join(paper, 'main.tex');
+    const SENTENCE = 'Lamps helped \\cite{lanterns} in every room.';
+    const text = `\\documentclass[11pt]{article}\n\\usepackage[numbers]{natbib}\n\\begin{document}\nHello.\n${SENTENCE}\n\\bibliography{refs}\n\\end{document}\n`;
+    fs.writeFileSync(file, text);
+    const change = (words: string, put: string) => {
+      const from = text.indexOf(words);
+      const sourceOps = [
+        makeOp(text, 'main.tex', from, from + words.length, put, 'replace' as const),
+      ];
+      return { sourceOps, explanation: 'Another format.' };
+    };
+    const agent = { kind: 'agent', name: 'Test agent' } as const;
+    const { revisions } = proposeRevisions(paper, agent, {
+      batchName: 'Format',
+      revisions: [
+        change('[11pt]{article}', '{harbour}'),
+        change('[numbers]', '[authoryear]'),
+        change('\\cite{lanterns}', '\\citep{lanterns}'),
+      ],
+    });
+    const from = text.indexOf(SENTENCE);
+    const { commentId } = await createCommentQuoting(
+      paper,
+      agent,
+      () => ({
+        body: 'It says the opposite.',
+        anchor: { relPath: 'main.tex', from, to: from + SENTENCE.length },
+      }),
+      { key: 'lanterns', page: 2, words: 'lanterns made no difference' },
+    );
+    const itsWords = () => {
+      const state = readCurrentState(paper);
+      const [comment] = placeComments(paper, [state.comments.get(commentId)!]);
+      const { from: start, to: end } = comment!.anchor.current;
+      return fs.readFileSync(file, 'utf8').slice(start, end);
+    };
+    const [format] = listFormatChanges(paper, readCurrentState(paper));
+    expect(format!.revisionIds).toEqual(revisions.map((revision) => revision.revisionId));
+    expect(itsWords()).toBe(SENTENCE);
+    acceptRevisions(paper, { kind: 'human', name: 'Ada' }, [format!.revisionIds[0]!]);
+    expect(itsWords()).toBe(SENTENCE.replace('\\cite', '\\citep'));
   });
 });
 

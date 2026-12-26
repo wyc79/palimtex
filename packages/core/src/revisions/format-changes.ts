@@ -6,6 +6,7 @@
  * to the review list and the CLI alike.
  */
 import * as path from 'node:path';
+import { FORMAT_GROUP } from '../events/ids.js';
 import type { ProjectedState } from '../events/index.js';
 import { findBalanced, parseCitationCommand } from '../latex/commands.js';
 import { pdfBuildStreamKey } from '../pdf/builds.js';
@@ -658,15 +659,12 @@ export function formatApart(
     .map(({ format }) => ({ sourceOps: format, assetOps: [] }));
   const told = revisions.length > 0 && describeFormatChange(revisions, textOf, paperFiles);
   if (!told || !(told.isFormat || begun)) return undefined;
-  return { groupId: begun ?? `${GROUP}${batchId}`, files };
+  return { groupId: begun ?? `${FORMAT_GROUP}${batchId}`, files };
 }
-
-/** What the group of an agent's format change is called: core made it, so core knows it again. */
-const GROUP = 'format-change-';
 
 /** The group of a format change that one of these suggestions is a part of. */
 export const formatGroupOf = (revisions: Iterable<Revision>): string | undefined =>
-  [...revisions].find((revision) => revision.groupId?.startsWith(GROUP))?.groupId;
+  [...revisions].find((revision) => revision.groupId?.startsWith(FORMAT_GROUP))?.groupId;
 
 /** The files a project's documents are written in, and their own classes and styles. */
 export const paperFilesOf =
@@ -709,7 +707,7 @@ export function tieFormatChanges(
   if (!all) return;
   const isOne = all.isFormat || all.isSetting;
   if (isOne || only.length === 1) {
-    const groupId = (isOne ? group : undefined) ?? `${GROUP}${batchId}`;
+    const groupId = (isOne ? group : undefined) ?? `${FORMAT_GROUP}${batchId}`;
     for (const revision of mine) revision.groupId = groupId;
   }
 }
