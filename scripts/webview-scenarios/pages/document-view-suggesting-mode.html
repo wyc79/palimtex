@@ -176,6 +176,27 @@
         },
       );
 
+      scenario(
+        'KF-D137 v21: a percent sign typed in Suggesting is stored as the sign, and shown as one',
+        async () => {
+          const relPath = 'd137-v21.tex';
+          await loadDoc(relPath, text);
+          await typeAt('first layout', ' 5% up');
+          await settleHost();
+          check(words(relPath) === ' 5\\% up', `stored ${visible(words(relPath))}`);
+          const shown = () => editor().textContent.includes('first layout 5% up');
+          check(shown(), 'not shown as typed');
+          await reload();
+          check(shown(), `opened again: ${visible(editor().textContent.slice(0, 200))}`);
+          await typeAt('one week', '%');
+          await settleHost();
+          check(words(relPath) === ' 5\\% up,\\%', `stored ${visible(words(relPath))}`);
+          await press('z');
+          await settleHost();
+          check(words(relPath) === ' 5\\% up', `after ⌘Z ${visible(words(relPath))}`);
+        },
+      );
+
       await finish();
     </script>
   </body>

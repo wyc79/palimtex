@@ -1,0 +1,156 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        clipboard,
+        compose,
+        enter,
+        host,
+        isFile,
+        open,
+        pause,
+        press,
+        select,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A `%` typed among words in Editing is the sign a reader sees, `\%` in the file (KF D137).
+      // Real keys. Invented content only.
+      await wait(300);
+      const shows = (words) => blocks().some((block) => block.includes(words));
+
+      // One of each place words are typed in, and a note the file has already.
+      const PAPER = [
+        '\\section{Boiling}',
+        '',
+        'It sang.',
+        '',
+        '\\begin{itemize}',
+        '  \\item Cups',
+        '\\end{itemize}',
+        '',
+        '\\begin{figure}',
+        '\\includegraphics{kettle}',
+        '\\caption{A kettle.}',
+        '\\end{figure}',
+        '',
+        'It cooled. % later',
+        '',
+      ].join('\n');
+      const PLACES = ['Boiling', 'It sang.', 'Cups', 'A kettle.'];
+
+      both('KF-D137 v17: a percent sign typed among words is the sign', async () => {
+        for (const words of PLACES) {
+          await open(PAPER);
+          await select(words, { after: true });
+          const file = (more) => PAPER.replace(words, words + more);
+          await type(' 5');
+          await pause(520);
+          await pressKey('%');
+          await pause(520);
+          await isFile(file(' 5\\%'), `after “${words}”`);
+          check(shows(`${words} 5%`), `the page has ${visible(blocks())}`);
+          await press('z');
+          await isFile(file(' 5'), '⌘Z');
+          await press('y');
+          await isFile(file(' 5\\%'), '⌘Y');
+          await pressKey('Backspace');
+          await isFile(file(' 5'), 'Backspace');
+          await type('% of it', 5);
+          await isFile(file(' 5\\% of it'), 'typed on');
+          // The file opened again: the same blocks, and none of them code but the one with a note.
+          const page = blocks();
+          await open(host.text);
+          check(visible(blocks()) === visible(page), `opened again: ${visible(blocks())}`);
+        }
+      });
+
+      scenario(
+        'KF-D137 v18: percent signs pasted, composed, and typed as LaTeX has them',
+        async () => {
+          await open();
+          await select('noon');
+          clipboard('paste', '9% up\n\nand 5\\% down, 100%');
+          const pasted = START.replace('noon', '9\\% up\n\nand 5\\% down, 100\\%');
+          await isFile(pasted, 'pasted');
+          await press('z');
+          await isFile(START, '⌘Z after the paste');
+          await open();
+          await select('noon', { after: true });
+          await compose([['wu', '5%\u4e66']], 40);
+          await isFile(START.replace('noon', 'noon5\\%\u4e66'), 'composed');
+          await open();
+          await select('noon.', { after: true });
+          await type(' 5\\%');
+          await enter();
+          await type('Then.');
+          await isFile(START.replace('noon.', 'noon. 5\\%\n\nThen.'), 'typed as \\%, then Enter');
+        },
+      );
+
+      scenario(
+        'KF-D137 v19: a percent sign in a footnote, a new figure’s caption and math',
+        async () => {
+          await open();
+          button(document.body, '+ Figure').click();
+          const dialog = document.querySelector('.palimtex-figure-dialog');
+          const field = (label) =>
+            [...dialog.querySelectorAll('input')].find((input) =>
+              input.placeholder.includes(label),
+            );
+          field('path').value = 'kettle.png';
+          field('aption').focus();
+          await type('Up 5% by \\% noon');
+          button(dialog, 'Insert Figure').click();
+          const { caption } = posted('figure.insertExisting').at(-1);
+          check(caption === 'Up 5\\% by \\% noon', `the figure’s caption: ${visible(caption)}`);
+          for (const [command, more] of [
+            ['footnote', 'noon.\\footnote{Up 5\\%}'],
+            ['label', 'noon.\\label{a%b}'],
+          ]) {
+            await open();
+            await select('noon.', { after: true });
+            for (const key of ['\\', ...command, 'Enter']) {
+              await pressKey(key);
+              await wait(60);
+            }
+            const picker = document.querySelector('.palimtex-picker');
+            picker.querySelector('input').focus();
+            await type(command === 'label' ? 'a%b' : 'Up 5%');
+            picker.querySelector('.primary').click();
+            await isFile(START.replace('noon.', more), command);
+          }
+          await open();
+          await select('noon', { after: true });
+          await type(' at $5%$');
+          await isFile(START.replace('noon', 'noon at $5\\%$'), 'math');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

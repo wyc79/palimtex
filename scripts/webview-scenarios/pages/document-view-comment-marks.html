@@ -1,0 +1,342 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Open comments and where Document View marks them, from the moment it opens (KF D138): on the
+      // words they are on, also where the page shows LaTeX as code or leaves some of it out. The
+      // paper is the invented one of figures, tables and code under /fixtures/floats.
+      await wait(300);
+      const floats = await (await fetch('/fixtures/floats/main.tex')).text();
+      const PIXEL =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const comment = (id, text, first, last = first, over = {}) => {
+        const from = text.indexOf(first);
+        const to = text.indexOf(last, from) + last.length;
+        if (from < 0) throw new Error(`not in the paper: ${first}`);
+        const at = { relPath: 'main.tex', from, to };
+        return {
+          commentId: id,
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: { ...at, exactText: text.slice(from, to) },
+            current: { ...at, status: 'valid', confidence: 1 },
+          },
+          body: `About ${first}`,
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          ...over,
+        };
+      };
+      const load = async (text, comments, over = {}) => {
+        clearPosted();
+        window.postMessage(
+          {
+            type: 'document.load',
+            relPath: 'main.tex',
+            text,
+            baseSha256: String(text.length),
+            mode: 'reviewing',
+            viewMode: 'redline',
+            outline: [],
+            comments,
+            revisions: [],
+            ...over,
+          },
+          '*',
+        );
+        await wait(300);
+      };
+      const editor = () => document.querySelector('.ProseMirror');
+      const isShown = (el) => el.checkVisibility() && el.getClientRects().length > 0;
+      /** The words marked for a comment, as they are on the page. */
+      const words = (id) =>
+        [...editor().querySelectorAll(`.palimtex-comment-highlight[data-comment-id="${id}"]`)]
+          .filter((el) => isShown(el) && !el.matches('textarea, .palimtex-block-commented'))
+          .map((el) => el.textContent)
+          .join('');
+      /** The blocks with a ring for a comment, each by what it begins with. */
+      const rings = (id) =>
+        [...editor().querySelectorAll(`[data-comment-id="${id}"]`)].filter(
+          (el) => isShown(el) && getComputedStyle(el).outlineStyle === 'solid',
+        );
+      const cells = () =>
+        [...editor().querySelectorAll('.palimtex-table-cell-commented')].map((el) =>
+          el.textContent.trim(),
+        );
+      const isWords = (id, expected, where) =>
+        check(words(id) === expected, `${where}: marked ${JSON.stringify(words(id))}`);
+      const same = (found, expected) =>
+        check(found === expected, `it says ${JSON.stringify(found)}`);
+      const hasRing = (id, className, where) =>
+        check(
+          rings(id).length === 1 && rings(id)[0].classList.contains(className),
+          `${where}: ${rings(id).length} rings ${rings(id).map((el) => el.className)}`,
+        );
+
+      scenario('KF-D138 original: a comment on part of an algorithm', async () => {
+        await load(floats, [
+          comment('C1', floats, 'Move one task'),
+          comment('C2', floats, 'Balance'),
+        ]);
+        isWords('C1', 'Move one task', 'its step');
+        isWords('C2', 'Balance', 'its caption');
+        check(rings('C1').length === 0, 'the whole algorithm has a ring too');
+      });
+
+      scenario('KF-D138 v1: a caption with a note in it', async () => {
+        const on = [comment('C1', floats, 'Two lines'), comment('C2', floats, 'Errors per shift')];
+        for (const images of [{}, { 'figures/two': PIXEL }]) {
+          await load(floats, on, { imageUris: images });
+          const field = editor().querySelector('textarea[data-comment-id="C1"]');
+          check(field?.value.startsWith('Two lines of words'), 'the figure’s caption has no mark');
+          isWords('C2', 'Errors per shift', 'the table’s caption');
+        }
+      });
+
+      scenario('KF-D138 v2: the same with the figure’s and the table’s preview drawn', async () => {
+        const text = floats
+          .replace('\\caption{Left part.}', '')
+          .replace('\\caption{Right part.}', '')
+          .replace('Both parts together.', 'Both parts, % left first\n    side by side.')
+          .replace('Minutes per station.', 'Minutes % rounded\n    per \\emph{station} and shift.');
+        await load(
+          text,
+          [
+            comment('C1', text, 'side by side'),
+            comment('C2', text, 'station} and'),
+            comment('C3', text, '0.4\\linewidth'),
+            comment('C4', text, 'rounded'),
+          ],
+          { imageUris: { 'figures/a': PIXEL, 'figures/b': PIXEL } },
+        );
+        isWords('C1', 'side by side', 'the figure’s caption');
+        isWords('C2', 'station and', 'the table’s caption, over a format’s end');
+        hasRing('C3', 'palimtex-raw-block', 'words of the figure the preview leaves out');
+        hasRing('C4', 'palimtex-raw-block', 'the note itself');
+      });
+
+      scenario('KF-D138 v3: a table’s cell, a list, a footnote and formulas', async () => {
+        const text = floats.replace(
+          'stops.',
+          'stops.\\footnote{Counted by two people.} They were rested.',
+        );
+        await load(text, [
+          comment('C1', text, 'Forty'),
+          comment('C2', text, 'so were'),
+          comment('C3', text, 'shorter}.', 'Stops were'),
+          comment('C4', text, 'two people'),
+          comment('C5', text, 't^2'),
+          comment('C6', text, 'a + b'),
+        ]);
+        check(cells().join() === 'Forty', `cells marked: ${cells()}`);
+        isWords('C2', 'so were', 'an item');
+        isWords('C3', 'shorter.Stops were', 'over two items');
+        check(words('C4').includes('two people'), `the footnote: ${words('C4')}`);
+        check(words('C5') !== '', 'the formula among words has no mark');
+        check(
+          editor().querySelectorAll('.palimtex-math-block-commented').length === 1,
+          'the equation has no mark',
+        );
+      });
+
+      scenario('KF-D138 v4: over paragraphs, and words around what is not shown', async () => {
+        const text = `${floats}`;
+        await load(text, [
+          comment('C1', text, 'the fewest} stops', '\\begin{figure}[t]'),
+          comment('C2', text, 'Walks were counted', 'Night shifts'),
+          comment('C3', text, '\\emph{the} layouts'),
+          comment('C4', text, 'slowest} station} by', 'alpha} and\nFigure'),
+        ]);
+        isWords('C1', 'the fewest stops.', 'to the end of a paragraph');
+        check(words('C2').endsWith('Night shifts'), `into the next one: ${words('C2')}`);
+        isWords('C3', 'the layouts', 'a heading');
+        check(words('C4').startsWith('slowest station by'), `formats: ${words('C4')}`);
+      });
+
+      scenario('KF-D138 v5: code, notes, and a paragraph with a note in it', async () => {
+        await load(floats, [
+          comment('C1', floats, 'task, next'),
+          comment('C2', floats, 'counted by hand'),
+          comment('C3', floats, 'checked twice'),
+          comment('C4', floats, 'and there were'),
+        ]);
+        isWords('C1', 'task, next', 'a listing');
+        isWords('C2', 'counted by hand', 'before the note');
+        isWords('C3', 'checked twice', 'the note');
+        isWords('C4', 'and there were', 'after the note');
+      });
+
+      scenario('KF-D138 v6: what the page does not show: its block has a ring', async () => {
+        for (const [first, className] of [
+          ['graphicx', 'palimtex-collapsed-block'],
+          ['\\label{fig:one}', 'palimtex-figure-card'],
+          ['% shorten', 'palimtex-figure-card'],
+          ['0.5\\linewidth', 'palimtex-figure-card'],
+        ]) {
+          await load(floats, [comment('C1', floats, first)]);
+          hasRing('C1', className, first);
+        }
+        // Unfolded, the words themselves are marked.
+        await load(floats, [comment('C1', floats, 'graphicx')]);
+        editor().querySelector('.palimtex-collapsed-head button').click();
+        isWords('C1', 'graphicx', 'the preamble unfolded');
+        check(rings('C1').length === 0, 'the preamble unfolded has a ring too');
+        editor().querySelector('.palimtex-collapsed-head button').click();
+        hasRing('C1', 'palimtex-collapsed-block', 'the preamble folded again');
+      });
+
+      scenario(
+        'KF-D138 v7: a click on the words asks for the card; what else the block has does not',
+        async () => {
+          await load(floats, [
+            comment('C1', floats, 'Move one task', undefined, {
+              author: { kind: 'agent', name: 'an agent' },
+            }),
+            comment('C2', floats, 'Two lines'),
+            comment('C3', floats, '\\label{fig:one}'),
+          ]);
+          // Asked for each time: the marks are drawn anew when another comment is chosen.
+          const mark = () => editor().querySelector('pre [data-comment-id="C1"]');
+          check(mark().classList.contains('palimtex-comment-agent'), 'not in the agent’s colour');
+          const asked = () =>
+            posted('sidebar.revealCard')
+              .map(({ id }) => id)
+              .join();
+          mark().closest('pre').click();
+          check(asked() === '', `the rest of the code asked for ${asked()}`);
+          mark().click();
+          check(asked() === 'C1', `the words asked for ${asked()}`);
+          await wait(50);
+          check(
+            editor()
+              .querySelector('pre [data-comment-id="C1"]')
+              .classList.contains('palimtex-comment-active'),
+            'not shown as the chosen one',
+          );
+          editor().querySelector('textarea[data-comment-id="C2"]').click();
+          check(asked() === 'C1,C2', `the caption asked for ${asked()}`);
+          rings('C3')[0].querySelector('.palimtex-raw-header').click();
+          check(asked() === 'C1,C2,C3', `the ring asked for ${asked()}`);
+        },
+      );
+
+      scenario(
+        'KF-D138 v8: the marks come, stay and go with the comments, and with Show Raw',
+        async () => {
+          const on = [comment('C1', floats, 'Move one task')];
+          await load(floats, on);
+          const update = async (comments) => {
+            window.postMessage({ type: 'state.update', comments, revisions: [] }, '*');
+            await wait(100);
+          };
+          await update([...on, comment('C2', floats, 'one task to the next')]);
+          isWords('C2', 'one task to the next', 'a comment made since');
+          await update([{ ...on[0], status: 'resolved' }]);
+          check(!editor().querySelector('pre [data-comment-id]'), 'a mark of a resolved comment');
+          check(
+            editor().textContent.includes('\\State Move one task to the next station.'),
+            'the code is not whole',
+          );
+          // One on the whole block is the ring around it, and nothing in it is marked for that.
+          await load(floats, [
+            comment('C1', floats, '\\begin{algorithm}', '\\end{algorithm}'),
+            comment('C2', floats, 'Move one task'),
+          ]);
+          hasRing('C1', 'palimtex-block-commented', 'the whole algorithm');
+          isWords('C1', '', 'the whole algorithm');
+          isWords('C2', 'Move one task', 'a part of it too');
+          const text = floats.replace(
+            'Minutes per station.',
+            'Minutes, % rounded\n    per station.',
+          );
+          await load(text, [comment('C1', text, '\\hline')]);
+          hasRing('C1', 'palimtex-raw-block', 'the table’s preview');
+          const table = rings('C1')[0];
+          button(table, 'Show Raw').click();
+          isWords('C1', '\\hline', 'its LaTeX');
+          button(table, 'Show Preview').click();
+          hasRing('C1', 'palimtex-raw-block', 'its preview again');
+        },
+      );
+
+      scenario('KF-D138 v9: words selected in marked code are the file’s', async () => {
+        await load(floats, [comment('C1', floats, 'one task')], { mode: 'editing' });
+        const pre = editor().querySelector('pre [data-comment-id="C1"]').closest('pre');
+        const texts = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+        const find = (words) => {
+          texts.currentNode = pre;
+          for (let node; (node = texts.nextNode());)
+            if (node.data.includes(words)) return [node, node.data.indexOf(words)];
+          throw new Error(`not in the code: ${words}`);
+        };
+        const [[start, from], [end, to]] = [find('Move'), find('station.')];
+        getSelection().setBaseAndExtent(start, from, end, to + 'station'.length);
+        pre.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await wait(100);
+        const popover = document.querySelector('.palimtex-popover');
+        popover.querySelector('textarea').value = 'Which one?';
+        popover.querySelector('textarea').dispatchEvent(new Event('input', { bubbles: true }));
+        button(popover, 'Save Comment').click();
+        const { from: at, to: last } = posted('comment.create')[0];
+        const words = floats.slice(at, last);
+        check(words === 'Move one task to the next station', JSON.stringify(words));
+      });
+
+      scenario(
+        'KF-D138 v11: the hover text says what a field’s or a ring’s comment is on',
+        async () => {
+          await load(floats, [
+            comment('C1', floats, 'Two lines'),
+            comment('C2', floats, 'Two lines', 'between them.', {
+              author: { kind: 'agent', name: 'the agent' },
+            }),
+            comment('C3', floats, '\\label{fig:one}'),
+            comment('C4', floats, '0.5\\linewidth'),
+            comment('C5', floats, 'graphicx'),
+            comment('C6', floats, 'Move one task'),
+          ]);
+          const field = editor().querySelector('textarea[data-comment-id]');
+          const all = 'Two lines of words, % the second is new with a note between…';
+          same(
+            field.title,
+            `reviewer on “Two lines”: About Two lines\nthe agent on “${all}”: About Two lines`,
+          );
+          const ring = (words) =>
+            `reviewer on a part of this block that is not shown here, “${words}”: About ${words}`;
+          const card = editor().querySelector('.palimtex-figure-card');
+          same(card.title, `${ring('\\label{fig:one}')}\n${ring('0.5\\linewidth')}`);
+          const preamble = editor().querySelector('.palimtex-collapsed-block');
+          same(preamble.title, ring('graphicx'));
+          preamble.querySelector('button').click();
+          same(preamble.title, '');
+          // The words themselves are marked: the mark says whose it is, and the block nothing.
+          const code = editor().querySelector('pre [data-comment-id="C6"]');
+          check(code.title.endsWith(': About Move one task'), code.title);
+          same(code.closest('.palimtex-raw-block').title, '');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>
