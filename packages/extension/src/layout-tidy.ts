@@ -10,6 +10,7 @@ import {
   errorMessage,
   hasProjectConfig,
   planProjectLayout,
+  readTidyReport,
   summarizeLayoutPlan,
   updateLayoutSettings,
 } from '@palimtex/core';
@@ -47,6 +48,18 @@ export function showTidied(root: string, report: TidyReport): void {
   void vscode.commands.executeCommand('palimtex.showTidied', vscode.Uri.file(root), report);
 }
 
+/** Say it, with a button for the page of what was moved when `report` has something to show. */
+function tell(
+  show: (message: string, ...items: string[]) => Thenable<string | undefined>,
+  message: string,
+  root: string,
+  report?: TidyReport,
+): void {
+  void show(message, ...(report ? [SHOW_MOVED] : [])).then((pick) => {
+    if (pick === SHOW_MOVED && report) showTidied(root, report);
+  });
+}
+
 /** `asked`: the person was told what merging the PalimTeX folders further down does. */
 function runTidy(
   root: string,
@@ -54,6 +67,7 @@ function runTidy(
   asked: boolean,
   onTidied?: (root: string) => void,
 ): boolean {
+  const lastTidied = readTidyReport(root)?.at;
   try {
     const result = applyProjectLayout(root, actor, { mergeInnerFolders: asked });
     const after = planProjectLayout(root);
@@ -72,22 +86,25 @@ function runTidy(
         : '';
     const { report } = result;
     // Who asked for it sees at once what was moved; who did not is told, and can open the page.
-    void vscode.window
-      .showInformationMessage(
-        `PalimTeX tidied ${path.basename(root)}: the current PDFs are in ${result.renderDir}/.${kept}${after.matches ? '' : ` ${summarizeLayoutPlan(after)}`}`,
-        ...(report && !asked ? [SHOW_MOVED] : []),
-      )
-      .then((pick) => {
-        if (pick === SHOW_MOVED && report) showTidied(root, report);
-      });
+    tell(
+      vscode.window.showInformationMessage,
+      `PalimTeX tidied ${path.basename(root)}: the current PDFs are in ${result.renderDir}/.${kept}${after.matches ? '' : ` ${summarizeLayoutPlan(after)}`}`,
+      root,
+      asked ? undefined : report,
+    );
     if (report && asked) showTidied(root, report);
     palimtexOutputChannel().appendLine(
       `Tidied ${root}: ${result.applied.length} change(s), ${result.copiedFiles} file(s) copied.`,
     );
     return true;
   } catch (error) {
-    void vscode.window.showErrorMessage(
+    // What it moved before it stopped has a report too.
+    const report = readTidyReport(root);
+    tell(
+      vscode.window.showErrorMessage,
       `PalimTeX could not tidy ${path.basename(root)}: ${errorMessage(error)} Run PalimTeX: Tidy Project Folders to continue.`,
+      root,
+      report?.at === lastTidied ? undefined : report,
     );
     return false;
   }

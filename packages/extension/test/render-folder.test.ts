@@ -410,6 +410,30 @@ describe('KF-D129 tidying does not say where the files went', () => {
     expect(ui.tidied).toMatchObject([{ root, report: { moved: [{ from: older }] } }]);
   });
 
+  it('v21: when it stops half way, the message has the button for what was moved until then', async () => {
+    const { root } = olderShape();
+    // A file has the name of the folder the current PDFs go to.
+    fs.writeFileSync(path.join(root, 'rendered_pdfs'), 'a list of PDFs\n');
+    ui.answers.push('Tidy', 'Show What Moved');
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(false);
+    expect(ui.messages.at(-1)).toMatchObject({ level: 'error', items: ['Show What Moved'] });
+    await vi.waitFor(() =>
+      expect(ui.tidied).toMatchObject([{ report: { moved: [{ from: older }] } }]),
+    );
+
+    // One that stops before anything was moved has nothing to show, and does not offer the last one.
+    const other = olderShape();
+    const last = path.join(other.root, 'palimtex', 'state', 'last-tidying.json');
+    fs.writeFileSync(last, JSON.stringify(ui.tidied[0]!.report));
+    const place = `palimtex/build/archive/2026-11-29/${other.build.buildId}/manuscript.pdf`;
+    fs.writeFileSync(path.join(other.root, place), 'another file in its place\n');
+    ui.answers.push('Tidy');
+    expect(await tidyProjectFolders(other.root, ACTOR)).toBe(false);
+    expect(ui.messages.at(-1)!.text).toContain('could not tidy');
+    expect(ui.messages.at(-1)!.items).toBeUndefined();
+    expect(ui.tidied).toHaveLength(1);
+  });
+
   it('v10: folders that have the shape already open no page and change no report', async () => {
     const root = makeProject();
     renderCanonical(root, '2026-11-29T09:00:00.000Z');
