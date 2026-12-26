@@ -240,10 +240,9 @@
       scenario('KF-D137 v9: LaTeX half written, with a pause after every key', async () => {
         const rest = ['', 'It cooled.', ''].join('\n');
         for (const [text, at, words] of [
-          [START, 'noon.', ' About 5% of it'],
           [START, 'noon.', ' It cost $5'],
-          [START, 'noon.', ' {a'],
-          ['\\begin{itemize}\n  \\item Cups\n\\end{itemize}\n' + rest, 'Cups', ' 5% off'],
+          [START, 'noon.', ' {a pot'],
+          ['\\begin{itemize}\n  \\item Cups\n\\end{itemize}\n' + rest, 'Cups', ' {a pot'],
         ]) {
           await open(text);
           await select(at, { after: true });
@@ -259,17 +258,17 @@
         const text = ['\\section{Boiling}', '', 'It sang.', '', 'It cooled.', ''].join('\n');
         await open(text);
         await select('Boiling', { after: true });
-        for (const key of ' {5%') {
+        for (const key of ' {5a') {
           await pressKey(key);
           await pause();
         }
-        await isFile(text.replace('Boiling', 'Boiling {5%'), 'typed');
+        await isFile(text.replace('Boiling', 'Boiling {5a'), 'typed');
         check(shows('It sang.') && shows('It cooled.'), `the page has ${visible(blocks())}`);
         await select('It sang.', { after: true });
         await type(' Loud.');
         await pause();
         await isFile(
-          text.replace('Boiling', 'Boiling {5%').replace('sang.', 'sang. Loud.'),
+          text.replace('Boiling', 'Boiling {5a').replace('sang.', 'sang. Loud.'),
           'typed after it',
         );
       });

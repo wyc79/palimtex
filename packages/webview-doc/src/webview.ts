@@ -67,6 +67,8 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
+  percentInWords,
+  percentSigns,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
@@ -1954,7 +1956,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
               ? anchor.quote
               : '',
         canGoBack: true,
-        formatLatex: (val) => `${cmd.latexName}{${val.trim()}}`,
+        // A footnote's or a heading's words; a label is no words.
+        formatLatex: (val) =>
+          `${cmd.latexName}{${cmd.paramKind === 'label' ? val.trim() : percentInWords(val.trim())}}`,
         onConfirm: ({ latex }) => commitParamOutput(latex, `Insert ${cmd.latexName}`),
         onBack: (draft) => handleGoBack(draft),
         onCancel: cancelCommandComposition,
@@ -3190,6 +3194,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
           if (ime.composing || composedIn === null) return;
           const before = composedIn;
           composedIn = null;
+          const composed = [before.selection.from, view.state.selection.to] as const;
+          const signs = percentSigns(view.state, [composed]);
+          if (signs) view.updateState(view.state.apply(signs));
           if (currentMode === 'suggesting') suggestComposed(before);
           for (const msg of heldWhileComposing.splice(0)) receive(msg);
           if (currentMode === 'editing') sendTypedEdits('');
@@ -3504,7 +3511,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       relPath: currentRelPath,
       insertOffset: range ? range.to : currentSource.length,
       existingRelPath: imagePath,
-      caption: figCaptionInput.value.trim() || 'Figure caption',
+      caption: percentInWords(figCaptionInput.value.trim()) || 'Figure caption',
       ...(figLabelInput.value.trim() ? { label: figLabelInput.value.trim() } : {}),
       width: figWidthInput.value.trim() || '\\linewidth',
       placement: figPlaceInput.value.trim() || 't',

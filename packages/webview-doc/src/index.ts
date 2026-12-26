@@ -56,6 +56,7 @@ export {
   createPalimtexInputRules,
   createReviewingGuardPlugin,
   createTypedSpacePlugin,
+  percentInWords,
   redo,
   safeBackspace,
   safeDelete,

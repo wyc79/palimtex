@@ -69,6 +69,38 @@ describe('KF-D137 a heading cut in two, its text on the next line', () => {
   });
 });
 
+describe('KF-D137 v21: a percent sign typed in Suggesting', () => {
+  it.each(['Boiling', 'It sang.', 'Cups', 'A kettle.'])(
+    'after “%s” is stored as the sign',
+    (words) => {
+      const source = [
+        '\\section{Boiling}',
+        '',
+        'It sang.',
+        '',
+        '\\begin{itemize}\n  \\item Cups\n\\end{itemize}',
+        '',
+        '\\begin{figure}\n\\includegraphics{kettle}\n\\caption{A kettle.}\n\\end{figure}',
+        '',
+      ].join('\n');
+      const view = new Suggesting(source).after(words).type(' 5%').type(' of');
+      check(view);
+      expect(view.open()).toEqual([' >  5\\% of']);
+      const shown = view.text;
+      expect(view.reopened().text).toBe(shown);
+      expect(view.undo().undo().undo().undo().undo().undo().stored().open()).toEqual([]);
+      expect(view.text).not.toContain('5');
+    },
+  );
+
+  it('one ⌘Z takes it back, and one Backspace takes it out', () => {
+    const view = new Suggesting('It sang.\n').after('sang').type('%');
+    expect(view.stored().open()).toEqual([' > \\%']);
+    expect(view.undo().stored().open()).toEqual([]);
+    expect(view.type('%').backspace().stored().open()).toEqual([]);
+  });
+});
+
 describe('KF-D133 suggestions at the edges of formatted words', () => {
   it.each<[string, (view: Suggesting) => Suggesting, string]>([
     ['Enter after a bold word', (v) => v.after('kettle').enter(), ' > \n\n'],

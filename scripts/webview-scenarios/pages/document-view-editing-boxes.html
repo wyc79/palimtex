@@ -163,6 +163,14 @@
           await isFile(change(figure).replace('fig:kettle', 'fig:kettle-old'), 'applied');
         },
       );
+      scenario('KF-D137 v22: a percent sign in an equation’s box is LaTeX’s', async () => {
+        await open(EQUATION);
+        await writeAfter('4');
+        await type(' % minutes');
+        await wait(650);
+        await isFile(EQUATION.replace('t = 4', 't = 4 % minutes'), 'typed');
+      });
+
       finish();
     </script>
   </body>
