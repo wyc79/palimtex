@@ -612,7 +612,7 @@
         documents: [MAIN],
       });
       const openSendList = async () => {
-        window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+        window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
         await wait(50);
         return body.querySelector('.ptx-sb-send');
       };
