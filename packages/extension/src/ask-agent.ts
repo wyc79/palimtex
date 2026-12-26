@@ -55,8 +55,6 @@ async function describePlace(
       section: sectionAt(root, { relPath, at: from }, read),
     };
   });
-  const unsaved = vscode.workspace.textDocuments.some(
-    (document) => document.isDirty && document.uri.fsPath === file,
-  );
-  return { file: relPath, ...where, ...(unsaved ? { unsaved } : {}) };
+  // Whether the file is saved is the app's to say, when the question goes out.
+  return { file: relPath, ...where };
 }

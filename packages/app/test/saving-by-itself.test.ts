@@ -10,12 +10,18 @@ import { ChangeSet, EditorState } from '@codemirror/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TextDocumentImpl } from '../src/host/vscode/documents.js';
 import { ConfigurationTarget, Uri, uriToDto } from '../src/host/vscode/types.js';
-import { HostMethods, WorkbenchMethods, type MessageParams } from '../src/shared/protocol.js';
+import {
+  HostMethods,
+  WorkbenchMethods,
+  type MessageParams,
+  type WebviewCreateParams,
+} from '../src/shared/protocol.js';
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import { SAVING_SETTING, savingChoice } from '../src/shared/saving.js';
 import { Notifications } from '../src/workbench/notifications.js';
 import { onMovedOn } from '../src/workbench/saving.js';
 import { hasJumped, sourceCursor } from '../src/workbench/source-cursor.js';
+import { WebviewFrames } from '../src/workbench/webviews.js';
 import { FakeElement, fakeGlobals } from './support/fake-page.js';
 import { windowHost } from './support/window-host.js';
 
@@ -454,6 +460,50 @@ describe('going somewhere else, for the page', () => {
     page.document.dispatchEvent(new Event('focusin'));
     page.dispatchEvent(new Event('blur'));
     expect(moves).toBe(3);
+  });
+
+  it('is a click in any page of the extension’s, such as What Tidying Moved', () => {
+    const page = new EventTarget();
+    for (const [name, value] of Object.entries(fakeGlobals())) vi.stubGlobal(name, value);
+    vi.stubGlobal('window', page);
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+      },
+    );
+    try {
+      let moves = 0;
+      const nothing = () => undefined;
+      const frames = new WebviewFrames(new FakeElement('div') as unknown as HTMLElement, {
+        keydown: nothing,
+        contextmenu: nothing,
+        focus: nothing,
+        movedOn: () => moves++,
+      });
+      const { iframe } = frames.create({
+        id: 'tidied',
+        viewType: 'palimtex.tidied',
+        title: 'What Tidying Moved (paper)',
+        options: { enableScripts: true },
+        placement: { kind: 'editor' },
+      } as WebviewCreateParams);
+      /** What the page's own script tells the window (webview/bootstrap.ts). */
+      const says = (type: string, more: object = {}) =>
+        page.dispatchEvent(
+          Object.assign(new Event('message'), {
+            data: { __palimtexWebview: true, id: 'tidied', type, ...more },
+            source: iframe.contentWindow,
+          }),
+        );
+      says('keydown', { key: 'a' });
+      says('state', { state: {} });
+      expect(moves).toBe(0);
+      says('focus', { focused: true });
+      expect(moves).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('is a click, a search or a place gone to in Source; the arrow keys and typing are not', () => {

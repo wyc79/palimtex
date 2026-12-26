@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
-import { toPosix } from '@palimtex/core';
+import { toPosix, watched } from '@palimtex/core';
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
 import type { AgentEngine, ToolPicture } from '../agent/engine.js';
@@ -32,17 +32,20 @@ import type { RpcEndpoint } from '../shared/rpc.js';
 import { currentPlatform } from '../platform/index.js';
 import { findFiles } from './files.js';
 import { PaperReader } from './paper.js';
-import { readWholePaper } from './setup.js';
+import { readWholePaper, type HostSetup } from './setup.js';
 import type { ApiServices } from './vscode/index.js';
 import { showMessage } from './vscode/notifications.js';
 import { hostLog } from './vscode/runtime.js';
-import { ConfigurationTarget } from './vscode/types.js';
+import { ConfigurationTarget, Uri } from './vscode/types.js';
 
 /** What the system's dialogs offer for the file that takes instructions to another computer. */
 const MEMORY_FILES = { 'Agent instructions': ['json'] };
 
 /** As much of a passage as the person is shown, beside what they ask about it. */
 const PASSAGE_WORDS = 300;
+
+/** How long a question about words that are being saved waits for them; most saves take far less. */
+const SAVED_WITHIN_MS = 1000;
 
 const TRY_AGAIN = 'Try Again';
 const NOT_SENT = 'Nothing was sent: what you wrote stays under Next to send.';
@@ -59,7 +62,7 @@ export function setUpAgent(
   init: HostInitParams,
   workbench: RpcEndpoint,
   main: RpcEndpoint,
-  s: ApiServices,
+  s: ApiServices & Pick<HostSetup, 'savingByItself'>,
   loadEngine: () => Promise<AgentEngine> = () => loadPi(init, main),
 ): AgentService | undefined {
   const folder = init.folders[0]?.path;
@@ -70,6 +73,20 @@ export function setUpAgent(
   const personName = () => {
     const name = s.configuration.value('palimtex.authorName');
     return (typeof name === 'string' && name.trim()) || os.userInfo().username;
+  };
+  /**
+   * A passage with whether its file has unsaved changes now. Where saving by itself is on, the
+   * click on Ask or on Send saves them: that is waited for, so that it is not said of a file that
+   * is saved a moment later.
+   */
+  const passageNow = async (passage: AgentPassage): Promise<AgentPassage> => {
+    const now = { ...passage };
+    delete now.unsaved;
+    const doc = now.file && s.documents.get(Uri.file(path.join(service.root, now.file)));
+    if (!doc) return now;
+    const saved = s.savingByItself.save(doc);
+    await watched(saved, SAVED_WITHIN_MS, () => new Error('Still being saved')).catch(() => false);
+    return doc.isDirty ? { ...now, unsaved: true } : now;
   };
   const service = new AgentService({
     folder,
@@ -116,6 +133,7 @@ export function setUpAgent(
         ConfigurationTarget.Global,
       ),
     openPage: (url) => void main.request(MainMethods.openExternal, { url }),
+    passageNow,
     showItem: (root, id) => s.commands.execute<boolean>('palimtex.showReviewItem', root, id),
     sendToTerminal: (root, { id, items }) =>
       s.commands.execute('palimtex.launchAgent', root, id, items),
@@ -198,13 +216,13 @@ export function setUpAgent(
   });
   // Ask on a selection (the extension's views): attached to what the person writes next. Nothing
   // is sent yet, and nothing recorded.
-  s.commands.registerBuiltin('palimtex.app.askAbout', (given) => {
+  s.commands.registerBuiltin('palimtex.app.askAbout', async (given) => {
     const { projectRoot, passage, question } = given as {
       projectRoot: string;
       passage: AgentPassage;
       question?: string;
     };
-    const attached = attachedPassage(service.root, projectRoot, passage);
+    const attached = await passageNow(attachedPassage(service.root, projectRoot, passage));
     return s.commands.execute('palimtex.app.attachPassage', attached, question);
   });
   // Comments taken back in Review: what still waits of them here is not sent.

@@ -107,7 +107,7 @@ export interface AgentPassage {
   section?: string;
   /** They selected more than `PASSAGE_LIMIT`: `quote` or `shown` is its beginning. */
   cut?: boolean;
-  /** The file has changes that are not saved. */
+  /** The file has changes that are not saved: the host's to say, once more as the question goes out. */
   unsaved?: boolean;
 }
 

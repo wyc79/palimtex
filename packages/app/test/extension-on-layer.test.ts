@@ -80,6 +80,9 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+/** What the window's host sets the agent up with. */
+const host = { ...services, savingByItself };
+
 describe('the extension on the app layer', () => {
   it('registers its commands, views and editors', () => {
     const commands = services.commands.list();
@@ -454,7 +457,7 @@ describe('the extension on the app layer', () => {
 
   it('gives Send to Agent to the Agent tab, whose answer is a suggestion in the review (KF-D60)', async () => {
     const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
       workbench.request<T>(HostMethods.agentCall, { call: name, args });
     try {
@@ -540,7 +543,7 @@ describe('the extension on the app layer', () => {
 
   it('Ask in Document View attaches the words with their section and place, and records nothing in the paper', async () => {
     const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
       workbench.request<T>(HostMethods.agentCall, { call: name, args });
     const file = 'sections/introduction.tex';
@@ -626,7 +629,7 @@ describe('the extension on the app layer', () => {
       dataDir: path.join(init.workspaceStoragePath, 'agent'),
       signedIn: false,
     });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const asked = dialogs.length;
     const shown = () =>
       notes.filter(
@@ -677,7 +680,7 @@ describe('the extension on the app layer', () => {
 
   it('saves and loads instructions through the system’s dialogs, the private ones outside the paper (KF-D68)', async () => {
     const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
-    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
     const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
       workbench.request<T>(HostMethods.agentCall, { call: name, args });
     const parts = { instructions: ['mine'], notes: false };
@@ -1261,6 +1264,83 @@ describe('the extension on the app layer', () => {
         }
       } finally {
         savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('Ask says whether the words are in the saved file as it is when the question is sent', async () => {
+      const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent-ask') });
+      const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
+      const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+        workbench.request<T>(HostMethods.agentCall, { call: name, args });
+      const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+      const file = path.join(folder, 'asked.tex');
+      const { edit, send, doc } = await editingView('asked.tex', start);
+      const attached = () =>
+        notes
+          .filter((n) => n.params.id === 'palimtex.app.attachPassage')
+          .map((n) => (n.params.args as [AgentPassage])[0]);
+      const ask = async () => {
+        const before = attached().length;
+        const from = doc.getText().indexOf('timer');
+        send({ type: 'agent.ask', relPath: 'asked.tex', from, quote: 'timer', words: 'timer' });
+        await expect.poll(() => attached().length, { timeout: 10_000 }).toBe(before + 1);
+        return attached().at(-1)!;
+      };
+      let sent = 0;
+      /** Whether it says so over the question in the chat, and to the agent. */
+      const told = async (passage: AgentPassage) => {
+        const text = `Question ${++sent}`;
+        pi.say(fauxAssistantMessage(`Answer ${sent}`));
+        await call('send', text, undefined, passage);
+        await expect.poll(() => pi.requests.length, { timeout: 10_000 }).toBe(sent);
+        const { items } = await call<AgentStateDto>('state');
+        const item = items.find((one) => one.kind === 'person' && one.text === text);
+        const { messages } = JSON.parse(pi.requests.at(-1)!) as {
+          messages: { role: string; content: unknown }[];
+        };
+        const question = JSON.stringify(messages.filter(({ role }) => role === 'user').at(-1));
+        expect(question).toContain(text);
+        return [
+          (item as { passage: AgentPassage }).passage.unsaved ?? false,
+          question.includes('not saved'),
+        ];
+      };
+      const onDisk = () => fs.readFileSync(file, 'utf8');
+      const { later } = savingByItself;
+      // Nothing is saved by a click or as minutes pass: only what Ask and Send wait for.
+      savingByItself.later = () => () => undefined;
+      try {
+        // Off: said while it is so, and no longer once the person saved, or again once they typed.
+        let text = await edit(start, ['slow', 'old']);
+        const passage = await ask();
+        expect(passage).toMatchObject({ file: 'asked.tex', line: 3, unsaved: true });
+        expect(await told(passage)).toEqual([true, true]);
+        await services.documents.save(doc);
+        expect(await told(passage)).toEqual([false, false]);
+        const saved = await ask();
+        expect(saved).not.toHaveProperty('unsaved');
+        text = await edit(text, ['old', 'older']);
+        expect(await told(saved)).toEqual([true, true]);
+        expect(onDisk()).not.toBe(text);
+
+        // On: the words are saved by the click on Ask, and what is typed after it by Send.
+        savingByItself.set({ on: true, minutes: 1 });
+        expect(await ask()).not.toHaveProperty('unsaved');
+        expect(onDisk()).toBe(text);
+        text = await edit(text, ['older', 'oldest']);
+        expect(await told(saved)).toEqual([false, false]);
+        expect(onDisk()).toBe(text);
+
+        // Not saved by itself, as another program changed the file: then it is said.
+        await edit(text, ['oldest', 'new']);
+        fs.writeFileSync(file, 'By another program.\n');
+        expect(await ask()).toMatchObject({ unsaved: true });
+        expect(await told(passage)).toEqual([true, true]);
+        expect(onDisk()).toBe('By another program.\n');
+      } finally {
+        savingByItself.later = later;
+        agent.dispose();
+        await services.documents.revert(doc);
       }
     }, 60_000);
 

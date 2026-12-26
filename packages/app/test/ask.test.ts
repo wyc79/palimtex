@@ -16,7 +16,7 @@ import {
 import { FakeElement, fakeGlobals } from './support/fake-page.js';
 import { copyPaper, settled, testService } from './support/test-agent.js';
 import { attachedPassage } from '../src/host/agent.js';
-import type { AgentService } from '../src/agent/service.js';
+import type { AgentService, AgentServiceOptions } from '../src/agent/service.js';
 import {
   PASSAGE_LIMIT,
   PASSAGE_QUESTIONS,
@@ -232,9 +232,9 @@ describe('a passage as the agent gets it', () => {
   let paper: string;
   let pi: ScriptedPi;
   let service: AgentService;
-  const open = () => {
+  const open = (more: Partial<AgentServiceOptions> = {}) => {
     const dataDir = `${paper}-data`;
-    return testService({ folder: paper, dataDir, loadEngine: () => pi.engine() });
+    return testService({ folder: paper, dataDir, loadEngine: () => pi.engine() }, more);
   };
 
   beforeEach(() => {
@@ -287,6 +287,39 @@ describe('a passage as the agent gets it', () => {
       cut: expect.stringContaining('only the beginning') as string,
       unsaved: expect.stringContaining('not saved') as string,
     });
+  });
+
+  it('is told whether the file is saved as it is when the question goes out, not as when it was asked', async () => {
+    let answer: (passage: AgentPassage) => void = () => undefined;
+    const looked: AgentPassage[] = [];
+    service.dispose();
+    service = open({
+      passageNow: (passage) => (looked.push(passage), new Promise((resolve) => (answer = resolve))),
+    });
+    const waiting = async () => (await service.state()).waiting.map(({ text }) => text);
+
+    // Taken back while its file is being saved: it stays under Next until then, and is not sent.
+    service.send('Explain this', undefined, { ...PASSAGE, unsaved: true });
+    await expect.poll(() => looked).toHaveLength(1);
+    expect(await waiting()).toEqual(['Explain this']);
+    service.takeBack((await service.state()).waiting[0]!.id);
+    answer(PASSAGE);
+    expect(await settled(service)).toEqual([]);
+
+    pi.say(fauxAssistantMessage('Yes.'), fauxAssistantMessage('Still yes.'));
+    service.send('Is this right?', undefined, { ...PASSAGE, unsaved: true });
+    await expect.poll(() => looked).toHaveLength(2);
+    answer(PASSAGE);
+    const [saved] = await settled(service);
+    expect((saved as { passage?: AgentPassage }).passage).toEqual(PASSAGE);
+    expect(given(asked())).not.toHaveProperty('unsaved');
+
+    service.send('And now?', undefined, PASSAGE);
+    await expect.poll(() => looked).toHaveLength(3);
+    answer({ ...PASSAGE, unsaved: true });
+    expect((await settled(service)).at(-2)).toMatchObject({ passage: { unsaved: true } });
+    expect(given(asked())).toHaveProperty('unsaved');
+    expect(pi.requests).toHaveLength(2);
   });
 
   it('gets what the person sees where the file says something else, and is told which is which', async () => {

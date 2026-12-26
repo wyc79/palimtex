@@ -56,12 +56,16 @@ function parentTransport(): RpcTransport {
 async function start(init: HostInitParams, port: Electron.MessagePortMain): Promise<void> {
   const workbench = new RpcEndpoint(portTransport(port));
   const main = new RpcEndpoint(parentTransport());
-  const { services, api, contributions, manifest } = setUpHost(init, workbench, main);
+  const { services, api, contributions, manifest, savingByItself } = setUpHost(
+    init,
+    workbench,
+    main,
+  );
   const folder = init.folders[0]?.path;
   provideVscodeModule(api);
   registerWorkbenchHandlers(workbench, services);
   main.handle(HostControlMethods.finish, () => services.documents.finish());
-  const agent = setUpAgent(init, workbench, main, services);
+  const agent = setUpAgent(init, workbench, main, { ...services, savingByItself });
   process.on('exit', () => agent?.dispose());
   // A closing window ends this process with a signal, which Node alone takes without `exit`.
   process.on('SIGTERM', () => process.exit());
