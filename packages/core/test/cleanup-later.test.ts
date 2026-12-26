@@ -7,25 +7,34 @@ import {
   acceptRevisions,
   acquireViewerLease,
   addCheckpoint,
+  applyProjectLayout,
   captureSourceSnapshot,
+  checkRevisionsAgainstDisk,
   cleanUpArchiveAfterRenderAsync,
   cleanupPdfArchive,
   cleanupPdfArchiveAsync,
+  consolidateNestedPalimtex,
   createComment,
   emptyHeld,
   findTextVersion,
   getSourceSnapshot,
   initProject,
   isCleanupRunning,
+  keepFileText,
   listDailyTextVersions,
+  listHeld,
   makeOp,
+  moveRenderFolder,
+  pictureShelf,
   planPdfArchiveCleanup,
   proposeRevisions,
   publishPdfBuild,
   putBackHeld,
   readCurrentState,
   readEvents,
+  readKeptText,
   recordDailyTextVersions,
+  replyComment,
   setPdfBuildPinned,
   updatePdfArchiveSettings,
   verifyChain,
@@ -43,6 +52,7 @@ import {
   removeTempDirs,
   tempDir,
 } from './support/stored-paper.js';
+import { makePng } from './support/images.js';
 
 /**
  * A cleanup that holds up nobody (KF-D139): the paper is worked on at each moment at which it lets
@@ -159,7 +169,7 @@ async function restsOf(): Promise<number> {
 }
 /** Runs it once for each time it lets others in (or some of them), with `act` done at that one. */
 async function atEachRest(
-  act: () => void,
+  act: () => void | Promise<void>,
   check: (where: string) => void,
   { from = 0, step = 1 } = {},
 ): Promise<void> {
@@ -171,9 +181,9 @@ async function atEachRest(
     let where = '';
     await cleanUp({
       onRest: (part) => {
-        if (at++ !== rest) return;
+        if (at++ !== rest) return undefined;
         where = `rest ${rest} of ${rests}: ${part}`;
-        act();
+        return act();
       },
     });
     check(where);
@@ -480,5 +490,193 @@ describe('KF-D139: a cleanup does not hold up the paper', () => {
     expect(waitedFor?.removedBuildIds).toHaveLength(3);
     expect(seen()).toEqual(whole);
     expect(await cleanUpArchiveAfterRenderAsync(dir, SYSTEM, ONE_BY_ONE)).toBeUndefined();
+  });
+
+  it('v19: what is put back by hand is pinned before another cleanup can begin', async () => {
+    await cleanUp();
+    const pdf = listHeld(dir).find(({ what }) => what === 'pdf')!;
+    const text = listHeld(dir).find(({ what }) => what === 'text')!;
+    let asked = 0;
+    // Its name is asked for as the PDF is pinned and the text made a checkpoint.
+    const person = {
+      kind: 'human' as const,
+      get name() {
+        expect(isCleanupRunning(dir)).toBe(true);
+        expect(() => cleanupPdfArchive(dir, PERSON, PLAN)).toThrowError(CleanupRunningError);
+        asked += 1;
+        return PERSON.name;
+      },
+    };
+    expect(putBackHeld(dir, person, { ids: [pdf.id, text.id] }).putBack).toHaveLength(2);
+    expect(asked).toBeGreaterThan(1);
+    await cleanUp();
+    expect(listHeld(dir).map(({ id }) => id)).not.toContain(pdf.id);
+    expect(listHeld(dir).map(({ snapshotId }) => snapshotId)).not.toContain(text.snapshotId);
+    expectWhole('put back');
+  });
+
+  describe('beside pictures in comments, kept texts and the cited papers’ PDFs', () => {
+    const picture = (width: number) => ({ data: makePng({ width, height: 2 }) });
+    const keepText = (name: string, words: string) =>
+      keepFileText(dir, PERSON, {
+        file: path.join(dir, MAIN),
+        data: Buffer.from(textOf(words)),
+        name,
+      });
+    const comment = (width: number) =>
+      createComment(dir, PERSON, {
+        body: 'As drawn here.',
+        anchor: { relPath: MAIN, from: 0, to: 14 },
+        pictures: [picture(width)],
+      });
+    /** What a cleanup has no business with, file by file. */
+    const apart = () =>
+      [path.join(dir, 'bib_pdfs'), store(dir, 'attachments')].map((folder) =>
+        fs
+          .readdirSync(folder)
+          .sort()
+          .map((name) => [name, fs.readFileSync(path.join(folder, name)).toString('base64')]),
+      );
+    let before: ReturnType<typeof apart>;
+    beforeEach(async () => {
+      fs.mkdirSync(path.join(dir, 'bib_pdfs'));
+      fs.writeFileSync(path.join(dir, 'bib_pdfs', 'lantern2020.pdf'), '%PDF-1.4\n%%EOF\n');
+      comment(3);
+      // One no entry names: stored a moment before its entry, or left by a program that was quit.
+      pictureShelf(dir).put(picture(4));
+      await keepText('Before the tide', 'Kept before.');
+      before = apart();
+      keepAsItIs();
+    });
+
+    const isThere = (width: number, where: string) => {
+      const entries = [...readCurrentState(dir).comments.values()].flatMap((one) => [
+        one,
+        ...one.replies,
+      ]);
+      const named = entries.flatMap(({ pictures = [] }) => pictures);
+      for (const one of named) expect(pictureShelf(dir).read(one), where).toBeDefined();
+      const kept = named.map((one) => pictureShelf(dir).read(one)!.toString('base64'));
+      expect(kept, where).toContain(picture(width).data.toString('base64'));
+    };
+    const MEANWHILE: Array<[string, () => void | Promise<unknown>, (where: string) => void]> = [
+      ['a comment with a picture', () => void comment(5), (where) => isThere(5, where)],
+      [
+        'a reply with one',
+        () => {
+          const [first] = readCurrentState(dir).comments.keys();
+          replyComment(dir, PERSON, first!, 'Here.', { pictures: [picture(6)] });
+        },
+        (where) => isThere(6, where),
+      ],
+      [
+        'a text kept as another takes its place',
+        () => keepText('At high tide', 'Kept meanwhile.'),
+        (where) => {
+          const kept = readKeptText(dir, 'At high tide').bytes.toString();
+          expect(kept, where).toBe(textOf('Kept meanwhile.'));
+        },
+      ],
+      [
+        'a save by itself, whose words a suggestion was on',
+        () => {
+          const text = fs.readFileSync(path.join(dir, MAIN), 'utf8');
+          const at = text.indexOf('evening');
+          const op = makeOp(text, MAIN, at, at + 7, 'afternoon', 'replace');
+          proposeRevisions(
+            dir,
+            { kind: 'agent', name: 'helper' },
+            { revisions: [{ sourceOps: [op], explanation: 'Clearer.' }] },
+          );
+          write(dir, 'Saved by itself.');
+          checkRevisionsAgainstDisk(dir);
+        },
+        (where) => {
+          const [revision] = readCurrentState(dir).revisions.values();
+          expect(revision!.status, where).toBe('conflicting');
+        },
+      ],
+      [
+        'an inner folder that is merged',
+        () => {
+          const inner = path.join(dir, 'supplement');
+          fs.mkdirSync(inner);
+          write(inner, 'Of the supplement.');
+          initProject(inner, { rootTex: MAIN });
+          const pdf = publish(inner);
+          setPdfBuildPinned(inner, PERSON, pdf.buildId, true);
+          createComment(inner, PERSON, {
+            body: 'Of the inner folder.',
+            anchor: { relPath: MAIN, from: 0, to: 14 },
+            pictures: [picture(7)],
+          });
+          expect(consolidateNestedPalimtex(dir).merged).toHaveLength(1);
+        },
+        (where) => {
+          isThere(7, where);
+          const pinned = [...readCurrentState(dir).pdfBuilds.values()].filter(
+            (build) => build.pinned,
+          );
+          expect(
+            pinned.map((build) => build.artifactLifecycle),
+            where,
+          ).toEqual(['retained']);
+        },
+      ],
+      [
+        'the folders tidied, and the PDFs in another one',
+        () => {
+          fs.mkdirSync(path.join(dir, 'rendered_main'));
+          fs.writeFileSync(path.join(dir, 'rendered_main', 'main.pdf'), '%PDF-1.4\nold\n%%EOF\n');
+          applyProjectLayout(dir, PERSON);
+          moveRenderFolder(dir, PERSON, 'pdfs');
+        },
+        (where) => {
+          expect(readCurrentState(dir).pdfBuilds.size, where).toBe(4);
+          expect(fs.existsSync(path.join(dir, 'rendered_main')), where).toBe(false);
+        },
+      ],
+    ];
+    for (const [n, [name, act, check]] of MEANWHILE.entries()) {
+      it(`v20: ${name} meanwhile is all there, and nothing of theirs is touched`, async () => {
+        await atEachRest(
+          async () => void (await act()),
+          (where) => {
+            check(where);
+            isThere(3, where);
+            const kept = readKeptText(dir, 'Before the tide').bytes.toString();
+            expect(kept, where).toBe(textOf('Kept before.'));
+            const now = apart();
+            for (const [i, files] of before.entries()) {
+              expect(now[i], where).toEqual(expect.arrayContaining(files));
+            }
+            expectWhole(where);
+          },
+          { from: n, step: MEANWHILE.length },
+        );
+      }, 120_000);
+    }
+
+    it('v21: an inner folder is merged once its own cleanup is done, not in the middle of it', async () => {
+      const inner = path.join(dir, 'supplement');
+      fs.cpSync(newPaper(), inner, { recursive: true });
+      let asked = 0;
+      await cleanupPdfArchiveAsync(inner, PERSON, {
+        ...PLAN,
+        ...ONE_BY_ONE,
+        onRest: () => {
+          const { merged, refused } = consolidateNestedPalimtex(dir);
+          expect(merged).toEqual([]);
+          expect(refused.map(({ reason }) => reason)).toEqual([
+            'PalimTeX is writing in one of the two folders right now; try again in a moment',
+          ]);
+          asked += 1;
+        },
+      });
+      expect(asked).toBeGreaterThan(10);
+      expect(consolidateNestedPalimtex(dir).merged).toHaveLength(1);
+      expect(fs.existsSync(store(inner))).toBe(false);
+      expectWhole('merged afterwards');
+    });
   });
 });

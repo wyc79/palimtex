@@ -17,7 +17,7 @@ import { rootStorageKey, toPosix } from '../util/paths.js';
 import { readManifestOf, setPdfBuildPinned, versionsOf, whyNotThere } from './archive.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
 import type { CleanupNotChecked } from './cleanup-checks.js';
-import { assertNoCleanupRuns, oneCleanup } from './cleanup-parts.js';
+import { oneCleanup } from './cleanup-parts.js';
 import {
   type BroughtBack,
   type HeldTally,
@@ -181,7 +181,15 @@ export function putBackHeld(
   asked: { ids: readonly string[]; rootTex?: string } | 'all',
 ): PutBackResult {
   const absRoot = path.resolve(root);
-  assertNoCleanupRuns(absRoot);
+  // Begun by another program meanwhile, a cleanup would take away again what is not pinned yet.
+  return oneCleanup(absRoot, () => putBack(absRoot, actor, asked));
+}
+
+function putBack(
+  absRoot: string,
+  actor: EventActor,
+  asked: Parameters<typeof putBackHeld>[2],
+): PutBackResult {
   const items = listHeld(absRoot);
   const now = new Date().toISOString();
   if (asked === 'all') {

@@ -690,6 +690,40 @@
         },
       );
 
+      scenario(
+        '⌘F v45: while a cleanup runs one types and finds as ever, and its notice takes no key and no word',
+        async () => {
+          const notices = () =>
+            [...document.querySelectorAll('.toast:not(.leaving)')].map((el) => el.innerText.trim());
+          const title = 'PalimTeX: Cleaning up old versions. You can go on working';
+          await view('Document');
+          await clickInPaper();
+          hostTells('progress.start', { id: 'cleanup', title, cancellable: false });
+          await until(() => notices().includes(title), 'no notice');
+          check(inView('timing.tex'), 'the notice took the cursor');
+          await typeWords('Soon ');
+          const words = () => paper().textContent;
+          await until(() => words().includes('Soon '), 'what is typed is not in the paper');
+          await press('f', { mod: true });
+          for (const [looked, says] of [
+            ['Soon', '1 of 1'],
+            ['cleaning', 'No matches'],
+          ]) {
+            await pressKey('a', { mod: true });
+            await typeWords(looked);
+            await until(() => findBox().says === says, `"${looked}" should say ${says}`);
+          }
+          // It ends while one is looking for something: the box and its words stay.
+          hostTells('progress.end', { id: 'cleanup' });
+          await until(() => !notices().includes(title), 'the notice stays');
+          check(findBox().hasCursor && findBox().words === 'cleaning', 'the box lost the cursor');
+          await escape();
+          check(inView('timing.tex'), 'the cursor is not back in the paper');
+          for (let i = 0; i < 'Soon '.length; i++) await press('z', { mod: true });
+          await until(() => !words().includes('Soon'), '⌘Z does not take it back');
+        },
+      );
+
       finish();
     </script>
   </body>

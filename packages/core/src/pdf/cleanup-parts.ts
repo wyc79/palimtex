@@ -24,8 +24,9 @@ import { readViewerLeases } from './archive.js';
 
 /**
  * A cleanup written once and run two ways, as file steps are (`../util/file-steps.ts`): at once on
- * the calling thread (`runNow`: the CLI), or without holding it up (`runLater`: VS Code and the
- * app, whose one thread also types, saves and draws).
+ * the calling thread (`runNow`: Empty Now, Put Back…, a render that waits for it), or without
+ * holding it up (`runLater`: VS Code and the app, whose one thread also types, saves and draws, and
+ * the CLI, beside which one of them can have the same paper open).
  *
  * What it does comes in parts (`part`). Each looks first and then acts by what it found, thing by
  * thing. At once, both happen under the locks. Later, it looks without them, for as long as that
@@ -301,7 +302,7 @@ export class CleanupRunningError extends LockError {
 }
 
 /** Refuses what would undo or repeat what a cleanup does just now. */
-export function assertNoCleanupRuns(root: string): void {
+function assertNoCleanupRuns(root: string): void {
   if (isCleanupRunning(root)) throw new CleanupRunningError(root);
 }
 

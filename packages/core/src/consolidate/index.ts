@@ -14,6 +14,7 @@ import { memoryFiles } from '../events/memory.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
 import { noteForCleanup, seenRules } from '../pdf/cleanup-checks.js';
+import { CleanupRunningError, isCleanupRunning } from '../pdf/cleanup-parts.js';
 import {
   readPaperNotes,
   takeInPaperInstructions,
@@ -188,10 +189,15 @@ function withBothLocked<T>(outerRoot: string, innerRoot: string, fn: () => T): T
     (root: string, lockName: string, inside: Inside): Inside =>
     () =>
       withEventLock(root, inside, { lockName, timeoutMs: 10_000 });
+  // A cleanup gives its locks back in between: it would go on in a folder that is not there.
+  const unlessCleaned: Inside = () => {
+    if (isCleanupRunning(innerRoot)) throw new CleanupRunningError(innerRoot);
+    return fn();
+  };
   const inner = locked(
     innerRoot,
     'build-publish.lock',
-    locked(innerRoot, 'events.lock', locked(innerRoot, SNAPSHOTS_LOCK, fn)),
+    locked(innerRoot, 'events.lock', locked(innerRoot, SNAPSHOTS_LOCK, unlessCleaned)),
   );
   const state = path.join(innerRoot, 'palimtex', 'state');
   const ifThere: Inside = () => {
