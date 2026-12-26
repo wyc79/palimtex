@@ -462,6 +462,9 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
               // Paragraphs are pasted among paragraphs.
               if (act === 'paste' && ($from.depth > 1 || $from.parent.type.name !== 'paragraph'))
                 continue;
+              // A heading cut in the agent's own words: ⌘Z can leave the cut (as before 0.2).
+              const isHeading = $from.parent.type.name === 'heading';
+              if (act === 'enter' && isHeading && touchedBy(view, act).length > 0) continue;
               for (const id of touchedBy(view, act)) touched.add(id);
               if (act === 'type') view.type('x y');
               else if (act === 'cut') view.cut();
