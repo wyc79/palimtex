@@ -294,3 +294,34 @@ function placesRead(
   }
   return places;
 }
+
+/**
+ * The entries as people read them in a thread: by time, but none before one its writer had read, so
+ * no answer stands before its question. Steps alone would put what somebody wrote while they worked
+ * apart for a month among last month's. Entries of versions before 0.2 stay in the order they are
+ * in, and without any with a step, all do.
+ */
+export function inReadingOrder(events: readonly PalimtexEvent[]): readonly PalimtexEvent[] {
+  if (events.every(({ step }) => step === undefined)) return events;
+  const timeOf = new Map<string, string>();
+  const madeAt = new Map<string, string>();
+  const lastOf = new Map<string | undefined, string>();
+  const placed = events.map((event, index) => {
+    const isOld = event.step === undefined;
+    const file = isOld ? undefined : event.streamId;
+    const known = [
+      lastOf.get(file),
+      ...Object.values(event.seen ?? {}).map((mark) => timeOf.get(markedHash(mark) ?? '')),
+      ...(isOld ? isAbout(event).map((id) => madeAt.get(id)) : []),
+    ];
+    const time = known.reduce<string>((a, b) => (b && b > a ? b : a), event.at);
+    lastOf.set(file, time);
+    timeOf.set(hashStart(event.hash), time);
+    const id = madeBy(event);
+    if (id !== undefined) madeAt.set(id, time);
+    return { event, time, index };
+  });
+  return placed
+    .sort((a, b) => compare(a.time, b.time) || a.index - b.index)
+    .map(({ event }) => event);
+}

@@ -6,6 +6,7 @@ import {
   projectState,
   readEvents,
 } from '../events/index.js';
+import { inReadingOrder } from '../events/order.js';
 import type {
   AgentRequestItem,
   Comment,
@@ -82,7 +83,8 @@ export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadCh
 }
 
 /**
- * Every comment's thread, in the order its events were recorded: the comment and its replies
+ * Every comment's thread, in the order its events were recorded (those of several computers by
+ * time, `inReadingOrder`): the comment and its replies
  * (their words as last edited), the suggestions that answer it with what they change and how they were
  * decided, its status changes, and when it (or a reply on it) was sent to an agent and the agent
  * answered. `state` is the projection of `events` (a suggestion's status now, batch names).
@@ -100,7 +102,7 @@ export function buildCommentThreads(
   };
   const revisionComments = new Map<string, string[]>();
   const requestComments = new Map<string, string[]>();
-  for (const event of events) {
+  for (const event of inReadingOrder(events)) {
     const base = { at: event.at, actor: event.actor };
     // Two entries can have one number: an entry is known by its hash.
     const eventKey = event.hash || event.eventId;
