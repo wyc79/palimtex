@@ -4,7 +4,6 @@ import {
   type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
-  computeEventHash,
   historyDir,
   isProcessAlive,
   projectState,
@@ -21,7 +20,7 @@ import {
   rememberForCleanup,
   splitHistories,
 } from '../events/memory.js';
-import { putAsideSteps, readEveryHistoryEntry } from '../events/history-files.js';
+import { putAsideSteps } from '../events/history-files.js';
 import { type HistoryCheck, checkHistory } from '../events/whole.js';
 import {
   type ArchiveRetentionSettings,
@@ -244,7 +243,7 @@ export function* cleanupBasis(
     if (left?.length !== 0) gaps.push(left);
     return left?.length === 0;
   };
-  const nameGaps = gapNamer(root, log);
+  const nameGaps = gapNamer(root, log, check);
   const held: CleanupNotChecked[] = check.problems
     .filter((problem) => !isAccepted(nameGaps(problem)))
     .map((problem) => ({
@@ -269,8 +268,8 @@ export function* cleanupBasis(
   let inArchive: Set<string> | undefined;
   if (held.every((item) => item.what !== 'history')) {
     const states = [state, ...(mainState ? [mainState] : [])];
-    const known = new Set([...aside, ...others, ...accepted]);
-    const { problems, unnamed, folders } = yield* unnamedPdfs(root, states, known);
+    const known = new Set([...aside, ...others]);
+    const { problems, unnamed, folders } = yield* unnamedPdfs(root, states, known, accepted);
     inArchive = folders;
     held.push(...problems);
     if (problems.length > 0) gaps.push(unnamed.length > 0 ? unnamed : undefined);
@@ -374,7 +373,7 @@ function missedMemory(
  * gone, and a file always with what it holds now. Undefined when a file only could not be opened
  * now, or all of them are gone.
  */
-function gapNamer(root: string, { files }: EventLogRead) {
+function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: HistoryCheck) {
   const read = (file: string) => fs.readFileSync(path.join(historyDir(root), ...file.split('/')));
   const withContent = (file: string, data: Buffer) => `${file} ${sha256(data)}`;
   const nameOfFile = (file: string): string => {
@@ -387,42 +386,11 @@ function gapNamer(root: string, { files }: EventLogRead) {
       return withContent(file, read(file.replace(/\.jsonl$/, '.diff.md')));
     }
   };
-  const inEntries = once(() => {
-    const entries = readEveryHistoryEntry(root);
-    const hashes = new Set(entries.map(({ hash }) => hash));
-    const made = new Set(
-      entries.flatMap(({ type, payload }) => {
-        const { checkpointId, buildId } = (payload.checkpoint ?? payload.build ?? {}) as {
-          checkpointId?: unknown;
-          buildId?: unknown;
-        };
-        if (type === 'checkpoint.created') return [checkpointId];
-        return type === 'pdf.build_published' ? [buildId] : [];
-      }),
-    );
-    const subjectsOf = ({ type, payload }: PalimtexEvent): unknown[] => {
-      if (type.startsWith('checkpoint.')) return [payload.checkpointId];
-      if (/^pdf\.build_(pin_changed|artifacts_)/.test(type)) return [payload.buildId];
-      return type === 'pdf.artifacts_relocated' && Array.isArray(payload.builds)
-        ? payload.builds.map((build: { buildId?: unknown } | undefined) => build?.buildId)
-        : [];
-    };
-    const missing = entries
-      .filter(({ prevHash }) => prevHash && !hashes.has(prevHash))
-      .map(({ prevHash }) => prevHash);
-    const unmade = entries
-      .flatMap(subjectsOf)
-      .filter((id): id is string => typeof id === 'string' && !made.has(id));
-    const damaged = entries
-      .filter(({ hash, ...rest }) => computeEventHash(rest) !== hash)
-      .map(({ hash }) => hash);
-    return { missing: [...new Set([...missing, ...unmade])], damaged };
-  });
   return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
     try {
       if (file) return [nameOfFile(file)];
-      if (/entries/.test(why)) return inEntries().missing;
-      if (/damaged/.test(why)) return inEntries().damaged;
+      if (/entries/.test(why)) return missing;
+      if (/damaged/.test(why)) return damaged;
       // Which file is cut short is not said. All of them gone: that has no name.
       return /its end/.test(why)
         ? files
@@ -445,6 +413,7 @@ function* unnamedPdfs(
   root: string,
   states: readonly ProjectedState[],
   elsewhere: ReadonlySet<string>,
+  accepted: ReadonlySet<string>,
 ): FileSteps<{ problems: CleanupNotChecked[]; unnamed: string[]; folders?: Set<string> }> {
   const folders = new Set<string>();
   const archive = path.join(root, 'palimtex', 'build', 'archive');
@@ -469,6 +438,7 @@ function* unnamedPdfs(
       const dir = path.join(day, name);
       folders.add(dir);
       if (!BUILD_FOLDER.test(name) || recorded.has(dir) || elsewhere.has(name)) continue;
+      if (accepted.has(nameOfFolder(dir))) continue;
       if (yield* isBeingPublished(root, states[0]!, name)) continue;
       unnamed.push(dir);
     }
@@ -478,8 +448,12 @@ function* unnamedPdfs(
     path: relativeTo(root, dir),
     why: 'entries are missing',
   }));
-  return { problems, unnamed: unnamed.map((dir) => path.basename(dir)), folders };
+  return { problems, unnamed: unnamed.map(nameOfFolder), folders };
 }
+
+/** A PDF's folder with its day: another PDF, of another day, can have had the same number. */
+const nameOfFolder = (dir: string): string =>
+  `${path.basename(path.dirname(dir))}/${path.basename(dir)}`;
 
 /** Whether another process is publishing the build right now: its entry comes last. */
 function* isBeingPublished(

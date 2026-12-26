@@ -569,6 +569,15 @@ describe('go by what is here', () => {
     expect(kept(dir, last)).toBe(true);
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).not.toHaveProperty('notChecked');
     expect(kept(dir, last)).toBe(true);
+    // Another PDF of that number, of another day: nobody said to go on without its entries.
+    const { manifestRelPath } = last.artifacts;
+    const folder = path.join(dir, path.dirname(manifestRelPath));
+    fs.cpSync(folder, storeFile(dir, 'build', 'archive', '2026-01-02', last.buildId), {
+      recursive: true,
+    });
+    expect(planPdfArchiveCleanup(dir).notChecked).toMatchObject([
+      { path: `palimtex/build/archive/2026-01-02/${last.buildId}`, why: 'entries are missing' },
+    ]);
   });
 
   it.each(['gone', 'damaged'])('a day’s record is %s', (how) => {
