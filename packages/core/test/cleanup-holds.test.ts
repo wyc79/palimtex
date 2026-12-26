@@ -16,6 +16,7 @@ import {
   openHeld,
   planPdfArchiveCleanup,
   planPdfArchiveCleanupAsync,
+  putBackHeld,
   readCurrentState,
   recordDailyTextVersions,
   recoverPdfPublications,
@@ -23,6 +24,7 @@ import {
   resolveTextVersion,
   restoreSnapshotFiles,
   setPdfBuildPinned,
+  transact,
   updatePdfArchiveSettings,
   type PdfBuildRecord,
 } from '@palimtex/core';
@@ -193,6 +195,46 @@ describe('a cleanup sets aside what it removes', () => {
 
   describe('what cannot be moved stays where it is, and the person is told', () => {
     const why = 'permission denied';
+
+    it('an older PDF put back after the render folder was changed: later cleanups do the rest', () => {
+      const { dir, old } = withOldPdf();
+      // As versions before 2026-12-08 kept it, in the render folder of then.
+      const older = 'rendered_pdfs/archive/2026-11-20/article_101500.pdf';
+      const file = path.join(dir, ...older.split('/'));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.renameSync(pdfOf(dir, old), file);
+      transact(dir, SYSTEM, () => [
+        {
+          type: 'pdf.artifacts_relocated',
+          payload: {
+            moveId: 'older-shape',
+            toRenderDir: 'rendered_pdfs',
+            builds: [{ buildId: old.buildId, pdfRelPath: older }],
+          },
+        },
+      ]);
+      expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).removedBuildIds).toEqual([
+        old.buildId,
+      ]);
+      expect(fs.existsSync(file)).toBe(false);
+      const config = storeFile(dir, 'config.json');
+      const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as object;
+      fs.writeFileSync(config, JSON.stringify({ ...settings, renderDir: 'pdfs' }));
+      expect(putBackHeld(dir, PERSON, 'all').putBack).toEqual([old.buildId]);
+      expect(fs.existsSync(file)).toBe(true);
+
+      write(dir, 'Newer still.');
+      publish(dir);
+      const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+      expect(result).toMatchObject({
+        removedBuildIds: ['BLD-000002'],
+        notRemoved: [{ what: 'pdf', path: older }],
+        note: "1 PDF could not be removed (it is not in the project's render folder), and stays where it is.",
+      });
+      expect(fs.existsSync(file)).toBe(true);
+      expect(getPdfBuildStatus(dir, old.buildId).artifactAvailability).toBe('available');
+      expectRestorable(dir, old.sourceSnapshotId, 'Older text.');
+    });
 
     it('no permission to write in the holding folder', () => {
       const { dir, old } = withMuchToRemove();

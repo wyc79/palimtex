@@ -2130,7 +2130,7 @@ function recoverRenderFolderMoveForCleanup(root: string, actor: EventActor): voi
  * The PDF to delete alongside a build's metadata when it lives outside the metadata directory:
  * undefined when the PDF sits in the metadata directory (deleted with it), null when its path is
  * not inside `<render folder>/archive/<date>/` within the project, where versions before
- * 2026-12-08 kept Original and Redline PDFs (refused).
+ * 2026-12-08 kept Original and Redline PDFs (it stays, and the cleanup says so).
  */
 function managedRenderedPdf(
   root: string,
@@ -2527,7 +2527,10 @@ export function cleanupPdfArchive(
             }
             const renderedPdf = managedRenderedPdf(absRoot, build, archiveDir);
             if (renderedPdf === null) {
-              throw new Error(`Refusing to remove unmanaged PDF path for ${buildId}`);
+              // In the render folder of an earlier setting, as when it was put back there.
+              const why = "it is not in the project's render folder";
+              aside.notRemoved.push({ what: 'pdf', path: build.artifacts.pdfRelPath!, why });
+              continue;
             }
             removals.push({
               buildId,
