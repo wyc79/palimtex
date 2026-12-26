@@ -219,6 +219,8 @@ export interface AgentStateDto {
   helper: string;
   conversation: AgentConversationDto;
   items: AgentItem[];
+  /** What the things named in there are called on screen, by number (core's `ShownNames`). */
+  shown: Record<string, string>;
   waiting: AgentWaiting[];
   running: boolean;
   allowedRuns: AgentAllowedRuns;

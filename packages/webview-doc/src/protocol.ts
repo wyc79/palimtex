@@ -88,6 +88,8 @@ export type HostToWebviewMessage =
       outline: OutlineFile[];
       comments: Comment[];
       revisions: Revision[];
+      /** What each of them is called on screen, by its number (core's `ShownNames`). */
+      shown: Record<string, string>;
       /**
        * The person's own words under the agent's corrections of their changes (KF D118):
        * correction id → op id → words, struck in amber before the agent's.
@@ -104,6 +106,8 @@ export type HostToWebviewMessage =
       type: 'state.update';
       comments: Comment[];
       revisions: Revision[];
+      /** What each of them is called on screen, by its number (core's `ShownNames`). */
+      shown: Record<string, string>;
       /**
        * The person's own words under the agent's corrections of their changes (KF D118):
        * correction id → op id → words, struck in amber before the agent's.

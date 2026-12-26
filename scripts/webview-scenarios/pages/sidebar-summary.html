@@ -30,7 +30,7 @@
         who: 'review-agent',
         name: 'review-agent',
         byAgent: true,
-        summary: `answered ${requestId} (summary at the top)`,
+        summary: 'answered it (summary at the top)',
         requestId,
       });
       const item = (id, requestId) => ({
@@ -63,7 +63,7 @@
             who: 'reviewer',
             name: 'reviewer',
             byAgent: false,
-            summary: `sent it to the agent in ${requestId}`,
+            summary: 'sent it to the agent',
             requestId,
           },
           answered(id, requestId),
@@ -172,10 +172,7 @@
           const card = body.querySelector('.ptx-sb-card[data-comment-id="C003"]');
           const entry = card.querySelector('.ptx-sb-thread-entry[data-kind="answered"]');
           check(Boolean(entry), 'the answered entry is not the newest shown');
-          check(
-            entry.textContent.includes('answered SEND-002 (summary at the top)'),
-            entry.textContent,
-          );
+          check(entry.textContent.includes('answered it (summary at the top)'), entry.textContent);
           check(
             !card.textContent.includes('Answered both threads'),
             'the summary is in the thread',

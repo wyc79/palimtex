@@ -26,6 +26,7 @@ import { tellAfterRender } from './archive-settings.js';
 import { projectFiles } from './project-updates.js';
 import { palimtexOutputChannel } from './render-progress.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
+import { asShown } from './shown.js';
 
 export const ACCEPT_AND_SEND = 'Accept and Send';
 export const SEND_ONLY = 'Send Only';
@@ -40,16 +41,16 @@ export interface OriginalViews {
 }
 
 /** The question's detail: each document, its suggestions, what becomes its Original; `also`. */
-function describePlan(plan: readonly AcceptBeforeSending[], also: string): string {
+function describePlan(root: string, plan: readonly AcceptBeforeSending[], also: string): string {
   const lines = plan.map(
     (doc) =>
       `${doc.document}: ${plural(doc.suggestions.length, 'suggestion')} (${doc.suggestions.map((r) => r.revisionId).join(', ')}). ${
         doc.proposedBuildId
-          ? `Its Proposed PDF ${doc.proposedBuildId} becomes the Original; nothing is compiled.`
+          ? `Its Proposed ${doc.proposedBuildId} becomes the Original; nothing is compiled.`
           : 'The Original is compiled after accepting.'
       }`,
   );
-  return `${lines.join('\n')}\n\nYour .tex files change to match.${also} Suggestions you rejected stay rejected. Send Only sends without deciding them.`;
+  return `${asShown(root, lines.join('\n'))}\n\nYour .tex files change to match.${also} Suggestions you rejected stay rejected. Send Only sends without deciding them.`;
 }
 
 /**
@@ -90,7 +91,7 @@ export async function acceptBeforeSending(
   if (refusal) {
     const answer = await vscode.window.showWarningMessage(
       'The suggestions waiting on this paper cannot be accepted before sending. Send without deciding them?',
-      { modal: true, detail: refusal },
+      { modal: true, detail: asShown(projectRoot, refusal) },
       SEND_ONLY,
     );
     return answer === SEND_ONLY;
@@ -110,7 +111,7 @@ export async function acceptBeforeSending(
         : ` The ${answered} comments ${which} are resolved.`;
   const answer = await vscode.window.showWarningMessage(
     `Accept the ${plural(count, 'suggestion')} and make ${count === 1 ? 'it' : 'them'} the Original before sending?`,
-    { modal: true, detail: describePlan(plan, also) },
+    { modal: true, detail: describePlan(projectRoot, plan, also) },
     ACCEPT_AND_SEND,
     SEND_ONLY,
   );

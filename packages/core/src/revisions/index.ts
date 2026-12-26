@@ -92,6 +92,7 @@ const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new ReviewError('PATH_OUTSIDE_ROOT', message));
 
 export {
+  authorOf,
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
@@ -635,7 +636,7 @@ export function editComment(
     }
     const isTheirs =
       actor.kind === 'human'
-        ? isPersonHere(state.here, reply.actor, actor.name)
+        ? isPersonHere(state, reply.actor, actor.name)
         : reply.actor.kind === actor.kind && reply.actor.name === actor.name;
     if (!isTheirs) {
       throw new ReviewError('NOT_YOUR_REPLY', `Only ${reply.actor.name} may edit this reply`);
@@ -1576,7 +1577,7 @@ function ownFromTheStart(state: ProjectedState, revisionId: string, name: string
   for (const id of chain) {
     const batch = state.batches.get(state.revisions.get(id)!.batchId);
     if (!batch || batch.origin.startsWith('agent_')) return false;
-    if (!isPersonHere(state.here, authorOf(batch), name)) return false;
+    if (!isPersonHere(state, authorOf(batch), name)) return false;
     chain.push(
       ...all
         .filter(

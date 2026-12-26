@@ -208,6 +208,18 @@
       );
 
       scenario(
+        'names v4: what is marked in the text says who made it and its number when pointed at, and shows no whole number',
+        () => {
+          checkNoNumbers(document.body, 'Document View');
+          const said = [...editor.querySelectorAll('[title]')].map((el) => el.title);
+          check(
+            said.some((title) => title.includes('reviewer · 99: Late comment')),
+            said.join(' | '),
+          );
+        },
+      );
+
+      scenario(
         'D6 v4: a suggestion card clicked in the sidebar outlines the suggestion in the text',
         async () => {
           const marks = () => [...editor.querySelectorAll('[data-revision-id="REV-001"]')];

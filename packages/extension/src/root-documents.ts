@@ -17,6 +17,7 @@ import {
   toPosix,
   updateProjectRoot,
 } from '@palimtex/core';
+import { asShown } from './shown.js';
 
 export type DocumentRole = 'main' | 'supplement' | 'none';
 
@@ -333,7 +334,7 @@ export async function connectBibliography(
   });
   const connected = getProjectRootConfig(projectRoot, root.path)?.bib ?? [];
   void vscode.window.showInformationMessage(
-    `PalimTeX: connected ${picks.length} .bib file(s) to ${root.path} (${connected.length} in total); suggestion ${proposed.revisions[0]!.revisionId} adds them to the bibliography.`,
+    `PalimTeX: connected ${picks.length} .bib file(s) to ${root.path} (${connected.length} in total); suggestion ${asShown(projectRoot, proposed.revisions[0]!.revisionId)} adds them to the bibliography.`,
   );
   return true;
 }
@@ -359,7 +360,7 @@ export async function addFileToDocument(
   if (!root) return undefined;
   const { revision } = connectTexFile(projectRoot, actor, { rootTex: root.path, texFile });
   void vscode.window.showInformationMessage(
-    `PalimTeX: ${revision.revisionId} adds ${name} to ${root.path}. Accept it to have the file in the paper.`,
+    `PalimTeX: ${asShown(projectRoot, revision.revisionId)} adds ${name} to ${root.path}. Accept it to have the file in the paper.`,
   );
   return revision.revisionId;
 }

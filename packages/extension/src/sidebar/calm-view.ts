@@ -188,12 +188,34 @@ function actionRow(
   return row;
 }
 
-/** The number to name a card to the agent by. */
-function idTag(id: string): HTMLElement {
-  const tag = el('span', 'ptx-sb-id', id);
-  tag.title = `Say ${id} to the agent to mean this one`;
+/** What a card is called, `Ann · 12`. */
+export interface CardNumber {
+  name: string;
+  /** Copies the thing's whole number. */
+  copy: () => void;
+}
+
+/** Makes what a thing is called copy its whole number when it is clicked, and says so. */
+export function copiesNumber(tag: HTMLElement, { name, copy }: CardNumber): HTMLElement {
+  tag.classList.add('ptx-sb-number');
+  tag.title = [
+    ...(tag.title ? [tag.title] : []),
+    'Click to copy its number for an agent or the command line',
+  ].join('\n');
+  tag.setAttribute('role', 'button');
+  tag.addEventListener('click', (event) => {
+    // Not a click on its card, which would open it.
+    event.stopPropagation();
+    copy();
+    tag.textContent = 'Copied';
+    setTimeout(() => (tag.textContent = name), 1200);
+  });
   return tag;
 }
+
+/** What to name a card to the agent by. */
+const idTag = (number: CardNumber): HTMLElement =>
+  copiesNumber(el('span', 'ptx-sb-id', number.name), number);
 
 /** Beside it, a triangle the stylesheet draws (KF D95): opens the card, and closes it (KF D97). */
 function openSign(open: boolean, toggle: () => void): HTMLElement {
@@ -224,6 +246,7 @@ function headLine(
 }
 
 export interface CalmCommentParts {
+  number: CardNumber;
   open: boolean;
   /** Opens the card, or closes it: its triangle. */
   toggle: () => void;
@@ -271,7 +294,7 @@ export function drawCalmComment(
     const on = el('div', 'ptx-sb-on');
     const passage = el('span', 'ptx-sb-quote', quote);
     if (c.quote) passage.title = c.quote;
-    on.append(passage, idTag(c.commentId), openSign(open, parts.toggle));
+    on.append(passage, idTag(parts.number), openSign(open, parts.toggle));
     card.append(on);
   }
   // What is wrong is wrong with that; anything else unusual is said after the words.
@@ -287,7 +310,7 @@ export function drawCalmComment(
     [fromArrow(byAgent), parts.check],
     [
       open ? timeOf(parts.sentAt ?? c.createdAt, true) : undefined,
-      ...(quote ? [] : [idTag(c.commentId), openSign(open, parts.toggle)]),
+      ...(quote ? [] : [idTag(parts.number), openSign(open, parts.toggle)]),
     ],
   );
   const words = parts.edit ?? (c.body ? el('div', 'ptx-sb-words', c.body) : undefined);
@@ -317,6 +340,7 @@ export function drawCalmComment(
 }
 
 export interface CalmRevisionParts {
+  number: CardNumber;
   open: boolean;
   /** Opens the card, or closes it: its triangle. */
   toggle: () => void;
@@ -379,7 +403,7 @@ export function drawCalmRevision(
   const check = rev.check;
   const corrected = check?.state === 'corrected';
   const suggester = corrected ? 'You' : nameFor(parts.who, parts.byAgent, parts.me);
-  const number = [idTag(rev.revisionId), openSign(parts.open, parts.toggle)];
+  const number = [idTag(parts.number), openSign(parts.open, parts.toggle)];
   card.append(
     decided
       ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', [], number)
@@ -393,6 +417,7 @@ export function drawCalmRevision(
   if (rev.conflictReasons?.length) {
     line('ptx-sb-notice warn', `Conflict: ${rev.conflictReasons.join('; ')}`);
   }
+  for (const doubt of rev.doubts ?? []) line('ptx-sb-notice warn', doubt);
   if (rev.status === 'already_applied') {
     line('ptx-sb-notice', `Already in the file: ${rev.appliedReason ?? 'its change is there.'}`);
   }
@@ -431,9 +456,7 @@ export function drawCalmRevision(
   }
   if (parts.also) card.append(parts.also);
   if (parts.open) {
-    if (rev.citedHistoryIds.length > 0) {
-      line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);
-    }
+    if (rev.cited.length > 0) line('ptx-sb-where', `Cited history: ${rev.cited.join(', ')}`);
     line('ptx-sb-where', rev.relPath);
   }
   if (parts.instruct) card.append(parts.instruct);

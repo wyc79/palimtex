@@ -1,0 +1,109 @@
+import * as vscode from 'vscode';
+import {
+  type EventActor,
+  chooseNameHere,
+  describeNameProblem,
+  displayName,
+  errorMessage,
+  nameHere,
+  nameProblem,
+  nameProblemNow,
+  setDisplayName,
+  usualName,
+} from '@palimtex/core';
+
+/**
+ * Who the person at this computer is in a paper, in VS Code and in the desktop app: one name for
+ * every paper, set in PalimTeX Settings, or another one where a co-author's computer has it. The
+ * name is asked for before the first entry that would have a taken one, and when two computers
+ * turn out to have the same.
+ */
+
+/** Whoever writes, in this paper; without one, as in a PDF that belongs to none. */
+export const authorIn = (projectRoot?: string): EventActor => ({
+  kind: 'human',
+  name: projectRoot ? nameHere(projectRoot) : usualName(),
+});
+
+/** The name set in `palimtex.authorName` before 0.2 is taken over once; then it is not used. */
+export function takeOverAuthorName(): void {
+  if (displayName()) return;
+  const before = vscode.workspace.getConfiguration('palimtex').get<string>('authorName', '');
+  if (!before.trim()) return;
+  try {
+    setDisplayName(before);
+  } catch {
+    // One that is no name, or a folder that cannot be written to: the user's of the computer.
+  }
+}
+
+const CHOOSE = 'Choose Another Name…';
+/** Questions open now, by project: whatever is written meanwhile waits for the one answer. */
+const asking = new Map<string, Promise<void>>();
+/** Where the person did not choose: not asked again for what is written as they type. */
+const declined = new Set<string>();
+/** Two computers with one name, said once in a session. */
+const told = new Set<string>();
+
+async function choose(projectRoot: string, say: string, free: string): Promise<boolean> {
+  const name = await vscode.window.showInputBox({
+    title: 'PalimTeX: Your Name in This Paper',
+    prompt: say,
+    value: free,
+    ignoreFocusOut: true,
+    validateInput: (value) => {
+      if (!value.trim()) return 'Give a name.';
+      const problem = nameProblem(projectRoot, value.trim());
+      return problem
+        ? `“${value.trim()}” is used in this paper from another computer too.`
+        : undefined;
+    },
+  });
+  if (name === undefined) return false;
+  try {
+    chooseNameHere(projectRoot, name);
+    return true;
+  } catch (error) {
+    void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+    return false;
+  }
+}
+
+/**
+ * Whether {@link askForName} has something to ask, for a view whose answer to a click must not
+ * wait for a turn when it has not. `isTyping`: not asked again after they declined.
+ */
+export const mustAskForName = (projectRoot: string, isTyping = false): boolean =>
+  nameProblemNow(projectRoot)?.isTaken === true && !(isTyping && declined.has(projectRoot));
+
+/**
+ * Before the person writes in a paper: when the name they write under is another computer's there,
+ * they are asked for one, with a free one offered. Core refuses the entry when they give none, so
+ * nothing is written then.
+ */
+export async function askForName(projectRoot: string): Promise<void> {
+  const problem = nameProblemNow(projectRoot);
+  if (!problem?.isTaken) return;
+  let question = asking.get(projectRoot);
+  if (!question) {
+    question = choose(projectRoot, describeNameProblem(problem), problem.free)
+      .then(
+        (isChosen) => void (isChosen ? declined.delete(projectRoot) : declined.add(projectRoot)),
+      )
+      .finally(() => asking.delete(projectRoot));
+    asking.set(projectRoot, question);
+  }
+  await question;
+}
+
+/** When both computers have the name already, as their entries met: work goes on meanwhile. */
+export async function tellOfSameName(projectRoot: string): Promise<void> {
+  const problem = nameProblemNow(projectRoot);
+  if (!problem || problem.isTaken) return;
+  const about = `${projectRoot} ${problem.name}`;
+  if (told.has(about)) return;
+  told.add(about);
+  const say = describeNameProblem(problem);
+  const answer = await vscode.window.showWarningMessage(`PalimTeX: ${say}`, CHOOSE);
+  if (answer === CHOOSE) await choose(projectRoot, say, problem.free);
+}

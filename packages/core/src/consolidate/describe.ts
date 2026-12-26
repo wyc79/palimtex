@@ -1,4 +1,4 @@
-import { type MergedFrom, type ProjectedState, idKindOf } from '../events/index.js';
+import { type MergedFrom, type ProjectedState, idKindOf, idNumberOf } from '../events/index.js';
 import { listed, plural } from '../util/format.js';
 import type {
   CopyOf,
@@ -93,10 +93,10 @@ export function describeMergedFolder(merged: MergedInnerFolder): string[] {
   ];
 }
 
-/** What a thing's number was in the folder it was made in, when that is another one now. */
+/** What a person knew a thing by in the folder it was made in, when its number is another now. */
 export function describeFormerNumber(now: string, mergedFrom?: MergedFrom): string | undefined {
   if (!mergedFrom || mergedFrom.id === now) return undefined;
-  return `${mergedFrom.id} in ${mergedFrom.folder}/, before that folder was merged into this project`;
+  return `number ${idNumberOf(mergedFrom.id)} in ${mergedFrom.folder}/, before that folder was merged into this project`;
 }
 
 /** One thing a number can mean since a merge. */
@@ -109,11 +109,18 @@ export interface NumberMeaning {
   what: string;
 }
 
+/** Why a number can mean several things, in a sentence that begins with it. */
+export const whySeveral = (state: Pick<ProjectedState, 'twice'>, given: string): string =>
+  state.twice?.has(given.slice(given.lastIndexOf(':') + 1))
+    ? 'as an earlier version of PalimTeX gave it to more than one'
+    : 'since a PalimTeX folder was merged into this project';
+
 /**
  * What a number somebody gives can mean, after PalimTeX folders were merged into the project:
  * `C001`, the project's thing with that number and each merged one that had it before; with a
  * folder (`papers/a:C001`), what had it there; `.:C001`, only the project's own. A comment cited
- * with its round (`R001:C001`) is one thing. The first is the one it is taken for; undefined for
+ * with its round (`R001:C001`) is one thing. So does one that versions before 0.2 gave to several
+ * things: it is the first's, and the others are read with numbers of their own. The first is the one it is taken for; undefined for
  * text that is no number, or names none.
  */
 export function meaningsOf(state: ProjectedState, given: string): NumberMeaning[] | undefined {
@@ -147,6 +154,9 @@ export function meaningsOf(state: ProjectedState, given: string): NumberMeaning[
     });
   }
   if (folder !== undefined) return things.size > 0 ? [...things.values()] : undefined;
+  for (const other of (ids.length === 1 && state.twice?.get(id)) || []) {
+    if (!things.has(other)) things.set(other, { id: other, name: other, what: describe(other) });
+  }
   return [own, ...things.values()];
 }
 

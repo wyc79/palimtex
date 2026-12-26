@@ -120,7 +120,7 @@ export class LayoutTidier {
 
   constructor(
     private readonly options: {
-      actor: () => EventActor;
+      actor: (projectRoot: string) => EventActor;
       onTidied?: (root: string) => void;
     },
   ) {}
@@ -140,7 +140,7 @@ export class LayoutTidier {
     if (plan.changes.every((change) => change.kind === 'store-merged')) return;
     if (plan.tidy === 'auto') {
       logPlan(root, plan, 'Tidying the project folders (layout.tidy is auto)');
-      runTidy(root, this.options.actor(), false, this.options.onTidied);
+      runTidy(root, this.options.actor(root), false, this.options.onTidied);
       return;
     }
     logPlan(root, plan, 'The project folders are in an older shape');
@@ -156,7 +156,7 @@ export class LayoutTidier {
       } catch {
         // Tidying still runs; the question comes back next session.
       }
-      runTidy(root, this.options.actor(), true, this.options.onTidied);
+      runTidy(root, this.options.actor(root), true, this.options.onTidied);
     } else if (choice === 'Never') {
       try {
         updateLayoutSettings(root, { tidy: 'off' });

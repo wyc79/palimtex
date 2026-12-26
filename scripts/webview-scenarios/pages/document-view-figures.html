@@ -172,6 +172,8 @@
           check(Boolean(suggestion), 'no figure suggestion card');
           check(!suggestion.closest('h1,h2,h3,h4,p'), 'the card is inside a heading or paragraph');
           check(/A new plot of station times\./.test(suggestion.textContent), 'caption missing');
+          const head = suggestion.querySelector('.palimtex-figure-suggestion-head').textContent;
+          check(head === 'Proposed figure · agent · 10', head);
           check(suggestion.querySelector('img')?.src === PROPOSED, 'proposed image not shown');
           const heading = editor.querySelector('h1,h2,h3');
           check(

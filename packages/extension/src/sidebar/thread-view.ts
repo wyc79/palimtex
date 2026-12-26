@@ -164,6 +164,12 @@ function renderEntry(
     text.textContent = entry.text;
     el.appendChild(text);
   }
+  if (entry.doubt) {
+    const doubt = document.createElement('div');
+    doubt.className = 'ptx-sb-thread-outcome';
+    doubt.textContent = entry.doubt;
+    el.appendChild(doubt);
+  }
   if (entry.ifApproved) {
     const offer = document.createElement('div');
     offer.className = 'ptx-sb-thread-offer';

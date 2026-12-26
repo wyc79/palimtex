@@ -8,6 +8,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
+  setDisplayName,
   addCheckpoint,
   applyProjectLayout,
   captureSourceSnapshot,
@@ -34,6 +36,7 @@ import {
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
+import { authorIn } from '../src/author-name.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
@@ -324,6 +327,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  // No name was set on this computer.
+  fs.rmSync(path.join(process.env[MACHINE_DIR_ENV]!, 'display-name'), { force: true });
 });
 
 function project(): string {
@@ -343,7 +348,6 @@ async function open(dir: string, stallMs?: number) {
     ...(stallMs === undefined ? {} : { stallMs }),
     extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
     resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
-    authorFallback: () => 'os-user',
   });
   const panel = ui.panels.at(-1)!;
   /** What the page shows: its last state, with the counts that came after it put in. */
@@ -419,8 +423,8 @@ describe('PalimTeX Settings page', () => {
     expect(state().renderDir).toBe('rendered_pdfs');
     expect(state().fixed).toEqual({ gitPolicy: 'track-history' });
     expect(state().personal).toEqual({
-      authorName: '',
-      authorFallback: 'os-user',
+      displayName: '',
+      usualName: os.userInfo().username,
       pdfOpenMode: 'builtin',
       autoRefreshProposedPdf: false,
       allowShellEscape: false,
@@ -759,21 +763,66 @@ describe('PalimTeX Settings page', () => {
   it('your own settings go to VS Code settings for you, not into the project', async () => {
     const dir = project();
     const { state, send } = await open(dir);
-    await send({ type: 'settings.personal', key: 'authorName', value: 'Reviewer A' });
+    await send({ type: 'settings.personal', key: 'pdfOpenMode', value: 'external' });
     await send({ type: 'settings.personal', key: 'autoRefreshProposedPdf', value: false });
     expect(ui.updates).toEqual([
-      { key: 'authorName', value: 'Reviewer A', target: 1 },
+      { key: 'pdfOpenMode', value: 'external', target: 1 },
       { key: 'autoRefreshProposedPdf', value: false, target: 1 },
     ]);
     expect(state().personal).toMatchObject({
-      authorName: 'Reviewer A',
+      pdfOpenMode: 'external',
       autoRefreshProposedPdf: false,
     });
     expect(fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8')).not.toContain(
-      'Reviewer A',
+      'external',
     );
     await send({ type: 'settings.openVsCodeSettings' });
     expect(ui.executed).toEqual(['workbench.action.openSettings']);
+  });
+
+  it('your display name: what you wrote before follows; a taken one is said, with a free one', async () => {
+    const dir = project();
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    const write = (body: string) =>
+      createComment(dir, authorIn(dir), { body, anchor: { relPath: MAIN, from: 0, to: 9 } });
+    const authors = () =>
+      [...readCurrentState(dir).comments.values()].map(({ body, author }) => [body, author.name]);
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = path.join(dir, 'a co-author’s computer');
+    setDisplayName('Ben');
+    write('By Ben.');
+    process.env[MACHINE_DIR_ENV] = here;
+
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.displayName', name: '  Ann ' });
+    write('By Ann.');
+    await send({ type: 'settings.displayName', name: 'Ann Berg' });
+    expect(state().personal).toMatchObject({ displayName: 'Ann Berg' });
+    expect(state().personal).not.toHaveProperty('nameProblem');
+    expect(authors()).toEqual([
+      ['By Ben.', 'Ben'],
+      ['By Ann.', 'Ann Berg'],
+    ]);
+
+    const before = fs.readdirSync(users).map((name) => fs.readFileSync(path.join(users, name)));
+    await send({ type: 'settings.displayName', name: 'ben' });
+    expect(state().error).toBeUndefined();
+    expect(state().personal).toMatchObject({
+      displayName: 'Ann Berg',
+      nameProblem: { say: expect.stringContaining('“ben” is already used'), free: 'ben 2' },
+    });
+    expect(fs.readdirSync(users).map((name) => fs.readFileSync(path.join(users, name)))).toEqual(
+      before,
+    );
+    // The free one, for this paper only; every other paper has the name that was asked for.
+    await send({ type: 'settings.displayName', name: 'ben 2', onlyHere: true });
+    expect(state().personal).toMatchObject({ displayName: 'ben', nameHere: 'ben 2' });
+    expect(state().personal).not.toHaveProperty('nameProblem');
+    expect(authors()[1]).toEqual(['By Ann.', 'ben 2']);
+    // Another for every paper takes its place here too.
+    await send({ type: 'settings.displayName', name: 'Berg' });
+    expect(state().personal).not.toHaveProperty('nameHere');
+    expect(authors()[1]).toEqual(['By Ann.', 'Berg']);
   });
 
   it('KF-D128 v6: in the app, the Agent section says where Send to Agent goes, the command and whether each send is a new session; each is saved for the person', async () => {
@@ -839,7 +888,6 @@ describe('PalimTeX Settings page', () => {
     const deps = {
       extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
       resolveAuthor: () => ({ kind: 'human' as const, name: 'reviewer' }),
-      authorFallback: () => 'os-user',
     };
     const goes = () =>
       ui.panels.at(-1)!.posted.flatMap((msg, at) => (msg.type === 'settings.goTo' ? [at] : []));
@@ -1020,7 +1068,7 @@ describe('KF-D119 "TeX is missing" on the Settings page', () => {
     await send({ type: 'settings.openTexDownload' });
     expect(ui.opened).toEqual(['https://tug.org/mactex/']);
     // It stays after another change, as long as TeX is missing.
-    await send({ type: 'settings.personal', key: 'authorName', value: 'A. Reviewer' });
+    await send({ type: 'settings.displayName', name: 'A. Reviewer' });
     expect(state().tex).toEqual(MACTEX);
   });
 
@@ -1232,7 +1280,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     { type: 'settings.documentHistory', path: SUPP, history: 'latest-only' },
     { type: 'settings.checkpointSetting', key: 'automaticKept', value: 5 },
     { type: 'settings.addSubmissionProfile' },
-    { type: 'settings.personal', key: 'authorName', value: 'Reviewer A' },
+    { type: 'settings.displayName', name: 'Reviewer A' },
   ];
 
   it('KF-D124: opening Settings looks at no stored PDF and no stored version, and shows no number', async () => {
@@ -1352,11 +1400,11 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     await vi.waitFor(() =>
       expect(files.log.some((entry) => inStore(dir)(entry) && isPdf(entry))).toBe(true),
     );
-    await send({ type: 'settings.personal', key: 'authorName', value: 'Reviewer A' });
+    await send({ type: 'settings.displayName', name: 'Reviewer A' });
     await send({ type: 'settings.documentHistory', path: SUPP, history: 'latest-only' });
     // Saved and shown while the PDFs are still being counted.
     expect(listProjectRoots(dir)[1]!.history).toBe('latest-only');
-    expect(state().personal.authorName).toBe('Reviewer A');
+    expect(state().personal.displayName).toBe('Reviewer A');
     expect(state().documents.find((doc) => doc.path === SUPP)!.history).toBe('latest-only');
     expect(state().archive).toMatchObject({ counting: true });
     await counted;

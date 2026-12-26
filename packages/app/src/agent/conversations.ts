@@ -34,7 +34,8 @@ function shortTitle(
 ): string {
   const about = request && aboutRequest(request);
   if (request && !about) {
-    return `${request.id}, ${request.items} item${request.items === 1 ? '' : 's'}`;
+    const number = Number(/\d+$/.exec(request.id)?.[0]);
+    return `Request ${number}, ${request.items} item${request.items === 1 ? '' : 's'}`;
   }
   const title = (about ?? messageLine(text, passage)).replace(/\s+/g, ' ').trim();
   return title.length > TITLE_LENGTH ? `${title.slice(0, TITLE_LENGTH - 1)}…` : title;

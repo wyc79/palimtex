@@ -9,6 +9,7 @@ import {
   readEvents,
 } from '../events/index.js';
 import { historyFiles } from '../events/history-files.js';
+import { computersOf, withNamesAlone } from '../events/names.js';
 import { SCHEMA_VERSION } from '../index.js';
 import { isStoredUnderItsNumber } from '../pdf/builds.js';
 import { type PaperNote, readPaperInstructions, readPaperNotes } from '../project/agent-notes.js';
@@ -165,7 +166,8 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
     throw new NotMerged(`${its}${toPosix(notHere)} is not downloaded to this computer`);
   }
 
-  const events = readHistory(innerRoot, its);
+  const read = readHistory(innerRoot, its);
+  const events = read.map(withNamesAlone(computersOf(read)));
   const unknown = events.find(
     (event) => event.schemaVersion > SCHEMA_VERSION || !knowsEventType(event.type),
   );

@@ -27,6 +27,7 @@ import {
 } from '@palimtex/core';
 import { resolveCompileConfig } from './compile-manager.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
+import { asShown } from './shown.js';
 
 export interface CheckpointServiceOptions {
   /** Compile a stored version apart from PDF View's build queue (never the latest PDF). */
@@ -119,9 +120,7 @@ export class CheckpointService {
       const notice = describeAutomaticCheckpoint(taken.checkpoint, changed);
       this.log(notice);
       for (const pruned of taken.pruned) {
-        this.log(
-          `Removed the oldest automatic checkpoint, “${pruned.name}” (${pruned.checkpointId}).`,
-        );
+        this.log(`Removed the oldest automatic checkpoint, “${pruned.name}”.`);
       }
       void vscode.window.showInformationMessage(notice);
     }
@@ -235,7 +234,7 @@ export class CheckpointService {
     this.options.onChanged?.(root);
     const building = checkpoint.documents.some((doc) => doc.pdf !== 'ready');
     void vscode.window.showInformationMessage(
-      `PalimTeX saved the checkpoint “${checkpoint.name}” (${checkpoint.checkpointId}): the text and figures of ${listed(checkpoint.documents.map((doc) => doc.rootTex))}.` +
+      `PalimTeX saved the checkpoint “${checkpoint.name}”: the text and figures of ${listed(checkpoint.documents.map((doc) => doc.rootTex))}.` +
         (building ? ' Their PDFs are being built.' : ''),
     );
     if (building) void this.buildPendingPdfs(root);
@@ -252,7 +251,10 @@ export class CheckpointService {
     const build = readCurrentState(root).pdfBuilds.get(buildId);
     const name = await vscode.window.showInputBox({
       title: 'PalimTeX: Save as Checkpoint',
-      prompt: `A name for the checkpoint of ${buildId}: its text, figures and PDF are kept.`,
+      prompt: asShown(
+        root,
+        `A name for the checkpoint of ${buildId}: its text, figures and PDF are kept.`,
+      ),
       value: build ? `As built ${localStamp(build.publishedAt)}` : '',
       validateInput: (value) => checkpointNameProblem(root, value),
     });
@@ -261,13 +263,13 @@ export class CheckpointService {
       const checkpoint = checkpointFromBuild(root, actor, { buildId, name });
       this.options.onChanged?.(root);
       void vscode.window.showInformationMessage(
-        `PalimTeX saved ${buildId} as the checkpoint “${checkpoint.name}”` +
+        `PalimTeX saved ${asShown(root, buildId)} as the checkpoint “${checkpoint.name}”` +
           (checkpoint.pinnedBuildId ? ' and pinned it.' : '.'),
       );
       return checkpoint;
     } catch (error) {
       void vscode.window.showErrorMessage(
-        `PalimTeX could not save ${buildId} as a checkpoint: ${errorMessage(error)}`,
+        asShown(root, `PalimTeX could not save ${buildId} as a checkpoint: ${errorMessage(error)}`),
       );
       return undefined;
     }

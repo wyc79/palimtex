@@ -130,7 +130,7 @@ const isEmpty = (request: AgentRequestRecord) =>
  * comment (KF D116): what they may send to be checked.
  */
 function isOwnChange(
-  state: Pick<ProjectedState, 'batches' | 'here'>,
+  state: Pick<ProjectedState, 'batches' | 'computers' | 'here'>,
   revision: Revision,
   person: string,
 ): boolean {
@@ -138,7 +138,7 @@ function isOwnChange(
   return (
     revision.commentIds.length === 0 &&
     (batch?.origin === 'manual_suggesting' || batch?.origin === 'manual_replace') &&
-    isPersonHere(state.here, authorOf(batch), person)
+    isPersonHere(state, authorOf(batch), person)
   );
 }
 
@@ -148,7 +148,7 @@ function isOwnChange(
  * by a request the agent finished, is theirs to send again.
  */
 export function changesToCheck(
-  state: Pick<ProjectedState, 'revisions' | 'batches' | 'agentRequests' | 'here'>,
+  state: Pick<ProjectedState, 'revisions' | 'batches' | 'agentRequests' | 'computers' | 'here'>,
   person: string,
 ): string[] {
   const sent = new Set(

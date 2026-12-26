@@ -45,11 +45,8 @@ interface Meant {
 export interface ToldApart {
   /** The entries of each line, the numbers in them as they are read. An unchanged one is itself. */
   lines: PalimtexEvent[][];
-  /**
-   * Of each number that two things had: a number that means only the one that kept it. An entry of
-   * an old file has to use it, as the number alone would mean the nearest one before it.
-   */
-  exact: ReadonlyMap<string, string>;
+  /** Of each number that several things had, which one kept: what the others are read as. */
+  twice: ReadonlyMap<string, readonly string[]>;
 }
 
 const PUBLISHED = 'pdf.build_published';
@@ -103,7 +100,7 @@ export function tellApart(
     return false;
   };
   if (twice.size === 0 && !lines.some((line) => line.some(namesOne))) {
-    return { lines: lines.map((line) => [...line]), exact: new Map() };
+    return { lines: lines.map((line) => [...line]), twice: new Map() };
   }
   return new Twice(lines, files, makers, twice).toldApart();
 }
@@ -133,7 +130,7 @@ class Twice {
   private readonly coded = new Map<string, Thing>();
   /** What a writer had read of the other files, by its entry. */
   private readonly read = new Map<string, Readonly<Record<string, string>>>();
-  private readonly exact = new Map<string, string>();
+  private readonly others = new Map<string, readonly string[]>();
   /** Entries that stand after one that 0.1 added to their file: added too, or written since. */
   private readonly sinceAdded = new Set<string>();
   private places: Map<string, Array<readonly [HistoryFile, number]>> | undefined;
@@ -256,9 +253,12 @@ class Twice {
       for (const [index, thing] of things.entries()) {
         const coded = codedNumber(id, thing.entry, isInUse);
         this.coded.set(coded, thing);
-        if (index === 0) this.exact.set(id, coded);
-        else thing.id = coded;
+        if (index > 0) thing.id = coded;
       }
+      this.others.set(
+        id,
+        things.slice(1).map((thing) => thing.id),
+      );
     }
   }
 
@@ -277,7 +277,7 @@ class Twice {
       return made;
     });
     const lines = this.lines.map((line) => line.map((event) => read.get(event.hash) ?? event));
-    return { lines, exact: this.exact };
+    return { lines, twice: this.others };
   }
 
   /** What an entry means by `id`. */

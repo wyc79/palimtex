@@ -107,9 +107,14 @@ export interface SettingsState {
   /** Chosen when the project was set up. */
   fixed: { gitPolicy: string };
   personal: {
-    authorName: string;
-    /** Shown when the name is empty: the name used instead. */
-    authorFallback: string;
+    /** The name on what the person writes, in every paper; empty until one was set. */
+    displayName: string;
+    /** Used while none is set: the user's name on this computer. */
+    usualName: string;
+    /** Another name chosen for this paper only, as somebody in it has the usual one. */
+    nameHere?: string;
+    /** Somebody in this paper has the name the person has, or just asked for, and a free one. */
+    nameProblem?: { say: string; free: string };
     pdfOpenMode: 'builtin' | 'external';
     autoRefreshProposedPdf: boolean;
     allowShellEscape: boolean;
@@ -152,7 +157,6 @@ export type ArchiveSettingKey =
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';
 export type CheckpointSettingKey = 'automaticAfterDays' | 'automaticKept';
 export type PersonalSettingKey =
-  | 'authorName'
   | 'pdfOpenMode'
   | 'autoRefreshProposedPdf'
   | 'allowShellEscape'
@@ -183,6 +187,8 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.showTidied' }
   | { type: 'settings.notesFolder'; folder: string }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
+  /** The display name; `onlyHere`: in this paper only. */
+  | { type: 'settings.displayName'; name: string; onlyHere?: true }
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.saving'; saving: SettingsSaving }

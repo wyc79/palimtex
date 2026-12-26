@@ -2,6 +2,16 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  NameError,
+  type NameProblem,
+  changeDisplayName,
+  chooseNameHere,
+  describeNameProblem,
+  displayName,
+  nameHere,
+  nameProblemNow,
+  setDisplayName,
+  usualName,
   type ArchiveRetentionSettings,
   type EventActor,
   type ProjectedState,
@@ -62,9 +72,7 @@ import type {
 
 export interface SettingsPanelDeps {
   extensionUri: vscode.Uri;
-  resolveAuthor: () => EventActor;
-  /** The name used when `palimtex.authorName` is empty (the OS username). */
-  authorFallback: () => string;
+  resolveAuthor: (projectRoot?: string) => EventActor;
   /** Documents or the render folder changed: other views should refresh. */
   onProjectChanged?: (projectRoot: string, renderFolder?: string) => void;
   /** A stored file that does not answer for this long ends counting (default: as for builds). */
@@ -184,7 +192,7 @@ function countProblem(projectRoot: string, err: unknown, stallMs: number): strin
 }
 
 /** Everything the page shows but what the archive holds, which it shows only when asked. */
-function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
+function buildState(projectRoot: string): SettingsState {
   const roots = listProjectRoots(projectRoot);
   const { choices } = initialDocumentChoices(scanRootCandidates(projectRoot), roots);
   const primary = roots.find((root) => root.role === 'main')?.path;
@@ -231,14 +239,45 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
     },
     fixed: { gitPolicy: config.gitPolicy },
     personal: {
-      authorName: cfg.get<string>('authorName', ''),
-      authorFallback: deps.authorFallback(),
+      ...nameSettings(projectRoot),
       pdfOpenMode: cfg.get<'builtin' | 'external'>('pdfOpenMode', 'builtin'),
       autoRefreshProposedPdf: cfg.get<boolean>('autoRefreshProposedPdf', false),
       allowShellEscape: cfg.get<boolean>('allowShellEscape', false),
     },
     agent: agentSettings(),
   };
+}
+
+/** The name somebody asked for last and could not have, by project: said until another is set. */
+const refusedNames = new Map<string, NameProblem>();
+
+function nameSettings(
+  projectRoot: string,
+): Pick<SettingsState['personal'], 'displayName' | 'usualName' | 'nameHere' | 'nameProblem'> {
+  const here = nameHere(projectRoot);
+  const problem = refusedNames.get(projectRoot) ?? nameProblemNow(projectRoot);
+  return {
+    displayName: displayName() ?? '',
+    usualName: usualName(),
+    ...(here === usualName() ? {} : { nameHere: here }),
+    ...(problem ? { nameProblem: { say: describeNameProblem(problem), free: problem.free } } : {}),
+  };
+}
+
+/** What was written here before follows the new name; a taken one is told on the page instead. */
+function saveDisplayName(projectRoot: string, name: string, onlyHere: boolean): void {
+  const refused = refusedNames.get(projectRoot);
+  try {
+    refusedNames.delete(projectRoot);
+    if (onlyHere) {
+      chooseNameHere(projectRoot, name);
+      // The one they could not have here is theirs in every other paper.
+      if (refused) setDisplayName(refused.name);
+    } else changeDisplayName(projectRoot, name);
+  } catch (error) {
+    if (!(error instanceof NameError) || !error.problem) throw error;
+    refusedNames.set(projectRoot, error.problem);
+  }
 }
 
 /** The Settings bundle's page: PalimTeX Settings, or the one after tidying (`tidied-page.ts`). */
@@ -348,7 +387,7 @@ export function openSettingsPanel(
     if (closed) return;
     let state: SettingsState;
     try {
-      state = timeStep('Settings page', () => buildState(projectRoot, deps));
+      state = timeStep('Settings page', () => buildState(projectRoot));
     } catch (err) {
       error = errorMessage(err);
       // The row of a page already shown says why, rather than "Counting…" for good.
@@ -469,7 +508,7 @@ export function openSettingsPanel(
         if (
           await connectBibliography(
             projectRoot,
-            deps.resolveAuthor(),
+            deps.resolveAuthor(projectRoot),
             path.join(projectRoot, msg.path),
           )
         ) {
@@ -498,10 +537,10 @@ export function openSettingsPanel(
         updateCheckpointSettings(projectRoot, { [msg.key]: Number(msg.value) });
         return;
       case 'settings.renameCheckpoint':
-        renameCheckpoint(projectRoot, deps.resolveAuthor(), msg.checkpointId, msg.name);
+        renameCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), msg.checkpointId, msg.name);
         return;
       case 'settings.keepCheckpoint':
-        keepCheckpoint(projectRoot, deps.resolveAuthor(), msg.checkpointId);
+        keepCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), msg.checkpointId);
         return;
       case 'settings.deleteCheckpoint': {
         const checkpoint = listCheckpoints(projectRoot).find(
@@ -518,7 +557,7 @@ export function openSettingsPanel(
           'Delete',
         );
         if (answer !== 'Delete') return;
-        deleteCheckpoint(projectRoot, deps.resolveAuthor(), checkpoint.checkpointId);
+        deleteCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), checkpoint.checkpointId);
         archiveChanged();
         notice = `Deleted the checkpoint “${checkpoint.name}”.`;
         return;
@@ -541,7 +580,11 @@ export function openSettingsPanel(
       case 'settings.cleanUpNow': {
         let cancelled = false;
         try {
-          const result = await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings');
+          const result = await cleanUpArchiveNow(
+            projectRoot,
+            deps.resolveAuthor(projectRoot),
+            'settings',
+          );
           cancelled = !result;
           notice = result?.notice;
         } finally {
@@ -552,7 +595,7 @@ export function openSettingsPanel(
         return;
       }
       case 'settings.changeRenderFolder': {
-        const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
+        const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor(projectRoot));
         if (chosen) {
           notice = `Render folder: ${projectRenderDir(projectRoot)}`;
           deps.onProjectChanged?.(projectRoot, chosen);
@@ -564,6 +607,10 @@ export function openSettingsPanel(
         return;
       case 'settings.notesFolder':
         updateNotesDir(projectRoot, msg.folder);
+        return;
+      case 'settings.displayName':
+        saveDisplayName(projectRoot, msg.name, msg.onlyHere === true);
+        deps.onProjectChanged?.(projectRoot);
         return;
       case 'settings.personal': {
         const allowed =

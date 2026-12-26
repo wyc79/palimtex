@@ -1,4 +1,4 @@
-import { changePreview } from './change-marks.js';
+import { changePreview, pinName } from './change-marks.js';
 import type { PdfRect } from '@palimtex/core';
 import type { PdfOverlayPin } from './protocol.js';
 
@@ -45,7 +45,7 @@ const PREVIEW_LENGTH = 120;
 /**
  * A pin's hover preview, so reading needs no click: who wrote it and its first line
  * (`reviewer: Axis labels are too small`), a suggestion's explanation, or a reading
- * highlight; then its id and what clicking does (the card is in the review sidebar). A
+ * highlight; then its name and what clicking does (the card is in the review sidebar). A
  * suggestion's mark in the Proposed PDF says what it changes instead (KF D22).
  */
 export function pinPreview(pin: PdfOverlayPin): string {
@@ -60,12 +60,12 @@ export function pinPreview(pin: PdfOverlayPin): string {
     pin.kind === 'highlight'
       ? 'Reading highlight'
       : pin.kind === 'revision'
-        ? `Suggestion: ${line || pin.id}`
+        ? `Suggestion: ${line || pinName(pin)}`
         : `${pin.author ? `${pin.author}: ` : ''}${line || '(no text)'}`;
   const todo = pin.todo ? ` · To-do: ${pin.todo.label}${pin.todo.done ? ' (done)' : ''}` : '';
   const action =
     pin.kind === 'comment'
       ? 'click to show it in the review sidebar, double-click to edit'
       : 'click to show it in the review sidebar';
-  return `${head}\n${pin.id}${todo} · ${action}`;
+  return `${head}\n${pinName(pin)}${todo} · ${action}`;
 }

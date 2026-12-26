@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
-import { toPosix, watched } from '@palimtex/core';
+import { nameHere, toPosix, watched } from '@palimtex/core';
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
 import type { AgentEngine, ToolPicture } from '../agent/engine.js';
@@ -70,10 +70,7 @@ export function setUpAgent(
   // The extension asks the person, as it does before a first comment.
   const setUp = async (root: string) =>
     (await s.commands.execute<boolean>('palimtex.setUpProject', root)) === true;
-  const personName = () => {
-    const name = s.configuration.value('palimtex.authorName');
-    return (typeof name === 'string' && name.trim()) || os.userInfo().username;
-  };
+  const personName = (): string => nameHere(service.root);
   /**
    * A passage with whether its file has unsaved changes now. Where saving by itself is on, the
    * click on Ask or on Send saves them: that is waited for, so that it is not said of a file that

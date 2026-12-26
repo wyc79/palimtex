@@ -141,6 +141,7 @@ import {
   pickProjectRoots,
   setDocumentPdfHistory,
 } from '../src/root-documents.js';
+import { asShown } from '../src/shown.js';
 
 const tempDirs: string[] = [];
 beforeEach(() => {
@@ -360,7 +361,7 @@ describe('per-document commands (#8, #7)', () => {
     expect(revision.sourceOps[0]).toMatchObject({ relPath: 'tex/supp.tex' });
     expect(revision.sourceOps[0]!.replacement).toContain('\\input{limits}');
     expect(ui.infos).toEqual([
-      `PalimTeX: ${id} adds limits.tex to tex/supp.tex. Accept it to have the file in the paper.`,
+      `PalimTeX: ${asShown(root, id!)} adds limits.tex to tex/supp.tex. Accept it to have the file in the paper.`,
     ]);
     // Asked again, the one that waits: nothing to choose, nothing more to say.
     expect(await addFileToDocument(root, me, file)).toBe(id);

@@ -1443,7 +1443,7 @@ describe('Make Original… on the Proposed PDF', () => {
       'Accept the 1 suggestion in this Proposed PDF of main.tex?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain('Your .tex files change to match it');
-    expect(vscodeState.warningDetails[0]).toContain(`${revisionId}: main.tex`);
+    expect(vscodeState.warningDetails[0]).toContain('tester · 1: main.tex');
     expect(readCurrentState(root).revisions.get(revisionId)?.status).toBe('pending');
     expect(versionStates(panel)).toBeGreaterThan(before);
 
@@ -1464,7 +1464,7 @@ describe('Make Original… on the Proposed PDF', () => {
       status: { buildId: original.buildId, matchesCurrentSource: true },
     });
     expect(vscodeState.infos.at(-1)).toContain(
-      `This PDF is now the Original of main.tex (${original.buildId}); nothing was compiled.`,
+      `This PDF is now the Original of main.tex; nothing was compiled.`,
     );
     expect(mutated).toContain(root);
 

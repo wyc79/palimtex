@@ -280,6 +280,8 @@ export interface ProjectedState {
   mergedFolders: MergedFolderRecord[];
   /** The computers that write in this paper, and what their people are called. */
   computers: HistoryComputer[];
+  /** Numbers that versions before 0.2 gave to several things (`EventLogRead.twice`). */
+  twice?: ReadonlyMap<string, readonly string[]>;
   /** The one this runs on; where the state is read from the project's folder (`readState`). */
   here?: HistoryComputer;
   counters: ProjectedCounters;
@@ -503,8 +505,8 @@ export interface EventLogRead {
   truncatedTail: boolean;
   /** Each file with its entries as they were written, conflict copies too. */
   files: HistoryFile[];
-  /** For a number two things had: one that means only the thing that kept it (`twice.ts`). */
-  exact: ReadonlyMap<string, string>;
+  /** For a number several things had, which one kept: what the others are read as (`twice.ts`). */
+  twice: ReadonlyMap<string, readonly string[]>;
 }
 
 export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
@@ -559,7 +561,7 @@ export function readEvents(root: string): EventLogRead {
 }
 
 /** The history that files make together: each entry once, things with one number told apart. */
-function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'exact'> {
+function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'twice'> {
   const known = new Set<string>();
   const isNew = ({ hash, eventId }: PalimtexEvent) => {
     const key = hash || eventId;
@@ -570,13 +572,13 @@ function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'e
     ...files.filter((file) => !isConflictCopy(file)),
     ...files.filter((file) => isConflictCopy(file)),
   ].map(({ name, entries }) => ({ name, entries: entries.filter(isNew) }));
-  const { lines, exact } = tellApart(
+  const { lines, twice } = tellApart(
     inTurn.map(({ entries }) => entries),
     files,
   );
   const asNamedNow = readAsNamedNow(files);
   const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]!.map(asNamedNow) }));
-  return { events: inOrder(told, exact.size > 0), exact };
+  return { events: inOrder(told, twice.size > 0), twice };
 }
 
 /** Every entry once, as it was written. */
@@ -1467,9 +1469,10 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
 /** The state of the paper in this folder, with which of its computers this one is. */
 export function readState(
   root: string,
-  { events }: Pick<EventLogRead, 'events'> = readEvents(root),
+  { events, twice }: Pick<EventLogRead, 'events'> & Partial<EventLogRead> = readEvents(root),
 ): ProjectedState {
   const state = projectState(events);
+  if (twice?.size) state.twice = twice;
   const here = computerHere(root, state.computers);
   if (here) state.here = here;
   return state;

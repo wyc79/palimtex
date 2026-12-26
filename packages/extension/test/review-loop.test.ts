@@ -105,12 +105,7 @@ describe("a comment's thread on its sidebar card", () => {
     const thread = cardOf(snap(dir), id).thread!;
     expect(thread.map((entry) => [entry.kind, entry.who, entry.summary, entry.text])).toEqual([
       ['reply', 'reviewer', 'replied', 'Say it in percent.'],
-      [
-        'sent',
-        'reviewer',
-        `sent it and a reply to the agent in ${nth(dir, 'SEND-001')}`,
-        undefined,
-      ],
+      ['sent', 'reviewer', 'sent it and a reply to the agent', undefined],
       ['reply', 'review-agent', 'replied', 'It fell by a third.'],
     ]);
     expect(thread.map((entry) => entry.byAgent)).toEqual([false, false, true]);

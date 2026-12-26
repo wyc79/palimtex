@@ -22,6 +22,7 @@ import {
   readPaperNotes,
   removePaperNote,
   savePaperNote,
+  shownNamesNow,
   takeBackFromAgent,
   unansweredComments,
   updatePaperNote,
@@ -31,7 +32,9 @@ import {
 import {
   INSTRUCTIONS_FOR,
   NO_HELPERS,
+  REVIEW_IDS,
   SAME_MODEL,
+  idsAmong,
   type AgentAlways,
   type AgentCalls,
   type AgentConversationDto,
@@ -236,6 +239,7 @@ export class AgentService implements AgentCalls {
       helper: chosenHelper(engine.models, settings.helper),
       conversation: this.chat.toDto(),
       items: this.chat.conversation.items,
+      shown: this.shownIn(this.chat.conversation.items),
       waiting: this.chat.waiting.map(waitingDto),
       running: this.chat.running,
       allowedRuns: this.allowedRuns.read(),
@@ -245,6 +249,13 @@ export class AgentService implements AgentCalls {
       ...(this.chat.status ? { status: this.chat.status } : {}),
       ...(this.signingIn ? { signIn: this.signingIn.dto } : {}),
     };
+  }
+
+  /** What the chat names of the review, as the person reads it; the agent has the numbers. */
+  private shownIn(items: readonly AgentItem[]): Record<string, string> {
+    const named = new Set(JSON.stringify(items).match(idsAmong(...Object.values(REVIEW_IDS))));
+    const names = named.size > 0 ? shownNamesNow(this.root) : undefined;
+    return names ? Object.fromEntries([...named].map((id) => [id, names.of(id)])) : {};
   }
 
   private loadEngine(): Promise<AgentEngine> {

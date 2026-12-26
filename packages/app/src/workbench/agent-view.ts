@@ -42,7 +42,8 @@ import { SessionsPage } from './agent-sessions.js';
 import { SkillsPage } from './agent-skills.js';
 import { h, icon } from './dom.js';
 import { count } from './labels.js';
-import { parseInline, renderInline, renderMarkdown } from './markdown.js';
+import { withShownNames } from '@palimtex/core/browser';
+import { type ShownByNumber, parseInline, renderInline, renderMarkdown } from './markdown.js';
 import type { SidePage } from './side-panel.js';
 
 /** One of the host's agent calls; what went wrong is the caller's to show. */
@@ -628,12 +629,12 @@ export class AgentView implements SidePage {
             this.showItem,
             (button, items) => this.menu(button, items),
           );
-        card.show(item);
+        card.show(item, state.shown);
         asks.set(item.id, card);
         return card.element;
       }
       const last = index === blocks.length - 1 && !state.running;
-      const signature = JSON.stringify([block, last, this.opened.has(block.key)]);
+      const signature = JSON.stringify([block, last, this.opened.has(block.key), state.shown]);
       const before = this.drawn.get(block.key);
       const kept =
         before?.signature === signature
@@ -716,10 +717,19 @@ export class AgentView implements SidePage {
     );
   }
 
+  private get names(): ShownByNumber {
+    return this.state?.shown ?? {};
+  }
+
+  /** A line with what it names of the review as people read it. */
+  private said(text: string): string {
+    return withShownNames(text, this.names);
+  }
+
   private readonly showItem = (id: string): void => {
     this.deps.call('showItem', id).then(
       (found) => {
-        if (!found) this.deps.error(`${id} is not in this paper’s review.`);
+        if (!found) this.deps.error(`${this.said(id)} is not in this paper’s review.`);
       },
       (error: unknown) => this.deps.error(errorText(error)),
     );
@@ -734,7 +744,7 @@ export class AgentView implements SidePage {
       case 'person':
         return h(
           'div',
-          { class: 'agent-person', ...(item.request ? { title: item.request.id } : {}) },
+          { class: 'agent-person' },
           item.passage ? passageBlock(item.passage) : null,
           item.text,
         );
@@ -742,7 +752,7 @@ export class AgentView implements SidePage {
         return h(
           'div',
           { class: 'agent-says' },
-          renderMarkdown(item.text, this.showItem, new Set(item.notInReview)),
+          renderMarkdown(item.text, this.showItem, this.names, new Set(item.notInReview)),
           item.notInReview?.length
             ? h(
                 'p',
@@ -755,14 +765,14 @@ export class AgentView implements SidePage {
         return h(
           'div',
           { class: `agent-step ${item.tool} ${item.state}` },
-          h('span', {}, renderInline(parseInline(item.text), this.showItem)),
-          item.detail ? h('span', { class: 'agent-step-detail' }, item.detail) : null,
+          h('span', {}, renderInline(parseInline(item.text), this.showItem, this.names)),
+          item.detail ? h('span', { class: 'agent-step-detail' }, this.said(item.detail)) : null,
         );
       case 'notice':
         return h(
           'div',
           { class: `agent-notice ${item.tone}` },
-          h('p', {}, item.text),
+          h('p', {}, this.said(item.text)),
           // Only the newest can still be acted on.
           last && item.action
             ? h(
@@ -801,7 +811,7 @@ export class AgentView implements SidePage {
           this.draw();
         },
       },
-      h('span', {}, lookedLine(steps)),
+      h('span', {}, this.said(lookedLine(steps))),
       details ? icon('chevronRight') : null,
     );
     return h(
@@ -816,8 +826,10 @@ export class AgentView implements SidePage {
               h(
                 'div',
                 { class: `agent-looked-step ${step.state}` },
-                step.text,
-                step.detail ? h('span', { class: 'agent-step-detail' }, step.detail) : null,
+                this.said(step.text),
+                step.detail
+                  ? h('span', { class: 'agent-step-detail' }, this.said(step.detail))
+                  : null,
               ),
             ),
           )

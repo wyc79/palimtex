@@ -62,6 +62,7 @@ export type SuggestionContentRenderer = (
 
 function createEquationSuggestionCard(
   revisionId: string,
+  name: string,
   text: string,
   viewMode: ViewMode,
   isConflict: boolean,
@@ -77,11 +78,11 @@ function createEquationSuggestionCard(
     .filter(Boolean)
     .join(' ');
   card.dataset.revisionId = revisionId;
-  card.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  card.title = explanation ? `${name}: ${explanation}` : name;
 
   const head = document.createElement('div');
   head.className = 'palimtex-rev-eq-head';
-  head.textContent = `${viewMode === 'clean_proposed' ? 'Proposed Equation' : 'Suggested Equation'} · ${revisionId}`;
+  head.textContent = `${viewMode === 'clean_proposed' ? 'Proposed Equation' : 'Suggested Equation'} · ${name}`;
 
   const body = document.createElement('div');
   body.className = 'palimtex-rev-eq-body';
@@ -115,6 +116,7 @@ function figureImageOf(text: string): string | undefined {
 /** A proposed figure as a card between blocks: its image (when renderable) and caption. */
 function createFigureSuggestionCard(
   revisionId: string,
+  name: string,
   text: string,
   isConflict: boolean,
   explanation: string,
@@ -124,10 +126,10 @@ function createFigureSuggestionCard(
   card.className = `palimtex-figure-suggestion${isConflict ? ' palimtex-rev-conflict' : ''}`;
   card.dataset.revisionId = revisionId;
   card.contentEditable = 'false';
-  card.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  card.title = explanation ? `${name}: ${explanation}` : name;
   const head = document.createElement('div');
   head.className = 'palimtex-figure-suggestion-head';
-  head.textContent = `Proposed figure · ${revisionId}`;
+  head.textContent = `Proposed figure · ${name}`;
   card.appendChild(head);
   const target = figureImageOf(text);
   const uri = target ? resolveFigureImage?.(target) : undefined;
@@ -155,6 +157,7 @@ function createFigureSuggestionCard(
 
 function createInsertionWidget(
   revisionId: string,
+  name: string,
   text: string,
   className: string,
   viewMode: ViewMode,
@@ -165,6 +168,7 @@ function createInsertionWidget(
   if (isDisplayEquationLatex(text)) {
     return createEquationSuggestionCard(
       revisionId,
+      name,
       text,
       viewMode,
       isConflict,
@@ -175,7 +179,7 @@ function createInsertionWidget(
   const span = document.createElement('span');
   span.className = className;
   span.dataset.revisionId = revisionId;
-  span.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  span.title = explanation ? `${name}: ${explanation}` : name;
   if (renderSuggestionContent) {
     renderSuggestionContent(span, text, false);
   } else {
@@ -292,6 +296,8 @@ export function buildSuggestionDecorations(
   hydratedRevisionIds?: ReadonlySet<string>,
   resolveFigureImage?: (rawTarget: string) => string | undefined,
   corrections?: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  /** What a comment or suggestion is called on screen. */
+  nameOf: (id: string) => string = (id) => id,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -378,7 +384,7 @@ export function buildSuggestionDecorations(
               const badge = document.createElement('span');
               badge.className = 'palimtex-struct-badge';
               badge.dataset.revisionId = rev.revisionId;
-              badge.textContent = `${label} (${rev.revisionId})`;
+              badge.textContent = `${label} (${nameOf(rev.revisionId)})`;
               return badge;
             },
             { side: -1 },
@@ -420,6 +426,7 @@ export function buildSuggestionDecorations(
             () =>
               createFigureSuggestionCard(
                 rev.revisionId,
+                nameOf(rev.revisionId),
                 op.replacement,
                 isConflict,
                 rev.explanation,
@@ -452,6 +459,7 @@ export function buildSuggestionDecorations(
                 () =>
                   createInsertionWidget(
                     rev.revisionId,
+                    nameOf(rev.revisionId),
                     op.replacement,
                     isConflict
                       ? 'palimtex-rev-clean-ins palimtex-rev-conflict'
@@ -471,7 +479,9 @@ export function buildSuggestionDecorations(
               Decoration.inline(mapped.from, mapped.to, {
                 class: isConflict ? 'palimtex-rev-del palimtex-rev-conflict' : 'palimtex-rev-del',
                 'data-revision-id': rev.revisionId,
-                title: rev.explanation ? `${rev.revisionId}: ${rev.explanation}` : rev.revisionId,
+                title: rev.explanation
+                  ? `${nameOf(rev.revisionId)}: ${rev.explanation}`
+                  : nameOf(rev.revisionId),
               }),
             );
           }
@@ -492,6 +502,7 @@ export function buildSuggestionDecorations(
                 () =>
                   createInsertionWidget(
                     rev.revisionId,
+                    nameOf(rev.revisionId),
                     op.replacement,
                     isConflict ? 'palimtex-rev-ins palimtex-rev-conflict' : 'palimtex-rev-ins',
                     viewMode,
@@ -537,6 +548,7 @@ export function buildSuggestionDecorations(
             () =>
               createEquationSuggestionCard(
                 rev.revisionId,
+                nameOf(rev.revisionId),
                 op.replacement,
                 viewMode,
                 isConflict,
@@ -564,8 +576,8 @@ export function buildSuggestionDecorations(
       const isActive = comment.commentId === activeCommentId;
       const isTodo = isTodoComment(comment);
       const title = isTodo
-        ? `${comment.commentId} To-do (${todoTypeLabel(comment.todoType)}): ${comment.body}`
-        : `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`;
+        ? `${nameOf(comment.commentId)}, to-do (${todoTypeLabel(comment.todoType)}): ${comment.body}`
+        : `${nameOf(comment.commentId)}: ${comment.body}`;
       if (!mapped || !mapped.inline || mapped.to <= mapped.from) {
         // A comment on a whole block (a figure, table or equation) outlines that block (#1).
         for (const block of blockRanges) {

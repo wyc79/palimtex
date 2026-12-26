@@ -21,6 +21,17 @@ import { noteNameOnlyHere } from './writer.js';
 export const nameProblem = (root: string, name?: string): NameProblem | undefined =>
   nameProblemIn(root, readEvents(root).files, name);
 
+const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' });
+/** The day of a moment where the reader is, as in a sentence: `24 December`. */
+const dayOf = (at: string): string => DAY.format(new Date(at));
+
+/** What stands in the way of a name, and what to do, for the person whose name it is. */
+export function describeNameProblem({ name, isTaken, lastHere, lastThere }: NameProblem): string {
+  return isTaken
+    ? `“${name}” is already used in this paper from another computer, last on ${dayOf(lastThere)}. Choose the name shown on what you write here.`
+    : `Two computers write as “${name}” in this paper: this one (last on ${dayOf(lastHere!)}) and another (last on ${dayOf(lastThere)}). Choose another name for this one. Nothing that was written is changed.`;
+}
+
 function checked(name: string): string {
   const clean = cleanName(name);
   if (clean) return clean;

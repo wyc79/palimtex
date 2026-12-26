@@ -315,7 +315,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
 
   const checkpointRow = (checkpoint: SettingsState['checkpoints']['list'][number]) => {
     const name = el('input', { type: 'text', value: checkpoint.name });
-    name.setAttribute('aria-label', `Name of ${checkpoint.checkpointId}`);
+    name.setAttribute('aria-label', `Name of the checkpoint ${checkpoint.name}`);
     name.addEventListener('change', () => {
       const next = name.value.trim();
       if (!next || next === checkpoint.name) {
@@ -582,11 +582,20 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const { personal } = state;
     const name = el('input', {
       type: 'text',
-      value: personal.authorName,
-      placeholder: personal.authorFallback,
+      value: personal.displayName,
+      placeholder: personal.usualName,
     });
-    name.addEventListener('change', () =>
-      send({ type: 'settings.personal', key: 'authorName', value: name.value.trim() }),
+    name.addEventListener('change', () => {
+      if (name.value.trim()) send({ type: 'settings.displayName', name: name.value });
+      else name.value = personal.displayName;
+    });
+    const { nameHere: here, nameProblem } = personal;
+    const useFree = el('button', {
+      type: 'button',
+      textContent: `Use “${nameProblem?.free}” in this paper`,
+    });
+    useFree.addEventListener('click', () =>
+      send({ type: 'settings.displayName', name: nameProblem!.free, onlyHere: true }),
     );
     const checkbox = (key: 'autoRefreshProposedPdf' | 'allowShellEscape', checked: boolean) => {
       const box = el('input', { type: 'checkbox', checked });
@@ -603,10 +612,28 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       el('h2', { textContent: 'User Settings' }),
       el('p', { className: 'ptx-hint', textContent: 'Not saved to the project folder.' }),
       field(
-        'Author name',
+        'Display name',
         name,
-        `Shown on your comments and suggestions. Default: ${personal.authorFallback}`,
+        'Shown on what you write, in every paper. What you wrote on this computer before gets it too.',
       ),
+      ...(here
+        ? [
+            el('p', {
+              className: 'ptx-hint',
+              textContent: `In this paper you are “${here}”, as another computer has “${personal.usualName}” in it. A new display name takes its place.`,
+            }),
+          ]
+        : []),
+      ...(nameProblem
+        ? [
+            el(
+              'div',
+              { className: 'ptx-name-problem', role: 'status' },
+              el('p', { textContent: nameProblem.say }),
+              useFree,
+            ),
+          ]
+        : []),
       field(
         'PDF viewer',
         select(

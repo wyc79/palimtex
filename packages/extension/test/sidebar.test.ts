@@ -2,8 +2,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  answerAgentRequest,
+  requestAgent,
   type AnchorCurrent,
   MACHINE_DIR_ENV,
   acceptRevisions,
@@ -26,6 +28,7 @@ import {
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
 } from '@palimtex/core';
+import { nextIdAs01, person, writeAs01, writesWith } from '../../core/test/support/history.js';
 import { pinWords } from '../src/pdf-overlays.js';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
@@ -209,7 +212,7 @@ describe('Unified Review Sidebar snapshot model (T3.5)', () => {
     const afterReopen = buildSidebarSnapshot(dir);
     expect(
       afterReopen.historicalComments.some(
-        (c) => c.commentId === c1.commentId && c.supersededByCommentId === cSup.commentId,
+        (c) => c.commentId === c1.commentId && c.supersededBy === afterReopen.shown[cSup.commentId],
       ),
     ).toBe(true);
     expect(afterReopen.openComments.some((c) => c.commentId === cSup.commentId)).toBe(true);
@@ -1212,10 +1215,9 @@ describe('two computers whose people have one name in a paper', () => {
           .filter((revision) => revision.check)
           .map((revision) => revision.revisionId),
         pins: [...state.comments.values()]
-          .filter((c) => pinWords(c, 'Ann', state.here).mine)
+          .filter((c) => pinWords(c, 'Ann', state).mine)
           .map((c) => c.body),
-        replyPin: pinWords(state.comments.get(mine.commentId)!, 'Ann', state.here).replies![0]!
-          .mine,
+        replyPin: pinWords(state.comments.get(mine.commentId)!, 'Ann', state).replies![0]!.mine,
       };
     };
     expect(seenOn(desk)).toEqual({
@@ -1226,5 +1228,130 @@ describe('two computers whose people have one name in a paper', () => {
       ...{ cards: ['Theirs'], reply: true, decided: true, toSend: [] },
       ...{ pins: ['Theirs'], replyPin: true },
     });
+  });
+});
+
+describe('the sidebar names things as people do, never by their numbers', () => {
+  const NUMBER = /(?<![\w/.-])(?:C|R|REV-|BATCH-|SEND-)(?:-?[a-z0-9]{3,}-)?\d{3,}/;
+  /** Every sentence the cards and pages are sent, without the ids that go beside them. */
+  function sentences(value: unknown, key = ''): string[] {
+    if (typeof value === 'string') return /(Id|Ids|^id|entryId)$/.test(key) ? [] : [value];
+    if (Array.isArray(value)) return value.flatMap((item) => sentences(item, key));
+    if (!value || typeof value !== 'object') return [];
+    return Object.entries(value).flatMap(([name, item]) =>
+      ['shown', 'sections', 'replies', 'sends'].includes(name) ? [] : sentences(item, name),
+    );
+  }
+
+  it('cards, threads, history, conflicts: `Ann · 1`, and an agent’s words with what it names', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-shown-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const claude = { kind: 'agent' as const, name: 'claude' };
+    const relPath = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const words = 'explicit human approval';
+    const from = text.indexOf(words);
+    startRound(dir, ann, {});
+    const { commentId } = createComment(dir, ann, {
+      body: 'Shorter?',
+      anchor: { relPath, from, to: from + words.length },
+    });
+    const { requestId } = requestAgent(dir, ann, { items: [{ commentId }] });
+    const suggest = (by: string) =>
+      proposeRevisions(dir, claude, {
+        revisions: [
+          {
+            commentIds: [commentId],
+            citedHistoryIds: [commentId],
+            sourceOps: [makeOp(text, relPath, from, from + words.length, by, 'replace')],
+            explanation: `As ${commentId} asks.`,
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    const [one, two] = [suggest('approval'), suggest('a yes')];
+    replyComment(dir, claude, commentId, `${one} is the shorter one.`);
+    answerAgentRequest(dir, claude, requestId, `Two for ${commentId}.`);
+    acceptRevisions(dir, ann, [one]);
+    checkRevisionsAgainstDisk(dir);
+
+    const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me: 'Ann', history: true });
+    expect(snapshot.shown).toMatchObject({
+      ...{ [commentId]: 'Ann · 1', [one]: 'claude · 2', [two]: 'claude · 3' },
+      ...{ [requestId]: 'Request 1' },
+    });
+    const [card] = snapshot.openComments;
+    expect(card!.thread!.map(({ who, summary, happened }) => [who, summary, happened])).toEqual([
+      ['Ann', 'sent it to the agent', 'sent it to the agent'],
+      ['claude', 'suggested a change (claude · 2)', 'suggested a change'],
+      ['claude', 'suggested a change (claude · 3)', 'suggested a change'],
+      ['claude', 'replied', 'replied'],
+      ['claude', 'answered it (summary at the top)', 'finished without an answer here'],
+      ['Ann', 'accepted claude · 2', 'accepted the change'],
+    ]);
+    expect(card!.thread![3]!.text).toBe('claude · 2 is the shorter one.');
+    expect(snapshot.changeSummaries[0]!.text).toBe('Two for Ann · 1.');
+    const waiting = snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+    expect(waiting).toMatchObject([
+      {
+        revisionId: two,
+        cited: ['Ann · 1'],
+        conflictReasons: [expect.stringContaining('(claude · 2) changed the same text')],
+      },
+    ]);
+    expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
+  });
+
+  it('what 0.1 left open is said on both, in words, and decides nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-doubt-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n');
+    initProject(dir);
+    const [ann, ben] = [person('Ann'), person('Ben')];
+    const by01 = (root: string) =>
+      writesWith((at, actor, work) => writeAs01(at, actor, work, 'per-user'), nextIdAs01).bind(
+        undefined,
+        root,
+      );
+    const other = `${dir}-other`;
+    tempDirs.push(other);
+    by01(dir)(0, ann).comment('before');
+    fs.cpSync(dir, other, { recursive: true });
+    // On two git branches, one number each; an accept and a reply that can be of either.
+    for (const [root, minute] of [
+      [dir, 1],
+      [other, 2],
+    ] as const) {
+      const write = by01(root)(minute, ann);
+      write.suggestion([write.comment(`on ${minute}`)], `change ${minute}`);
+    }
+    by01(other)(5, ben).accept('REV-ann-001');
+    by01(other)(6, ben).reply('C-ann-002', 'which?');
+    vi.useRealTimers();
+    const file = (root: string, name: string) =>
+      path.join(root, 'palimtex', 'history', 'users', `human-${name}.jsonl`);
+    const common = fs.readFileSync(file(dir, 'ann'), 'utf8').split('\n')[0]!.length + 1;
+    fs.appendFileSync(file(dir, 'ann'), fs.readFileSync(file(other, 'ann'), 'utf8').slice(common));
+    fs.copyFileSync(file(other, 'ben'), file(dir, 'ben'));
+
+    const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me: 'Ann' });
+    const suggestions = snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+    expect(suggestions).toHaveLength(2);
+    for (const { revisionId, status, doubts } of suggestions) {
+      const [another] = suggestions.filter((each) => each.revisionId !== revisionId);
+      expect(status).toBe('pending');
+      expect(doubts).toEqual([
+        `Ben accepted this suggestion or ${snapshot.shown[another!.revisionId]}. They had the same number, and nothing says which one was meant, so nothing was changed.`,
+      ]);
+    }
+    const doubtful = snapshot.openComments.filter((c) => c.body !== 'before');
+    expect(doubtful.flatMap((c) => c.thread!.filter((e) => e.kind === 'unplaced'))).toHaveLength(2);
+    const replies = doubtful.flatMap((c) => c.thread!.filter((e) => e.kind === 'reply'));
+    expect(replies.map(({ text, doubt }) => [text, doubt])).toEqual([
+      ['which?', expect.stringMatching(/^On this comment or Ann · 2.*nothing says which/)],
+    ]);
+    expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
   });
 });

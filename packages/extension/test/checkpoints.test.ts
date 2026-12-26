@@ -39,6 +39,7 @@ vi.mock('node:fs', async (importOriginal) => {
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
 
 import { CheckpointService } from '../src/checkpoints.js';
+import { asShown } from '../src/shown.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -229,7 +230,7 @@ describe('PalimTeX: Add Checkpoint… (decision 5)', () => {
     ]);
     expect(runs).toHaveLength(2);
     expect(vscodeState.infos[0]).toBe(
-      `PalimTeX saved the checkpoint “Sent to co-authors” (${nth(dir, 'CKP-001')}): the text and figures of src/article.tex and src/supplement.tex. Their PDFs are being built.`,
+      `PalimTeX saved the checkpoint “Sent to co-authors”: the text and figures of src/article.tex and src/supplement.tex. Their PDFs are being built.`,
     );
     // Every project file was read without blocking the extension host (KF D4).
     expect(projectFilesReadSync(dir, readsBefore)).toEqual([]);
@@ -273,7 +274,7 @@ describe('Save as checkpoint from History (decision 3)', () => {
     expect(readCurrentState(dir).pdfBuilds.get(build.buildId!)!.pinned).toBe(true);
     expect(runs).toEqual([]);
     expect(vscodeState.infos.at(-1)).toBe(
-      `PalimTeX saved ${build.buildId} as the checkpoint “As built on Monday” and pinned it.`,
+      `PalimTeX saved ${asShown(dir, build.buildId!)} as the checkpoint “As built on Monday” and pinned it.`,
     );
   });
 });

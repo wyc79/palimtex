@@ -272,7 +272,7 @@
           button(revisionCard('REV-002'), 'Edit').click();
           await wait(30);
           let box = amendIn(revisionCard('REV-002'));
-          check(box?.textContent.includes('Amend REV-002'), 'no Edit box');
+          check(box?.textContent.includes('Amend helper-agent · 2'), 'no Edit box');
           const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
           check(rich?.textContent.includes('a '), 'text not in a rich editor');
           check(rich.querySelector('.katex'), 'math not typeset in the editor');
@@ -393,7 +393,7 @@
           check(card.classList.contains('ptx-sb-flash'), 'card not flashing');
           check(inView(card), 'card not scrolled into view');
           const box = amendIn(card);
-          check(box?.textContent.includes('Amend REV-004'), 'Edit box not opened');
+          check(box?.textContent.includes('Amend author · 4'), 'Edit box not opened');
           check(box.contains(document.activeElement), 'Edit box not focused');
           button(box, 'Cancel').click();
           await wait(20);

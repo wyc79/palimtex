@@ -1,4 +1,10 @@
-import type { BatchConflict } from '@palimtex/core';
+import {
+  type BatchConflict,
+  type Comment,
+  ShownNames,
+  type ThreadEntry,
+  createInitialState,
+} from '@palimtex/core';
 import { describe, expect, it } from 'vitest';
 import {
   type CalmItem,
@@ -19,6 +25,7 @@ import type {
   SidebarRevisionItem,
   SidebarThreadEntry,
 } from '../src/sidebar/protocol.js';
+import { sidebarThread } from '../src/sidebar/threads.js';
 
 const comment = (
   commentId: string,
@@ -53,7 +60,7 @@ const revision = (
   status: 'pending',
   explanation: 'Shorter.',
   commentIds: [],
-  citedHistoryIds: [],
+  cited: [],
   verificationFindings: [],
   diffPreview: '',
   changes: [],
@@ -74,6 +81,7 @@ const entry = (
   name: 'alice',
   byAgent: false,
   summary: 'did something',
+  happened: over.summary ?? 'did something',
   ...over,
 });
 
@@ -211,7 +219,7 @@ describe('the calm review list (KF D58)', () => {
       batchId: 'BATCH-001',
       name: 'Wording',
       origin: 'agent_structured' as const,
-      provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+      by: 'claude',
       status: 'pending',
       revisions,
     });
@@ -247,7 +255,7 @@ describe('the calm review list (KF D58)', () => {
       batchId: 'BATCH-001',
       name: 'Wording',
       origin: 'agent_structured' as const,
-      provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+      by: 'claude',
       status: 'pending',
       revisions: [revision('REV-001'), revision('REV-002')],
     };
@@ -434,22 +442,41 @@ describe('KF-D88 "if I replied to an agent’s reply, it should move to the top 
 
 describe('KF-D91 "What is a dial, not a keypad, under the waiting for you section? Do not have these" (things whose meaning is not clear)', () => {
   it('v1: a line about what happened says it in words, without the records’ numbers', () => {
-    const says = (kind: SidebarThreadEntry['kind'], summary: string) =>
-      whatHappened(entry(kind, '1', { summary }));
-    expect(says('sent', 'sent it to the agent in SEND-004')).toBe('sent it to the agent');
-    expect(says('sent', 'sent it and 2 replies to the agent in SEND-012')).toBe(
+    const at = '2026-12-01T00:00:00Z';
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const said: ThreadEntry[] = [
+      { kind: 'sent', entryId: '1', at, actor: ann, requestId: 'SEND-004' },
+      { kind: 'sent', entryId: '2', at, actor: ann, requestId: 'SEND-012' },
+      { kind: 'sent', entryId: '3', at, actor: ann, requestId: 'SEND-012', replyId: 'a' },
+      { kind: 'sent', entryId: '4', at, actor: ann, requestId: 'SEND-012', replyId: 'b' },
+      ...(['accepted', 'rejected', 'closed'] as const).map((decision, n) => ({
+        ...{ kind: 'decided' as const, entryId: `d${n}`, at, actor: ann },
+        ...{ revisionId: 'REV-k7qm-003', decision },
+      })),
+      {
+        ...{ kind: 'proposed', entryId: 'p', at, actor: ann, revisionId: 'REV-k7qm-001' },
+        ...{ batchId: 'BATCH-k7qm-001', explanation: '', changes: [], status: 'pending' },
+      },
+      { kind: 'answered', entryId: 'n', at, actor: ann, requestId: 'SEND-004', note: 'Done.' },
+      { kind: 'status', entryId: 's', at, actor: ann, status: 'reopened' },
+    ];
+    const state = createInitialState();
+    const thread = sidebarThread(
+      { commentId: 'C-k7qm-001', status: 'open' } as Comment,
+      said,
+      state,
+      new ShownNames(state),
+    );
+    expect(thread.map(whatHappened)).toEqual([
+      'sent it to the agent',
       'sent it and 2 replies to the agent',
-    );
-    expect(says('decided', 'accepted REV-003')).toBe('accepted the change');
-    expect(says('decided', 'rejected REV-003')).toBe('rejected the change');
-    expect(says('decided', 'closed as already in the text REV-003')).toBe(
+      'accepted the change',
+      'rejected the change',
       'closed the change: already in the text',
-    );
-    expect(says('proposed', 'proposed REV-001 in BATCH-001 (Wording)')).toBe('suggested a change');
-    expect(says('answered', 'answered SEND-004 (summary at the top)')).toBe(
+      'suggested a change',
       'finished without an answer here',
-    );
-    expect(says('status', 'reopened it')).toBe('reopened it');
+      'reopened it',
+    ]);
   });
 
   it('v2: a place is the file and line, or the PDF and page, with the document only among several', () => {
@@ -474,7 +501,7 @@ describe('KF-D92 "it can be condensed to 2 lines, including the title… there�
     entry('sent', id, {
       at: at(minute),
       sends,
-      summary: 'sent it to the agent in SEND-001',
+      summary: 'sent it to the agent',
       ...over,
     });
   const agent = { who: 'claude', name: 'claude', byAgent: true };

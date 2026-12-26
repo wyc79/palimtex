@@ -36,6 +36,7 @@ const PASSAGE: AgentPassage = {
 describe('a passage in the message box', () => {
   const state = (more: Partial<AgentStateDto> = {}): AgentStateDto => ({
     sendTo: 'chat',
+    shown: {},
     rounds: 'continue',
     accounts: [],
     signInWays: [],
@@ -77,7 +78,8 @@ describe('a passage in the message box', () => {
     const view = new AgentView({
       call: ((...args: unknown[]) => {
         calls.push(args);
-        return Promise.resolve(undefined);
+        // Everything asked for is in the paper.
+        return Promise.resolve(args[0] === 'showItem' ? true : undefined);
       }) as never,
       popupMenu: () => Promise.resolve(undefined),
       pick: nothing,
@@ -119,6 +121,41 @@ describe('a passage in the message box', () => {
     expect(part('agent-passage-words').textContent).toBe('Twelve kettles boiled in 3 minutes.');
     expect(part('agent-passage-line').textContent).toBe('sections/introduction.tex, line 4');
     expect(FakeElement.focused).toBe(part('agent-input'));
+  });
+
+  it('the chat names comments and suggestions as Review does; a press shows them by their numbers', () => {
+    const at = '2026-12-25T09:00:00.000Z';
+    const [comment, change, request] = ['C-k7qm-012', 'REV-k7qm-013', 'SEND-k7qm-002'];
+    const { body, calls } = agentTab(
+      state({
+        items: [
+          {
+            ...{ id: 'a', at, kind: 'step', tool: 'read_request', state: 'done' },
+            text: `Read ${request}`,
+          },
+          {
+            ...{ id: 'b', at, kind: 'step', tool: 'suggest_edits', state: 'done', notable: true },
+            ...{ text: `Suggested 1 edit: ${change}`, detail: `For ${comment}.` },
+          },
+          {
+            id: 'c',
+            at,
+            kind: 'agent',
+            text: `**${change}** answers ${comment}. C-k7qm-099 does not.`,
+          },
+        ],
+        shown: { [comment]: 'Ann · 12', [change]: 'PalimTeX agent · 13', [request]: 'Request 2' },
+      }),
+    );
+    const words = body.textContent;
+    expect(words).toContain('Read Request 2');
+    expect(words).toContain('Suggested 1 edit: PalimTeX agent · 13');
+    expect(words).toContain('For Ann · 12.');
+    expect(words).toContain('PalimTeX agent · 13 answers Ann · 12.');
+    expect(words).not.toMatch(new RegExp([comment, change, request].join('|')));
+    const links = [...body.querySelectorAll('.item-link')];
+    links.find((link) => link.textContent === 'Ann · 12')!.click();
+    expect(calls).toContainEqual(['showItem', comment]);
   });
 
   it('has the cursor also when the tab is opened for the first time', () => {

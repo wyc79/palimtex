@@ -7,6 +7,7 @@ import {
   listed,
   meaningsOf,
   readCurrentState,
+  whySeveral,
 } from '@palimtex/core';
 
 /**
@@ -119,7 +120,7 @@ export class GivenNumbers {
     throw new ReviewError(
       'AMBIGUOUS_NUMBER',
       [
-        `${given} can mean ${count} things since a PalimTeX folder was merged into this project: ${named(meanings)}.`,
+        `${given} can mean ${count} things ${whySeveral(this.state!, given)}: ${named(meanings)}.`,
         ...others.map(([other, what]) => `${other} can mean ${named(what)}.`),
         'Nothing was done: say which.',
       ].join(' '),

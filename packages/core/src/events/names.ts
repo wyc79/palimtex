@@ -28,11 +28,15 @@ export interface HistoryComputer {
   names: string[];
   /** How that is read and shown: with the computer's key where another one has the name too. */
   shown?: string;
+  /** The agents that wrote there, by name. */
+  agents: string[];
   /** When a person last wrote there; else anybody. */
   lastAt: string;
 }
 
 export const MAX_NAME_LENGTH = 60;
+/** After a name in what a version before 0.2 wrote, when nothing says whose of two it is. */
+const WITH_EARLIER_VERSION = ' (with an earlier version)';
 
 /** The name as it is shown and stored; undefined for one that nobody could read. */
 export function cleanName(name: string): string | undefined {
@@ -54,17 +58,19 @@ const byStep = (a: PalimtexEvent, b: PalimtexEvent): number =>
  * by its number, or when one says that it goes on with the other.
  */
 export function computersOf(entries: Iterable<PalimtexEvent>): HistoryComputer[] {
-  const streams = new Map<string, { lastAt: string; personAt: string }>();
+  const streams = new Map<string, { lastAt: string; personAt: string; agents: Set<string> }>();
   const said: PalimtexEvent[] = [];
   for (const entry of entries) {
     const { streamId = '' } = entry;
     let stream = streams.get(streamId);
     if (!stream) {
       if (!codeOfStream(streamId)) continue;
-      streams.set(streamId, (stream = { lastAt: '', personAt: '' }));
+      streams.set(streamId, (stream = { lastAt: '', personAt: '', agents: new Set() }));
     }
     if (entry.at > stream.lastAt) stream.lastAt = entry.at;
-    if (entry.actor.kind === 'human' && entry.at > stream.personAt) stream.personAt = entry.at;
+    const { kind, name } = entry.actor;
+    if (kind === 'human' && entry.at > stream.personAt) stream.personAt = entry.at;
+    else if (kind === 'agent') stream.agents.add(name);
     if (entry.type === 'writer.started' || entry.type === 'writer.named') said.push(entry);
   }
   said.sort(byStep);
@@ -100,15 +106,16 @@ export function computersOf(entries: Iterable<PalimtexEvent>): HistoryComputer[]
   const inTurn = [...streams].sort(
     ([a], [b]) => (startedAt.get(a) ?? -1) - (startedAt.get(b) ?? -1) || a.localeCompare(b),
   );
-  for (const [streamId, { lastAt, personAt }] of inTurn) {
+  for (const [streamId, { lastAt, personAt, agents }] of inTurn) {
     const code = codeOfStream(streamId)!;
     const group = groupOf(code);
     const computer = found.get(group) ?? {
-      ...{ key: code, codes: [], names: [], lastAt: '', personAt: '' },
+      ...{ key: code, codes: [], names: [], agents: [], lastAt: '', personAt: '' },
     };
     found.set(group, computer);
     computer.codes.push(code);
     computer.number ??= numberOf.get(code);
+    computer.agents = [...new Set([...computer.agents, ...agents])];
     if (lastAt > computer.lastAt) computer.lastAt = lastAt;
     if (personAt > computer.personAt) computer.personAt = personAt;
   }
@@ -119,8 +126,8 @@ export function computersOf(entries: Iterable<PalimtexEvent>): HistoryComputer[]
       if (typeof name === 'string' && names.at(-1) !== name) names.push(name);
     }
   }
-  const computers = [...found.values()].map(({ key, number, codes, names, lastAt, personAt }) => ({
-    ...{ key, ...(number ? { number } : {}), codes, names, lastAt: personAt || lastAt },
+  const computers = [...found.values()].map(({ number, personAt, lastAt, ...computer }) => ({
+    ...{ ...computer, ...(number ? { number } : {}), lastAt: personAt || lastAt },
   }));
   return computers.map((computer) => {
     const name = computer.names.at(-1);
@@ -206,7 +213,9 @@ function markedAs(
  * says of which it is: `Ann (k7qm)`.
  *
  * A file of a version before 0.2 does not say which computer wrote it. A name in it is a
- * computer's when that is the name the computer began with here and no other has had it.
+ * computer's when that is the name the computer began with here and no other has had it. Where one
+ * had it that is not that, the name says that it was written with an earlier version: it could be
+ * theirs or not.
  */
 export function readAsNamedNow(
   files: readonly HistoryFile[],
@@ -235,13 +244,20 @@ export function readAsNamedNow(
     return (name: string): string => {
       const found = known.get(name);
       if (found !== undefined) return found;
-      const whose = own ? (own.names.includes(name) ? own : undefined) : older.get(name);
-      const is = whose?.shown ?? (own ? told(name, own, computers) : name);
+      const is = own
+        ? own.names.includes(name)
+          ? own.shown!
+          : told(name, own, computers)
+        : (older.get(name)?.shown ??
+          (hadByAny.has(name) ? `${name}${WITH_EARLIER_VERSION}` : name));
       known.set(name, is);
       return is;
     };
   };
-  const isRenamed = computers.some(({ names, shown }) => names.length > 1 || names[0] !== shown);
+  const hadByAny = new Set(computers.flatMap(({ names }) => names));
+  const isRenamed =
+    computers.some(({ names, shown }) => names.length > 1 || names[0] !== shown) ||
+    [...hadByAny].some((name) => !older.has(name));
 
   return (entry) => {
     const { actor } = entry;
@@ -277,6 +293,25 @@ export function withoutComputer<T>(value: T): T {
 /** A record without who its people are: what they are called is read as it is now. */
 export const withoutNames = (value: unknown): unknown =>
   withoutComputer(withPeople(value, () => ''));
+
+/**
+ * The records of a paper with the names alone, as they are stored: what tells one from another
+ * is worked out on reading, and is of the paper it was read in.
+ */
+export function withNamesAlone(
+  computers: readonly HistoryComputer[],
+): (record: PalimtexEvent) => PalimtexEvent {
+  const apart = [...computers.map(({ key }) => ` (${key})`), WITH_EARLIER_VERSION];
+  const alone = (name: string) => {
+    const end = apart.find((each) => name.endsWith(each));
+    return end ? name.slice(0, -end.length) : name;
+  };
+  return (event) => ({
+    ...event,
+    actor: withPeople(event.actor, alone) as EventActor,
+    payload: withPeople(event.payload, alone) as PalimtexEvent['payload'],
+  });
+}
 
 /** The computer this runs on, among those of a paper; undefined when it wrote nothing here. */
 export function computerHere(
@@ -334,9 +369,11 @@ function userOfComputer(): string {
   }
 }
 
+/** What the person on this computer is called where nothing else was chosen. */
+export const usualName = (): string => displayName() ?? userOfComputer();
+
 /** The name a person on this computer writes under in this paper. */
-export const nameHere = (root: string): string =>
-  nameOnlyHere(root) ?? displayName() ?? userOfComputer();
+export const nameHere = (root: string): string => nameOnlyHere(root) ?? usualName();
 
 /** Another computer of this paper has the name. */
 export interface NameProblem {
@@ -411,16 +448,23 @@ export function namedBefore(
 
 /**
  * Whether somebody in this paper is the person who writes as `name` on this computer. Two
- * computers can have one name, so the file decides; where it does not say, the name does.
+ * computers can have one name, so the file decides. Where it does not say, as in one of a version
+ * before 0.2, only a name that this computer is about to begin with, and that no other has had.
+ * Without a state (a PDF's own notes) there is only the name.
  */
 export function isPersonHere(
-  here: HistoryComputer | undefined,
+  state: { computers: readonly HistoryComputer[]; here?: HistoryComputer } | undefined,
   person: Pick<EventActor, 'kind' | 'name' | 'fromComputer'>,
   name: string,
 ): boolean {
   if (person.kind !== 'human') return false;
-  if (!person.fromComputer) return person.name === name;
-  return person.fromComputer === here?.key && (person.name === name || person.name === here.shown);
+  const { computers = [], here } = state ?? {};
+  if (person.fromComputer)
+    return (
+      person.fromComputer === here?.key && (person.name === name || person.name === here.shown)
+    );
+  if (person.name !== name || here?.names.length) return false;
+  return computers.every(({ names }) => !names.includes(name));
 }
 
 /** The name that what the person here wrote is read with, where they write as `name` now. */

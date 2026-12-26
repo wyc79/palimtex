@@ -66,6 +66,8 @@ export function notesToOverlays(notes: readonly NativePdfNote[], me?: string): P
     .filter((note) => note.rects.length > 0 && !note.resolved)
     .map((note) => ({
       id: note.id,
+      // The PDF's own number for it means nothing to anybody.
+      shown: note.author ?? 'Note',
       kind:
         note.kind === 'highlight' && !note.contents && !note.todo
           ? ('highlight' as const)

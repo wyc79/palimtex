@@ -359,7 +359,8 @@
         "palimtex.authorName": {
           "type": "string",
           "default": "",
-          "description": "Your collaborator name for comments, revisions, and per-user history files. Leave empty to use your OS username."
+          "description": "Not used any more. Your name is Display name in PalimTeX Settings; what was here was taken over.",
+          "deprecationMessage": "Your name is Display name in PalimTeX Settings now."
         },
         "palimtex.renderOutputDir": {
           "type": "string",

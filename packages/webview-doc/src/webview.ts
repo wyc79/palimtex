@@ -37,6 +37,7 @@ import {
   textChanges,
   tokenizeInline,
   typedChange,
+  withShownNames,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
 import {
@@ -1298,6 +1299,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentViewMode: ViewMode = 'redline';
   let currentProj: ProjectionResult = projectLatexToDoc('');
   let currentComments: Comment[] = [];
+  /** What things are called on screen, as the host says; one stored just now it has not yet. */
+  let currentShown: Record<string, string> = {};
+  const nameOf = (id: string): string => currentShown[id] ?? 'New suggestion';
   let currentRevisions: Revision[] = [];
   /** The person's words under the agent's corrections, struck in amber (KF D118). */
   let currentCorrections: Record<string, Record<string, string>> = {};
@@ -2189,7 +2193,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           parameterPicker.open(
             {
               kind: 'citation',
-              title: `Edit Pending Citation (${targetRev.revisionId})`,
+              title: `Edit Pending Citation (${nameOf(targetRev.revisionId)})`,
               command: parsed.command,
               starred: parsed.starred,
               keys: parsed.keys,
@@ -2215,7 +2219,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           parameterPicker.open(
             {
               kind: 'reference',
-              title: `Edit Pending Reference (${targetRev.revisionId})`,
+              title: `Edit Pending Reference (${nameOf(targetRev.revisionId)})`,
               command: parsed.command,
               target: parsed.target,
               rawLatex: raw,
@@ -2405,6 +2409,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             idsInText(),
             resolveFigureImage,
             currentCorrections,
+            nameOf,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -2423,6 +2428,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               idsInText(),
               resolveFigureImage,
               currentCorrections,
+              nameOf,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -2475,8 +2481,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const suggested = new SuggestedText();
+  /** To draw, each with what its reason names as people read it. */
   const shownRevisions = () =>
-    currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions;
+    (currentMode === 'suggesting' ? suggested.toDraw() : currentRevisions).map((revision) => ({
+      ...revision,
+      explanation: withShownNames(revision.explanation, currentShown),
+    }));
   const idsInText = (): ReadonlySet<string> =>
     currentMode === 'suggesting' ? suggested.inText : new Set();
   /** Edits suggested from here beside the text (a citation picked), until the host has them. */
@@ -3533,6 +3543,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentMode = readOnly === null ? msg.mode : 'reviewing';
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
+        currentShown = msg.shown;
         currentRevisions = syncTracker.overlay(msg.revisions);
         currentCorrections = msg.corrections ?? {};
         setImageMaps(msg.imageUris ?? {}, msg.pendingImageUris ?? {});
@@ -3588,6 +3599,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       } else if (msg.type === 'state.update') {
         currentComments = msg.comments;
+        currentShown = msg.shown;
         // A state older than a sync reply already in keeps that reply's suggestions (D9).
         currentRevisions = syncTracker.overlay(msg.revisions);
         currentCorrections = msg.corrections ?? {};
@@ -3651,7 +3663,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'asset.picked') {
         figCustomPath.value = msg.assetOp.targetRelPath;
       } else if (msg.type === 'external.conflict') {
-        conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.join(', ')})`;
+        conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.map(nameOf).join(', ')})`;
         conflictBanner.style.display = 'flex';
       } else if (msg.type === 'pdf.rendered') {
         renderPdfBtn.disabled = false;

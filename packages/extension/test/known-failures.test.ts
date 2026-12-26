@@ -64,6 +64,7 @@ import {
   localTimeLabel,
 } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
+import { asShown } from '../src/shown.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { describeChanges, projectFiles } from '../src/project-updates.js';
 import { calmNotice } from '../src/sidebar/calm-list.js';
@@ -2458,7 +2459,13 @@ describe('KF-D22 "the agent changed the paper, and PDF View did not show what it
       kind: 'replace',
       inserted: 'cut the slowest station by a fifth',
       deleted: SENTENCE,
-      answers: [{ commentId: batch.commentId, author: HUMAN.name, body: `About: ${SENTENCE}` }],
+      answers: [
+        {
+          commentId: batch.commentId,
+          shown: `${HUMAN.name} · ${Number(batch.commentId.slice(-3))}`,
+          body: `About: ${SENTENCE}`,
+        },
+      ],
     });
   }, 120_000);
 
@@ -2833,7 +2840,7 @@ describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)
     const batchId = readCurrentState(dir).revisions.get(applied!)!.batchId;
     await sidebar.send({ type: 'batch.accept', batchId });
     expect(vscodeState.infos).toContain(
-      `PalimTeX: ${applied} is already in the file and was not accepted: close it on its card.`,
+      `PalimTeX: ${asShown(dir, applied!)} is already in the file and was not accepted: close it on its card.`,
     );
   });
 });
@@ -3445,7 +3452,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     expect(card(dir, c1).thread!.at(-1)).toMatchObject({
       kind: 'sent',
       who: 'reviewer',
-      summary: `sent a reply to the agent in ${nth(dir, 'SEND-001')}`,
+      summary: 'sent a reply to the agent',
     });
     expect(card(dir, c1)).toMatchObject({
       sendState: 'waiting',
@@ -3457,7 +3464,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     const thread = card(dir, c1).thread!;
     expect(thread.slice(-2).map((entry) => [entry.who, entry.byAgent, entry.summary])).toEqual([
       ['review-agent', true, 'replied'],
-      ['review-agent', true, `answered ${nth(dir, 'SEND-001')} (summary at the top)`],
+      ['review-agent', true, 'answered it (summary at the top)'],
     ]);
     // Its note is the summary at the top of the list, not in each thread (KF D52).
     expect(thread.at(-1)!.text).toBeUndefined();
@@ -3687,7 +3694,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({ type: 'agent.answer', commentId: id, entryId: seen });
       expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
-        message: `${id} has changed since you looked. Read what is there now, then decide.`,
+        message: `${asShown(dir, id)} has changed since you looked. Read what is there now, then decide.`,
       });
       expect(readCurrentState(dir).agentRequests.size).toBe(1);
       expect(vscodeState.terminals).toEqual([]);
@@ -4172,7 +4179,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       kind: 'proposed',
       who: 'review-agent',
       byAgent: true,
-      summary: `proposed ${revisionId} in ${nth(dir, 'BATCH-001')} (Numbers)`,
+      summary: `suggested a change (${asShown(dir, revisionId)}) in “Numbers”`,
       text: 'Give the number',
       changes: [
         { relPath: FINDINGS, removed: FROM, inserted: 'cut the slowest station by a third' },
@@ -4187,7 +4194,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
     expect(after.thread!.at(-1)).toMatchObject({
       kind: 'decided',
       who: 'reviewer',
-      summary: `accepted ${revisionId}`,
+      summary: `accepted ${asShown(dir, revisionId)}`,
       canResolve: true,
     });
     expect(after.thread!.find((entry) => entry.kind === 'proposed')).toMatchObject({
@@ -4211,7 +4218,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
     expect(c.status).toBe('open');
     expect(c.thread!.at(-1)).toMatchObject({
       kind: 'decided',
-      summary: `rejected ${revisionId}`,
+      summary: `rejected ${asShown(dir, revisionId)}`,
       text: 'Keep the original',
     });
     expect(c.thread!.some((entry) => entry.canResolve)).toBe(false);
@@ -4232,7 +4239,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       const c = cardOf(dir, commentId);
       expect(c.status).toBe('addressed');
       expect(c.thread!.at(-1)).toMatchObject({
-        summary: `closed as already in the text ${revisionId}`,
+        summary: `closed ${asShown(dir, revisionId)}: already in the text`,
         canResolve: true,
       });
     });
@@ -4246,7 +4253,7 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       kind: 'decided',
       who: 'review-agent on behalf of reviewer: "accept it"',
       name: 'review-agent',
-      summary: `accepted ${revisionId}`,
+      summary: `accepted ${asShown(dir, revisionId)}`,
       canResolve: true,
     });
   });
@@ -4348,13 +4355,13 @@ describe('KF-D49 "if you edit the comment, it will show a nested added comment �
   it('v4: edited after it was sent, the thread still says it was sent and has no entry for the edit', async () => {
     const dir = project();
     const id = commentOn(dir, 'Error rates by shift', 'Which shift?');
-    const { requestId } = requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+    requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
     const sidebar = openSidebar(dir, HUMAN);
     await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Which shift, exactly?' });
     const card = cardOf(dir, id);
     expect(card.body).toBe('Which shift, exactly?');
     expect(card.thread!.map((entry) => entry.kind)).toEqual(['sent']);
-    expect(card.thread![0]!.summary).toBe(`sent it to the agent in ${requestId}`);
+    expect(card.thread![0]!.summary).toBe('sent it to the agent');
   });
 });
 
@@ -4454,7 +4461,7 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
         requestId,
         at: readCurrentState(dir).agentRequests.get(requestId)!.answeredAt,
         who: 'review-agent',
-        text: SUMMARY,
+        text: asShown(dir, SUMMARY),
         commentIds: ids,
       },
     ]);
@@ -4465,7 +4472,7 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
       const last = s.openComments.find((c) => c.commentId === id)!.thread!.at(-1)!;
       expect(last).toMatchObject({
         kind: 'answered',
-        summary: `answered ${requestId} (summary at the top)`,
+        summary: 'answered it (summary at the top)',
       });
       expect(last.text).toBeUndefined();
     }
@@ -4490,11 +4497,11 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
 
   it('v2: a request finished without a note has no summary, and its threads say only that it was answered', () => {
     const dir = project();
-    const { ids, requestId } = answeredRound(dir);
+    const { ids } = answeredRound(dir);
     const s = snapshot(dir);
     expect(s.changeSummaries).toEqual([]);
     expect(s.openComments.find((c) => c.commentId === ids[0])!.thread!.at(-1)).toMatchObject({
-      summary: `answered ${requestId}`,
+      summary: 'answered it',
     });
   });
 
@@ -4504,7 +4511,7 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
     for (const id of ids) resolveComment(dir, HUMAN, id);
     const s = snapshot(dir);
     expect(s.openComments).toEqual([]);
-    expect(s.changeSummaries.map((x) => x.text)).toEqual([SUMMARY]);
+    expect(s.changeSummaries.map((x) => x.text)).toEqual([asShown(dir, SUMMARY)]);
   });
 });
 
@@ -4559,7 +4566,7 @@ describe('KF-D53 "is it possible to send to the current repo\'s currently opened
     expect(chats).toEqual([newChat(agentRequestPrompt(nth(dir, 'SEND-001')))]);
     expect(vscodeState.terminals).toEqual([]);
     expect(vscodeState.infos.at(-1)).toBe(
-      `PalimTeX: sent 1 item as ${nth(dir, 'SEND-001')} to a new Claude Code chat. Press Enter there to send it to the agent.`,
+      `PalimTeX: sent 1 item to a new Claude Code chat. Press Enter there to send it to the agent.`,
     );
   });
 
@@ -4582,7 +4589,7 @@ describe('KF-D53 "is it possible to send to the current repo\'s currently opened
       [`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`],
     ]);
     expect(vscodeState.infos.at(-1)).toBe(
-      `PalimTeX: sent 1 item as ${nth(dir, 'SEND-001')} to the agent in the "PalimTeX agent" terminal.`,
+      `PalimTeX: sent 1 item to the agent in the "PalimTeX agent" terminal.`,
     );
   });
 
@@ -4604,7 +4611,7 @@ describe('KF-D53 "is it possible to send to the current repo\'s currently opened
       [`claude '${agentRequestPrompt(nth(dir, 'SEND-001'))}'`],
     ]);
     expect(vscodeState.infos.at(-1)).toBe(
-      `PalimTeX: sent 1 item as ${nth(dir, 'SEND-001')} to the agent in the "PalimTeX agent" terminal. Claude Code could not open a chat: the chat could not start.`,
+      `PalimTeX: sent 1 item to the agent in the "PalimTeX agent" terminal. Claude Code could not open a chat: the chat could not start.`,
     );
     expect(vscodeState.errors).toEqual([]);
   });
@@ -4889,7 +4896,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
       'Accept the 1 suggestion and make it the Original before sending?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain(
-      `${MAIN}: 1 suggestion (${revisionIds[0]}). Its Proposed PDF ${proposed.buildId} becomes the Original; nothing is compiled.`,
+      `${MAIN}: 1 suggestion (${asShown(dir, revisionIds[0]!)}). Its Proposed ${asShown(dir, proposed.buildId!)} becomes the Original; nothing is compiled.`,
     );
     const state = readCurrentState(dir);
     expect(state.revisions.get(revisionIds[0]!)?.status).toBe('accepted');
@@ -4970,7 +4977,7 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
       'Accept the 2 suggestions and make them the Original before sending?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain(
-      `${MAIN}: 2 suggestions (${revisionIds[0]}, ${later}). The Original is compiled after accepting.`,
+      `${MAIN}: 2 suggestions (${asShown(dir, `${revisionIds[0]}, ${later}`)}). The Original is compiled after accepting.`,
     );
     const state = readCurrentState(dir);
     expect([revisionIds[0], later].map((id) => state.revisions.get(id!)?.status)).toEqual([
@@ -5050,10 +5057,10 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
       'Accept the 2 suggestions and make them the Original before sending?',
     ]);
     expect(vscodeState.warningDetails[0]).toContain(
-      `${MAIN}: 1 suggestion (${revisionIds[0]}). Its Proposed PDF ${proposed.buildId} becomes the Original`,
+      `${MAIN}: 1 suggestion (${asShown(dir, revisionIds[0]!)}). Its Proposed ${asShown(dir, proposed.buildId!)} becomes the Original`,
     );
     expect(vscodeState.warningDetails[0]).toContain(
-      `${SUPP}: 1 suggestion (${inSupp}). The Original is compiled after accepting.`,
+      `${SUPP}: 1 suggestion (${asShown(dir, inSupp)}). The Original is compiled after accepting.`,
     );
     const state = readCurrentState(dir);
     expect([revisionIds[0], inSupp].map((id) => state.revisions.get(id!)?.status)).toEqual([
@@ -6382,7 +6389,7 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(lastPosted(sidebar.posted, 'sidebar.error')).toEqual({
       type: 'sidebar.error',
       requestId: 'accept-2',
-      message: `${first} was already accepted, so it cannot be accepted. Nothing was changed.`,
+      message: `${asShown(dir, first)} was already accepted, so it cannot be accepted. Nothing was changed.`,
     });
   });
 });

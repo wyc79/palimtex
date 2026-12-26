@@ -46,12 +46,15 @@ import {
   revisionChanges,
   suggestedTodoTypeOf,
   todoTypeLabel,
+  ShownNames,
+  type UnplacedEntry,
+  authorOf,
   createInitialState,
+  describeUnplaced,
   FileNotReadYet,
   detectOverlappingComments,
   detectRevisionConflicts,
   documentReadsFile,
-  describeDecision,
   formatRevisionDiff,
   isActiveRevision,
   isAlreadyApplied,
@@ -81,6 +84,7 @@ import type {
 import {
   agentSaidOn,
   sendStateOf,
+  decisionWords,
   sidebarChangeSummaries,
   sidebarThread,
   sidebarUnsentItems,
@@ -252,7 +256,27 @@ function anchorBadge(
   }
 }
 
-function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentItem {
+/** What nothing says of which of several things it was done to, each in a sentence. */
+const doubtsOf = (
+  thing: { unplaced?: UnplacedEntry[] },
+  id: string,
+  names: ShownNames | undefined,
+): { doubts?: string[] } =>
+  thing.unplaced && names
+    ? {
+        doubts: thing.unplaced.map(
+          (entry) =>
+            `${names.who(entry.actor)} ${describeUnplaced(entry, id, (each) => names.of(each))}`,
+        ),
+      }
+    : {};
+
+/** `names`: none for a PDF's own notes, which have no numbers in the review. */
+function toSidebarComment(
+  c: Comment,
+  placement: CardPlacement,
+  names?: ShownNames,
+): SidebarCommentItem {
   const { relPath, from, to } = anchorSpan(c.anchor);
   const quote = c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote;
   const pictures = picturesNamedIn(quote ?? '').map((file) => path.posix.basename(file));
@@ -265,6 +289,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
   return {
     commentId: c.commentId,
     ...(formerly ? { formerly } : {}),
+    ...doubtsOf(c, c.commentId, names),
     roundId: c.roundId,
     surface,
     status: c.status,
@@ -275,7 +300,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     ...(from === undefined && page === undefined ? {} : anchorBadge(c.anchor.current)),
     ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
-    author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
+    author: c.externalPdfProvenance?.externalAuthor ?? names?.who(c.author) ?? c.author.name,
     ...(c.author.kind === 'human' ? {} : { byAgent: true }),
     ...(relPath ? { relPath } : {}),
     ...(from !== undefined ? { from } : {}),
@@ -289,7 +314,9 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
       : {}),
     replies: c.replies,
     linkedRevisionIds: c.linkedRevisionIds,
-    ...(c.supersededByCommentId ? { supersededByCommentId: c.supersededByCommentId } : {}),
+    ...(c.supersededByCommentId && names
+      ? { supersededBy: names.of(c.supersededByCommentId) }
+      : {}),
     ...(c.follows?.commentIds.length ? { follows: c.follows.commentIds } : {}),
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
@@ -322,6 +349,7 @@ function toSidebarRevision(
   projectRoot: string,
   rev: Revision,
   documentsOf: (rev: Revision) => string[],
+  names: ShownNames,
   readText: ReadText | undefined,
   card?: RevisionCardModel,
 ): SidebarRevisionItem {
@@ -366,13 +394,14 @@ function toSidebarRevision(
   return {
     revisionId: rev.revisionId,
     ...(formerly ? { formerly } : {}),
+    ...doubtsOf(rev, rev.revisionId, names),
     batchId: rev.batchId,
     roundId: rev.roundId,
     ...(rev.groupId ? { groupId: rev.groupId } : {}),
     status: rev.status,
-    explanation: rev.explanation,
+    explanation: names.explanation(rev),
     commentIds: rev.commentIds,
-    citedHistoryIds: rev.citedHistoryIds,
+    cited: rev.citedHistoryIds.map((id) => names.cited(id)),
     verificationFindings: rev.verificationFindings,
     ...places[0],
     ...(places.length > 1 ? { places } : {}),
@@ -390,12 +419,14 @@ function toSidebarRevision(
         }
       : {}),
     ...(newPictures.length > 0 ? { newPictures } : {}),
-    ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
-    ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
-    ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),
-    ...(rev.appliedReason ? { appliedReason: rev.appliedReason } : {}),
+    ...(rev.decision?.reason ? { decisionReason: names.reason(rev.decision.reason) } : {}),
+    ...(rev.decision?.actor ? { decisionActor: names.who(rev.decision.actor) } : {}),
+    ...(rev.decision ? { decided: decisionWords(rev.decision, names) } : {}),
+    ...(rev.appliedReason ? { appliedReason: names.in(rev.appliedReason) } : {}),
     updatedAt: rev.updatedAt,
-    ...(card?.conflictReasons.length ? { conflictReasons: card.conflictReasons } : {}),
+    ...(card?.conflictReasons.length
+      ? { conflictReasons: card.conflictReasons.map((reason) => names.in(reason)) }
+      : {}),
     ...(card && card.revisionIds.length > 1 ? { group: card.revisionIds } : {}),
     ...(card && rev.sourceOps.length === 1 ? { editableText: rev.sourceOps[0]!.replacement } : {}),
     documents: documentsOf(rev),
@@ -668,7 +699,11 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
  * who suggested and decided it, where it is now, whether bringing it back is as simple as typing
  * it, and how far that has got once asked for.
  */
-export function historyOf(projectRoot: string, state: ProjectedState): SidebarHistoryItem[] {
+export function historyOf(
+  projectRoot: string,
+  state: ProjectedState,
+  names = new ShownNames(state),
+): SidebarHistoryItem[] {
   const items: SidebarHistoryItem[] = [];
   for (const rev of state.revisions.values()) {
     const outcome =
@@ -679,6 +714,7 @@ export function historyOf(projectRoot: string, state: ProjectedState): SidebarHi
           : undefined;
     if (!outcome || !rev.decision) continue;
     const batch = state.batches.get(rev.batchId);
+    const { actor } = rev.decision;
     const restored = restoreOf(state, rev.revisionId);
     const place = whereChangeIs(projectRoot, rev);
     items.push({
@@ -686,10 +722,10 @@ export function historyOf(projectRoot: string, state: ProjectedState): SidebarHi
       outcome,
       at: rev.decision.at,
       suggestedBy: {
-        name: batch?.provenance.author ?? '',
+        name: batch ? names.who(authorOf(batch)) : '',
         agent: batch?.origin.startsWith('agent_') ?? false,
       },
-      decidedBy: { name: rev.decision.actor.name, agent: rev.decision.actor.kind === 'agent' },
+      decidedBy: { name: names.who(actor), agent: actor.kind === 'agent' },
       changes: revisionChanges(rev),
       files: rev.assetOps.map((asset) => asset.targetRelPath),
       ...(place ? { place } : {}),
@@ -707,7 +743,7 @@ function checksOf(state: ProjectedState, me: string | undefined): Map<string, Si
   for (const id of changesToCheck(state, me)) checks.set(id, { state: 'toSend' });
   const words = correctedWords(state);
   for (const request of state.agentRequests.values()) {
-    if (!isPersonHere(state.here, request.requestedBy, me)) continue;
+    if (!isPersonHere(state, request.requestedBy, me)) continue;
     for (const id of request.checks ?? []) {
       const answer = request.checked?.find((checked) => checked.revisionId === id);
       if (!answer) {
@@ -769,6 +805,7 @@ export function buildSidebarSnapshot(
   } catch {
     state = createInitialState();
   }
+  const names = new ShownNames(state);
   const threads = buildCommentThreads(events, state);
   const unsent = unsentAgentItems(state, threads);
   const unsentCount = new Map<string, number>();
@@ -779,7 +816,7 @@ export function buildSidebarSnapshot(
     const entries: readonly ThreadEntry[] = threads.get(c.commentId) ?? [];
     const count = unsentCount.get(c.commentId) ?? 0;
     const said = count === 0 ? agentSaidOn(c, entries, state) : undefined;
-    const thread = sidebarThread(c, entries, state);
+    const thread = sidebarThread(c, entries, state, names);
     if (said?.kind === 'waits' && said.ifApproved) {
       const last = thread.find((entry) => entry.entryId === said.entryId);
       if (last) last.ifApproved = said.ifApproved;
@@ -822,7 +859,7 @@ export function buildSidebarSnapshot(
     threadOf,
   };
   const toItem = (c: Comment) => {
-    const { follows, ...item } = toSidebarComment(c, placement);
+    const { follows, ...item } = toSidebarComment(c, placement, names);
     return follows && !followsRejected(state, c) ? { ...item, follows } : item;
   };
   const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);
@@ -862,6 +899,7 @@ export function buildSidebarSnapshot(
           projectRoot,
           r,
           documentsOf,
+          names,
           opts.readText,
           cardOf.get(r.revisionId),
         );
@@ -871,10 +909,11 @@ export function buildSidebarSnapshot(
     if (activeRevs.length > 0) {
       pendingBatches.push({
         batchId: batch.batchId,
-        name: batch.name,
+        name: names.of(batch.batchId),
         roundId: batch.roundId,
         origin: batch.origin,
-        provenance: batch.provenance,
+        by: names.suggester(batch),
+        ...(batch.provenance.sessionId ? { sessionId: batch.provenance.sessionId } : {}),
         status: batch.status,
         revisions: activeRevs,
       });
@@ -884,7 +923,7 @@ export function buildSidebarSnapshot(
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
     .filter(isSettledRevision)
-    .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
+    .map((r) => toSidebarRevision(projectRoot, r, documentsOf, names, opts.readText))
     .reverse();
 
   const touchedFiles = [
@@ -912,6 +951,7 @@ export function buildSidebarSnapshot(
   return {
     projectRoot,
     ...(opts.me ? { me: nameShownHere(state.here, opts.me) } : {}),
+    shown: names.all(),
     initialized: state.initialized || rounds.length > 0 || allComments.length > 0,
     activeRound,
     rounds,
@@ -921,12 +961,15 @@ export function buildSidebarSnapshot(
     ...(together.length > 0
       ? { groupPlaces: placesOfGroups(together, roots, labelOf, contentsOf) }
       : {}),
-    conflicts,
+    conflicts: conflicts.map((c) => ({ ...c, message: names.in(c.message) })),
     unsavedDirtyPaths: unsaved.dirtyPaths,
     ...(opts.notUtf8Files?.length
       ? { notUtf8: { files: [...opts.notUtf8Files], why: notUtf8Notice(opts.notUtf8Files) } }
       : {}),
-    verifyReport,
+    verifyReport: verifyReport && {
+      ...verifyReport,
+      findings: verifyReport.findings.map((f) => ({ ...f, message: names.in(f.message) })),
+    },
     historicalComments,
     historicalRevisions,
     searchQuery,
@@ -963,11 +1006,11 @@ export function buildSidebarSnapshot(
         }
       : {}),
     ...(opts.pdfNotes ? { pdfNotes: toPdfNotes(opts.pdfNotes) } : {}),
-    unsent: sidebarUnsentItems(unsent, (commentId) => {
+    unsent: sidebarUnsentItems(unsent, names, (commentId) => {
       const comment = state.comments.get(commentId);
       return comment ? placement.documentsOf(comment) : [];
     }),
-    changeSummaries: sidebarChangeSummaries(state.agentRequests.values()),
-    ...(opts.history ? { history: historyOf(projectRoot, state) } : {}),
+    changeSummaries: sidebarChangeSummaries(state.agentRequests.values(), names),
+    ...(opts.history ? { history: historyOf(projectRoot, state, names) } : {}),
   };
 }

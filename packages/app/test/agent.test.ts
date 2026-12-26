@@ -384,8 +384,8 @@ process.stdout.write(run.stdout);
     expect(pi.requests[1]).toContain('SEND-011');
     expect(pi.requests[2]).not.toContain('SEND-011');
     expect(service.conversations().map((c) => c.title)).toEqual([
-      'SEND-012, 1 item',
-      'SEND-011, 1 item',
+      'Request 12, 1 item',
+      'Request 11, 1 item',
     ]);
   });
 
@@ -604,9 +604,9 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     await asked(1);
     service.sendRequest({ id: 'SEND-012', items: 2 });
     expect(words(await settled())).toEqual(['person: Sent 2 items from Review', 'agent: Two.']);
-    expect(await othersNow()).toEqual(['SEND-011, 1 item: working']);
+    expect(await othersNow()).toEqual(['Request 11, 1 item: working']);
     first.release();
-    await expect.poll(othersNow).toEqual(['SEND-011, 1 item: finished']);
+    await expect.poll(othersNow).toEqual(['Request 11, 1 item: finished']);
   });
 
   it('KF-D101 v6: a request for this session waits for it, and stays in it over a restart', async () => {
@@ -661,7 +661,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     settings.rounds = 'new';
     const inView = await shownId();
     first.release();
-    await expect.poll(othersNow).toContain('SEND-011, 1 item: finished');
+    await expect.poll(othersNow).toContain('Request 11, 1 item: finished');
     expect(await shownId()).toBe(inView);
     second.release();
     expect(words(await settled())).toEqual(['person: Second', 'agent: Two.']);
@@ -2030,6 +2030,10 @@ describe('KF-D115 a paper whose history is kept per person, as the app makes new
       `Answered ${commentId}.`,
     );
     expect(items.at(-1)).toEqual(expect.objectContaining({ text: `I answered ${commentId}.` }));
+    expect((await service.state()).shown).toMatchObject({
+      [commentId]: `${person.name} · 1`,
+      [requestId]: 'Request 1',
+    });
     expect(items.at(-1)).not.toHaveProperty('notInReview');
   });
 

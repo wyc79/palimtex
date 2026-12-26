@@ -13,7 +13,7 @@ import { callInTarget, evaluateInTarget } from './devtools.mjs';
 export const projects = JSON.parse(process.env.PALIMTEX_SCENARIO_PROJECTS ?? '{}');
 /** The extension development path VS Code loaded PalimTeX from. */
 export const extensionDir = process.env.PALIMTEX_SCENARIO_EXTENSION ?? '';
-/** The reviewer name the throwaway profile sets in palimtex.authorName. */
+/** The reviewer name the throwaway profile sets in palimtex.authorName (taken over once). */
 export const AUTHOR = 'scenario-reviewer';
 const devtoolsPort = process.env.PALIMTEX_SCENARIO_DEVTOOLS_PORT;
 

@@ -41,7 +41,7 @@ import {
   placeUnfolding,
 } from './bubble.js';
 import { describeBuildFailure } from './build-failure.js';
-import { describeChangeMark } from './change-marks.js';
+import { describeChangeMark, pinName } from './change-marks.js';
 import {
   type PdfCommentDraft,
   type PdfDraftAnchor,
@@ -176,7 +176,7 @@ function decodeBase64ToUint8Array(base64: string): Uint8Array {
 const todoPinClass = (pin: PdfOverlayPin) =>
   pin.todo ? ` todo${pin.todo.done ? ' done' : ''}` : '';
 const pinTagText = (pin: PdfOverlayPin) =>
-  pin.todo ? `${pin.todo.done ? '☑' : '☐'} ${pin.id} · ${pin.todo.label}` : pin.id;
+  pin.todo ? `${pin.todo.done ? '☑' : '☐'} ${pinName(pin)} · ${pin.todo.label}` : pinName(pin);
 
 export function mountPdfWebview(mountEl: HTMLElement): void {
   const transport = createHostTransport<PdfHostToWebviewMessage, PdfWebviewToHostMessage>();

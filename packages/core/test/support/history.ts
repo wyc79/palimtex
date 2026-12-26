@@ -278,9 +278,14 @@ export const writesWith =
         write(root, actor, (state) => {
           const batchId = next(state, 'batch');
           revisionId = next(state, 'revision');
-          const batch = { batchId, name: batchId, status: 'open', revisionIds: [revisionId] };
+          const batch = {
+            ...{ batchId, name: batchId, status: 'open', revisionIds: [revisionId] },
+            origin: actor.kind === 'agent' ? 'agent_structured' : 'manual_suggesting',
+            provenance: { author: actor.name, createdAt: at },
+          };
           const revision = {
             ...{ revisionId, batchId, commentIds, status: 'pending' },
+            ...{ assetOps: [], citedHistoryIds: [], verificationFindings: [] },
             ...{
               explanation: explanation ?? revisionId,
               sourceOps: [],

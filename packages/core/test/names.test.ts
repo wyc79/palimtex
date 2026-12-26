@@ -249,10 +249,14 @@ describe('a name is a label', () => {
       expect(written(root)).toMatchObject(
         Object.fromEntries(Object.entries(before).filter(([name]) => name.startsWith('human-'))),
       );
-      // A name she takes later does not make her the author of what another wrote under it.
+      // A name she takes later does not make her the author of what another wrote under it: that
+      // two have had it is said.
       changeDisplayName(root, 'Ben');
       changeDisplayName(root, 'Ann Berg');
-      expect(authors(root)).toEqual(names);
+      expect(authors(root)).toEqual({
+        ...names,
+        'By 0.1, of a co-author.': 'Ben (with an earlier version)',
+      });
     });
   }
 
@@ -288,7 +292,7 @@ describe('a name is a label', () => {
     exchange(root, there);
     changeDisplayName(there, 'Ann on the road');
     expect(authors(there)).toEqual({
-      'By 0.1.': 'Ann',
+      'By 0.1.': 'Ann (with an earlier version)',
       'At the desk.': 'Ann',
       'On the laptop.': 'Ann on the road',
     });

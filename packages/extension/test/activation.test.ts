@@ -1032,8 +1032,8 @@ describe("accepting a batch from the sidebar's cards (PDF View's since D5, Docum
     await views.sidebar.send({ type: 'batch.accept', batchId });
     await views.sidebar.send({ type: 'batch.accept', batchId: 'BATCH-404' });
     expect(vscodeState.infos).toEqual([
-      ...Array(3).fill(`PalimTeX: Batch ${batchId} has no pending revisions.`),
-      'PalimTeX: Batch not found: BATCH-404',
+      ...Array(3).fill('PalimTeX: Batch “Round 1” has no pending revisions.'),
+      'PalimTeX: Batch not found: Batch 404',
     ]);
     expect(vscodeState.errors).toEqual([]);
   });

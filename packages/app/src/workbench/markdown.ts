@@ -4,6 +4,7 @@
  * their place in the paper. Nothing in the text becomes HTML, and images are not loaded.
  * LaTeX in it stays as written.
  */
+import { withShownNames } from '@palimtex/core/browser';
 import { REVIEW_IDS } from '../shared/agent.js';
 import { h } from './dom.js';
 
@@ -230,50 +231,58 @@ function blockAsWords(block: Block, notReal: ReadonlySet<string>): Block {
 /** What a click on a review id does. */
 export type ShowItem = (id: string) => void;
 
+/** What things are called on screen, by number: `Ann · 12`. */
+export type ShownByNumber = Readonly<Record<string, string>>;
+
 export function renderMarkdown(
   text: string,
   showItem: ShowItem,
+  shown: ShownByNumber = {},
   notReal?: ReadonlySet<string>,
 ): HTMLElement[] {
   return parseMarkdown(text).map((block) =>
-    renderBlock(notReal ? blockAsWords(block, notReal) : block, showItem),
+    renderBlock(notReal ? blockAsWords(block, notReal) : block, showItem, shown),
   );
 }
 
-export function renderInline(parts: readonly Inline[], showItem: ShowItem): (Node | string)[] {
+export function renderInline(
+  parts: readonly Inline[],
+  showItem: ShowItem,
+  shown: ShownByNumber = {},
+): (Node | string)[] {
   return parts.map((part) => {
     switch (part.kind) {
       case 'text':
-        return part.text;
+        return withShownNames(part.text, shown);
       case 'code':
         return h('code', {}, part.text);
       case 'strong':
-        return h('strong', {}, renderInline(part.children, showItem));
+        return h('strong', {}, renderInline(part.children, showItem, shown));
       case 'em':
-        return h('em', {}, renderInline(part.children, showItem));
+        return h('em', {}, renderInline(part.children, showItem, shown));
       case 'link':
         // Opened in the browser (the window opens no pages of its own).
         return h(
           'a',
           { href: part.href, title: part.href, target: '_blank', rel: 'noreferrer' },
-          renderInline(part.children, showItem),
+          renderInline(part.children, showItem, shown),
         );
       case 'item':
         return h(
           'button',
           {
             class: 'item-link',
-            title: `Show ${part.id} in the paper`,
+            title: `Show ${shown[part.id] ?? part.id} in the paper`,
             onclick: () => showItem(part.id),
           },
-          part.id,
+          shown[part.id] ?? part.id,
         );
     }
   });
 }
 
-function renderBlock(block: Block, showItem: ShowItem): HTMLElement {
-  const inline = (parts: readonly Inline[]) => renderInline(parts, showItem);
+function renderBlock(block: Block, showItem: ShowItem, shown: ShownByNumber): HTMLElement {
+  const inline = (parts: readonly Inline[]) => renderInline(parts, showItem, shown);
   switch (block.kind) {
     case 'paragraph':
       return h('p', {}, inline(block.children));
@@ -285,7 +294,7 @@ function renderBlock(block: Block, showItem: ShowItem): HTMLElement {
       return h(
         'blockquote',
         {},
-        block.blocks.map((inner) => renderBlock(inner, showItem)),
+        block.blocks.map((inner) => renderBlock(inner, showItem, shown)),
       );
     case 'list':
       return h(
@@ -295,7 +304,7 @@ function renderBlock(block: Block, showItem: ShowItem): HTMLElement {
           h(
             'li',
             {},
-            item.map((inner) => renderBlock(inner, showItem)),
+            item.map((inner) => renderBlock(inner, showItem, shown)),
           ),
         ),
       );

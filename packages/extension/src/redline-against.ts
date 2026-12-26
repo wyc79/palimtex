@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { type DocumentTextVersions, listTextVersions } from '@palimtex/core';
 import { resolveRootDocument } from './root-documents.js';
+import { asShown } from './shown.js';
 
 /** One choice of PalimTeX: Redline Against Earlier Version…. */
 export interface RedlineAgainstChoice extends vscode.QuickPickItem {
@@ -20,7 +21,10 @@ const utcMinute = (iso: string) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
  * newest first, its past Original and Proposed builds (a Redline's text is itself a comparison),
  * then a folder or `.tex` file of an earlier copy. Versions no longer stored are left out.
  */
-export function redlineAgainstChoices(versions?: DocumentTextVersions): RedlineAgainstChoice[] {
+export function redlineAgainstChoices(
+  versions?: DocumentTextVersions,
+  nameOf: (buildId: string) => string = (buildId) => buildId,
+): RedlineAgainstChoice[] {
   return [
     ...(versions?.checkpoints ?? [])
       .filter((row) => row.available)
@@ -35,7 +39,7 @@ export function redlineAgainstChoices(versions?: DocumentTextVersions): RedlineA
     ...(versions?.builds ?? [])
       .filter((row) => row.available && row.buildType !== 'redline')
       .map((row) => ({
-        label: row.buildId,
+        label: nameOf(row.buildId),
         description: `${BUILD_KIND[row.buildType]} PDF built ${utcMinute(row.publishedAt)}`,
         against: row.buildId,
       })),
@@ -49,12 +53,15 @@ export async function pickRedlineAgainst(
   rootTex: string,
 ): Promise<string | undefined> {
   const [versions] = listTextVersions(projectRoot, { rootTex }).documents;
-  const pick = await vscode.window.showQuickPick(redlineAgainstChoices(versions), {
-    title: `Redline ${rootTex} against an earlier version`,
-    placeHolder: 'Every change since the version you choose is marked',
-    ignoreFocusOut: true,
-    matchOnDescription: true,
-  });
+  const pick = await vscode.window.showQuickPick(
+    redlineAgainstChoices(versions, (id) => asShown(projectRoot, id)),
+    {
+      title: `Redline ${rootTex} against an earlier version`,
+      placeHolder: 'Every change since the version you choose is marked',
+      ignoreFocusOut: true,
+      matchOnDescription: true,
+    },
+  );
   if (!pick) return undefined;
   if (pick.against) return pick.against;
   const chosen = await vscode.window.showOpenDialog({

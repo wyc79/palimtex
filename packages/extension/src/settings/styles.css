@@ -51,6 +51,14 @@ code {
   margin: 2px 0 8px;
 }
 
+.ptx-name-problem {
+  margin: 0 0 12px;
+}
+
+.ptx-name-problem p {
+  margin: 2px 0 6px;
+}
+
 .ptx-error,
 .ptx-notice {
   padding: 6px 10px;

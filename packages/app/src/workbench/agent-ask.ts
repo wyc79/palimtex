@@ -8,7 +8,8 @@ import type { AgentAlways } from '../shared/agent.js';
 import type { MenuItemDto } from '../shared/protocol.js';
 import { alwaysChoices, askTitle, diffLines, type AgentAsk } from './agent-chat.js';
 import { h, icon } from './dom.js';
-import { parseInline, renderInline } from './markdown.js';
+import { withShownNames } from '@palimtex/core/browser';
+import { type ShownByNumber, parseInline, renderInline } from './markdown.js';
 
 const LABELS: Record<AgentAsk['what'], { yes: string; no: string; hint: string }> = {
   run: {
@@ -26,6 +27,8 @@ const LABELS: Record<AgentAsk['what'], { yes: string; no: string; hint: string }
 export class AskCard {
   readonly element = h('div', { class: 'agent-ask' });
   private shown: AgentAsk | undefined;
+  /** What the things it names are called on screen. */
+  private names: ShownByNumber = {};
   private open = false;
   private readonly output = h('pre', {});
 
@@ -39,9 +42,11 @@ export class AskCard {
     ) => Promise<string | undefined>,
   ) {}
 
-  show(item: AgentAsk): void {
-    const before = this.shown;
+  show(item: AgentAsk, names: ShownByNumber): void {
+    const isRenamed = JSON.stringify(names) !== JSON.stringify(this.names);
+    const before = isRenamed ? undefined : this.shown;
     this.shown = item;
+    this.names = names;
     if (item.output !== before?.output) {
       const first = !before?.output;
       this.output.textContent = item.output ?? '';
@@ -123,7 +128,7 @@ export class AskCard {
             h(
               'p',
               { class: 'agent-ask-result' },
-              renderInline(parseInline(item.result), this.showItem),
+              renderInline(parseInline(item.result), this.showItem, this.names),
             ),
           ]
         : []),
@@ -165,7 +170,7 @@ export class AskCard {
           {},
           icon('chevronRight'),
           h('span', {}, diff ? `Changes ${title} first` : title),
-          detail ? h('span', { class: 'agent-request' }, detail) : null,
+          detail ? h('span', { class: 'agent-request' }, withShownNames(detail, this.names)) : null,
         ),
         diff
           ? h(
