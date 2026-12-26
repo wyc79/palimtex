@@ -12,6 +12,7 @@ import {
   type RenderPdfResult,
   type Revision,
   type SourceOp,
+  type TidyReport,
   amendPendingRevision,
   buildLatexProjectIndex,
   buildManuscriptOutline,
@@ -94,6 +95,7 @@ import {
   refreshSettingsPanel,
 } from './settings/panel.js';
 import type { SettingsSection } from './settings/protocol.js';
+import { openTidiedPage } from './settings/tidied-page.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
@@ -1441,6 +1443,7 @@ export function activate(context: vscode.ExtensionContext): void {
     actor: () => ({ kind: 'human', name: resolveAuthorName() }),
     onTidied: (root) => {
       pdfManager.refreshHistory(root);
+      refreshSettingsPanel(root);
       void updates.request(root);
     },
   });
@@ -2253,9 +2256,16 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!(await ensureInitialized(targetRoot))) return;
       await tidyProjectFolders(targetRoot, { kind: 'human', name: resolveAuthorName() }, (root) => {
         pdfManager.refreshHistory(root);
+        refreshSettingsPanel(root);
         void updates.request(root);
       });
     }),
+    // What Tidying Moved: after tidying, from its notice and from Settings (KF D129).
+    vscode.commands.registerCommand(
+      'palimtex.showTidied',
+      (project: vscode.Uri, report?: TidyReport) =>
+        openTidiedPage(project.fsPath, context.extensionUri, report),
+    ),
     vscode.commands.registerCommand(
       'palimtex.chooseRenderOutputDir',
       async (folderUri?: vscode.Uri) => {

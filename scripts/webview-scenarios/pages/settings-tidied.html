@@ -1,0 +1,221 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-settings.css" />
+    <style>
+      body {
+        width: 700px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" data-page="tidied"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-settings.js"></script>
+    <script type="module">
+      // KF-D129 "Tidying does not say where the files went": the page after tidying, in the
+      // Settings bundle. Invented project content only.
+      const nothing = {
+        schemaVersion: 1,
+        at: '2026-12-25T13:03:00.000Z',
+        renderDir: 'rendered_pdfs',
+        moved: [],
+        deleted: [],
+        deletedTempFolders: 0,
+        written: [],
+        merged: [],
+        left: [],
+        emptyFolders: [],
+      };
+      const show = (report, showLabel = 'Show in Finder') =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'tidied.state',
+              state: { projectName: 'two-doc-paper', report: { ...nothing, ...report }, showLabel },
+            },
+          }),
+        );
+      const app = document.getElementById('app');
+      const section = (title) =>
+        [...app.querySelectorAll('section')].find((el) =>
+          el.querySelector('h2').textContent.startsWith(title),
+        );
+      const rows = (title) =>
+        [...section(title).querySelectorAll('tbody tr')].map((row) =>
+          [...row.cells].slice(0, 2).map((cell) => cell.textContent),
+        );
+      const same = (got, wanted) =>
+        check(JSON.stringify(got) === JSON.stringify(wanted), JSON.stringify(got));
+      const deleted = () =>
+        [...app.querySelector('.ptx-notice').children].map((line) => line.textContent).join(' ');
+
+      const moved = [
+        {
+          from: 'palimtex/rendered/archive/2026-11-29/article_090000.pdf',
+          to: 'palimtex/build/archive/2026-11-29/BLD-000001/manuscript.pdf',
+          what: 'stored-pdf',
+        },
+        {
+          from: 'palimtex/rendered/article_20261130-080902.pdf',
+          to: 'palimtex/build/legacy/2026-11-30/article_20261130-080902.pdf',
+          what: 'set-aside',
+        },
+      ];
+
+      scenario(
+        'KF-D129 original: every file moved, before and after, each with Show in Finder, and that nothing was deleted',
+        async () => {
+          check(posted('tidied.ready').length === 1, 'no ready message');
+          show({ moved, formerRenderDir: 'palimtex/rendered' });
+          check(deleted() === 'Nothing was deleted.', deleted());
+          same(
+            rows('Moved (2 files)'),
+            moved.map(({ from, to }) => [from, to]),
+          );
+          same(
+            [...section('Moved').querySelectorAll('thead')].map((head) => head.textContent),
+            ['BeforeAfter', 'BeforeAfter'],
+          );
+          const text = app.innerText;
+          check(text.includes('The current PDFs are in rendered_pdfs/.'), text);
+          check(text.includes('Before, they were in palimtex/rendered/.'), text);
+          for (const button of section('Moved').querySelectorAll('button')) {
+            check(button.textContent === 'Show in Finder', button.textContent);
+            button.click();
+          }
+          same(
+            posted('tidied.show').map(({ path }) => path),
+            moved.map(({ to }) => to),
+          );
+          for (const title of ['Deleted', 'Left', 'Merged', 'Copied', 'Empty']) {
+            check(!section(title), `an empty section: ${title}`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D129 v15: what was deleted is said first, and each copy has where the same file still is',
+        async () => {
+          clearPosted();
+          const keptAt = 'palimtex/build/archive/2026-11-29/BLD-000001/manuscript.pdf';
+          const copy = { path: 'palimtex/rendered/article.pdf', what: 'copy', keptAt };
+          const link = { path: 'palimtex/rendered/article.synctex.gz', what: 'synctex' };
+          show({ deleted: [copy] });
+          check(
+            deleted() ===
+              '1 file was deleted, a copy PalimTeX had made: the same file is still in the project, as listed below. Nothing else was deleted.',
+            deleted(),
+          );
+          same(rows('Deleted'), [[copy.path, keptAt]]);
+          section('Deleted').querySelector('button').click();
+          same(
+            posted('tidied.show').map(({ path }) => path),
+            [keptAt],
+          );
+
+          const folder = { path: 'palimtex/build/canonical', what: 'build-folder' };
+          show({ deleted: [copy, { ...copy, path: 'old/article.pdf' }, link, folder] });
+          check(/^2 files were deleted, all copies/.test(deleted()), deleted());
+          check(deleted().includes('1 .synctex.gz file beside such a copy'), deleted());
+          check(deleted().includes('1 working folder of an earlier build was deleted'), deleted());
+          // No button for what is nowhere, and the folder is named.
+          check(section('Deleted').querySelectorAll('button').length === 2, 'buttons');
+          check(section('Deleted').innerText.includes('palimtex/build/canonical/'), 'no folder');
+
+          // Outside the project nothing is listed, but it is counted.
+          show({ moved, deletedTempFolders: 2 });
+          check(
+            deleted().startsWith('2 working folders of earlier builds were deleted'),
+            deleted(),
+          );
+          check(!section('Deleted'), 'an empty list');
+        },
+      );
+
+      scenario('KF-D129 v16: what was left where it was, with the reason in words', async () => {
+        clearPosted();
+        show({
+          moved,
+          left: [
+            { path: 'rendered_main/poster.pdf', why: 'not-palimtex' },
+            { path: '.palimtex-pdf-backups/0123-handout.pdf', why: 'other-pdf' },
+            { path: 'old/article.pdf', why: 'changed', copy: 'palimtex/build/legacy/a.pdf' },
+            { path: 'papers/harbour/palimtex', why: 'inner-folder' },
+            { path: 'papers/pier/palimtex', why: 'inner-folder', reason: 'its history is cut' },
+          ],
+        });
+        const why = rows('Left Where It Was').map(([, text]) => text);
+        check(why[0] === 'PalimTeX did not make it.', why[0]);
+        check(why[1].includes('a PDF outside this project'), why[1]);
+        check(why[2].endsWith('As it was before, it is in palimtex/build/legacy/a.pdf.'), why[2]);
+        check(why[3].endsWith('only when you ask for it.'), why[3]);
+        check(why[4] === 'It cannot be merged into this project: its history is cut.', why[4]);
+        section('Left').querySelector('button').click();
+        check(posted('tidied.show')[0].path === 'rendered_main/poster.pdf', 'not shown');
+      });
+
+      scenario(
+        'KF-D129 v17: a merged folder with where it is now and what the merge did; one not finished says so and has no new place',
+        async () => {
+          const merge = {
+            from: 'papers/harbour/palimtex',
+            to: 'palimtex/merged-folders/papers-harbour-2026-12-25/palimtex',
+            lines: ['Merged papers/harbour/palimtex/ into this project: 1 comment.'],
+          };
+          show({ merged: [merge] });
+          same(rows('Merged PalimTeX Folders'), [[`${merge.from}/`, `${merge.to}/`]]);
+          check(section('Merged').innerText.includes(merge.lines[0]), 'not what it did');
+          check(section('Moved').innerText.includes('No file was moved.'), 'nothing on files');
+          show({ merged: [{ ...merge, unfinished: true, lines: ['The merge is not finished.'] }] });
+          check(!section('Merged').querySelector('table'), 'a new place');
+          check(section('Merged').innerText.includes('The merge is not finished.'), 'not said');
+        },
+      );
+
+      scenario(
+        'KF-D129 v18: PDFs copied again and emptied folders; no number of a record in the words; long paths do not run off the page',
+        async () => {
+          const deep = `palimtex/rendered/${'a-very-long-folder-name-'.repeat(6)}/article.pdf`;
+          show(
+            {
+              moved: [{ ...moved[1], from: deep }],
+              written: [
+                {
+                  path: 'rendered_pdfs/article.pdf',
+                  document: 'src/article.tex',
+                  buildType: 'canonical',
+                },
+              ],
+              emptyFolders: ['palimtex/rendered'],
+            },
+            'Show in File Explorer',
+          );
+          same(rows('Copied Again'), [
+            ['rendered_pdfs/article.pdf', 'The newest Original of src/article.tex'],
+          ]);
+          check(
+            section('Empty Folders Removed').innerText.includes('palimtex/rendered/'),
+            'folder',
+          );
+          check(app.querySelector('button').textContent === 'Show in File Explorer', 'its name');
+          const words = [...app.querySelectorAll('h1, h2, h3, p, li, th')]
+            .filter((el) => !el.querySelector('code'))
+            .map((el) => el.textContent)
+            .join(' ');
+          check(!/BLD-|set-aside|stored-pdf|undefined/.test(words), words);
+          check(
+            document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+            `${document.documentElement.scrollWidth} px wide`,
+          );
+          // Another tidying replaces what is shown.
+          show({ moved });
+          check(!section('Copied') && rows('Moved').length === 2, 'the earlier one is shown');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import {
   type EventActor,
   type ProjectLayoutPlan,
+  type TidyReport,
   applyProjectLayout,
   describeMergedFolder,
   describeNotMerged,
@@ -39,6 +40,13 @@ function logPlan(root: string, plan: ProjectLayoutPlan, heading: string): void {
   for (const line of describeLayoutChanges(plan)) out.appendLine(`  ${line}`);
 }
 
+const SHOW_MOVED = 'Show What Moved';
+
+/** The page of what tidying moved (KF D129). */
+export function showTidied(root: string, report: TidyReport): void {
+  void vscode.commands.executeCommand('palimtex.showTidied', vscode.Uri.file(root), report);
+}
+
 /** `asked`: the person was told what merging the PalimTeX folders further down does. */
 function runTidy(
   root: string,
@@ -62,9 +70,17 @@ function runTidy(
       result.keptChangedSources.length > 0
         ? ` Kept ${result.keptChangedSources.length} file(s) that changed meanwhile.`
         : '';
-    void vscode.window.showInformationMessage(
-      `PalimTeX tidied ${path.basename(root)}: the current PDFs are in ${result.renderDir}/.${kept}${after.matches ? '' : ` ${summarizeLayoutPlan(after)}`}`,
-    );
+    const { report } = result;
+    // Who asked for it sees at once what was moved; who did not is told, and can open the page.
+    void vscode.window
+      .showInformationMessage(
+        `PalimTeX tidied ${path.basename(root)}: the current PDFs are in ${result.renderDir}/.${kept}${after.matches ? '' : ` ${summarizeLayoutPlan(after)}`}`,
+        ...(report && !asked ? [SHOW_MOVED] : []),
+      )
+      .then((pick) => {
+        if (pick === SHOW_MOVED && report) showTidied(root, report);
+      });
+    if (report && asked) showTidied(root, report);
     palimtexOutputChannel().appendLine(
       `Tidied ${root}: ${result.applied.length} change(s), ${result.copiedFiles} file(s) copied.`,
     );

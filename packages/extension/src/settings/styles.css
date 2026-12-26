@@ -82,13 +82,15 @@ code {
 }
 
 .ptx-documents,
-.ptx-checkpoints {
+.ptx-checkpoints,
+.ptx-tidied {
   border-collapse: collapse;
   width: 100%;
 }
 
 .ptx-documents th,
-.ptx-checkpoints th {
+.ptx-checkpoints th,
+.ptx-tidied th {
   text-align: left;
   font-weight: 600;
   padding: 4px 8px;
@@ -96,10 +98,20 @@ code {
 }
 
 .ptx-documents td,
-.ptx-checkpoints td {
+.ptx-checkpoints td,
+.ptx-tidied td {
   padding: 6px 8px;
   vertical-align: top;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.18));
+}
+
+.ptx-tidied td {
+  overflow-wrap: anywhere;
+}
+
+.ptx-tidied .ptx-tidied-show {
+  width: 1%;
+  white-space: nowrap;
 }
 
 .ptx-checkpoint-name input {

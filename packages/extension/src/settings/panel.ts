@@ -20,6 +20,7 @@ import {
   projectRenderDir,
   projectState,
   readEvents,
+  readTidyReport,
   resolveHistoryMode,
   rulesInDoubt,
   scanRootCandidates,
@@ -174,6 +175,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
   const doubt = rulesInDoubt(projectRoot);
+  const tidied = readTidyReport(projectRoot);
   return {
     projectName: path.basename(projectRoot),
     documents: [...choices].map(([rel, choice]) => ({
@@ -185,6 +187,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       ...(choice.role === 'none' && choice.note ? { note: choice.note } : {}),
     })),
     renderDir: projectRenderDir(projectRoot),
+    ...(tidied ? { tidiedAt: tidied.at } : {}),
     ...(inApp() ? { notesFolder: config.notesDir ?? '' } : {}),
     archive: {
       recentBuilds: retention.recentBuilds,
@@ -222,7 +225,12 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   };
 }
 
-function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+/** The Settings bundle's page: PalimTeX Settings, or the one after tidying (`tidied-page.ts`). */
+export function settingsPageHtml(
+  webview: vscode.Webview,
+  extensionUri: vscode.Uri,
+  title: 'PalimTeX Settings' | 'What Tidying Moved',
+): string {
   const nonce = randomUUID().replace(/-/g, '');
   const script = webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, 'dist', 'webview-settings.js'),
@@ -237,10 +245,10 @@ function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${style.toString()}" />
-  <title>PalimTeX Settings</title>
+  <title>${title}</title>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app" data-page="${title === 'PalimTeX Settings' ? 'settings' : 'tidied'}"></div>
   <script nonce="${nonce}" src="${script.toString()}"></script>
 </body>
 </html>`;
@@ -291,7 +299,7 @@ export function openSettingsPanel(
     },
   );
   openPanels.set(projectRoot, panel);
-  panel.webview.html = buildHtml(panel.webview, deps.extensionUri);
+  panel.webview.html = settingsPageHtml(panel.webview, deps.extensionUri, 'PalimTeX Settings');
 
   let error: string | undefined;
   let notice: string | undefined;
@@ -533,6 +541,9 @@ export function openSettingsPanel(
         }
         return;
       }
+      case 'settings.showTidied':
+        await vscode.commands.executeCommand('palimtex.showTidied', vscode.Uri.file(projectRoot));
+        return;
       case 'settings.notesFolder':
         updateNotesDir(projectRoot, msg.folder);
         return;

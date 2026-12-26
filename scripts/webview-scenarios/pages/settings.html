@@ -555,6 +555,22 @@
         },
       );
 
+      scenario(
+        'KF-D129 v19: when the folders were last tidied, with the page of what was moved; nothing before that',
+        async () => {
+          clearPosted();
+          const button = () => app.querySelector('[data-action="show-tidied"]');
+          show(baseState());
+          check(!button() && !app.textContent.includes('Last tidied'), 'said without a tidying');
+          show({ ...baseState(), tidiedAt: '2026-12-25T13:03:00.000Z' });
+          const row = button().closest('.ptx-row').textContent;
+          check(row.includes(new Date('2026-12-25T13:03:00.000Z').toLocaleString()), row);
+          check(button().textContent === 'Show What Moved', button().textContent);
+          button().click();
+          check(posted('settings.showTidied').length === 1, 'not asked for');
+        },
+      );
+
       // 0.2 plan, "Choosing the tabs": Settings gets a Layout section for the desktop app.
       const sideTabs = [
         { id: 'review', label: 'Review', on: true, always: true },

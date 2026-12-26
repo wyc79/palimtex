@@ -66,6 +66,11 @@ export const opened: string[] = [];
 main.handle(MainMethods.openExternal, (p: { url: string }) => {
   opened.push(p.url);
 });
+/** Files shown in the system's file manager. */
+export const revealed: string[] = [];
+main.handle(MainMethods.revealInOs, (p: { path: string }) => {
+  revealed.push(p.path);
+});
 main.handle(MainMethods.saveDialog, (params: Record<string, unknown>) => {
   fileDialogs.push({ method: MainMethods.saveDialog, params });
   return picked.file;
