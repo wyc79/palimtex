@@ -88,6 +88,8 @@ export const SKILL_ONLY: Record<string, string> = {
   'verify-before-finishing':
     'Open: the built-in agent has check_paper and is not told when to use it.',
   'where-to-read-more': 'About the skill’s own files.',
+  'who-may-decide':
+    'The built-in agent can decide nothing anyway, and is refused every command that names palimtex.',
 };
 
 /** The rules only the built-in agent has, and why. */

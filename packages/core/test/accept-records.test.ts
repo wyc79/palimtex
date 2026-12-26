@@ -40,6 +40,7 @@ import {
   rejectAndInstruct,
   rejectRevision,
   reviewSettings,
+  setSharedReferenceFolders,
   sha256,
   stageAsset,
   thisProgram,
@@ -1104,6 +1105,38 @@ describe('KF-D147 a record nobody can tell is the latest one', () => {
       } finally {
         process.env[MACHINE_DIR_ENV] = here;
       }
+    }
+  });
+
+  it('v15: what this computer keeps of cited papers’ PDFs is none of its business', async () => {
+    const { dir, ids } = newPaper();
+    const machine = tempDir('palimtex-this-computer-');
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = machine;
+    try {
+      setSharedReferenceFolders(['/invented/library']);
+      const references = path.join(machine, 'references');
+      fs.mkdirSync(path.join(references, 'papers'));
+      fs.writeFileSync(path.join(references, 'papers', 'answers.json'), '{"kept":{}}');
+      const kept = () =>
+        (fs.readdirSync(references, { recursive: true }) as string[])
+          .sort()
+          .filter((name) => fs.statSync(path.join(references, name)).isFile())
+          .map((name) => [name, fs.readFileSync(path.join(references, name), 'utf8')]);
+      const before = kept();
+      expect(before).toHaveLength(2);
+      // Once undone, and once told, with the texts kept.
+      stopAccept(dir, ids, 'sources_applied');
+      expect((await recoverAccept(dir)).action).toBe('rolled_back');
+      stopAccept(dir, ids, 'sources_applied');
+      typeIn(dir, INTRO, 'Written since.');
+      fs.rmSync(path.join(machine, 'accepts'), { recursive: true });
+      const { action, keptTexts = [] } = await recoverAccept(dir);
+      expect(action).toBe('set_aside');
+      expect(keptTexts.filter(({ file }) => !/\.(tex|bib)$/.test(file))).toEqual([]);
+      expect(kept()).toEqual(before);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
     }
   });
 

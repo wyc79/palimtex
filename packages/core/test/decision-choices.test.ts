@@ -13,20 +13,30 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type AgentDecisions,
   type EventActor,
+  acceptAndSettle,
+  acceptBatch,
   acceptRevisions,
   consolidateNestedPalimtex,
+  checkRevisionsAgainstDisk,
+  closeAppliedRevision,
   createComment,
   initProject,
+  keepFileText,
   listKeptTexts,
   makeOp,
   projectState,
   proposeRevisions,
+  putKeptTextBack,
   readDecisionRule,
   readEvents,
+  rejectAndInstruct,
+  rejectRevision,
+  reviewSettings,
   setDisplayName,
   updateReviewSettings,
 } from '@palimtex/core';
 import { AGENT_DECISIONS_SET, readChoice } from '../src/events/decision-choices.js';
+import { makePng } from './support/images.js';
 import { asMadeBy01, atComputer, fileOfTheOther, historyNow, readAs01 } from './support/history.js';
 
 const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
@@ -35,6 +45,7 @@ const INTRO = 'sections/introduction.tex';
 const ANN: EventActor = { kind: 'human', name: 'ann' };
 const BEN: EventActor = { kind: 'human', name: 'ben' };
 const AGENT: EventActor = { kind: 'agent', name: 'helper-agent' };
+const OTHER_AGENT: EventActor = { kind: 'agent', name: 'second-agent' };
 const ON_REQUEST: EventActor = { ...AGENT, onBehalfOf: 'ann', instruction: 'accept the rest' };
 
 const tempDirs: string[] = [];
@@ -111,6 +122,63 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
         `say nothing about it, but by its history they were turned off \\(last set to Off by ann on ${ON}\\)\\. Nothing was changed: ann decides`,
       ),
     );
+  });
+
+  it('v14: whatever an agent decides goes by the same answer, and what is no decision goes on', async () => {
+    const { dir } = paper();
+    const suggest = (file: string) => {
+      const text = fs.readFileSync(path.join(dir, file), 'utf8');
+      const op = makeOp(text, file, text.length, text.length, '% Seen.\n', 'insert');
+      const { batch, revisions } = proposeRevisions(dir, OTHER_AGENT, {
+        revisions: [{ sourceOps: [op], explanation: 'A note' }],
+      });
+      return { batchId: batch.batchId, id: revisions[0]!.revisionId };
+    };
+    const { batchId, id } = suggest(INTRO);
+    const text = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
+    const from = text.indexOf('\\maketitle');
+    const [there] = proposeRevisions(dir, AGENT, {
+      revisions: [
+        {
+          sourceOps: [makeOp(text, 'main.tex', from, from + 10, '% \\maketitle', 'replace')],
+          explanation: 'Written by hand meanwhile',
+        },
+      ],
+    }).revisions;
+    fs.writeFileSync(path.join(dir, 'main.tex'), text.replace('\\maketitle', '% \\maketitle'));
+    checkRevisionsAgainstDisk(dir);
+    const kept = await keepFileText(dir, ANN, {
+      ...{ file: path.join(dir, INTRO), data: Buffer.from('Another text.\n'), name: 'Another' },
+    });
+    choose(dir, 'allowed');
+    const older = fs.readFileSync(settingsFile(dir));
+    choose(dir, 'off');
+    fs.writeFileSync(settingsFile(dir), older);
+
+    const pictures = [{ data: makePng({ width: 3, height: 2 }) }];
+    const next = { instruct: 'Shorter.', pictures };
+    const decisions: Record<string, () => unknown> = {
+      accept: () => acceptRevisions(dir, ON_REQUEST, [id]),
+      'accept a batch': () => acceptBatch(dir, ON_REQUEST, batchId),
+      'accept and instruct, with a picture': () => acceptAndSettle(dir, ON_REQUEST, [id], next),
+      reject: () => rejectRevision(dir, ON_REQUEST, id),
+      'reject and instruct, with a picture': () => rejectAndInstruct(dir, ON_REQUEST, [id], next),
+      'close one already there': () => closeAppliedRevision(dir, ON_REQUEST, there!.revisionId),
+      'put a kept text back': () => putKeptTextBack(dir, ON_REQUEST, kept!.checkpointId),
+    };
+    const before = readEvents(dir).events.length;
+    for (const [what, decide] of Object.entries(decisions)) {
+      const answer = await Promise.resolve()
+        .then(decide)
+        .catch((error: { code?: string }) => error.code);
+      expect([what, answer]).toEqual([what, 'DELEGATED_DECISIONS_UNKNOWN']);
+    }
+    // What the desktop app asks before its agent runs a command the person allowed in advance.
+    expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'off' });
+    expect(readEvents(dir).events).toHaveLength(before);
+    expect(fs.existsSync(store(dir, 'attachments'))).toBe(false);
+    // A comment decides nothing.
+    expect(comment(dir, AGENT).author.name).toBe('helper-agent');
   });
 
   it('v3: settings that say off beside an earlier Allowed: off, and that is told', () => {

@@ -43,6 +43,7 @@ import {
   setProjectRoots,
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
+  updateReviewSettings,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
 import { authorIn } from '../src/author-name.js';
@@ -1823,6 +1824,22 @@ describe('Agents’ Decisions on the Settings page (0.2)', () => {
       expect(state().agentDecisions).toEqual({ chosen: choice });
       expect(accept()).toBe(choice === 'off' ? 'DELEGATED_DECISIONS_OFF' : 'accepted');
     }
+  });
+
+  it('KF-D146 v15: whoever chose last is called what they are called now, also beside Reference PDFs', async () => {
+    const { dir } = withSuggestion();
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.displayName', name: 'Ann' });
+    // As the page does it for whoever is here.
+    updateReviewSettings(dir, { delegatedDecisions: 'off' });
+    const text = fs.readFileSync(settingsFile(dir), 'utf8');
+    fs.writeFileSync(settingsFile(dir), text.replace('"off"', '"allowed"'));
+    refreshSettingsPanel(dir);
+    expect(state().agentDecisions.why).toContain('was last set to Off by Ann on ');
+    await send({ type: 'settings.displayName', name: 'Anna Berg' });
+    expect(state().agentDecisions.why).toContain('was last set to Off by Anna Berg on ');
+    expect(state().personal.displayName).toBe('Anna Berg');
+    expect(state().references?.sharedFolders).toEqual([]);
   });
 
   it('settings that cannot be read are said on the page, with what to do, and shown once they can', async () => {
