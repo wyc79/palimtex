@@ -53,6 +53,16 @@ describe('KF-D133 undo and redo in Suggesting', () => {
     }
   });
 
+  it('still takes back a change a note was put on, which has another number since', () => {
+    const view = new Suggesting().select('slow').type('old').stored();
+    view.noted('old').after('twice').type(' or more').stored();
+    expect(view.text).toContain('The [-slow-]{+old+} kettle');
+    expect(view.undo().text).not.toContain('or more');
+    expect(view.undo().text).toBe(PLAIN);
+    expect(view.stored().open()).toEqual([]);
+    expect(view.redo().text).toContain('The [-slow-]{+old+} kettle');
+  });
+
   it('goes on to the change before when one is gone already', () => {
     const view = new Suggesting().select('noon').type('dusk').stored().select('twice').type('once');
     // The newest one was rejected in the review list: its words are as they were.

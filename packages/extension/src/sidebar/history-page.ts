@@ -114,6 +114,7 @@ function historyRow(
     drawChange(words, change, 240, me);
     row.append(words);
   }
+  if (item.note) row.append(el('div', 'ptx-history-note', item.note));
   if (item.files.length > 0) {
     const files = `${item.files.length === 1 ? 'File' : 'Files'}: ${item.files.join(', ')}`;
     row.append(el('div', 'ptx-history-files', files));

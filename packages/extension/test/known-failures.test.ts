@@ -6043,6 +6043,54 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     ]);
   });
 
+  it('a note on a change of one’s own is on its card and in History, and an empty one takes it away (0.2 plan)', async () => {
+    appAgent(true);
+    const { dir, sidebar } = sendable();
+    const cards = () =>
+      buildSidebarSnapshot(dir, { includeVerify: false, me: HUMAN.name }).pendingBatches.flatMap(
+        (batch) => batch.revisions,
+      );
+    const mine = typed(dir, 'second layout', 'last layout');
+    expect(cards()[0]).not.toHaveProperty('note');
+    let asked = 0;
+    const note = (revisionId: string, words: string) => {
+      const requestId = `ui-${(asked += 1)}`;
+      return sidebar.send({ type: 'revision.note', revisionId, note: words, requestId });
+    };
+    await note(mine, 'Bo asked for it.');
+    const [card] = cards();
+    expect(card).toMatchObject({ note: 'Bo asked for it.', check: { state: 'toSend' } });
+    // Its card stays the one that is open, under its new number.
+    expect(sidebar.posted).toContainEqual({
+      type: 'sidebar.reveal',
+      kind: 'revision',
+      id: card!.revisionId,
+    });
+
+    // The Edit box leaves it the person's note, and says one the person writes there is theirs.
+    await sidebar.send({
+      type: 'revision.amend',
+      revisionId: card!.revisionId,
+      replacement: 'latest layout',
+      explanation: 'Bo asked for it.',
+    });
+    expect(cards()[0]).toMatchObject({ note: 'Bo asked for it.' });
+    await note(cards()[0]!.revisionId, '');
+    expect(cards()[0]).not.toHaveProperty('note');
+    await note(cards()[0]!.revisionId, 'As Table 1 has it.');
+    acceptRevisions(dir, HUMAN, [cards()[0]!.revisionId]);
+    const { list } = await historyPage(sidebar, dir);
+    expect(list()[0]).toMatchObject({ outcome: 'accepted', note: 'As Table 1 has it.' });
+
+    // An agent's change has its own reason, and takes no note.
+    const agents = typed(dir, 'Error rates by shift', 'Error rates for each shift', agent);
+    await note(agents, 'Mine now.');
+    expect(cards()[0]).not.toHaveProperty('note');
+    expect(sidebar.posted).toContainEqual(
+      expect.objectContaining({ message: expect.stringMatching(/of your own/), requestId: `ui-${asked}` }),
+    );
+  });
+
   it('KF-D118 v12: Revert on the page is the person’s own change, to be checked, and the row says it waits', async () => {
     appAgent(true);
     const { dir, sidebar } = sendable();

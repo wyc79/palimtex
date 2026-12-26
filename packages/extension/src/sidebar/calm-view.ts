@@ -147,7 +147,7 @@ function splitButton(action: CardAction, others: NonNullable<CardAction['others'
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = [
   ...['reply', 'add-comment', 'take-back', 'resolve', 'reopen'],
-  ...['accept', 'reject', 'close'],
+  ...['accept', 'reject', 'close', 'note'],
 ];
 /** On a card the agent left to the person (KF D71). */
 const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
@@ -363,6 +363,9 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
 export const WHOLE_FILE =
   'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
 
+/** What PalimTeX records for itself of a change typed in a view: no reason to be read. */
+const RECORDED = /^Suggested [a-z_]+ in \S+$/;
+
 /** Who else changed a suggestion while it waited, by name (KF D132): `Edited by ana and you`. */
 export function editedWords(
   editedBy: SidebarRevisionItem['editedBy'],
@@ -440,7 +443,7 @@ export function drawCalmRevision(
     }
     line('ptx-sb-why', `Corrected by the agent: ${check.note ?? rev.explanation}`);
   } else {
-    line('ptx-sb-why', rev.explanation);
+    line('ptx-sb-why', RECORDED.test(rev.explanation) ? undefined : rev.explanation);
   }
   if (check?.state === 'right') {
     line('ptx-sb-why ptx-sb-checked', `Checked by the agent: ${check.note ?? 'right as it is.'}`);

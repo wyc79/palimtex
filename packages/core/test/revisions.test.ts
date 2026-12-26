@@ -31,6 +31,7 @@ import {
   isProposedRevision,
   isSettledRevision,
   makeOp,
+  noteRevision,
   placeProposalOp,
   proposeRevisions,
   readCurrentState,
@@ -1140,5 +1141,94 @@ describe('D25: a suggestion whose change is already in the file is already_appli
     const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }], other);
     acceptRevisions(dir, person, [first]);
     expect(statusOf(dir, second).status).toBe('already_applied');
+  });
+});
+
+describe('a note on a change of one’s own (0.2 plan)', () => {
+  const ana = { kind: 'human' as const, name: 'ana' };
+  const bo = { kind: 'human' as const, name: 'bo' };
+  const claude = { kind: 'agent' as const, name: 'claude' };
+  const REL = 'sections/introduction.tex';
+
+  function change(root: string, actor: typeof ana | typeof claude, by: string): string {
+    const text = fs.readFileSync(path.join(root, REL), 'utf8');
+    const [word] = /[A-Z]\w{5,}/.exec(text)!;
+    const at = text.indexOf(word);
+    const { revisions } = proposeRevisions(root, actor, {
+      batchName: 'Typed',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, REL, at, at + word.length, by, 'replace')],
+          explanation: `Suggested replace in ${REL}`,
+        },
+      ],
+    });
+    return revisions[0]!.revisionId;
+  }
+  const open = (root: string) =>
+    [...readCurrentState(root).revisions.values()].filter(isActiveRevision);
+
+  it('is kept as its explanation, in the person’s words, also when the change is edited and accepted', () => {
+    const root = copyBasicPaper();
+    const id = change(root, ana, 'Typed');
+    const noted = noteRevision(root, ana, id, '  Bo asked for the shorter word.  ');
+    expect(open(root).map((rev) => rev.revisionId)).toEqual([noted.revisionId]);
+    expect(noted).toMatchObject({
+      explanation: 'Bo asked for the shorter word.',
+      noteBy: { kind: 'human', name: 'ana' },
+      sourceOps: [{ replacement: 'Typed' }],
+    });
+    // Typed on in Document View: the note stays, not what the view says for itself.
+    const [op] = noted.sourceOps;
+    const { revisions } = supersedeRevisions(
+      root,
+      ana,
+      [noted.revisionId],
+      {
+        batchName: 'Typing',
+        revisions: [
+          { sourceOps: [{ ...op!, replacement: 'Typed on' }], explanation: 'Suggested replace' },
+        ],
+      },
+      'Updated in Suggesting mode',
+    );
+    expect(revisions[0]).toMatchObject({
+      explanation: 'Bo asked for the shorter word.',
+      noteBy: ana,
+    });
+    acceptRevisions(root, ana, [revisions[0]!.revisionId]);
+    expect(readCurrentState(root).revisions.get(revisions[0]!.revisionId)).toMatchObject({
+      status: 'accepted',
+      explanation: 'Bo asked for the shorter word.',
+      noteBy: ana,
+    });
+  });
+
+  it('an empty one takes the note away', () => {
+    const root = copyBasicPaper();
+    const noted = noteRevision(root, ana, change(root, ana, 'Typed'), 'For Bo.');
+    const bare = noteRevision(root, ana, noted.revisionId, ' ');
+    expect(bare).toMatchObject({ explanation: `Suggested change in ${REL}` });
+    expect(bare).not.toHaveProperty('noteBy');
+  });
+
+  it('goes only on a change of one’s own that still waits', () => {
+    const root = copyBasicPaper();
+    const refusal = (actor: typeof ana | typeof claude, id: string) => {
+      try {
+        noteRevision(root, actor, id, 'Mine.');
+        return 'none';
+      } catch (err) {
+        return (err as ReviewError).code;
+      }
+    };
+    const own = change(root, ana, 'Typed');
+    const agents = change(root, claude, 'Written');
+    expect(refusal(bo, own)).toBe('NOT_YOUR_SUGGESTION');
+    expect(refusal(ana, agents)).toBe('NOT_YOUR_SUGGESTION');
+    expect(refusal(claude, agents)).toBe('NOT_YOUR_SUGGESTION');
+    expect(refusal(ana, 'REV-099')).toBe('REVISION_NOT_FOUND');
+    rejectRevision(root, ana, own);
+    expect(refusal(ana, own)).toBe('INVALID_REVISION_STATE');
   });
 });

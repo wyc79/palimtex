@@ -436,6 +436,7 @@ function changeToCheck(
     ...(op ? { file: op.relPath } : {}),
     ...(op && text !== undefined ? { line: offsetToLineCol(text, op.from).line + 1 } : {}),
     ...(op ? { removed: op.expectedOriginal, inserted: op.replacement } : {}),
+    ...(revision?.noteBy ? { noteFromPerson: revision.explanation } : {}),
     ...((revision?.sourceOps.length ?? 0) > 1
       ? {
           otherChanges: revision!.sourceOps.slice(1).map((other) => ({

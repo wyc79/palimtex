@@ -112,6 +112,7 @@ const REFUSED_WORDS: Record<string, string> = {
   resolve: 'Not resolved.',
   delete: 'Not deleted.',
   restore: 'Not put back.',
+  note: 'The note is not saved.',
 };
 
 /** Messages of someone reading or typing: why something was refused stays on screen. */
@@ -134,6 +135,7 @@ const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
   'promote',
   'follow',
   'instead',
+  'about',
 ]);
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card' | 'replyId'>) =>
   [e.mode, e.card, ...(e.replyId ? [e.replyId] : [])].join(':');
@@ -571,7 +573,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /** The reply, edit or Add Comment box: Dictate, Cmd/Ctrl+Enter sends, Escape cancels. */
-  function renderEditor(editor: OpenEditor, initial: string): HTMLElement {
+  function renderEditor(editor: OpenEditor, initial = ''): HTMLElement {
     const key = editorKey(editor);
     const labels = {
       // Nothing written here goes out by itself (KF D87).
@@ -586,6 +588,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       instead: { submit: 'Reject and instruct', placeholder: 'What should it do instead?' },
       edit: { submit: 'Save', placeholder: 'Edit comment…' },
       promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
+      about: { submit: 'Save note', placeholder: 'What is this change for?' },
     }[editor.mode];
     const box = document.createElement('div');
     box.className = 'ptx-sb-inline-editor';
@@ -600,7 +603,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     // Escape or Cancel with typed words asks first (KF D21).
     const prompt = createDiscardPrompt();
-    const changed = () => hasDraftText(textarea.value) && textarea.value !== initial;
+    const changed = () =>
+      (hasDraftText(textarea.value) || editor.mode === 'about') && textarea.value !== initial;
     const cancel = (then?: () => void) => {
       const and = (close: () => void) => () => {
         close();
@@ -618,6 +622,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     openBox = { changed, cancel };
     const submit = () => {
       const text = textarea.value.trim();
+      if (editor.mode === 'about') {
+        if (text === initial.trim()) return closeEditor();
+        // The box stays until it is stored: refused, the words are still here.
+        const revisionId = editor.card.slice('revision:'.length);
+        const request = `note:${revisionId}`;
+        following = { box: key, request, failed: false };
+        requestOnce(
+          request,
+          (requestId) => ({ type: 'revision.note', revisionId, note: text, requestId }),
+          submitBtn,
+        );
+        return;
+      }
       if (!text) return;
       if (editor.mode === 'follow') {
         // The box stays until the change is in the paper: refused, the words are still here.
@@ -1194,9 +1211,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       who: by?.name ?? batch?.provenance.agentName ?? batch?.provenance.author ?? '',
       byAgent: by?.agent ?? batch?.origin.startsWith('agent_') ?? false,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
-      actions: batch ? revisionActions(rev, commentId) : placeActions(rev),
+      // The note is written on the card that is open.
+      actions: batch
+        ? revisionActions(rev, commentId).filter((action) => open || action.name !== 'note')
+        : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
-      ...(instructing && batch ? { instruct: renderEditor(instructing, '') } : {}),
+      ...(instructing && batch
+        ? { instruct: renderEditor(instructing, instructing.mode === 'about' ? rev.note : '') }
+        : {}),
       ...(batch ? { also: alsoChanges(rev.revisionId, !open) } : {}),
       ...(projectUri ? { projectUri } : {}),
     });
@@ -1581,7 +1603,33 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         }
       },
     };
-    return [...decide, ...(rev.editableText !== undefined ? [edit] : []), ...placeActions(rev)];
+    return [
+      ...decide,
+      ...noteActions(rev),
+      ...(rev.editableText !== undefined ? [edit] : []),
+      ...placeActions(rev),
+    ];
+  }
+
+  /** What a change of the person's own is for, said on it; not while the agent is checking it. */
+  function noteActions(rev: SidebarRevisionItem): CardAction[] {
+    const by = rev.suggestedBy;
+    const isOwn = by !== undefined && !by.agent && by.name === snapshot?.me;
+    if (!isOwn || rev.status !== 'pending' || rev.check?.state === 'sent') return [];
+    return [
+      {
+        name: 'note',
+        label: rev.note === undefined ? 'Add a note' : 'Edit note',
+        title: 'Say what this change is for, to a co-author or the agent',
+        run: () =>
+          startEditor({
+            mode: 'about',
+            card: `revision:${rev.revisionId}`,
+            commentId: '',
+            pdfNote: false,
+          }),
+      },
+    ];
   }
 
   /**
@@ -1699,6 +1747,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     rActs.className = 'ptx-sb-actions';
     rActs.append(...revisionActions(rev).map(actionButton));
     rBox.appendChild(rActs);
+    if (openEditor?.card === revKey) rBox.appendChild(renderEditor(openEditor, rev.note));
     if (amendBox?.revisionId === rev.revisionId) rBox.appendChild(amendBox.element);
     return rBox;
   }

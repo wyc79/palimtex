@@ -326,6 +326,23 @@ export class Suggesting {
     meanwhile();
     return this.reloaded();
   }
+  /** A note put on one's own suggestion in the review list: it is the same under a new number. */
+  noted(replacement: string): this {
+    const rev = this.revisions.find(
+      (one) => isChangingRevision(one) && one.sourceOps[0]!.replacement === replacement,
+    )!;
+    const { revisionId } = this.store([...rev.sourceOps], undefined, ANA, [rev]);
+    this.revisions = this.revisions.map((one) =>
+      one === rev
+        ? {
+            ...one,
+            status: 'superseded',
+            decision: { outcome: 'superseded', actor: ANA, at: NOW, supersededBy: [revisionId] },
+          }
+        : one,
+    );
+    return this.told();
+  }
   /** Someone else changes the file; core moves the open suggestions to their words. */
   others = (...changes: [string, string][]): this => this.changed(...changes).reloaded();
   /** The same, and the view has not heard of it yet. */

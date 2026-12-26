@@ -19,6 +19,7 @@ import {
   listNotUtf8Files,
   listProjectRoots,
   makeTodo,
+  noteRevision,
   promoteHighlightToComment,
   readCurrentState,
   readCommentThreads,
@@ -819,8 +820,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.onStateMutated(root);
           break;
         case 'revision.amend': {
-          const [op, ...more] =
-            readCurrentState(root).revisions.get(msg.revisionId)?.sourceOps ?? [];
+          const { sourceOps: [op, ...more] = [], explanation } =
+            readCurrentState(root).revisions.get(msg.revisionId) ?? {};
           if (!op || more.length > 0) {
             throw new Error(
               `${msg.revisionId} cannot be edited here: it does not make exactly one change.`,
@@ -828,10 +829,25 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           }
           amendPendingRevision(root, actor, msg.revisionId, {
             sourceOps: [{ ...op, replacement: msg.replacement }],
-            ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
+            // What the person wrote in its place is theirs, as a note is.
+            ...(msg.explanation !== undefined && msg.explanation !== explanation
+              ? { explanation: msg.explanation, isNote: true }
+              : {}),
             reason: 'Amended pending proposal in the review sidebar',
           });
           await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'revision.note': {
+          const { revisionId } = noteRevision(root, actor, msg.revisionId, msg.note);
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          // It has a new number: its card stays the one that is open.
+          void webview.postMessage({
+            type: 'sidebar.reveal',
+            kind: 'revision',
+            id: revisionId,
+          } satisfies SidebarHostToWebviewMessage);
           break;
         }
         case 'batch.accept':

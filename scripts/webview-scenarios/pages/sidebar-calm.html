@@ -1364,7 +1364,7 @@
           const marks = entries.map((el) => [...el.querySelectorAll('.ptx-sb-accepted')]);
           check(marks.map((m) => m.length).join() === '1,1,0,1', marks.map((m) => m.length).join());
           // The words are the agent's, in its colour (KF D132); the check is green all the same.
-          check(entries[0].querySelector('ins.ptx-by-agent'), 'the words are not the agent’s');
+          check(entries[0].querySelector('.ptx-by-agent ins'), 'the words are not the agent’s');
           const probe = card.appendChild(document.createElement('i'));
           probe.style.color = 'var(--added)';
           const green = getComputedStyle(probe).color;
@@ -2713,6 +2713,111 @@
         [...body.querySelectorAll('.ptx-sb-send-group-head')].map((head) =>
           head.innerText.replace(/\s+/g, ' ').trim(),
         );
+      const mine = { suggestedBy: { name: 'reviewer', agent: false } };
+      scenario(
+        'notes v1: Add a note on one’s own change says what it is for, and it is under the change',
+        async () => {
+          await atRest();
+          await withChanges([
+            typed('REV-005', { state: 'toSend' }, mine),
+            typed('REV-006', { state: 'sent' }, mine),
+          ]);
+          const card = () => revisionCard('REV-005');
+          const box = () => card().querySelector('.ptx-sb-inline-editor textarea');
+          // Not a word of what PalimTeX records for itself, where a note would be.
+          check(!card().innerText.includes('Suggested insert'), card().innerText);
+          check(!button(card(), 'Add a note'), 'on a card at rest');
+          await open(revisionCard('REV-006'));
+          check(!button(revisionCard('REV-006'), 'Add a note'), 'while the agent checks it');
+          await open(card());
+          button(card(), 'Add a note').click();
+          await wait(20);
+          check(document.activeElement === box(), 'not ready to type in');
+          check(box().placeholder === 'What is this change for?', box().placeholder);
+          await typeKeys('For Bo');
+          await pressKey('a', { mod: true });
+          await typeKeys('For Robin');
+          for (let i = 0; i < 12 && box().value !== 'For Bo'; i++) {
+            await pressKey('z', { mod: true });
+          }
+          check(box().value === 'For Bo', `after ⌘Z: ${box().value}`);
+          clearPosted();
+          button(card(), 'Save note').click();
+          await wait(20);
+          const [asked] = posted('revision.note');
+          check(asked?.revisionId === 'REV-005' && asked.note === 'For Bo', JSON.stringify(asked));
+
+          // Refused, the words are still in the box; stored, the box closes.
+          await send({
+            type: 'sidebar.error',
+            message: 'It was accepted meanwhile.',
+            requestId: asked.requestId,
+          });
+          await send({ type: 'sidebar.done', requestId: asked.requestId });
+          check(box()?.value === 'For Bo', 'the words are lost');
+          check(card().innerText.includes('The note is not saved.'), card().innerText);
+          button(card(), 'Save note').click();
+          await wait(20);
+          await send({ type: 'sidebar.done', requestId: posted('revision.note')[1].requestId });
+          await withChanges([
+            typed(
+              'REV-007',
+              { state: 'toSend' },
+              { ...mine, explanation: 'For Bo', note: 'For Bo' },
+            ),
+          ]);
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-007' });
+          const noted = revisionCard('REV-007');
+          check(noted.classList.contains('active'), 'its card is not the open one');
+          const words = noted.querySelector('.ptx-sb-change').getBoundingClientRect();
+          const note = noted.querySelector('.ptx-sb-why');
+          check(note.innerText === 'For Bo', noted.innerText);
+          check(note.getBoundingClientRect().top >= words.bottom - 1, 'not under the change');
+        },
+      );
+
+      scenario('notes v2: Edit note changes it, and an empty one takes it away', async () => {
+        const card = revisionCard('REV-007');
+        button(card, 'Edit note').click();
+        await wait(20);
+        const box = () => revisionCard('REV-007').querySelector('.ptx-sb-inline-editor textarea');
+        check(box().value === 'For Bo', `in the box: ${box().value}`);
+        await pressKey('a', { mod: true });
+        await pressKey('Backspace');
+        clearPosted();
+        button(revisionCard('REV-007'), 'Save note').click();
+        await wait(20);
+        const [asked] = posted('revision.note');
+        check(asked?.note === '', JSON.stringify(asked));
+        await send({ type: 'sidebar.done', requestId: asked.requestId });
+        await atRest();
+      });
+
+      scenario(
+        'notes v3: it goes with its change in Send to Agent’s list; an agent’s change takes none',
+        async () => {
+          await withChanges([
+            typed(
+              'REV-007',
+              { state: 'toSend' },
+              { ...mine, explanation: 'For Bo', note: 'For Bo' },
+            ),
+          ]);
+          await open(revisionCard('REV-002'));
+          check(!button(revisionCard('REV-002'), 'Add a note'), 'offered on the agent’s');
+          window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
+          await wait(40);
+          const row = body.querySelector('.ptx-sb-send-checks .ptx-sb-send-item');
+          const about = row?.querySelector('.ptx-sb-send-about');
+          check(about?.innerText === 'For Bo', body.querySelector('.ptx-sb-send').innerText);
+          check(shown(about), 'not shown');
+          button(body.querySelector('.ptx-sb-send'), 'Cancel').click();
+          await wait(20);
+          await atRest();
+          await snapshot();
+        },
+      );
+
       scenario(
         'KF-D117 v1: Send to Agent lists the person’s changes first, then the comments, each with All and None',
         async () => {

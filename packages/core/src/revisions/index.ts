@@ -73,6 +73,7 @@ import {
 import { linePatch } from '../source/line-diff.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
+import { listed } from '../util/format.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
@@ -2054,7 +2055,7 @@ export function amendPendingRevision(
     sourceOps: SourceOp[];
     explanation?: string;
     reason?: string;
-    /** `explanation` is a note in the person's own words. */
+    /** Whether `explanation` is a note in the person's own words; as it was when not given. */
     isNote?: boolean;
   },
 ): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
@@ -2097,7 +2098,7 @@ export function amendPendingRevision(
             explanation: input.explanation?.trim() || oldRev.explanation || `Amended ${revisionId}`,
             ...(input.isNote
               ? { noteBy: { kind: actor.kind, name: actor.name } }
-              : oldRev.noteBy
+              : oldRev.noteBy && input.isNote === undefined
                 ? { noteBy: oldRev.noteBy }
                 : {}),
             ...(oldRev.restores ? { restores: oldRev.restores } : {}),
@@ -2130,6 +2131,40 @@ export function amendPendingRevision(
 
   return result!;
 }
+
+/**
+ * What a person says a change of their own is for (0.2 plan, A note on one's own change), for
+ * whoever decides on it and an agent that checks it: kept as its explanation, in their words
+ * (`noteBy`). An empty one takes the note away. The change waits as before, under a new number.
+ */
+export function noteRevision(
+  root: string,
+  actor: EventActor,
+  revisionId: string,
+  note: string,
+): Revision {
+  const state = readCurrentState(root);
+  const revision = state.revisions.get(revisionId);
+  if (!revision) throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+  const [first] = writersOf(revision, state.batches.get(revision.batchId));
+  if (actor.kind !== 'human' || !isSameWriter(first!, { kind: 'human', name: actor.name })) {
+    throw new ReviewError(
+      'NOT_YOUR_SUGGESTION',
+      'A note goes on a change of your own: comment on this one instead.',
+    );
+  }
+  const text = note.trim();
+  return amendPendingRevision(root, actor, revisionId, {
+    sourceOps: revision.sourceOps,
+    explanation: text || `Suggested change in ${listed(filesOf(revision))}`,
+    isNote: text !== '',
+    reason: text ? 'Said what it is for' : 'Took the note away',
+  }).revision;
+}
+
+const filesOf = (revision: Revision): string[] => [
+  ...new Set(revision.sourceOps.map((op) => op.relPath)),
+];
 
 /** Overlaps between suggestions whose change is not in the file yet (not already applied ones). */
 export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {

@@ -302,6 +302,47 @@
         },
       );
 
+      scenario('notes v5: in VS Code too, a change of one’s own takes a note', async () => {
+        const change = (id, name, agent) => ({
+          revisionId: id,
+          batchId: 'BATCH-002',
+          status: 'pending',
+          explanation: 'Suggested replace in src/article.tex',
+          commentIds: [],
+          citedHistoryIds: [],
+          verificationFindings: [],
+          diffPreview: '',
+          changes: [{ relPath: 'src/article.tex', removed: 'slow', inserted: 'old' }],
+          suggestedBy: { name, agent },
+          updatedAt: '2026-12-01T00:00:00Z',
+          documents: ['src/article.tex'],
+        });
+        const batch = {
+          batchId: 'BATCH-002',
+          name: 'Typed',
+          origin: 'manual_suggesting',
+          provenance: { author: 'ana', createdAt: '2026-12-01T00:00:00Z' },
+          status: 'open',
+          revisions: [change('REV-002', 'ana', false), change('REV-003', 'bo', false)],
+        };
+        const pendingBatches = [batch];
+        const me = { snapshot: { ...snapshot, me: 'ana', pendingBatches } };
+        window.postMessage({ type: 'sidebar.snapshot', ...me }, '*');
+        await wait(50);
+        const card = (id) => body.querySelector(`[data-revision-id="${id}"]`);
+        check(!button(card('REV-003'), 'Add a note'), 'on a co-author’s');
+        button(card('REV-002'), 'Add a note').click();
+        await wait(20);
+        const box = () => card('REV-002').querySelector('.ptx-sb-inline-editor textarea');
+        check(document.activeElement === box(), 'not ready to type in');
+        await typeKeys('For Bo');
+        clearPosted();
+        button(card('REV-002'), 'Save note').click();
+        await wait(20);
+        const [asked] = posted('revision.note');
+        check(asked?.revisionId === 'REV-002' && asked.note === 'For Bo', JSON.stringify(asked));
+      });
+
       await finish();
     </script>
   </body>

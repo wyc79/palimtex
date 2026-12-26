@@ -276,7 +276,17 @@ export function renderSendPanel(
       'Your changes, to be checked',
       'change',
       changes.map((rev) => checkKey(rev.revisionId)),
-      changes.map((rev) => tickRow(checkKey(rev.revisionId), changeWords(rev))),
+      changes.map((rev) => {
+        const row = tickRow(checkKey(rev.revisionId), changeWords(rev));
+        if (rev.note) {
+          // What it is for goes with it.
+          const note = document.createElement('span');
+          note.className = 'ptx-sb-send-about';
+          note.textContent = excerpt(rev.note, 120);
+          row.lastElementChild!.append(note);
+        }
+        return row;
+      }),
       'ptx-sb-send-checks',
     );
     // To-dos apart: Review does not list them, so here a person sees which would go.

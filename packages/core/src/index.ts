@@ -496,6 +496,7 @@ export {
   INVISIBLE_CHARACTERS,
   findAddedInvisibleCharacters,
   listActiveRounds,
+  noteRevision,
   placeProposalOp,
   proposalRound,
   type ActiveRoundSummary,

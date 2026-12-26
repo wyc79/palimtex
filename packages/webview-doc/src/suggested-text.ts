@@ -616,6 +616,15 @@ export class SuggestedText {
         this.opsOf(rev).every((op) => now.isOwn!(op)),
     );
     for (const { revisionId } of beside) this.own.add(revisionId);
+    // One's own under a new number: a note was put on it.
+    for (const { revisionId, status, decision } of this.revisions) {
+      if (status !== 'superseded' || !this.own.has(revisionId)) continue;
+      for (const id of decision?.supersededBy ?? []) {
+        const next = this.open().find((rev) => rev.revisionId === id);
+        const was = this.revisions.find((rev) => rev.revisionId === revisionId)!;
+        if (next && this.isIn(next, this.opsOf(was))) this.own.add(id);
+      }
+    }
     for (const id of now.created ?? []) this.own.add(id);
     const own = [...this.editsOf(beside), ...renewed];
     if (own.length > 0) {

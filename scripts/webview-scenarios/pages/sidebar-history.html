@@ -319,6 +319,15 @@
         },
       );
 
+      scenario('notes v4: the note a change had is in its row, under its words', async () => {
+        await show({ history: [item('REV-013', { note: 'As Table 1 has it.' })] });
+        const note = row('REV-013').querySelector('.ptx-history-note');
+        check(note?.innerText === 'As Table 1 has it.', row('REV-013').innerText);
+        const words = row('REV-013').querySelector('.ptx-sb-change').getBoundingClientRect();
+        check(note.getBoundingClientRect().top >= words.bottom - 1, 'not under its words');
+        await show();
+      });
+
       finish();
     </script>
   </body>

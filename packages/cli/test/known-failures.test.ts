@@ -30,6 +30,7 @@ import {
   readEvents,
   recordPdfCommentDocuments,
   rejectAndInstruct,
+  noteRevision,
   rejectRevision,
   renderPdfAsync,
   replyComment,
@@ -1094,6 +1095,7 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
   function propose(
     dir: string,
     ops: Array<{ relPath: string; replacement: string; find?: string; after?: string }>,
+    by = 'agent',
   ): string[] {
     const sourceOps = ops.map((op) => {
       const text = fs.readFileSync(path.join(dir, op.relPath), 'utf8');
@@ -1125,7 +1127,7 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
       }),
     );
     return data<{ revisions: Rev[] }>(
-      cli(dir, 'revisions', 'propose', '--file', file),
+      cli(dir, 'revisions', 'propose', '--file', file, '--author', by),
     ).revisions.map((r) => r.revisionId);
   }
   const accept = (dir: string, ...ids: string[]) =>
@@ -1245,10 +1247,15 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
 
   it('v7: a suggestion on the same words as one just accepted becomes conflicting instead of staying pending', () => {
     const dir = project({ init: true });
-    const [winner, loser] = propose(dir, [
+    const [winner] = propose(dir, [
       { relPath: FINDINGS, find: 'shortened the slowest', replacement: 'sped up the slowest' },
-      { relPath: FINDINGS, find: 'slowest station', replacement: 'bottleneck station' },
     ]);
+    // Another agent's: two of one agent's are refused (KF D131).
+    const [loser] = propose(
+      dir,
+      [{ relPath: FINDINGS, find: 'slowest station', replacement: 'bottleneck station' }],
+      'another-agent',
+    );
     data(accept(dir, winner!));
     const after = listed(dir).get(loser!);
     expect(after).toMatchObject({ status: 'conflicting' });
@@ -1593,22 +1600,22 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     const dir = project({ init: true });
     data(cli(dir, 'round', 'start', '--name', 'Second pass'));
     data(cli(dir, 'status'));
-    expect(
-      propose(dir, {
-        revisions: [
-          {
-            explanation: 'Pending',
-            sourceOps: [
-              {
-                relPath: FINDINGS,
-                expectedOriginal: 'slowest station',
-                replacement: 'busiest station',
-              },
-            ],
-          },
-        ],
-      }).status,
-    ).toBe(0);
+    const theirs = {
+      revisions: [
+        {
+          explanation: 'Pending',
+          sourceOps: [
+            {
+              relPath: FINDINGS,
+              expectedOriginal: 'slowest station',
+              replacement: 'busiest station',
+            },
+          ],
+        },
+      ],
+    };
+    // Another agent's: a second one of its own there is refused (KF D131).
+    expect(propose(dir, theirs, '--author', 'another-agent').status).toBe(0);
     const before = filesOf(dir);
     const draft = {
       revisions: [
@@ -3056,8 +3063,10 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     const res = propose(dir, { author: 'json-agent' }, '--author', 'flag-agent');
     expect(res.batch.provenance.author).toBe('flag-agent');
     expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'flag-agent' }]);
+    // The same words once more, in place of the first (KF D131).
+    const again = ['--file', file, '--dry-run', '--replaces', 'REV-001'];
     const dry = data<{ revisions: Array<{ batchId: string }>; author?: string }>(
-      cli(dir, 'revisions', 'propose', '--file', file, '--dry-run', '--author', 'flag-agent'),
+      cli(dir, 'revisions', 'propose', ...again, '--author', 'flag-agent'),
     );
     expect(dry.author).toBe('flag-agent');
   });
@@ -5346,7 +5355,9 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
   it('v9: the agent reads the changes it is to check, says one is right and puts its wording in the place of the other', () => {
     const dir = project({ init: true });
     const right = typed(dir, 'Error rates by shift', 'Error rates for each shift');
-    const wrong = typed(dir, 'slowest station', 'slowst station');
+    const bare = typed(dir, 'slowest station', 'slowst station');
+    // What the person says it is for goes with it (0.2 plan, A note on one's own change).
+    const wrong = noteRevision(dir, person, bare, 'The word Table 1 has.').revisionId;
     const { requestId } = requestAgent(dir, person, { items: [], checks: [right, wrong] });
     expect(data(cli(dir, 'requests', 'list', '--open'))).toMatchObject({
       requests: [{ requestId, comments: [], changesToCheck: 2 }],
@@ -5370,9 +5381,11 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
           line: 2,
           removed: 'slowest station',
           inserted: 'slowst station',
+          noteFromPerson: 'The word Table 1 has.',
         },
       ],
     });
+    expect((shown.changesToCheck as object[])[0]).not.toHaveProperty('noteFromPerson');
 
     expect(
       data(cli(dir, 'requests', 'checked', requestId, right, '--note', 'Reads well.')),

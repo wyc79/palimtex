@@ -701,6 +701,12 @@ body,
   color: var(--vscode-descriptionForeground, #9ca3af);
 }
 
+/* What a change of one's own is for, under its words. */
+.ptx-sb-send-about {
+  display: block;
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
 /* Where it goes, by name, and in which session (KF D101, D128). */
 .ptx-sb-send-to {
   display: flex;

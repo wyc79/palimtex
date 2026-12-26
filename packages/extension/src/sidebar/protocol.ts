@@ -182,6 +182,8 @@ export interface SidebarRevisionItem {
   groupId?: string;
   status: string;
   explanation: string;
+  /** What a person says it is for: its explanation in their own words. */
+  note?: string;
   commentIds: string[];
   citedHistoryIds: string[];
   verificationFindings: string[];
@@ -343,6 +345,8 @@ export interface SidebarHistoryItem {
   editedBy?: Array<{ name: string; agent: boolean }>;
   decidedBy: { name: string; agent: boolean };
   changes: SidebarChange[];
+  /** What a person said it was for. */
+  note?: string;
   /** Pictures and other files it put in or replaced. */
   files: string[];
   /** Where its words are now (accepted) or would go (rejected), to show it. */
@@ -496,6 +500,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
   | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
+  /** What a change of the person's own is for, as its note; an empty one takes the note away. */
+  | ({ type: 'revision.note'; revisionId: string; note: string } & RequestScope)
   | { type: 'batch.accept'; batchId: string; reason?: string; resolve?: true }
   | {
       type: 'reveal.doc';
@@ -561,9 +567,9 @@ export type SidebarWebviewToHostMessage =
 export interface SidebarDraftBox {
   /**
    * `follow`: what to do next, written on accepting a suggestion (KF D86); `instead`: what to do
-   * instead, on rejecting it (KF D110).
+   * instead, on rejecting it (KF D110); `about`: what a change of one's own is for.
    */
-  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow' | 'instead';
+  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow' | 'instead' | 'about';
   /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
   card: string;
   /** On a suggestion's card, the comment that card is under; empty with none. */

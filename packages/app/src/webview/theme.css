@@ -2440,6 +2440,12 @@ body .ptx-history-head .ptx-sb-thread-time {
   font-variant-numeric: tabular-nums;
 }
 
+body .ptx-history-note {
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 body .ptx-history-files,
 body .ptx-history-state {
   color: var(--text-3);
