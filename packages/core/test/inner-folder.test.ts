@@ -672,6 +672,24 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
     expect(cleanUp(outer.root).notChecked).toMatchObject([{ what: 'rules' }]);
   });
 
+  it('the settings from before the merge put back as an older copy: no day goes by their rules', () => {
+    const { outer, inner } = twoFolders();
+    updatePdfArchiveSettings(outer.root, { dailyTextVersionDays: 2 });
+    for (const day of [20, 39]) {
+      STEPS.changeText!(inner);
+      recordDailyTextVersion(inner.root, inner.doc, { now: dayOf(day) });
+    }
+    const config = path.join(outer.root, 'palimtex', 'config.json');
+    const older = fs.readFileSync(config);
+    merged(consolidateNestedPalimtex(outer.root));
+    fs.writeFileSync(config, older);
+    expect(cleanUp(outer.root)).toMatchObject({
+      removedDailyVersions: [],
+      notChecked: [{ what: 'rules' }],
+    });
+    expect(listDailyTextVersions(outer.root)).toHaveLength(2);
+  });
+
   it('a merge that does not happen leaves nothing of a cleanup’s notes in a folder of the person’s', () => {
     const { inner } = twoFolders();
     fill(inner, ['comment']);
