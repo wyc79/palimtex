@@ -33,7 +33,7 @@ export const IN_BOTH: Record<string, string> = {
   'decisions-are-the-persons': '4fcdbf5d 737dd7de',
   'find-what-makes-a-figure': '924070dc 0cd68a2e',
   'how-to-suggest': '0b80209c 6e4ff2e8',
-  'look-at-added-pictures': 'f03e38c4 f11092cd',
+  'look-at-added-pictures': '8ffce46a f2030258',
   'look-at-the-picture': 'a71d3f47 6dbd87a3',
   'make-the-picture-again': '30bb83a4 7ff70f0a',
   'no-invented-evidence': '6616378c d85e999d',
@@ -53,6 +53,7 @@ export const IN_BOTH: Record<string, string> = {
   'suggest-the-new-picture': '4c9179e7 24ef1578',
   'when-the-person-runs-it': '156b5336 8fb3f0f9',
   'words-after-a-decision': '378298da c507cb1a',
+  'words-in-a-picture': 'b7013a1c 1a033e6f',
 };
 
 /** The rules only the skill has, and why. */

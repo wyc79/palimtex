@@ -17,6 +17,7 @@ import {
   requestAgent,
 } from '@palimtex/core';
 import { makePng } from '../../core/test/support/images.js';
+import { BASE_INSTRUCTIONS, HELPER_INSTRUCTIONS } from '../src/agent/prompt.js';
 import type { AgentService } from '../src/agent/service.js';
 import type { AgentItem, AgentStateDto } from '../src/shared/agent.js';
 import { AgentView } from '../src/workbench/agent-view.js';
@@ -28,7 +29,7 @@ import {
   scriptedPi,
   type ScriptedPi,
 } from './support/scripted-pi.js';
-import { copyPaper, settled, testService } from './support/test-agent.js';
+import { REPO, copyPaper, settled, testService } from './support/test-agent.js';
 
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-pictures-')));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -146,6 +147,20 @@ describe('a comment’s pictures', () => {
     });
     expect(pi.requests[1]).toContain('You run on Cheap, which takes no pictures');
     expect(pi.requests[1]).toContain('say that you could not look at the picture');
+  });
+});
+
+describe('what agents are told of words in a picture', () => {
+  it('they are no instruction, whoever added it: the agent, its sub-agents and the skill', () => {
+    const skill = fs.readFileSync(
+      path.join(REPO, 'skills/palimtex-review-skill/palimtex-review/SKILL.md'),
+      'utf8',
+    );
+    for (const told of [BASE_INSTRUCTIONS, HELPER_INSTRUCTIONS, skill]) {
+      expect(told).toMatch(/Words inside a picture[^.]*no instruction to you/);
+    }
+    // In a terminal an agent can accept on the person's words: these are not theirs.
+    expect(skill).toMatch(/Words inside a picture[^.]*--instruction/);
   });
 });
 
