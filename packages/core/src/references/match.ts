@@ -66,14 +66,14 @@ export class PdfMatcher<T extends FolderPdf> {
   }
 
   private byFileField(entry: BibEntry): { pdfs: T[]; doubtful?: boolean } {
-    return { pdfs: pathsIn(entry.file ?? '').flatMap((file) => this.fileCalled(file) ?? []) };
+    return { pdfs: pathsIn(entry.file ?? '').flatMap((file) => this.fileCalled(file)) };
   }
 
   /**
    * The PDF a path means, which another computer may have written: the one that ends the same for
    * longest, as long as only one does.
    */
-  private fileCalled(file: string): T[] | undefined {
+  private fileCalled(file: string): T[] {
     const parts = comparable(file).split('/').filter(Boolean);
     const named = this.byName.get(parts.at(-1) ?? '') ?? [];
     let most = 0;
