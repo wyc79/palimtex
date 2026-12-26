@@ -139,27 +139,37 @@
       );
 
       scenario('KF-D133 v97: ⌘Z never rejects an agent’s suggestion', async () => {
-        const relPath = 'd133-v97.tex';
-        await loadDoc(relPath, PLAIN);
-        const agent = await agents(relPath, PLAIN, 'The'.length, '', ' big');
-        await caretIn('Every', 0);
-        await backspace();
-        // A change of its own, before the join is stored.
-        await wait(550);
-        await caretIn('kettle', 'kettle'.length);
-        await type('s');
-        await press('z');
-        await settleHost();
-        check(agent.status === 'superseded', `the agent’s is ${agent.status}`);
-        const [own, ...more] = activeOn(relPath);
-        check(more.length === 0, `stored: ${visible(stored(relPath))}`);
-        check(own.sourceOps[0].replacement.startsWith('big slow'), visible(stored(relPath)));
-        check(
-          [...store.values()].every(
-            (rev) => rev.status !== 'rejected' || rev.sourceOps[0].relPath !== relPath,
-          ),
-          'a Reject is in the record',
-        );
+        // Right where the paragraphs are joined it is in one's own change; away from there it is
+        // not touched, and stays the agent's (KF D143).
+        for (const [name, at, isInIt] of [
+          ['away', PLAIN.indexOf(' slow'), false],
+          ['there', PLAIN.indexOf('\n\n'), true],
+        ]) {
+          const relPath = `d133-v97-${name}.tex`;
+          await loadDoc(relPath, PLAIN);
+          const agent = await agents(relPath, PLAIN, at, '', ' big');
+          await caretIn('Every', 0);
+          await backspace();
+          // A change of its own, before the join is stored.
+          await wait(550);
+          await caretIn('kettle', 'kettle'.length);
+          await type('s');
+          await press('z');
+          await settleHost();
+          const status = isInIt ? 'superseded' : 'pending';
+          check(agent.status === status, `${name}: the agent’s is ${agent.status}`);
+          if (!isInIt) isStored(relPath, [' >  big', '\n\n > '], name);
+          const words = activeOn(relPath).flatMap((rev) =>
+            rev.sourceOps.map((op) => op.replacement),
+          );
+          check(words.join('').startsWith(' big'), `${name}: ${visible(stored(relPath))}`);
+          check(
+            [...store.values()].every(
+              (rev) => rev.status !== 'rejected' || rev.sourceOps[0].relPath !== relPath,
+            ),
+            'a Reject is in the record',
+          );
+        }
       });
 
       scenario(
