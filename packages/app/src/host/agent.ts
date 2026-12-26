@@ -234,7 +234,12 @@ export function setUpAgent(
       const kept = service.addPicture(Buffer.from(data).toString('base64'), name);
       return 'picture' in kept ? [kept.picture] : [];
     });
-    return s.commands.execute('palimtex.app.attachPassage', attached, question, added);
+    return s.commands.execute(
+      'palimtex.app.attachPassage',
+      attached,
+      question,
+      ...(added.length > 0 ? [added] : []),
+    );
   });
   // Comments taken back in Review: what still waits of them here is not sent.
   s.commands.registerBuiltin('palimtex.app.takenBack', (given) => {
