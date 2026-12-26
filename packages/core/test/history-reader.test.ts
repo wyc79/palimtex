@@ -139,7 +139,9 @@ describe('a history read on from where it was read to', () => {
     };
     const step = fc.record({
       file: fc.nat(names.length - 1),
-      what: fc.constantFrom('lines', 'cut', 'copy', 'gone', 'letter', 'line', 'touch', 'empty'),
+      what: fc.constantFrom(
+        ...(['lines', 'cut', 'copy', 'gone', 'letter', 'line', 'touch', 'empty', 'other'] as const),
+      ),
       size: fc.nat(1_000),
       isReplaced: fc.boolean(),
       isNow: fc.boolean(),
@@ -158,7 +160,10 @@ describe('a history read on from where it was read to', () => {
           if (what === 'lines') put(name, lines, isReplaced);
           else if (what === 'cut') put(name, bytes.subarray(0, size % bytes.length), isReplaced);
           else if (what === 'copy') put(name.replace('.jsonl', ' (copy).jsonl'), lines, isReplaced);
-          else if (what === 'gone') fs.rmSync(at(name), { force: true });
+          else if (what === 'other') {
+            // Another history altogether, longer than what was there or not.
+            put(name, whole.get(names[(file + 1) % names.length]!)!, isReplaced);
+          } else if (what === 'gone') fs.rmSync(at(name), { force: true });
           else if (what === 'empty') put(name, Buffer.alloc(0), isReplaced);
           else if (fs.existsSync(at(name))) {
             const there = fs.readFileSync(at(name));

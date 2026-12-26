@@ -85,6 +85,10 @@ describe('KF-D130 when PalimTeX looks for what co-authors wrote', () => {
     expect(looks).toHaveLength(1);
     // A slow drive has not answered: no next look waits behind this one.
     expect(waiting).toEqual([]);
+    refresher.inFront(false);
+    refresher.inFront(true);
+    await settle();
+    expect(looks).toHaveLength(1);
     looks[0]!.finds();
     await settle();
     expect(said).toEqual([]);

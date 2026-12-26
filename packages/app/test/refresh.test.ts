@@ -4,13 +4,16 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type Comment,
   type EventActor,
   createComment,
   initProject,
   makeOp,
   nameHere,
+  placeComments,
   proposeRevisions,
   readCurrentState,
   readEvents,
@@ -372,38 +375,82 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     expect(told()).toHaveLength(before + 1);
   });
 
-  it('v14: what is shown after a refresh is what opening the paper afresh would show', async () => {
-    const files = () => filesOfComputers(folder);
-    const his = files().find((file) => fs.readFileSync(file, 'utf8').includes('Which lamp?'))!;
-    const steps: Array<() => void> = [
-      () => asBen(() => void say('Step one.', 'horn')),
-      () => fs.copyFileSync(his, his.replace('.jsonl', ' (conflicted copy).jsonl')),
-      () => fs.truncateSync(his, fs.statSync(his).size - 25),
-      () => fs.copyFileSync(his.replace('.jsonl', ' (conflicted copy).jsonl'), his),
-      () => fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('horn', 'old horn')),
-      () => {
-        const lines = fs.readFileSync(his, 'utf8').split('\n');
-        fs.writeFileSync(`${his}.part`, `${lines.slice(0, 3).join('\n')}\n`);
-        fs.renameSync(`${his}.part`, his);
+  it('v14: what is shown after a refresh is what opening the paper afresh would show, whatever happened to the files', async () => {
+    const his = filesOfComputers(folder).find((file) =>
+      fs.readFileSync(file, 'utf8').includes('Which lamp?'),
+    )!;
+    const copy = his.replace('.jsonl', ' (conflicted copy).jsonl');
+    const whole = () => fs.readFileSync(his);
+    let latest = whole();
+    const put = (file: string, bytes: Uint8Array, isReplaced: boolean) => {
+      if (!isReplaced) return fs.writeFileSync(file, bytes);
+      fs.writeFileSync(`${file}.part`, bytes);
+      fs.renameSync(`${file}.part`, file);
+    };
+    const lines = (bytes: Buffer, count: number) =>
+      Buffer.from(bytes.toString('utf8').split('\n').slice(0, count).join('\n') + '\n');
+    const words = ['horn', 'lamp', 'keeper', 'dusk'];
+    const what = {
+      says: (size: number) => {
+        // A file that is cut or older is put right before he writes on in it.
+        put(his, latest, false);
+        asBen(
+          () =>
+            void say(
+              `Point ${size}.`,
+              words.find((w) => wordsAt(w).from > 0),
+            ),
+        );
+        latest = whole();
       },
-      () => fs.rmSync(his.replace('.jsonl', ' (conflicted copy).jsonl')),
-      () => asBen(() => void say('After an older copy.', 'horn')),
-    ];
-    for (const step of steps) {
-      step();
-      await refresh();
-      const log = readEvents(folder);
-      // Opening it checks what is in the history against the files, as a look does unrecorded.
-      const { state } = stateAsFilesAre(folder, log);
-      const afresh = buildSidebarSnapshot(folder, {
-        ...{ log, state },
-        includeVerify: false,
-        sections: true,
-        me: me().name,
-      });
-      const plain = (snapshot: SidebarSnapshot) =>
-        JSON.parse(JSON.stringify({ ...snapshot, verifyReport: null })) as unknown;
-      expect(plain(cards())).toEqual(plain(afresh));
-    }
+      cut: (size: number, isReplaced: boolean) =>
+        put(his, latest.subarray(0, latest.length - (size % 200)), isReplaced),
+      older: (size: number, isReplaced: boolean) =>
+        put(his, lines(latest, 1 + (size % 8)), isReplaced),
+      whole: (_size: number, isReplaced: boolean) => put(his, latest, isReplaced),
+      copied: (size: number) => put(copy, lines(latest, 1 + (size % 30)), true),
+      noCopy: () => fs.rmSync(copy, { force: true }),
+      text: (size: number) => {
+        const text = fs.readFileSync(main, 'utf8');
+        fs.writeFileSync(main, text.replace(words[size % 4]!, `other ${words[(size + 1) % 4]}`));
+      },
+    };
+    const step = fc.record({
+      name: fc.constantFrom(...(Object.keys(what) as (keyof typeof what)[])),
+      size: fc.nat(1_000),
+      isReplaced: fc.boolean(),
+    });
+    const plain = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), async (steps) => {
+        for (const { name, size, isReplaced } of steps) {
+          what[name](size, isReplaced);
+          await refresh();
+          const log = readEvents(folder);
+          // Opening it checks what is in the history against the files, as a look does unrecorded.
+          const { state } = stateAsFilesAre(folder, log);
+          const afresh = buildSidebarSnapshot(folder, {
+            ...{ log, state, includeVerify: false, sections: true, me: me().name },
+          });
+          expect(plain({ ...cards(), verifyReport: null })).toEqual(
+            plain({ ...afresh, verifyReport: null }),
+          );
+          const inView = postedTo(view)
+            .filter(({ type }) => type === 'state.update' || type === 'document.load')
+            .at(-1)!;
+          const inMain = [...state.comments.values()].filter(
+            ({ anchor }) => anchor.current.relPath === 'main.tex',
+          );
+          const marks = (comments: Comment[]) =>
+            comments
+              .filter(({ anchor }) => anchor.current.relPath === 'main.tex')
+              .map(({ body, status, anchor }) => ({ body, status, current: anchor.current }));
+          expect(plain(marks(inView.comments as Comment[]))).toEqual(
+            plain(marks(placeComments(folder, inMain))),
+          );
+        }
+      }),
+      { numRuns: 25 },
+    );
   }, 60_000);
 });

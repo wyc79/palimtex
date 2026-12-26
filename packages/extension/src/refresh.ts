@@ -64,8 +64,8 @@ const inAWhile = (fn: () => void, ms: number) => {
 export class Refresher {
   /** The look that was asked for, until it is over. */
   private asked: Promise<RefreshSays> | undefined;
-  /** The look going on, whoever began it. */
-  private looking: Promise<unknown> = Promise.resolve();
+  /** The look going on, whoever began it: there is one at a time. */
+  private looking: Promise<Arrived> | undefined;
   private isInFront = false;
   private callOff: (() => void) | undefined;
   /** What of each history was last said not to be right. */
@@ -110,7 +110,8 @@ export class Refresher {
   }
 
   private async lookByItself(): Promise<void> {
-    if (this.asked) return;
+    // One that a slow drive has not answered yet goes on, whatever window was in front meanwhile.
+    if (this.asked || this.looking) return;
     const found = await this.lookOnce(false);
     const hasFound =
       found.problem !== undefined ||
@@ -128,6 +129,7 @@ export class Refresher {
       return isAsked ? { problem: 'unread' } : {};
     });
     this.looking = look;
+    void look.finally(() => (this.looking = undefined));
     return look;
   }
 
@@ -169,6 +171,8 @@ export class Refresher {
 
   /** The paper's text files, and in the app the files that are open; the names of those changed. */
   private async lookAtTexts(projects: ReadonlyMap<string, boolean>): Promise<string[]> {
+    const savedBefore = [...this.savedHere];
+    this.savedHere.clear();
     const changed = new Map<string, string[]>();
     for (const root of projects.keys()) {
       const files = projectFiles(root).revalidate({ stallMs: HISTORY_STALL_MS });
@@ -189,49 +193,45 @@ export class Refresher {
           .filter((name) => name !== '' && !name.startsWith('..') && !path.isAbsolute(name));
         return relPath === undefined ? [] : [toPosix(relPath)];
       };
-      const own = new Set([...this.savedHere].flatMap(inProject));
-      const news = files.flatMap(inProject).filter((relPath) => !own.has(relPath));
-      for (const relPath of news) names.add(path.posix.basename(relPath));
-      const taken = reloaded.flatMap(inProject);
-      const relPaths = [...new Set([...(await this.asShown(root, news, inProject)), ...taken])];
+      const own = new Set([...savedBefore, ...this.savedHere].flatMap(inProject));
+      const taken = new Set(reloaded.flatMap(inProject));
+      const relPaths = [...taken];
+      for (const relPath of files.flatMap(inProject)) {
+        if (own.has(relPath) || taken.has(relPath)) continue;
+        const inEditor = await this.inEditor(root, relPath, inProject);
+        // On the screen already, it is no news; the lists beside it still go by the older text.
+        if (inEditor !== 'as it is now') names.add(path.posix.basename(relPath));
+        if (inEditor !== 'as it was') relPaths.push(relPath);
+      }
       if (relPaths.length > 0 || projects.get(root)) {
         await this.options.updates.showRest(root, relPaths);
       }
     }
-    this.savedHere.clear();
     return [...names];
   }
 
   /**
-   * Those of the changed files whose new text the window has: not one that an editor still shows as
-   * it was (VS Code reloads its files itself, when it notices). The views go by the editor's text,
-   * so what is in such a file is placed in it once that is the new one.
+   * Whether an editor with nothing unsaved shows a changed file as it is now, or still as it was
+   * (VS Code reloads its files itself, when it notices): the views go by the editor's text, so what
+   * is in such a file is placed in it once that is the new one. Undefined when none shows it so.
    */
-  private async asShown(
+  private async inEditor(
     root: string,
-    relPaths: readonly string[],
+    relPath: string,
     inProject: (file: string) => string[],
-  ): Promise<string[]> {
-    const shown = new Map(
-      vscode.workspace.textDocuments
-        .filter((document) => document.uri.scheme === 'file' && !document.isDirty)
-        .flatMap((document) =>
-          inProject(document.uri.fsPath).map((name) => [name, document] as const),
-        ),
+  ): Promise<'as it is now' | 'as it was' | undefined> {
+    const document = vscode.workspace.textDocuments.find(
+      ({ uri, isDirty }) =>
+        uri.scheme === 'file' && !isDirty && inProject(uri.fsPath)[0] === relPath,
     );
-    const isNow = await Promise.all(
-      relPaths.map(async (relPath) => {
-        const document = shown.get(relPath);
-        if (!document) return true;
-        const file = path.join(root, ...relPath.split('/'));
-        const text = await projectFiles(root)
-          .runText((readText) => readText(file))
-          .catch(() => undefined);
-        const lines = (of: string) => of.replace(/\r\n?/g, '\n');
-        return text !== undefined && lines(text) === lines(document.getText());
-      }),
-    );
-    return relPaths.filter((_relPath, index) => isNow[index]);
+    if (!document) return undefined;
+    const file = path.join(root, ...relPath.split('/'));
+    const text = await projectFiles(root)
+      .runText((readText) => readText(file))
+      .catch(() => undefined);
+    const lines = (of: string) => of.replace(/\r\n?/g, '\n');
+    const isNow = text !== undefined && lines(text) === lines(document.getText());
+    return isNow ? 'as it is now' : 'as it was';
   }
 
   /** This window saved a file. */
