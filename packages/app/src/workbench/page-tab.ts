@@ -8,7 +8,7 @@
 import { HostMethods, type WebviewCreateParams } from '../shared/protocol.js';
 import type { CommandService } from './commands.js';
 import { h } from './dom.js';
-import type { SidePage } from './side-panel.js';
+import type { SidePage, ToFind } from './side-panel.js';
 import { HISTORY_COMMAND, THREADS_COMMAND, TODOS_COMMAND } from './title-actions.js';
 import type { WebviewFrames } from './webviews.js';
 
@@ -136,6 +136,13 @@ export class PageTab implements SidePage {
   /** The page is drawn in this tab. */
   owns(id: string): boolean {
     return this.here && this.pageId === id;
+  }
+
+  find(): ToFind | undefined {
+    const { pageId: id } = this;
+    return id === undefined || !this.here
+      ? undefined
+      : { key: id, findIn: (tell) => this.frames.findIn(id, tell) };
   }
 
   /** Its button is a row of its own: beside the tabs there is no room for words. */

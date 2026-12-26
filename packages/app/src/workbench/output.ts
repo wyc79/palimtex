@@ -2,8 +2,9 @@
  * The right panel's Output tab: the extension's output channels (PalimTeX's log, shown by a
  * notice's Show Log), one at a time, wrapped to the tab's width.
  */
+import { PageFind } from '../shared/find-in-page.js';
 import { h } from './dom.js';
-import type { SidePage } from './side-panel.js';
+import type { SidePage, ToFind } from './side-panel.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 
@@ -16,7 +17,11 @@ export class OutputView implements SidePage {
   onChanged: (() => void) | undefined;
 
   constructor() {
-    this.body = h('div', { class: 'side-body output', dataset: { part: 'panel' } });
+    this.body = h('div', {
+      class: 'side-body output',
+      tabIndex: -1,
+      dataset: { part: 'panel' },
+    });
     this.select = h('select', { class: 'panel-select', title: 'Output channel' });
     this.select.addEventListener('change', () => this.showChannel(this.select.value));
   }
@@ -60,6 +65,10 @@ export class OutputView implements SidePage {
     const channel = this.ensureChannel(name);
     channel.text = text;
     channel.pre.textContent = text;
+  }
+
+  find(): ToFind {
+    return { key: 'output', findIn: (tell) => new PageFind(window, { page: this.body }, tell) };
   }
 
   setShown(shown: boolean): void {

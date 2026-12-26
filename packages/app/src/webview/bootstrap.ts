@@ -4,30 +4,16 @@
  * setState) over postMessage with the workbench, and forwards what VS Code's own webview
  * frame would handle: shortcuts, right-clicks, focus. Host messages reach the page as ordinary
  * `message` events; the workbench's control messages never do. Find (Cmd+F on a webview)
- * searches this page only, with the browser's `window.find`.
+ * searches this page only (./find-in-view.ts).
  */
 
 import { takeEditKey } from '../shared/edit-keys.js';
+import { findInView, type FindRequest } from './find-in-view.js';
 import { keepFocusWithin } from './keep-focus.js';
 
-interface ControlMessage {
-  __palimtex: true;
-  type: 'message' | 'focus' | 'find' | 'findStop';
-  data?: unknown;
-  text?: string;
-  backwards?: boolean;
-}
-
-/** Chromium's (non-standard) find-in-frame: selects and scrolls to the next match. */
-type FindInFrame = (
-  text: string,
-  caseSensitive: boolean,
-  backwards: boolean,
-  wrap: boolean,
-  wholeWord: boolean,
-  inFrames: boolean,
-  showDialog: boolean,
-) => boolean;
+type ControlMessage = { __palimtex: true } & (
+  { type: 'message'; data?: unknown } | { type: 'focus' } | FindRequest
+);
 
 declare global {
   interface Window {
@@ -59,6 +45,7 @@ interface VsCodeApi {
   };
   window.acquireVsCodeApi = () => api;
   keepFocusWithin(window);
+  const find = findInView(window, (answer) => toWorkbench({ ...answer }));
 
   // First listener on window: control messages stop here; the host's messages are passed on.
   window.addEventListener(
@@ -71,15 +58,8 @@ interface VsCodeApi {
         window.dispatchEvent(new MessageEvent('message', { data: data.data }));
       } else if (data.type === 'focus') {
         window.focus();
-      } else if (data.type === 'find') {
-        const find = (window as unknown as { find?: FindInFrame }).find;
-        const found = Boolean(
-          data.text && find?.(data.text, false, data.backwards ?? false, true, false, false, false),
-        );
-        toWorkbench({ type: 'findResult', found });
-      } else if (data.type === 'findStop') {
-        window.getSelection()?.removeAllRanges();
-      }
+        find.isBack();
+      } else find.ask(data);
     },
     true,
   );

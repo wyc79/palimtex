@@ -11,6 +11,8 @@ export interface HistoryActions {
   show(item: SidebarHistoryItem): void;
   /** Whether a click on this change is still waiting for the host. */
   waiting(revisionId: string): boolean;
+  /** Long changes in full: something is looked for in them. */
+  whole?: boolean;
 }
 
 /** The day a decision is listed under: Today, Yesterday, else its date. */
@@ -111,7 +113,7 @@ function historyRow(
   for (const change of item.changes) {
     if (!change.removed && !change.inserted) continue;
     const words = el('div', 'ptx-sb-change');
-    drawChange(words, change, 240, me);
+    drawChange(words, change, actions.whole ? undefined : 240, me);
     row.append(words);
   }
   if (item.note) row.append(el('div', 'ptx-history-note', item.note));

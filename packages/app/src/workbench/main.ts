@@ -43,9 +43,9 @@ import { connectHost, native } from './bridge.js';
 import { CommandService, ContextKeys, KeybindingService } from './commands.js';
 import { h } from './dom.js';
 import { EditorArea } from './editors.js';
-import { FindBar } from './find.js';
+import { FindBar, type FindIn, type FindPlace } from './find.js';
 import { baseName } from './labels.js';
-import { Layout, type PartName } from './layout.js';
+import { Layout, type KeysPart, type PartName } from './layout.js';
 import { connectLeftSide, markWhere, placeIn } from './left-side.js';
 import { newFiles, whereNoteIs } from './new-files.js';
 import { Notifications } from './notifications.js';
@@ -163,6 +163,11 @@ async function start(): Promise<void> {
       : false;
   onMovedOn(window, movedOn);
 
+  /** The part last clicked or gone to: what a key acts on. */
+  let keysIn: KeysPart = 'middle';
+  /** The view in it whose page has the cursor (`document.activeElement` can name one before it). */
+  let keysFrame: string | undefined;
+
   // ---------------------------------------------------------------------------------------------
   // Parts
 
@@ -170,6 +175,12 @@ async function start(): Promise<void> {
     keydown: (_frame, press) => keybindings.dispatchFromView(press),
     contextmenu: (frame, where) => void webviewMenu(frame, where),
     focus: (frame) => frameFocused(frame),
+    blur: () => {
+      // What a page says comes late: it had the cursor for a moment, as when the window came to
+      // the front with a click beside it.
+      const { activeElement } = document;
+      if (activeElement && activeElement.tagName !== 'IFRAME') partOf(activeElement as HTMLElement);
+    },
     movedOn: () => movedOn(),
   });
   const viewsRoot = h('div', { class: 'views' });
@@ -183,7 +194,7 @@ async function start(): Promise<void> {
   const papers = folder ? undefined : papersHome(info, shortcut);
   const emptyState = (startPage ?? papers)!.element;
   layout.editorArea.append(viewsRoot, emptyState);
-  const findBar = new FindBar(layout.editorArea);
+  const findBar = new FindBar(shortcut);
   const editors = new EditorArea(
     viewsRoot,
     {
@@ -257,6 +268,7 @@ async function start(): Promise<void> {
       setMinWidth: (width) => layout.setAuxbarMin(width),
       popupMenu: native.popupMenu,
       saveTabs: (tabs) => void commands.run('palimtex.app.setSideTabs', tabs),
+      shownChanged: () => findFollows(),
     },
     `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
     info.sideTabs,
@@ -352,6 +364,9 @@ async function start(): Promise<void> {
   layout.onDidChangeVisibility((part: PartName, visible) => {
     context.set(`${part}Visible`, visible);
     if (part === 'auxbar') side.visibilityChanged();
+    // What is gone has no keys: the middle is always there.
+    if (!visible && keysIn === (part === 'sidebar' ? 'left' : 'right')) setFocus('editor');
+    findFollows();
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -359,6 +374,10 @@ async function start(): Promise<void> {
 
   function setFocus(next: TabsStateDto['focus']): void {
     focus = next;
+    if (next !== 'none' && next !== 'quickInput') {
+      keysIn = next === 'explorer' ? 'left' : next === 'editor' ? 'middle' : 'right';
+      layout.showKeys(keysIn);
+    }
     context.set('sideBarFocus', next === 'explorer' || next === 'sidebar');
     context.set('panelFocus', next === 'panel');
     context.set('terminalFocus', next === 'panel' && terminals.focused());
@@ -368,12 +387,12 @@ async function start(): Promise<void> {
   }
 
   function frameFocused(frame: WebviewFrame): void {
+    keysFrame = frame.id;
     const beside = review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id));
     setFocus(beside ? 'sidebar' : 'editor');
   }
 
-  const partFocused = (event: Event) => {
-    const target = event.target as HTMLElement;
+  function partOf(target: HTMLElement): void {
     if (target.tagName === 'IFRAME') {
       // A frame given the focus from here does not always say so itself.
       const frame = frames.all().find(({ iframe }) => iframe === target);
@@ -382,12 +401,14 @@ async function start(): Promise<void> {
     }
     const part = target.closest<HTMLElement>('[data-part], .quick-input');
     if (!part) return;
+    keysFrame = undefined;
     if (part.classList.contains('quick-input')) setFocus('quickInput');
     else if (part.dataset.part === 'sidebar') setFocus('explorer');
     else if (part.dataset.part === 'panel') setFocus('panel');
     else if (part.dataset.part === 'auxbar') setFocus('sidebar');
     else if (part.dataset.part === 'editor') setFocus('editor');
-  };
+  }
+  const partFocused = (event: Event) => partOf(event.target as HTMLElement);
   document.addEventListener('focusin', partFocused);
   // The keys are for the part last clicked, also where the click gives nothing the focus (KF D133).
   document.addEventListener('mousedown', partFocused, true);
@@ -425,6 +446,7 @@ async function start(): Promise<void> {
     panel?.setUnsaved(dirty.flatMap((uri) => relPathOf(uri) ?? []));
     if (panel) markWhere(panel, view, place, relPathOf);
     saveView();
+    findFollows();
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -829,19 +851,57 @@ async function start(): Promise<void> {
   // ---------------------------------------------------------------------------------------------
   // Find
 
-  function find(): void {
-    const view = editors.active;
-    if (!view) return;
-    if (view.text) {
-      view.text.find();
-      return;
-    }
-    const { id } = view;
-    findBar.open({
-      find: (text, backwards) => frames.find(id, text, backwards),
-      stop: () => frames.stopFind(id),
-      focus: () => frames.focus(id),
-    });
+  type LookedThrough = Omit<FindPlace, 'giveBack'>;
+  /** What ⌘F looks through in each part: what it shows. */
+  const toFind: Record<KeysPart, () => LookedThrough | undefined> = {
+    left: () =>
+      panel && layout.isVisible('sidebar')
+        ? { key: 'left', findIn: panel.findIn, before: panel.lists }
+        : undefined,
+    middle: () => {
+      const view = editors.active;
+      const findIn = view?.text
+        ? view.text.findIn
+        : view && view.kind !== 'picture'
+          ? (tell: Parameters<FindIn>[0]) => frames.findIn(view.id, tell)
+          : undefined;
+      return view && findIn && { key: view.id, findIn, before: viewsRoot };
+    },
+    right: () => {
+      const page = side.find();
+      return page && { ...page, before: side.bodies };
+    },
+  };
+
+  /** ⌘F: the part last clicked is looked through. */
+  function find(step?: 'next' | 'previous'): void {
+    const place = toFind[keysIn]();
+    if (place) findBar.open({ ...place, giveBack: keysBack() }, step);
+  }
+
+  /** ⌘G and ⇧⌘G: go on with what was looked for last, though the box was closed. */
+  function findNext(backwards: boolean): void {
+    if (findBar.openIn === undefined) find(backwards ? 'previous' : 'next');
+    else findBar.step(backwards);
+  }
+
+  /** The keys back to where they are now, once the box closes. */
+  function keysBack(): () => void {
+    const part = keysIn;
+    const frame = keysFrame;
+    const had = document.activeElement as HTMLElement | null;
+    return () => {
+      if (frame) frames.focus(frame);
+      else if (had?.isConnected && had !== document.body) had.focus({ preventScroll: true });
+      else layout.focusPart(part);
+    };
+  }
+
+  /** The box closes when what it looks through is not shown any more. */
+  function findFollows(): void {
+    const { openIn } = findBar;
+    if (openIn !== undefined && !Object.values(toFind).some((place) => place()?.key === openIn))
+      findBar.close(false);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -917,6 +977,8 @@ async function start(): Promise<void> {
     },
     'actions.find': () => find(),
     'editor.action.webvieweditor.showFind': () => find(),
+    'palimtex.app.findNext': () => findNext(false),
+    'palimtex.app.findPrevious': () => findNext(true),
   };
   for (const [id, handler] of Object.entries(local)) commands.register(id, handler);
   // Scenario runs drive the window through its commands (the page's own world only).

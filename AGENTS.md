@@ -29,6 +29,7 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/app/src/` | [app/src](packages/app/src/AGENTS.md): the app's main process, preload, extension host start-up, webview bootstrap, the messages between them, per-OS code |
 | `packages/app/src/agent/` | [app/src/agent](packages/app/src/agent/AGENTS.md): the app's built-in agent: conversations, tools over the CLI, instructions, sub-agents, Pi |
 | `packages/app/src/host/vscode/` | [app/src/host/vscode](packages/app/src/host/vscode/AGENTS.md): the app's `vscode` module: documents, settings, webviews, editors, quick input, terminals |
+| `packages/app/src/shared/` | [app/src/shared](packages/app/src/shared/AGENTS.md): what the app's parts share: the messages between them, shortcuts, ⌘F, names and settings both sides read |
 | `packages/app/src/workbench/` | [app/src/workbench](packages/app/src/workbench/AGENTS.md): the app window's page: one paper per window, Paper/Files left panel, Document/PDF/Source view, right panel (Review, Agent, To-dos, History, Terminal; Threads and Output when opened), source editor, formatted notes, palette |
 | `scripts/webview-scenarios/` | [webview-scenarios](scripts/webview-scenarios/AGENTS.md): headless Chrome scenarios for the bundled webviews |
 | `scripts/vscode-scenarios/` | [vscode-scenarios](scripts/vscode-scenarios/AGENTS.md): the built extension run inside a real VS Code on temporary fixture copies |

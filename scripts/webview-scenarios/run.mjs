@@ -15,6 +15,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +23,39 @@ const repoRoot = path.resolve(here, '..', '..');
 const dist = path.join(repoRoot, 'packages', 'extension', 'dist');
 /** The desktop app's stylesheet for these pages, for the pages that check the calm look (D58). */
 const appTheme = path.join(repoRoot, 'packages', 'app', 'src', 'webview', 'theme.css');
+/**
+ * The desktop app's own window, for the pages that press keys in all of it (app-window.js): its
+ * page and the first script of every view, bundled as packages/app/scripts/build.mjs does it when
+ * first asked for.
+ */
+const appSrc = path.join(repoRoot, 'packages', 'app', 'src');
+const appFiles = {
+  'workbench.css': path.join(appSrc, 'workbench', 'workbench.css'),
+  'xterm.css': path.join(repoRoot, 'node_modules', '@xterm', 'xterm', 'css', 'xterm.css'),
+};
+const appScripts = {
+  'workbench.js': path.join(appSrc, 'workbench', 'main.ts'),
+  'bootstrap.js': path.join(appSrc, 'webview', 'bootstrap.ts'),
+};
+const bundled = new Map();
+function appScript(name) {
+  if (!bundled.has(name)) {
+    const built = esbuild.build({
+      entryPoints: [appScripts[name]],
+      bundle: true,
+      platform: 'browser',
+      format: 'iife',
+      target: 'chrome130',
+      write: false,
+      logLevel: 'warning',
+    });
+    bundled.set(
+      name,
+      built.then(({ outputFiles }) => outputFiles[0].contents),
+    );
+  }
+  return bundled.get(name);
+}
 /** Invented projects, for the pages that show a whole one: served under /fixtures/. */
 const fixtures = path.join(repoRoot, 'tests', 'fixtures');
 /** The built core, for a stand-in host that does what the extension does with it: /core/. */
@@ -154,22 +188,31 @@ async function main() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const name = path.basename(url.pathname);
+    if (url.pathname.startsWith('/app/') && name in appScripts) {
+      appScript(name).then(
+        (script) => res.writeHead(200, { 'content-type': types['.js'] }).end(script),
+        () => res.writeHead(500).end(),
+      );
+      return;
+    }
     const file =
       name in pdfs
         ? null
-        : url.pathname.startsWith('/fixtures/')
-          ? path.join(fixtures, url.pathname.slice('/fixtures/'.length))
-          : url.pathname.startsWith('/core/')
-            ? path.join(core, url.pathname.slice('/core/'.length))
-            : url.pathname.startsWith('/diff/')
-              ? path.join(diff, url.pathname.slice('/diff/'.length))
-              : name === 'app-theme.css'
-                ? appTheme
-                : fs.existsSync(path.join(here, 'pages', name))
-                  ? path.join(here, 'pages', name)
-                  : fs.existsSync(path.join(here, name))
-                    ? path.join(here, name)
-                    : path.join(dist, name);
+        : url.pathname.startsWith('/app/')
+          ? (appFiles[name] ?? '')
+          : url.pathname.startsWith('/fixtures/')
+            ? path.join(fixtures, url.pathname.slice('/fixtures/'.length))
+            : url.pathname.startsWith('/core/')
+              ? path.join(core, url.pathname.slice('/core/'.length))
+              : url.pathname.startsWith('/diff/')
+                ? path.join(diff, url.pathname.slice('/diff/'.length))
+                : name === 'app-theme.css'
+                  ? appTheme
+                  : fs.existsSync(path.join(here, 'pages', name))
+                    ? path.join(here, 'pages', name)
+                    : fs.existsSync(path.join(here, name))
+                      ? path.join(here, name)
+                      : path.join(dist, name);
     if (!file) {
       res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdfs[name]);
       return;
@@ -237,6 +280,11 @@ async function main() {
       });
     await send('Runtime.enable');
     await send('Page.enable');
+    // The app's window asks before it closes with unsaved text: going to the next page is meant.
+    ws.addEventListener('message', (event) => {
+      if (JSON.parse(event.data).method === 'Page.javascriptDialogOpening')
+        void send('Page.handleJavaScriptDialog', { accept: true });
+    });
     // A page presses real keys and composes words through here (scenario-kit.js, `devtools`).
     await send('Runtime.addBinding', { name: '__devtools' });
     ws.addEventListener('message', async (event) => {

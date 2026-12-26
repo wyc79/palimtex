@@ -111,7 +111,7 @@ export interface FilesPanelDeps {
 }
 
 export class FilesPanel {
-  readonly element = h('div', { class: 'files-tree' });
+  readonly element = h('div', { class: 'files-tree', tabIndex: -1 });
   private tree: Folder | undefined;
   private readonly unfolded: Set<string>;
   private readonly unfoldedKey: string;
@@ -119,6 +119,8 @@ export class FilesPanel {
   /** The file the list was last scrolled to; it is scrolled only for another one (KF D125). */
   private shownFile: string | undefined;
   private unsaved = new Set<string>();
+  /** Whether a name has what ⌘F looks for, while it does. */
+  private isFound: (name: string) => boolean = () => false;
 
   constructor(private readonly deps: FilesPanelDeps) {
     this.unfoldedKey = `palimtex.unfoldedFolders:${deps.folder.path}`;
@@ -136,14 +138,32 @@ export class FilesPanel {
   setActive(relPath: string | undefined): void {
     if (relPath === this.active) return;
     this.active = relPath;
+    if (this.unfoldTo(relPath)) this.render();
+    else this.mark();
+  }
+
+  /** Open the folders something is in; whether one was not. */
+  private unfoldTo(relPath: string | undefined): boolean {
     const parts = relPath?.split('/').slice(0, -1) ?? [];
     const folders = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
-    if (folders.every((folder) => this.unfolded.has(folder))) {
-      this.mark();
-      return;
-    }
+    if (folders.every((folder) => this.unfolded.has(folder))) return false;
     for (const folder of folders) this.unfolded.add(folder);
+    return true;
+  }
+
+  /** ⌘F: folders are open while something in them is found; then as before, but to the row `at`. */
+  look(isFound: (name: string) => boolean, at?: Element): void {
+    this.isFound = isFound;
+    const row = at?.closest<HTMLElement>('.row');
+    if (row && this.element.contains(row)) this.unfoldTo(row.dataset.file ?? row.dataset.folder);
     this.render();
+  }
+
+  private isFoundIn(folder: Folder): boolean {
+    return (
+      folder.files.some((file) => this.isFound(baseName(file))) ||
+      folder.folders.some((inner) => this.isFound(inner.name) || this.isFoundIn(inner))
+    );
   }
 
   setUnsaved(relPaths: ReadonlySet<string>): void {
@@ -175,7 +195,7 @@ export class FilesPanel {
     };
     return [
       ...folder.folders.flatMap((inner) => {
-        const open = this.unfolded.has(inner.path);
+        const open = this.unfolded.has(inner.path) || this.isFoundIn(inner);
         const row = indent(
           panelRow(
             {

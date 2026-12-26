@@ -16,6 +16,7 @@ import {
 } from '@palimtex/webview-doc';
 import { drawAlsoChanges } from './also-changes.js';
 import {
+  type CalmItem,
   type CalmPart,
   type CalmTurn,
   type ListFilter,
@@ -27,6 +28,7 @@ import {
   openTodos,
   picturesLine,
   placeWords,
+  quoteWords,
   reviewList,
   turnOf,
 } from './calm-list.js';
@@ -243,6 +245,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let threadFilters: ThreadFilters = { ...NO_THREAD_FILTERS };
   /** The host said Send failed: the list stays open with the note. */
   let sendFailed = false;
+  /** Whether a text has the words looked for in the list, while some are (`palimtex:looking`). */
+  let hasLookedFor: ((text: string) => boolean) | undefined;
   /** An instruction sent with a decision (KF D86, D110), until the host has done it, and if it failed. */
   let following: { box: string; request: string; failed: boolean } | null = null;
 
@@ -1047,6 +1051,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const isOpen = (key: CardKey) =>
     activeCard === key || openAround === key || openEditor?.card === key;
 
+  // What is looked for in the list (⌘F in the desktop app) is found folded away too.
+  const isFound = (...texts: ReadonlyArray<string | undefined>) =>
+    hasLookedFor !== undefined && texts.some((text) => text && hasLookedFor!(text));
+  const wordsOfChanges = (changes: SidebarRevisionItem['changes'] | undefined) =>
+    (changes ?? []).flatMap(({ removed, inserted }) => [removed, inserted]);
+  const isFoundInChange = (rev: SidebarRevisionItem) =>
+    isFound(rev.explanation, rev.check?.note, ...wordsOfChanges(rev.changes));
+  const isFoundInThread = (c: SidebarCommentItem) =>
+    (c.thread ?? []).some((e) => isFound(e.text, e.ifApproved, ...wordsOfChanges(e.changes)));
+  const isFoundOn = (c: SidebarCommentItem) => isFound(quoteWords(c), c.body) || isFoundInThread(c);
+  const isFoundIn = (item: CalmItem) =>
+    'comment' in item
+      ? isFoundOn(item.comment) || item.answers.some(isFoundInChange)
+      : isFoundInChange(item.revision);
+
   /**
    * A click on a card (not its controls) opens it and shows it in the paper, and never closes it:
    * what is on it can be read, selected and double-clicked (KF D97). Its triangle, or Enter on
@@ -1099,6 +1118,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const open = isOpen(key);
     const card = document.createElement('div');
     card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}${open ? ' active' : ''}`;
+    card.classList.toggle('ptx-sb-has-found', isFoundOn(c));
     if (pdfNote) card.dataset.noteId = c.commentId;
     else card.dataset.commentId = c.commentId;
     const toggle = opensOnClick(card, key, () => {
@@ -1139,7 +1159,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
                 }),
             })
           : undefined;
-    const { entries, more, sentAt } = calmThread(c, answering, open);
+    const { entries, more, sentAt } = calmThread(c, answering, open || isFoundInThread(c));
     const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
     const clash = todosPage && snapshot ? clashWords(c, snapshot) : undefined;
     const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
@@ -1196,6 +1216,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const card = document.createElement('div');
     card.className = `ptx-sb-card${batch ? '' : ' ptx-sb-settled'}${conflicting ? ' conflict' : ''}${open ? ' active' : ''}`;
     card.dataset.revisionId = rev.revisionId;
+    card.classList.toggle('ptx-sb-has-found', isFoundInChange(rev));
     const toggle = opensOnClick(card, key, () => {
       // How the paper is set is in no words of it to go to.
       if (!rev.relPath || rev.format) return;
@@ -1225,6 +1246,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       sources: linesShown.has(rev.revisionId),
       ...(batch ? { also: alsoChanges(rev.revisionId, !open) } : {}),
       ...(projectUri ? { projectUri } : {}),
+      whole: isFoundInChange(rev),
     });
     return card;
   }
@@ -1893,7 +1915,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    * name goes back to the part from further down, and folds it when already there.
    */
   function partTitle(part: CalmPart): HTMLElement {
-    const folded = foldedParts.has(part.turn);
+    const folded = isFolded(part);
     const title = document.createElement('h2');
     title.className = 'ptx-sb-part-title';
     const fold = () => {
@@ -1923,6 +1945,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (part.turn === 'mine') title.append(acceptAllMine(part));
     return title;
   }
+
+  const isFolded = (part: CalmPart) => foldedParts.has(part.turn) && !part.items.some(isFoundIn);
 
   /** The person's own changes, all accepted in one press, asked first (KF D116). */
   function acceptAllMine(part: CalmPart): HTMLElement {
@@ -2161,23 +2185,28 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** The folded group at the end of the open list: Resolved (N), of the to-dos: Done (N). */
   function renderResolvedGroup(s: SidebarSnapshot): HTMLElement {
     const items = resolvedItems(s);
+    const isShown =
+      resolvedOpen ||
+      items.some((item) =>
+        'comment' in item ? isFoundOn(item.comment) : isFoundInChange(item.revision),
+      );
     const group = document.createElement('div');
     group.className = 'ptx-sb-resolved';
     const toggle = document.createElement('button');
     toggle.className = 'ptx-sb-resolved-toggle';
     // The calm list's triangle is its stylesheet's, as on the parts (KF D95).
     const name = todosPage ? 'Done' : 'Resolved';
-    toggle.textContent = `${calm ? '' : resolvedOpen ? '▾ ' : '▸ '}${name} (${items.length})`;
-    toggle.title = `${resolvedOpen ? 'Fold' : 'Show'} the ${
+    toggle.textContent = `${calm ? '' : isShown ? '▾ ' : '▸ '}${name} (${items.length})`;
+    toggle.title = `${isShown ? 'Fold' : 'Show'} the ${
       todosPage ? 'to-dos that are done' : 'resolved comments and settled suggestions'
     }`;
-    toggle.setAttribute('aria-expanded', String(resolvedOpen));
+    toggle.setAttribute('aria-expanded', String(isShown));
     toggle.addEventListener('click', () => {
-      resolvedOpen = !resolvedOpen;
+      resolvedOpen = !isShown;
       render();
     });
     group.appendChild(toggle);
-    if (!resolvedOpen) return group;
+    if (!isShown) return group;
     if (items.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'ptx-sb-empty';
@@ -2299,26 +2328,29 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   function render(): void {
+    renderAround(document.activeElement);
+  }
+
+  /** `cursorIn`: what has the cursor, or had it before the person went to look for words. */
+  function renderAround(cursorIn: Element | null): void {
     if (!snapshot) {
       body.innerHTML = '<div class="ptx-sb-empty">Loading PalimTeX review state...</div>';
       return;
     }
     // A reply or edit being typed keeps its focus and cursor through the rebuild.
-    const typing = document.activeElement?.closest<HTMLElement>('.ptx-sb-inline-editor');
+    const typing = cursorIn?.closest<HTMLElement>('.ptx-sb-inline-editor');
     const typingKey = typing?.dataset.editorKey;
     const typingArea = typing?.querySelector('textarea');
     const typingAt = typingArea
       ? [typingArea.selectionStart, typingArea.selectionEnd, body.scrollTop]
       : undefined;
     // The Edit box is moved into the rebuilt card, not rebuilt: its editor keeps its state.
-    const amendFocus = amendBox?.element.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement)
-      : null;
+    const amendFocus = amendBox?.element.contains(cursorIn) ? (cursorIn as HTMLElement) : null;
     const amendScroll = body.scrollTop;
     const keepPlace = calm ? listPlace() : undefined;
     // So does the search in the rounds, whose answer redraws the page.
-    const searching = document.activeElement?.classList.contains('ptx-sb-search')
-      ? (document.activeElement as HTMLInputElement).selectionStart
+    const searching = cursorIn?.classList.contains('ptx-sb-search')
+      ? (cursorIn as HTMLInputElement).selectionStart
       : null;
     if (
       amendBox &&
@@ -2443,6 +2475,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return row;
   }
 
+  const changeSummaries = (s: SidebarSnapshot, preview = false) =>
+    renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render, preview, isFound);
+
   /** The History page (KF D118): Revert and Bring back, a click shows the change. */
   function renderChangeHistory(shown: SidebarSnapshot): void {
     renderHistoryPage(body, shown.history ?? [], shown.me, {
@@ -2454,6 +2489,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         ),
       show: (item) => item.place && post({ type: 'reveal.doc', ...item.place }),
       waiting: (revisionId) => waiting.has(`restore:${revisionId}`),
+      whole: hasLookedFor !== undefined,
     });
   }
 
@@ -2545,7 +2581,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     head.appendChild(filters);
     body.appendChild(head);
     // The threads' answers say "summary at the top": here too (KF D52).
-    const summaries = renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render);
+    const summaries = changeSummaries(s);
     if (summaries) body.appendChild(summaries);
 
     const groups = groupThreads(s, threadFilters, documentFilter);
@@ -2927,7 +2963,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (activeTab === 'history') return renderHistory(s);
 
     if (sendPanel) body.appendChild(renderSendBox(all, sendPanel));
-    const summaries = renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render, true);
+    const summaries = changeSummaries(s, true);
     if (summaries) body.appendChild(summaries);
     const notesGroup = renderPdfNotes(s);
     if (notesGroup) body.appendChild(notesGroup);
@@ -2944,7 +2980,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       box.dataset.turn = part.turn;
       if (named) box.style.setProperty('--index', String(index));
       if (named) box.appendChild(partTitle(part));
-      for (const item of named && foldedParts.has(part.turn) ? [] : part.items) {
+      for (const item of named && isFolded(part) ? [] : part.items) {
         box.appendChild(
           'comment' in item
             ? renderCalmComment(item.comment, item.answers)
@@ -2989,7 +3025,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (activeTab === 'open') {
       if (sendPanel) body.appendChild(renderSendBox(snapshot, sendPanel));
       // First in the list: what the agent said it changed, to read (KF D52).
-      const summaries = renderChangeSummaries(snapshot.changeSummaries ?? [], summaryFolds, render);
+      const summaries = changeSummaries(snapshot);
       if (summaries) body.appendChild(summaries);
       const notesGroup = renderPdfNotes(snapshot);
       if (notesGroup) body.appendChild(notesGroup);
@@ -3230,6 +3266,23 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (calm) documentFilter = '';
       render();
     }
+  });
+
+  // The desktop app's window looks for words here (⌘F), or stops: then the list is folded as
+  // before, but for the part that has the place shown last. VS Code never says this.
+  window.addEventListener('palimtex:looking', (ev) => {
+    const { has, at, had } = (
+      ev as CustomEvent<{
+        has?: (text: string) => boolean;
+        at?: Element | null;
+        had?: HTMLElement;
+      }>
+    ).detail;
+    hasLookedFor = has;
+    if (!has && at?.closest('.ptx-sb-resolved')) resolvedOpen = true;
+    const turn = has ? undefined : at?.closest<HTMLElement>('.ptx-sb-part')?.dataset.turn;
+    if (turn) foldedParts.delete(turn as CalmTurn);
+    renderAround(had ?? document.activeElement);
   });
 
   render();

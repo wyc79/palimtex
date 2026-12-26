@@ -8,7 +8,7 @@ import { HostMethods } from '../shared/protocol.js';
 import type { CommandService, ContextKeys } from './commands.js';
 import { h } from './dom.js';
 import { stripIcons } from './quick-input.js';
-import type { SidePage } from './side-panel.js';
+import type { SidePage, ToFind } from './side-panel.js';
 import { buttonLabel, reviewTitleCommands } from './title-actions.js';
 import type { WebviewFrames } from './webviews.js';
 
@@ -58,6 +58,13 @@ export class ReviewView implements SidePage {
 
   owns(webviewId: string): boolean {
     return this.webviewId === webviewId;
+  }
+
+  find(): ToFind | undefined {
+    const { webviewId: id } = this;
+    return id === undefined
+      ? undefined
+      : { key: id, findIn: (tell) => this.frames.findIn(id, tell) };
   }
 
   get id(): string | undefined {

@@ -66,7 +66,7 @@ export function papersHome(info: AppInfo, shortcut: (key: string) => string): Pa
   };
   const element = h(
     'div',
-    { class: 'start-page' },
+    { class: 'start-page', tabIndex: -1 },
     h(
       'div',
       { class: 'start-inner' },
@@ -198,7 +198,7 @@ export function paperStart(
     );
   const element = h(
     'div',
-    { class: 'start-page' },
+    { class: 'start-page', tabIndex: -1 },
     h(
       'div',
       { class: 'start-inner' },

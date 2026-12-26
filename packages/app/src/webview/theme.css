@@ -2648,3 +2648,48 @@ body .ptx-tex .ptx-row {
     transition-duration: 1ms !important;
   }
 }
+
+/* What ⌘F found (../shared/find-in-page.ts): every place, and the one shown. */
+::highlight(found) {
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+::highlight(found-now) {
+  background-color: var(--accent);
+  color: var(--page);
+}
+
+/* On a PDF's page they colour the picture of the words, as a marker pen does: the layer they are
+   in, a quarter seen, is whole meanwhile, with its own text unseen as ever. */
+[data-finding] body .ptx-pdf-page-wrap .textLayer {
+  opacity: 1;
+  mix-blend-mode: multiply;
+}
+
+[data-finding] body .ptx-pdf-page-wrap .textLayer ::selection {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.textLayer ::highlight(found) {
+  background-color: color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+.textLayer ::highlight(found-now) {
+  background-color: color-mix(in srgb, var(--accent) 68%, white);
+  color: transparent;
+}
+
+/* A card that has the words is shown whole while they are looked for. */
+body .ptx-sb-calm .ptx-sb-card.ptx-sb-has-found > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change) {
+  display: block;
+}
+
+body .ptx-sb-calm .ptx-sb-card.ptx-sb-has-found > .ptx-sb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-has-found > .ptx-sb-on > .ptx-sb-quote {
+  white-space: normal;
+}

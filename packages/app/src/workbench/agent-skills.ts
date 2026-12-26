@@ -19,7 +19,7 @@ const GROUPS: readonly { from: AgentSkillDto['from']; title: string; hint?: stri
 ];
 
 export class SkillsPage {
-  readonly element = h('div', { class: 'agent-page agent-skills' });
+  readonly element = h('div', { class: 'agent-page agent-skills', tabIndex: -1 });
   private readonly problem = h('p', { class: 'agent-problem hidden' });
   private readonly done = h('p', { class: 'agent-row-hint hidden', role: 'status' });
   private readonly link: HTMLInputElement;
