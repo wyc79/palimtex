@@ -16,6 +16,7 @@ import {
   deleteComment,
   initProject,
   makeOp,
+  normalizeRenderDir,
   pictureFile,
   pictureFileName,
   picturesForAgent,
@@ -437,6 +438,12 @@ describe('palimtex/attachments/ beside the paper', () => {
     expect(JSON.stringify(plan)).not.toContain('attachments');
     applyProjectLayout(paper, ana);
     expect(files()).toEqual([name]);
+  });
+
+  it('is no folder for the paper’s PDFs', () => {
+    for (const dir of ['palimtex/attachments', 'palimtex/attachments/pdfs']) {
+      expect(() => normalizeRenderDir(paper, dir)).toThrow(/reserved for PalimTeX.*attachments/);
+    }
   });
 
   it('comes along when an inner folder is merged, the same picture once', () => {
