@@ -10,6 +10,7 @@ import {
   type EventActor,
   MACHINE_DIR_ENV,
   acceptRevisions,
+  amendPendingRevision,
   captureSession,
   completeRound,
   createComment,
@@ -1572,6 +1573,76 @@ describe('the sidebar names things as people do, never by their numbers', () => 
     expect(found('helper · 3')[0]).toBe(two);
     expect(found('Ann')).toContain(commentId);
     expect(found(commentId)[0]).toBe(commentId);
+  });
+
+  it('who changed what: people and their agents by the names on screen, on two computers', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-writers-'));
+    tempDirs.push(dir);
+    const computer = process.env[MACHINE_DIR_ENV];
+    const relPath = 'main.tex';
+    const text = 'Boats leave at noon. Nets dry at dusk.\n';
+    fs.writeFileSync(path.join(dir, relPath), text);
+    initProject(dir, { rootTex: relPath });
+    const claude = { kind: 'agent' as const, name: 'claude' };
+    const suggest = (was: string, by: string) => {
+      const from = text.indexOf(was);
+      const op = makeOp(text, relPath, from, from + was.length, by, 'replace');
+      return proposeRevisions(dir, claude, {
+        revisions: [{ sourceOps: [op], explanation: 'Plainer.' }],
+      }).revisions[0]!;
+    };
+    /** Somebody at a computer of their own, whose name the paper has once they have written. */
+    const at = (name: string) => {
+      process.env[MACHINE_DIR_ENV] = path.join(`${dir}-computers`, name);
+      setDisplayName(name);
+      createComment(dir, person(name), {
+        body: `${name} was here.`,
+        anchor: { relPath, from: 0, to: 5 },
+      });
+    };
+    tempDirs.push(`${dir}-computers`);
+    try {
+      at('Ann');
+      const hers = suggest('noon', 'midday sharp');
+      at('Ben');
+      const his = suggest('dusk', 'nightfall');
+      const { revision } = amendPendingRevision(dir, person('Ben'), hers.revisionId, {
+        sourceOps: [{ ...hers.sourceOps[0]!, replacement: 'midday' }],
+      });
+      const cards = (me: string) => {
+        const snapshot = buildSidebarSnapshot(dir, { includeVerify: false, me });
+        expect(sentences(snapshot).filter((said) => NUMBER.test(said))).toEqual([]);
+        const revisions = snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+        const cardOf = (id: string) => revisions.find((card) => card.revisionId === id)!;
+        return {
+          shown: snapshot.shown,
+          edited: cardOf(revision.revisionId),
+          his: cardOf(his.revisionId),
+        };
+      };
+      const { shown, edited, his: other } = cards('Ben');
+      expect(edited).toMatchObject({
+        suggestedBy: { name: 'claude (Ann)', agent: true },
+        editedBy: [{ name: 'Ben', agent: false }],
+        changes: [
+          {
+            writers: {
+              put: [
+                { text: 'midday', by: { name: 'claude (Ann)' } },
+                { takenOutBy: { name: 'Ben' }, by: { name: 'claude (Ann)' } },
+              ],
+            },
+          },
+        ],
+      });
+      expect(other).toMatchObject({
+        suggestedBy: { name: 'claude (Ben)', agent: true },
+        changes: [{ writers: { by: { name: 'claude (Ben)' } } }],
+      });
+      expect(shown[his.revisionId]).toMatch(/^claude \(Ben\) · \d+$/);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = computer;
+    }
   });
 
   it('what 0.1 left open is said on both, in words, and decides nothing', () => {
