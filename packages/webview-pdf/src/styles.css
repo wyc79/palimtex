@@ -254,6 +254,12 @@ body,
   border-radius: 1px;
 }
 
+/* On words another change has the tint of already: there to be pointed at, not a second tint. */
+.ptx-pdf-pin-box.revision.under {
+  background: transparent;
+  border-color: transparent;
+}
+
 .ptx-pdf-change-card {
   position: fixed;
   z-index: 30;

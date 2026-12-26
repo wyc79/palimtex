@@ -51,7 +51,14 @@ import {
   relocatePdfDraftAnchor,
   samePdfDraftAnchor,
 } from './drafts.js';
-import { groupOverlaysByPage, orderLineBoxes, overlapping, pinPreview } from './overlays.js';
+import {
+  type TintedBox,
+  evenTints,
+  groupOverlaysByPage,
+  orderLineBoxes,
+  overlapping,
+  pinPreview,
+} from './overlays.js';
 import type {
   PdfBuildFailure,
   PdfHostToWebviewMessage,
@@ -1779,6 +1786,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       // 1. Saved comment & revision pins (none while the marks are hidden, KF D50)
       const pins = marksHidden ? [] : (grouped.get(pState.pageNumber) ?? []);
       const chosenChanges = pins.filter((pin) => pin.change && isChosen(pin));
+      // Words two changes are on have one even tint (KF D131); a deletion's mark is none.
+      const tinted = pins
+        .filter((pin) => pin.kind === 'revision' && !pin.isPoint && pin.change?.kind !== 'delete')
+        .map((pin) => ({ pin, rects: pinPlace(pin), chosen: isChosen(pin) }));
+      const boxesOf = new Map(
+        [...evenTints(tinted)].map(([{ pin }, boxes]) => [pin, boxes] as const),
+      );
       for (const pin of pins) {
         // A change opened on its comment's card: on the words of both, its mark lights them alone.
         const stoodInFor = chosenChanges.some(
@@ -1819,9 +1833,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           continue;
         }
 
-        pxRects.forEach((px, idx) => {
+        const boxes: readonly TintedBox[] = boxesOf.get(pin) ?? rects.map((rect) => ({ rect }));
+        boxes.forEach(({ rect, under }, idx) => {
+          const px = pdfPtRectToViewportPx(rect, pState.scale);
           const box = document.createElement('div');
           box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}${pin.change ? ` change-${pin.change.kind}` : ''}`;
+          if (under) box.classList.add('under');
           if (chosen) box.classList.add('pulse');
           if (pin.kind === 'comment' && answered.has(pin.id)) box.classList.add('answered');
           box.style.left = `${px.x}px`;

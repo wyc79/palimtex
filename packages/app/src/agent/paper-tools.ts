@@ -27,7 +27,7 @@ import {
   unansweredComments,
   uncheckedChanges,
 } from '@palimtex/core';
-import { REVIEW_IDS, wholeId } from '../shared/agent.js';
+import { REVIEW_IDS, idsAmong, wholeId } from '../shared/agent.js';
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
@@ -631,12 +631,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     runCommandTool({ ...options.commands, root, readPaper: options.readPaper, projectFiles }),
   ];
 
-  const suggestedBy = (revisionId: string): string | undefined => {
-    const state = readCurrentState(root);
-    const revision = state.revisions.get(revisionId);
-    return revision && state.batches.get(revision.batchId)?.provenance.author;
-  };
-
   let lastSuggestion: Promise<unknown> = Promise.resolve();
   /**
    * One after another, whichever session they are from: each is checked against what already
@@ -704,6 +698,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         signal,
         check === 'compile' ? COMPILE_TIMEOUT_MS : CLI_TIMEOUT_MS,
       );
+      if (!draft.ok) refuseOwnWords(draft.error);
       if (check) {
         const checked = answer(
           draft,
@@ -729,17 +724,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         throw new ToolProblem(
           `${toCheck.join(', ')} ${toCheck.length === 1 ? 'is a change' : 'are changes'} the person sent you to check, on the same words. Put your corrected wording in its place: call this again with replaces: ${JSON.stringify(toCheck)}.`,
           `${toCheck.join(', ')} ${toCheck.length === 1 ? 'is' : 'are'} on the same words.`,
-        );
-      }
-      const own = overlapping.filter((id) => suggestedBy(id) === AGENT_NAME);
-      if (own.length > 0) {
-        const [is, waits] =
-          own.length === 1
-            ? ['is your own suggestion', 'waits']
-            : ['are your own suggestions', 'wait'];
-        throw new ToolProblem(
-          `${own.join(', ')} ${is} for the same words and still ${waits}. The person can accept only one: call this again with replaces: ${JSON.stringify(own)} to put this in its place.`,
-          `${own.join(', ')} still ${waits} on the same words.`,
         );
       }
       const result = await record(propose, signal);
@@ -769,6 +753,18 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
   }
 
   return tools.map(tool);
+}
+
+/** Core's refusal of a second suggestion on the same words (KF D131), as this agent is to answer it. */
+function refuseOwnWords({ code, message }: { code: string; message: string }): void {
+  if (code !== 'OWN_SUGGESTION_WAITS') return;
+  const own = [...new Set(message.match(idsAmong(REVIEW_IDS.suggestion)) ?? [])];
+  const [is, waits] =
+    own.length === 1 ? ['is your own suggestion', 'waits'] : ['are your own suggestions', 'wait'];
+  throw new ToolProblem(
+    `${own.join(', ')} ${is} for the same words and still ${waits}. The person can accept only one: call this again with replaces: ${JSON.stringify(own)} and edits that make the whole change, to put this in its place.`,
+    `${own.join(', ')} still ${waits} on the same words.`,
+  );
 }
 
 /** The suggestions already waiting on words a checked draft would change too. */

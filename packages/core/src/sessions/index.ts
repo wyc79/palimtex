@@ -2,7 +2,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { diffLines } from 'diff';
-import { type EventActor, type EventDraft, nextId, transact } from '../events/index.js';
+import {
+  type EventActor,
+  type EventDraft,
+  type ProjectedState,
+  nextId,
+  transact,
+} from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { PROJECT_SKIP_DIRS } from '../project/index.js';
 import { findIncludeGraphics, graphicsTargetMatches } from '../latex/index.js';
@@ -14,8 +20,11 @@ import {
   type RevisionBatch,
   ReviewError,
   type SessionRecord,
+  assertMayReplace,
   readCurrentState,
   refuseAddedNoteMarkers,
+  refuseSameWords,
+  replacingDrafts,
 } from '../revisions/index.js';
 import {
   assertWholeFilesKept,
@@ -106,6 +115,8 @@ export interface CaptureSessionOptions {
   commentIds?: string[];
   /** Per-file explanation and comment links (project-relative path → note). */
   notes?: Record<string, { explanation?: string; commentIds?: string[] }>;
+  /** Suggestions of its own on the same words that this capture takes the place of (KF D131). */
+  replaces?: string[];
 }
 
 export interface CaptureSessionResult {
@@ -754,6 +765,20 @@ export function captureSession(
   // Notes for the author go on anchored comments, never into the manuscript.
   if (actor.kind === 'agent') refuseAddedNoteMarkers([...opsByFile.values()].flat());
 
+  const replaces = [...new Set(opts.replaces ?? [])];
+  /** Its own suggestions on the same words, but those it replaces and this session's earlier ones. */
+  const refuseWaiting = (state: ProjectedState) => {
+    assertMayReplace(state, actor, replaces);
+    const captured = state.sessions.get(sessionId)?.capturedBatchIds ?? [];
+    const earlier = captured.flatMap((id) => state.batches.get(id)?.revisionIds ?? []);
+    const changes = [...opsByFile.values()].map((sourceOps) => ({ sourceOps }));
+    refuseSameWords(absRoot, state, actor, changes, [...replaces, ...earlier], (rel) =>
+      baseline.textSnapshots[rel] === undefined ? undefined : textBefore(rel),
+    );
+  };
+  // Before figures are staged, and again below with the history held.
+  refuseWaiting(readCurrentState(absRoot));
+
   const stagedAssetOps: AssetOp[] = [];
   for (const rel of diff.addedBinary) {
     stagedAssetOps.push(stageAsset(absRoot, path.join(stagingDir, rel), rel, 'import_new'));
@@ -809,6 +834,8 @@ export function captureSession(
         `Session ${sessionId} is ${session.status} and cannot be captured.`,
       );
     }
+
+    refuseWaiting(state);
 
     const commentIds = [...new Set(opts.commentIds ?? [])];
     const noteCommentIds = Object.values(opts.notes ?? {}).flatMap((note) => note.commentIds ?? []);
@@ -910,13 +937,16 @@ export function captureSession(
       revisionIds: revisions.map((r) => r.revisionId),
     };
 
+    const replacing = replacingDrafts(state, actor, replaces, revisions, at);
     const drafts: EventDraft[] = [
+      ...replacing.before,
       { type: 'batch.created', at, payload: { batch } },
       ...revisions.map((revision) => ({
         type: 'revision.proposed',
         at,
         payload: { revision },
       })),
+      ...replacing.after,
       {
         type: 'session.captured',
         at,

@@ -1064,6 +1064,38 @@ describe("an agent's follow-up comment is named related, not counted as a confli
   });
 });
 
+describe('KF-D131: a card says that another change is on the same words', () => {
+  it('v9: on both, in plain words and once; not on one beside them', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-same-words-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    const findings = 'src/sections/findings.tex';
+    const text = fs.readFileSync(path.join(dir, findings), 'utf8');
+    const suggest = (kind: 'human' | 'agent', name: string, find: string, replacement: string) => {
+      const at = text.indexOf(find);
+      const op = makeOp(text, findings, at, at + find.length, replacement, 'replace');
+      return proposeRevisions(
+        dir,
+        { kind, name },
+        { revisions: [{ sourceOps: [op], explanation: 'Plainer' }] },
+      ).revisions[0]!.revisionId;
+    };
+    const mine = suggest('human', 'alice', 'the slowest station', 'one station');
+    const theirs = suggest('agent', 'helper', 'slowest station', 'last station');
+    const third = suggest('agent', 'checker', 'slowest', 'longest');
+    const beside = suggest('agent', 'helper', 'Error rates', 'Errors');
+    const cards = new Map(
+      buildSidebarSnapshot(dir, { includeVerify: false })
+        .pendingBatches.flatMap((batch) => batch.revisions)
+        .map((card) => [card.revisionId, card.conflictReasons]),
+    );
+    const said = ['Another change is on these words too, and only one of them can be accepted'];
+    expect([mine, theirs, third].map((id) => cards.get(id))).toEqual([said, said, said]);
+    expect(cards.get(beside)).toBeUndefined();
+  });
+});
+
 describe("the calm list gets the paper's sections and each suggestion's words (KF D58)", () => {
   const human = { kind: 'human' as const, name: 'alice' };
   function paper() {

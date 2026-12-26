@@ -51,6 +51,7 @@ import {
   applyOps,
   findAllOccurrences,
   makeOp,
+  isOnSameWords,
   offsetToLineCol,
   rangesOverlap,
   rebaseOp,
@@ -1411,6 +1412,8 @@ function buildProposedDrafts(
   state: ProjectedState,
   input: ProposeRevisionsInput,
   at: string,
+  /** The suggestions it takes the place of. */
+  replaces: readonly string[] = [],
 ): { batch: RevisionBatch; revisions: Revision[]; drafts: EventDraft[] } {
   if (input.revisions.length === 0) {
     throw new ReviewError('EMPTY_PROPOSAL', 'Proposal must include at least one revision');
@@ -1470,6 +1473,8 @@ function buildProposedDrafts(
     });
   }
 
+  refuseSameWords(root, state, actor, revisions, replaces);
+
   const batchIdsSet = new Set(revisions.map((r) => r.revisionId));
   for (const rev of revisions) {
     for (const depId of rev.dependsOnRevisionIds) {
@@ -1526,6 +1531,97 @@ export function refuseAddedNoteMarkers(ops: readonly SourceOp[]): void {
   throw new ReviewError(
     'AGENT_NOTE_IN_SOURCE',
     `Agents may not add notes to the manuscript (${where}). ${NOTE_MARKER_HINT}`,
+  );
+}
+
+const isSameWords = (a: SourceOp, b: SourceOp): boolean =>
+  toPosix(a.relPath) === toPosix(b.relPath) && isOnSameWords(a, b);
+
+/** A project's files as text, each read once; undefined for one that is not there. */
+function textReader(root: string): (relPath: string) => string | undefined {
+  const texts = new Map<string, string | undefined>();
+  return (relPath) => {
+    if (!texts.has(relPath)) {
+      const abs = resolveInsideRoot(root, relPath);
+      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
+    }
+    return texts.get(relPath);
+  };
+}
+
+/**
+ * The suggestions of `author`'s own that still wait on words these edits change (KF D131), looked
+ * for where their words are now. One whose change is already in its file is none of them.
+ */
+export function ownSuggestionsOn(
+  root: string,
+  state: ProjectedState,
+  author: string,
+  ops: readonly SourceOp[],
+  /** The text the edits are made on (a staged copy's); the project's files by default. */
+  textOf: (relPath: string) => string | undefined = textReader(root),
+): string[] {
+  const files = new Set(ops.map((op) => toPosix(op.relPath)));
+  return [...state.revisions.values()]
+    .filter((rev) => {
+      if (!isChangingRevision(rev)) return false;
+      if (state.batches.get(rev.batchId)?.provenance.author !== author) return false;
+      if (!rev.sourceOps.some((op) => files.has(toPosix(op.relPath)))) return false;
+      const fit = fitRevisionOps(rev.sourceOps, textOf);
+      if ('applied' in fit) return false;
+      // One that builds on another is written against the text after that one.
+      const isOnFile = !rev.dependsOnRevisionIds.some((id) =>
+        isChangingRevision(state.revisions.get(id)),
+      );
+      const waiting = 'ops' in fit ? fit.ops : isOnFile ? rev.sourceOps : [];
+      return waiting.some((op) => ops.some((other) => isSameWords(op, other)));
+    })
+    .map((rev) => rev.revisionId);
+}
+
+/**
+ * Refuse an agent a second suggestion on words where one of its own already waits, or two of one
+ * call on the same words (KF D131): the person could accept only one of them, and each view draws
+ * them over each other. It is told to send one change that makes both. A person's own suggestions,
+ * and an agent's on a person's or another agent's, may stand beside each other.
+ */
+export function refuseSameWords(
+  root: string,
+  state: ProjectedState,
+  actor: EventActor,
+  revisions: ReadonlyArray<Pick<Revision, 'sourceOps'>>,
+  /** Of its own, those it takes the place of, or builds on. */
+  replaces: readonly string[] = [],
+  textOf: (relPath: string) => string | undefined = textReader(root),
+): void {
+  if (actor.kind !== 'agent') return;
+  const place = (op: SourceOp) => {
+    const text = textOf(op.relPath);
+    const line = text === undefined ? '' : `, line ${offsetToLineCol(text, op.from).line + 1}`;
+    return `${op.relPath}${line}`;
+  };
+  revisions.forEach((later, j) => {
+    for (const [i, earlier] of revisions.slice(0, j).entries()) {
+      const op = later.sourceOps.find((a) => earlier.sourceOps.some((b) => isSameWords(a, b)));
+      if (!op) continue;
+      throw new ReviewError(
+        'SAME_WORDS_TWICE',
+        `Suggestions ${i + 1} and ${j + 1} of this call change the same words (${place(op)}), so the person could accept only one of them. Send one suggestion that makes the whole change.`,
+      );
+    }
+  });
+  const ops = revisions.flatMap((rev) => rev.sourceOps);
+  const own = ownSuggestionsOn(root, state, actor.name, ops, textOf).filter(
+    (id) => !replaces.includes(id),
+  );
+  if (own.length === 0) return;
+  const [is, them] =
+    own.length === 1
+      ? ['is your own suggestion for the same words and still waits', 'it']
+      : ['are your own suggestions for the same words and still wait', 'them'];
+  throw new ReviewError(
+    'OWN_SUGGESTION_WAITS',
+    `${own.join(', ')} ${is}, so the person could accept only one. Send one suggestion that makes the whole change in place of ${them}: --replaces ${own.join(',')}.`,
   );
 }
 
@@ -1703,7 +1799,7 @@ export function closeAppliedRevision(
  * somebody else made or reworded: what a person or another agent suggested is not its to take back,
  * but for a change a person sent it to check (KF D116), which it may correct while it waits.
  */
-function assertMayReplace(
+export function assertMayReplace(
   state: ProjectedState,
   actor: EventActor,
   revisionIds: readonly string[],
@@ -1728,6 +1824,47 @@ function assertMayReplace(
       );
     }
   }
+}
+
+/** What is recorded before and after new suggestions that take the place of others. */
+export function replacingDrafts(
+  state: ProjectedState,
+  actor: EventActor,
+  oldIds: readonly string[],
+  revisions: readonly Revision[],
+  at: string,
+  reason?: string,
+): { before: EventDraft[]; after: EventDraft[] } {
+  const correctedBy = revisions.map((r) => r.revisionId);
+  const before: EventDraft[] = oldIds.map((oldId) => ({
+    type: 'revision.superseded',
+    at,
+    payload: {
+      revisionId: oldId,
+      supersededByRevisionIds: correctedBy,
+      ...(reason ? { reason } : {}),
+    },
+  }));
+  // A change the person sent to be checked, corrected by the agent: its answer (KF D116).
+  const after: EventDraft[] = oldIds.flatMap((oldId) => {
+    const request = checkWaitingIn(state.agentRequests.values(), oldId);
+    if (actor.kind !== 'agent' || !request) return [];
+    const note = reason?.trim();
+    return [
+      {
+        type: 'agent.check_answered',
+        at,
+        payload: {
+          requestId: request.requestId,
+          revisionId: oldId,
+          outcome: 'corrected',
+          correctedBy,
+          ...(note ? { note } : {}),
+        },
+      },
+    ];
+  });
+  return { before, after };
 }
 
 /**
@@ -1764,7 +1901,7 @@ export function supersedeRevisions(
           revisions: replacementInput.revisions.map((item) => ({ restores, ...item })),
         }
       : replacementInput;
-    const built = buildProposedDrafts(root, actor, state, input, at);
+    const built = buildProposedDrafts(root, actor, state, input, at, uniqueOldIds);
     out = {
       supersededRevisionIds: uniqueOldIds,
       batch: built.batch,
@@ -1772,37 +1909,15 @@ export function supersedeRevisions(
       round: proposalRound(state, replacementInput.roundId),
     };
 
-    const correctedBy = built.revisions.map((r) => r.revisionId);
-    const supersededDrafts: EventDraft[] = uniqueOldIds.map((oldId) => ({
-      type: 'revision.superseded',
+    const { before, after } = replacingDrafts(
+      state,
+      actor,
+      uniqueOldIds,
+      built.revisions,
       at,
-      payload: {
-        revisionId: oldId,
-        supersededByRevisionIds: correctedBy,
-        ...(reason ? { reason } : {}),
-      },
-    }));
-    // A change the person sent to be checked, corrected by the agent: its answer (KF D116).
-    const checkAnswers: EventDraft[] = uniqueOldIds.flatMap((oldId) => {
-      const request = checkWaitingIn(state.agentRequests.values(), oldId);
-      if (actor.kind !== 'agent' || !request) return [];
-      const note = reason?.trim();
-      return [
-        {
-          type: 'agent.check_answered',
-          at,
-          payload: {
-            requestId: request.requestId,
-            revisionId: oldId,
-            outcome: 'corrected',
-            correctedBy,
-            ...(note ? { note } : {}),
-          },
-        },
-      ];
-    });
-
-    return [...supersededDrafts, ...built.drafts, ...checkAnswers];
+      reason,
+    );
+    return [...before, ...built.drafts, ...after];
   });
 
   return out!;
@@ -1879,6 +1994,7 @@ export function amendPendingRevision(
         ],
       },
       at,
+      [revisionId],
     );
 
     const newRev = built.revisions[0]!;
@@ -1917,7 +2033,7 @@ export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] 
 
       for (const opA of a.sourceOps) {
         for (const opB of b.sourceOps) {
-          if (opA.relPath === opB.relPath && rangesOverlap(opA.from, opA.to, opB.from, opB.to)) {
+          if (opA.relPath === opB.relPath && isOnSameWords(opA, opB)) {
             overlapRelPath = opA.relPath;
             break;
           }
@@ -2162,16 +2278,10 @@ export function validateProposalInputs(
 ): ProposalPreview {
   const state = readCurrentState(root);
   assertMayReplace(state, actor, replaces);
-  const built = buildProposedDrafts(root, actor, state, input, new Date().toISOString());
+  const at = new Date().toISOString();
+  const built = buildProposedDrafts(root, actor, state, input, at, replaces);
   const draftIds = new Map(built.revisions.map((rev, i) => [rev.revisionId, `draft-${i + 1}`]));
-  const texts = new Map<string, string | undefined>();
-  const textOf = (relPath: string) => {
-    if (!texts.has(relPath)) {
-      const abs = resolveInsideRoot(root, relPath);
-      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
-    }
-    return texts.get(relPath);
-  };
+  const textOf = textReader(root);
   const revisions: DraftRevision[] = built.revisions.map((rev) => ({
     ...rev,
     revisionId: draftIds.get(rev.revisionId)!,

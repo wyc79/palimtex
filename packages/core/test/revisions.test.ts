@@ -291,7 +291,9 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
         { commentIds: [c1.commentId], sourceOps: [opA], explanation: 'A', groupId: 'grp-1' },
       ],
     });
-    const b2 = proposeRevisions(dir, agent, {
+    // One agent's second one is refused (KF D131); another's waits beside it.
+    const other = { kind: 'agent' as const, name: 'other-agent' };
+    const b2 = proposeRevisions(dir, other, {
       revisions: [
         {
           commentIds: [c2.commentId],
@@ -775,20 +777,24 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
       ],
     });
     const eventsBefore = readEvents(dir).events.length;
-    const preview = validateProposalInputs(dir, agent, {
-      revisions: [
-        {
-          sourceOps: [
-            placeProposalOp(intro, {
-              relPath: introRel,
-              expectedOriginal: 'reconciling direct',
-              replacement: 'joining\u00a0direct',
-            }),
-          ],
-          explanation: 'Overlaps the pending one',
-        },
-      ],
-    });
+    const preview = validateProposalInputs(
+      dir,
+      { ...agent, name: 'another agent' },
+      {
+        revisions: [
+          {
+            sourceOps: [
+              placeProposalOp(intro, {
+                relPath: introRel,
+                expectedOriginal: 'reconciling direct',
+                replacement: 'joining\u00a0direct',
+              }),
+            ],
+            explanation: 'Overlaps the pending one',
+          },
+        ],
+      },
+    );
     expect(readEvents(dir).events.length).toBe(eventsBefore);
     expect(preview).toMatchObject({
       ok: true,
@@ -963,6 +969,7 @@ describe('D25: a suggestion whose change is already in the file is already_appli
   function suggest(
     dir: string,
     ops: Array<{ after: string; insert: string } | { find: string; by: string }>,
+    who = agent,
   ) {
     const text = intro(dir);
     const sourceOps = ops.map((op) => {
@@ -973,7 +980,7 @@ describe('D25: a suggestion whose change is already in the file is already_appli
       const at = text.indexOf(op.find);
       return makeOp(text, introRel, at, at + op.find.length, op.by, 'replace');
     });
-    return proposeRevisions(dir, agent, {
+    return proposeRevisions(dir, who, {
       batchName: 'Suggestion',
       revisions: [{ sourceOps, explanation: 'x' }],
     }).revisions[0]!.revisionId;
@@ -1129,7 +1136,8 @@ describe('D25: a suggestion whose change is already in the file is already_appli
   it('v6: the same passage accepted from another suggestion makes this one already applied', () => {
     const dir = copyBasicPaper();
     const first = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
-    const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
+    const other = { ...agent, name: 'another agent' };
+    const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }], other);
     acceptRevisions(dir, person, [first]);
     expect(statusOf(dir, second).status).toBe('already_applied');
   });

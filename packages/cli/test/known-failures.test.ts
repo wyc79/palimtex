@@ -4987,11 +4987,20 @@ describe('KF-D60 "you can\'t automatically create new session on every round" (t
     expect(overlaps(dir)).toEqual([]);
   });
 
-  it('v2: without it both wait on the same words, as before; one more replaces both', () => {
+  it('v2: without it a second one is refused (D131); one on other words replaces both', () => {
     const dir = project({ init: true });
     data(suggest(dir, 'helper', 'station that takes the longest'));
-    data(suggest(dir, 'helper', 'busiest station'));
-    expect(overlaps(dir)).toHaveLength(1);
+    expect(suggest(dir, 'helper', 'busiest station').json.error).toMatchObject({
+      code: 'OWN_SUGGESTION_WAITS',
+    });
+    const elsewhere = path.join(dir, '..', `${path.basename(dir)}-elsewhere.json`);
+    tempDirs.push(elsewhere);
+    const op = { relPath: FINDINGS, expectedOriginal: 'Error rates', replacement: 'Errors' };
+    fs.writeFileSync(
+      elsewhere,
+      JSON.stringify({ revisions: [{ explanation: 'Shorter', sourceOps: [op] }] }),
+    );
+    data(cli(dir, 'revisions', 'propose', '--file', elsewhere, '--author', 'helper'));
     data(suggest(dir, 'helper', 'last station', '--replaces', 'REV-001,REV-002'));
     expect(statuses(dir)).toEqual({
       'REV-001': 'superseded',
@@ -5029,17 +5038,169 @@ describe('KF-D60 "you can\'t automatically create new session on every round" (t
   it('v4: a dry run with --replaces reports no overlap with what it would replace, and records nothing', () => {
     const dir = project({ init: true });
     data(suggest(dir, 'helper', 'station that takes the longest'));
-    const draft = (...extra: string[]) =>
+    const draft = (author: string, ...extra: string[]) =>
       data<{ conflicts: unknown[] }>(
-        suggest(dir, 'helper', 'busiest station', '--dry-run', ...extra),
+        suggest(dir, author, 'busiest station', '--dry-run', ...extra),
       );
-    expect(draft().conflicts).toHaveLength(1);
-    expect(draft('--replaces', 'REV-001').conflicts).toEqual([]);
+    expect(draft('someone-else').conflicts).toHaveLength(1);
+    expect(draft('helper', '--replaces', 'REV-001').conflicts).toEqual([]);
     expect(
       suggest(dir, 'someone-else', 'busiest station', '--dry-run', '--replaces', 'REV-001').json
         .error,
     ).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
     expect(statuses(dir)).toEqual({ 'REV-001': 'pending' });
+  });
+});
+
+describe('KF-D131 several changes of one agent on overlapping words, drawn over each other', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  type Edit = { original: string; replacement: string; before?: string };
+  type Proposed = { revisions: { revisionId: string }[] };
+
+  function propose(dir: string, author: string, edits: Edit[], ...extra: string[]): CliResult {
+    const file = path.join(dir, '..', `${path.basename(dir)}-proposal.json`);
+    tempDirs.push(file);
+    const revisions = edits.map(({ original, replacement, before }) => ({
+      explanation: 'Plainer',
+      sourceOps: [
+        {
+          relPath: FINDINGS,
+          expectedOriginal: original,
+          replacement,
+          ...(before ? { contextPrefix: before } : {}),
+        },
+      ],
+    }));
+    fs.writeFileSync(file, JSON.stringify({ revisions }));
+    return cli(dir, 'revisions', 'propose', '--file', file, '--author', author, ...extra);
+  }
+  const waiting = (dir: string) =>
+    [...readCurrentState(dir).revisions.values()]
+      .filter((revision) => revision.status === 'pending')
+      .map((revision) => revision.revisionId);
+  const paper = () => {
+    const dir = project({ init: true });
+    data(propose(dir, 'helper', [{ original: 'the slowest station', replacement: 'one station' }]));
+    return dir;
+  };
+
+  it('original: a second one on overlapping words is refused, and it is told to send one change in its place', () => {
+    const dir = paper();
+    const events = readEvents(dir).events.length;
+    const { error } = propose(dir, 'helper', [
+      { original: 'slowest station', replacement: 'last station' },
+    ]).json;
+    expect(error?.code).toBe('OWN_SUGGESTION_WAITS');
+    expect(error?.message).toBe(
+      'REV-001 is your own suggestion for the same words and still waits, so the person could accept only one. Send one suggestion that makes the whole change in place of it: --replaces REV-001.',
+    );
+    expect(readEvents(dir).events).toHaveLength(events);
+    const both = [{ original: 'the slowest station', replacement: 'the last station' }];
+    data(propose(dir, 'helper', both, '--replaces', 'REV-001'));
+    expect(waiting(dir)).toEqual(['REV-002']);
+  });
+
+  it('v1: two in one call are refused the same way, and neither is recorded', () => {
+    const dir = project({ init: true });
+    const { error } = propose(dir, 'helper', [
+      { original: 'Error rates', replacement: 'Errors' },
+      { original: 'the slowest station', replacement: 'one station' },
+      { original: 'slowest station', replacement: 'last station' },
+    ]).json;
+    expect(error?.code).toBe('SAME_WORDS_TWICE');
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const line = text.slice(0, text.indexOf('slowest station')).split('\n').length;
+    expect(error?.message).toContain(
+      `Suggestions 2 and 3 of this call change the same words (${FINDINGS}, line ${line})`,
+    );
+    expect(readCurrentState(dir).revisions.size).toBe(0);
+  });
+
+  it('v2: words put in inside what the other changes are on the same words; right beside it they are not', () => {
+    const dir = paper();
+    const put = (before: string) =>
+      propose(dir, 'helper', [{ original: '', replacement: ' and oldest', before }]);
+    expect(put('the slowest').json.error?.code).toBe('OWN_SUGGESTION_WAITS');
+    data(put('the slowest station'));
+    expect(waiting(dir)).toEqual(['REV-001', 'REV-002']);
+  });
+
+  it('v3: the paper changed above it since: it is known by its words, not by its old place', () => {
+    const dir = paper();
+    edit(dir, FINDINGS, (text) => `An invented first line, put in by hand.\n\n${text}`);
+    const again = [{ original: 'slowest station', replacement: 'last station' }];
+    expect(propose(dir, 'helper', again).json.error?.code).toBe('OWN_SUGGESTION_WAITS');
+    data(propose(dir, 'helper', [{ original: 'put in by hand', replacement: 'typed' }]));
+  });
+
+  it('v4: on a person’s words, or another agent’s, it may wait beside theirs', () => {
+    const dir = paper();
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const from = text.indexOf('Error rates');
+    proposeRevisions(
+      dir,
+      { kind: 'human', name: 'ana' },
+      {
+        revisions: [
+          {
+            explanation: 'Mine',
+            sourceOps: [makeOp(text, FINDINGS, from, from + 11, 'Rates', 'replace')],
+          },
+        ],
+      },
+    );
+    data(propose(dir, 'helper', [{ original: 'Error rates', replacement: 'Errors' }]));
+    data(propose(dir, 'checker', [{ original: 'slowest station', replacement: 'last station' }]));
+    expect(waiting(dir)).toHaveLength(4);
+  });
+
+  it('v5: once the earlier one is rejected, or its words are in the paper, nothing waits there', () => {
+    const dir = paper();
+    const next = [{ original: 'slowest station', replacement: 'last station' }];
+    rejectRevision(dir, { kind: 'human', name: 'ana' }, 'REV-001');
+    data(propose(dir, 'helper', next));
+    acceptRevisions(dir, { kind: 'human', name: 'ana' }, ['REV-002']);
+    data(propose(dir, 'helper', [{ original: 'last station', replacement: 'final station' }]));
+    expect(waiting(dir)).toEqual(['REV-003']);
+  });
+
+  it('v6: a dry run refuses it too, before anything is sent', () => {
+    const dir = paper();
+    const again = [{ original: 'slowest station', replacement: 'last station' }];
+    expect(propose(dir, 'helper', again, '--dry-run').json.error?.code).toBe(
+      'OWN_SUGGESTION_WAITS',
+    );
+    data(propose(dir, 'helper', again, '--dry-run', '--replaces', 'REV-001'));
+  });
+
+  it('v7: changes made in a staged copy are refused before they are captured, and can take its place', () => {
+    const dir = paper();
+    type Session = { session: { sessionId: string }; stagingDir: string };
+    const { session, stagingDir } = data<Session>(cli(dir, 'session', 'start', '--name', 'Polish'));
+    edit(stagingDir, FINDINGS, (text) => text.replace('slowest station', 'last station'));
+    fs.writeFileSync(path.join(stagingDir, 'src/new-plot.png'), Buffer.from([137, 80, 78, 71, 0]));
+    const capture = (...extra: string[]) =>
+      cli(dir, 'session', 'capture', session.sessionId, '--agent', 'helper', ...extra);
+    expect(capture().json.error?.code).toBe('OWN_SUGGESTION_WAITS');
+    const staged = path.join(dir, 'palimtex/staging/assets');
+    expect(fs.existsSync(staged) ? fs.readdirSync(staged) : []).toEqual([]);
+    const { revisions } = data<Proposed>(capture('--replaces', 'REV-001'));
+    expect(waiting(dir)).toEqual(revisions.map((revision) => revision.revisionId));
+    expect(readCurrentState(dir).revisions.get('REV-001')?.status).toBe('superseded');
+  });
+
+  it('v8: a staged copy captured in steps goes on from its own earlier step', () => {
+    const dir = project({ init: true });
+    type Session = { session: { sessionId: string }; stagingDir: string };
+    const { session, stagingDir } = data<Session>(cli(dir, 'session', 'start', '--name', 'Polish'));
+    const step = (words: string, to: string) => {
+      edit(stagingDir, FINDINGS, (text) => text.replace(words, to));
+      const by = ['--agent', 'helper', '--incremental'];
+      return data<Proposed>(cli(dir, 'session', 'capture', session.sessionId, ...by));
+    };
+    step('slowest station', 'last station of all');
+    step('last station of all', 'last station');
+    expect(waiting(dir)).toEqual(['REV-001', 'REV-002']);
   });
 });
 

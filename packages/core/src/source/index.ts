@@ -25,6 +25,7 @@ export {
   locateTextAnchor,
   makeOp,
   offsetToLineCol,
+  isOnSameWords,
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,

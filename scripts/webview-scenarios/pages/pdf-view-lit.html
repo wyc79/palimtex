@@ -277,6 +277,43 @@
         },
       );
 
+      scenario(
+        'KF-D131 v12: words two changes are on have one even tint; the one whose card is open is lit whole',
+        async () => {
+          await foldAll();
+          const on = (id, x, w) => ({
+            ...replaced,
+            id,
+            change: undefined,
+            rects: [{ x, y: 662, w, h: 14 }],
+          });
+          await load('first', [on('REV-001', 72, 160), on('REV-002', 150, 160)]);
+          const tinted = () =>
+            [...document.querySelectorAll('.ptx-pdf-pin-box.revision')]
+              .filter((box) => !/, 0\)$/.test(getComputedStyle(box).backgroundColor))
+              .map((box) => ({ id: box.dataset.pinId, ...box.getBoundingClientRect().toJSON() }));
+          const shared = () => {
+            const boxes = tinted();
+            return boxes.some((a) =>
+              boxes.some((b) => a.id < b.id && a.left < b.right - 3 && b.left < a.right - 3),
+            );
+          };
+          const width = (id) => tinted().filter((box) => box.id === id)[0]?.width ?? 0;
+          check(tinted().length === 2 && !shared(), 'at rest: one tint over the other');
+          const [first, second] = [width('REV-001'), width('REV-002')];
+          check(first > second, 'at rest: the first one’s words are cut');
+          check(
+            document.querySelectorAll('.ptx-pdf-pin-box.revision.under').length === 1,
+            'the shared words cannot be pointed at for the second',
+          );
+          await light('REV-002');
+          check(!shared(), 'opened: one tint over the other');
+          check(width('REV-002') > second, 'opened: its words are not lit whole');
+          await foldAll();
+          await load('first');
+        },
+      );
+
       await finish();
     </script>
   </body>

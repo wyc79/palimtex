@@ -48,6 +48,8 @@ const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PERSON: EventActor = { kind: 'human', name: 'alice' };
 const AGENT: EventActor = { kind: 'agent', name: 'claude' };
+/** One agent has no second suggestion on the same words (KF D131); another may. */
+const SECOND_AGENT: EventActor = { kind: 'agent', name: 'codex' };
 
 const INTRO = 'sections/introduction.tex';
 const RESULTS = 'sections/results.tex';
@@ -124,8 +126,8 @@ function appendOp(dir: string, rel: string, added: string) {
   return makeOp(text, rel, text.length, text.length, added, 'insert');
 }
 
-const suggest = (dir: string, op: ReturnType<typeof makeOp>) =>
-  proposeRevisions(dir, AGENT, { revisions: [{ sourceOps: [op], explanation: 'Another' }] })
+const suggest = (dir: string, op: ReturnType<typeof makeOp>, by = AGENT) =>
+  proposeRevisions(dir, by, { revisions: [{ sourceOps: [op], explanation: 'Another' }] })
     .revisions[0]!.revisionId;
 
 const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
@@ -841,7 +843,7 @@ describe('after a half-done accept was undone, "accept them again" accepts all o
     writeRecord(dir, { ...readRecord(dir), begun: written });
   }
   const twoFiles = (dir: string) =>
-    proposeRevisions(dir, AGENT, {
+    proposeRevisions(dir, SECOND_AGENT, {
       revisions: [
         {
           sourceOps: [
@@ -895,14 +897,15 @@ describe('after a half-done accept was undone, "accept them again" accepts all o
     const { dir } = newPaper();
     const first = replaceOp(dir, INTRO, 'explicit human approval', 'direct human approval');
     const second = replaceOp(dir, INTRO, 'canonical source files', 'the source files');
-    const { batch, revisions } = proposeRevisions(dir, AGENT, {
+    const { batch, revisions } = proposeRevisions(dir, SECOND_AGENT, {
       revisions: [{ sourceOps: [first], explanation: 'One' }],
     });
     const one = revisions[0]!.revisionId;
-    const two = proposeRevisions(dir, AGENT, {
+    const two = proposeRevisions(dir, SECOND_AGENT, {
       revisions: [{ sourceOps: [second], explanation: 'Two', dependsOnRevisionIds: [one] }],
     }).revisions[0]!.revisionId;
-    const beside = suggest(dir, replaceOp(dir, INTRO, 'explicit human', 'spoken'));
+    const third = { kind: 'agent' as const, name: 'a third agent' };
+    const beside = suggest(dir, replaceOp(dir, INTRO, 'explicit human', 'spoken'), third);
     const moved = suggest(dir, replaceOp(dir, INTRO, 'memory overhead', 'memory use'));
     const opsOf = (id: string) => readCurrentState(dir).revisions.get(id)!.sourceOps;
     const asSuggested = opsOf(moved);
@@ -1056,7 +1059,7 @@ describe('recovery that did not come to its end, and what is written before it i
     for (const written of ['a paragraph', 'the very words suggested', 'into the other file']) {
       const { dir } = newPaper();
       const before = paperFiles(dir);
-      const both = proposeRevisions(dir, AGENT, {
+      const both = proposeRevisions(dir, SECOND_AGENT, {
         revisions: [
           {
             sourceOps: [replaceOp(dir, INTRO, 'explicit human approval', 'direct human approval')],
@@ -1665,7 +1668,7 @@ describe('suggestions after an undo, with others at work on the paper', () => {
 
   it('the newest entry from a computer whose clock is ahead: they wait all the same', () => {
     const { dir } = newPaper(undefined, 'per-user');
-    const both = proposeRevisions(dir, AGENT, {
+    const both = proposeRevisions(dir, SECOND_AGENT, {
       revisions: [
         {
           sourceOps: [

@@ -1242,9 +1242,9 @@ describe('numbers in what PalimTeX writes and agents cite', () => {
     const { outer, inner } = twoFolders();
     const file = path.join(inner.root, inner.section);
     const at = fs.readFileSync(file, 'utf8').indexOf('Collaborative');
-    const suggest = (project: Seeded, words: string) => {
+    const suggest = (project: Seeded, words: string, by = 'reviewer') => {
       const text = fs.readFileSync(path.join(project.root, project.section), 'utf8');
-      return proposeRevisions(project.root, agent('reviewer'), {
+      return proposeRevisions(project.root, agent(by), {
         batchName: words,
         revisions: [
           {
@@ -1256,8 +1256,8 @@ describe('numbers in what PalimTeX writes and agents cite', () => {
     };
     suggest(outer, 'Outer');
     const first = suggest(inner, 'Joint');
-    suggest(inner, 'Shared');
-    const applied = suggest(inner, 'Joint'); // The same change again: in the file once accepted.
+    suggest(inner, 'Shared', 'second reader');
+    const applied = suggest(inner, 'Joint', 'third reader'); // The same change again: in the file once accepted.
     acceptRevisions(inner.root, person('mira'), [first]);
     closeAppliedRevision(inner.root, person('mira'), applied);
     const [folder] = merged(consolidateNestedPalimtex(outer.root));

@@ -602,6 +602,10 @@ function placesOfGroups(
   ];
 }
 
+/** Two suggestions on the same words (KF D131), and what the card of each says. */
+const BETWEEN_CHANGES: ReadonlySet<string> = new Set(['internal_op_overlap', 'pending_op_overlap']);
+const ON_SAME_WORDS = 'Another change is on these words too, and only one of them can be accepted';
+
 /** The suggestions decided together with each pending one, itself among them, when there are any. */
 export function decidedTogether(
   state: Pick<ProjectedState, 'revisions' | 'batches'>,
@@ -824,7 +828,9 @@ export function buildSidebarSnapshot(
     buildRevisionCards(
       allRevs,
       [...state.batches.values()],
-      conflicts.filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments'),
+      conflicts
+        .filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments')
+        .map((c) => (BETWEEN_CHANGES.has(c.kind) ? { ...c, message: ON_SAME_WORDS } : c)),
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 

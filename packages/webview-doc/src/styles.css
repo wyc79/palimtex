@@ -655,6 +655,11 @@ html,
   font-weight: 500;
 }
 
+/* Words two changes are on have one even tint, not one over the other (KF D131). */
+:is(.palimtex-rev-ins, .palimtex-rev-del) :is(.palimtex-rev-ins, .palimtex-rev-del) {
+  background: transparent;
+}
+
 /* The person's own words the agent's correction replaced (KF D118): struck in amber. */
 .palimtex-rev-was {
   text-decoration: line-through;

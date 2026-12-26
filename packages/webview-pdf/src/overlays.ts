@@ -40,6 +40,55 @@ export function overlapping(a: readonly PdfRect[], b: readonly PdfRect[]): boole
   );
 }
 
+/** What is left of a box of words beside others on its line. */
+function besides(rect: PdfRect, others: readonly PdfRect[]): PdfRect[] {
+  let left = [rect];
+  for (const other of others) {
+    const shared = Math.min(rect.y + rect.h, other.y + other.h) - Math.max(rect.y, other.y);
+    // The line above or below, whose box is a little higher than its letters.
+    if (shared < Math.min(rect.h, other.h) / 2) continue;
+    left = left.flatMap((part) => {
+      const [from, to] = [Math.max(part.x, other.x), Math.min(part.x + part.w, other.x + other.w)];
+      if (to <= from) return [part];
+      return [
+        { ...part, w: from - part.x },
+        { ...part, x: to, w: part.x + part.w - to },
+      ].filter((rest) => rest.w > 1);
+    });
+  }
+  return left;
+}
+
+/** A box on the page; `under`: without a tint, as another change's is there. */
+export interface TintedBox {
+  rect: PdfRect;
+  under?: true;
+}
+
+/**
+ * The boxes of changes on one page, so that words two of them are on have one even tint (KF D131):
+ * each change's own part is tinted, and what an earlier one has the tint of is only there to be
+ * pointed at (`under`). The chosen ones come first: their words are lit whole.
+ */
+export function evenTints<T extends { rects: readonly PdfRect[]; chosen: boolean }>(
+  changes: readonly T[],
+): Map<T, TintedBox[]> {
+  const tinted: PdfRect[] = [];
+  const boxes = new Map<T, TintedBox[]>();
+  for (const change of [...changes].sort((a, b) => Number(b.chosen) - Number(a.chosen))) {
+    boxes.set(
+      change,
+      change.rects.flatMap((rect): TintedBox[] => {
+        const parts = besides(rect, tinted);
+        if (parts.length === 1 && parts[0]!.w === rect.w) return [{ rect }];
+        return [{ rect, under: true }, ...parts.map((part) => ({ rect: part }))];
+      }),
+    );
+    tinted.push(...change.rects);
+  }
+  return boxes;
+}
+
 const PREVIEW_LENGTH = 120;
 
 /**
