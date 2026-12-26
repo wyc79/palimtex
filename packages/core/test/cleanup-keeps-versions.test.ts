@@ -13,6 +13,7 @@ import {
   ensureProjectIdentity,
   getSourceSnapshot,
   initProject,
+  keepFileText,
   listCheckpoints,
   listDailyTextVersions,
   localDateKey,
@@ -22,6 +23,7 @@ import {
   publishPdfBuild,
   readCurrentState,
   readPdfBuildPointer,
+  readSnapshotFile,
   recordCheckpointPdf,
   recordDailyTextVersions,
   recoverPdfPublications,
@@ -174,6 +176,41 @@ describe('a cleanup never removes the text of a version it keeps', () => {
       expect(result).toMatchObject({ removedBlobs: 0, notChecked: said });
     });
   }
+
+  it('a text the save question kept, which has no figures: it stays while others go', async () => {
+    const dir = paper();
+    const kept = Buffer.from('\uFEFFAnother program’s words, é.\r\n');
+    write(dir, 'Text of a day that ends.');
+    recordDailyTextVersions(dir, { now: daysAgo(4) });
+    const { documents, keptFile } = (await keepFileText(dir, SYSTEM, {
+      file: path.join(dir, 'src', SECTION),
+      data: kept,
+      name: 'as another program wrote it',
+    }))!;
+    const { snapshotId } = documents[0]!;
+    expect(keptFile).toBe('src/sections/approach.tex');
+    expect(getSourceSnapshot(dir, snapshotId)).toMatchObject({ withoutFigures: true });
+    write(dir, 'Newer text.');
+    recordDailyTextVersions(dir, { now: daysAgo(3) });
+    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    const text = () => readSnapshotFile(dir, snapshotId, 'sections/approach.tex');
+
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 30 });
+    // Its list of files cannot be read: nothing it may name goes.
+    const inTwoMonths = new Date(Date.now() + 60 * DAY).toISOString();
+    const undo = DAMAGE['without permission'](manifestOf(dir, snapshotId));
+    const during = cleanupPdfArchive(dir, SYSTEM, { now: inTwoMonths });
+    undo();
+    expect(during).toMatchObject({ removedBlobs: 0, notChecked: [{ what: 'stored_version' }] });
+    expect(text()).toEqual(kept);
+
+    const after = cleanupPdfArchive(dir, SYSTEM, { now: inTwoMonths });
+    expect(after).not.toHaveProperty('notChecked');
+    expect(during.removedSnapshotIds.length + after.removedSnapshotIds.length).toBe(1);
+    expect(after.removedBlobs).toBe(1);
+    expect(text()).toEqual(kept);
+    expect(listCheckpoints(dir)).toMatchObject([{ keptFile, documents: [{ snapshotId }] }]);
+  });
 
   it('its whole folder not there: the same', () => {
     const { dir, snapshotId } = keptVersion('checkpoint');
