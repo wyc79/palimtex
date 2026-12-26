@@ -80,6 +80,8 @@ import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
 import { assertLettersKept } from './letters.js';
+import { wordsWithPictures } from './picture-rules.js';
+import { type NewPicture, checkPictures, storePictures } from './pictures.js';
 import type {
   AssetOp,
   BatchConflict,
@@ -361,6 +363,8 @@ export interface CreateCommentInput {
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   historyMode?: 'single' | 'per-user';
+  /** Pictures that go with the words; with one, the words may be left out. */
+  pictures?: readonly NewPicture[];
 }
 
 /** A to-do type as stored, or a ReviewError naming what is wrong with it. */
@@ -396,7 +400,9 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       `Unknown to-do type "${input.suggestedTodoType}"; use verify, evidence or write.`,
     );
   }
-  if (annotationKind !== 'highlight' && !input.body.trim() && !todoType) {
+  const pictures = checkPictures(input.pictures);
+  const body = todoType ? input.body : wordsWithPictures(input.body, pictures.length);
+  if (annotationKind !== 'highlight' && !body.trim() && !todoType) {
     throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
   }
 
@@ -486,7 +492,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
         ...(todoType ? { todoType } : {}),
         ...(suggestedTodoType ? { suggestedTodoType } : {}),
         anchor,
-        body: annotationKind === 'highlight' ? (input.body ?? '') : input.body,
+        body: annotationKind === 'highlight' ? (body ?? '') : body,
         author: actor,
         status: 'open',
         replies: [],
@@ -499,6 +505,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
           : {}),
         createdAt: at,
         updatedAt: at,
+        ...storePictures(root, pictures),
       };
 
       const drafts: EventDraft[] = [
@@ -533,9 +540,16 @@ export function replyComment(
   actor: EventActor,
   commentId: string,
   body: string,
-  opts: { markNeedsClarification?: boolean; ifApproved?: string } = {},
+  opts: {
+    markNeedsClarification?: boolean;
+    ifApproved?: string;
+    /** Pictures that go with the words; with one, the words may be left out. */
+    pictures?: readonly NewPicture[];
+  } = {},
 ): Comment {
-  if (!body.trim()) {
+  const pictures = checkPictures(opts.pictures);
+  const words = wordsWithPictures(body, pictures.length);
+  if (!words.trim()) {
     throw new ReviewError('EMPTY_REPLY_BODY', 'Reply body cannot be empty');
   }
   const ifApproved = opts.ifApproved?.trim();
@@ -555,9 +569,10 @@ export function replyComment(
     const reply: CommentReply = {
       replyId: `REP-${randomUUID().slice(0, 8)}`,
       actor,
-      body,
+      body: words,
       at,
       ...(ifApproved ? { ifApproved } : {}),
+      ...storePictures(root, pictures),
     };
     return [
       {

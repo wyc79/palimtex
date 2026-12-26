@@ -83,6 +83,7 @@ import { mergeSettings } from './settings.js';
 import {
   FileCarrier,
   buildCarried,
+  carryAttachments,
   carryDayCopies,
   carryDays,
   carryLatestOutput,
@@ -360,6 +361,7 @@ function mergeOne(
       projectId: outerConfig.projectId!,
       stagedNames: carryPictures(carrier, slug),
     };
+    carryAttachments(carrier);
     step('pictures');
     carryVersions(carrier);
     step('versions');

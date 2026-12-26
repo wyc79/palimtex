@@ -19,6 +19,7 @@ import type {
   RevisionBatch,
   SessionRecord,
 } from '../revisions/types.js';
+import { type CommentPicture, picturesIn } from '../revisions/picture-rules.js';
 import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
@@ -648,6 +649,10 @@ function stringsOf(value: unknown): string[] {
 const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
   mergedFrom ? { mergedFrom: mergedFrom as MergedFrom } : {};
 
+/** The pictures of an entry, only as they can be: nothing of one it cannot name. */
+const withPictures = (record: { pictures?: unknown }): { pictures?: CommentPicture[] } =>
+  'pictures' in record ? { pictures: picturesIn(record.pictures) } : {};
+
 function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   const batch = state.batches.get(batchId);
   if (!batch || batch.revisionIds.length === 0) return;
@@ -905,6 +910,7 @@ const REDUCERS: Record<string, Reducer> = {
       requestedBy: event.actor,
       ...(checks.length > 0 ? { checks } : {}),
       ...mergedFromOf(event.payload),
+      ...withPictures(event.payload),
     });
   },
   // The person took comments of a request back before the agent answered them (KF D106), and
@@ -1034,6 +1040,7 @@ const REDUCERS: Record<string, Reducer> = {
       replies: [...(raw.replies ?? [])],
       linkedRevisionIds: [...(raw.linkedRevisionIds ?? [])],
       conflictsWithCommentIds: [...(raw.conflictsWithCommentIds ?? [])],
+      ...withPictures(raw),
     };
     state.comments.set(comment.commentId, comment);
     if (comment.anchor?.anchorId) {
@@ -1053,7 +1060,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof commentId !== 'string' || !reply) return;
     const comment = state.comments.get(commentId);
     if (!comment) return;
-    comment.replies.push(reply);
+    comment.replies.push({ ...reply, ...withPictures(reply) });
     comment.updatedAt = event.at;
     if (event.payload.needsClarification === true) {
       comment.status = 'needs_clarification';

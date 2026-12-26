@@ -71,6 +71,23 @@ export {
 } from './source/index.js';
 export type { CommentAnnotationKind } from './revisions/types.js';
 export {
+  MAX_PICTURES,
+  MAX_PICTURE_BYTES,
+  PICTURES_GO_ALONG,
+  PICTURE_NOT_HERE,
+  PICTURE_TYPES,
+  notAPicture,
+  pictureFileName,
+  pictureLabel,
+  pictureName,
+  picturesIn,
+  pictureTooLarge,
+  tooManyPictures,
+  wordsWithPictures,
+  type CommentPicture,
+  type PictureKind,
+} from './revisions/picture-rules.js';
+export {
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,

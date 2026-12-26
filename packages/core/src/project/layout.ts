@@ -33,6 +33,13 @@ export const OLDER_NOTES_BACKUPS_FOLDER = '.palimtex-pdf-backups';
  */
 export const BIB_PDFS_DIR = 'bib_pdfs';
 
+/**
+ * The pictures in comments, replies and what is written for the agent, each once, named by its
+ * content (`../revisions/pictures.ts`). Shared like the history that names them, never a figure of
+ * the paper, and never removed.
+ */
+export const ATTACHMENTS_DIR = 'palimtex/attachments';
+
 export interface LayoutEntry {
   /** Project-relative; folders end in `/`; `<doc>` is a document's name, `<day>` a local day. */
   path: string;
@@ -105,6 +112,12 @@ export function projectLayout(renderDir: string = DEFAULT_RENDER_DIR): LayoutEnt
     {
       path: 'palimtex/history/',
       holds: 'every comment, suggestion, decision and build',
+      writer: 'palimtex',
+      gitIgnored: false,
+    },
+    {
+      path: `${ATTACHMENTS_DIR}/`,
+      holds: 'the pictures in comments and replies, each once; never part of the paper',
       writer: 'palimtex',
       gitIgnored: false,
     },

@@ -19,6 +19,8 @@ import {
   restoreOf,
 } from '../revisions/index.js';
 import { paperTextTest } from '../revisions/letters.js';
+import { wordsWithPictures } from '../revisions/picture-rules.js';
+import { type NewPicture, checkPictures } from '../revisions/pictures.js';
 import { readCommentThreads } from '../revisions/thread.js';
 import type { Comment, Restores, Revision } from '../revisions/types.js';
 import {
@@ -124,9 +126,13 @@ export function acceptAndSettle(
   root: string,
   actor: EventActor,
   revisionIds: string[],
-  opts: { reason?: string; instruct?: string } = {},
+  opts: { reason?: string; instruct?: string; pictures?: readonly NewPicture[] } = {},
 ): SettleRevisionsResult {
-  const words = opts.instruct?.trim();
+  const pictures = checkPictures(opts.pictures);
+  const words =
+    opts.instruct === undefined
+      ? undefined
+      : wordsWithPictures(opts.instruct, pictures.length).trim();
   if (opts.instruct !== undefined) {
     if (!words) throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
     const { revisions, comments } = readCurrentState(root);
@@ -172,6 +178,7 @@ export function acceptAndSettle(
           commentIds: answered.map((comment) => comment.commentId),
           revisionIds: settled.map((rev) => rev.revisionId),
         },
+        pictures,
       })
     : undefined;
 
@@ -195,10 +202,11 @@ export function rejectAndInstruct(
   root: string,
   actor: EventActor,
   revisionIds: readonly string[],
-  opts: { instruct: string; commentId?: string },
+  opts: { instruct: string; commentId?: string; pictures?: readonly NewPicture[] },
 ): RejectAndInstructResult {
   assertMayDecide(root, actor, 'reject');
-  const words = opts.instruct.trim();
+  const pictures = checkPictures(opts.pictures);
+  const words = wordsWithPictures(opts.instruct, pictures.length).trim();
   if (!words) throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
   const state = readCurrentState(root);
   const rejected = [...new Set(revisionIds)].map((id) => {
@@ -227,8 +235,9 @@ export function rejectAndInstruct(
           commentIds: answered.map((other) => other.commentId),
           revisionIds: rejectedRevisionIds,
         },
+        pictures,
       })
-    : replyComment(root, actor, told!.commentId, words);
+    : replyComment(root, actor, told!.commentId, words, { pictures });
   return { rejectedRevisionIds, comment };
 }
 

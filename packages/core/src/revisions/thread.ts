@@ -7,6 +7,7 @@ import {
   readEvents,
 } from '../events/index.js';
 import { inReadingOrder } from '../events/order.js';
+import { type CommentPicture, picturesIn } from './picture-rules.js';
 import type {
   AgentRequestItem,
   Comment,
@@ -39,8 +40,19 @@ interface ThreadEntryBase {
  * of its own (KF D49, D96).
  */
 export type ThreadEntry =
-  | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
-  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string; ifApproved?: string })
+  | (ThreadEntryBase & {
+      kind: 'comment';
+      body: string;
+      quote?: string;
+      pictures?: CommentPicture[];
+    })
+  | (ThreadEntryBase & {
+      kind: 'reply';
+      replyId: string;
+      body: string;
+      ifApproved?: string;
+      pictures?: CommentPicture[];
+    })
   | (ThreadEntryBase & {
       kind: 'proposed';
       revisionId: string;
@@ -72,6 +84,11 @@ const DECISIONS: Record<string, 'accepted' | 'rejected' | 'closed'> = {
   'revision.closed': 'closed',
 };
 const STATUS_EVENTS = new Set(['comment.status_changed', 'comment.reopened', 'comment.superseded']);
+
+const picturesOf = ({ pictures }: { pictures?: unknown }): { pictures?: CommentPicture[] } => {
+  const named = picturesIn(pictures);
+  return named ? { pictures: named } : {};
+};
 
 /** What a suggestion changes, place by place. */
 export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadChange[] {
@@ -117,6 +134,7 @@ export function buildCommentThreads(
         kind: 'comment',
         body: comment.body,
         ...(quote ? { quote } : {}),
+        ...picturesOf(comment),
       });
     } else if (event.type === 'comment.replied') {
       const reply = p.reply as CommentReply | undefined;
@@ -128,6 +146,7 @@ export function buildCommentThreads(
         replyId: reply.replyId,
         body: reply.body,
         ...(reply.ifApproved ? { ifApproved: reply.ifApproved } : {}),
+        ...picturesOf(reply),
       });
     } else if (event.type === 'comment.edited') {
       // Editing a comment changes its words, nothing more (KF D49).

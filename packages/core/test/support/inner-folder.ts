@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  type CommentPicture,
   type EventActor,
   type HistoryMode,
   type ProjectedState,
@@ -39,6 +40,7 @@ import {
   makeTodo,
   nextId,
   ownSuggestionsOn,
+  pictureShelf,
   proposeRevisions,
   publishPdfBuild,
   readCommentThreads,
@@ -64,6 +66,7 @@ import {
   validateProposalInputs,
   writePaperInstructions,
 } from '@palimtex/core';
+import { makePng } from './images.js';
 
 const FIXTURES = fileURLToPath(new URL('../../../../tests/fixtures', import.meta.url));
 
@@ -252,6 +255,17 @@ export const STEPS: Record<string, (p: Seeded) => void> = {
         ifApproved: say(p, 'offer'),
       });
     }
+  },
+  // The same picture now and then: two people can attach one.
+  pictureInComment: (p) => {
+    const { relPath, from, to } = place(p);
+    const picture = { data: makePng({ width: 2 + (p.n % 3), height: 2 }), name: say(p, 'shot') };
+    const { commentId } = createComment(p.root, who(p), {
+      body: say(p, 'comment with a picture'),
+      anchor: { relPath, from, to },
+      pictures: [picture],
+    });
+    replyComment(p.root, HELPER, commentId, '', { pictures: [picture] });
   },
   edit: (p) => {
     const comment = nth(live(readCurrentState(p.root)), p.n);
@@ -490,7 +504,7 @@ export const FULL: readonly string[] = [
   ...['delete', 'request', 'takeBack', 'answerRequest', 'check', 'replace', 'picture'],
   ...['completeRound', 'round', 'request', 'ownSuggestion', 'proposedPdf', 'changeText', 'day'],
   ...['session', 'captureSession', 'session', 'discardSession', 'session', 'suggestion'],
-  ...['agentNote', 'instructions', 'comment', 'resolve'],
+  ...['agentNote', 'instructions', 'comment', 'resolve', 'pictureInComment'],
 ];
 
 export function fill(p: Seeded, steps: readonly string[] = FULL): Seeded {
@@ -564,6 +578,12 @@ export function seen(root: string, folder = ''): Seen {
   const restores = (value?: { revisionId: string; kind: string }) =>
     value ? { kind: value.kind, change: change(value.revisionId) } : undefined;
 
+  const pictures = (given: readonly CommentPicture[] = []) =>
+    given.map((picture) => ({
+      name: picture.name,
+      is: pictureShelf(root).read(picture)?.toString('base64') ?? 'gone',
+    }));
+
   const comments = [...state.comments.values()].map((comment) => ({
     words: comment.body,
     by: comment.author,
@@ -596,6 +616,8 @@ export function seen(root: string, folder = ''): Seen {
     },
     restores: restores(comment.restores),
     conflicts: comment.conflictsWithCommentIds.map(commentWords),
+    pictures: pictures(comment.pictures),
+    picturesInReplies: comment.replies.map((said) => pictures(said.pictures)),
   }));
 
   const suggestions = [...state.revisions.values()].map((revision) => ({

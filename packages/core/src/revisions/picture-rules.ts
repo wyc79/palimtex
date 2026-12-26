@@ -1,0 +1,99 @@
+import { plural } from '../util/format.js';
+
+/**
+ * Pictures in comments, replies and what is written for the agent: which kinds and how large, what
+ * is said when one is refused, and what a history entry keeps of one. Browser-safe: the boxes that
+ * take pictures and the pages that show them use it; the files are kept by `pictures.ts`.
+ */
+
+/** The kinds taken, each by the ending its file gets. Never SVG: it is a document, not a picture. */
+export const PICTURE_KINDS = ['png', 'jpg', 'gif', 'webp'] as const;
+export type PictureKind = (typeof PICTURE_KINDS)[number];
+
+/**
+ * A picture as a history entry names it: by its content, never by a path. Its file is
+ * {@link pictureFileName} in `palimtex/attachments/`.
+ */
+export interface CommentPicture {
+  sha256: string;
+  kind: PictureKind;
+  /** The name of the file it was, for people; a picture pasted from the clipboard has none. */
+  name?: string;
+}
+
+/** A screenshot of a page fits; a camera's photograph need not. */
+export const MAX_PICTURE_BYTES = 4 * 1024 * 1024;
+/** In one comment, reply or message. */
+export const MAX_PICTURES = 6;
+const MAX_NAME_LENGTH = 120;
+
+/** What a file chooser offers. */
+export const PICTURE_TYPES = 'image/png,image/jpeg,image/gif,image/webp';
+
+/** Said where a person adds a picture. */
+export const PICTURES_GO_ALONG = 'Pictures go to co-authors with the paper.';
+
+/** The name of a picture's file, made of nothing but its content's hash and its kind. */
+export const pictureFileName = ({ sha256, kind }: Pick<CommentPicture, 'sha256' | 'kind'>) =>
+  `${sha256}.${kind}`;
+
+const DIGEST = /^[a-f0-9]{64}$/;
+
+/**
+ * The pictures a history entry (or a kept draft) names: only what can be one, since an entry can
+ * come from anybody. Undefined when there are none, as in an entry without the field.
+ */
+export function picturesIn(value: unknown): CommentPicture[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const pictures = value.flatMap((item: unknown): CommentPicture[] => {
+    const { sha256, kind, name } = (item ?? {}) as Partial<Record<string, unknown>>;
+    if (typeof sha256 !== 'string' || !DIGEST.test(sha256)) return [];
+    if (!PICTURE_KINDS.includes(kind as PictureKind)) return [];
+    const called = typeof name === 'string' ? pictureName(name) : undefined;
+    return [{ sha256, kind: kind as PictureKind, ...(called ? { name: called } : {}) }];
+  });
+  return pictures.length > 0 ? pictures : undefined;
+}
+
+/** What a picture's file is called, without the folders it came from; undefined when nothing. */
+export function pictureName(name: string): string | undefined {
+  const last = name.split(/[\\/]/).at(-1)!;
+  const plain = last.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
+  if (plain.length <= MAX_NAME_LENGTH) return plain || undefined;
+  const ending = /\.[a-z0-9]{1,5}$/i.exec(plain)?.[0] ?? '';
+  return `${plain.slice(0, MAX_NAME_LENGTH - ending.length - 1)}…${ending}`;
+}
+
+/** What a picture is called for people and screen readers: its file's name, else which it is. */
+export function pictureLabel(pictures: readonly CommentPicture[], index: number): string {
+  const name = pictures[index]?.name;
+  if (name) return name;
+  return pictures.length > 1 ? `Picture ${index + 1} of ${pictures.length}` : 'Picture';
+}
+
+/** Why a picture of this size is not taken, and what to do; undefined when it is. */
+export function pictureTooLarge(bytes: number, name?: string): string | undefined {
+  if (bytes <= MAX_PICTURE_BYTES) return undefined;
+  // Rounded up: never “4 MB, up to 4 MB”.
+  const megabytes = (size: number) => `${Math.ceil((size / (1024 * 1024)) * 10) / 10} MB`;
+  return `${name ? `“${name}”` : 'This picture'} is ${megabytes(bytes)}. A picture can have up to ${megabytes(MAX_PICTURE_BYTES)}, so that the paper’s folder stays light. Take a screenshot of the part you mean and add that.`;
+}
+
+/** Said of a file that is none of the kinds taken. */
+export const notAPicture = (name?: string): string =>
+  `${name ? `“${name}”` : 'This'} is not a PNG, JPEG, GIF or WebP picture. Take a screenshot of it and add that.`;
+
+/** Said when there are more than one comment takes. */
+export const tooManyPictures = (): string =>
+  `One comment takes up to ${plural(MAX_PICTURES, 'picture')}. Put the others in another one.`;
+
+/** Said in place of a picture whose file is not in the paper's folder (yet). */
+export const PICTURE_NOT_HERE =
+  'This picture is not in the paper’s folder on this computer. It may still be on its way.';
+
+/**
+ * The words of an entry that has pictures: as written, or, when nothing was written, how many
+ * there are, so that a version that knows no pictures shows something too.
+ */
+export const wordsWithPictures = (words: string, count: number): string =>
+  words.trim() || count === 0 ? words : `(${plural(count, 'picture')})`;

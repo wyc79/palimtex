@@ -7,6 +7,8 @@ import {
   transact,
 } from '../events/index.js';
 import { ReviewError } from './index.js';
+import { type CommentPicture, wordsWithPictures } from './picture-rules.js';
+import { type NewPicture, checkPictures, storePictures } from './pictures.js';
 import {
   checkWaitingIn,
   isActionableComment,
@@ -22,6 +24,7 @@ export interface UnsentAgentItem extends AgentRequestItem {
   body: string;
   at: string;
   author: EventActor;
+  pictures?: CommentPicture[];
 }
 
 /**
@@ -62,6 +65,7 @@ export function unsentAgentItems(
         body: entry.body,
         at: entry.at,
         author: entry.actor,
+        ...(entry.pictures ? { pictures: entry.pictures } : {}),
       });
     });
   }
@@ -288,6 +292,8 @@ export function requestAgent(
     checks?: readonly string[];
     note?: string;
     document?: string;
+    /** Pictures that go with the message. */
+    pictures?: readonly NewPicture[];
   },
 ): AgentRequestRecord {
   if (actor.kind !== 'human') {
@@ -312,7 +318,8 @@ export function requestAgent(
       'Nothing to send: choose at least one comment, reply or change of yours.',
     );
   }
-  const note = input.note?.trim();
+  const pictures = checkPictures(input.pictures);
+  const note = wordsWithPictures(input.note ?? '', pictures.length).trim();
   let requestId = '';
   transact(projectRoot, actor, (state) => {
     for (const item of items) {
@@ -358,6 +365,7 @@ export function requestAgent(
           ...(checks.length > 0 ? { checks } : {}),
           ...(note ? { note } : {}),
           ...(input.document ? { document: input.document } : {}),
+          ...storePictures(projectRoot, pictures),
         },
       },
     ];
