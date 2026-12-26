@@ -388,11 +388,11 @@ export function remapEvents(ctx: RemapContext, events: readonly PalimtexEvent[])
   });
 }
 
-const carried = (ctx: RemapContext, { type, at, actor, eventId, hash }: PalimtexEvent) => ({
+const carried = (ctx: RemapContext, { type, at, actor, eventId, hash, origin }: PalimtexEvent) => ({
   type,
   at,
   actor,
-  origin: { folder: ctx.folder, eventId, hash },
+  origin: { folder: ctx.folder, eventId: origin?.eventId ?? eventId, hash },
 });
 
 /** An inner folder that had itself taken in another one: which numbers it gave, as they are now. */

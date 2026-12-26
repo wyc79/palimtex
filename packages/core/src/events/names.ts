@@ -253,11 +253,20 @@ function markedAs(
 /** This computer in a paper it has written nothing in: no file has a code like this one. */
 const NOT_YET = 'here';
 
-/** The names of people in files that do not say which computer wrote them: those before 0.2. */
-function olderNames(files: readonly HistoryFile[]): Set<string> {
+/** Written with this version in a folder merged since: there its file said which computer it was. */
+const isMergedFromNew = ({ origin }: PalimtexEvent): boolean =>
+  codeOfStream(/^EVT-(w-[a-z0-9]+)-/.exec(origin?.eventId ?? '')?.[1]) !== undefined;
+
+/**
+ * The names of people in files that do not say which computer wrote them: those before 0.2, and
+ * what was merged from a folder. `isBefore02`: only the names a version before 0.2 wrote.
+ */
+function olderNames(files: readonly HistoryFile[], { isBefore02 = false } = {}): Set<string> {
   const names = new Set<string>();
-  for (const { actor, streamId } of entriesOf(files)) {
-    if (actor.kind === 'human' && !codeOfStream(streamId)) names.add(actor.name);
+  for (const entry of entriesOf(files)) {
+    const { actor, streamId } = entry;
+    if (actor.kind !== 'human' || codeOfStream(streamId)) continue;
+    if (!isBefore02 || !isMergedFromNew(entry)) names.add(actor.name);
   }
   return names;
 }
@@ -272,7 +281,7 @@ function notSaidYet(
   computers: readonly HistoryComputer[],
   files: readonly HistoryFile[],
 ): string[] {
-  const older = olderNames(files);
+  const older = olderNames(files, { isBefore02: true });
   // Most papers begun with this version have no such file: then nothing else is looked at.
   if (older.size === 0) return [];
   const isAnothers = (name: string) =>
@@ -320,9 +329,9 @@ export interface ReadNames {
  *
  * A file of a version before 0.2 does not say which computer wrote it. A name in it is of the one
  * computer that says it was its person's then (`writer.named`, `earlier`); in what was merged from
- * a folder, also of the one that began with it here, where no other has had it. Where that is not
- * known, and somebody here has the name or had it, it says that it was written with an earlier
- * version: it could be theirs or not.
+ * a folder, also of the one that began with it here, where no other has had it, and of nobody else
+ * when this version wrote it there. Where that is not known, and somebody here has the name or had
+ * it, it says that it was written with an earlier version: it could be theirs or not.
  *
  * With `root`, also what this computer has not recorded there yet. Without, as everybody reads it.
  */
@@ -348,13 +357,11 @@ export function readAsNamedNow(files: readonly HistoryFile[], root?: string): Re
     return whose;
   };
   const older = ofOne(({ earlier }) => earlier);
-  const merged = new Map([
-    ...ofOne(
-      ({ names }) => names.slice(0, 1),
-      ({ names }) => names,
-    ),
-    ...older,
-  ]);
+  const begun = ofOne(
+    ({ names }) => names.slice(0, 1),
+    ({ names }) => names,
+  );
+  const merged = new Map([...begun, ...older]);
   const hadByAny = new Set(
     computers.flatMap(({ names, earlier, shown = [] }) => [...names, ...earlier].concat(shown)),
   );
@@ -380,12 +387,11 @@ export function readAsNamedNow(files: readonly HistoryFile[], root?: string): Re
   const inOlder = olderNames(files);
   const isRenamed =
     computers.some((computer) => changes(computer, [...computer.names, ...computer.people])) ||
-    changes(older, inOlder) ||
-    changes(merged, inOlder);
+    [older, begun, merged].some((whose) => changes(whose, inOlder));
 
   const read = (entry: PalimtexEvent): PalimtexEvent => {
     const { actor } = entry;
-    const whose = entry.origin ? merged : older;
+    const whose = isMergedFromNew(entry) ? begun : entry.origin ? merged : older;
     const own = byCode.get(codeOfStream(entry.streamId) ?? '');
     const theirs = actor.kind === 'human' ? whose.get(actor.name) : undefined;
     const fromComputer = (own ?? theirs)?.key;

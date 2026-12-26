@@ -123,6 +123,7 @@ export interface EventActor {
 export interface EventOrigin {
   /** The inner project's folder, project-relative (POSIX). */
   folder: string;
+  /** As it was first written, also where that folder had it from another one: by which version. */
   eventId: string;
   hash: string;
 }

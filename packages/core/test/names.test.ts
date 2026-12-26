@@ -435,6 +435,60 @@ describe('a name is a label', () => {
   });
 });
 
+describe('a folder that a co-author wrote in with this version, merged', () => {
+  /** They are called as the user of this computer is, whose person is called something else. */
+  function merged(isBefore02: boolean, through?: 'a folder in between') {
+    on('desk', 'Ann Berg');
+    const root = paper();
+    comment(root, 'Of the paper.');
+    const between = path.join(root, 'papers', 'harbour');
+    const inner = through ? path.join(between, 'annex') : between;
+    if (through) fs.cpSync(paper(), between, { recursive: true });
+    fs.cpSync(paper(), inner, { recursive: true });
+    on('laptop', 'annb');
+    const theirs = comment(inner, 'Of the folder.');
+    replyComment(inner, me(inner), theirs, 'And this.');
+    if (isBefore02) asMadeBy01(inner, 'per-user');
+    if (through) expect(consolidateNestedPalimtex(between).refused).toEqual([]);
+    on('desk');
+    expect(consolidateNestedPalimtex(root).refused).toEqual([]);
+    return root;
+  }
+
+  it.each([undefined, 'a folder in between'] as const)(
+    'nothing of theirs is mine, now or after my next entry (through: %s)',
+    (through) => {
+      const root = merged(false, through);
+      const check = () => {
+        expect(authors(root)).toMatchObject({ 'Of the folder.': 'annb' });
+        expect(mine(root)).not.toContain('Of the folder.');
+        const { commentId, replies } = [...readCurrentState(root).comments.values()].find(
+          ({ body }) => body === 'Of the folder.',
+        )!;
+        const { replyId } = replies[0]!;
+        expect(() => editComment(root, me(root), commentId, 'Mine.', { replyId })).toThrow(
+          expect.objectContaining({ code: 'NOT_YOUR_REPLY' }),
+        );
+      };
+      check();
+      comment(root, 'Another.');
+      check();
+      // Nor does any other computer read it so.
+      on('laptop');
+      expect(authors(root)).toMatchObject({ 'Of the folder.': 'annb', 'Another.': 'Ann Berg' });
+    },
+  );
+
+  it.each([undefined, 'a folder in between'] as const)(
+    'what 0.1 wrote there under the user’s name of this computer is (through: %s)',
+    (through) => {
+      const root = merged(true, through);
+      expect(mine(root)).toEqual(['Of the paper.', 'Of the folder.']);
+      expect(authors(root)).toMatchObject({ 'Of the folder.': 'Ann Berg' });
+    },
+  );
+});
+
 describe('two computers whose user has the same name', () => {
   // Both end in `desk`, so the user of both is `annb`.
   const SECOND = 'second desk';
