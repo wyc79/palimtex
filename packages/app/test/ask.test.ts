@@ -126,6 +126,7 @@ describe('a passage in the message box', () => {
   it('the chat names comments and suggestions as Review does; a press shows them by their numbers', () => {
     const at = '2026-12-25T09:00:00.000Z';
     const [comment, change, request] = ['C-k7qm-012', 'REV-k7qm-013', 'SEND-k7qm-002'];
+    const [pdf, round] = ['BLD-k7qm-000042', 'R-k7qm-003'];
     const { body, calls } = agentTab(
       state({
         items: [
@@ -143,8 +144,18 @@ describe('a passage in the message box', () => {
             kind: 'agent',
             text: `**${change}** answers ${comment}. C-k7qm-099 does not.`,
           },
+          // As models often write them.
+          {
+            id: 'd',
+            at,
+            kind: 'agent',
+            text: `In \`${pdf}\`, from \`${round}\`, \`${change}\` shows; \`palimtex comments\` lists.`,
+          },
         ],
-        shown: { [comment]: 'Ann · 12', [change]: 'PalimTeX agent · 13', [request]: 'Request 2' },
+        shown: {
+          ...{ [comment]: 'Ann · 12', [change]: 'PalimTeX agent · 13', [request]: 'Request 2' },
+          ...{ [pdf]: 'PDF 42', [round]: 'Round 3' },
+        },
       }),
     );
     const words = body.textContent;
@@ -152,8 +163,12 @@ describe('a passage in the message box', () => {
     expect(words).toContain('Suggested 1 edit: PalimTeX agent · 13');
     expect(words).toContain('For Ann · 12.');
     expect(words).toContain('PalimTeX agent · 13 answers Ann · 12.');
-    expect(words).not.toMatch(new RegExp([comment, change, request].join('|')));
+    expect(words).toContain(
+      'In PDF 42, from Round 3, PalimTeX agent · 13 shows; palimtex comments lists.',
+    );
+    expect(words).not.toMatch(new RegExp([comment, change, request, pdf, round].join('|')));
     const links = [...body.querySelectorAll('.item-link')];
+    expect(links.filter((link) => link.textContent === 'PalimTeX agent · 13')).toHaveLength(3);
     links.find((link) => link.textContent === 'Ann · 12')!.click();
     expect(calls).toContainEqual(['showItem', comment]);
   });

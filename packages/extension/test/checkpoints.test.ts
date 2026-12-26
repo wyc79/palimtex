@@ -245,7 +245,7 @@ describe('PalimTeX: Add Checkpoint… (decision 5)', () => {
     vscodeState.inputAnswers.push('Submitted');
     expect(await service.addFromPalette(dir, PERSON)).toBeUndefined();
     expect(vscodeState.inputBoxes[0]!.problem).toBe(
-      `The checkpoint ${nth(dir, 'CKP-001')} is already named "Submitted".`,
+      'Another checkpoint is already named “Submitted”.',
     );
     vscodeState.inputAnswers.push('Revised', undefined);
     expect(await service.addFromPalette(dir, PERSON)).toBeUndefined();

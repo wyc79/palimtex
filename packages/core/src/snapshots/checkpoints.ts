@@ -185,13 +185,13 @@ function checkName(state: ProjectedState, raw: string, except?: string): string 
       `"${name}" reads as a day or an ID; choose a name with words.`,
     );
   }
-  const taken = liveCheckpoints(state).find(
+  const isTaken = liveCheckpoints(state).some(
     (checkpoint) => checkpoint.name === name && checkpoint.checkpointId !== except,
   );
-  if (taken) {
+  if (isTaken) {
     throw new CheckpointError(
       'CHECKPOINT_NAME_TAKEN',
-      `The checkpoint ${taken.checkpointId} is already named "${name}".`,
+      `Another checkpoint is already named “${name}”.`,
     );
   }
   return name;

@@ -158,6 +158,9 @@ export function splitCells(line: string): { from: number; to: number }[] {
 /** A cell as it reads: `\|` is a bar in it. */
 export const cellText = (cell: string) => cell.replace(/\\\|/g, '|');
 
+/** What opens in Review when it is clicked. */
+const REVIEW_ITEM = `${REVIEW_IDS.comment.source}|${REVIEW_IDS.suggestion.source}`;
+const ONLY_ITEM = new RegExp(`^(?:${REVIEW_ITEM})$`);
 const INLINE = new RegExp(
   [
     /(?<ticks>`+)(?<code>.+?)\k<ticks>(?!`)/.source,
@@ -166,7 +169,7 @@ const INLINE = new RegExp(
     /\*\*(?<strong>(?=\S).+?(?<=\S))\*\*/.source,
     /(?<![\w*\\])\*(?<em>(?=[^\s*]).*?(?<=[^\s*]))\*(?![\w*])/.source,
     /(?<![\w\\])_(?<under>(?=[^\s_]).*?(?<=[^\s_]))_(?!\w)/.source,
-    `(?<![\\w-])(?<item>${REVIEW_IDS.comment.source}|${REVIEW_IDS.suggestion.source})(?![\\w-])`,
+    `(?<![\\w-])(?<item>${REVIEW_ITEM})(?![\\w-])`,
   ].join('|'),
   'gs',
 );
@@ -183,7 +186,10 @@ export function parseInline(text: string, notReal?: ReadonlySet<string>): Inline
     plain(text.slice(at, match.index));
     at = match.index + match[0].length;
     const emphasised = em ?? under;
-    if (code !== undefined) parts.push({ kind: 'code', text: code.trim() || code });
+    // A number alone in backticks, as models write them, is as good as one without.
+    if (code !== undefined && ONLY_ITEM.test(code.trim()))
+      parts.push({ kind: 'item', id: code.trim() });
+    else if (code !== undefined) parts.push({ kind: 'code', text: code.trim() || code });
     else if (href) parts.push({ kind: 'link', href, children: parseInline(label!) });
     else if (url) parts.push({ kind: 'link', href: url, children: [{ kind: 'text', text: url }] });
     else if (strong) parts.push({ kind: 'strong', children: parseInline(strong) });
@@ -255,7 +261,8 @@ export function renderInline(
       case 'text':
         return withShownNames(part.text, shown);
       case 'code':
-        return h('code', {}, part.text);
+        // Not one that Review shows, but a PDF, a round …: `BLD-000042` alone.
+        return shown[part.text] ?? h('code', {}, part.text);
       case 'strong':
         return h('strong', {}, renderInline(part.children, showItem, shown));
       case 'em':

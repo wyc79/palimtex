@@ -2018,12 +2018,13 @@ describe('KF-D115 a paper whose history is kept per person, as the app makes new
     const { commentId, requestId } = sent('Shorter?');
     expect(commentId).toMatch(/^C-[a-z0-9]{4}-001$/);
     expect(requestId).toMatch(/^SEND-[a-z0-9]{4}-001$/);
+    const said = `I answered ${commentId}: see \`BLD-k7qm-000042\`, of R-k7qm-003.`;
     pi.say(
       ask('read_request', { request_id: requestId }),
       ask('read_comment', { comment_id: commentId }),
       ask('reply_to_comment', { comment_id: commentId, reply: `${commentId} is short enough.` }),
       ask('finish_request', { request_id: requestId, summary: `Answered ${commentId}.` }),
-      fauxAssistantMessage(`I answered ${commentId}.`),
+      fauxAssistantMessage(said),
     );
     service.sendRequest({ id: requestId, items: 1 });
     const items = await settled();
@@ -2032,10 +2033,11 @@ describe('KF-D115 a paper whose history is kept per person, as the app makes new
     expect(readCurrentState(paper).agentRequests.get(requestId)!.answerNote).toBe(
       `Answered ${commentId}.`,
     );
-    expect(items.at(-1)).toEqual(expect.objectContaining({ text: `I answered ${commentId}.` }));
+    expect(items.at(-1)).toEqual(expect.objectContaining({ text: said }));
     expect((await service.state()).shown).toMatchObject({
       [commentId]: `${person.name} · 1`,
       [requestId]: 'Request 1',
+      ...{ 'BLD-k7qm-000042': 'PDF 42', 'R-k7qm-003': 'Round 3' },
     });
     expect(items.at(-1)).not.toHaveProperty('notInReview');
   });

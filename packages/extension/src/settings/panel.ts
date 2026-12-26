@@ -52,6 +52,7 @@ import {
   logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
+import { whyNotWritten } from '../author-name.js';
 import { chooseRenderFolder } from '../render-folder.js';
 import {
   connectBibliography,
@@ -59,6 +60,7 @@ import {
   rootsFromChoices,
 } from '../root-documents.js';
 import { palimtexOutputChannel } from '../render-progress.js';
+import { asShown } from '../shown.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
 import type {
   ArchiveSettingKey,
@@ -673,7 +675,7 @@ export function openSettingsPanel(
     try {
       await handle(msg);
     } catch (err) {
-      error = errorMessage(err);
+      error = asShown(projectRoot, whyNotWritten(err));
     }
     await show();
     if (msg.type === 'settings.ready' && goTo) {

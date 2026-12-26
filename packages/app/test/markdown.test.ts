@@ -30,8 +30,12 @@ describe('an agent’s words', () => {
     expect(inline('I answered C004 with REV-012 (see C010).')).toBe(
       'I answered [C004] with [REV-012] (see [C010]).',
     );
-    expect(inline('SEND-001, BATCH-002, C4, XC004, REV-0123a and `C004`')).toBe(
-      'SEND-001, BATCH-002, C4, XC004, REV-0123a and `C004`',
+    expect(inline('SEND-001, BATCH-002, C4, XC004, REV-0123a and `palimtex get C004`')).toBe(
+      'SEND-001, BATCH-002, C4, XC004, REV-0123a and `palimtex get C004`',
+    );
+    // Alone in backticks, as models write it, it is one too.
+    expect(inline('`C004` and ` REV-k7qm-013 `, not `C4`')).toBe(
+      '[C004] and [REV-k7qm-013], not `C4`',
     );
     expect(inline('**REV-001**: shorter')).toBe('*[REV-001]*: shorter');
   });

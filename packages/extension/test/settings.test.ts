@@ -973,9 +973,7 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
       checkpointId: nth(dir, 'CKP-002'),
       name: 'Submitted',
     });
-    expect(state().error).toBe(
-      `The checkpoint ${nth(dir, 'CKP-001')} is already named "Submitted".`,
-    );
+    expect(state().error).toBe('Another checkpoint is already named “Submitted”.');
 
     ui.warningAnswers.push(undefined);
     await send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') });
