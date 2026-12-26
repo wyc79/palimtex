@@ -1482,6 +1482,65 @@ select {
   user-select: text;
 }
 
+/* Words of the paper a question is about, in the message box and then over the question. */
+.agent-passage {
+  display: grid;
+  gap: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+  white-space: normal;
+}
+
+.agent-person .agent-passage {
+  margin: 4px 0 8px;
+}
+
+.agent-passage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-passage-section {
+  font-weight: 500;
+}
+
+.agent-passage-words {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--text-2);
+  font-family: var(--serif);
+  overflow-wrap: anywhere;
+}
+
+.agent-passage-line {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.agent-attached {
+  display: grid;
+  gap: 8px;
+  padding: 4px 4px 8px;
+}
+
+.agent-passage-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* To pick instead of writing: gone once something is written, and while nobody would answer. */
+.agent-composer:has(.agent-input:not(:placeholder-shown)) .agent-passage-questions,
+.agent-missing .agent-passage-questions {
+  display: none;
+}
+
 .agent-request {
   margin-left: 8px;
   color: var(--text-3);

@@ -11,6 +11,7 @@ import {
   createComment,
   makeOp,
   readCurrentState,
+  readUnsentAgentItems,
   requestAgent,
 } from '@palimtex/core';
 import { currentPlatform } from '../src/platform/index.js';
@@ -18,7 +19,13 @@ import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/script
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
-import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import {
+  PASSAGE_QUESTIONS,
+  type AgentCalls,
+  type AgentMemoryFileDto,
+  type AgentPassage,
+  type AgentStateDto,
+} from '../src/shared/agent.js';
 import { savedSetting } from '../src/main/new-paper.js';
 import {
   SIDE_TABS_SETTING,
@@ -221,11 +228,9 @@ describe('the extension on the app layer', () => {
     expect(messages.at(-1)).toMatchObject({ severity: 'error' });
   }, 60_000);
 
-  /** A paper open in Document View, Editing, and what its view sends for a change. */
-  async function editingView(name: string, start: string) {
-    const at = path.join(folder, name);
-    fs.writeFileSync(at, start);
-    const uri = Uri.file(at);
+  /** A file of the paper open in Document View, and what its view sends. */
+  async function openView(name: string) {
+    const uri = Uri.file(path.join(folder, ...name.split('/')));
     await workbench.request(HostMethods.openEditor, { uri: uriToDto(uri) });
     const { id } = (await waitForNote(
       WorkbenchMethods.webviewCreate,
@@ -236,6 +241,13 @@ describe('the extension on the app layer', () => {
       workbench.notify(HostMethods.webviewMessage, { id, message });
     send({ type: 'ready' });
     await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === id);
+    return { id, uri, send };
+  }
+
+  /** A paper open in Document View, Editing, and what its view sends for a change. */
+  async function editingView(name: string, start: string) {
+    fs.writeFileSync(path.join(folder, name), start);
+    const { id, uri, send } = await openView(name);
     let editId = 0;
     return {
       uri,
@@ -517,6 +529,83 @@ describe('the extension on the app layer', () => {
     } finally {
       agent.dispose();
       await services.configuration.section('palimtex').update('agentLaunch', undefined, true);
+    }
+  }, 40_000);
+
+  it('Ask in Document View attaches the words with their section and place, and records nothing in the paper', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+      workbench.request<T>(HostMethods.agentCall, { call: name, args });
+    const file = 'sections/introduction.tex';
+    const saved = fs.readFileSync(path.join(folder, ...file.split('/')), 'utf8');
+    const quote = 'editorial proposals from canonical source files';
+    const words = quote;
+    const { commentId } = createComment(
+      folder,
+      { kind: 'human', name: 'Ana' },
+      { body: 'Not sent yet.', anchor: { relPath: file, from: 0, to: 8 } },
+    );
+    /** Every file of the paper's records, with what is in it. */
+    const records = () =>
+      fs
+        .readdirSync(path.join(folder, 'palimtex'), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.join(entry.parentPath, entry.name))
+        .sort()
+        .map((name) => [name, fs.readFileSync(name, 'base64')]);
+    const attached = () =>
+      notes
+        .filter((n) => n.params.id === 'palimtex.app.attachPassage')
+        .map((n) => n.params.args as [AgentPassage, string | undefined]);
+    const view = await openView(file);
+    const ask = async (text: string, more: object = {}) => {
+      const before = attached().length;
+      view.send({
+        type: 'agent.ask',
+        relPath: file,
+        from: text.indexOf(quote),
+        quote,
+        words,
+        ...more,
+      });
+      await expect.poll(() => attached().length).toBe(before + 1);
+      return attached().at(-1)!;
+    };
+    try {
+      const unsent = readUnsentAgentItems(folder);
+      expect(unsent.map((item) => item.commentId)).toContain(commentId);
+      const before = records();
+      const passage = { words, quote, file, section: 'Introduction' };
+      expect(await ask(saved, { question: 'Who approves?' })).toEqual([
+        { ...passage, line: 4 },
+        'Who approves?',
+      ]);
+
+      for (const question of PASSAGE_QUESTIONS) {
+        pi.say(fauxAssistantMessage(`About “${question}”.`));
+        await call('send', question, undefined, attached().at(-1)![0]);
+        await expect
+          .poll(async () => (await call<AgentStateDto>('state')).items.slice(-2))
+          .toMatchObject([
+            { kind: 'person', text: question, passage },
+            { kind: 'agent', text: `About “${question}”.` },
+          ]);
+      }
+      expect(pi.requests).toHaveLength(PASSAGE_QUESTIONS.length);
+      expect(records()).toEqual(before);
+      expect(readUnsentAgentItems(folder)).toEqual(unsent);
+
+      // Typed and not saved: the words are where the person sees them, and it is said.
+      const edit = new WorkspaceEdit();
+      edit.insert(view.uri, new Position(0, 0), 'One more line.\n\n');
+      await services.documents.applyEdit(edit);
+      const text = `One more line.\n\n${saved}`;
+      expect(await ask(text)).toEqual([{ ...passage, line: 6, unsaved: true }, undefined]);
+      expect(fs.readFileSync(path.join(folder, ...file.split('/')), 'utf8')).toBe(saved);
+      await services.documents.revert(await services.documents.open(view.uri));
+    } finally {
+      agent.dispose();
     }
   }, 40_000);
 

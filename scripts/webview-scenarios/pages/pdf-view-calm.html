@@ -54,8 +54,8 @@
         rects: [{ x: 72, y: 662, w: 330, h: 14 }],
         quote: 'Assembly time per station',
       };
-      window.postMessage(
-        {
+      const load = async (more = {}) => {
+        const message = {
           type: 'pdf.load',
           pdfBase64: btoa(bin),
           pdfBuildHash: 'hash-1',
@@ -64,14 +64,17 @@
           availableModes: ['canonical', 'proposed'],
           title: 'article.pdf',
           overlays: [comment, change, caption],
-        },
-        '*',
-      );
-      for (let i = 0; i < 100; i += 1) {
+          ...more,
+        };
+        window.postMessage(message, '*');
         await wait(50);
-        if (document.querySelectorAll('[data-pin-id]').length >= 3) break;
-      }
-      await wait(300);
+        for (let i = 0; i < 100; i += 1) {
+          if (document.querySelectorAll('[data-pin-id]').length >= 3) break;
+          await wait(50);
+        }
+        await wait(300);
+      };
+      await load();
       const viewport = document.querySelector('.ptx-pdf-viewport');
       const pins = (id) => [...document.querySelectorAll(`.ptx-pdf-pin-box[data-pin-id="${id}"]`)];
       const box = (el) => el.getBoundingClientRect();
@@ -251,6 +254,60 @@
         check(apart(box(popover), words), 'it covers the words');
         await cancel();
       });
+
+      const ask = () => popover.querySelector('[data-action="ask"]');
+      scenario(
+        'Ask v7: the words selected on the page go to the Agent tab, no comment made',
+        async () => {
+          spanWith('shortened the slowest').scrollIntoView({ block: 'center' });
+          await wait(120);
+          await select('shortened the slowest');
+          check(box(ask()).width > 0 && ask().textContent === 'Ask', 'no Ask');
+          const field = popover.querySelector('textarea');
+          field.value = 'By how much?';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          clearPosted();
+          ask().click();
+          await wait(60);
+          const [asked, ...more] = posted('pdf.ask');
+          check(asked && more.length === 0, `asked ${more.length + (asked ? 1 : 0)} times`);
+          check(asked.selectedText === 'shortened the slowest', asked.selectedText);
+          check(asked.page === 1 && asked.rects.length === 1, JSON.stringify(asked));
+          check(asked.question === 'By how much?', asked.question);
+          check(posted('pdf.createComment').length === 0, 'a comment was made');
+          check(!boxShown(), 'the box stayed open');
+          check(!document.querySelector('.ptx-pdf-draft-pin'), 'what was typed is still a draft');
+        },
+      );
+
+      scenario(
+        'Ask v8: not for a spot without words, nor on a PDF that is not the paper’s',
+        async () => {
+          const page = document.querySelector('.ptx-pdf-page-wrap');
+          const at = box(page);
+          page.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, clientX: at.left + 5, clientY: 300 }),
+          );
+          await wait(60);
+          button(document.querySelector('.ptx-pdf-context-menu'), 'Add Comment Here').click();
+          await wait(60);
+          check(boxShown() && box(ask()).width === 0, 'Ask with nothing to ask about');
+          await cancel();
+
+          const offered = async (readerMode) => {
+            await load({ readerMode });
+            spanWith('shortened the slowest').scrollIntoView({ block: 'center' });
+            await wait(120);
+            await select('shortened the slowest');
+            check(boxShown(), 'no comment box');
+            const shown = box(ask()).width > 0;
+            await cancel();
+            return shown;
+          };
+          check(!(await offered(true)), 'offered on another PDF');
+          check(await offered(false), 'not offered on the paper’s');
+        },
+      );
 
       scenario(
         'KF-D58 v18: a chosen comment stays marked on all its lines until the page is clicked',

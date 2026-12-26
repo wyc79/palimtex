@@ -110,6 +110,7 @@ import {
   coreViewerLeaseClient,
   resolveCompileConfig,
 } from './compile-manager.js';
+import { askAgentAbout } from './ask-agent.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
 import {
@@ -2188,6 +2189,32 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               ...(entry.readerMode ? { pdfNote: true } : {}),
             });
             break;
+          case 'pdf.ask': {
+            const { anchor } = await this.anchorSelection(entry, {
+              page: msg.page,
+              rects: msg.rects,
+              selectedText: msg.selectedText,
+              isRegionSelection: msg.isRegionSelection,
+            });
+            const { relPath, from, to, status, confidence } = anchor.current;
+            const place =
+              relPath && from !== undefined && status !== 'ambiguous'
+                ? { relPath, from }
+                : undefined;
+            // Found with only the words around them (KF D51), they go as the page has them.
+            const inFile =
+              place && to !== undefined && confidence >= 0.8
+                ? (await this.sourceText(entry.projectRoot, place.relPath))?.slice(from, to)
+                : undefined;
+            await askAgentAbout(entry.projectRoot, {
+              words: msg.selectedText,
+              quote: inFile || msg.selectedText,
+              ...(place ? { place } : {}),
+              page: msg.page,
+              question: msg.question,
+            });
+            break;
+          }
           case 'pdf.createHighlight': {
             const anchored = await this.anchorSelection(entry, {
               page: msg.page,

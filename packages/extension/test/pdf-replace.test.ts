@@ -1,8 +1,9 @@
 /**
  * PDF View Replace on the displayed build: the host resolves a selection, then proposes exactly
  * one suggestion for it, or refuses with its own message when the selection, the build or the
- * file changed since. SyncTeX is stood in for (the selected text found once in the source);
- * everything else, including the replacement check, is the real code. Invented content only.
+ * file changed since. Then Ask on the same selections, which the desktop app's Agent tab gets.
+ * SyncTeX is stood in for (the selected text found once in the source); everything else,
+ * including the replacement check, is the real code. Invented content only.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -304,5 +305,79 @@ describe('PDF View Replace on the displayed build', () => {
     ]);
     expect(revisions(root)).toEqual([]);
     expect(fs.readFileSync(path.join(outside, 'part.tex'), 'utf8')).toBe(`${SENTENCE}\n`);
+  });
+});
+
+describe('Ask on words in PDF View', () => {
+  /** What the desktop app's Agent tab is given. */
+  function agentTab(): unknown[] {
+    const asked: unknown[] = [];
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: { 'palimtex.app.askAbout': (given: unknown) => void asked.push(given) },
+    });
+    return asked;
+  }
+  type Panel = Awaited<ReturnType<typeof openPanel>>['panel'];
+  const ask = (panel: Panel, selectedText: string, question?: string) =>
+    panel.send({
+      type: 'pdf.ask',
+      page: 1,
+      rects: [{ x: 72, y: 100, w: 120, h: 12 }],
+      isRegionSelection: false,
+      selectedText,
+      ...(question ? { question } : {}),
+    });
+
+  it('gives the Agent tab the words with their page, file, line and section, and records nothing', async () => {
+    const { root, build } = makeProject('sections/part.tex');
+    fs.writeFileSync(
+      path.join(root, 'sections', 'part.tex'),
+      `\\section{Shore \\emph{notes}}\n\n${SENTENCE}\n`,
+    );
+    const { panel } = await openPanel(root, build);
+    const asked = agentTab();
+    const records = () =>
+      fs
+        .readdirSync(path.join(root, 'palimtex'), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.join(entry.parentPath, entry.name))
+        .map((file) => [file, fs.readFileSync(file, 'base64')]);
+    const before = records();
+
+    const words = 'invented phrase about shells';
+    await ask(panel, words, 'Which shells?');
+    expect(vscodeState.errors).toEqual([]);
+    expect(asked).toEqual([
+      {
+        projectRoot: root,
+        passage: {
+          words,
+          quote: words,
+          file: 'sections/part.tex',
+          line: 3,
+          section: 'Shore notes',
+          page: 1,
+        },
+        question: 'Which shells?',
+      },
+    ]);
+    expect(records()).toEqual(before);
+  });
+
+  it('gives words found in no file as the page has them', async () => {
+    const { root, build } = makeProject('main.tex');
+    const { panel } = await openPanel(root, build);
+    const asked = agentTab();
+    await ask(panel, 'words of a suggestion');
+    expect(vscodeState.errors).toEqual([]);
+    expect(asked).toEqual([
+      {
+        projectRoot: root,
+        passage: { words: 'words of a suggestion', quote: 'words of a suggestion', page: 1 },
+        question: undefined,
+      },
+    ]);
   });
 });

@@ -1,6 +1,6 @@
 /**
- * Enough of a page to run the left side (`PaperPanel`), the quick input's boxes and the right side's
- * tabs (`SidePanel`) without a browser: elements, the few
+ * Enough of a page to run the left side (`PaperPanel`), the quick input's boxes, the right side's
+ * tabs (`SidePanel`) and the Agent tab (`AgentView`) without a browser: elements, the few
  * selectors it asks for (any other throws), and how its two lists scroll, as Chrome does it: a
  * hidden list reads 0, ignores what is written and keeps its place; a list grown shorter than its
  * place is scrolled back, and stays there when it grows again.
@@ -72,9 +72,31 @@ export class FakeElement {
 
   append(...children: (FakeElement | string)[]): void {
     for (const child of children) {
-      if (child instanceof FakeElement) child.parent = this;
+      if (child instanceof FakeElement) {
+        child.remove();
+        child.parent = this;
+      }
       this.children.push(child);
     }
+  }
+
+  insertBefore(child: FakeElement, before: FakeElement | string | null): void {
+    this.append(child);
+    if (before === null) return;
+    this.children.pop();
+    this.children.splice(this.children.indexOf(before), 0, child);
+  }
+
+  prepend(child: FakeElement): void {
+    this.insertBefore(child, this.children[0] ?? null);
+  }
+
+  get parentElement(): FakeElement | null {
+    return this.parent ?? null;
+  }
+
+  get lastElementChild(): FakeElement | null {
+    return this.children.filter((child) => child instanceof FakeElement).at(-1) ?? null;
   }
 
   replaceChildren(...children: (FakeElement | string)[]): void {
@@ -127,7 +149,12 @@ export class FakeElement {
     return this.querySelectorAll(selector)[0] ?? null;
   }
 
-  focus(): void {}
+  /** The element the cursor is in: what is hidden does not take it. */
+  static focused: FakeElement | undefined;
+
+  focus(): void {
+    if (!this.hidden) FakeElement.focused = this;
+  }
 
   private get hidden(): boolean {
     return this.classes.includes('hidden') || (this.parent?.hidden ?? false);

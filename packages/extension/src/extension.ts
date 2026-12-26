@@ -75,6 +75,7 @@ import {
   type WebviewToHostMessage,
   makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
+import { askAgentAbout } from './ask-agent.js';
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { VSCODE_BUILD_ACTOR, resolveCompileConfig, useCompileSettings } from './compile-manager.js';
 import {
@@ -984,6 +985,21 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             this.commentDrafts.recorded(draftScope, msg.requestId);
             saved();
             await this.requestUpdate(projectRoot);
+            break;
+          }
+          case 'agent.ask': {
+            await editing; // the text the words were selected in
+            const here = msg.relPath === relPath;
+            await askAgentAbout(projectRoot, {
+              words: msg.words,
+              quote: msg.quote,
+              place: {
+                relPath: msg.relPath,
+                from: msg.from,
+                ...(here ? { text: document.getText() } : {}),
+              },
+              question: msg.question,
+            });
             break;
           }
           case 'comment.reanchor':

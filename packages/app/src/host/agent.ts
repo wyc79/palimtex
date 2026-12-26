@@ -9,12 +9,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
+import { toPosix } from '@palimtex/core';
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
 import type { AgentEngine, ToolPicture } from '../agent/engine.js';
+import { short } from '../agent/tool-parts.js';
 import {
   AGENT_CALLS,
+  PASSAGE_LIMIT,
   type AgentCalls,
+  type AgentPassage,
   type AgentRequestChat,
   type AgentRequestRef,
 } from '../shared/agent.js';
@@ -36,6 +40,9 @@ import { ConfigurationTarget } from './vscode/types.js';
 
 /** What the system's dialogs offer for the file that takes instructions to another computer. */
 const MEMORY_FILES = { 'Agent instructions': ['json'] };
+
+/** As much of a passage as the person is shown, beside what they ask about it. */
+const PASSAGE_WORDS = 300;
 
 const TRY_AGAIN = 'Try Again';
 const NOT_SENT = 'Nothing was sent: what you wrote stays under Next to send.';
@@ -189,12 +196,42 @@ export function setUpAgent(
       return false;
     }
   });
+  // Ask on a selection (the extension's views): attached to what the person writes next. Nothing
+  // is sent yet, and nothing recorded.
+  s.commands.registerBuiltin('palimtex.app.askAbout', (given) => {
+    const { projectRoot, passage, question } = given as {
+      projectRoot: string;
+      passage: AgentPassage;
+      question?: string;
+    };
+    const attached = attachedPassage(service.root, projectRoot, passage);
+    return s.commands.execute('palimtex.app.attachPassage', attached, question);
+  });
   // Comments taken back in Review: what still waits of them here is not sent.
   s.commands.registerBuiltin('palimtex.app.takenBack', (given) => {
     const p = given as { projectRoot: string; requests: AgentRequestRef[] };
     if (path.resolve(p.projectRoot) === path.resolve(service.root)) service.takenBack(p.requests);
   });
   return service;
+}
+
+/** A passage as it is attached: no longer than the agent reads at once, its file as its tools name it. */
+export function attachedPassage(
+  root: string,
+  projectRoot: string,
+  { file, line, quote, words, ...passage }: AgentPassage,
+): AgentPassage {
+  const relPath = file && toPosix(path.relative(root, path.join(projectRoot, file)));
+  const cut = quote.length > PASSAGE_LIMIT;
+  // Not in the middle of a word, where there are spaces between them.
+  const end = cut ? quote.slice(0, PASSAGE_LIMIT + 1).search(/\s\S{0,40}$/) : quote.length;
+  return {
+    ...passage,
+    words: short(words, PASSAGE_WORDS),
+    quote: quote.slice(0, end < 0 ? PASSAGE_LIMIT : end),
+    ...(relPath && !relPath.startsWith('..') ? { file: relPath, line } : {}),
+    ...(cut ? { cut } : {}),
+  };
 }
 
 async function loadPi(init: HostInitParams, main: RpcEndpoint): Promise<AgentEngine> {

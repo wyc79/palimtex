@@ -71,10 +71,11 @@ import {
   toggleItalicCommand,
   toggleUnderlineCommand,
 } from './editing.js';
-import { createClipboardPlugin } from './copied-text.js';
+import { copiedText, createClipboardPlugin } from './copied-text.js';
 import { makeUpdateFigureOp } from './figures.js';
 import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
 import { chosenAfter, litDecorations } from './lit.js';
+import { hasCalmLook } from './look.js';
 import { createParameterPicker } from './parameter-picker.js';
 import {
   IMAGES_CHANGED_EVENT,
@@ -186,6 +187,8 @@ interface SubSelectionRange {
   rect: DOMRect;
   relPath?: string;
   previewLabel?: string;
+  /** What Ask calls it, for a figure: its LaTeX says little to a reader. */
+  words?: string;
 }
 
 function wireSelectablePre(
@@ -1246,7 +1249,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popBtnRow.style.display = 'flex';
   popBtnRow.style.flexWrap = 'wrap';
   popBtnRow.style.gap = '6px';
-  popBtnRow.append(popCommentBtn, popDictateBtn, popCloseBtn);
+  // The desktop app only: VS Code has no Agent tab to ask in.
+  const popAskBtn = document.createElement('button');
+  popAskBtn.type = 'button';
+  popAskBtn.dataset.action = 'ask';
+  popAskBtn.textContent = 'Ask';
+  popAskBtn.title =
+    'Ask the agent about these words in the Agent tab. No comment is made and nothing changes in the paper.';
+  popBtnRow.append(
+    popCommentBtn,
+    ...(hasCalmLook() ? [popAskBtn] : []),
+    popDictateBtn,
+    popCloseBtn,
+  );
   // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
   const popTodo = createTodoToggle();
   let commentLabel = 'Save Comment';
@@ -1313,6 +1328,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     packages: { packages: [], citationPackage: 'standard', citationStyle: 'numeric' },
   };
   let currentSelection: ResolvedSelectionRange | null = null;
+  /** The selected words as they read, for Ask. */
+  let currentWords = '';
   let activeCommentId: string | null = null;
   let previewCommentRange: PreviewCommentRange | null = null;
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
@@ -2795,6 +2812,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       exactText: range.exactText,
       blockId: range.blockId,
     };
+    currentWords = range.words ?? range.exactText;
     if (viewReady) {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     }
@@ -2835,6 +2853,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const opening = selectionChanged || !docBoxShown();
     if (opening && docBoxShown()) hidePopover();
     currentSelection = resolved;
+    currentWords = copiedText(sel.content().content, getCitationDisplayLabel) || resolved.exactText;
     if (selectionChanged && savingComment) {
       // The box was saving another selection: its save goes on, and this box starts fresh.
       setCommentSaving(null);
@@ -2905,6 +2924,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             blockId: range.blockId,
             rect: dom.getBoundingClientRect(),
             previewLabel: `Figure: ${path}`,
+            words: `Figure: ${path}`,
           });
         },
       }),
@@ -2949,6 +2969,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
                 blockId: String(n.attrs.blockId ?? `figure-${sf}`),
                 rect,
                 previewLabel: `Figure: ${String(n.attrs.imageRelPath ?? '') || 'figure'}`,
+                words: `Figure: ${String(n.attrs.imageRelPath ?? '') || 'figure'}`,
               }),
             getProposedImageUri: (rawPath) => currentPendingImageUris[rawPath],
           },
@@ -3115,6 +3136,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
     storeDocDrafts();
     setCommentSaving({ requestId });
     vscode?.postMessage({ ...action.message, requestId });
+  });
+
+  popAskBtn.addEventListener('click', () => {
+    if (!currentSelection || savingComment) return;
+    const question = popCommentBox.value.trim();
+    vscode?.postMessage({
+      type: 'agent.ask',
+      relPath: currentSelection.relPath,
+      from: currentSelection.from,
+      quote: currentSelection.exactText,
+      words: currentWords,
+      ...(question ? { question } : {}),
+    });
+    // What was typed goes along into the message: it is no comment's draft any more.
+    discardDocBox();
   });
 
   /** Where the last right-click landed, for Add To-do at a spot with no selection. */
