@@ -773,43 +773,47 @@ describe('a history file cut short: its whole lines are read, and the next entry
       : [];
   };
 
-  it('at every byte of the last line, then written to, then read', () => {
-    const { root, file } = paper('R1', 'R2', 'R3');
-    const users = path.dirname(file);
-    const state = path.join(root, 'palimtex', 'state');
-    const kept = path.join(root, 'kept');
-    fs.cpSync(state, kept, { recursive: true });
-    const note = path.join(process.env[MACHINE_DIR_ENV]!, 'writers');
-    fs.cpSync(note, path.join(root, 'kept note'), { recursive: true });
-    const bytes = fs.readFileSync(file);
-    const last = bytes.lastIndexOf(0x0a, bytes.length - 2) + 1;
-    for (let length = last; length < bytes.length; length += 1) {
-      for (const [from, to] of [
-        [kept, state],
-        [path.join(root, 'kept note'), note],
-      ] as const) {
-        fs.rmSync(to, { recursive: true, force: true });
-        fs.cpSync(from, to, { recursive: true });
+  // Every fourth byte in each: all of them in one test take half a minute on a busy computer.
+  it.each([0, 1, 2, 3])(
+    'at byte %i of the last line and every fourth after, then written to, then read',
+    (first) => {
+      const { root, file } = paper('R1', 'R2', 'R3');
+      const users = path.dirname(file);
+      const state = path.join(root, 'palimtex', 'state');
+      const kept = path.join(root, 'kept');
+      fs.cpSync(state, kept, { recursive: true });
+      const note = path.join(process.env[MACHINE_DIR_ENV]!, 'writers');
+      fs.cpSync(note, path.join(root, 'kept note'), { recursive: true });
+      const bytes = fs.readFileSync(file);
+      const last = bytes.lastIndexOf(0x0a, bytes.length - 2) + 1;
+      for (let length = last + first; length < bytes.length; length += 4) {
+        for (const [from, to] of [
+          [kept, state],
+          [path.join(root, 'kept note'), note],
+        ] as const) {
+          fs.rmSync(to, { recursive: true, force: true });
+          fs.cpSync(from, to, { recursive: true });
+        }
+        for (const name of fs.readdirSync(users)) fs.rmSync(path.join(users, name));
+        cutTo(file, bytes, length);
+        // Read as it is, without what is unfinished; whole but for its line end, it counts.
+        const whole = length === bytes.length - 1 ? ['R1', 'R2', 'R3'] : ['R1', 'R2'];
+        expect(namesIn(root)).toEqual(whole);
+        write(root, 'R4');
+        expect(namesRead(root), `cut at ${length - last}`).toEqual([...whole, 'R4']);
+        // The file goes on only where it was left; without its last entry, another one is started.
+        expect(fs.readdirSync(users)).toHaveLength(length === bytes.length - 1 ? 1 : 2);
+        // As every version reads it: one whole entry on each line.
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        expect(lines.pop()).toBe('');
+        for (const line of lines) expect(JSON.parse(line)).toHaveProperty('seq');
+        // The unfinished bytes are kept.
+        const aside = keptFiles(root);
+        expect(aside).toHaveLength(length === last ? 0 : 1);
+        if (length > last) expect(aside[0]!.equals(bytes.subarray(0, length))).toBe(true);
       }
-      for (const name of fs.readdirSync(users)) fs.rmSync(path.join(users, name));
-      cutTo(file, bytes, length);
-      // Read as it is, without what is unfinished; whole but for its line end, it counts.
-      const whole = length === bytes.length - 1 ? ['R1', 'R2', 'R3'] : ['R1', 'R2'];
-      expect(namesIn(root)).toEqual(whole);
-      write(root, 'R4');
-      expect(namesRead(root), `cut at ${length - last}`).toEqual([...whole, 'R4']);
-      // The file goes on only where it was left; without its last entry, another one is started.
-      expect(fs.readdirSync(users)).toHaveLength(length === bytes.length - 1 ? 1 : 2);
-      // As every version reads it: one whole entry on each line.
-      const lines = fs.readFileSync(file, 'utf8').split('\n');
-      expect(lines.pop()).toBe('');
-      for (const line of lines) expect(JSON.parse(line)).toHaveProperty('seq');
-      // The unfinished bytes are kept.
-      const aside = keptFiles(root);
-      expect(aside).toHaveLength(length === last ? 0 : 1);
-      if (length > last) expect(aside[0]!.equals(bytes.subarray(0, length))).toBe(true);
-    }
-  });
+    },
+  );
 
   it('whole entries before a cut are always read back, whatever is written and cut after', () => {
     const step = fc.oneof(
