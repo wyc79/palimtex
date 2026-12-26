@@ -229,7 +229,36 @@ describe('the history file of this computer', () => {
     fs.rmSync(state(root), { recursive: true });
     const alone = comment(root);
     expect(codeOf(alone)).not.toBe(codeOf(first));
-    expect(shown(root)).toHaveLength(5);
+    // Its files say whose they are: a number of hers is still one thing.
+    expect(numbersOf(root)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('in a second clone, and in a git worktree: another file, counting on over all of its own', () => {
+    const root = paper();
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8' });
+    comment(root);
+    comment(root);
+    // A co-author's, who counts for themselves.
+    const desk = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = tempDir();
+    for (let n = 0; n < 5; n += 1) comment(root);
+    process.env[MACHINE_DIR_ENV] = desk;
+    git('init', '-qb', 'main');
+    git('config', 'user.email', 'ann@example.org');
+    git('config', 'user.name', 'Ann');
+    git('add', '-A');
+    git('commit', '-qm', 'Two of hers');
+    const clone = path.join(tempDir(), 'clone');
+    git('clone', '-q', root, clone);
+    const worktree = path.join(tempDir(), 'worktree');
+    git('worktree', 'add', '-q', worktree);
+    for (const other of [clone, worktree]) {
+      expect([comment(other), comment(other)].map(idNumberOf)).toEqual([3, 4]);
+      const numbers = [...projectState(readEvents(other).events).comments.keys()];
+      expect(new Set(numbers).size).toBe(9);
+    }
+    expect(files(clone)).toHaveLength(3);
   });
 
   it('stopped at any point of a write: no number twice, and what was written is its own', () => {

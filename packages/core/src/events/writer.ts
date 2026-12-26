@@ -186,12 +186,20 @@ export function historyWriter(
   for (const note of notes) {
     for (const [kind, number] of Object.entries(note.numbers)) count(kind as IdKind, number);
   }
-  // Also what a program wrote that was stopped before it noted it.
-  for (const [file] of left) {
-    for (const event of entriesOf(file!.code)) {
+  // Also what a program wrote that was stopped before it noted it, and what no note here knows of:
+  // files that say they are this computer's, as in a second clone of the paper.
+  const own = new Set(left.map(([file]) => file!.code));
+  const computer = computerName();
+  for (const { entries } of files) {
+    const [first] = entries;
+    const code = codeOfStream(first?.streamId);
+    if (code && computer && first?.payload.computer === computer) own.add(code);
+  }
+  for (const code of own) {
+    for (const event of entriesOf(code)) {
       for (const id of given(event)) {
         const kind = idKindOf(id);
-        if (kind && idNamePartOf(id) === file!.code) count(kind, idNumberOf(id));
+        if (kind && idNamePartOf(id) === code) count(kind, idNumberOf(id));
       }
     }
   }
