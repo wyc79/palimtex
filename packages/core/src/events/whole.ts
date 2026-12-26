@@ -7,9 +7,9 @@ import {
   type PalimtexEvent,
   computeEventHash,
   historyDir,
-  inOrder,
   parseJsonlEventsFile,
 } from './index.js';
+import { inOrder } from './order.js';
 
 export interface HistoryCheck {
   /** Why something it says may be missing; empty when it is all there. */
@@ -26,20 +26,22 @@ export interface HistoryCheck {
 const MISSING = 'entries are missing';
 const UNREAD = 'a part of it could not be read';
 
-/** The checkpoint or PDF an entry is about, made by an earlier one. */
-function subjectOf({ type, payload }: PalimtexEvent): unknown {
-  if (/^checkpoint\.(renamed|kept|deleted|pdf_recorded)$/.test(type)) return payload.checkpointId;
-  return /^pdf\.build_(pin_changed|artifacts_)/.test(type) ? payload.buildId : undefined;
+/** The checkpoint or PDFs an entry is about, made by an earlier one. */
+function subjectsOf({ type, payload }: PalimtexEvent): unknown[] {
+  if (/^checkpoint\.(renamed|kept|deleted|pdf_recorded)$/.test(type)) return [payload.checkpointId];
+  if (/^pdf\.build_(pin_changed|artifacts_)/.test(type)) return [payload.buildId];
+  // The PDFs that were moved.
+  return type === 'pdf.artifacts_relocated' && Array.isArray(payload.builds)
+    ? payload.builds.map((build: { buildId?: unknown } | undefined) => build?.buildId)
+    : [];
 }
 
-/** The checkpoint or PDF an entry makes. */
+/** The checkpoint or PDF an entry makes: a PDF is there once it is published, not reserved. */
 function madeBy({ type, payload }: PalimtexEvent): unknown {
-  const made = (payload.checkpoint ?? payload.reservation ?? payload.build) as
+  const made = (payload.checkpoint ?? payload.build) as
     { checkpointId?: unknown; buildId?: unknown } | undefined;
   if (type === 'checkpoint.created') return made?.checkpointId;
-  return type === 'pdf.build_reserved' || type === 'pdf.build_published'
-    ? made?.buildId
-    : undefined;
+  return type === 'pdf.build_published' ? made?.buildId : undefined;
 }
 
 /**
@@ -94,7 +96,7 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
  */
 export function checkHistory(
   root: string,
-  { events, files, truncatedTail }: EventLogRead,
+  { files, truncatedTail }: EventLogRead,
   { isPerPerson = false, verified = new Set() }: { isPerPerson?: boolean; verified?: Set<string> },
 ): HistoryCheck {
   const { problems, more } = besides(root, files, isPerPerson);
@@ -123,9 +125,8 @@ export function checkHistory(
     const id = madeBy(entry);
     if (id) made.add(id);
   }
-  for (const entry of entries.values()) {
-    const id = subjectOf(entry);
-    if (id && !made.has(id)) problems.push({ path: '', why: MISSING });
+  if ([...entries.values()].flatMap(subjectsOf).some((id) => id && !made.has(id))) {
+    problems.push({ path: '', why: MISSING });
   }
   const once = new Map(problems.map((problem) => [`${problem.path}\0${problem.why}`, problem]));
   const found = [...once.values()];
@@ -144,10 +145,13 @@ export function checkHistory(
       onMain.add(at.hash);
     }
   }
-  const main = [...entries.values()].filter((entry) => onMain.has(entry.hash));
+  // Those of a conflict copy come last here: each file's are ordered as they were written.
+  const main = [...entries.values()]
+    .filter((entry) => onMain.has(entry.hash))
+    .sort((a, b) => a.seq - b.seq);
   return {
     problems: found,
     aside: [...entries.values()].filter((entry) => !onMain.has(entry.hash)),
-    main: events.some((entry) => entry.streamId) ? inOrder(main) : main,
+    main: inOrder(main),
   };
 }

@@ -6,6 +6,7 @@ import {
   type EventActor,
   type PdfBuildRecord,
   captureSourceSnapshot,
+  createComment,
   getPendingRenderFolderMove,
   initProject,
   moveRenderFolder,
@@ -14,6 +15,7 @@ import {
   readCurrentState,
   sha256,
   transact,
+  updateLayoutSettings,
   writeLatestRenderedCopy,
 } from '@palimtex/core';
 
@@ -233,6 +235,47 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
     await new LayoutTidier({ actor: () => ACTOR }).touch(root);
     expect(ui.messages.filter((m) => m.items)).toEqual([]);
     expect(fs.existsSync(olderFolder(root))).toBe(false);
+  });
+
+  it('tidying without asking leaves a PalimTeX folder further down alone; asked for, it merges it and says so', async () => {
+    const { root } = olderShape();
+    updateLayoutSettings(root, { tidy: 'auto' });
+    const inner = path.join(root, 'papers', 'harbour');
+    fs.mkdirSync(inner, { recursive: true });
+    fs.copyFileSync(path.join(root, 'main.tex'), path.join(inner, 'main.tex'));
+    initProject(inner, { rootTex: 'main.tex' });
+    createComment(
+      inner,
+      { kind: 'human', name: 'mira' },
+      { body: 'Is this the right word?', anchor: { relPath: 'main.tex', from: 0, to: 14 } },
+    );
+    const store = path.join(inner, 'palimtex');
+    const before = fs.readFileSync(path.join(store, 'history', 'events.jsonl'), 'utf8');
+
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(fs.existsSync(olderFolder(root))).toBe(false);
+    expect(fs.readFileSync(path.join(store, 'history', 'events.jsonl'), 'utf8')).toBe(before);
+    expect(readCurrentState(root).comments.size).toBe(0);
+
+    // Only the inner folder is left to do: tidying asks nothing, the merge has its own question.
+    ui.messages.length = 0;
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(ui.messages).toEqual([]);
+    expect(fs.existsSync(store)).toBe(true);
+
+    ui.answers.push('Tidy');
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(true);
+    expect(ui.messages[0]!.detail).toContain('papers/harbour/ has a PalimTeX folder of its own');
+    expect(ui.messages[0]!.detail).toContain('1 comment');
+    expect(ui.messages.map(({ text }) => text).join('\n')).toMatch(
+      /Merged papers\/harbour\/palimtex\/ into this project: 1 comment\. The old folder was not deleted\. It is in palimtex\/merged-folders\/papers-harbour-/,
+    );
+    expect([...readCurrentState(root).comments.values()]).toMatchObject([
+      {
+        body: 'Is this the right word?',
+        anchor: { current: { relPath: 'papers/harbour/main.tex' } },
+      },
+    ]);
   });
 
   it('Never remembers off: no later session asks, and PalimTeX: Tidy Project Folders still tidies after listing every change', async () => {

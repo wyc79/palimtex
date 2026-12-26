@@ -383,8 +383,12 @@ export const REVIEW_IDS = {
   batch: /BATCH-(?:[a-z0-9]{1,12}-)?\d{3,}/,
 } as const;
 
-/** The whole of a value is one id of this shape. */
-export const wholeId = (shape: RegExp): RegExp => new RegExp(`^(?:${shape.source})$`);
+/**
+ * The whole of a value is one id of this shape. After another paper was merged into this one it can
+ * have a folder before it, as palimtex asks for it: `.:C004` this paper's own, `papers/a:C004`.
+ */
+export const wholeId = (shape: RegExp): RegExp =>
+  new RegExp(`^(?:(?!-)[^\\n]+:)?(?:${shape.source})$`);
 
 /** Ids of these shapes among words, each a word of its own. */
 export const idsAmong = (...shapes: RegExp[]): RegExp =>

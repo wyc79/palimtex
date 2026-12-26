@@ -32,6 +32,11 @@ import { stageAsset } from '../transactions/index.js';
 import { withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
 import {
+  renameWithWindowsRetrySync,
+  temporaryName,
+  writeFileAtomicSync,
+} from '../util/atomic-file.js';
+import {
   NotUtf8Error,
   SAVE_AS_UTF8,
   assertUtf8Files,
@@ -248,7 +253,7 @@ function sessionScope(absRoot: string): NonNullable<SessionRecord['scope']> {
 }
 
 /** The only temp folder a session of this project may stage in. */
-function tempStagingDir(absRoot: string, sessionId: string): string {
+export function tempStagingDir(absRoot: string, sessionId: string): string {
   return path.join(os.tmpdir(), 'palimtex-sessions', sha256(absRoot).slice(0, 16), sessionId);
 }
 
@@ -508,6 +513,88 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     addedBinary: addedBinary.sort(),
     deletedBinary: deletedBinary.sort(),
   };
+}
+
+/** A session's editable copy and what that is compared with, read from this computer. */
+interface SessionCopy {
+  stagingDir: string;
+  baseline: SessionBaseline;
+}
+
+/**
+ * None when it is not here: a synced project's sessions stage in the temp folder of the computer
+ * they were started on, in one named after where the project was then.
+ */
+function sessionCopyHere(root: string, session: SessionRecord): SessionCopy | undefined {
+  try {
+    const { stagingDir, baselinePath } = sessionPaths(root, session.sessionId, session);
+    if (!fs.existsSync(stagingDir)) return undefined;
+    const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as SessionBaseline;
+    return baseline.manifest && baseline.textSnapshots ? { stagingDir, baseline } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a session can be gone on with on this computer. */
+export const hasSessionCopy = (root: string, session: SessionRecord): boolean =>
+  sessionCopyHere(path.resolve(root), session) !== undefined;
+
+/**
+ * An inner project's session as the session `to` of the project around it: its editable copy and
+ * what that is compared with, their files under `folder`. Put in place whole; one that is there
+ * already is left, and one whose copy is not here ({@link hasSessionCopy}) has none there either.
+ */
+export function carrySession(
+  from: { root: string; session: SessionRecord },
+  to: { root: string; session: SessionRecord },
+  folder: string,
+): void {
+  const source = sessionCopyHere(path.resolve(from.root), from.session);
+  const target = sessionPaths(path.resolve(to.root), to.session.sessionId, to.session);
+  // Written last, so with it the copy is whole.
+  if (!source || fs.existsSync(target.baselinePath)) return;
+  const inFolder = <T>(files: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(files).map(([rel, file]) => [`${folder}/${rel}`, file]));
+  const temp = temporaryName(target.stagingDir);
+  try {
+    fs.cpSync(source.stagingDir, path.join(temp, ...folder.split('/')), { recursive: true });
+    fs.rmSync(target.stagingDir, { recursive: true, force: true });
+    renameWithWindowsRetrySync(temp, target.stagingDir);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  writeFileAtomicSync(
+    target.baselinePath,
+    JSON.stringify({
+      manifest: inFolder(source.baseline.manifest),
+      textSnapshots: inFolder(source.baseline.textSnapshots),
+    } satisfies SessionBaseline),
+  );
+}
+
+/** Whether a session of an inner project has, as `to`, the same files (or had no copy here). */
+export function sessionCarried(
+  from: { root: string; session: SessionRecord },
+  to: { root: string; session: SessionRecord },
+  folder: string,
+): boolean {
+  const source = sessionCopyHere(path.resolve(from.root), from.session);
+  if (!source) return true;
+  const target = sessionCopyHere(path.resolve(to.root), to.session);
+  if (!target) return false;
+  const files = (dir: string) => {
+    const rels = collectFiles(dir, []);
+    return JSON.stringify(rels.map((rel) => [rel, sha256(fs.readFileSync(path.join(dir, rel)))]));
+  };
+  return files(source.stagingDir) === files(path.join(target.stagingDir, ...folder.split('/')));
+}
+
+/** Remove a session's editable copy and what it is compared with; nothing is recorded. */
+export function discardSessionCopy(root: string, session: SessionRecord): void {
+  const { stagingDir, baselinePath } = sessionPaths(path.resolve(root), session.sessionId, session);
+  fs.rmSync(baselinePath, { force: true });
+  fs.rmSync(stagingDir, { recursive: true, force: true });
 }
 
 /**
@@ -876,7 +963,7 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
   // Check where the copy lives before recording anything (an untrusted location refuses).
   const known = readCurrentState(absRoot).sessions.get(sessionId);
   if (!known) throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
-  const { stagingDir, baselinePath } = sessionPaths(absRoot, sessionId, known);
+  sessionPaths(absRoot, sessionId, known);
   transact(absRoot, actor, (state) => {
     if (!state.sessions.get(sessionId)) {
       throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
@@ -889,8 +976,7 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
     ];
   });
 
-  fs.rmSync(stagingDir, { recursive: true, force: true });
-  fs.rmSync(baselinePath, { force: true });
+  discardSessionCopy(absRoot, known);
 
   return readCurrentState(absRoot).sessions.get(sessionId)!;
 }

@@ -1,13 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import {
-  type EventDraft,
-  type HistoryMode,
-  readEvents,
-  transact,
-  withEventLock,
-} from '../events/index.js';
+import { type HistoryMode, withEventLock } from '../events/index.js';
 import { recallCleanup, startMemory } from '../events/memory.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { runFileSteps } from '../util/file-steps.js';
@@ -164,6 +158,17 @@ const DEFAULT_RETENTION: ArchiveRetentionSettings = {
   cleanup: 'automatic',
 };
 
+/**
+ * What the project at `root` keeps, defaults filled in (and marked as such where its own rules were
+ * lost), without writing the config.
+ */
+export function retentionSettings(
+  root: string,
+  config: PalimtexConfig | undefined,
+): ArchiveRetentionSettings {
+  return withKeepRules(path.resolve(root), config?.retention);
+}
+
 const DEFAULT_CHECKPOINTS: CheckpointSettings = {
   automaticAfterDays: 7,
   automaticKept: 3,
@@ -282,7 +287,8 @@ export interface TexGraph {
 
 const DEFAULT_GITIGNORE = 'staging/\nstate/\nbuild/\nsnapshots/\n';
 
-function isPalimtexRootDir(dir: string): boolean {
+/** Whether a folder has a PalimTeX folder of its own. */
+export function isPalimtexRootDir(dir: string): boolean {
   return hasProjectConfig(dir) || fs.existsSync(path.join(dir, 'palimtex', 'history'));
 }
 
@@ -971,160 +977,4 @@ export function findNestedPalimtexDirs(rootDir: string): string[] {
 
   scan(absRoot);
   return found.sort();
-}
-
-function prefixRelPath(prefix: string, rel: unknown): unknown {
-  if (typeof rel !== 'string' || rel.length === 0 || path.isAbsolute(rel)) {
-    return rel;
-  }
-  const norm = toPosix(rel);
-  if (norm === prefix || norm.startsWith(`${prefix}/`)) {
-    return norm;
-  }
-  return `${prefix}/${norm}`;
-}
-
-function remapAnchorRelPaths(anchor: unknown, prefix: string): unknown {
-  if (typeof anchor !== 'object' || anchor === null) return anchor;
-  const copy = structuredClone(anchor) as Record<string, unknown>;
-  if (typeof copy.historical === 'object' && copy.historical !== null) {
-    const hist = copy.historical as Record<string, unknown>;
-    hist.relPath = prefixRelPath(prefix, hist.relPath);
-  }
-  if (typeof copy.current === 'object' && copy.current !== null) {
-    const cur = copy.current as Record<string, unknown>;
-    cur.relPath = prefixRelPath(prefix, cur.relPath);
-  }
-  return copy;
-}
-
-function remapNestedPayload(
-  payload: Record<string, unknown>,
-  prefix: string,
-): Record<string, unknown> {
-  const copy = structuredClone(payload);
-  if (typeof copy.rootTex === 'string') {
-    copy.rootTex = String(prefixRelPath(prefix, copy.rootTex));
-  }
-  if (copy.anchor) {
-    copy.anchor = remapAnchorRelPaths(copy.anchor, prefix);
-  }
-  if (typeof copy.comment === 'object' && copy.comment !== null) {
-    const c = copy.comment as Record<string, unknown>;
-    if (c.anchor) {
-      c.anchor = remapAnchorRelPaths(c.anchor, prefix);
-    }
-  }
-  const remapRevision = (revObj: unknown) => {
-    if (typeof revObj !== 'object' || revObj === null) return;
-    const rev = revObj as Record<string, unknown>;
-    if (Array.isArray(rev.sourceOps)) {
-      for (const op of rev.sourceOps) {
-        if (typeof op === 'object' && op !== null) {
-          (op as Record<string, unknown>).relPath = prefixRelPath(
-            prefix,
-            (op as Record<string, unknown>).relPath,
-          );
-        }
-      }
-    }
-    if (Array.isArray(rev.assetOps)) {
-      for (const aop of rev.assetOps) {
-        if (typeof aop === 'object' && aop !== null) {
-          (aop as Record<string, unknown>).targetRelPath = prefixRelPath(
-            prefix,
-            (aop as Record<string, unknown>).targetRelPath,
-          );
-        }
-      }
-    }
-  };
-  remapRevision(copy.revision);
-  if (Array.isArray(copy.revisions)) {
-    for (const r of copy.revisions) remapRevision(r);
-  }
-  return copy;
-}
-
-export interface ConsolidateResult {
-  rootDir: string;
-  consolidatedDirs: string[];
-  importedEvents: number;
-}
-
-/**
- * Consolidate all nested `palimtex/` stores underneath `rootDir` into the single overarching
- * `<rootDir>/palimtex/` store using conflict-free `per-user` history streams.
- */
-export function consolidateNestedPalimtex(rootDir: string): ConsolidateResult {
-  const absRoot = path.resolve(rootDir);
-  const nestedDirs = findNestedPalimtexDirs(absRoot);
-
-  // Ensure root config + per-user history directories exist
-  const configPath = path.join(absRoot, 'palimtex', 'config.json');
-  let rootTexFallback = 'main.tex';
-  try {
-    rootTexFallback = discoverRootTex(absRoot).rootTex;
-  } catch {
-    const firstNested = nestedDirs[0];
-    if (firstNested) {
-      const prefix = toPosix(path.relative(absRoot, firstNested));
-      try {
-        rootTexFallback = String(prefixRelPath(prefix, discoverRootTex(firstNested).rootTex));
-      } catch {
-        // Fall back to the scanned main-like document instead of guessing main.tex.
-        rootTexFallback =
-          scanRootCandidates(absRoot).find((c) => c.suggestedRole === 'main')?.path ?? 'main.tex';
-      }
-    }
-  }
-  initProject(absRoot, {
-    rootTex: fs.existsSync(configPath) ? undefined : rootTexFallback,
-    historyMode: 'per-user',
-  });
-
-  if (nestedDirs.length === 0) {
-    return { rootDir: absRoot, consolidatedDirs: [], importedEvents: 0 };
-  }
-
-  let rootHasInit = readEvents(absRoot).events.some((e) => e.type === 'project.initialized');
-  let importedEvents = 0;
-  const consolidatedDirs: string[] = [];
-
-  for (const nestedAbs of nestedDirs) {
-    const prefix = toPosix(path.relative(absRoot, nestedAbs));
-    const { events } = readEvents(nestedAbs);
-    for (const ev of events) {
-      if (ev.type === 'project.initialized' && rootHasInit) {
-        continue;
-      }
-      if (ev.type === 'project.initialized') {
-        rootHasInit = true;
-      }
-      const remappedPayload = remapNestedPayload(ev.payload, prefix);
-      const draft: EventDraft = {
-        type: ev.type,
-        at: ev.at,
-        payload: remappedPayload,
-      };
-      transact(absRoot, ev.actor, () => [draft], { historyMode: 'per-user' });
-      importedEvents += 1;
-    }
-
-    const nestedStaging = path.join(nestedAbs, 'palimtex', 'staging');
-    if (fs.existsSync(nestedStaging)) {
-      fs.cpSync(nestedStaging, path.join(absRoot, 'palimtex', 'staging'), {
-        recursive: true,
-        force: false,
-      });
-    }
-    fs.rmSync(path.join(nestedAbs, 'palimtex'), { recursive: true, force: true });
-    consolidatedDirs.push(prefix);
-  }
-
-  return {
-    rootDir: absRoot,
-    consolidatedDirs,
-    importedEvents,
-  };
 }

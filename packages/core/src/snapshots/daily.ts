@@ -17,7 +17,7 @@ import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
-import { rememberForCleanup } from '../events/memory.js';
+import { type SeenDay, rememberForCleanup } from '../events/memory.js';
 import {
   DEFAULT_COPY_STALL_MS,
   isCloudPlaceholderError,
@@ -41,6 +41,8 @@ import {
  */
 
 const POINTER_SCHEMA_VERSION = 1;
+/** A day's file, or a second version of the same day that came with a merged folder. */
+const DAY_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.[a-f0-9]{12})?\.json$/;
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface DailyTextVersion {
@@ -54,6 +56,10 @@ export interface DailyTextVersion {
   snapshotId: string;
   /** When this day's version was last taken (ISO 8601). */
   savedAt: string;
+  /** Taken in this inner PalimTeX folder, merged since (project-relative). */
+  mergedFrom?: string;
+  /** The day has another version of this document, from before the merge. */
+  besideAnother?: true;
 }
 
 /**
@@ -85,9 +91,33 @@ function normalizeRootTex(rootTex: string): string {
   return toPosix(path.normalize(rootTex)).replace(/^\.\//, '');
 }
 
-function pointerPath(root: string, rootTex: string, date: string): string {
-  return path.join(dailyVersionsDir(root), rootStorageKey(rootTex), `${date}.json`);
+function pointerPath(root: string, rootTex: string, name: string): string {
+  return path.join(dailyVersionsDir(root), rootStorageKey(rootTex), `${name}.json`);
 }
+
+/**
+ * The name of a version's record: its day, or for a second version of that day, which came with a
+ * merged folder, one of its own beside it.
+ */
+export const dayName = ({ date, snapshotId, besideAnother }: DailyTextVersion): string =>
+  besideAnother ? secondOfDay(date, snapshotId) : date;
+export const secondOfDay = (date: string, snapshotId: string): string =>
+  `${date}.${snapshotId.slice(4, 16)}`;
+
+/** The versions whose newest is kept: a merged folder's own stays, whatever this project has. */
+export const lineOfDays = ({ rootTex, mergedFrom }: DailyTextVersion): string =>
+  `${rootTex}\0${mergedFrom ?? ''}`;
+
+/** A version's record as the next cleanup remembers it. */
+export const seenDay = ({ snapshotId, savedAt, mergedFrom }: DailyTextVersion): SeenDay => ({
+  snapshotId,
+  savedAt,
+  ...(mergedFrom ? { mergedFrom } : {}),
+});
+
+/** The file of a version: the day's, or one of its own beside it. */
+const pointerFile = (root: string, version: DailyTextVersion): string =>
+  pointerPath(root, version.rootTex, dayName(version));
 
 /** A day's record; `date`: the day its file is named after. */
 function parsePointer(text: string, date?: string): DailyTextVersion | null {
@@ -109,6 +139,13 @@ function parsePointer(text: string, date?: string): DailyTextVersion | null {
 /** Stored daily versions, newest day first; only `rootTex`'s when given. */
 export function listDailyTextVersions(root: string, rootTex?: string): DailyTextVersion[] {
   return runFileSteps(dailyTextVersionSteps(root, rootTex)).versions;
+}
+
+/** How many days' records there are: more than are listed when one of them cannot be read. */
+export function countDayFiles(root: string): number {
+  return dayFolders(root)
+    .flatMap((dir) => fs.readdirSync(dir))
+    .filter((name) => DAY_FILE.test(name)).length;
 }
 
 /** A day's record that could not be read: only its day is known, from its name. */
@@ -160,9 +197,13 @@ export function* dailyTextVersionSteps(
       .filter((name) => !NOT_OURS.test(name));
     // Made for a record, and a document keeps its newest: they are gone.
     if (!wanted && names.length === 0) unread.push({ file: folderPath, newest: true });
-    const isDay = (name: string) => name.endsWith('.json') && DATE_KEY.test(name.slice(0, -5));
-    const dates = names.filter(isDay).map((name) => name.slice(0, -5));
-    const others = names.filter((name) => !isDay(name)).map((name) => path.join(folderPath, name));
+    const files = names.flatMap((name) => {
+      const date = DAY_FILE.exec(name)?.[1];
+      return date ? [{ file: path.join(folderPath, name), date }] : [];
+    });
+    const others = names
+      .filter((name) => !DAY_FILE.test(name))
+      .map((name) => path.join(folderPath, name));
     for (const [index, answer] of (yield* answerLooks(others.map(readTextLook))).entries()) {
       const copy = 'value' in answer ? parsePointer(answer.value) : null;
       if (copy) copies.push(copy);
@@ -171,22 +212,26 @@ export function* dailyTextVersionSteps(
         unread.push({ file: others[index]!, newest: true, ...error });
       }
     }
-    const fileOf = (date: string) => path.join(folderPath, `${date}.json`);
-    const answers = yield* answerLooks(dates.map((date) => readTextLook(fileOf(date))));
-    for (const [index, date] of dates.entries()) {
+    const answers = yield* answerLooks(files.map(({ file }) => readTextLook(file)));
+    for (const [index, { file, date }] of files.entries()) {
       const answer = answers[index]!;
       const pointer = 'value' in answer ? parsePointer(answer.value, date) : null;
       if (!pointer) {
         unread.push({
-          file: fileOf(date),
+          file,
           date,
-          newest: dates.every((other) => other <= date),
+          newest: files.every((other) => other.date <= date),
           ...('error' in answer ? { error: answer.error } : {}),
         });
       } else if (wanted === undefined || pointer.rootTex === wanted) versions.push(pointer);
     }
   }
-  versions.sort((a, b) => b.date.localeCompare(a.date) || a.rootTex.localeCompare(b.rootTex));
+  versions.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      a.rootTex.localeCompare(b.rootTex) ||
+      b.savedAt.localeCompare(a.savedAt),
+  );
   return { versions, copies, unread };
 }
 
@@ -198,8 +243,8 @@ export function rememberDays(root: string): void {
   try {
     const versions = listDailyTextVersions(root);
     rememberForCleanup(root, ({ days }) => {
-      for (const { rootTex, date, snapshotId, savedAt } of versions) {
-        (days[rootStorageKey(rootTex)] ??= {})[date] = { snapshotId, savedAt };
+      for (const version of versions) {
+        (days[rootStorageKey(version.rootTex)] ??= {})[dayName(version)] = seenDay(version);
       }
     });
   } catch {
@@ -209,7 +254,51 @@ export function rememberDays(root: string): void {
 
 /** Remove one daily version's pointer (its snapshot goes with the next cleanup if unused). */
 export function removeDailyTextVersion(root: string, version: DailyTextVersion): void {
-  fs.rmSync(pointerPath(root, version.rootTex, version.date), { force: true });
+  fs.rmSync(pointerFile(root, version), { force: true });
+}
+
+/**
+ * The record of a version taken in a merged inner folder (its snapshot is stored here already), as
+ * this project keeps it: its file and text, none when that version of the day is here. A day this
+ * project has another version for keeps both. The caller holds the snapshots lock, and writes it.
+ */
+export function adoptedDay(
+  root: string,
+  version: DailyTextVersion,
+): { file: string; text: string } | undefined {
+  const record = { ...version };
+  delete record.besideAnother; // How it was filed there says nothing of here.
+  const known = listDailyTextVersions(root, version.rootTex).filter(
+    (item) => item.date === version.date,
+  );
+  if (known.some((item) => item.snapshotId === version.snapshotId)) return undefined;
+  const adopted: DailyTextVersion = {
+    ...record,
+    ...(fs.existsSync(pointerFile(root, record)) ? { besideAnother: true } : {}),
+  };
+  return { file: pointerFile(root, adopted), text: `${JSON.stringify(adopted, null, 2)}\n` };
+}
+
+/** A sync client's second copies of days' records ("2026-12-20 (1).json"), by their names. */
+export function listDayCopies(root: string): Array<{ name: string; version: DailyTextVersion }> {
+  return dayFolders(root).flatMap((dir) =>
+    fs.readdirSync(dir).flatMap((name) => {
+      const date = /^(\d{4}-\d{2}-\d{2}).+\.json$/.exec(name)?.[1];
+      if (!date || DAY_FILE.test(name)) return [];
+      const version = parsePointer(fs.readFileSync(path.join(dir, name), 'utf8'), date);
+      return version ? [{ name, version }] : [];
+    }),
+  );
+}
+
+/** Each document's folder of days' records. */
+function dayFolders(root: string): string[] {
+  const dir = dailyVersionsDir(root);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(dir, entry.name));
 }
 
 /**
@@ -602,14 +691,13 @@ export function partitionDailyTextVersions(
   const firstKeptDay = firstDayKept(days, now);
   const newest = new Map<string, string>();
   for (const version of versions) {
-    if ((newest.get(version.rootTex) ?? '') < version.date) {
-      newest.set(version.rootTex, version.date);
-    }
+    const line = lineOfDays(version);
+    if ((newest.get(line) ?? '') < version.date) newest.set(line, version.date);
   }
   const kept: DailyTextVersion[] = [];
   const expired: DailyTextVersion[] = [];
   for (const version of versions) {
-    const keep = version.date >= firstKeptDay || newest.get(version.rootTex) === version.date;
+    const keep = version.date >= firstKeptDay || newest.get(lineOfDays(version)) === version.date;
     (keep ? kept : expired).push(version);
   }
   return { kept, expired };

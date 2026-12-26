@@ -1197,6 +1197,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
     title.textContent = `${c.commentId} · ${c.author}`;
+    if (c.formerly) title.title = `Was ${c.formerly}`;
     if (c.isTodo) {
       const check = todoCheck(c, pdfNote);
       const titleWrap = document.createElement('span');
@@ -1567,6 +1568,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     rHead.className = 'ptx-sb-card-head';
     const rId = document.createElement('strong');
     rId.textContent = `${rev.revisionId} (${rev.status})`;
+    if (rev.formerly) rId.title = `Was ${rev.formerly}`;
     const rPill = document.createElement('span');
     rPill.className = `ptx-sb-pill${conflicting ? ' warn' : ''}`;
     rPill.textContent = rev.relPath ?? 'asset';
@@ -1652,6 +1654,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
     title.textContent = `${rev.revisionId} (${rev.status})`;
+    if (rev.formerly) title.title = `Was ${rev.formerly}`;
     const pill = document.createElement('span');
     pill.className = 'ptx-sb-pill';
     pill.textContent = rev.relPath ?? rev.batchId;

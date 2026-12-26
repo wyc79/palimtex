@@ -83,6 +83,8 @@ export interface SidebarChangeSummary {
 
 export interface SidebarCommentItem {
   commentId: string;
+  /** Its number in a PalimTeX folder merged into this project, in words (the number's tooltip). */
+  formerly?: string;
   roundId?: string;
   surface: SidebarCommentSurface;
   status: string;
@@ -164,6 +166,8 @@ export type SidebarAgentSaid =
 
 export interface SidebarRevisionItem {
   revisionId: string;
+  /** As a comment's: its number in a merged folder. */
+  formerly?: string;
   batchId: string;
   roundId?: string;
   groupId?: string;

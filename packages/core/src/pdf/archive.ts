@@ -7,6 +7,7 @@ import {
   type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
+  firstMadeIn,
   nextId,
   projectState,
   readEvents,
@@ -38,7 +39,13 @@ import {
 } from '../snapshots/index.js';
 import { blobsDir } from '../snapshots/blobs.js';
 import { checkpointHoldings } from '../snapshots/checkpoints.js';
-import { dailyVersionsDir, removeDailyTextVersion, stalledFileError } from '../snapshots/daily.js';
+import {
+  dailyVersionsDir,
+  dayName,
+  removeDailyTextVersion,
+  seenDay,
+  stalledFileError,
+} from '../snapshots/daily.js';
 import { tidyStoredHere } from '../snapshots/stored-here.js';
 import {
   activeProposalRevisions,
@@ -408,7 +415,8 @@ function pointerForBuild(root: string, build: PdfBuildRecord): PdfBuildPointer {
   };
 }
 
-function writePointer(root: string, build: PdfBuildRecord): PdfBuildPointer {
+/** Record `build` as its document's current PDF of its type. */
+export function writePointer(root: string, build: PdfBuildRecord): PdfBuildPointer {
   const pointer = pointerForBuild(root, build);
   writeFileAtomicSync(
     fromProjectRel(root, pointer.pointerRelPath),
@@ -1695,11 +1703,12 @@ function* protections(
   // Builds of exactly the same sources in one stream are one version: the keep rules protect
   // the newest of them (its representative), and older copies only when protected otherwise.
   const representative = new Map<string, PdfBuildRecord>();
-  for (const stream of state.pdfBuildStreams.values()) {
+  // Those a merged inner folder brought are counted by themselves, so merging lets none go.
+  const lineOf = (build: PdfBuildRecord) =>
+    `${build.streamKey}\0${firstMadeIn(build.mergedFrom) ?? ''}`;
+  for (const line of new Set(builds.map(lineOf))) {
     const streamBuilds = builds
-      .filter(
-        (build) => build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
-      )
+      .filter((build) => lineOf(build) === line && build.artifactLifecycle === 'retained')
       .sort(
         (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
       );
@@ -1746,7 +1755,7 @@ function* protections(
       ) {
         continue;
       }
-      const key = `${build.projectRootTex ?? build.rootTex}::${build.publishedAt.slice(0, 10)}`;
+      const key = `${lineOf(build)}::${build.publishedAt.slice(0, 10)}`;
       const previous = daily.get(key);
       if (!previous || build.publishedAt > previous.publishedAt) daily.set(key, build);
     }
@@ -2187,15 +2196,16 @@ function rememberCleanup(
       memory.days = {};
       const goes = new Set(expired);
       for (const version of [...daily.kept, ...daily.expired].filter((day) => !goes.has(day))) {
-        const { rootTex, date, snapshotId, savedAt } = version;
-        const days = (memory.days[rootStorageKey(rootTex)] ??= {});
+        const document = rootStorageKey(version.rootTex);
+        const days = (memory.days[document] ??= {});
+        const name = dayName(version);
         // Not over a later one: the record is an older copy.
-        const before = noted[rootStorageKey(rootTex)]?.[date];
-        days[date] = before && before.savedAt > savedAt ? before : { snapshotId, savedAt };
+        const before = noted[document]?.[name];
+        days[name] = before && before.savedAt > version.savedAt ? before : seenDay(version);
       }
-      for (const { rootTex, date } of expired) {
-        const removed = ((memory.removedDays ??= {})[rootStorageKey(rootTex)] ??= {});
-        removed[date] = new Date().toISOString();
+      for (const version of expired) {
+        const removed = ((memory.removedDays ??= {})[rootStorageKey(version.rootTex)] ??= {});
+        removed[dayName(version)] = new Date().toISOString();
       }
     }
     if (held.length > 0) return;

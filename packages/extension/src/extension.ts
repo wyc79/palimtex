@@ -16,12 +16,21 @@ import {
   buildManuscriptOutline,
   completeRound,
   consolidateNestedPalimtex,
+  describeCopy,
+  describeInnerFolder,
+  describeMergedFolder,
+  describeMergedMeanwhile,
+  describeNotMerged,
+  describeNumber,
   correctedWords,
   createComment,
   createInitialState,
   errorMessage,
   FileNotReadYet,
   findNestedPalimtexDirs,
+  listed,
+  planInnerFolders,
+  summarizeInnerFolder,
   findProjectRoot,
   findRootTexForFile,
   hasProjectConfig,
@@ -1571,25 +1580,96 @@ export function activate(context: vscode.ExtensionContext): void {
     const nested = findNestedPalimtexDirs(targetRoot);
     if (nested.length === 0) {
       void vscode.window.showInformationMessage(
-        'PalimTeX: No nested palimtex/ folders found under workspace root.',
+        'PalimTeX: there is no other PalimTeX folder in this project.',
       );
       return;
     }
-    if (!(await ensureInitialized(targetRoot))) return;
-    const res = consolidateNestedPalimtex(targetRoot);
-    provider.refreshAllForRoot(res.rootDir);
-    void vscode.window.showInformationMessage(
-      `PalimTeX consolidated ${res.consolidatedDirs.length} folder(s) (${res.importedEvents} event(s)) into ${path.join(res.rootDir, 'palimtex', 'history', 'users')}.`,
+    const plans = planInnerFolders(targetRoot);
+    const possible = plans.filter((plan) => !plan.refused);
+    const left = plans.filter((plan) => plan.refused && plan.copy?.added !== 0);
+    // Set up around one that cannot be merged, this project would hide its comments.
+    const settingUp = !hasProjectConfig(targetRoot);
+    if (possible.length === 0 || (settingUp && left.length > 0)) {
+      for (const plan of possible.length === 0 ? plans : left) {
+        void vscode.window.showErrorMessage(`PalimTeX: ${summarizeInnerFolder(plan)}`);
+      }
+      return;
+    }
+    const answer = await vscode.window.showInformationMessage(
+      possible.length === 1
+        ? `Merge the PalimTeX folder of ${possible[0]!.folder}/ into this project’s?`
+        : `Merge ${possible.length} PalimTeX folders into this project’s?`,
+      { modal: true, detail: plans.flatMap(describeInnerFolder).join('\n') },
+      'Merge',
     );
+    if (answer !== 'Merge' || !(await ensureInitialized(targetRoot))) return;
+    const res = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'PalimTeX: merging, and checking that everything came over…',
+      },
+      async () => {
+        // The notice first: the merge reads and compares every stored file.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return consolidateNestedPalimtex(targetRoot, {
+          actor: { kind: 'human', name: resolveAuthorName() },
+        });
+      },
+    );
+    provider.refreshAllForRoot(res.rootDir);
+    const out = palimtexOutputChannel();
+    const refused = res.refused.map(({ folder, reason }) => describeNotMerged(folder, reason));
+    const lines = [
+      ...res.merged.flatMap(describeMergedFolder),
+      ...refused,
+      ...res.mergedMeanwhile.map(describeMergedMeanwhile),
+    ];
+    lines.forEach((line) => out.appendLine(line));
+    for (const { folder, reason } of res.refused) {
+      if (plans.some((plan) => plan.folder === folder && plan.staysThere)) continue;
+      void vscode.window.showErrorMessage(`PalimTeX: ${describeNotMerged(folder, reason)}`);
+    }
+    for (const folder of res.merged) {
+      const said = describeMergedFolder(folder);
+      const show = folder.unfinished
+        ? vscode.window.showWarningMessage
+        : vscode.window.showInformationMessage;
+      const numbers = folder.numbers.length > 0 ? ['Show New Numbers'] : [];
+      void show(`PalimTeX: ${said[0]} ${said.at(-1)}`, ...numbers).then((pick) => {
+        if (pick !== 'Show New Numbers') return;
+        out.appendLine(`New numbers of ${folder.folder}/:`);
+        folder.numbers.forEach((change) => out.appendLine(`  ${describeNumber(change)}`));
+        out.show(true);
+      });
+    }
+    if (settingUp && res.merged.length > 0) {
+      const pick = await vscode.window.showInformationMessage(
+        'PalimTeX: papers that are open still use the old folder. Reload the window so that they use this project’s.',
+        'Reload Window',
+      );
+      if (pick === 'Reload Window') {
+        await vscode.commands.executeCommand('workbench.action.reloadWindow');
+      }
+    }
   };
 
   if (workspaceFolder) {
-    const nested = findNestedPalimtexDirs(workspaceFolder);
-    if (nested.length > 0) {
-      const relList = nested.map((d) => toPosix(path.relative(workspaceFolder, d))).join(', ');
+    // By their records only: nothing is opened that a synced folder would download first.
+    const inner = planInnerFolders(workspaceFolder, { openFiles: false }).filter(
+      (plan) => !plan.staysThere,
+    );
+    // Not to be merged, but nothing else shows what was added in them.
+    for (const { folder, copy } of inner) {
+      if (!copy) continue;
+      void vscode.window.showInformationMessage(
+        `PalimTeX: ${folder}/ ${describeCopy(folder, copy)}.`,
+      );
+    }
+    const names = inner.filter((plan) => !plan.copy).map((plan) => `${plan.folder}/`);
+    if (names.length > 0) {
       void vscode.window
         .showInformationMessage(
-          `PalimTeX found nested palimtex/ store(s) in: ${relList}. Merge into one overarching workspace root store?`,
+          `PalimTeX: ${listed(names)} ${names.length === 1 ? 'has a PalimTeX folder of its own' : 'have PalimTeX folders of their own'}, whose comments do not show in this project. They can be merged into it; you see what changes first.`,
           'Consolidate Now',
         )
         .then((pick) => {

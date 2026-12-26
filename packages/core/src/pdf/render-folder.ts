@@ -195,8 +195,12 @@ function texStem(projectRootTex: string): string {
 export function renderStemForRoot(state: ProjectedState, projectRootTex: string): string {
   const base = texStem(projectRootTex);
   const roots: string[] = [];
+  // Those merged from an inner folder come last: the project's own PDFs keep their names.
   const builds = [...state.pdfBuilds.values()].sort(
-    (a, b) => a.publishedAt.localeCompare(b.publishedAt) || a.buildId.localeCompare(b.buildId),
+    (a, b) =>
+      Number(Boolean(a.mergedFrom)) - Number(Boolean(b.mergedFrom)) ||
+      a.publishedAt.localeCompare(b.publishedAt) ||
+      a.buildId.localeCompare(b.buildId),
   );
   for (const build of builds) {
     const rootTex = build.projectRootTex ?? build.rootTex;

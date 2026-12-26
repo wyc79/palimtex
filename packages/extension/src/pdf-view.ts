@@ -2801,7 +2801,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    */
   private noteAgentChanges(projectRoot: string, events: readonly PalimtexEvent[]): void {
     const proposed = events.filter(
-      (event) => event.type === 'revision.proposed' && event.actor.kind === 'agent',
+      // One that came with a merged PalimTeX folder is not news.
+      (event) =>
+        event.type === 'revision.proposed' && event.actor.kind === 'agent' && !event.origin,
     );
     if (proposed.length === 0 || this.showAgentChangesSetting() === 'off') return;
     const waiting = this.agentChanges.get(projectRoot) ?? { ids: new Set(), agents: new Set() };

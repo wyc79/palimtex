@@ -38,6 +38,13 @@ export type SeenRules = Pick<
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup'
 >;
 
+/** A day's version as its record named it, and the merged folder it came from. */
+export interface SeenDay {
+  snapshotId: string;
+  savedAt: string;
+  mergedFrom?: string;
+}
+
 export interface CleanupMemory {
   schemaVersion: number;
   /** When an earlier memory was found to be gone. */
@@ -52,8 +59,11 @@ export interface CleanupMemory {
   leaving?: Record<string, string>;
   /** Stored files of versions that are gone, or were about to go. */
   loose?: string[];
-  /** Each document's daily versions, by day (`daily/<document>/<day>.json`). */
-  days: Record<string, Record<string, { snapshotId: string; savedAt: string }>>;
+  /**
+   * Each document's daily versions, by the name of their record (`daily/<document>/<name>.json`):
+   * the day, or for a second one of that day, which a merged folder brought, with more after it.
+   */
+  days: Record<string, Record<string, SeenDay>>;
   /** Days a cleanup removed (their window was over), and when. */
   removedDays?: Record<string, Record<string, string>>;
   /** The rules as last set or found here. */
@@ -215,6 +225,14 @@ export function markMemory(root: string): void {
     // Marked the next time.
   }
 }
+
+/** The files and marks of the memory that are there. */
+export const memoryFiles = (root: string): string[] =>
+  [
+    cleanupMemoryPath(root),
+    openPdfMemoryPath(root),
+    ...MARKED_FOLDERS.map((folder) => path.join(path.resolve(root), 'palimtex', folder, MARK)),
+  ].filter((file) => fs.existsSync(file));
 
 const noCleanupMemory = (lost: boolean): CleanupMemory => ({
   ...fresh(lost),

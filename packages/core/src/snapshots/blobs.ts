@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { writeFileAtomicSync, writerOfTemporary } from '../util/atomic-file.js';
 import {
   type FileSteps,
   type UnreadFile,
@@ -139,7 +139,7 @@ export function* blobListSteps(
       mtimeMs: stat.mtimeMs,
     };
     if (match) blobs.push(item);
-    else if (/\.tmp-\d+-[a-f0-9]{8}$/.test(entry.name)) temporary.push(item);
+    else if (writerOfTemporary(entry.name) !== undefined) temporary.push(item);
   }
   return { blobs, temporary, unread };
 }

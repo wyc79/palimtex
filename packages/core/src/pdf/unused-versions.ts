@@ -5,8 +5,11 @@ import {
   type DailyTextVersion,
   dailyTextVersionSteps,
   dailyVersionsDir,
+  dayName,
   keepsUnreadDailyVersion,
+  lineOfDays,
   partitionDailyTextVersions,
+  secondOfDay,
 } from '../snapshots/daily.js';
 import {
   type SourceSnapshotManifest,
@@ -122,25 +125,13 @@ export function* versionsInUse(
 
   /** Every day known of, by its record's place: from the records, and from elsewhere. */
   interface KnownDay extends VersionDay {
+    /** Its record's name (`dayName`). */
+    name: string;
     snapshotId: string;
+    mergedFrom?: string;
   }
-  const recordOf = ({ document, date }: Pick<VersionDay, 'document' | 'date'>) =>
-    `${document}/${date}.json`;
-  const known: KnownDay[] = [
-    ...Object.entries(memory?.days ?? {}).flatMap(([document, byDay]) =>
-      Object.entries(byDay)
-        .filter(([date]) => !memory?.removedDays?.[document]?.[date])
-        .map(([date, day]) => ({ document, date, ...day })),
-    ),
-    ...[...asked].flatMap(([snapshotId, version]) =>
-      version.stored.flatMap(({ at, day }) => {
-        // Being recorded just now, or removed by a cleanup while something else kept the version.
-        const isNoLoss =
-          !day || at >= startedAt || (memory?.removedDays?.[day.document]?.[day.date] ?? '') >= at;
-        return isNoLoss ? [] : [{ ...day, snapshotId }];
-      }),
-    ),
-  ];
+  const recordOf = ({ document, name }: Pick<KnownDay, 'document' | 'name'>) =>
+    `${document}/${name}.json`;
   const here = new Map<string, DailyTextVersion | undefined>([
     ...unread.map(
       ({ file }) => [toPosix(path.relative(dailyVersionsDir(root), file)), undefined] as const,
@@ -148,11 +139,36 @@ export function* versionsInUse(
     ...versions.map(
       (version) =>
         [
-          recordOf({ document: rootStorageKey(version.rootTex), date: version.date }),
+          recordOf({ document: rootStorageKey(version.rootTex), name: dayName(version) }),
           version,
         ] as const,
     ),
   ]);
+  /** The record a version's own note of a day is about: the day's second one, where it has that. */
+  const notedName = ({ document, date }: VersionDay, snapshotId: string): string => {
+    const name = secondOfDay(date, snapshotId);
+    const isKnown =
+      here.has(recordOf({ document, name })) ||
+      [memory?.days, memory?.removedDays].some((days) => days?.[document]?.[name]);
+    return isKnown ? name : date;
+  };
+  const known: KnownDay[] = [
+    ...Object.entries(memory?.days ?? {}).flatMap(([document, byDay]) =>
+      Object.entries(byDay)
+        .filter(([name]) => !memory?.removedDays?.[document]?.[name])
+        .map(([name, day]) => ({ document, name, date: name.slice(0, 10), ...day })),
+    ),
+    ...[...asked].flatMap(([snapshotId, version]) =>
+      version.stored.flatMap(({ at, day }) => {
+        if (!day) return [];
+        const name = notedName(day, snapshotId);
+        // Being recorded just now, or removed by a cleanup while something else kept the version.
+        const isNoLoss =
+          at >= startedAt || (memory?.removedDays?.[day.document]?.[name] ?? '') >= at;
+        return isNoLoss ? [] : [{ ...day, name, snapshotId }];
+      }),
+    ),
+  ];
   for (const [snapshotId, version] of asked) {
     version.isOfItsDay = isOfItsDay(snapshotId, version, versions);
     version.isStoredElsewhere = [...versions, ...copies].some(
@@ -165,13 +181,14 @@ export function* versionsInUse(
   });
   const gone = known.filter((day) => !here.has(recordOf(day)));
   // Judged with the days that are there: a document's newest is kept, whichever it is.
-  const asVersion = ({ document, date, savedAt, snapshotId }: KnownDay): DailyTextVersion => ({
+  const asVersion = (day: KnownDay): DailyTextVersion => ({
     schemaVersion: 1,
-    rootTex: document,
+    rootTex: day.document,
     compileRootRelPath: '.',
-    date,
-    snapshotId,
-    savedAt,
+    date: day.date,
+    snapshotId: day.snapshotId,
+    savedAt: day.savedAt,
+    ...(day.mergedFrom ? { mergedFrom: day.mergedFrom } : {}),
   });
   const present = versions.map((version) => ({
     ...version,
@@ -180,16 +197,14 @@ export function* versionsInUse(
   const keptOf = (away: KnownDay[]) => {
     const extra = away.map(asVersion);
     const kept = new Set(split([...present, ...extra]).kept);
-    return extra.filter((version) => kept.has(version));
+    return away.filter((_day, index) => kept.has(extra[index]!));
   };
-  const recordsOf = (days: DailyTextVersion[], why: string): CleanupNotChecked[] =>
-    [...new Set(days.map(({ rootTex: document, date }) => recordOf({ document, date })))]
-      .sort()
-      .map((record) => ({
-        what: 'daily_version',
-        path: `palimtex/snapshots/daily/${record}`,
-        why,
-      }));
+  const recordsOf = (days: KnownDay[], why: string): CleanupNotChecked[] =>
+    [...new Set(days.map(recordOf))].sort().map((record) => ({
+      what: 'daily_version',
+      path: `palimtex/snapshots/daily/${record}`,
+      why,
+    }));
   const keptBehind = keptOf(behind);
   const keptGone = keptOf(gone);
   // A save may have come between looking at the days and at the versions.
@@ -233,8 +248,9 @@ function isOfItsDay(
   );
   const date = localDateKey(new Date(manifest.createdAt));
   const later = ofDocument.filter((day) => day.date === date && day.savedAt >= manifest.createdAt);
-  const documents = new Set(ofDocument.map((day) => day.rootTex));
-  return documents.size > 0 && later.length === documents.size;
+  // A merged folder's days are its own: one of them tells nothing of this project's.
+  const lines = new Set(ofDocument.map(lineOfDays));
+  return lines.size > 0 && new Set(later.map(lineOfDays)).size === lines.size;
 }
 
 /** Whether the version says itself that it was stored for a day's record (or cannot). */

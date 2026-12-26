@@ -4,6 +4,7 @@ import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
   type EventActor,
   type EventDraft,
+  type MergedFrom,
   type ProjectedState,
   nextId,
   projectState,
@@ -71,6 +72,8 @@ export interface CheckpointAbsence {
 
 export interface CheckpointRecord {
   checkpointId: string;
+  /** Made in an inner PalimTeX folder merged since, and its number there. */
+  mergedFrom?: MergedFrom;
   name: string;
   note?: string;
   /** `automatic` ones are removed by the cap; renaming or keeping one makes it `manual`. */
@@ -130,15 +133,22 @@ function liveCheckpoints(state: ProjectedState): CheckpointRecord[] {
   return [...state.checkpoints.values()].filter(isLive);
 }
 
-/** A live checkpoint by its ID, or by its exact name. */
+/**
+ * A live checkpoint by its ID, or by its exact name. After a merged folder two can have one name:
+ * the one with a version of `rootTex`, when given, comes first.
+ */
 export function findCheckpoint(
   state: ProjectedState,
   idOrName: string,
+  rootTex?: string,
 ): CheckpointRecord | undefined {
   const value = idOrName.trim();
   const byId = state.checkpoints.get(value);
   if (byId) return isLive(byId) ? byId : undefined;
-  return liveCheckpoints(state).find((checkpoint) => checkpoint.name === value);
+  const named = liveCheckpoints(state).filter((checkpoint) => checkpoint.name === value);
+  return (
+    named.find(({ documents }) => documents.some((doc) => doc.rootTex === rootTex)) ?? named[0]
+  );
 }
 
 function requireCheckpoint(state: ProjectedState, idOrName: string): CheckpointRecord {
@@ -915,9 +925,10 @@ export function takeAutomaticCheckpoint(
       documents: newDocuments(absRoot, state, versions),
       absence: { leftAt: left.savedAt, leftOn: left.date, daysAway },
     };
+    // One that came with an inner folder does not count: merging it must not push any out.
     const automatic = [
       checkpoint,
-      ...liveCheckpoints(state).filter((item) => item.kind === 'automatic'),
+      ...liveCheckpoints(state).filter((item) => item.kind === 'automatic' && !item.mergedFrom),
     ].sort(newestFirst);
     const going = automatic.slice(Math.max(1, settings.automaticKept));
     pruned = going.map((item) => item.checkpointId);
