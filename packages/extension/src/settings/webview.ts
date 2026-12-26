@@ -562,6 +562,47 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  /** Whether agents may decide when a person tells them to, and why it is off when nobody chose. */
+  const agentDecisionsGroup = ({ agentDecisions }: SettingsState): HTMLElement => {
+    const { chosen, why } = agentDecisions;
+    const label = 'Agents may accept, reject and close suggestions when a person tells them to';
+    const choice = select<'' | 'allowed' | 'off'>(
+      [
+        ...(chosen ? [] : [['', 'Off until you choose'] as ['', string]]),
+        ['allowed', 'Allowed'],
+        ['off', 'Off'],
+      ],
+      chosen ?? '',
+      label,
+      (value) => {
+        if (value) send({ type: 'settings.agentDecisions', value });
+      },
+    );
+    choice.dataset.action = 'agent-decisions';
+    return el(
+      'div',
+      { id: 'ptx-agent-decisions' },
+      el('h3', { textContent: 'Agents’ Decisions' }),
+      ...(why ? [el('p', { className: 'ptx-notice', textContent: why })] : []),
+      field(
+        label,
+        choice,
+        'Allowed: an agent does it only when a person tells it to, also putting a kept text back into its file, and it is always recorded as the agent’s decision, on whose instruction, with the instruction’s words. Off: only people decide; agents can still comment and suggest.',
+      ),
+    );
+  };
+
+  /** The paper's settings cannot be read: why, and looking again. */
+  const renderNotRead = (projectName: string, why: string) => {
+    const again = el('button', { type: 'button', textContent: 'Try Again' });
+    again.addEventListener('click', () => send({ type: 'settings.ready' }));
+    mountEl.replaceChildren(
+      el('h1', { textContent: `PalimTeX Settings · ${projectName}` }),
+      el('div', { className: 'ptx-error', textContent: why }),
+      el('div', { className: 'ptx-row' }, again),
+    );
+  };
+
   const fixedGroup = (state: SettingsState): HTMLElement =>
     el(
       'div',
@@ -830,6 +871,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         archiveGroup(state),
         textVersionsGroup(state),
         submissionGroup(state),
+        agentDecisionsGroup(state),
         fixedGroup(state),
       ),
       agentSection(state),
@@ -845,6 +887,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   window.addEventListener('message', (event: MessageEvent) => {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
+    else if (msg?.type === 'settings.notRead') renderNotRead(msg.projectName, msg.why);
     else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
     else if (msg?.type === 'settings.goTo') {
       document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();

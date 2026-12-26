@@ -72,6 +72,14 @@ export interface SettingsSaving {
   minutes: number;
 }
 
+/** Whether agents may decide on this paper when a person tells them to; shared with the paper. */
+export interface SettingsAgentDecisions {
+  /** What a person chose; none: nobody did, or it cannot be told, and it holds as off. */
+  chosen?: 'allowed' | 'off';
+  /** Why it is off though nobody chose that, and what to do, in words. */
+  why?: string;
+}
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -104,6 +112,7 @@ export interface SettingsState {
   };
   /** Venues' requirements (`submission.profiles`); the default one until any is recorded. */
   submission: { profiles: SubmissionProfile[]; recorded: boolean };
+  agentDecisions: SettingsAgentDecisions;
   /** Chosen when the project was set up. */
   fixed: { historyMode: 'per-user' | 'single'; gitPolicy: string };
   personal: {
@@ -143,6 +152,8 @@ export interface SettingsState {
 
 export type SettingsHostToWebviewMessage =
   | { type: 'settings.state'; state: SettingsState }
+  /** The paper's settings cannot be read, so there is nothing to show or change: why. */
+  | { type: 'settings.notRead'; projectName: string; why: string }
   /** What was counted so far; everything else on the page stays as it is. */
   | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts }
   /** Bring a section into view: the Agent tab points to its own. */
@@ -189,6 +200,7 @@ export type SettingsWebviewToHostMessage =
   /** Which tabs the desktop app's right side has: all of them, in order. */
   | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.saving'; saving: SettingsSaving }
+  | { type: 'settings.agentDecisions'; value: 'allowed' | 'off' }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */
   | { type: 'settings.openTexDownload' };

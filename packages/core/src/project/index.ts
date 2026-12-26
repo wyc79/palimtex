@@ -240,12 +240,25 @@ function misunderstoodRule(config: Record<string, unknown>): string | undefined 
   }
   const inside = Object.keys(review).find((name) => !Object.hasOwn(REVIEW_NAMES, name));
   if (inside !== undefined) return `${shown(inside, review[inside])} in "review"`;
-  const beside = Object.keys(config).find(
-    (name) =>
-      !Object.hasOwn(SETTINGS_NAMES, name) &&
-      (/^(review|(review\.)?delegatedDecisions)$/i.test(name) || saysOff(config[name])),
-  );
+  const beside = Object.keys(config).find((name) => isMisplacedRule(config, name));
   return beside === undefined ? undefined : shown(beside, config[beside]);
+}
+
+/** Whether what stands beside the settings PalimTeX knows, under `name`, may be that rule. */
+const isMisplacedRule = (config: Record<string, unknown>, name: string): boolean =>
+  !Object.hasOwn(SETTINGS_NAMES, name) &&
+  (/^(review|(review\.)?delegatedDecisions)$/i.test(name) || saysOff(config[name]));
+
+/** The settings without anything `misunderstoodRule` finds: a person has said now what they mean. */
+function withoutMisunderstoodRule(config: PalimtexConfig): PalimtexConfig {
+  const all = config as unknown as Record<string, unknown>;
+  const review = isObject(all.review) ? all.review : {};
+  const kept = Object.entries(all).filter(([name]) => !isMisplacedRule(all, name));
+  const known = Object.entries(review).filter(([name]) => Object.hasOwn(REVIEW_NAMES, name));
+  return {
+    ...(Object.fromEntries(kept) as unknown as PalimtexConfig),
+    review: Object.fromEntries(known),
+  };
 }
 
 /**
@@ -257,8 +270,15 @@ export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
   return readDecisionRule(root).rule;
 }
 
-/** The rule, and for one that is `not-understood` what stands in the settings instead. */
-export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; found?: string } {
+/**
+ * The rule, and for one that is `not-understood` what stands in the settings instead. `madeAgain`:
+ * nobody turned it off here, PalimTeX did as it made lost settings again.
+ */
+export function readDecisionRule(root: string): {
+  rule: DelegatedDecisionRule;
+  found?: string;
+  madeAgain?: true;
+} {
   const absRoot = path.resolve(root);
   const inHistory = (problem: DecisionRuleProblem) => ({
     rule: historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem,
@@ -281,7 +301,7 @@ export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; f
   if (found !== undefined) return { ...inHistory('not-understood'), found };
   if (rule === 'allowed' || rule === 'off') {
     noteDecisionRule(absRoot, rule);
-    return { rule };
+    return { rule, ...(rule === 'off' && isOffByPalimtex(absRoot) ? { madeAgain: true } : {}) };
   }
   return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : { rule: 'allowed' };
 }
@@ -308,24 +328,39 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const decisionsOffNote = (absRoot: string): string =>
   path.join(absRoot, 'palimtex', 'state', 'agents-may-not-decide');
 
+/** What that note says when nobody turned it off here before PalimTeX did. */
+const OFF_BY_PALIMTEX = 'PalimTeX turned this off as it made lost settings again.\n';
+
+function isOffByPalimtex(absRoot: string): boolean {
+  try {
+    return fs.readFileSync(decisionsOffNote(absRoot), 'utf8') === OFF_BY_PALIMTEX;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Note that the settings say `off`, or that a person has said `allowed` since. Settings that say
- * nothing leave the note: turning it off is always written down, so they are from before.
+ * nothing leave the note: turning it off is always written down, so they are from before. `by`:
+ * who has just turned it off.
  */
-function noteDecisionRule(absRoot: string, rule?: ReviewSettings['delegatedDecisions']): void {
+function noteDecisionRule(
+  absRoot: string,
+  rule?: ReviewSettings['delegatedDecisions'],
+  by?: 'person' | 'palimtex',
+): void {
   const note = decisionsOffNote(absRoot);
   try {
     if (rule === 'allowed') fs.rmSync(note, { force: true });
-    if (rule === 'off' && !fs.existsSync(note)) {
+    if (rule === 'off' && (by === 'person' || !fs.existsSync(note))) {
       fs.mkdirSync(path.dirname(note), { recursive: true });
-      fs.writeFileSync(note, '');
+      fs.writeFileSync(note, by === 'palimtex' ? OFF_BY_PALIMTEX : '');
     }
   } catch {
     // A folder that cannot be written to: an older copy of the settings is not noticed there.
   }
 }
 
-/** Change a project's review settings (people do, on the Settings page or in the config). */
 /** Record the tidy answer (`layout.tidy`: ask, auto or off) in the project's config. */
 export function updateLayoutSettings(root: string, settings: { tidy: LayoutTidy }): LayoutTidy {
   if (!LAYOUT_TIDY_VALUES.includes(settings.tidy)) {
@@ -379,6 +414,10 @@ export function updateNotesDir(root: string, folder: string): string | undefined
   );
 }
 
+/**
+ * Change a project's review settings (people do, on the Settings page or in the config). What stood
+ * in the file for the rule in a form PalimTeX does not know makes room for it.
+ */
 export function updateReviewSettings(
   root: string,
   settings: Partial<ReviewSettings>,
@@ -387,9 +426,8 @@ export function updateReviewSettings(
   return withEventLock(
     absRoot,
     () => {
-      const config = ensureProjectIdentity(absRoot);
-      const earlier = isObject(config.review) ? config.review : {};
-      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...earlier, ...settings };
+      const config = withoutMisunderstoodRule(ensureProjectIdentity(absRoot));
+      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...config.review, ...settings };
       if (next.delegatedDecisions !== 'allowed' && next.delegatedDecisions !== 'off') {
         throw new ProjectError(
           'invalid_config',
@@ -402,7 +440,7 @@ export function updateReviewSettings(
         ...config,
         review: next,
       });
-      noteDecisionRule(absRoot, next.delegatedDecisions);
+      noteDecisionRule(absRoot, next.delegatedDecisions, 'person');
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
@@ -1109,6 +1147,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
+  if (config.review) noteDecisionRule(absDir, 'off', 'palimtex');
   // With every rule from the start: one missing later was lost.
   const complete = ensureProjectIdentity(absDir);
   const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;

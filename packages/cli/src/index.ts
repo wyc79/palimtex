@@ -281,8 +281,9 @@ Who decides:
               Recorded as the agent on behalf of the person, with the quote. Refused
               without both, and when the project's palimtex/config.json has
               "review": {"delegatedDecisions": "off"} or cannot be read as it stands. To
-              let agents decide again, a person opens that file and writes
-              "review": { "delegatedDecisions": "allowed" } there.
+              let agents decide again, a person chooses Allowed under Agents’ Decisions in
+              PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" }
+              in that file.
 `;
 
 interface DecisionCommandOptions {

@@ -32,6 +32,7 @@ import {
   makeOp,
   proposeRevisions,
   readCurrentState,
+  readDecisionRule,
   recoverIncompleteTransaction,
   rejectAndInstruct,
   rejectRevision,
@@ -2228,6 +2229,49 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
     expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
   });
 
+  it('whatever stood in the file instead, a person’s choice takes its place and holds', () => {
+    for (const written of [
+      { review: { delegatedDecision: 'off' } },
+      { review: { delegatedDecisions: 'allowed', agents: 'off' } },
+      { 'review.delegatedDecisions': 'off', Review: { delegatedDecisions: 'off' } },
+      { delegatedDecisions: 'off', review: 'off' },
+      { agents: 'off', review: {} },
+    ]) {
+      const { dir, ids } = newPaper();
+      const { projectId } = ensureProjectIdentity(dir);
+      writtenByHand(settingsFile(dir), { ...written, notesDir: 'notes', theirs: { on: true } });
+      expect([written, readDecisionRule(dir).rule]).toEqual([written, 'not-understood']);
+      for (const choice of ['off', 'allowed'] as const) {
+        updateReviewSettings(dir, { delegatedDecisions: choice });
+        expect([written, readDecisionRule(dir)]).toEqual([written, { rule: choice }]);
+      }
+      // Everything else in the file stays.
+      const { review, ...others } = ensureProjectIdentity(dir);
+      expect(review).toEqual({ delegatedDecisions: 'allowed' });
+      expect(others).toMatchObject({ projectId, notesDir: 'notes', theirs: { on: true } });
+      const [first] = ids as [string];
+      expect(acceptRevisions(dir, DELEGATED, [first]).acceptedRevisionIds).toEqual([first]);
+    }
+  });
+
+  it('tells that PalimTeX turned it off as it made lost settings again, until a person chooses', () => {
+    const { dir } = newPaper();
+    const lose = () => fs.rmSync(settingsFile(dir));
+    lose();
+    ensureProjectIdentity(dir);
+    expect(readDecisionRule(dir)).toEqual({ rule: 'off', madeAgain: true });
+    updateReviewSettings(dir, { delegatedDecisions: 'off' });
+    expect(readDecisionRule(dir)).toEqual({ rule: 'off' });
+    // Off already when the settings were lost: that was not PalimTeX.
+    lose();
+    ensureProjectIdentity(dir);
+    expect(readDecisionRule(dir)).toEqual({ rule: 'off' });
+    updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
+    lose();
+    ensureProjectIdentity(dir);
+    expect(readDecisionRule(dir)).toEqual({ rule: 'off', madeAgain: true });
+  });
+
   it('"off" under a name it knows is about something else; so is another word under one it does not', () => {
     const { dir } = newPaper();
     for (const written of [
@@ -2318,7 +2362,7 @@ describe("the paper's rule on agents' decisions, when its settings cannot be rea
       '("delegatedDecisions": "no" in "review")',
     );
     const turnedOn =
-      'To let agents decide again, a person opens palimtex/config.json and writes "review": { "delegatedDecisions": "allowed" } there.';
+      'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.';
     for (const what of [
       'a word it does not know',
       '"review": "off" written by hand',

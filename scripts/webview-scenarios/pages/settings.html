@@ -110,6 +110,7 @@
             },
           ],
         },
+        agentDecisions: { chosen: 'allowed' },
         fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
         personal: {
           authorName: '',
@@ -806,6 +807,65 @@
           show(unasked());
           check(!/were lost|Nothing is removed/.test(group()), 'still said');
           check(shownButtons() === ASK, shownButtons());
+        },
+      );
+
+      const decisions = () => document.getElementById('ptx-agent-decisions');
+
+      scenario(
+        'Agents’ Decisions, among the paper’s own settings: Allowed or Off, what each means, saved at once',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const section = decisions().closest('section');
+          check(section.querySelector('h2').textContent === 'Project Settings', 'which section');
+          const choice = decisions().querySelector('select');
+          const options = [...choice.options].map((o) => o.textContent).join('|');
+          check(options === 'Allowed|Off' && choice.value === 'allowed', options);
+          const said = decisions().textContent;
+          check(
+            /when a person tells them to.*Allowed: .*recorded as the agent’s decision, on whose instruction, with the instruction’s words\. Off: only people decide/.test(
+              said,
+            ),
+            said,
+          );
+          change(choice, 'off');
+          check(posted('settings.agentDecisions')[0]?.value === 'off', 'what is sent');
+          check(!decisions().querySelector('.ptx-notice'), 'nothing to explain');
+        },
+      );
+
+      scenario(
+        'Turned off by PalimTeX itself, it says why, and either choice can be made',
+        async () => {
+          for (const value of ['allowed', 'off']) {
+            clearPosted();
+            show({ ...baseState(), agentDecisions: { why: 'The settings were lost.' } });
+            check(decisions().textContent.includes('The settings were lost.'), 'why');
+            const choice = decisions().querySelector('select');
+            check(choice.selectedOptions[0].textContent === 'Off until you choose', 'shown');
+            change(choice, value);
+            check(posted('settings.agentDecisions')[0]?.value === value, `sent for ${value}`);
+          }
+        },
+      );
+
+      scenario(
+        'Settings that cannot be read: the page says why instead of old values, and looks again when asked',
+        async () => {
+          clearPosted();
+          show(baseState());
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: { type: 'settings.notRead', projectName: 'two-doc-paper', why: 'Cut short.' },
+            }),
+          );
+          check(app.querySelector('.ptx-error')?.textContent === 'Cut short.', app.textContent);
+          check(!app.querySelector('select, input'), 'nothing can be changed');
+          button(app, 'Try Again').click();
+          check(posted('settings.ready').length === 1, 'looks again');
+          show(baseState());
+          check(decisions() && !app.querySelector('.ptx-error'), 'the settings are back');
         },
       );
 

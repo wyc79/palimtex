@@ -51,7 +51,7 @@ Any Agent Skills runtime with shell access to `palimtex` (including Claude Code,
 
 ## Known Limitations
 
-- Agents never pass `--human-confirm`: final acceptance into canonical `.tex` is the person's, in PalimTeX Document View (desktop app or VS Code), with explicit CLI acceptance, or by telling the agent in so many words (recorded as the agent on the person's behalf, with the words quoted; a project can turn this off with `"review": {"delegatedDecisions": "off"}` in `palimtex/config.json`, and a person turns it on again by writing `"allowed"` there).
+- Agents never pass `--human-confirm`: final acceptance into canonical `.tex` is the person's, in PalimTeX Document View (desktop app or VS Code), with explicit CLI acceptance, or by telling the agent in so many words (recorded as the agent on the person's behalf, with the words quoted; a project can turn this off with `"review": {"delegatedDecisions": "off"}` in `palimtex/config.json`, and a person turns it on again under Agents’ Decisions in PalimTeX’s Settings).
 - Running live multi-model agent comparisons (no-skill baseline vs current skill across external runtimes) calls external model APIs (`claude`, `codex`, `promptfoo`, or `waza`); deterministic CLI and grader checks in `evals/grade.mjs` run offline with zero network calls.
 
 ## Evaluation Summary (`Standard` Depth)

@@ -68,9 +68,9 @@ export function decisionActorProblem(
   return undefined;
 }
 
-/** How a person lets agents decide again: there is no control for it yet. */
+/** How a person lets agents decide again. */
 const TURN_ON =
-  'To let agents decide again, a person opens palimtex/config.json and writes "review": { "delegatedDecisions": "allowed" } there.';
+  'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.';
 
 /** What is wrong with the settings, and what makes agents decide again. */
 const RULE_PROBLEMS = {

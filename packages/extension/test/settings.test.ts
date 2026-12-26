@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  acceptRevisions,
   addCheckpoint,
   applyProjectLayout,
   captureSourceSnapshot,
@@ -22,7 +23,9 @@ import {
   listDailyTextVersions,
   listPdfBuilds,
   listProjectRoots,
+  makeOp,
   planPdfArchiveCleanup,
+  proposeRevisions,
   publishPdfBuild,
   DEFAULT_SUBMISSION_PROFILE,
   readEvents,
@@ -1180,6 +1183,130 @@ describe('the Saving section: saving by itself in the desktop app (0.2, Saving b
     const { state } = await open(project());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect([state().saving, state().error]).toEqual([undefined, undefined]);
+  });
+});
+
+describe('Agents’ Decisions on the Settings page (0.2)', () => {
+  const ASKED = { kind: 'agent', name: 'helper-agent', onBehalfOf: 'mira' } as const;
+  const ON_REQUEST = { ...ASKED, instruction: 'accept the rest' };
+  /** A paper with a suggestion an agent was told to accept. */
+  function withSuggestion(dir = project(), file = 'src/sections/introduction.tex') {
+    const text = fs.readFileSync(path.join(dir, file), 'utf8');
+    const op = makeOp(text, file, text.length, text.length, 'One more line.\n', 'insert');
+    const { revisions } = proposeRevisions(dir, ASKED, {
+      revisions: [{ sourceOps: [op], explanation: 'A line' }],
+    });
+    const accept = () => {
+      try {
+        acceptRevisions(dir, ON_REQUEST, [revisions[0]!.revisionId]);
+        return 'accepted';
+      } catch (error) {
+        return (error as { code: string }).code;
+      }
+    };
+    return { dir, accept };
+  }
+  /** The same of a paper with one document, whose settings can be made again without asking. */
+  function oneDocument() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-'));
+    tempDirs.push(dir);
+    fs.cpSync(path.join(FIXTURE, '../basic-paper'), dir, { recursive: true });
+    initProject(dir, { rootTex: 'main.tex' });
+    return withSuggestion(dir, 'sections/introduction.tex');
+  }
+  const settingsFile = (dir: string) => path.join(dir, 'palimtex', 'config.json');
+  /** The settings with these entries, on a computer that has seen nothing of the rule before. */
+  const write = (dir: string, more: object) => {
+    const settings = { ...readProjectConfig(dir), review: undefined, ...more };
+    fs.writeFileSync(settingsFile(dir), JSON.stringify(settings));
+    fs.rmSync(path.join(dir, 'palimtex/state/agents-may-not-decide'), { force: true });
+  };
+
+  it('is Allowed until a person turns it off, and holds at once for whoever decides next', async () => {
+    const { dir, accept } = withSuggestion();
+    const { state, send } = await open(dir);
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+    // Looking at the page writes nothing about it.
+    expect(readProjectConfig(dir)).not.toHaveProperty('review');
+    await send({ type: 'settings.agentDecisions', value: 'off' });
+    expect(state().agentDecisions).toEqual({ chosen: 'off' });
+    expect(readProjectConfig(dir)!.review).toEqual({ delegatedDecisions: 'off' });
+    expect(accept()).toBe('DELEGATED_DECISIONS_OFF');
+    await send({ type: 'settings.agentDecisions', value: 'allowed' });
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+    expect(accept()).toBe('accepted');
+    await send({ type: 'settings.agentDecisions', value: 'sometimes' as never });
+    expect(state().error).toBeDefined();
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+  });
+
+  it('says that PalimTeX turned it off itself, as it made lost settings again, until a person chooses', async () => {
+    for (const choice of ['allowed', 'off'] as const) {
+      const { dir, accept } = oneDocument();
+      fs.rmSync(settingsFile(dir));
+      const { state, send } = await open(dir);
+      expect(state().agentDecisions).toEqual({
+        why: 'PalimTeX turned this off by itself: this paper’s settings were lost and had to be made again, and nobody can tell any more what was set here. Until you choose, agents decide nothing here.',
+      });
+      expect(accept()).toBe('DELEGATED_DECISIONS_OFF');
+      await send({ type: 'settings.agentDecisions', value: choice });
+      expect(state().agentDecisions).toEqual({ chosen: choice });
+      expect(accept()).toBe(choice === 'off' ? 'DELEGATED_DECISIONS_OFF' : 'accepted');
+    }
+  });
+
+  it('says what it cannot tell, and a choice puts it right', async () => {
+    const { dir, accept } = withSuggestion();
+    write(dir, { agents: 'off' });
+    const { state, send } = await open(dir);
+    expect(state().agentDecisions).toEqual({
+      why: 'PalimTeX does not know what "agents": "off" in this paper’s settings means. Until you choose, agents decide nothing here. Your choice takes its place in the file.',
+    });
+    expect(accept()).toBe('DELEGATED_DECISIONS_UNKNOWN');
+    await send({ type: 'settings.agentDecisions', value: 'off' });
+    expect(state().agentDecisions).toEqual({ chosen: 'off' });
+
+    // An older copy of the settings, from before it was turned off.
+    const older = { ...readProjectConfig(dir), review: undefined };
+    fs.writeFileSync(settingsFile(dir), JSON.stringify(older));
+    refreshSettingsPanel(dir);
+    expect(state().agentDecisions.chosen).toBeUndefined();
+    expect(state().agentDecisions.why).toMatch(/^This was off when the settings were last read/);
+    await send({ type: 'settings.agentDecisions', value: 'allowed' });
+    expect(accept()).toBe('accepted');
+  });
+
+  it('settings that cannot be read are said on the page, with what to do, and shown once they can', async () => {
+    const { dir, accept } = withSuggestion();
+    const whole = fs.readFileSync(settingsFile(dir), 'utf8');
+    fs.writeFileSync(settingsFile(dir), whole.slice(0, -20));
+    const { panel, state, send } = await open(dir);
+    const last = () => panel.posted.at(-1) as { type: string; why?: string; projectName?: string };
+    expect(last()).toMatchObject({ type: 'settings.notRead', projectName: path.basename(dir) });
+    expect(last().why).toBe(
+      'This paper’s settings (palimtex/config.json) are damaged or cut short. Put a whole copy of the file back, from the earlier versions your shared folder keeps, a backup or Git. Until the settings can be read, PalimTeX lets no agent accept, reject or close anything here, whatever was set.',
+    );
+    expect(accept()).toBe('DELEGATED_DECISIONS_UNKNOWN');
+    // Nothing was written over the damaged file.
+    expect(fs.readFileSync(settingsFile(dir), 'utf8')).toBe(whole.slice(0, -20));
+
+    fs.writeFileSync(settingsFile(dir), whole);
+    await send({ type: 'settings.ready' });
+    expect(last().type).toBe('settings.state');
+    expect([state().error, state().agentDecisions]).toEqual([undefined, { chosen: 'allowed' }]);
+    // Gone, and with several documents PalimTeX cannot tell what to make again.
+    fs.rmSync(settingsFile(dir));
+    await send({ type: 'settings.ready' });
+    expect(last().why).toMatch(/are gone, and PalimTeX could not make new ones by itself\. Put/);
+    expect(fs.existsSync(settingsFile(dir))).toBe(false);
+    fs.writeFileSync(settingsFile(dir), whole);
+    await send({ type: 'settings.ready' });
+    expect(last().type).toBe('settings.state');
+    // Damaged again while the page is shown: it says so in place of what no longer holds.
+    fs.writeFileSync(settingsFile(dir), '');
+    await send({ type: 'settings.agentDecisions', value: 'off' });
+    expect(last().type).toBe('settings.notRead');
+    expect(fs.readFileSync(settingsFile(dir), 'utf8')).toBe('');
   });
 });
 
