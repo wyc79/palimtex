@@ -134,10 +134,11 @@ export async function emptyHeldNow(
     from,
     to,
     notChecked,
+    note,
   } = emptyHeld(projectRoot, actor, {
     isPlan: true,
   });
-  if (would.bytes === 0) return 'Nothing is left to delete.';
+  if (would.bytes === 0) return note ?? 'Nothing is left to delete.';
   const detail = [
     from && to ? `Cleanups removed them ${betweenDays(from, to)}.` : '',
     'After this nobody can put them back.',
@@ -145,6 +146,7 @@ export async function emptyHeldNow(
     notChecked
       ? `PalimTeX could not check ${nameNotChecked(notChecked)}, which may still need some of them.`
       : '',
+    note ?? '',
   ].filter(Boolean);
   const choice = await vscode.window.showWarningMessage(
     `Delete ${pdfsAndVersions(would)} for good (${formatBytes(would.bytes)})?`,
@@ -154,9 +156,13 @@ export async function emptyHeldNow(
   if (choice !== DELETE_FOR_GOOD) return undefined;
   const done = inPlainWords(() => emptyHeld(projectRoot, actor));
   logBroughtBack({ ...done, deletedForGood: undefined });
+  for (const { path: file, why } of done.heldBack ?? []) {
+    palimtexOutputChannel().appendLine(`Removed versions: could not look at ${file} (${why})`);
+  }
   const { deletedForGood: deleted } = done;
   return [
     `Deleted for good: ${pdfsAndVersions(deleted)}. ${freed(deleted.bytes)}`,
+    done.note ?? '',
     describeCameBack(done),
   ]
     .filter(Boolean)

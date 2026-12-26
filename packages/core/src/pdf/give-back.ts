@@ -43,7 +43,7 @@ import {
   runFileSteps,
   tryLooks,
 } from '../util/file-steps.js';
-import { fromProjectRel, rootStorageKey, toPosix } from '../util/paths.js';
+import { fromProjectRel, isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import {
   AS_IT_LIES,
   type CurrentPdfs,
@@ -60,7 +60,12 @@ import {
   whyNotThere,
 } from './archive.js';
 import type { PdfBuildRecord } from './builds.js';
-import { type CleanupBasis, type CleanupNotChecked, cleanupBasis } from './cleanup-checks.js';
+import {
+  type CleanupBasis,
+  type CleanupNotChecked,
+  cleanupBasis,
+  notChecked as notCheckedItem,
+} from './cleanup-checks.js';
 import {
   type AsIfThere,
   type HeldDay,
@@ -890,9 +895,35 @@ const dueIn = (held: Held, { waited }: HeldCount): HeldBundle[] =>
   held.bundles.filter(({ name }) => waited[name]! >= HELD_FOR_MS);
 
 /**
+ * Of these bundles those that could be listed whole: one with a folder that could not seems to
+ * have less than it has, or nothing, and nothing of it is deleted. `heldBack`: what could not be
+ * listed, when something in these bundles stays for it ({@link goesForGood}).
+ */
+function listedWhole(
+  root: string,
+  held: Held,
+  asked: readonly HeldBundle[],
+): { bundles: HeldBundle[]; heldBack: CleanupNotChecked[] } {
+  if (held.unread.length === 0) return { bundles: [...asked], heldBack: [] };
+  const bundles = asked.filter(
+    ({ dir }) => !held.unread.some(({ file }) => isContained(dir, file)),
+  );
+  const mayBeNeeded = [...held.copies.values()].some((copies) =>
+    copies.some((copy) => isNeededByOthers(copy) && asked.includes(copy.bundle)),
+  );
+  const isAny = bundles.length < asked.length || mayBeNeeded;
+  const heldBack = held.unread.map((unread) => notCheckedItem(root, 'held', unread));
+  return { bundles, heldBack: isAny ? heldBack : [] };
+}
+
+/** A PDF needs its text to come back, and a version its stored files. */
+const isNeededByOthers = ({ what }: HeldCopy) => what === 'version' || what === 'file';
+
+/**
  * What of these bundles goes for good. Not what is to come back and has not, nor, unless a person
  * asked for all (`evenInDoubt`), what a cleanup would not take now because something could not be
- * checked. A stored file stays as long as a version that is still held lists it.
+ * checked. A stored file stays as long as a version that is still held lists it. While a folder of
+ * what is held cannot be listed, no version or stored file goes: what is in it may need them.
  */
 function* goesForGood(
   look: HeldLook,
@@ -930,12 +961,16 @@ function* goesForGood(
     }
     return why.length > 0 || (!evenInDoubt && look.doubted.has(build.buildId));
   };
-  const goes = chosen.filter(({ what, path: relPath }) => {
+  const isListed = held.unread.length === 0;
+  const goes = chosen.filter((copy) => {
+    const { what, path: relPath } = copy;
+    if (!isListed && isNeededByOthers(copy)) return false;
     if (what === 'pdf') return !doubtsPdfs && !isPdfKept(relPath);
     return what !== 'file' && !doubtsVersions && !comes.has(relPath);
   });
   const files = chosen.filter(({ what }) => what === 'file');
-  if (files.length === 0 || doubtsVersions || (unused.isListUnread && !evenInDoubt)) return goes;
+  if (files.length === 0 || doubtsVersions || !isListed) return goes;
+  if (unused.isListUnread && !evenInDoubt) return goes;
 
   const going = new Set(goes);
   const left = copies.filter((copy) => copy.what === 'version' && !going.has(copy));
@@ -990,20 +1025,28 @@ function* tally(
   };
 }
 
+/** What went for good, or would now, of what is a month old. */
+export interface ForGood {
+  deletedForGood?: HeldTally;
+  /** What of it stays, as it could not be looked at. */
+  heldBack: CleanupNotChecked[];
+}
+
 /** What a cleanup deletes for good now, for its plan. */
 export function* forGoodSteps(
   root: string,
   now: string,
   look: HeldLook,
   held: Held,
-): FileSteps<HeldTally | undefined> {
-  if (held.bundles.length === 0) return undefined;
+): FileSteps<ForGood> {
+  if (held.bundles.length === 0) return { heldBack: [] };
   const names = held.bundles.map(({ name }) => name);
   const due = dueIn(held, countedTo(now, names, yield* countSteps(root)));
-  if (due.length === 0) return undefined;
-  const goes = yield* goesForGood(look, held, due);
-  if (goes.length === 0) return undefined;
-  return yield* tally(look, goes, emptiedBy(held, due, goes));
+  if (due.length === 0) return { heldBack: [] };
+  const { bundles, heldBack } = listedWhole(root, held, due);
+  const goes = yield* goesForGood(look, held, bundles);
+  if (goes.length === 0) return { heldBack };
+  return { deletedForGood: yield* tally(look, goes, emptiedBy(held, bundles, goes)), heldBack };
 }
 
 /** About how many days a bundle's things are still held, by this computer's count. */
@@ -1024,18 +1067,14 @@ export function* heldTally(look: HeldLook, held: Held): FileSteps<HeldTally | un
  * The last step of a look at the holding folder, under the locks of a cleanup and after
  * {@link bringBack}: count the time, and delete for good what has waited a month.
  */
-export function deleteDue(
-  root: string,
-  actor: EventActor,
-  options: LookOptions,
-): HeldTally | undefined {
+export function deleteDue(root: string, actor: EventActor, options: LookOptions): ForGood {
   const { now } = options;
   const { waited } = countLook(root, now);
   const chosen = Object.keys(waited).filter((name) => waited[name]! >= HELD_FOR_MS);
-  if (chosen.length === 0) return undefined;
+  if (chosen.length === 0) return { heldBack: [] };
+  const { tally: deletedForGood, copies, heldBack } = deleteHeld(root, actor, options, { chosen });
   // Of a bundle all of which came back only the list is left: nothing to tell.
-  const { tally: deleted, copies } = deleteHeld(root, actor, options, { chosen });
-  return copies > 0 ? deleted : undefined;
+  return { ...(copies > 0 ? { deletedForGood } : {}), heldBack };
 }
 
 /**
@@ -1055,6 +1094,8 @@ interface DeletedHeld {
   copies: number;
   bundles: string[];
   notChecked?: CleanupNotChecked[];
+  /** What stays, as it could not be looked at. */
+  heldBack: CleanupNotChecked[];
 }
 
 /** Delete these bundles for good (all of them, without `chosen`), or what of them may go. */
@@ -1072,11 +1113,17 @@ function deleteHeld(
     tally: { pdfs: 0, versions: 0, bytes: 0 },
     copies: 0,
     bundles: [],
+    heldBack: [],
   };
   const remove = () => {
     const held = readHeld(root);
-    if (held.bundles.length === 0) return;
-    const bundles = held.bundles.filter(({ name }) => !chosen || chosen.includes(name));
+    if (held.bundles.length === 0) {
+      // Not even the holding folder itself could be listed.
+      deleted.heldBack = held.unread.map((unread) => notCheckedItem(root, 'held', unread));
+      return;
+    }
+    const asked = held.bundles.filter(({ name }) => !chosen || chosen.includes(name));
+    const { bundles, heldBack } = listedWhole(root, held, asked);
     const look = lookNow(root, options, held);
     const goes = runFileSteps(goesForGood(look, held, bundles, evenInDoubt));
     const emptied = emptiedBy(held, bundles, goes);
@@ -1088,6 +1135,7 @@ function deleteHeld(
         ({ name }) => name,
       ),
       ...(notChecked.length > 0 ? { notChecked } : {}),
+      heldBack,
     };
     if (isPlan || deleted.bundles.length === 0) return;
     deleteForGood(goes, emptied);
@@ -1138,19 +1186,15 @@ export function lookNow(
  * The look after a render in a project that cleans up only when asked: nothing new is removed, but
  * what is needed comes back, and what was removed a month ago is deleted for good.
  */
-export function tendHeld(
-  root: string,
-  actor: EventActor,
-): BroughtBack & { deletedForGood?: HeldTally } {
+export function tendHeld(root: string, actor: EventActor): BroughtBack & ForGood {
   const absRoot = path.resolve(root);
-  if (bundleNames(absRoot).length === 0) return {};
+  if (bundleNames(absRoot).length === 0) return { heldBack: [] };
   const options = { now: new Date().toISOString(), startedAt: new Date().toISOString() };
   return withEventLock(
     absRoot,
     () => {
       const back = bringBack(absRoot, actor, options);
-      const deletedForGood = deleteDue(absRoot, actor, options);
-      return { ...back, ...(deletedForGood ? { deletedForGood } : {}) };
+      return { ...back, ...deleteDue(absRoot, actor, options) };
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
   );

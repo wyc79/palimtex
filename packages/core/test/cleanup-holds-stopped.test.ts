@@ -6,6 +6,7 @@ import {
   cleanupPdfArchive,
   emptyHeld,
   initProject,
+  planPdfArchiveCleanup,
   publishPdfBuild,
   readCurrentState,
   recordDailyTextVersions,
@@ -13,6 +14,7 @@ import {
   setPdfBuildPinned,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import { rememberTold } from '../src/pdf/cleanup-checks.js';
 import { readHeld } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import {
@@ -33,6 +35,8 @@ const files = vi.hoisted(() => ({
   last: '',
   /** No file can be written but the few bytes of a lock; files can still be moved. */
   isDiskFull: false,
+  /** Folders that cannot be listed just now, by the end of their path. */
+  unlisted: [] as string[],
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -61,12 +65,20 @@ vi.mock('node:fs', async (importOriginal) => {
         },
       ]),
   );
-  return { ...actual, ...watched, default: { ...actual, ...watched } };
+  const readdirSync = (...args: unknown[]) => {
+    if (files.unlisted.some((folder) => String(args[0]).endsWith(folder))) {
+      throw Object.assign(new Error('EIO: i/o error, scandir'), { code: 'EIO', path: args[0] });
+    }
+    return (actual.readdirSync as Call)(...args);
+  };
+  const fsNow = { ...actual, ...watched, readdirSync };
+  return { ...fsNow, default: fsNow };
 });
 
 afterEach(() => {
   files.stopAt = Infinity;
   files.isDiskFull = false;
+  files.unlisted = [];
   removeTempDirs();
 });
 
@@ -271,5 +283,123 @@ describe('a full disk', () => {
     }
     expect(bytes).toBeGreaterThan(0);
     expect(readHeld(dir).bundles).toEqual([]);
+  });
+});
+
+describe('a folder of what is held cannot be listed for a moment', () => {
+  const SAID = 'some of what earlier cleanups removed (could not be opened)';
+  /** What is held of a paper, and the folder, within its bundle, of the PDF or of the versions. */
+  function heldFor(...days: number[]) {
+    const { dir, old } = paper();
+    for (const day of days) cleanupPdfArchive(dir, SYSTEM, { now: at(day) });
+    const folderOf = (what: string) => {
+      const [copy] = [...readHeld(dir).copies.values()].flat().filter((item) => item.what === what);
+      return path.join(copy!.bundle.name, ...path.posix.dirname(copy!.path).split('/'));
+    };
+    return { dir, old, pdfs: folderOf('pdf'), versions: folderOf('version') };
+  }
+
+  it('after 30 days: nothing of it is deleted, it says so, and what is needed is back the next time', () => {
+    const { dir, old, pdfs } = heldFor(0, 7, 14, 21, 28);
+    const pdf = Object.entries(seen(dir).held).filter(([name]) => name.includes(old));
+    setPdfBuildPinned(dir, PERSON, old, true);
+    files.unlisted = [pdfs];
+    const plan = planPdfArchiveCleanup(dir, { now: at(30) });
+    const during = cleanupPdfArchive(dir, SYSTEM, { now: at(30) });
+    files.unlisted = [];
+    expect(pdf.length).toBeGreaterThan(0);
+    expect(Object.entries(seen(dir).held)).toEqual(expect.arrayContaining(pdf));
+    for (const { notChecked, note } of [plan, during]) {
+      expect(notChecked).toMatchObject([{ what: 'held', why: 'could not be opened' }]);
+      expect(note).toBe(
+        `Could not check ${SAID}, so everything that may still be needed was kept.`,
+      );
+    }
+    const after = cleanupPdfArchive(dir, SYSTEM, { now: at(30) });
+    expect(after.cameBack).toMatchObject({ buildIds: [old] });
+    expect(after).not.toHaveProperty('notChecked');
+    expect(seen(dir).kept).toEqual([`${old} retained`, 'BLD-000002 retained']);
+    // And the rest goes then.
+    expect(after.deletedForGood).toMatchObject({ pdfs: 0 });
+    expect(readHeld(dir).bundles).toEqual([]);
+  });
+
+  it.each(['automatic', 'manual'] as const)(
+    'after a render, with Cleanup set to %s: it is kept, and told once',
+    (cleanup) => {
+      const { dir, old, pdfs } = heldFor(0, 7, 14, 21, 28);
+      updatePdfArchiveSettings(dir, { cleanup });
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(at(30)) });
+      files.unlisted = [pdfs];
+      try {
+        const after = cleanUpArchiveAfterRender(dir, SYSTEM);
+        expect(after).toMatchObject({
+          note: expect.stringContaining(SAID),
+          noteIsNew: true,
+          deletedForGood: { pdfs: 0 },
+        });
+        rememberTold(dir, after!);
+        expect(cleanUpArchiveAfterRender(dir, SYSTEM)).not.toHaveProperty('noteIsNew');
+      } finally {
+        files.unlisted = [];
+        vi.useRealTimers();
+      }
+      expect(Object.keys(seen(dir).held).filter((name) => name.includes(old))).not.toEqual([]);
+    },
+  );
+
+  it('nothing is said while its month is not over', () => {
+    const { dir, pdfs } = heldFor(0);
+    files.unlisted = [pdfs];
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: at(1) })).not.toHaveProperty('notChecked');
+  });
+
+  it('Empty Now: that folder stays with what it may need, it says so, and the rest goes', () => {
+    const { dir, old, pdfs } = heldFor(0);
+    files.unlisted = [pdfs];
+    const plan = emptyHeld(dir, PERSON, { isPlan: true });
+    const done = emptyHeld(dir, PERSON);
+    files.unlisted = [];
+    expect(Object.keys(seen(dir).held).filter((name) => name.includes(old))).not.toEqual([]);
+    for (const { note, deletedForGood } of [plan, done]) {
+      expect(note).toBe(
+        'Some of what earlier cleanups removed could not be looked at (could not be opened), and stays.',
+      );
+      expect(deletedForGood).toMatchObject({ pdfs: 0, versions: 0 });
+    }
+    expect(Object.keys(seen(dir).held).filter((name) => name.includes('daily'))).toEqual([]);
+    // Needed only now, it comes back with its text.
+    setPdfBuildPinned(dir, PERSON, old, true);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: at(0) }).cameBack).toMatchObject({
+      buildIds: [old],
+    });
+  });
+
+  it('the versions cannot be listed: the stored files they may need stay too', () => {
+    const { dir, versions } = heldFor(0);
+    const { held } = seen(dir);
+    // The files are in another bundle, as after two cleanups.
+    const { name } = readHeld(dir).bundles.find((bundle) => versions.startsWith(bundle.name))!;
+    const [from, to] = [name, '2026-01-01-0123abcd'].map((bundle) =>
+      path.join(palimtex(dir), 'held', bundle, 'palimtex', 'snapshots', 'blobs'),
+    ) as [string, string];
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.renameSync(from, to);
+    files.unlisted = [versions];
+    const { note } = emptyHeld(dir, PERSON);
+    files.unlisted = [];
+    const left = Object.keys(held).filter((file) => file.startsWith('snapshots'));
+    expect(Object.keys(seen(dir).held).sort()).toEqual(left.sort());
+    expect(note).toContain('could not be looked at');
+  });
+
+  it('all of it: Empty Now says so', () => {
+    const { dir } = heldFor(0);
+    const { held } = seen(dir);
+    files.unlisted = [path.join('palimtex', 'held')];
+    const done = emptyHeld(dir, PERSON);
+    files.unlisted = [];
+    expect(done.note).toContain('could not be looked at (could not be opened), and stays.');
+    expect(seen(dir).held).toEqual(held);
   });
 });

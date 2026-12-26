@@ -2046,13 +2046,13 @@ function* cleanupPlanSteps(
   );
   const { plan, unused, back, days } = look;
   const { comesBack } = unused;
-  const forGood = yield* forGoodSteps(absRoot, now, look, held);
+  const { deletedForGood: forGood, heldBack } = yield* forGoodSteps(absRoot, now, look, held);
   const all = options.withHeld ? yield* heldTally(look, held) : undefined;
   const unusedBlobs = unused.blobs.filter((blob) => blob.sha256);
   const pdfs = plan.builds.filter((item) => item.reasons[0]?.kind === 'other_history').length;
   return {
     ...plan,
-    ...saidNotChecked(unused.notChecked, unused.isFirst),
+    ...saidNotChecked([...unused.notChecked, ...heldBack], unused.isFirst),
     ...(unused.isFirst ? { firstTime: true as const } : {}),
     ...(unused.waiting > 0 ? { waitingVersions: unused.waiting } : {}),
     ...(pdfs + unused.keptElsewhere > 0
@@ -2610,13 +2610,16 @@ export function cleanupPdfArchive(
       // Scratch folders builds left behind; checked again here, so a build started meanwhile
       // keeps its folder.
       const removedWork = removeLeftoverBuildFolders(absRoot);
-      const deletedForGood = deleteDue(absRoot, actor, { now, startedAt, verified });
+      const { deletedForGood, heldBack } = deleteDue(absRoot, actor, { now, startedAt, verified });
       const removedWorkBytes = removedWork.reduce((sum, folder) => sum + folder.bytes, 0);
       // Also what could be read again by the time it was looked at once more.
       const byPath = new Map(
-        [...(initialPlan.notChecked ?? []), ...(plan.notChecked ?? []), ...unchecked].map(
-          (item) => [item.path, item],
-        ),
+        [
+          ...(initialPlan.notChecked ?? []),
+          ...(plan.notChecked ?? []),
+          ...unchecked,
+          ...heldBack,
+        ].map((item) => [item.path, item]),
       );
       const items = [...byPath.values()];
       const said = saidNotChecked(items, isFirst, refused, aside.notRemoved);

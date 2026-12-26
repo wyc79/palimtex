@@ -1173,6 +1173,34 @@ describe('what cleanups removed and is not deleted yet', () => {
     expect(state().archive).not.toHaveProperty('held');
   });
 
+  it('Empty Now, and a folder of it cannot be opened: that stays, and it says so', async () => {
+    const { dir, state, send } = await cleanedUp();
+    const held = path.join(dir, 'palimtex', 'held');
+    const closed = fs
+      .readdirSync(held)
+      .map((bundle) => path.join(held, bundle, 'palimtex', 'snapshots'))
+      .find((folder) => fs.existsSync(folder))!;
+    const stays =
+      'Some of what earlier cleanups removed could not be looked at (no permission), and stays.';
+    fs.chmodSync(closed, 0o000);
+    try {
+      ui.warningAnswers.push('Delete for Good');
+      await send({ type: 'settings.emptyHeld' });
+      expect(ui.warnings.at(-1)).toMatch(/^Delete 1 PDF for good \(/);
+      expect(ui.details.at(-1)).toContain(stays);
+      expect(state().notice).toMatch(/^Deleted for good: 1 PDF\. /);
+      expect(state().notice).toContain(stays);
+      const asked = ui.warnings.length;
+      await send({ type: 'settings.emptyHeld' });
+      expect(state().notice).toBe(stays);
+      expect(ui.warnings).toHaveLength(asked);
+    } finally {
+      fs.chmodSync(closed, 0o755);
+    }
+    const versions = fs.readdirSync(closed).filter((name) => name.startsWith('SRC-'));
+    expect(versions).toHaveLength(2);
+  });
+
   it('something came back: Clean Up Now says so, though there is nothing to remove', async () => {
     const { dir, old, state, send } = await cleanedUp();
     setPdfBuildPinned(dir, { kind: 'human', name: 'reviewer' }, old.buildId, true);

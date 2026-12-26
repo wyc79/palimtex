@@ -24,6 +24,7 @@ import {
   forgetTold,
   hasCleanupNotes,
   isNews,
+  saidNotChecked,
 } from '../pdf/cleanup-checks.js';
 import {
   type BroughtBack,
@@ -2897,12 +2898,10 @@ export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
-  if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') {
-    return lookAfterRender(projectRoot, actor);
-  }
+  const { cleanup } = ensureProjectIdentity(projectRoot).retention!;
   let done: CleanupAfterRender;
   try {
-    done = cleanUpWhatCanGo(projectRoot, actor);
+    done = (cleanup === 'automatic' ? cleanUpWhatCanGo : lookAfterRender)(projectRoot, actor);
   } catch (error) {
     done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
   }
@@ -2926,15 +2925,15 @@ const saysNothing = (done: CleanupAfterRender) =>
  * In manual cleanup mode nothing is removed after a render. What a person removed a month ago is
  * deleted for good, and what is needed after all comes back.
  */
-function lookAfterRender(
-  projectRoot: string,
-  actor: EventActor,
-): RenderPdfResult['archiveCleanup'] {
+function lookAfterRender(projectRoot: string, actor: EventActor): CleanupAfterRender {
   const nothing = { removedBuildIds: [], removedBytes: 0 };
   try {
-    const { cameBack, notBack, deletedForGood } = tendHeld(projectRoot, actor);
-    const done = { ...nothing, ...only({ cameBack, notBack, deletedForGood }) };
-    return saysNothing(done) ? undefined : done;
+    const { heldBack, cameBack, notBack, deletedForGood } = tendHeld(projectRoot, actor);
+    return {
+      ...nothing,
+      ...only({ cameBack, notBack, deletedForGood }),
+      ...saidNotChecked(heldBack),
+    };
   } catch (error) {
     // The next look goes on with it.
     return { ...nothing, problem: describeStopped(projectRoot, error).problem };

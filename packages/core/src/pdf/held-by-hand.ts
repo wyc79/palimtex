@@ -18,7 +18,7 @@ import {
 } from '../snapshots/held.js';
 import { type SourceSnapshotManifest, getSourceSnapshot } from '../snapshots/index.js';
 import { runFileSteps } from '../util/file-steps.js';
-import { localDateKey } from '../util/format.js';
+import { listed, localDateKey } from '../util/format.js';
 import { rootStorageKey, toPosix } from '../util/paths.js';
 import { readManifestOf, setPdfBuildPinned, versionsOf, whyNotThere } from './archive.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
@@ -257,7 +257,16 @@ export interface EmptiedHeld extends BroughtBack {
   to?: string;
   /** What could not be checked, when anything: it may name some of it. */
   notChecked?: CleanupNotChecked[];
+  /** What stays, as it could not be looked at, and that in a sentence. */
+  heldBack?: CleanupNotChecked[];
+  note?: string;
 }
+
+const saidHeldBack = (heldBack: CleanupNotChecked[]): Pick<EmptiedHeld, 'heldBack' | 'note'> => {
+  if (heldBack.length === 0) return {};
+  const note = `Some of what earlier cleanups removed could not be looked at (${listed([...new Set(heldBack.map(({ why }) => why))])}), and stays.`;
+  return { heldBack, note };
+};
 
 /**
  * Delete all that is held now, to free the space: only a person may, and their name is written
@@ -274,14 +283,19 @@ export function emptyHeld(
   const times = datesOf(readHeld(absRoot));
   const now = new Date().toISOString();
   if (isPlan) {
-    const { notChecked, tally } = deleteAll(absRoot, actor, now, { isPlan });
-    return { deletedForGood: tally, ...times, ...(notChecked ? { notChecked } : {}) };
+    const { notChecked, tally, heldBack } = deleteAll(absRoot, actor, now, { isPlan });
+    return {
+      deletedForGood: tally,
+      ...times,
+      ...(notChecked ? { notChecked } : {}),
+      ...saidHeldBack(heldBack),
+    };
   }
   return withEventLock(
     absRoot,
     () => {
       const back = bringBack(absRoot, actor, { now });
-      const { notChecked, tally, bundles } = deleteAll(absRoot, actor, now);
+      const { notChecked, tally, bundles, heldBack } = deleteAll(absRoot, actor, now);
       if (bundles.length > 0) {
         try {
           noteSaid(absRoot, actor, { said: 'empty', bundles, ...tally });
@@ -294,6 +308,7 @@ export function emptyHeld(
         deletedForGood: tally,
         ...times,
         ...(notChecked ? { notChecked } : {}),
+        ...saidHeldBack(heldBack),
       };
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },

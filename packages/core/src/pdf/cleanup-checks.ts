@@ -56,7 +56,8 @@ export interface CleanupNotChecked {
    * `history`: the event log; `rules`: the settings for what to keep; `last_time`: what was kept
    * when last seen; `folder`: a whole folder of what is stored; `open_pdf`: a viewer's record of the PDF it shows; `current_pdf`: which PDF of
    * a document is the current one; `daily_version`: a day's text version; `stored_version`: the
-   * list of files of a version; `stored_file`: a stored file itself.
+   * list of files of a version; `stored_file`: a stored file itself; `held`: a folder of what
+   * cleanups removed, which is not deleted for good then.
    */
   what:
     | 'history'
@@ -67,7 +68,8 @@ export interface CleanupNotChecked {
     | 'current_pdf'
     | 'daily_version'
     | 'stored_version'
-    | 'stored_file';
+    | 'stored_file'
+    | 'held';
   /** The file or folder, project-relative (for the log: not shown to people). */
   path: string;
   /** Why, in plain words. */
@@ -92,6 +94,7 @@ const NOT_CHECKED_WORDS: Record<CleanupNotChecked['what'], (count: number) => st
   daily_version: (count) => plural(count, 'daily text version'),
   stored_version: (count) => plural(count, 'stored version'),
   stored_file: (count) => plural(count, 'stored file'),
+  held: () => 'some of what earlier cleanups removed',
 };
 
 /**
