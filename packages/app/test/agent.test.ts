@@ -1072,6 +1072,8 @@ describe('sub-agents on a model of their own', () => {
       'read_comment',
       'check_paper',
       'search_history',
+      'list_references',
+      'read_reference',
       'read_skill',
     ]);
     expect(pi.requests[2]).toMatch(/suggest_edits[^}]*not found/i);

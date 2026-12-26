@@ -1,0 +1,66 @@
+/** Whether a cited reference has a PDF to read, in the words a person sees. Browser-safe. */
+
+/** Each entry of a `.bib` file is in one of these, on this computer. */
+export const REFERENCE_STATES = {
+  paper_folder: "In this paper's folder",
+  shared_folder: 'In the shared folder',
+  /** Not given yet: a library reached over MCP would be the third place. */
+  reference_manager: 'In the reference manager',
+  not_sure: 'Not sure',
+  no_pdf: 'No PDF found',
+  no_text: 'PDF without readable text',
+} as const;
+
+export type ReferenceState = keyof typeof REFERENCE_STATES;
+
+/** What is said of a reference while its folders are still being read for the first time. */
+export const STILL_LOOKING = 'Still looking';
+
+/** One PDF as it is shown and named: in the paper's folder by its path there, else in full. */
+export interface ReferencePdfName {
+  path: string;
+  /** Without its folders. */
+  name: string;
+}
+
+/** One reference of the paper, and whether it has a PDF. */
+export interface ReferenceRow {
+  key: string;
+  title: string;
+  /** "Rivers & Holm", as far as the entry says. */
+  authors: string;
+  year: string;
+  bibFile: string;
+  /** Missing while the folders are still being read. */
+  state?: ReferenceState;
+  /** The state in the words a person sees. */
+  inWords: string;
+  /** Its PDF, also one without readable text. */
+  pdf?: ReferencePdfName;
+  /** Not sure: the PDFs it may be. */
+  possible?: ReferencePdfName[];
+  /** Why its PDF has no readable text, when it is not a scan. */
+  problem?: string;
+}
+
+/** A folder PDFs were looked for in. */
+export interface ReferenceFolder {
+  kind: 'paper_folder' | 'shared_folder';
+  path: string;
+  pdfs: number;
+  /** Why it was not looked in, or not all of it. */
+  problem?: string;
+}
+
+export interface ReferenceList {
+  references: ReferenceRow[];
+  /** How many are in each state, by its words. */
+  counts: Record<string, number>;
+  folders: ReferenceFolder[];
+  /** False while PDFs are left to read: asking again goes on from here. */
+  finished: boolean;
+  /** Not finished: how many PDFs were read of all. */
+  read?: { pdfs: number; of: number };
+  /** ISO 8601. */
+  lookedAt: string;
+}

@@ -18,6 +18,7 @@ const CATALOGUES = [
   'packages/core/src/pdf',
   'packages/core/src/snapshots',
   'packages/core/src/submission',
+  'packages/core/src/references',
   'packages/core/test',
   'packages/cli',
   'packages/extension',

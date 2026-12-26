@@ -1,6 +1,7 @@
 import './styles.css';
 import { formatBytes, pdfsAndVersions, plural } from '@palimtex/core/browser';
 import { el } from './dom.js';
+import { referencesSection } from './references-view.js';
 import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
@@ -845,6 +846,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         fixedGroup(state),
       ),
       agentSection(state),
+      ...(state.references ? [referencesSection(state.references, send)] : []),
       userSection(state),
       ...(state.saving ? [savingSection(state.saving)] : []),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
@@ -858,7 +860,12 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
     else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
-    else if (msg?.type === 'settings.goTo') {
+    else if (msg?.type === 'settings.references') {
+      // This section alone: what is typed elsewhere on the page stays.
+      document
+        .getElementById('ptx-references')
+        ?.replaceWith(referencesSection(msg.references, send));
+    } else if (msg?.type === 'settings.goTo') {
       document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
     }
   });

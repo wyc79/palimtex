@@ -190,6 +190,18 @@ code {
   min-width: 110px;
 }
 
+.ptx-reference {
+  margin: 12px 0;
+}
+
+.ptx-references {
+  margin: 8px 0;
+}
+
+.ptx-references summary {
+  cursor: pointer;
+}
+
 .ptx-stats {
   color: var(--vscode-descriptionForeground, #6b7280);
 }

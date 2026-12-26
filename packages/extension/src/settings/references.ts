@@ -1,0 +1,159 @@
+/**
+ * The Settings page's Reference PDFs section: the folders shared between papers on this computer,
+ * and, in the desktop app, which reference of this paper has a PDF. Looking reads PDFs, so the app
+ * does it in a program of its own (`palimtex.app.references`); here only what is kept is read.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import {
+  BIB_PDFS_DIR,
+  type ReferenceList,
+  errorMessage,
+  makeBibPdfsFolder,
+  referencesAsLastSeen,
+  setSharedReferenceFolders,
+  sharedReferenceFolders,
+} from '@palimtex/core';
+import { inApp } from '../agent-launch.js';
+import type { SettingsReferenceMessage, SettingsReferences } from './protocol.js';
+
+/** The desktop app's: looks for the PDFs, or records a person's answer about one. */
+const APP_REFERENCES = 'palimtex.app.references';
+
+const MESSAGES: ReadonlySet<string> = new Set<SettingsReferenceMessage['type']>([
+  'settings.addReferenceFolder',
+  'settings.removeReferenceFolder',
+  'settings.openBibPdfs',
+  'settings.lookForReferences',
+  'settings.confirmReference',
+  'settings.openReferencePdf',
+]);
+
+export const isReferenceMessage = (msg: { type: string }): msg is SettingsReferenceMessage =>
+  MESSAGES.has(msg.type);
+
+export class ReferencesSection {
+  private list: ReferenceList | undefined;
+  private problem: string | undefined;
+  private looking = false;
+  private closed = false;
+  /** A look asked for and not begun. */
+  private due: { again: boolean } | undefined;
+
+  /** `changed`: the page has to show the section again. */
+  constructor(
+    private readonly projectRoot: string,
+    private readonly changed: () => void,
+  ) {
+    if (inApp()) this.list = referencesAsLastSeen(projectRoot);
+  }
+
+  state(): SettingsReferences {
+    return {
+      sharedFolders: sharedReferenceFolders(),
+      ...(inApp() ? { looks: true, hasFolder: this.hasFolder() } : {}),
+      ...(this.list && this.hasFolder() ? { list: this.list } : {}),
+      ...(this.looking ? { looking: true } : {}),
+      ...(this.problem ? { problem: this.problem } : {}),
+    };
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  private hasFolder(): boolean {
+    return (
+      sharedReferenceFolders().length > 0 ||
+      fs.existsSync(path.join(this.projectRoot, BIB_PDFS_DIR))
+    );
+  }
+
+  /** Looks in the background, as long as there is a folder to look in; `again`: Look again. */
+  async look(again = false): Promise<void> {
+    if (!inApp() || !this.hasFolder()) return;
+    this.due = { again: again || this.due?.again === true };
+    if (this.looking) return;
+    this.looking = true;
+    this.changed();
+    try {
+      while (this.due && !this.closed) {
+        const asked = this.due;
+        this.due = undefined;
+        const list = await this.ask<ReferenceList>({ look: true, again: asked.again });
+        if (!Array.isArray(list?.references)) break;
+        this.list = list;
+        // It answers with how far it got after a while; the next look goes on from there.
+        if (!list.finished) this.due ??= { again: false };
+        this.changed();
+      }
+    } catch (error) {
+      this.problem = errorMessage(error);
+    } finally {
+      this.due = undefined;
+      this.looking = false;
+      this.changed();
+    }
+  }
+
+  private async ask<T>(what: Record<string, unknown>): Promise<T | undefined> {
+    return vscode.commands.executeCommand<T | undefined>(APP_REFERENCES, this.projectRoot, what);
+  }
+
+  async handle(msg: SettingsReferenceMessage): Promise<void> {
+    this.problem = undefined;
+    try {
+      switch (msg.type) {
+        case 'settings.addReferenceFolder': {
+          const chosen = await vscode.window.showOpenDialog({
+            canSelectFolders: true,
+            canSelectFiles: false,
+            canSelectMany: true,
+            defaultUri: vscode.Uri.file(os.homedir()),
+            openLabel: 'Use This Folder',
+            title: 'Choose a folder with PDFs of papers you cite',
+          });
+          if (!chosen?.length) return;
+          setSharedReferenceFolders([
+            ...sharedReferenceFolders(),
+            ...chosen.map((folder) => folder.fsPath),
+          ]);
+          break;
+        }
+        case 'settings.removeReferenceFolder':
+          setSharedReferenceFolders(sharedReferenceFolders().filter((one) => one !== msg.folder));
+          break;
+        case 'settings.openBibPdfs':
+          await vscode.commands.executeCommand(
+            'revealFileInOS',
+            vscode.Uri.file(makeBibPdfsFolder(this.projectRoot)),
+          );
+          break;
+        case 'settings.lookForReferences':
+          void this.look(true);
+          return;
+        case 'settings.confirmReference':
+          await this.ask({ confirm: msg.key, ...(msg.pdf ? { pdf: msg.pdf } : { none: true }) });
+          break;
+        case 'settings.openReferencePdf': {
+          // Only what the page was told of.
+          const known = (this.list?.references ?? []).flatMap(({ pdf, possible = [] }) =>
+            [...(pdf ? [pdf] : []), ...possible].map((one) => one.path),
+          );
+          if (!known.includes(msg.path)) return;
+          await vscode.commands.executeCommand(
+            'vscode.open',
+            vscode.Uri.file(path.resolve(this.projectRoot, msg.path)),
+          );
+          return;
+        }
+      }
+    } catch (error) {
+      this.problem = errorMessage(error);
+    }
+    this.changed();
+    void this.look();
+  }
+}

@@ -119,3 +119,9 @@ export {
   type ParsedCitationCommand,
   type ParsedReferenceCommand,
 } from './latex/commands.js';
+export {
+  REFERENCE_STATES,
+  type ReferenceList,
+  type ReferenceRow,
+  type ReferenceState,
+} from './references/states.js';

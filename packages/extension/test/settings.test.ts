@@ -37,6 +37,7 @@ import {
 } from '@palimtex/core';
 import type {
   SettingsArchiveCounts,
+  SettingsReferences,
   SettingsState,
   SettingsWebviewToHostMessage,
   TidiedState,
@@ -72,10 +73,14 @@ const ui = vi.hoisted(() => ({
         tex?: { name: string; url: string };
         sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
         saving?: { on: boolean; minutes: number };
+        /** Looks for references' PDFs, or takes an answer about one. */
+        references?: (what: Record<string, unknown>) => unknown;
       }
     | undefined,
   /** Pages opened in the browser. */
   opened: [] as string[],
+  /** The folders a person chooses in the next system dialogs. */
+  folders: [] as string[][],
   /** Told when a setting is changed in VS Code itself. */
   configChanged: [] as Array<
     (event: { affectsConfiguration: (section: string) => boolean }) => void
@@ -272,7 +277,7 @@ vi.mock('vscode', () => {
         return ui.pickAnswers.shift()?.(items);
       },
       showErrorMessage: async () => undefined,
-      showOpenDialog: async () => undefined,
+      showOpenDialog: async () => ui.folders.shift()?.map(uri),
       createQuickPick: () => {
         throw new Error('The settings page uses no pop-ups');
       },
@@ -283,6 +288,9 @@ vi.mock('vscode', () => {
         if (command.startsWith('palimtex.app.')) {
           if (!ui.app) throw new Error(`command '${command}' not found`);
           if (command === 'palimtex.app.texMissing') return ui.app.tex;
+          if (command === 'palimtex.app.references') {
+            return ui.app.references?.(args[1] as Record<string, unknown>);
+          }
           if (command === 'palimtex.app.setSideTabs') {
             const chosen = args[0] as Array<{ id: string; on: boolean }>;
             ui.app.sideTabs = chosen.map((tab) => ({ ...tab, label: tab.id.toUpperCase() }));
@@ -331,6 +339,7 @@ beforeEach(() => {
   ui.executedArgs.length = 0;
   ui.app = undefined;
   ui.opened.length = 0;
+  ui.folders.length = 0;
   ui.configChanged.length = 0;
   ui.output.length = 0;
   ui.infos.length = 0;
@@ -1898,5 +1907,86 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     });
     expect(state().archive).not.toHaveProperty('keptBuilds');
     comes();
+  });
+});
+
+describe('Reference PDFs', () => {
+  const answer = (inWords: string, finished = true) => ({
+    ...{ references: [{ key: 'a', title: 'A', inWords }], counts: {}, folders: [], finished },
+    lookedAt: '2031-01-04T10:00:00.000Z',
+  });
+  const shown = (page: (typeof ui.panels)[number]) =>
+    page.posted
+      .flatMap((msg) =>
+        msg.type === 'settings.references'
+          ? [(msg as { references?: SettingsReferences }).references!]
+          : msg.type === 'settings.state'
+            ? [(msg.state as SettingsState).references!]
+            : [],
+      )
+      .at(-1)!;
+  const settledPage = async () => {
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  };
+
+  it('keeps the shared folders for every paper on this computer, and in VS Code only those', async () => {
+    const dir = project();
+    const before = fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8');
+    const library = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-library-'));
+    tempDirs.push(library);
+    const { panel } = await open(dir);
+    expect(shown(panel)).toEqual({ sharedFolders: [] });
+    ui.folders.push([library]);
+    await panel.send({ type: 'settings.addReferenceFolder' });
+    expect(shown(panel)).toEqual({ sharedFolders: [library] });
+    expect((await open(project())).state().references).toEqual({ sharedFolders: [library] });
+    await panel.send({ type: 'settings.removeReferenceFolder', folder: library });
+    expect(shown(panel)).toEqual({ sharedFolders: [] });
+    expect(fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8')).toBe(before);
+  });
+
+  it('in the app: looks once there is a folder, goes on until it is finished, and takes an answer', async () => {
+    const dir = project();
+    const asked: Array<Record<string, unknown>> = [];
+    const answers: unknown[] = [];
+    ui.app = {
+      references: (what) => {
+        asked.push(what);
+        return Promise.resolve(answers.shift());
+      },
+    };
+    const { panel } = await open(dir);
+    await settledPage();
+    expect(asked).toEqual([]);
+    expect(shown(panel)).toEqual({ sharedFolders: [], looks: true, hasFolder: false });
+
+    answers.push(answer('Still looking', false), answer('Not sure'));
+    await panel.send({ type: 'settings.openBibPdfs' });
+    await settledPage();
+    expect(ui.executedArgs.at(-1)).toEqual([path.join(dir, 'bib_pdfs')]);
+    expect(fs.existsSync(path.join(dir, 'bib_pdfs/.gitignore'))).toBe(true);
+    expect(asked).toEqual([
+      { look: true, again: false },
+      { look: true, again: false },
+    ]);
+    expect(shown(panel).list?.references[0]?.inWords).toBe('Not sure');
+    expect(shown(panel).looking).toBeUndefined();
+
+    asked.length = 0;
+    answers.push({}, answer("In this paper's folder"), answer("In this paper's folder"));
+    await panel.send({ type: 'settings.confirmReference', key: 'a', pdf: 'bib_pdfs/a.pdf' });
+    await settledPage();
+    await panel.send({ type: 'settings.lookForReferences' });
+    await settledPage();
+    expect(asked).toEqual([
+      { confirm: 'a', pdf: 'bib_pdfs/a.pdf' },
+      { look: true, again: false },
+      { look: true, again: true },
+    ]);
+    ui.app.references = () => Promise.reject(new Error('It could not be read.'));
+    await panel.send({ type: 'settings.lookForReferences' });
+    await settledPage();
+    expect(shown(panel)).toMatchObject({ problem: 'It could not be read.' });
+    expect(shown(panel).looking).toBeUndefined();
   });
 });

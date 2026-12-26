@@ -88,6 +88,15 @@ import {
   updateProjectRoot,
   discoverRootTex,
   createComment,
+  createCommentQuoting,
+  lookForReferences,
+  confirmReference,
+  readReferencePages,
+  searchReference,
+  ReferencePdfError,
+  type CitedQuote,
+  type CreateCommentInput,
+  type ReferenceList,
   detectOverlappingComments,
   detectRevisionConflicts,
   discardSession,
@@ -417,6 +426,102 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
 }
 
 /**
+ * Where a new comment goes, by the words, lines or offsets given for the text `asked`. When the
+ * file holds another text `now`, it goes on the same words there: refused when they are gone, or
+ * there more than once.
+ */
+function placeOfComment(
+  opts: { file: string; line?: string; quote?: string; from?: string; to?: string },
+  asked: string,
+  now = asked,
+): CreateCommentInput['anchor'] {
+  const { file } = opts;
+  if (opts.line) {
+    const parts = opts.line.split(':');
+    const startLine = Number.parseInt(parts[0] ?? '', 10);
+    const endLine = parts[1] ? Number.parseInt(parts[1], 10) : startLine;
+    if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) {
+      throw new CliError('INVALID_LINE_RANGE', `Invalid --line value: ${opts.line}`);
+    }
+    const anchor = anchorFromLineRange('ANC-TEMP', file, asked, startLine, endLine);
+    if (now === asked) return { kind: 'prebuilt', anchor };
+    const words = anchor.historical.quote ?? '';
+    const at = findUniqueSubstringOffset(now, words, file);
+    const lineAt = (offset: number) => offsetToLineCol(now, offset).line + 1;
+    return {
+      kind: 'prebuilt',
+      anchor: anchorFromLineRange('ANC-TEMP', file, now, lineAt(at), lineAt(at + words.length)),
+    };
+  }
+  if (opts.quote !== undefined) {
+    const from = findUniqueSubstringOffset(now, opts.quote, file);
+    return { relPath: file, from, to: from + opts.quote.length };
+  }
+  if (opts.from !== undefined && opts.to !== undefined) {
+    const from = Number.parseInt(opts.from, 10);
+    const to = Number.parseInt(opts.to, 10);
+    if (!Number.isFinite(from) || !Number.isFinite(to)) {
+      throw new CliError('INVALID_RANGE', 'Invalid --from/--to offsets.');
+    }
+    if (now === asked) return { relPath: file, from, to };
+    const words = asked.slice(from, to);
+    const at = findUniqueSubstringOffset(now, words, file);
+    return { relPath: file, from: at, to: at + words.length };
+  }
+  throw new CliError(
+    'ANCHOR_REQUIRED',
+    'Specify --line, --quote, or --from/--to to anchor the comment.',
+  );
+}
+
+/** A cited paper's words that a comment gives (`--cites`), when it gives any; checked when asked for. */
+function citedQuote(opts: {
+  cites?: string;
+  citedPage?: string;
+  citedWords?: string;
+}): (() => CitedQuote) | undefined {
+  const { cites, citedPage, citedWords } = opts;
+  if (cites === undefined && citedPage === undefined && citedWords === undefined) return undefined;
+  return () => {
+    if (!cites || citedPage === undefined || citedWords === undefined) {
+      throw new CliError(
+        'INCOMPLETE_QUOTE',
+        'A comment that quotes a cited paper needs all three: --cites <key>, --cited-page <n> and --cited-words "<its words>".',
+      );
+    }
+    return { key: cites, page: Number(citedPage), words: citedWords };
+  };
+}
+
+/** How long a command reads PDFs it has not seen before it answers with how far it got. */
+const READING_MS = 40_000;
+
+/** True once a command has read PDFs for as long as whoever called it may wait. */
+function timeLimit(ms = READING_MS): () => boolean {
+  const end = Date.now() + ms;
+  return () => Date.now() >= end;
+}
+
+/** The references as `--brief` lists them, for agents: each state once, with its citation keys. */
+function briefReferences({ references, folders, finished, read }: ReferenceList) {
+  const byState: Record<string, string[]> = {};
+  for (const { inWords, key } of references) (byState[inWords] ??= []).push(key);
+  const possible = Object.fromEntries(
+    references.flatMap((r) => (r.possible ? [[r.key, r.possible.map((pdf) => pdf.path)]] : [])),
+  );
+  return {
+    finished,
+    ...(read ? { read, next: STILL_READING } : {}),
+    references: byState,
+    ...(Object.keys(possible).length > 0 ? { possible } : {}),
+    folders,
+  };
+}
+
+const STILL_READING =
+  'PDFs are still being read, once for each. Run "palimtex references list" again (without --look-again) until finished is true: it goes on from here.';
+
+/**
  * A change the person sent to be checked (KF D116), as `requests show` gives it: where it is, the
  * text it takes out and puts in, and the agent's answer once given.
  */
@@ -689,7 +794,8 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof TextVersionError ||
     err instanceof CheckpointError ||
     err instanceof HeldError ||
-    err instanceof SubmissionError
+    err instanceof SubmissionError ||
+    err instanceof ReferencePdfError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
   }
@@ -1338,6 +1444,12 @@ export function createProgram(): Command {
       '--suggest-todo <type>',
       'Suggest the author make this a to-do: verify | evidence | write (they decide)',
     )
+    .option(
+      '--cites <key>',
+      "The comment gives a cited paper's own words: its citation key, with --cited-page and --cited-words. PalimTeX checks that the words are on that page, refuses the comment when they are not, and puts them with the page at its end",
+    )
+    .option('--cited-page <n>', "The page of that reference's PDF, counted from its first page")
+    .option('--cited-words <text>', 'One passage of that page, word for word')
     .action(
       (opts: {
         file: string;
@@ -1351,74 +1463,48 @@ export function createProgram(): Command {
         author: string;
         actorKind: string;
         suggestTodo?: string;
-      }) =>
-        runAction(() => {
+        cites?: string;
+        citedPage?: string;
+        citedWords?: string;
+      }) => {
+        const quote = citedQuote(opts);
+        const prepare = () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
             throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
           }
           const actor = { kind: opts.actorKind as 'human' | 'agent', name: opts.author };
-          const absFile = path.resolve(root, opts.file);
-          if (!fs.existsSync(absFile)) {
-            throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
-          }
-          const text = readPaperText(absFile);
-          const supersedesCommentIds = opts.supersedes
-            ? opts.supersedes
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : undefined;
-          const suggestedTodoType = opts.suggestTodo;
-
-          if (opts.line) {
-            const parts = opts.line.split(':');
-            const startLine = Number.parseInt(parts[0] ?? '', 10);
-            const endLine = parts[1] ? Number.parseInt(parts[1], 10) : startLine;
-            if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) {
-              throw new CliError('INVALID_LINE_RANGE', `Invalid --line value: ${opts.line}`);
+          const readSource = () => {
+            const absFile = path.resolve(root, opts.file);
+            if (!fs.existsSync(absFile)) {
+              throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
             }
-            const prebuilt = anchorFromLineRange('ANC-TEMP', opts.file, text, startLine, endLine);
-            return createComment(root, actor, {
-              body: opts.body,
-              roundId: opts.round,
-              anchor: { kind: 'prebuilt', anchor: prebuilt },
-              supersedesCommentIds,
-              suggestedTodoType,
-            });
-          }
+            return readPaperText(absFile);
+          };
+          const input = (anchor: CreateCommentInput['anchor']): CreateCommentInput => ({
+            body: opts.body,
+            roundId: opts.round,
+            anchor,
+            supersedesCommentIds: opts.supersedes
+              ? opts.supersedes
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : undefined,
+            suggestedTodoType: opts.suggestTodo,
+          });
+          if (!quote) return createComment(root, actor, input(placeOfComment(opts, readSource())));
 
-          if (opts.quote !== undefined) {
-            const idx = findUniqueSubstringOffset(text, opts.quote, opts.file);
-            return createComment(root, actor, {
-              body: opts.body,
-              roundId: opts.round,
-              anchor: { relPath: opts.file, from: idx, to: idx + opts.quote.length },
-              supersedesCommentIds,
-              suggestedTodoType,
-            });
-          }
-
-          if (opts.from !== undefined && opts.to !== undefined) {
-            const from = Number.parseInt(opts.from, 10);
-            const to = Number.parseInt(opts.to, 10);
-            if (!Number.isFinite(from) || !Number.isFinite(to)) {
-              throw new CliError('INVALID_RANGE', 'Invalid --from/--to offsets.');
-            }
-            return createComment(root, actor, {
-              body: opts.body,
-              roundId: opts.round,
-              anchor: { relPath: opts.file, from, to },
-              supersedesCommentIds,
-              suggestedTodoType,
-            });
-          }
-
-          throw new CliError(
-            'ANCHOR_REQUIRED',
-            'Specify --line, --quote, or --from/--to to anchor the comment.',
-          );
-        }),
+          // Refused before a PDF is read when there is no such place, and worked out again after:
+          // the file may have been saved meanwhile.
+          const asked = readSource();
+          placeOfComment(opts, asked);
+          const comment = () => input(placeOfComment(opts, asked, readSource()));
+          return createCommentQuoting(root, actor, comment, quote(), timeLimit());
+        };
+        // Reading a PDF takes a moment; any other comment is added as ever, at once.
+        return quote ? runAsyncAction(async () => prepare()) : runAction(prepare);
+      },
     );
 
   commentsCmd
@@ -1542,6 +1628,92 @@ export function createProgram(): Command {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return reopenComment(root, { kind: 'human', name: opts.author }, id, opts.reason);
       }),
+    );
+
+  // 4a. references
+  const referencesCmd = program
+    .command('references')
+    .description(
+      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings. PalimTeX reads them and downloads nothing",
+    );
+  /** A paper that was never set up for review has references too. */
+  const paperRoot = () => {
+    const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
+    return findProjectRoot(start) ?? start;
+  };
+  referencesCmd
+    .command('list')
+    .description(
+      "Every reference of the paper's .bib files with its state: In this paper's folder, In the shared folder, Not sure, No PDF found, PDF without readable text. Remembered on this computer, and looked for again when a .bib file or a folder changed. While finished is false, run it again",
+    )
+    .option('--brief', 'For agents: the citation keys by state', false)
+    .option(
+      '--look-again',
+      'Look again though nothing changed, also at PDFs that could not be read before',
+      false,
+    )
+    .action((opts: { brief: boolean; lookAgain: boolean }) =>
+      runAsyncAction(async () => {
+        const list = await lookForReferences(paperRoot(), {
+          again: opts.lookAgain,
+          timeIsUp: timeLimit(),
+        });
+        if (opts.brief) return briefReferences(list);
+        return list.finished ? list : { ...list, next: STILL_READING };
+      }),
+    );
+  referencesCmd
+    .command('confirm <key>')
+    .description(
+      "The person's answer about a reference that is Not sure, asked for once: which PDF it is, or none of them. An agent asks the person and never answers for them",
+    )
+    .option('--pdf <path>', 'The PDF it is; needed when several are possible')
+    .option('--none', 'None of the possible PDFs is this reference', false)
+    .option('--human-confirm', "This is the person's own answer", false)
+    .action((key: string, opts: { pdf?: string; none: boolean; humanConfirm: boolean }) =>
+      runAsyncAction(async () => {
+        if (!opts.humanConfirm) {
+          throw new CliError(
+            'HUMAN_CONFIRM_REQUIRED',
+            'Which PDF a reference is, a person says: they run this command themselves, with --human-confirm.',
+            EXIT_CODES.VALIDATION,
+          );
+        }
+        if (opts.pdf !== undefined && opts.none) {
+          throw new CliError('INVALID_OPTIONS', 'Give --pdf or --none, not both.');
+        }
+        return confirmReference(paperRoot(), key, opts);
+      }),
+    );
+  referencesCmd
+    .command('read <key>')
+    .description(
+      "A reference's text by the pages of its PDF, counted from its first page (the first 3 unless --pages says otherwise, at most 10 at a time)",
+    )
+    .option('--pages <from[-to]>', 'Pages to read, such as 4 or 4-7')
+    .action((key: string, opts: { pages?: string }) =>
+      runAsyncAction(async () => {
+        const given = /^(\d+)(?:-(\d+))?$/.exec(opts.pages ?? '1');
+        if (!given) {
+          throw new CliError('INVALID_PAGES', `--pages takes 4 or 4-7, got ${opts.pages}.`);
+        }
+        const from = Number(given[1]);
+        const to = given[2] ? Number(given[2]) : opts.pages ? from : undefined;
+        return readReferencePages(
+          paperRoot(),
+          key,
+          { from, ...(to === undefined ? {} : { to }) },
+          timeLimit(),
+        );
+      }),
+    );
+  referencesCmd
+    .command('search <key> <words>')
+    .description(
+      "Every place some words are in a reference's PDF, with the page and the text around",
+    )
+    .action((key: string, words: string) =>
+      runAsyncAction(() => searchReference(paperRoot(), key, words, timeLimit())),
     );
 
   // 4b. todos (read-only: people create to-dos and mark them done in the views)
