@@ -208,7 +208,7 @@ describe('the views’ pages', () => {
     const pages = [
       ...[
         ...['webview.ts', 'schema.ts', 'structural-decorations.ts'],
-        ...['who-wrote.ts', 'change-words.ts'],
+        ...['who-wrote.ts', 'change-words.ts', 'pictures.ts'],
       ].map((file) => text('webview-doc', 'src', file)),
       text('webview-pdf', 'src', 'webview.ts'),
       ...['webview.ts', 'also-changes.ts'].map((file) => text('extension', 'src', 'sidebar', file)),

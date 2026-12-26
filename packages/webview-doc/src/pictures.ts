@@ -73,6 +73,11 @@ export interface PictureDesk {
 export interface PicturePlace {
   get(): readonly CommentPicture[];
   set(pictures: readonly CommentPicture[]): void;
+  /**
+   * Pictures are on their way here: a place that can move meanwhile, with the words the box is on,
+   * is followed until what this gives is called.
+   */
+  follow?(): () => void;
 }
 
 /** The desk of a VS Code webview: files and answers travel as messages. */
@@ -338,6 +343,7 @@ export class PictureTray {
     }
     this.refused = false;
     this.adding += 1;
+    const arrived = place.follow?.();
     const problems = new Set<string>();
     this.say(undefined);
     try {
@@ -351,6 +357,7 @@ export class PictureTray {
         if (problem) problems.add(problem);
       }
     } finally {
+      arrived?.();
       this.adding -= 1;
       if (problems.size > 0) this.refused = true;
       this.say(problems.size > 0 ? [...problems].join(' ') : undefined);

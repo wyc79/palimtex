@@ -1423,6 +1423,35 @@ describe('the extension on the app layer', () => {
       expect(read(name)).toBe(START.replace('noon', 'noon sharp'));
     }, 60_000);
 
+    it('a picture in a comment or a to-do beside unsaved text is with the paper at once, and nothing is saved for it', async () => {
+      const name = 'with-picture.tex';
+      const view = await typedIn(name, ['slow', 'extraordinarily slow']);
+      const { doc, shown, comment, shownOn, keptOn } = view;
+      const from = last(shown, 'timer');
+      const before = said();
+      const ids: string[] = [];
+      for (const [i, more] of [{}, { todo: { type: 'verify' } }].entries()) {
+        const data = makePng({ width: 11 + i, height: 3 }).toString('base64');
+        view.send({ type: 'picture.add', addId: `beside-${i}`, data, name: 'dial.png' });
+        const added = () =>
+          view.posts('picture.added').find(({ addId }) => addId === `beside-${i}`)?.picture as
+            CommentPicture | undefined;
+        await vi.waitFor(() => expect(added()).toBeDefined(), 10_000);
+        const picture = added()!;
+        expect(pictureFile(folder, picture)).toBeUndefined();
+        const { id, answer } = await comment(from, 'timer', { ...more, pictures: [picture] });
+        expect(answer.error).toBeUndefined();
+        expect(await shownOn(id!)).toEqual([from, 'timer']);
+        expect(readCurrentState(folder).comments.get(id!)!.pictures).toEqual([picture]);
+        expect(pictureFile(folder, picture)).toBeDefined();
+        ids.push(id!);
+      }
+      expect([read(name), said()]).toEqual([START, before]);
+      checkRevisionsAgainstDisk(folder);
+      await services.documents.save(doc);
+      for (const id of ids) expect(keptOn(id)).toEqual([from, 'timer']);
+    }, 60_000);
+
     it('KF-D135 v8: words that are other ones by then: said in words, no comment, and the box keeps its text', async () => {
       const name = 'gone.tex';
       const { doc, shown, comment, edit } = await typedIn(name);

@@ -1531,18 +1531,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
     boxPictures = pictures;
     popPictures.forgetProblem();
   };
+  /** Where pictures on their way were added: each place goes with its words, as a draft does. */
+  const awaited = new Set<{ anchor: SourceDraftAnchor }>();
   /**
    * The pictures of the box as it is now, or of its draft once it is closed or on other words: a
    * picture still on its way then lands where it was added.
    */
   const picturesHere = (): PicturePlace | undefined => {
     if (!currentSelection) return undefined;
-    const anchor = selectionAnchor(currentSelection);
+    const at = { anchor: selectionAnchor(currentSelection) };
     const isOpen = () =>
       docBoxShown() &&
       currentSelection !== null &&
-      sameSourceAnchor(selectionAnchor(currentSelection), anchor);
-    const draft = () => findDraft(docDrafts, anchor, sameSourceAnchor);
+      [selectionAnchor(currentSelection), docBoxAnchor].some(
+        (anchor) => anchor && sameSourceAnchor(anchor, at.anchor),
+      );
+    const draft = () => findDraft(docDrafts, at.anchor, sameSourceAnchor);
     return {
       get: () => (isOpen() ? boxPictures : (draft()?.pictures ?? [])),
       set: (pictures) => {
@@ -1552,9 +1556,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           popPictures.refresh();
           return;
         }
-        const kept = { body: '', ...draft(), anchor, pictures, updatedAt: Date.now() };
+        const kept = { body: '', ...draft(), ...at, pictures, updatedAt: Date.now() };
         docDrafts = putDraft(docDrafts, kept, sameSourceAnchor);
         storeDocDrafts();
+      },
+      follow: () => {
+        awaited.add(at);
+        return () => void awaited.delete(at);
       },
     };
   };
@@ -1701,6 +1709,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
       docBoxAnchor &&= carried(docBoxAnchor);
       currentSelection &&= carried(currentSelection);
+      for (const at of awaited) at.anchor = carried(at.anchor);
       if (docDrafts.some((draft, i) => draft !== before[i])) storeDocDrafts();
       const placed = (at: { relPath?: string; from?: number; to?: number }) => {
         const { relPath = '', from = 0, to = from } = at;
@@ -1729,12 +1738,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     let reopen = openBefore ?? reopenDraft;
     reopenDraft = null;
     let moved = false;
-    docDrafts = docDrafts.map((draft) => {
-      if (areInPlace || draft.anchor.relPath !== currentRelPath) return draft;
+    const placed = (before: SourceDraftAnchor): SourceDraftAnchor => {
+      if (areInPlace || before.relPath !== currentRelPath) return before;
       // Its words are gone: it is about none, not about those that stand there now.
-      const { from, to } = draft.anchor;
-      const gone = from === to ? draft.anchor : { ...draft.anchor, to: from };
-      const anchor = relocateSourceAnchor(draft.anchor, currentSource) ?? gone;
+      const gone = before.from === before.to ? before : { ...before, to: before.from };
+      return relocateSourceAnchor(before, currentSource) ?? gone;
+    };
+    for (const at of awaited) at.anchor = placed(at.anchor);
+    docDrafts = docDrafts.map((draft) => {
+      const anchor = placed(draft.anchor);
       if (anchor === draft.anchor) return draft;
       moved = true;
       if (reopen && sameSourceAnchor(reopen, draft.anchor)) reopen = anchor;

@@ -9,12 +9,17 @@ import {
   PICTURE_NOT_HERE,
   ReviewError,
   acceptAndSettle,
+  acceptRevisions,
+  addCheckpoint,
   applyProjectLayout,
   buildTexGraph,
+  checkRevisionsAgainstDisk,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
   createComment,
   deleteComment,
+  emptyHeld,
+  getSourceSnapshot,
   initProject,
   makeOp,
   normalizeRenderDir,
@@ -37,6 +42,7 @@ import {
   sha256,
   startSession,
   transact,
+  updateReviewSettings,
   withPictureFiles,
   type NewPicture,
 } from '../src/index.js';
@@ -178,6 +184,61 @@ describe('pictures in comments', () => {
       pictures: [picture(4)],
     });
     expect(accepted.followUp!.pictures).toHaveLength(1);
+  });
+
+  it('are refused with a decision agents may not make, and none of them is kept', () => {
+    const forAna = { ...helper, onBehalfOf: 'Ana', instruction: 'yes, and make it shorter' };
+    const suggest = () => {
+      const op = makeOp(TEXT, 'main.tex', from, from + 5, 'Four', 'replace');
+      const revisions = [{ explanation: 'As counted.', sourceOps: [op] }];
+      return proposeRevisions(paper, helper, { batchName: 'Count', revisions }).revisions[0]!;
+    };
+    const ids = [suggest().revisionId];
+    const next = { instruct: 'Shorter.', pictures: [picture(3)] };
+    updateReviewSettings(paper, { delegatedDecisions: 'off' });
+    const before = events().length;
+    for (const decide of [acceptAndSettle, rejectAndInstruct])
+      expect(refusal(() => decide(paper, forAna, ids, next)).message).toMatch(
+        /turned off decisions agents make/,
+      );
+    expect([events().length, files()]).toEqual([before, []]);
+    updateReviewSettings(paper, { delegatedDecisions: 'allowed' });
+    const { comment } = rejectAndInstruct(paper, forAna, ids, next);
+    expect([comment.pictures?.length, files().length]).toEqual([1, 1]);
+  });
+
+  it('go with a comment on words that are not saved yet, and stay through a look and an accept', () => {
+    const typed = TEXT.replace('the quay', 'the old stone quay');
+    const at = typed.indexOf('old stone');
+    const unsaved = { unsavedTexts: { 'main.tex': typed } };
+    const anchor = { relPath: 'main.tex', from: at, to: at + 'old stone'.length };
+    const made = (['comment', 'todo'] as const).map((annotationKind, i) =>
+      createComment(paper, ana, {
+        ...{ body: 'How old?', annotationKind, anchor, ...unsaved },
+        pictures: [picture(3 + i)],
+      }),
+    );
+    replyComment(paper, ben, made[0]!.commentId, 'This old.', { pictures: [picture(5)] });
+    expect(files()).toHaveLength(3);
+    expect(fs.readFileSync(path.join(paper, 'main.tex'), 'utf8')).toBe(TEXT);
+    // Looked at before the save, with the text as typed and, as a command does, without it.
+    for (const text of [unsaved, {}]) checkRevisionsAgainstDisk(paper, { actor: helper, ...text });
+    fs.writeFileSync(path.join(paper, 'main.tex'), typed);
+    const op = makeOp(typed, 'main.tex', from, from + 5, 'Four hundred', 'replace');
+    const revisions = [{ explanation: 'As counted.', sourceOps: [op] }];
+    const [suggested] = proposeRevisions(paper, helper, {
+      batchName: 'Count',
+      revisions,
+    }).revisions;
+    acceptRevisions(paper, ana, [suggested!.revisionId]);
+    const text = fs.readFileSync(path.join(paper, 'main.tex'), 'utf8');
+    for (const { commentId } of made) {
+      const kept = readCurrentState(paper).comments.get(commentId)!;
+      const { from: start, to } = kept.anchor.current;
+      expect(text.slice(start, to)).toBe('old stone');
+      for (const one of [kept, ...kept.replies].flatMap(({ pictures = [] }) => pictures))
+        expect(pictureShelf(paper).read(one)).toBeDefined();
+    }
   });
 
   it('may stand without words, and then a version that knows no pictures shows how many', () => {
@@ -334,6 +395,9 @@ describe('pictures in comments', () => {
     deleteComment(paper, ana, commentId);
     const inAYear = new Date(Date.now() + 400 * 24 * 3600 * 1000).toISOString();
     cleanupPdfArchive(paper, ana, { now: inAYear });
+    expect(files()).toHaveLength(1);
+    // Nor do they go with what a cleanup set aside, once that is emptied.
+    emptyHeld(paper, ana);
     expect(files()).toHaveLength(1);
   });
 
@@ -512,6 +576,14 @@ describe('palimtex/attachments/ beside the paper', () => {
     expect(JSON.stringify(plan)).not.toContain('attachments');
     applyProjectLayout(paper, ana);
     expect(files()).toEqual([name]);
+  });
+
+  it('is in no text version, so putting a text back leaves them alone', () => {
+    createComment(paper, ana, { body: 'Words.', anchor: ON, pictures: [picture(3)] });
+    const { documents } = addCheckpoint(paper, ana, { name: 'With a picture' });
+    const kept = getSourceSnapshot(paper, documents[0]!.snapshotId)!;
+    expect(kept.files.map(({ relPath }) => relPath)).toEqual(['main.tex']);
+    expect(JSON.stringify(kept)).not.toContain('attachments');
   });
 
   it('is no folder for the paper’s PDFs', () => {
