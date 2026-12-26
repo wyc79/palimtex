@@ -569,14 +569,18 @@ describe('the extension on the app layer', () => {
       project,
       JSON.stringify({ [SIDE_TABS_SETTING]: [{ id: 'agent', on: false }] }),
     );
+    const inPaper = () => services.configuration.inspect(SIDE_TABS_SETTING).workspaceValue;
+    // Read once the system says the file changed, which a busy computer says late.
+    await vi.waitFor(() => expect(inPaper()).toBeDefined(), 10_000);
     await workbench.request(HostMethods.executeCommand, {
       id: 'palimtex.app.setSideTabs',
       args: [sideTabs(undefined)],
     });
     await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
     expect(told().at(-1)?.params).toEqual(sideTabs(undefined));
-    fs.rmSync(path.dirname(project), { recursive: true, force: true });
-  });
+    fs.rmSync(project);
+    await vi.waitFor(() => expect(inPaper()).toBeUndefined(), 10_000);
+  }, 30_000);
 
   it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
     await services.commands.execute('palimtex.openSettings');
