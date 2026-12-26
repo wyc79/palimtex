@@ -375,6 +375,22 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
     expect(whose(view.stored())).toEqual(agents);
   });
 
+  it('v1: also when words around it look like what was typed', () => {
+    const view = new Suggesting(PAPER).arrives(['large pots', 'pans']);
+    const agents = whose(view);
+    view.before('wo ').enter().before('One small').type('x y').selectFrom('Three', 1);
+    view.type('x y').stored();
+    expect(view.paragraphs.slice(3, 7)).toEqual([
+      'x yOne small cup',
+      'T',
+      'wo pans',
+      'x yhree round lids',
+    ]);
+    expect(whose(view)[0]).toBe(agents[0]);
+    for (let i = 0; i < 3; i++) view.undo();
+    expect(whose(view.stored())).toEqual(agents);
+  });
+
   it('v4: two agents’ words in one change of the person are each the agent’s again after ⌘Z', () => {
     const view = new Suggesting(PAPER).arrives(['slow', 'fast']).arrives(['noon', 'dusk']);
     view.across('fast', 'dusk').type('X').stored();

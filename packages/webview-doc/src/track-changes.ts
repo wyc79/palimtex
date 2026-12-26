@@ -1507,6 +1507,32 @@ export function awayFrom(
 }
 
 /**
+ * What `whole` changes, place by place: the words of `others`, which it leaves as they are, are the
+ * same words in both texts, where they are there once.
+ */
+function changesAround(whole: SourceOp, others: readonly SourceOp[]): TextChange[] {
+  const { expectedOriginal: removed, replacement: put } = whole;
+  const changes: TextChange[] = [];
+  let [at, putAt] = [0, 0];
+  const upTo = (end: number, putEnd: number) => {
+    for (const change of textChanges(removed.slice(at, end), put.slice(putAt, putEnd)))
+      changes.push({ ...change, from: at + change.from });
+  };
+  const isOnce = (text: string, words: string) =>
+    text.includes(words) && text.indexOf(words) === text.lastIndexOf(words);
+  for (const { from, expectedOriginal: words } of [...others].sort((a, b) => a.from - b.from)) {
+    const [start, putStart] = [from - whole.from, put.indexOf(words)];
+    if (!words.trim() || start < at || putStart < putAt || start + words.length > removed.length)
+      continue;
+    if (!isOnce(removed, words) || !isOnce(put, words)) continue;
+    upTo(start, putStart);
+    [at, putAt] = [start + words.length, putStart + words.length];
+  }
+  upTo(removed.length, put.length);
+  return changes;
+}
+
+/**
  * What `ops` change, taken together, by what stands between `others`: one edit on each side of each
  * of those (`sides`), and those they change something of, or right beside (`touched`).
  */
@@ -1537,7 +1563,7 @@ export function apartFrom(
     0,
     ops.map((op) => changeOf(op, 0)),
   );
-  const changes = textChanges(whole.expectedOriginal, whole.replacement)
+  const changes = changesAround(whole, others)
     .map((change) => editOf(whole.from, [change]))
     .map((change, i, all) =>
       awayFrom(source, change, others, [all[i - 1]?.to ?? 0, all[i + 1]?.from ?? source.length]),

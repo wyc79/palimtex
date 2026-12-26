@@ -736,6 +736,7 @@ export class SuggestedText {
     if (!doc) this.inText.clear();
     // What was typed here and is not stored, and stored suggestions the text was changed from.
     const inDoc = doc ? together(this.withBeside(doc, this.drafts)) : [];
+    const onPage = doc ? this.editsIn(doc) : [];
     const known = this.open();
     const isKnown = (edit: SuggestedEdit) =>
       known.some((rev) => this.opsOf(rev).some((op) => isSameEdit(edit, op)));
@@ -752,6 +753,7 @@ export class SuggestedText {
       isNewText ? edits.flatMap((edit) => this.moved(edit, theirs, now.source, again)) : edits;
     const mine = inNewText(unstored, renewed);
     const typed = inNewText(inDoc, []);
+    const stillOnPage = inNewText(onPage, []);
     if (now.refused) this.sent = this.sent.filter((_ops, i) => !now.refused!.includes(i));
     if (isNewText)
       this.sent = this.sent.map((suggested) =>
@@ -767,6 +769,10 @@ export class SuggestedText {
     const isStored = (id: string) => stored.some((rev) => rev.revisionId === id);
     for (const id of [...this.dropped.keys()]) if (!isStored(id)) this.dropped.delete(id);
     for (const id of [...this.inText]) if (!isStored(id)) this.inText.delete(id);
+    // Stored from the words of the text, it is in them.
+    for (const rev of stored)
+      if (now.created?.has(rev.revisionId) && this.isIn(rev, stillOnPage))
+        this.inText.add(rev.revisionId);
     // Typed on, or taken out, while it was being stored.
     for (const rev of stored)
       if (now.created?.has(rev.revisionId) && !this.isIn(rev, typed))
