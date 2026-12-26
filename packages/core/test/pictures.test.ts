@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_PICTURES,
   MAX_PICTURE_BYTES,
+  PICTURES_GO_ALONG,
   PICTURE_NOT_HERE,
   ReviewError,
   acceptAndSettle,
@@ -465,6 +466,20 @@ describe('what an entry from elsewhere says of its pictures', () => {
     );
     expect(readUnsentAgentItems(paper).length).toBeGreaterThan(0);
     expect(() => withPictureFiles(paper, { comments: [...state.comments.values()] })).not.toThrow();
+  });
+
+  it('is said to go to co-authors, a photo’s own details with it, and does', () => {
+    expect(PICTURES_GO_ALONG).toBe(
+      'Pictures go to co-authors with the paper, with the details a photo carries, such as where and when it was taken.',
+    );
+    // Taken as it is: without its notes a photo can lie on its side.
+    const photo = makeJpeg({ width: 40, height: 30, components: 3, exifDpi: 300 });
+    const { pictures } = createComment(paper, ana, {
+      body: 'Words.',
+      anchor: ON,
+      pictures: [{ data: photo, name: 'photo.jpg' }],
+    });
+    expect(pictureShelf(paper).read(pictures![0]!)).toEqual(photo);
   });
 
   it('names a picture for people without its folders, or by which it is', () => {

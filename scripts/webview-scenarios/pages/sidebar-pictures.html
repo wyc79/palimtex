@@ -143,7 +143,12 @@
         const box = boxIn(cardOf('C002'));
         check(box.querySelector('textarea').value === 'Typed before', 'the words are gone');
         check(picturesIn(box).join() === 'before.png', picturesIn(box).join());
-        check(box.innerText.includes('Pictures go to co-authors with the paper.'), box.innerText);
+        check(
+          box.innerText.includes(
+            'Pictures go to co-authors with the paper, with the details a photo carries, such as where and when it was taken.',
+          ),
+          box.innerText,
+        );
       });
 
       scenario(

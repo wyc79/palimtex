@@ -102,7 +102,9 @@
         check(await pasteInto(field, [pictureFile('image.png')]), 'the paste was left to the page');
         check(picturesIn(popover).join() === 'Picture', picturesIn(popover).join());
         check(
-          popover.innerText.includes('Pictures go to co-authors with the paper.'),
+          popover.innerText.includes(
+            'Pictures go to co-authors with the paper, with the details a photo carries, such as where and when it was taken.',
+          ),
           'who gets it is not said',
         );
         check(posted('figure.dropImage').length === 0, 'it became a figure of the paper');

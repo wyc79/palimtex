@@ -35,8 +35,9 @@ const MAX_NAME_LENGTH = 120;
 /** What a file chooser offers. */
 export const PICTURE_TYPES = 'image/png,image/jpeg,image/gif,image/webp';
 
-/** Said where a person adds a picture. */
-export const PICTURES_GO_ALONG = 'Pictures go to co-authors with the paper.';
+/** Said where a person adds a picture. Nothing is taken out of one: without its notes a photo can lie on its side. */
+export const PICTURES_GO_ALONG =
+  'Pictures go to co-authors with the paper, with the details a photo carries, such as where and when it was taken.';
 
 /** The name of a picture's file, made of nothing but its content's hash and its kind. */
 export const pictureFileName = ({ sha256, kind }: Pick<CommentPicture, 'sha256' | 'kind'>) =>
