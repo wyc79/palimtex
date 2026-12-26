@@ -267,6 +267,7 @@ async function start(): Promise<void> {
       return view && file ? { file, view: view.label } : undefined;
     },
     showTerminal: () => side.select('terminal', true),
+    openSettings: () => void commands.run('palimtex.openSettings', 'agent'),
     changed: () => side.mark('agent', agent.unseen),
     error: (message) => notifications.error(message),
   });

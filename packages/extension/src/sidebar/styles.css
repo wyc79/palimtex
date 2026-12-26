@@ -691,19 +691,27 @@ body,
   color: var(--vscode-descriptionForeground, #9ca3af);
 }
 
-.ptx-sb-send-chat {
+/* Where it goes, by name, and in which session (KF D101, D128). */
+.ptx-sb-send-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+:is(.ptx-sb-send-chat, .ptx-sb-send-where) {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 16px;
 }
 
-.ptx-sb-send-chat label {
+:is(.ptx-sb-send-chat, .ptx-sb-send-where) label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.ptx-sb-send-chat input {
+:is(.ptx-sb-send-chat, .ptx-sb-send-where) input {
   margin: 0;
 }
 

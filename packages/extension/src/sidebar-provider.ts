@@ -29,7 +29,12 @@ import {
   startRound,
   verifyProject,
 } from '@palimtex/core';
-import { canSendToAgent, launchAgentForRequest, tellTakenBack, usualChat } from './agent-launch.js';
+import {
+  canSendToAgent,
+  launchAgentForRequest,
+  sendDestinations,
+  tellTakenBack,
+} from './agent-launch.js';
 import { type OriginalViews, acceptBeforeSending } from './send-accept.js';
 import { runBulkReview } from './bulk-review.js';
 import {
@@ -217,11 +222,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private sendPanelMessage(root: string, frontDocument?: string): SidebarHostToWebviewMessage {
-    const chat = usualChat(root);
     return {
       type: 'sidebar.sendPanel',
       ...(frontDocument ? { frontDocument } : {}),
-      ...(chat ? { chat } : {}),
+      destinations: sendDestinations(root),
     };
   }
 
@@ -780,7 +784,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         }
         case 'agent.send': {
           // Nobody there to take it: the person is told, and nothing else happens (KF D106).
-          if (!(await canSendToAgent(root))) {
+          if (!(await canSendToAgent(root, msg.to))) {
             this.done(webview, requestId, { kept: true });
             break;
           }
@@ -800,7 +804,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           const count = request.items.length + (request.checks?.length ?? 0);
-          await launchAgentForRequest(root, request.requestId, count, msg.chat);
+          await launchAgentForRequest(root, request.requestId, count, msg.chat, msg.to);
           break;
         }
         case 'agent.takeBack': {

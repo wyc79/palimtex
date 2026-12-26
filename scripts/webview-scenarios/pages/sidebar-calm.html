@@ -159,6 +159,11 @@
       };
       const snapshot = (over = {}) =>
         send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      // Where a send can go in the app, PalimTeX's own agent first (KF D128).
+      const inApp = (chat) => [
+        { id: 'app', name: 'PalimTeX’s agent', ...(chat ? { chat } : {}) },
+        { id: 'terminal', name: 'An agent in the Terminal (claude)' },
+      ];
       const started = posted('sidebar.ready');
       await snapshot();
       const body = document.querySelector('.ptx-sb-body');
@@ -2029,8 +2034,8 @@
             openComments: [item('C001')],
             unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
           });
-          const open = async (more) => {
-            window.postMessage({ type: 'sidebar.sendPanel', ...more }, '*');
+          const open = async ({ chat }) => {
+            window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp(chat) }, '*');
             await wait(50);
           };
           const chats = () => [...body.querySelectorAll('.ptx-sb-send-chat input')];
@@ -2074,6 +2079,58 @@
           await open({});
           check(chats().length === 0, 'a choice without a chat');
           check((await send()) === undefined, 'a chat was named');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D128 v12: the list says where it goes, by name, and lets the person choose the other one for that send',
+        async () => {
+          await snapshot({
+            openComments: [item('C001')],
+            unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
+          });
+          const open = async (destinations) => {
+            window.postMessage({ type: 'sidebar.sendPanel', destinations }, '*');
+            await wait(50);
+          };
+          const box = () => body.querySelector('.ptx-sb-send');
+          const where = () => [...box().querySelectorAll('.ptx-sb-send-where input')];
+          const goesTo = () =>
+            where()
+              .find((input) => input.checked)
+              ?.closest('label').innerText;
+          const chats = () => box().querySelectorAll('.ptx-sb-send-chat input').length;
+          await open(inApp('current'));
+          check(
+            /Goes to\s+PalimTeX’s agent\s+An agent in the Terminal \(claude\)/.test(
+              box().innerText,
+            ),
+            box().innerText,
+          );
+          check(goesTo() === 'PalimTeX’s agent' && chats() === 2, `${goesTo()}, ${chats()}`);
+          box().querySelector('textarea').value = 'Before Friday.';
+          box().querySelector('textarea').dispatchEvent(new Event('input'));
+          where()[1].closest('label').click();
+          await wait(20);
+          check(goesTo().startsWith('An agent in the Terminal'), goesTo());
+          // None is open there: there is only a new session, and so nothing to choose.
+          check(chats() === 0, 'a session to choose where there is none');
+          check(box().querySelector('textarea').value === 'Before Friday.', 'the note is lost');
+          clearPosted();
+          box().querySelector('.ptx-sb-send-go').click();
+          await wait(20);
+          const [sent] = posted('agent.send');
+          check(sent.to === 'terminal' && !('chat' in sent), JSON.stringify(sent));
+          await send({ type: 'sidebar.done', requestId: sent.requestId });
+          // For that send only: opened again, it goes where Settings say.
+          await open(inApp('current'));
+          check(goesTo() === 'PalimTeX’s agent', goesTo());
+          // With one place to go it is said, and nothing is to be chosen.
+          await open([{ id: 'terminal', name: 'An agent in the Terminal (codex)' }]);
+          check(where().length === 0, 'a choice of one');
+          check(/Goes to\s+An agent in the Terminal \(codex\)/.test(box().innerText), 'not said');
+          button(box(), 'Cancel').click();
           await snapshot();
         },
       );
@@ -2364,7 +2421,7 @@
             typed('REV-005', { state: 'toSend' }),
             typed('REV-006', { state: 'right' }),
           ]);
-          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
           await wait(50);
           const box = body.querySelector('.ptx-sb-send-checks');
           check(
@@ -2440,7 +2497,7 @@
               sections: [{ ids: ['C004', 'C005', 'REV-005', 'REV-006', 'REV-002'] }],
             },
           );
-          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
           await wait(50);
           check(
             groupHeads().join(' / ') === 'Your changes, to be checked All None / Comments All None',
@@ -2483,7 +2540,7 @@
 
       scenario('KF-D117 v2: a group of one has its heading, and no All or None', async () => {
         await withChanges([typed('REV-005', { state: 'toSend' })]);
-        window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+        window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
         await wait(50);
         check(
           groupHeads().join(' / ') === 'Your changes, to be checked / Comments',

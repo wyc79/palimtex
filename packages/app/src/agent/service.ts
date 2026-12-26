@@ -147,8 +147,11 @@ export class AgentService implements AgentCalls {
   private telling = false;
   private tellAgain = false;
   private disposed = false;
+  /** Where Send to Agent went when the settings were last looked at. */
+  private sendTo: AgentSettings['sendTo'];
 
   constructor(private readonly options: AgentServiceOptions) {
+    this.sendTo = options.readSettings().sendTo;
     this.store = new ConversationStore(options.dataDir, ({ id }) => this.firstWords(id));
     this.allowedRuns = new AllowedRuns(path.join(options.dataDir, 'allowed-runs.json'));
     this.shelf = new SkillShelf({
@@ -633,22 +636,34 @@ export class AgentService implements AgentCalls {
     this.tell();
   }
 
-  async setRounds(rounds: 'continue' | 'new'): Promise<void> {
-    await this.options.writeSetting('rounds', rounds);
-    this.tell();
-  }
-
   /** Where Send to Agent goes from now on; requests still waiting here go to the Terminal too. */
   async setSendTo(sendTo: 'chat' | 'terminal'): Promise<void> {
     await this.options.writeSetting('sendTo', sendTo);
+    this.sendTo = sendTo;
+    if (sendTo === 'terminal') await this.giveToTerminal();
+    this.tell();
+  }
+
+  /**
+   * The person's settings were changed, on the Settings page for one (KF-D128): the same as here
+   * when sends go to the Terminal from now on. A request sent to this agent on purpose while they
+   * go there stays when another setting changes.
+   */
+  async settingsChanged(): Promise<void> {
+    if (this.disposed) return;
+    const before = this.sendTo;
+    this.sendTo = this.options.readSettings().sendTo;
+    if (before !== 'terminal' && this.sendTo === 'terminal') await this.giveToTerminal();
+    this.tell();
+  }
+
+  private async giveToTerminal(): Promise<void> {
     const chats = [...this.chats.values()];
     const requests = chats.flatMap((chat) => chat.waiting.flatMap((entry) => entry.request ?? []));
-    if (sendTo === 'terminal' && requests.length > 0) {
-      for (const chat of chats) chat.waiting = chat.waiting.filter((entry) => !entry.request);
-      this.keepWaiting();
-      for (const request of requests) await this.options.sendToTerminal(this.root, request);
-    }
-    this.tell();
+    if (requests.length === 0) return;
+    for (const chat of chats) chat.waiting = chat.waiting.filter((entry) => !entry.request);
+    this.keepWaiting();
+    for (const request of requests) await this.options.sendToTerminal(this.root, request);
   }
 
   async showItem(id: string): Promise<boolean> {

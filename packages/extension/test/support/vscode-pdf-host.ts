@@ -71,6 +71,8 @@ export const vscodeState = {
   outputLines: [] as string[],
   /** Settings by key (`palimtex.` left out): `get` returns them, `inspect` reports them as set. */
   settings: {} as Record<string, unknown>,
+  /** Defaults the desktop app gives settings nobody set. */
+  settingDefaults: {} as Record<string, unknown>,
   warningAnswers: [] as Array<string | undefined>,
   /** Answers to information messages with buttons, in order (undefined: closed). */
   infoAnswers: [] as Array<string | undefined>,
@@ -115,6 +117,7 @@ export function resetVscodeState(): void {
   vscodeState.progress.length = 0;
   vscodeState.outputLines.length = 0;
   vscodeState.settings = {};
+  vscodeState.settingDefaults = {};
   vscodeState.warningAnswers.length = 0;
   vscodeState.infoAnswers.length = 0;
   vscodeState.shownDocuments.length = 0;
@@ -256,9 +259,15 @@ export const vscodeModule = (() => {
       onDidChangeConfiguration: () => disposable(),
       getConfiguration: () => ({
         get: <T>(key: string, fallback?: T) =>
-          key in vscodeState.settings ? (vscodeState.settings[key] as T) : fallback,
-        inspect: (key: string) =>
-          key in vscodeState.settings ? { globalValue: vscodeState.settings[key] } : undefined,
+          (key in vscodeState.settings
+            ? vscodeState.settings[key]
+            : (vscodeState.settingDefaults[key] ?? fallback)) as T,
+        inspect: (key: string) => {
+          const defaultValue = vscodeState.settingDefaults[key];
+          return key in vscodeState.settings || defaultValue !== undefined
+            ? { globalValue: vscodeState.settings[key], defaultValue }
+            : undefined;
+        },
         update: async () => undefined,
       }),
       onDidChangeTextDocument: (fn: (event: unknown) => void) => {

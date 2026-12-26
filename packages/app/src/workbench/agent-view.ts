@@ -61,6 +61,8 @@ export interface AgentViewDeps {
   /** What the person has in front of them. */
   shown(): AgentShown | undefined;
   showTerminal(): void;
+  /** Open Settings at its Agent section. */
+  openSettings(): void;
   /** Working or not, or something to look at. */
   changed(): void;
   error(message: string): void;
@@ -180,6 +182,7 @@ export class AgentView implements SidePage {
     this.sessions = new SessionsPage({
       call: deps.call,
       open: (id) => this.openSession(id),
+      openSettings: deps.openSettings,
       error: (error) => deps.error(errorText(error)),
     });
     this.accounts = new AccountsPage({

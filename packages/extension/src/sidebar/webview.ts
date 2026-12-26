@@ -33,6 +33,7 @@ import {
 } from './calm-view.js';
 import type {
   BulkReviewAction,
+  SendDestination,
   SidebarCardRef,
   SidebarCommentItem,
   SidebarCommentSurface,
@@ -2254,6 +2255,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             ...(checks.length > 0 ? { checks } : {}),
             ...(note ? { note } : {}),
             ...(panel.scope ? { document: panel.scope } : {}),
+            // Where the list said it goes, though Settings may have changed since.
+            ...(panel.to ? { to: panel.to } : {}),
             ...(panel.chat ? { chat: panel.chat } : {}),
           }),
           button,
@@ -3020,12 +3023,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       body.querySelector('.ptx-sb-refused')?.scrollIntoView({ block: 'nearest' });
     } else if (msg.type === 'sidebar.sendPanel') {
       activeTab = 'open';
+      // Which session is the app's to choose (KF D101).
+      const destinations = msg.destinations.map(({ chat, ...to }): SendDestination =>
+        calm && chat ? { ...to, chat } : to,
+      );
+      const [usual] = destinations;
       sendPanel = {
         scope: '',
         ...(msg.frontDocument ? { frontDocument: msg.frontDocument } : {}),
         unticked: new Set(),
         note: sendPanel?.note ?? '',
-        ...(calm && msg.chat ? { chat: msg.chat } : {}),
+        destinations,
+        ...(usual ? { to: usual.id } : {}),
+        ...(usual?.chat ? { chat: usual.chat } : {}),
         ...(calm ? { checks: true as const } : {}),
       };
       render();

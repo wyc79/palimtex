@@ -55,6 +55,7 @@ import {
   helperName,
   lookedLine,
   modelsLabel,
+  sendsTo,
   sessionLine,
   workingLine,
   type AgentAsk,
@@ -532,6 +533,14 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
     ]);
     // One button less to think about when everything runs.
     expect(labels(askAgainChoices({ everything: true, runs }))).toEqual(['Ask before every run']);
+  });
+
+  it('KF-D128 v11: the Sessions page says where Send to Agent goes, by name; it is chosen in Settings', () => {
+    expect(sendsTo(state({}))).toBe('Goes to PalimTeX’s agent, in the session you have open.');
+    expect(sendsTo(state({ rounds: 'new' }))).toBe(
+      'Goes to PalimTeX’s agent, in a new session each time.',
+    );
+    expect(sendsTo(state({ sendTo: 'terminal' }))).toBe('Goes to an agent in the Terminal.');
   });
 
   it('KF-D67 v10: a session says when it is from and what it is doing; one that ends is noticed', () => {

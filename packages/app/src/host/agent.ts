@@ -148,6 +148,12 @@ export function setUpAgent(
     log: hostLog,
   });
 
+  // The Settings page's Agent section, or the person's settings file.
+  s.configuration.onDidChange.event((event) => {
+    if ([SETTINGS.sendTo, SETTINGS.rounds].some((key) => event.affectsConfiguration(key))) {
+      void service.settingsChanged();
+    }
+  });
   workbench.handle(HostMethods.agentCall, (p: { call: keyof AgentCalls; args: unknown[] }) => {
     if (!AGENT_CALLS.includes(p.call)) throw new Error(`The agent has no ${String(p.call)}.`);
     return (service[p.call] as (...args: unknown[]) => unknown).apply(service, p.args);

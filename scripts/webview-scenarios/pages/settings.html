@@ -119,6 +119,15 @@
           allowShellEscape: false,
           historyMode: 'per-user',
         },
+        agent: {
+          launch: 'app',
+          choices: [
+            { id: 'app', name: 'PalimTeX’s agent' },
+            { id: 'terminal', name: 'An agent in the Terminal' },
+          ],
+          command: 'claude',
+          newSession: false,
+        },
       });
       const show = (state) =>
         window.dispatchEvent(
@@ -233,7 +242,7 @@
           const name = user.querySelector('input[type="text"]');
           check(name.placeholder === 'reviewer', name.placeholder);
           change(name, '  Reviewer A  ');
-          const refresh = [...app.querySelectorAll('input[type="checkbox"]')][0];
+          const refresh = [...user.querySelectorAll('input[type="checkbox"]')][0];
           refresh.checked = false;
           refresh.dispatchEvent(new Event('change'));
           const sent = posted('settings.personal')
@@ -465,6 +474,54 @@
           check(posted('settings.openTexDownload').length === 1, 'download not asked for');
         },
       );
+
+      scenario(
+        'KF-D128 v13: the Agent section: where Send to Agent goes, the command that starts it in the Terminal, a new session with each send',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const section = document.getElementById('ptx-agent');
+          check(section?.querySelector('h2').textContent === 'Agent', 'no Agent section');
+          const goes = section.querySelector('select');
+          check(
+            [...goes.options].map((o) => o.textContent).join('|') ===
+              'PalimTeX’s agent|An agent in the Terminal',
+            goes.innerText,
+          );
+          check(goes.selectedOptions[0].value === 'app', goes.value);
+          change(goes, 'terminal');
+          const command = section.querySelector('input[type="text"]');
+          check(command.value === 'claude', command.value);
+          change(command, ' codex ');
+          const fresh = section.querySelector('input[type="checkbox"]');
+          check(!fresh.checked, 'a new session each time is on');
+          fresh.click();
+          check(
+            posted('settings.personal')
+              .map(({ key, value }) => `${key}=${value}`)
+              .join() === 'agentLaunch=terminal,agentCommand=codex,app.agentRounds=new',
+            JSON.stringify(posted('settings.personal')),
+          );
+          // VS Code has no session of its own to go on with: that is not asked.
+          const { newSession, ...inVsCode } = baseState().agent;
+          show({ ...baseState(), agent: inVsCode });
+          check(
+            !document.querySelector('#ptx-agent input[type="checkbox"]'),
+            'asked in VS Code too',
+          );
+        },
+      );
+
+      scenario('KF-D128 v14: pointed to from the Agent tab, the section comes into view', () => {
+        show(baseState());
+        window.scrollTo(0, 0);
+        const top = () => document.getElementById('ptx-agent').getBoundingClientRect().top;
+        check(top() > window.innerHeight, `it was in view already: ${top()}`);
+        window.dispatchEvent(
+          new MessageEvent('message', { data: { type: 'settings.goTo', section: 'agent' } }),
+        );
+        check(top() < window.innerHeight / 2, `not in view: ${top()}`);
+      });
 
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {

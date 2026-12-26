@@ -180,6 +180,10 @@
       const entriesOf = (id) =>
         [...cardOf(id).querySelectorAll('.ptx-sb-thread-entry')].map((e) => e.dataset.entryId);
       const sendBox = () => body.querySelector('.ptx-sb-send');
+      const destinations = [
+        { id: 'claudeCode', name: 'Claude Code, in a new chat' },
+        { id: 'terminal', name: 'An agent in the Terminal (claude)', chat: 'current' },
+      ];
       const ticks = () =>
         [...sendBox().querySelectorAll('input[type=checkbox]')].map((c) => [
           c.dataset.key,
@@ -329,7 +333,7 @@
           clearPosted();
           button(document, 'Send to Agent…').click();
           check(posted('agent.openSend').length === 1, 'not asked');
-          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: SUPP }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: SUPP, destinations }, '*');
           await wait(30);
           check(sendBox(), 'no list');
           const scope = sendBox().querySelector('.ptx-sb-send-scope');
@@ -402,7 +406,7 @@
         'D31 v8: narrowed to one document, only its items are listed and sent with it; a refused send keeps the list and note',
         async () => {
           clearPosted();
-          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN, destinations }, '*');
           await wait(30);
           const scope = sendBox().querySelector('.ptx-sb-send-scope');
           scope.value = MAIN;
@@ -432,7 +436,7 @@
         'D45: cancelled at the question whether to accept first, the list stays open with its note, and sends again',
         async () => {
           clearPosted();
-          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN, destinations }, '*');
           await wait(30);
           const note = sendBox().querySelector('textarea');
           note.value = 'Second round.';

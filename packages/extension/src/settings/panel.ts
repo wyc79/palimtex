@@ -28,6 +28,7 @@ import {
   updatePdfArchiveSettings,
   updateProjectRoot,
 } from '@palimtex/core';
+import { agentSettings } from '../agent-launch.js';
 import {
   ARCHIVE_VSCODE_KEYS,
   type ArchiveVsCodeRule,
@@ -48,6 +49,7 @@ import type {
   PersonalSettingKey,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsSection,
   SettingsState,
   SettingsWebviewToHostMessage,
 } from './protocol.js';
@@ -66,6 +68,7 @@ export interface SettingsPanelDeps {
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
   pdfOpenMode: ['builtin', 'external'],
   historyMode: ['per-user', 'single'],
+  'app.agentRounds': ['continue', 'new'],
 };
 
 /** The desktop app's answer to whether TeX is missing (KF D119); VS Code has no such command. */
@@ -85,6 +88,8 @@ async function texMissingInApp(): Promise<SettingsState['tex']> {
 }
 
 const openPanels = new Map<string, vscode.WebviewPanel>();
+/** Brings a section of an open Settings page into view. */
+const goTos = new Map<string, (section: SettingsSection) => void>();
 /** Shows an open Settings page's state again (e.g. a checkpoint's PDF was built meanwhile). */
 const refreshers = new Map<string, () => void>();
 /** Counts an open Settings page's stored PDFs again, if the person asked for them on it. */
@@ -176,6 +181,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       allowShellEscape: cfg.get<boolean>('allowShellEscape', false),
       historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },
+    agent: agentSettings(),
   };
 }
 
@@ -224,12 +230,17 @@ async function followExplicitArchiveSetting(key: ArchiveSettingKey, value: unkno
  * PalimTeX: Settings. One page for the project's settings (its documents, render folder, PDF
  * archive, text versions with its checkpoints and submission profiles, saved in
  * palimtex/config.json and the event log)
- * and your own VS Code settings. Changes save at once.
+ * and your own VS Code settings. Changes save at once. `section`: the one to bring into view.
  */
-export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps): void {
+export function openSettingsPanel(
+  projectRoot: string,
+  deps: SettingsPanelDeps,
+  section?: SettingsSection,
+): void {
   const existing = openPanels.get(projectRoot);
   if (existing) {
     existing.reveal();
+    if (section) goTos.get(projectRoot)?.(section);
     return;
   }
   const panel = vscode.window.createWebviewPanel(
@@ -250,6 +261,9 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   let tex: SettingsState['tex'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
+  /** Asked for before the page had anything to show. */
+  let goTo = section;
+  goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
 
   // What the archive holds is counted only when the person asks (KF D124), and again after a
   // change to it or to what is kept; nothing stored is looked at before.
@@ -478,7 +492,10 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         return;
       }
       case 'settings.personal': {
-        const allowed = PERSONAL_CHOICES[msg.key];
+        const allowed =
+          msg.key === 'agentLaunch'
+            ? agentSettings().choices.map(({ id }) => id)
+            : PERSONAL_CHOICES[msg.key];
         const isFlag = msg.key === 'autoRefreshProposedPdf' || msg.key === 'allowShellEscape';
         if (isFlag ? typeof msg.value !== 'boolean' : typeof msg.value !== 'string') {
           throw new Error(`Invalid value for ${msg.key}.`);
@@ -515,6 +532,10 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
       error = errorMessage(err);
     }
     await show();
+    if (msg.type === 'settings.ready' && goTo) {
+      await send({ type: 'settings.goTo', section: goTo });
+      goTo = undefined;
+    }
   });
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('palimtex')) void show();
@@ -537,6 +558,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     closed = true;
     counting?.abort();
     openPanels.delete(projectRoot);
+    goTos.delete(projectRoot);
     refreshers.delete(projectRoot);
     recounters.delete(projectRoot);
     configSub.dispose();

@@ -10,6 +10,7 @@ import type {
   VerifyReport,
 } from '@palimtex/core';
 import type { CommentDraft, LitPlace } from '@palimtex/webview-doc';
+import type { AgentLaunchMode } from '../agent-launch.js';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
@@ -365,8 +366,16 @@ export type SidebarHostToWebviewMessage =
    * Open Send to Agent's list (the command, a view's title bar, the sidebar's button): the whole
    * project, with the document in front first among the documents it can be narrowed to.
    */
-  /** `chat`: where Send would go, when the person can choose (KF D101). */
-  | { type: 'sidebar.sendPanel'; frontDocument?: string; chat?: 'current' | 'new' };
+  | { type: 'sidebar.sendPanel'; frontDocument?: string; destinations: SendDestination[] };
+
+/** Where a send can go (KF D128): the usual one, as Settings have it, is the first of the list. */
+export interface SendDestination {
+  id: AgentLaunchMode;
+  /** As the person reads it: `PalimTeX’s agent`. */
+  name: string;
+  /** The session it would go to there, when the person can choose one (KF D101). */
+  chat?: 'current' | 'new';
+}
 
 /** Card actions also taken by a reader-mode PDF's notes: `pdfNote` sends them to that PDF. */
 type NoteScope = { pdfNote?: boolean };
@@ -506,6 +515,8 @@ export type SidebarWebviewToHostMessage =
       note?: string;
       document?: string;
       resolve?: true;
+      /** Where it goes, for this send alone (KF D128); where Settings say without it. */
+      to?: AgentLaunchMode;
       chat?: 'current' | 'new';
     } & RequestScope)
   /**

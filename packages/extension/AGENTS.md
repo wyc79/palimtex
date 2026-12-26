@@ -18,7 +18,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 
 ## Contributions
 - palimtex.findInView: Find in View (Document View right-click menu)
-- palimtex.openSettings: open the Settings page (gear on the sidebar title, after Send to Agent… and Review Threads)
+- palimtex.openSettings: open the Settings page (gear on the sidebar title, after Send to Agent… and Review Threads; at its Agent section with `agent` as its argument, D128)
 - palimtex.openSettingsHere: PalimTeX Settings… in both views' right-click menus (not in the palette)
 - palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
 - palimtex.showTodos: show the sidebar's To-dos filter
@@ -45,7 +45,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
-- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded)
+- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded); in the desktop app its own agent (`app`, its default); chosen in the Settings page's Agent section (D128)
 - palimtex.allowShellEscape, palimtex.engine (settings): allow shell-escape flags from LaTeX Workshop recipes (default off); the engine of every build: auto (default: the document, then the recipe, decides; KF D15), pdflatex, xelatex or lualatex
 
 ## Depends on / used by

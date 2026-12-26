@@ -1,5 +1,6 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
 import type { SubmissionProfile } from '@palimtex/core';
+import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
 
@@ -89,6 +90,16 @@ export interface SettingsState {
     /** History storage for projects set up from now on. */
     historyMode: 'per-user' | 'single';
   };
+  /** Where Send to Agent goes, for the person on this computer (KF D128). */
+  agent: {
+    launch: AgentLaunchMode;
+    /** Where it can go here, by name. */
+    choices: Array<{ id: AgentLaunchMode; name: string }>;
+    /** What starts the agent in the Terminal. */
+    command: string;
+    /** Each send starts a new session; asked only in the desktop app, which has one to go on with. */
+    newSession?: boolean;
+  };
   /**
    * TeX is not installed, so PDFs cannot be rendered: what to install and where to get it. Only
    * the desktop app says (KF D119); VS Code's page never has it.
@@ -103,13 +114,24 @@ export interface SettingsState {
 export type SettingsHostToWebviewMessage =
   | { type: 'settings.state'; state: SettingsState }
   /** What was counted so far; everything else on the page stays as it is. */
-  | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts };
+  | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts }
+  /** Bring a section into view: the Agent tab points to its own. */
+  | { type: 'settings.goTo'; section: SettingsSection };
+
+export type SettingsSection = 'agent';
 
 export type ArchiveSettingKey =
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';
 export type CheckpointSettingKey = 'automaticAfterDays' | 'automaticKept';
 export type PersonalSettingKey =
-  'authorName' | 'pdfOpenMode' | 'autoRefreshProposedPdf' | 'allowShellEscape' | 'historyMode';
+  | 'authorName'
+  | 'pdfOpenMode'
+  | 'autoRefreshProposedPdf'
+  | 'allowShellEscape'
+  | 'historyMode'
+  | 'agentLaunch'
+  | 'agentCommand'
+  | 'app.agentRounds';
 
 export type SettingsWebviewToHostMessage =
   | { type: 'settings.ready' }
