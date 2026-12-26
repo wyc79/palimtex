@@ -16,6 +16,10 @@ export interface FindTarget {
   step(backwards: boolean): void;
   /** `givesBack`: the keys go back to where they were in it. */
   stop(givesBack: boolean): void;
+  /** What else can be done with what is found there, after the box's own buttons. */
+  readonly more?: readonly HTMLElement[];
+  /** A key pressed anywhere in the box that is for the part; whether it was. */
+  takes?(event: KeyboardEvent): boolean;
 }
 
 /** How a part is looked through: `tell` hears what was found, also when the part changes. */
@@ -44,7 +48,6 @@ export class FindBar {
       placeholder: 'Find',
       'aria-label': 'Find',
       spellcheck: false,
-      onkeydown: (event: KeyboardEvent) => this.onKey(event),
       oninput: (event: Event) => {
         if (!(event as InputEvent).isComposing) this.look(true);
       },
@@ -58,14 +61,17 @@ export class FindBar {
       {
         class: 'find-bar',
         role: 'search',
-        // Its buttons leave the cursor in the box.
-        onmousedown: (event: Event) => event.target !== this.input && event.preventDefault(),
+        onkeydown: (event: KeyboardEvent) => this.onKey(event),
       },
       this.input,
       this.status,
       h(
         'div',
-        { class: 'find-buttons' },
+        {
+          class: 'find-buttons',
+          // They leave the cursor in the box.
+          onmousedown: (event: Event) => event.preventDefault(),
+        },
         button('arrowUp', `Previous match (${label('shift+enter')})`, () => this.step(true)),
         button('arrowDown', `Next match (${label('enter')})`, () => this.step(false)),
         button('close', `Close (${label('escape')})`, () => this.close()),
@@ -93,6 +99,7 @@ export class FindBar {
         if (this.open_?.target === target) this.say(found);
       });
       this.open_ = { place, target };
+      this.element.append(...(target.more ?? []));
       place.before.before(this.element);
     }
     const { target } = this.open_!;
@@ -125,6 +132,7 @@ export class FindBar {
     const { place, target } = this.open_;
     this.open_ = undefined;
     this.element.remove();
+    for (const part of target.more ?? []) part.remove();
     this.status.textContent = '';
     target.stop(giveBack);
     if (giveBack) place.giveBack();
@@ -141,9 +149,9 @@ export class FindBar {
   private onKey(event: KeyboardEvent): void {
     // Enter and Escape end a word an input method is composing.
     if (event.isComposing) return;
-    if (event.key === 'Enter') this.step(event.shiftKey);
-    else if (event.key === 'Escape') this.close();
-    else return;
+    if (event.key === 'Escape') this.close();
+    else if (event.key === 'Enter' && event.target === this.input) this.step(event.shiftKey);
+    else if (!this.open_?.target.takes?.(event)) return;
     event.preventDefault();
     event.stopPropagation();
   }

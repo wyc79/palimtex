@@ -2658,6 +2658,37 @@ textarea.field {
   gap: 4px;
 }
 
+/* In Source and a note, what an editor of text has besides: options, and Replace in a line below. */
+.find-bar:has(.find-more) .find-input {
+  flex: 0 1 280px;
+}
+
+.find-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.find-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.find-option input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.find-more {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 /* What it found: every place, and the one shown. The views' pages have the same (theme.css). */
 ::highlight(found),
 .text-editor .cm-editor .cm-searchMatch {

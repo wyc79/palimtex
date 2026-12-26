@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { EditorState } from '@codemirror/state';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
@@ -18,6 +19,7 @@ import {
   type Piece,
 } from '../src/shared/find-words.js';
 import { editorKeys } from '../src/workbench/editor-keys.js';
+import { sourceQuery, type SourceFindOptions } from '../src/workbench/find-in-source.js';
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
 const has = (text: string, words: string, brokenLines = false) =>
@@ -127,6 +129,47 @@ describe('the box', () => {
     const keys = editorKeys(() => undefined).map(({ key, mac }) => mac ?? key);
     for (const key of ['Mod-f', 'Mod-g', 'F3']) expect(keys).not.toContain(key);
     expect(keys).toContain('Mod-d');
+  });
+});
+
+describe('in Source', () => {
+  const PLAIN: SourceFindOptions = {
+    matchCase: false,
+    regexp: false,
+    wholeWords: false,
+    replace: '',
+  };
+  const found = (text: string, words: string, options: Partial<SourceFindOptions> = {}) => {
+    const state = EditorState.create({ doc: text });
+    const cursor = sourceQuery(words, { ...PLAIN, ...options }).getCursor(state);
+    const all: string[] = [];
+    for (let next = cursor.next(); !next.done; next = cursor.next())
+      all.push(state.sliceDoc(next.value.from, next.value.to));
+    return all;
+  };
+
+  it('words are as typed: LaTeX is no code to be read, and one sign is not another', () => {
+    expect(found('\\textbf{a} \\newline $x^2$', '\\textbf')).toEqual(['\\textbf']);
+    expect(found('\\textbf{a} \\newline $x^2$', '\\newline')).toEqual(['\\newline']);
+    expect(found('a $x^2$ b', '$x^2$')).toEqual(['$x^2$']);
+    expect(found("l’état, l'etat", "l'etat")).toEqual(["l'etat"]);
+    expect(found('1990–2000, 1990-2000', '1990-2000')).toEqual(['1990-2000']);
+  });
+
+  it('a space between words is also a line’s end; other spaces are what they are', () => {
+    expect(found('the second\n  layout', 'second layout')).toEqual(['second\n  layout']);
+    expect(found('the second\n\nlayout', 'second layout')).toEqual([]);
+    expect(found('one  two three', '  ')).toEqual(['  ']);
+  });
+
+  it('match case, whole words and a regular expression do what they say', () => {
+    const text = 'The other lathe, the rest';
+    expect(found(text, 'the')).toHaveLength(4);
+    expect(found(text, 'the', { matchCase: true })).toHaveLength(3);
+    expect(found(text, 'the', { wholeWords: true })).toEqual(['The', 'the']);
+    expect(found(text, 'l.t', { regexp: true })).toEqual(['lat']);
+    expect(found(text, 'l.t')).toEqual([]);
+    expect(sourceQuery('(', { ...PLAIN, regexp: true }).valid).toBe(false);
   });
 });
 

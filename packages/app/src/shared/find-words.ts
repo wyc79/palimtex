@@ -8,6 +8,8 @@
 export interface Found {
   count: number;
   at?: number;
+  /** Said in place of the count. */
+  says?: string;
 }
 
 /** No more places than this are marked and counted. */
@@ -53,6 +55,15 @@ export function wordsPattern(words: string, brokenLines = false): RegExp | undef
   });
   return new RegExp(source, 'giu');
 }
+
+/**
+ * The same for a text that is written, where they are also replaced: just as typed, but for
+ * capitals. A space between two words can be the end of a line.
+ */
+export const typedPattern = (words: string): string =>
+  words
+    .replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')
+    .replace(/(?<=\S) (?=\S)/g, '(?: |[ \\t]*\\n[ \\t]*)');
 
 /** Whether a text has the words in it. */
 export const hasWords = (text: string, pattern: RegExp): boolean => text.search(pattern) >= 0;
@@ -120,8 +131,9 @@ export function placesOf(
 }
 
 /** What the box says of what was found; nothing while nothing is looked for. */
-export function foundWords(words: string, { count, at }: Found): string {
-  if (!words.trim()) return '';
+export function foundWords(words: string, { count, at, says }: Found): string {
+  if (says) return says;
+  if (!words.trim() && count === 0) return '';
   if (count === 0) return 'No matches';
   const all = `${count.toLocaleString('en-US')}${count >= MOST_FOUND ? ' or more' : ''}`;
   if (at !== undefined) return `${at.toLocaleString('en-US')} of ${all}`;
@@ -133,6 +145,6 @@ const LONGEST = 200;
 
 /** Words chosen in a part as they go into the box: in one line; none when it is a whole passage. */
 export function wordsToFind(chosen: string): string {
-  const words = chosen.replace(/\s+/g, ' ').trim();
+  const words = chosen.replace(/\s*\n\s*/g, ' ').trim();
   return words.length > LONGEST ? '' : words;
 }

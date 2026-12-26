@@ -16,7 +16,7 @@ Detailed setup, workflow, and development reference moved out of the main [READM
   - **History:** Accepted and rejected changes grouped by day, with **Revert** or **Bring back**.
   - **Terminal (`Cmd+J`):** Integrated shell for Claude Code, Codex, Gemini CLI, or other tools. The bundled `palimtex` CLI is placed first on its `PATH`.
   - **Output:** Opens on demand for logs.
-- **Find (`Cmd+F`):** Looks through the part of the window you clicked last: the view in the middle, the list on the left, or the tab on the right. The line under a part's header shows which one has the keys. `Enter` and `Shift+Enter` (or `Cmd+G` and `Cmd+Shift+G`) go to the next and the previous match, `Esc` closes the box. In lists and comments, folded parts open while they hold a match.
+- **Find (`Cmd+F`):** Looks through the part of the window you clicked last: the view in the middle, the list on the left, or the tab on the right. The line under a part's header shows which one has the keys. `Enter` and `Shift+Enter` (or `Cmd+G` and `Cmd+Shift+G`) go to the next and the previous match, `Esc` closes the box. In lists and comments, folded parts open while they hold a match. In Source and notes the box also has **Match case**, **Regexp**, **Whole words**, **Replace** and **Replace all**.
 - **Top bar above the document:** **Send to Agent** (shows the count of waiting comments and your own changes; lists **Your changes** first) and **Settings** (`Cmd+,`).
 
 ---

@@ -23,7 +23,10 @@
         const walk = page.document.createTreeWalker(page.document.querySelector(root), 4);
         const nodes = [];
         while (walk.nextNode()) nodes.push(walk.currentNode);
-        const from = nodes.map((node) => node.data).join('').indexOf(words);
+        const from = nodes
+          .map((node) => node.data)
+          .join('')
+          .indexOf(words);
         if (from < 0) throw new Error(`"${words}" is not in ${root}`);
         const range = page.document.createRange();
         let at = 0;
@@ -226,6 +229,122 @@
           hasKeys: () => document.activeElement === text(),
         });
         check(written().length === 0, `written: ${JSON.stringify(written())}`);
+      });
+
+      // Source as code editors have it, and as it was in 0.1.
+      const inBar = (label) =>
+        [...document.querySelectorAll('.find-bar button, .find-option')].find(
+          (el) => el.textContent === label,
+        );
+      // All of it: the page holds only the lines in sight (`EditorView.findFromDOM`).
+      const source = () => text().cmTile.root.view.state.doc.toString().split('\n');
+      const first = () => source().find((line) => line.startsWith('Each'));
+      const isUnsaved = () => document.querySelector('.view-label .unsaved-dot').checkVisibility();
+      /** Click at the start of the text, wherever it is scrolled to. */
+      const clickAtStart = async () => {
+        document.querySelector('.view-pane.active .cm-scroller').scrollTop = 0;
+        const isThere = () => text().textContent.includes('Each');
+        await until(isThere, 'the start is not in sight');
+        const start = rangeOf(window, '.view-pane.active .cm-content', 'Each');
+        await clickOn(start, { x: 1, y: 5 });
+      };
+      const lookFor = async (words) => {
+        await clickOn(document.querySelector('.find-bar .find-input'));
+        await pressKey('a', { mod: true });
+        await typeWords(words);
+      };
+      const replaceWith = async (words) => {
+        await clickOn(document.querySelector('.find-replace'));
+        await pressKey('a', { mod: true });
+        await typeWords(words);
+      };
+      const FIRST =
+        'Each station was timed over one week, and the quick layout shortened the slowest station.';
+
+      scenario('⌘F v22: in Source, Replace and Replace all, each taken back by ⌘Z', async () => {
+        await view('Source');
+        await until(() => text(), 'no Source');
+        await until(() => first() === FIRST, `not as it was: ${source().slice(0, 4).join(' | ')}`);
+        check(!isUnsaved(), 'unsaved before anything was replaced');
+        await clickAtStart();
+        await press('f', { mod: true });
+        await lookFor('station');
+        await until(() => findBox().says === '1 of 3', 'not found');
+        await replaceWith('stop $1');
+        check(first() === FIRST, 'replaced while one types what with');
+        await pressKey('Enter');
+        await until(() => first() === FIRST.replace('station', 'stop $1'), `Enter: ${first()}`);
+        await until(() => findBox().says === '1 of 2', 'it does not go on to the next');
+        await until(isUnsaved, 'the file is not marked unsaved');
+        await clickOn(inBar('Replace'));
+        await until(() => first() === FIRST.replaceAll('station', 'stop $1'), first());
+        await pressKey('z', { mod: true });
+        await until(() => first() === FIRST.replace('station', 'stop $1'), `⌘Z: ${first()}`);
+        await pressKey('z', { mod: true });
+        await until(() => first() === FIRST, `⌘Z again: ${first()}`);
+        await pressKey('z', { mod: true, shift: true });
+        await until(() => first() === FIRST.replace('station', 'stop $1'), `⇧⌘Z: ${first()}`);
+        await pressKey('z', { mod: true });
+        await clickOn(inBar('Replace all'));
+        await until(() => findBox().says === '3 replaced', 'it does not say how many');
+        check(first() === FIRST.replaceAll('station', 'stop $1'), `Replace all: ${first()}`);
+        await pressKey('z', { mod: true });
+        await until(() => first() === FIRST, `⌘Z after Replace all: ${first()}`);
+        await until(() => findBox().says === '1 of 3', 'they are not all found again');
+        // Back in the text, ⌘Z and ⌘Y are for the same.
+        await escape();
+        check(document.activeElement === text(), 'the keys are not in the text');
+        await pressKey('y', { mod: true });
+        await until(() => first() === FIRST.replaceAll('station', 'stop $1'), `⌘Y: ${first()}`);
+        await pressKey('z', { mod: true });
+        await until(() => first() === FIRST, `⌘Z in the text: ${first()}`);
+      });
+
+      scenario('⌘F v23: in Source, match case, regexp and whole words', async () => {
+        await clickAtStart();
+        await press('f', { mod: true });
+        const count = () => findBox().says.replace(/^\d+ of /, '');
+        const says = (words) => until(() => count() === words, `should say ${words}`);
+        await lookFor('the');
+        await says('4');
+        await clickOn(inBar('Match case'));
+        await says('3');
+        await clickOn(inBar('Match case'));
+        await says('4');
+        await lookFor('lay');
+        await says('1');
+        await clickOn(inBar('Whole words'));
+        await says('No matches');
+        await clickOn(inBar('Whole words'));
+        await lookFor('paragraph (1\\d)');
+        await says('No matches');
+        await clickOn(inBar('Regexp'));
+        await says('10');
+        await replaceWith('\\textbf{$1}');
+        await clickOn(inBar('Replace all'));
+        await until(() => findBox().says === '10 replaced', 'not replaced');
+        const line = source().find((l) => l.includes('{12}'));
+        check(line === 'Filler \\textbf{12} about assembly.', `put in: ${line}`);
+        await pressKey('z', { mod: true });
+        await says('10');
+        await lookFor('(');
+        await says('Not a valid regexp');
+        await clickOn(inBar('Regexp'));
+        await says('No matches');
+        await escape();
+        // Its marks are the text's own, not a second box's.
+        check(!document.querySelector('.cm-search')?.checkVisibility(), 'a second box');
+      });
+
+      scenario('⌘F v24: Replace is only where a text is written', async () => {
+        await view('Document');
+        const shown = () => doc.frameElement.closest('.webview-host:not(.hidden)');
+        await until(shown, 'no Document View');
+        await clickInPaper();
+        await press('f', { mod: true });
+        await until(() => findBox().hasCursor, 'no box');
+        check(!inBar('Replace') && !inBar('Regexp'), 'Replace is offered in Document View');
+        await escape();
       });
 
       finish();

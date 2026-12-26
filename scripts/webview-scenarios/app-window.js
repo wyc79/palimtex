@@ -153,6 +153,7 @@ function hostOn(port) {
       versions[key] = version + updates.length;
       window.__asked.push(['typed in', key]);
       tell('doc.updates', { uri: file, version, updates, edits: [], saved: false });
+      tell('doc.dirty', { uri: file, dirty: true });
       return true;
     },
     'agent.call': ({ call }) => (call === 'state' ? given.agent : undefined),
