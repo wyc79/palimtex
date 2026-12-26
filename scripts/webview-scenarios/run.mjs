@@ -280,6 +280,11 @@ async function main() {
       });
     await send('Runtime.enable');
     await send('Page.enable');
+    // The app's window asks before it closes with unsaved text: going to the next page is meant.
+    ws.addEventListener('message', (event) => {
+      if (JSON.parse(event.data).method === 'Page.javascriptDialogOpening')
+        void send('Page.handleJavaScriptDialog', { accept: true });
+    });
     // A page presses real keys and composes words through here (scenario-kit.js, `devtools`).
     await send('Runtime.addBinding', { name: '__devtools' });
     ws.addEventListener('message', async (event) => {
