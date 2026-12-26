@@ -1171,6 +1171,9 @@ describe('the extension on the app layer', () => {
 
     /** A paper in Document View with something typed in Editing and not saved. */
     async function typedIn(name: string, ...typed: [string, string][]) {
+      if (name.includes('elsewhere')) {
+        await (await editingView(`other-${name}`, START)).edit(START, ...typed.splice(0));
+      }
       const view = await editingView(name, START);
       const shown = typed.length > 0 ? await view.edit(START, ...typed) : START;
       const posts = (type: string) =>
@@ -1228,7 +1231,9 @@ describe('the extension on the app layer', () => {
       };
     }
 
-    const PLACES: [name: string, typed: [string, string], words: string][] = [
+    /** What is typed where, and the words chosen; `elsewhere`: in another file of the paper. */
+    const PLACES: [where: string, typed: [string, string], words: string][] = [
+      ['elsewhere', ['The', 'Of all, the'], 'timer'],
       ['before', ['slow', 'extraordinarily slow'], 'timer'],
       ['after', ['Nobody', 'Nobody at all'], 'timer'],
       ['beside', ['cold', 'very cold'], 'cold'],
@@ -1276,12 +1281,13 @@ describe('the extension on the app layer', () => {
       await services.documents.revert(doc);
     }, 60_000);
 
-    it('KF-D135 v7: selected before the last letters typed were in the file, it is still on its words', async () => {
+    it('KF-D135 v7: selected before the last letters typed were in the text, it is still on its words', async () => {
       const name = 'late.tex';
-      const { send, doc, shown, comment, shownOn } = await typedIn(name);
-      const op = makeOp(shown, name, 4, 4, 'very, very ', 'insert');
+      const { send, doc, shown, comment, shownOn } = await typedIn(name, ['slow', 'very slow']);
+      const op = makeOp(shown, name, 4, 4, 'other ', 'insert');
       send({ type: 'edit.applyOps', ops: [op], editId: 2 });
       const { id } = await comment(last(shown, 'timer'), 'timer');
+      expect(doc.getText()).toBe(applyOps(shown, [op]));
       expect(await shownOn(id!)).toEqual([last(doc.getText(), 'timer'), 'timer']);
       await services.documents.revert(doc);
     }, 60_000);
@@ -1465,6 +1471,8 @@ describe('the extension on the app layer', () => {
     }, 60_000);
 
     it('KF-D135 v11: Ask names the line the words are on, whatever was typed since they were selected', async () => {
+      const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent-late') });
+      const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
       const name = 'asked-late.tex';
       const { send, shown, doc } = await typedIn(name);
       const attached = () =>
@@ -1472,7 +1480,7 @@ describe('the extension on the app layer', () => {
           .filter((n) => n.params.id === 'palimtex.app.attachPassage')
           .map((n) => (n.params.args as [AgentPassage])[0]);
       const before = attached().length;
-      const op = makeOp(shown, name, 0, 0, 'A new first line.\n\n', 'insert');
+      const op = makeOp(shown, name, 0, 0, `${'So '.repeat(20)}on.\n\n`, 'insert');
       send({ type: 'edit.applyOps', ops: [op], editId: 2 });
       send({
         type: 'agent.ask',
@@ -1482,14 +1490,14 @@ describe('the extension on the app layer', () => {
         quote: 'lamp',
         words: 'lamp',
       });
-      await vi.waitFor(() => expect(attached().length).toBe(before + 1), 10_000);
-      expect(attached().at(-1)).toMatchObject({
-        words: 'lamp',
-        quote: 'lamp',
-        file: name,
-        line: 5,
-      });
-      await services.documents.revert(doc);
+      try {
+        await vi.waitFor(() => expect(attached().length).toBe(before + 1), 10_000);
+        const passage = { words: 'lamp', quote: 'lamp', file: name, line: 5 };
+        expect(attached().at(-1)).toMatchObject(passage);
+      } finally {
+        agent.dispose();
+        await services.documents.revert(doc);
+      }
     }, 60_000);
   });
 
