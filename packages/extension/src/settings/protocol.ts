@@ -1,5 +1,5 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
-import type { SubmissionProfile } from '@palimtex/core';
+import type { ReferenceList, SubmissionProfile } from '@palimtex/core';
 import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
@@ -66,6 +66,31 @@ export interface SettingsSideTab {
   always?: true;
 }
 
+/** The Reference PDFs section: for the person on this computer, but for the paper's own folder. */
+export interface SettingsReferences {
+  sharedFolders: string[];
+  /** Only the desktop app looks which references have a PDF: in VS Code an agent's command does. */
+  looks?: true;
+  /** There is a folder to look in. */
+  hasFolder?: boolean;
+  /** The answer as last seen. */
+  list?: ReferenceList;
+  looking?: true;
+  /** Why the last thing asked for was not done. */
+  problem?: string;
+}
+
+/** What the page asks of that section. */
+export type SettingsReferenceMessage =
+  | { type: 'settings.addReferenceFolder' }
+  | { type: 'settings.removeReferenceFolder'; folder: string }
+  /** Made when it is not there, and shown in Finder. */
+  | { type: 'settings.openBibPdfs' }
+  | { type: 'settings.lookForReferences' }
+  /** The person's answer about one that is not sure; without `pdf`, none of them. */
+  | { type: 'settings.confirmReference'; key: string; pdf?: string }
+  | { type: 'settings.openReferencePdf'; path: string };
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -125,6 +150,7 @@ export interface SettingsState {
   tex?: { name: string; url: string };
   /** The tabs of the right side, in order (the Layout section). Only the desktop app has them. */
   sideTabs?: SettingsSideTab[];
+  references?: SettingsReferences;
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -135,6 +161,8 @@ export type SettingsHostToWebviewMessage =
   | { type: 'settings.state'; state: SettingsState }
   /** What was counted so far; everything else on the page stays as it is. */
   | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts }
+  /** That section alone, as looking goes on. */
+  | { type: 'settings.references'; references: SettingsReferences }
   /** Bring a section into view: the Agent tab points to its own. */
   | { type: 'settings.goTo'; section: SettingsSection };
 
@@ -154,6 +182,7 @@ export type PersonalSettingKey =
   | 'app.agentRounds';
 
 export type SettingsWebviewToHostMessage =
+  | SettingsReferenceMessage
   | { type: 'settings.ready' }
   | { type: 'settings.documentRole'; path: string; role: DocumentRoleChoice }
   | { type: 'settings.documentHistory'; path: string; history: PdfHistoryChoice }

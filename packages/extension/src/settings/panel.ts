@@ -55,10 +55,12 @@ import type {
   PersonalSettingKey,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsReferenceMessage,
   SettingsSection,
   SettingsState,
   SettingsWebviewToHostMessage,
 } from './protocol.js';
+import { ReferencesSection, isReferenceMessage } from './references.js';
 
 export interface SettingsPanelDeps {
   extensionUri: vscode.Uri;
@@ -299,6 +301,9 @@ export function openSettingsPanel(
   let sideTabs: SettingsState['sideTabs'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
+  const references = new ReferencesSection(projectRoot, () => {
+    if (!closed) void send({ type: 'settings.references', references: references.state() });
+  });
   /** Asked for before the page had anything to show. */
   let goTo = section;
   goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
@@ -345,6 +350,7 @@ export function openSettingsPanel(
         archive: { ...archive, ...counts },
         ...(tex ? { tex } : {}),
         ...(sideTabs ? { sideTabs } : {}),
+        references: references.state(),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
@@ -412,7 +418,9 @@ export function openSettingsPanel(
     });
   };
 
-  const handle = async (msg: SettingsWebviewToHostMessage): Promise<void> => {
+  const handle = async (
+    msg: Exclude<SettingsWebviewToHostMessage, SettingsReferenceMessage>,
+  ): Promise<void> => {
     switch (msg.type) {
       case 'settings.ready':
         return;
@@ -576,6 +584,7 @@ export function openSettingsPanel(
   };
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
+    if (isReferenceMessage(msg)) return references.handle(msg);
     // What an earlier action said goes with the next one.
     const said = error !== undefined || notice !== undefined;
     error = undefined;
@@ -590,6 +599,8 @@ export function openSettingsPanel(
       error = errorMessage(err);
     }
     await show();
+    // Once the page shows something: looking for PDFs is never what it waits for.
+    if (msg.type === 'settings.ready') void references.look();
     if (msg.type === 'settings.ready' && goTo) {
       await send({ type: 'settings.goTo', section: goTo });
       goTo = undefined;
@@ -613,6 +624,8 @@ export function openSettingsPanel(
   });
   panel.onDidChangeViewState(() => {
     if (recount && panel.visible) void countNow();
+    // PDFs may have been dropped in a folder meanwhile.
+    if (panel.visible) void references.look();
   });
   void showSideTabs();
   void texMissingInApp().then((missing) => {
@@ -621,6 +634,7 @@ export function openSettingsPanel(
   });
   panel.onDidDispose(() => {
     closed = true;
+    references.close();
     counting?.abort();
     openPanels.delete(projectRoot);
     goTos.delete(projectRoot);

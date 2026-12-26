@@ -93,3 +93,19 @@ describe('the built-in agent and cited papers', () => {
     ]);
   });
 });
+
+describe('the Settings page in the app', () => {
+  it('has the CLI look for the PDFs, and records the person’s answer', async () => {
+    const { services } = await import('./support/app-host.js');
+    const ask = (what: object) =>
+      services.commands.execute<Record<string, unknown>>('palimtex.app.references', paper, what);
+    expect(await ask({ look: true })).toMatchObject({ finished: true, counts: { 'Not sure': 1 } });
+    expect(await ask({ confirm: 'harbour', pdf: 'bib_pdfs/scan 14.pdf' })).toMatchObject({
+      inWords: "In this paper's folder",
+    });
+    expect(await ask({ look: true, again: true })).toMatchObject({
+      counts: { "In this paper's folder": 2, 'No PDF found': 1 },
+    });
+    await expect(ask({ confirm: 'absent', none: true })).rejects.toThrow(/nothing to confirm/);
+  });
+});

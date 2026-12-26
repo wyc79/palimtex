@@ -800,8 +800,9 @@ const asAgent = () => [`--author=${AGENT_NAME}`, '--actor-kind=agent'];
 // ---------------------------------------------------------------------------------------------
 // The CLI.
 
-function runCli(
-  options: PaperToolsOptions,
+/** One command of the palimtex CLI on a project, in its own process. */
+export function runCli(
+  options: Pick<PaperToolsOptions, 'root' | 'cli'>,
   args: string[],
   signal: AbortSignal | undefined,
   timeoutMs: number,

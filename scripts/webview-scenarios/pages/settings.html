@@ -620,6 +620,129 @@
         check(chosen() === 'review,todos,threads off,agent', chosen());
       });
 
+      // 0.2 plan, "Reference PDFs": the shared folders, and which references have a PDF.
+      const references = {
+        sharedFolders: ['/Users/ada/Zotero/storage'],
+        looks: true,
+        hasFolder: true,
+        list: {
+          finished: true,
+          counts: {},
+          folders: [
+            { kind: 'paper_folder', path: 'bib_pdfs', pdfs: 3 },
+            {
+              kind: 'shared_folder',
+              path: '/Users/ada/Zotero/storage',
+              pdfs: 0,
+              problem: 'This folder is not there now.',
+            },
+          ],
+          references: [
+            ['lanterns', 'paper_folder', "In this paper's folder"],
+            ['harbour', 'not_sure', 'Not sure'],
+            ['absent', 'no_pdf', 'No PDF found'],
+            ['maps', 'no_text', 'PDF without readable text'],
+          ].map(([key, state, inWords]) => ({
+            key,
+            title: `The ${key} paper`,
+            authors: 'Holm',
+            year: '2031',
+            bibFile: 'refs.bib',
+            state,
+            inWords,
+            ...(state === 'not_sure'
+              ? { possible: [{ path: 'bib_pdfs/scan 14.pdf', name: 'scan 14.pdf' }] }
+              : state === 'no_pdf'
+                ? {}
+                : { pdf: { path: `bib_pdfs/${key}.pdf`, name: `${key}.pdf` } }),
+          })),
+        },
+      };
+      const referencePart = () => document.getElementById('ptx-references');
+      const pressed = (name) => button(referencePart(), name).click();
+      const tellReferences = (next) =>
+        window.dispatchEvent(
+          new MessageEvent('message', { data: { type: 'settings.references', references: next } }),
+        );
+
+      scenario(
+        'References v1: the shared folders with where the text goes; in VS Code nothing more',
+        async () => {
+          clearPosted();
+          show({
+            ...baseState(),
+            references: { sharedFolders: ['/Users/ada/Zotero/storage'] },
+          });
+          const text = referencePart().innerText;
+          check(text.includes('/Users/ada/Zotero/storage'), text);
+          check(/goes to the model provider you chose/.test(text), text);
+          check(!text.includes('Look again'), 'a Look again nobody answers');
+          pressed('Add Folder…');
+          pressed('Remove');
+          pressed('Open bib_pdfs');
+          const types = ['addReferenceFolder', 'removeReferenceFolder', 'openBibPdfs'];
+          check(
+            types.every((type) => posted(`settings.${type}`).length === 1),
+            'not all asked',
+          );
+          check(posted('settings.removeReferenceFolder')[0].folder.endsWith('storage'), 'which');
+        },
+      );
+
+      scenario(
+        'References v2: every state in words, an unsure one answered, Look again; the rest of the page stays',
+        async () => {
+          clearPosted();
+          show({ ...baseState(), references });
+          const text = () => referencePart().innerText;
+          for (const words of [
+            '1 of 4 references has a PDF to read.',
+            'is this the PDF of harbour The harbour paper?',
+            "In this paper's folder (1)",
+            'No PDF found (1)',
+            'PDF without readable text (1)',
+            'This folder is not there now.',
+          ]) {
+            check(text().includes(words), `${words} not in ${text()}`);
+          }
+          pressed('Yes');
+          pressed('No');
+          const said = JSON.stringify(posted('settings.confirmReference'));
+          check(
+            said ===
+              JSON.stringify([
+                {
+                  type: 'settings.confirmReference',
+                  key: 'harbour',
+                  pdf: 'bib_pdfs/scan 14.pdf',
+                },
+                { type: 'settings.confirmReference', key: 'harbour' },
+              ]),
+            said,
+          );
+          pressed('Look again');
+          check(posted('settings.lookForReferences').length === 1, 'not asked to look');
+
+          const missing = () =>
+            [...referencePart().querySelectorAll('details')].find((group) =>
+              group.textContent.startsWith('No PDF found'),
+            );
+          missing().open = true;
+          await new Promise((resolve) => setTimeout(resolve));
+          const command = app.querySelector('#ptx-agent input[type="text"]');
+          command.value = 'half typed';
+          tellReferences({
+            ...references,
+            looking: true,
+            list: { ...references.list, finished: false, read: { pdfs: 120, of: 400 } },
+          });
+          check(text().includes('120 of 400 read'), text());
+          check(button(referencePart(), 'Look again').disabled, 'asked twice');
+          check(missing().open, 'the group closed by itself');
+          check(command.isConnected && command.value === 'half typed', 'typed words lost');
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

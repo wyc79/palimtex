@@ -1,5 +1,7 @@
 import './styles.css';
 import { formatBytes, plural } from '@palimtex/core/browser';
+import { el } from './dom.js';
+import { referencesSection } from './references-view.js';
 import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
@@ -40,17 +42,6 @@ const COLOR_OPTIONS: Array<[SubmissionProfile['figures']['color'], string]> = [
   ['rgb', 'RGB'],
   ['cmyk', 'CMYK'],
 ];
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {},
-  ...children: Array<Node | string>
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  Object.assign(node, props);
-  for (const child of children) node.append(child);
-  return node;
-}
 
 function select<T extends string>(
   options: Array<[T, string]>,
@@ -784,6 +775,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         fixedGroup(state),
       ),
       agentSection(state),
+      ...(state.references ? [referencesSection(state.references, send)] : []),
       userSection(state),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
@@ -796,7 +788,12 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
     else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
-    else if (msg?.type === 'settings.goTo') {
+    else if (msg?.type === 'settings.references') {
+      // This section alone: what is typed elsewhere on the page stays.
+      document
+        .getElementById('ptx-references')
+        ?.replaceWith(referencesSection(msg.references, send));
+    } else if (msg?.type === 'settings.goTo') {
       document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
     }
   });
