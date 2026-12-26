@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   captureSourceSnapshot,
   initProject,
+  keepFileText,
   listPdfBuilds,
   locatePdfPointInSource,
   publishPdfBuild,
@@ -472,6 +473,15 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
       fs.writeFileSync(file, JSON.stringify(proposal));
       await data(dir, 'revisions', 'propose', '--file', file, '--author', 'claude');
       await data(dir, 'checkpoint', 'add', `The ${whose} paper as sent`);
+      await keepFileText(
+        dir,
+        { kind: 'system', name: 'palimtex' },
+        {
+          file: path.join(dir, INTRO),
+          data: Buffer.from(`Another text of the ${whose} paper.\n`),
+          name: `introduction.tex of the ${whose} paper, kept`,
+        },
+      );
       publishStandIn(dir, whose);
       startSession(dir, { kind: 'agent', name: 'claude' }, { name: `${whose}-paper` });
       requestAgent(dir, { kind: 'human', name: 'mira' }, { items: [{ commentId: 'C001' }] });
@@ -601,6 +611,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     ['verify', '--round', 'R001'],
     ['pdf', 'info', 'BLD-000001'],
     ['pdf', 'context', 'BLD-000001'],
+    ['kept-texts', 'show', 'CKP-002'],
   ];
   const ADD = ['comments', 'add', '--file', INTRO, '--quote', 'Collaborative', '--body', 'New'];
   const WRITE = [
@@ -640,6 +651,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     ['pdf', 'unpin', 'BLD-000001'],
     ['pdf', 'import-annotations', 'nobody.pdf', '--round', 'R001'],
     ['pdf', 'archive', 'cleanup', '--force', 'BLD-000001'],
+    ['kept-texts', 'put-back', 'CKP-002', '--human-confirm'],
   ];
 
   it('every command that writes refuses such a number, every one that reads says what it took it for', async () => {
@@ -674,6 +686,12 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
         ),
       ]);
     }
+    // A text kept in the inner folder is of its file where that is now.
+    const kept = await answered(root, 'kept-texts', 'show', `${INNER}:CKP-002`);
+    expect(kept.data).toMatchObject({
+      file: `${INNER}/${INTRO}`,
+      text: 'Another text of the harbour paper.\n',
+    });
     // An answer that is a refusal for another reason says it too.
     const { error, numberNotes } = await answered(
       root,
