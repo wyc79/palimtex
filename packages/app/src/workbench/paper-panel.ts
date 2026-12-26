@@ -598,7 +598,8 @@ export class PaperPanel {
       return this.row({
         // Its file, whose text it is and when: all of it is read, on more lines than one.
         label: version.name,
-        title: 'Read this text, see what differs from the file as it is now, or put it back',
+        // Its name too: ⌘F tells a row by its title.
+        title: `Read “${version.name}”, see what differs from the file as it is now, or put it back`,
         class: 'kept-text',
         onclick: () => this.deps.openKeptText(document.path, version.against),
       });
