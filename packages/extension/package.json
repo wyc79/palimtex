@@ -119,6 +119,10 @@
         "title": "Add Checkpoint…"
       },
       {
+        "command": "palimtex.putBackRemoved",
+        "title": "PalimTeX: Put Back Removed Versions…"
+      },
+      {
         "command": "palimtex.chooseRootDocuments",
         "title": "PalimTeX: Choose Main and Supplementary Documents"
       },

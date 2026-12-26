@@ -1103,7 +1103,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         badges.className = 'ptx-pdf-history-badges';
         for (const label of row.badges) {
           const badge = document.createElement('span');
-          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase().split(' ')[0]}`;
+          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase().split(/[ ,]/)[0]}`;
           badge.textContent = label;
           badges.appendChild(badge);
         }

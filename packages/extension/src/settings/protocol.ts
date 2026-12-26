@@ -1,5 +1,5 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
-import type { SubmissionProfile } from '@palimtex/core';
+import type { HeldTally, SubmissionProfile } from '@palimtex/core';
 import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
@@ -55,6 +55,8 @@ export interface SettingsArchiveCounts {
   removableOther?: string;
   /** What is kept for a reason of its own (could not be checked, another git branch), in words. */
   keptFor?: string;
+  /** What cleanups removed and is not deleted yet, when anything; its size on disk. */
+  held?: HeldTally;
 }
 
 /** A tab of the desktop app's right side. */
@@ -166,6 +168,10 @@ export type SettingsWebviewToHostMessage =
   /** Count what the archive holds: nothing stored is looked at before (KF D124). */
   | { type: 'settings.countArchive' }
   | { type: 'settings.cleanUpNow' }
+  /** Put Back…: choose from what cleanups removed. */
+  | { type: 'settings.putBack' }
+  /** Empty Now: delete it for good, after asking. */
+  | { type: 'settings.emptyHeld' }
   /** The whole list as edited (each change sends it). */
   | { type: 'settings.submissionProfiles'; profiles: SubmissionProfile[] }
   | { type: 'settings.addSubmissionProfile' }

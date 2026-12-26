@@ -4,6 +4,7 @@ import {
   type CleanupNotChecked,
   type EventActor,
   type PdfArchiveCleanupPlan,
+  type PdfArchiveCleanupResult,
   cleanupPdfArchive,
   type RenderPdfResult,
   LockError,
@@ -12,12 +13,20 @@ import {
   ensureProjectIdentity,
   formatBytes,
   listed,
+  nameNotChecked,
   planPdfArchiveCleanup,
   plural,
   rememberTold,
   rulesInDoubt,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import {
+  describeCameBack,
+  describeDeletedForGood,
+  describeMuchRemoved,
+  logBroughtBack,
+  putBackForAMonth,
+} from './held-versions.js';
 import { palimtexOutputChannel } from './render-progress.js';
 
 /** Archive rules a VS Code setting can override (daily text versions are project-only). */
@@ -82,7 +91,7 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
         '(identical rebuilds count as one), ' +
         `Original builds from before daily text versions (one per day for ${retention.dailyCanonicalDays} days), pinned builds, ` +
         'builds open in a viewer, and builds linked to comments, highlights, or revisions. ' +
-        'Removed builds stay in history; their PDFs are deleted from the render folder archive ' +
+        'Removed builds stay in history; their PDFs are removed from the render folder archive ' +
         '(Proposed builds: palimtex/build/archive). Legacy PDFs and latest copies are never removed.',
     }),
     removed: (count, size, skipped) =>
@@ -203,15 +212,23 @@ function stoppedBy(projectRoot: string, error: unknown): unknown {
   return new Error(noticeOf(stopped));
 }
 
-/** Tells what the cleanup after a render has to say, once: not after every render. */
+/**
+ * Tells what the cleanup after a render has to say, once: not after every render. When it removed
+ * much it says so each time. What came back, or went for good, is only for the log.
+ */
 export function tellAfterRender(
   projectRoot: string,
-  { archiveCleanup }: Pick<RenderPdfResult, 'archiveCleanup'>,
+  result: Pick<RenderPdfResult, 'archiveCleanup'>,
 ): void {
-  if (!archiveCleanup?.noteIsNew) return;
-  logStopped(archiveCleanup.problem);
-  void vscode.window.showInformationMessage(`PalimTeX: ${noticeOf(archiveCleanup)}`);
-  rememberTold(projectRoot, archiveCleanup);
+  const { archiveCleanup } = result;
+  if (!archiveCleanup) return;
+  logBroughtBack(archiveCleanup);
+  const isNews = archiveCleanup.noteIsNew === true;
+  if (isNews || !archiveCleanup.note) logStopped(archiveCleanup.problem);
+  const notice = [describeMuchRemoved(result), isNews ? noticeOf(archiveCleanup) : ''];
+  if (notice.every((sentence) => !sentence)) return;
+  void vscode.window.showInformationMessage(`PalimTeX: ${notice.filter(Boolean).join(' ')}`);
+  if (isNews) rememberTold(projectRoot, archiveCleanup);
 }
 
 const USE_THESE = 'Use These Rules';
@@ -249,6 +266,35 @@ async function confirmRules(projectRoot: string): Promise<boolean> {
   return true;
 }
 
+const GO_BY_WHAT_IS_HERE = 'Go by What Is Here';
+
+/**
+ * A part of the records is missing or damaged, so cleanups hold everything back. When it will not
+ * come back, only a person can say so.
+ */
+async function goesByWhatIsHere(plan: PdfArchiveCleanupPlan): Promise<boolean> {
+  if (!plan.mayGoAsItIs) return false;
+  const missing = plan.notChecked!.filter(
+    ({ what }) => what === 'history' || what === 'daily_version',
+  );
+  const choice = await vscode.window.showWarningMessage(
+    'Go by what is here now?',
+    {
+      modal: true,
+      detail:
+        `PalimTeX could not check ${nameNotChecked(missing)}. ` +
+        'If that part will not come back, it can take what is here as all there is. ' +
+        'PDFs and versions that only the missing part kept are then removed. ' +
+        (plan.otherHistory
+          ? 'So are those that only another git branch keeps; they come back when it is opened in time. '
+          : '') +
+        'They can be put back for about a month.',
+    },
+    GO_BY_WHAT_IS_HERE,
+  );
+  return choice === GO_BY_WHAT_IS_HERE;
+}
+
 /**
  * Clean Up Now: copy explicit VS Code archive settings into the project, ask once (modal) when
  * there is something to remove, then clean up. Returns the notice to show, and whether any
@@ -262,8 +308,7 @@ export async function cleanUpArchiveNow(
   try {
     return await askAndCleanUp(projectRoot, actor, surface);
   } catch (error) {
-    // PDF View says what the system said (KF-D124 v26).
-    throw surface === 'settings' ? stoppedBy(projectRoot, error) : error;
+    throw stoppedBy(projectRoot, error);
   }
 }
 
@@ -276,12 +321,26 @@ async function askAndCleanUp(
   if (!(await confirmRules(projectRoot))) return undefined;
   const retention = syncArchiveSettings(projectRoot);
   const plan = planPdfArchiveCleanup(projectRoot);
+  if (await goesByWhatIsHere(plan)) {
+    return cleanUp(projectRoot, actor, words, retention, plan, { asItIs: true });
+  }
   const others = otherLeftovers(plan, retention);
   if (plan.eligibleBuilds.length === 0 && others.length === 0) {
-    // It removes nothing yet, and notes what there is: the next one cleans up.
-    if (plan.firstTime) cleanupPdfArchive(projectRoot, actor);
-    const notice = [words.nothing(plan.builds.length), noticeOf(plan), describeKept(plan)];
-    return { notice: notice.filter(Boolean).join(' '), cleaned: false };
+    // What was removed earlier can be needed after all, or its month is over. The first time it
+    // removes nothing yet, and notes what there is: the next one cleans up.
+    const goesOn = plan.firstTime ?? plan.comesBack ?? plan.forGood;
+    const result = goesOn && cleanupPdfArchive(projectRoot, actor);
+    if (result) logBroughtBack(result);
+    const notice = [
+      words.nothing(plan.builds.length),
+      ...(result ? earlierRemoved(result) : []),
+      noticeOf(plan),
+      describeKept(plan),
+    ];
+    return {
+      notice: notice.filter(Boolean).join(' '),
+      cleaned: Boolean(result?.cameBack ?? result?.deletedForGood),
+    };
   }
   const also = others.map(({ what, why }) => `Also removes ${what}: ${why}`).join(' ');
   const prompt =
@@ -294,17 +353,45 @@ async function askAndCleanUp(
               ? `They are ${others[0]!.why}`
               : others.map(({ what, why }) => `The ${what}: ${why}`).join(' '),
         };
-  const detail =
-    plan.eligibleBuilds.length > 0 && others.length > 0
-      ? `${prompt.detail} ${also}`
-      : prompt.detail;
+  // Leftover build folders are nobody's version: they are deleted at once.
+  const held = plan.eligibleBuilds.length + storedCount(plan);
+  const detail = [
+    prompt.detail,
+    plan.eligibleBuilds.length > 0 ? also : '',
+    held > 0 ? putBackForAMonth(held, true) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const choice = await vscode.window.showWarningMessage(
     prompt.message,
     { modal: true, detail },
     'Remove',
   );
   if (choice !== 'Remove') return undefined;
-  const result = cleanupPdfArchive(projectRoot, actor);
+  return cleanUp(projectRoot, actor, words, retention, plan);
+}
+
+/** How many stored versions, days and files the plan removes. */
+const storedCount = (plan: PdfArchiveCleanupPlan) =>
+  (plan.unusedSnapshots ?? 0) + (plan.expiredDailyVersions ?? 0) + (plan.unusedBlobs ?? 0);
+
+/** What became of what was removed earlier, in sentences. */
+const earlierRemoved = (result: PdfArchiveCleanupResult) => [
+  describeCameBack(result),
+  describeDeletedForGood(result.deletedForGood),
+];
+
+/** Clean up, and say what was done. */
+function cleanUp(
+  projectRoot: string,
+  actor: EventActor,
+  words: CleanupWords,
+  retention: ArchiveRetentionSettings,
+  plan: PdfArchiveCleanupPlan,
+  options: { asItIs?: boolean } = {},
+): { notice: string; cleaned: boolean } {
+  const result = cleanupPdfArchive(projectRoot, actor, options);
+  logBroughtBack({ notBack: result.notBack });
   const removedOther = listed(
     [
       result.removedWorkFolders.length > 0
@@ -320,7 +407,7 @@ async function askAndCleanUp(
     ].filter(Boolean),
   );
   const removed = [
-    plan.eligibleBuilds.length > 0
+    plan.eligibleBuilds.length + result.removedBuildIds.length > 0
       ? words.removed(
           result.removedBuildIds.length,
           formatBytes(result.removedBytes),
@@ -329,10 +416,17 @@ async function askAndCleanUp(
       : '',
     removedOther ? words.removedOther(removedOther) : '',
   ].filter(Boolean);
+  const held =
+    result.removedBuildIds.length +
+    result.removedSnapshotIds.length +
+    result.removedDailyVersions.length +
+    result.removedBlobs;
   const notice = [
     ...(removed.length > 0 ? removed : [words.nothing(plan.builds.length)]),
+    held > 0 ? putBackForAMonth(held) : '',
+    ...earlierRemoved(result),
     noticeOf(result),
-    describeKept(plan),
+    options.asItIs ? '' : describeKept(plan),
   ];
   return { notice: notice.filter(Boolean).join(' '), cleaned: true };
 }

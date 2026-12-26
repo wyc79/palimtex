@@ -16,7 +16,7 @@ export interface PdfHistoryRow {
   pinned: boolean;
   /** The PDF of a checkpoint (kept until the checkpoint is deleted). */
   checkpoint: boolean;
-  /** False when the archived PDF is missing, corrupt, or removed by cleanup. */
+  /** False when the archived PDF is missing, corrupt, or removed by cleanup and deleted since. */
   openable: boolean;
   /** What Redline against this version sends: an Original or Proposed build's ID. */
   redlineAgainst?: string;
@@ -48,6 +48,9 @@ const UNAVAILABLE_LABEL: Record<string, string> = {
   removed: 'Removed',
 };
 
+/** A cleanup removed it less than about a month ago. */
+const HELD_LABEL = 'Removed, can still be opened';
+
 function utcDateKey(iso: string): string {
   return new Date(iso).toISOString().slice(0, 10);
 }
@@ -71,7 +74,8 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
     .map((kind) => RELATIONSHIP_PROTECTION[kind])
     .filter((label): label is string => Boolean(label));
   if (relationships.length > 0 && !build.pinned) badges.push('Protected');
-  const unavailable = UNAVAILABLE_LABEL[build.availability];
+  const isOpenable = build.availability === 'available' || build.isHeld === true;
+  const unavailable = build.isHeld ? HELD_LABEL : UNAVAILABLE_LABEL[build.availability];
   if (unavailable) badges.push(unavailable);
   return {
     buildId: build.buildId,
@@ -97,11 +101,9 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
       : {}),
     pinned: build.pinned,
     checkpoint,
-    openable: build.availability === 'available',
+    openable: isOpenable,
     // A Redline's text is itself a comparison: only Original and Proposed builds are compared with.
-    ...(build.buildType !== 'redline' && build.availability === 'available'
-      ? { redlineAgainst: build.buildId }
-      : {}),
+    ...(build.buildType !== 'redline' && isOpenable ? { redlineAgainst: build.buildId } : {}),
   };
 }
 
