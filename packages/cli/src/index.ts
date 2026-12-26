@@ -22,6 +22,17 @@ import {
   isEngineOption,
   LockError,
   NameError,
+  changeDisplayName,
+  chooseNameHere,
+  describeNameProblem,
+  displayName,
+  idKindOf,
+  missingParts,
+  nameHere,
+  nameProblem,
+  nameProblemIn,
+  setDisplayName,
+  shownNamesNow,
   NotUtf8Error,
   OpError,
   assertUtf8Files,
@@ -293,7 +304,7 @@ function decisionOptions(command: Command): Command {
   return command
     .option(
       '--author <name>',
-      'Who decides (default: human); with --actor-kind agent, the agent (default: agent)',
+      'Who decides (default: your name in this paper); with --actor-kind agent, the agent (default: agent)',
     )
     .option(
       '--actor-kind <kind>',
@@ -310,7 +321,11 @@ function decisionOptions(command: Command): Command {
  * changes files, `needsConfirm` saying why), or an agent with the person and their words, which
  * core checks (`assertMayDecide`).
  */
-function decisionActor(opts: DecisionCommandOptions, needsConfirm?: string): EventActor {
+function decisionActor(
+  root: string,
+  opts: DecisionCommandOptions,
+  needsConfirm?: string,
+): EventActor {
   if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
     throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
   }
@@ -330,7 +345,43 @@ function decisionActor(opts: DecisionCommandOptions, needsConfirm?: string): Eve
   if (needsConfirm && !opts.humanConfirm) {
     throw new CliError('HUMAN_CONFIRM_REQUIRED', needsConfirm, EXIT_CODES.VALIDATION);
   }
-  return { kind: 'human', name: opts.author ?? 'human', ...delegation };
+  return { ...by(root, opts), ...delegation };
+}
+
+/** What `--author` is without it: a person is who writes in this paper on this computer. */
+const PERSON = 'Who does it (default: your name in this paper, see `palimtex name`)';
+
+/** Who a command is recorded as: a person by the name they write under here, unless one is given. */
+const by = (
+  root: string,
+  { actorKind = 'human', author }: { actorKind?: string; author?: string },
+): EventActor =>
+  actorKind === 'agent'
+    ? { kind: 'agent', name: author ?? 'agent' }
+    : { kind: 'human', name: author ?? nameHere(root) };
+
+/** What a record can begin with that has a number a person knows it by. */
+const NUMBERED = new Set(['commentId', 'revisionId', 'buildId', 'roundId', 'requestId', 'id']);
+
+/**
+ * An answer in which each comment, suggestion, PDF, round and request says beside its number what
+ * the person's screen calls it (`shown`: `Ann · 12`): that is what they say when they mean it.
+ */
+function withShown(value: unknown, root: string | undefined): unknown {
+  let names: ReturnType<typeof shownNamesNow>;
+  const look = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(look);
+    if (!item || typeof item !== 'object') return item;
+    const fields = Object.entries(item);
+    const [key, id] = fields[0] ?? [];
+    const told = fields.map(([name, field]) => [name, look(field)] as [string, unknown]);
+    if (key && NUMBERED.has(key) && typeof id === 'string' && idKindOf(id) && !('shown' in item)) {
+      const shown = (names ??= root ? shownNamesNow(root) : undefined)?.of(id);
+      if (shown && shown !== id) told.splice(1, 0, ['shown', shown]);
+    }
+    return Object.fromEntries(told);
+  };
+  return look(value);
 }
 
 /** An accept's result, saying which asked-for suggestions were already in the file (KF D25). */
@@ -688,13 +739,19 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof NotUtf8Error ||
     err instanceof LockError ||
     err instanceof EventLogError ||
-    err instanceof NameError ||
     err instanceof BuildCopyError ||
     err instanceof TextVersionError ||
     err instanceof CheckpointError ||
     err instanceof SubmissionError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
+  }
+  if (err instanceof NameError) {
+    const { problem } = err;
+    const how = problem
+      ? ` Set it for this paper: palimtex name "${problem.free}" --only-here`
+      : '';
+    return { code: err.code, message: `${err.message}${how}`, exitCode: err.exitCode };
   }
   if (err instanceof PdfNotesError) {
     return { code: err.code, message: err.message, exitCode: EXIT_CODES.VALIDATION };
@@ -728,6 +785,9 @@ export function createProgram(): Command {
   let refused: { error: unknown } | undefined;
   const numbersFor = (root: string) => (numbers ??= new GivenNumbers(root));
 
+  /** The project a command is about, once it is known to be set up. */
+  let projectRoot: string | undefined;
+
   // What a number was taken for is part of the answer: whoever reads it reads no other output.
   const withNotes = <T extends object>(envelope: T): T & { numberNotes?: string[] } =>
     numbers && numbers.notes.length > 0 ? { ...envelope, numberNotes: numbers.notes } : envelope;
@@ -736,9 +796,8 @@ export function createProgram(): Command {
     const historyProblem = putAsideJustNow();
     const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
     const answer = historyProblem && isRecord ? { ...data, historyProblem } : data;
-    printEnvelope(
-      isRecord ? ok(withLocalDates(withNotes(answer!))) : withNotes(ok(withLocalDates(answer))),
-    );
+    const told = withLocalDates(withShown(answer, projectRoot));
+    printEnvelope(isRecord ? ok(withNotes(told as object)) : withNotes(ok(told)));
   };
 
   const runAction = <T>(fn: () => T): void => {
@@ -772,6 +831,7 @@ export function createProgram(): Command {
     const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
     const root = findProjectRoot(start);
     if (!root || !hasProjectConfig(root)) return;
+    projectRoot = root;
     try {
       numbersFor(root).replaceIn(command);
     } catch (error) {
@@ -905,6 +965,34 @@ export function createProgram(): Command {
         }),
     );
 
+  program
+    .command('name [name]')
+    .description(
+      "The name shown on what you write, on this computer; with a name, change it: what you wrote here before follows. A person's own: agents never change it",
+    )
+    .option('--only-here', 'For this paper only, as another computer has your usual name in it')
+    .action((name: string | undefined, opts: { onlyHere?: boolean }) =>
+      runAction(() => {
+        const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
+        const root = findProjectRoot(start);
+        const inPaper = root && hasProjectConfig(root) ? root : undefined;
+        if (opts.onlyHere && !inPaper) {
+          throw new CliError('PROJECT_NOT_FOUND', 'A name for one paper needs its folder.');
+        }
+        if (name !== undefined) {
+          if (!inPaper) setDisplayName(name);
+          else if (opts.onlyHere) chooseNameHere(inPaper, name);
+          else changeDisplayName(inPaper, name);
+        }
+        const problem = inPaper && nameProblem(inPaper);
+        return {
+          name: inPaper ? nameHere(inPaper) : (displayName() ?? null),
+          everyPaper: displayName() ?? null,
+          ...(problem ? { nameProblem: { ...problem, say: describeNameProblem(problem) } } : {}),
+        };
+      }),
+    );
+
   // 2. status
   program
     .command('status')
@@ -960,11 +1048,18 @@ export function createProgram(): Command {
         }
 
         const historyProblem = putAsideFromHistory(root);
+        const nameTaken = nameProblemIn(root, log.files);
+        const missing = missingParts(log.files);
 
         return {
           rootDir: root,
           ...(settingsProblem ? { settingsProblem } : {}),
           ...(historyProblem ? { historyProblem } : {}),
+          ...(nameTaken
+            ? { nameProblem: { ...nameTaken, say: describeNameProblem(nameTaken) } }
+            : {}),
+          // What somebody had read of the history and is not here: not synced yet, or lost.
+          ...(missing.length > 0 ? { history: { missing } } : {}),
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
           layout: layoutStatus(root),
@@ -1023,11 +1118,11 @@ export function createProgram(): Command {
     .command('start')
     .description('Start a new review round')
     .option('--name <name>', 'Optional round label')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((opts: { name?: string; author: string }) =>
+    .option('--author <name>', PERSON)
+    .action((opts: { name?: string; author?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return startRound(root, { kind: 'human', name: opts.author }, { name: opts.name });
+        return startRound(root, by(root, opts), { name: opts.name });
       }),
     );
   roundCmd
@@ -1037,15 +1132,11 @@ export function createProgram(): Command {
     )
     .option('--id <roundId>', 'Round ID (defaults to active round)')
     .option('--git-commit <sha>', 'Optional Git commit SHA snapshot reference')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((opts: { id?: string; gitCommit?: string; author: string }) =>
+    .option('--author <name>', PERSON)
+    .action((opts: { id?: string; gitCommit?: string; author?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return completeRound(
-          root,
-          { kind: 'human', name: opts.author },
-          { roundId: opts.id, gitCommit: opts.gitCommit },
-        );
+        return completeRound(root, by(root, opts), { roundId: opts.id, gitCommit: opts.gitCommit });
       }),
     );
   roundCmd
@@ -1287,7 +1378,7 @@ export function createProgram(): Command {
     .option('--note <text>', 'What you did, for the person')
     .option('--author <name>', 'Actor name', 'agent')
     .option('--actor-kind <kind>', 'Actor kind: agent or human', 'agent')
-    .action((id: string, opts: { note?: string; author: string; actorKind: string }) =>
+    .action((id: string, opts: { note?: string; author?: string; actorKind: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
@@ -1296,12 +1387,7 @@ export function createProgram(): Command {
         const { state, threads } = readCommentThreads(root);
         const unanswered = unansweredComments(state, threads, id);
         const unchecked = uncheckedChanges(state, id);
-        const request = answerAgentRequest(
-          root,
-          { kind: opts.actorKind, name: opts.author },
-          id,
-          opts.note,
-        );
+        const request = answerAgentRequest(root, by(root, opts), id, opts.note);
         return {
           ...request,
           ...(unanswered.length > 0
@@ -1331,7 +1417,7 @@ export function createProgram(): Command {
     .option('--to <n>', 'UTF-16 end offset')
     .option('--round <id>', 'Round ID')
     .option('--supersedes <ids>', 'Comma-separated comment IDs superseded by this comment')
-    .option('--author <name>', 'Author name', 'human')
+    .option('--author <name>', PERSON)
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
     .option(
       '--suggest-todo <type>',
@@ -1347,7 +1433,7 @@ export function createProgram(): Command {
         to?: string;
         round?: string;
         supersedes?: string;
-        author: string;
+        author?: string;
         actorKind: string;
         suggestTodo?: string;
       }) =>
@@ -1356,7 +1442,7 @@ export function createProgram(): Command {
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
             throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
           }
-          const actor = { kind: opts.actorKind as 'human' | 'agent', name: opts.author };
+          const actor = by(root, opts);
           const absFile = path.resolve(root, opts.file);
           if (!fs.existsSync(absFile)) {
             throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
@@ -1430,7 +1516,7 @@ export function createProgram(): Command {
       'For an agent: what you will do when the person approves, in one sentence; what they approve comes back to you with their next request',
     )
     .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .action(
       (
         id: string,
@@ -1439,7 +1525,7 @@ export function createProgram(): Command {
           needsClarification: boolean;
           ifApproved?: string;
           actorKind: string;
-          author: string;
+          author?: string;
         },
       ) =>
         runAction(() => {
@@ -1447,7 +1533,7 @@ export function createProgram(): Command {
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
             throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
           }
-          return replyComment(root, { kind: opts.actorKind, name: opts.author }, id, opts.body, {
+          return replyComment(root, by(root, opts), id, opts.body, {
             markNeedsClarification: opts.needsClarification,
             ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
           });
@@ -1465,9 +1551,9 @@ export function createProgram(): Command {
       'Anchor on the candidate at this project-relative file and 1-based line',
     )
     .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .action(
-      (id: string, opts: { candidate?: string; at?: string; actorKind: string; author: string }) =>
+      (id: string, opts: { candidate?: string; at?: string; actorKind: string; author?: string }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
@@ -1505,12 +1591,7 @@ export function createProgram(): Command {
             }
             choice = { relPath: normalizeProjectPath(root, match[1]!), line: Number(match[2]) };
           }
-          const chosen = chooseCommentAnchorCandidate(
-            root,
-            { kind: opts.actorKind, name: opts.author },
-            id,
-            choice,
-          );
+          const chosen = chooseCommentAnchorCandidate(root, by(root, opts), id, choice);
           return { ...withLocation(chosen.comment), chosen: chosen.chosen };
         }),
     );
@@ -1521,11 +1602,11 @@ export function createProgram(): Command {
       'People only: mark any comment resolved, or a to-do done. Agents never resolve or reopen comments or to-dos: answer with "comments reply" (the evidence, or why no change is needed) and leave it open for the person',
     )
     .option('--reason <text>', 'Optional resolution reason')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((id: string, opts: { reason?: string; author: string }) =>
+    .option('--author <name>', PERSON)
+    .action((id: string, opts: { reason?: string; author?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return resolveComment(root, { kind: 'human', name: opts.author }, id, opts.reason);
+        return resolveComment(root, by(root, opts), id, opts.reason);
       }),
     );
 
@@ -1535,11 +1616,11 @@ export function createProgram(): Command {
       'People only: reopen a resolved comment, or a done to-do. Agents never resolve or reopen comments or to-dos: answer with "comments reply" instead',
     )
     .option('--reason <text>', 'Optional reopen reason')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((id: string, opts: { reason?: string; author: string }) =>
+    .option('--author <name>', PERSON)
+    .action((id: string, opts: { reason?: string; author?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return reopenComment(root, { kind: 'human', name: opts.author }, id, opts.reason);
+        return reopenComment(root, by(root, opts), id, opts.reason);
       }),
     );
 
@@ -1820,11 +1901,12 @@ export function createProgram(): Command {
       .option('--reason <text>', 'Optional acceptance note'),
   ).action((ids: string[], opts: DecisionCommandOptions) =>
     runAction(() => {
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
       const actor = decisionActor(
+        root,
         opts,
         'Refusing unguarded revision acceptance: pass --human-confirm to mutate canonical files (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
       );
-      const root = resolveProjectRoot(program.opts().project as string | undefined);
       return withCurrentCopies(
         root,
         withAppliedNotice(acceptRevisions(root, actor, ids, { reason: opts.reason })),
@@ -1839,8 +1921,8 @@ export function createProgram(): Command {
       .option('--reason <text>', 'Rejection reason'),
   ).action((id: string, opts: DecisionCommandOptions) =>
     runAction(() => {
-      const actor = decisionActor(opts);
       const root = resolveProjectRoot(program.opts().project as string | undefined);
+      const actor = decisionActor(root, opts);
       return withCurrentCopies(root, rejectRevision(root, actor, id, opts.reason));
     }),
   );
@@ -1852,13 +1934,13 @@ export function createProgram(): Command {
     )
     .option('--author <name>', 'Actor name', 'agent')
     .option('--actor-kind <kind>', 'Actor kind: agent or human', 'agent')
-    .action((id: string, opts: { author: string; actorKind: string }) =>
+    .action((id: string, opts: { author?: string; actorKind: string }) =>
       runAction(() => {
         if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
           throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
         }
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return restoreChange(root, { kind: opts.actorKind, name: opts.author }, id);
+        return restoreChange(root, by(root, opts), id);
       }),
     );
 
@@ -1871,8 +1953,8 @@ export function createProgram(): Command {
       .option('--reason <text>', 'Why (default: why it was found already applied)'),
   ).action((id: string, opts: DecisionCommandOptions) =>
     runAction(() => {
-      const actor = decisionActor(opts);
       const root = resolveProjectRoot(program.opts().project as string | undefined);
+      const actor = decisionActor(root, opts);
       return withCurrentCopies(root, closeAppliedRevision(root, actor, id, opts.reason));
     }),
   );
@@ -1934,11 +2016,12 @@ export function createProgram(): Command {
       .option('--reason <text>', 'Optional acceptance note'),
   ).action((id: string, opts: DecisionCommandOptions) =>
     runAction(() => {
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
       const actor = decisionActor(
+        root,
         opts,
         'Refusing unguarded batch acceptance: pass --human-confirm to mutate canonical files (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
       );
-      const root = resolveProjectRoot(program.opts().project as string | undefined);
       return withCurrentCopies(
         root,
         withAppliedNotice(acceptBatch(root, actor, id, { reason: opts.reason })),
@@ -2050,11 +2133,11 @@ export function createProgram(): Command {
   sessionCmd
     .command('discard <id>')
     .description('Discard a staging session without altering canonical files or captured batches')
-    .option('--author <name>', 'Actor name', 'human')
-    .action((id: string, opts: { author: string }) =>
+    .option('--author <name>', PERSON)
+    .action((id: string, opts: { author?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return discardSession(root, { kind: 'human', name: opts.author }, id);
+        return discardSession(root, by(root, opts), id);
       }),
     );
 
@@ -2247,9 +2330,9 @@ export function createProgram(): Command {
       'Connect .bib files to a document: suggests adding them to its \\bibliography and records them',
     )
     .option('--root <tex>', 'Root document (default: the main document)')
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
-    .action((bibFiles: string[], opts: { root?: string; author: string; actorKind: string }) =>
+    .action((bibFiles: string[], opts: { root?: string; author?: string; actorKind: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
@@ -2257,11 +2340,10 @@ export function createProgram(): Command {
         }
         const rootTex =
           opts.root ?? listProjectRoots(root).find((entry) => entry.role === 'main')!.path;
-        return connectBibliographyFiles(
-          root,
-          { kind: opts.actorKind, name: opts.author },
-          { rootTex, bibFiles: bibFiles.map((bib) => normalizeProjectPath(root, bib)) },
-        );
+        return connectBibliographyFiles(root, by(root, opts), {
+          rootTex,
+          bibFiles: bibFiles.map((bib) => normalizeProjectPath(root, bib)),
+        });
       }),
     );
 
@@ -2556,11 +2638,11 @@ export function createProgram(): Command {
     .description(
       "Named checkpoints: every document's text, figures and Original PDF, kept until deleted",
     );
-  const actorOf = (opts: { actorKind: string; author: string }): EventActor => {
+  const actorOf = (root: string, opts: { actorKind: string; author?: string }): EventActor => {
     if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
       throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
     }
-    return { kind: opts.actorKind, name: opts.author };
+    return by(root, opts);
   };
   checkpointCmd
     .command('add <name>')
@@ -2569,16 +2651,16 @@ export function createProgram(): Command {
     )
     .option('--note <text>', 'A note kept with the checkpoint')
     .option('--from-build <buildId>', 'Save this Original build (its text and PDF; pins it)')
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
     .action(
       (
         name: string,
-        opts: { note?: string; fromBuild?: string; author: string; actorKind: string },
+        opts: { note?: string; fromBuild?: string; author?: string; actorKind: string },
       ) =>
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          const actor = actorOf(opts);
+          const actor = actorOf(root, opts);
           const added = opts.fromBuild
             ? checkpointFromBuild(root, actor, { buildId: opts.fromBuild, name, note: opts.note })
             : addCheckpoint(root, actor, { name, note: opts.note });
@@ -2604,23 +2686,23 @@ export function createProgram(): Command {
   checkpointCmd
     .command('rename <id> <name>')
     .description('Rename a checkpoint (people only); an automatic one becomes yours')
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
-    .action((id: string, name: string, opts: { author: string; actorKind: string }) =>
+    .action((id: string, name: string, opts: { author?: string; actorKind: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return renameCheckpoint(root, actorOf(opts), id, name);
+        return renameCheckpoint(root, actorOf(root, opts), id, name);
       }),
     );
   checkpointCmd
     .command('keep <id>')
     .description('Keep an automatic checkpoint (people only): never removed automatically')
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
-    .action((id: string, opts: { author: string; actorKind: string }) =>
+    .action((id: string, opts: { author?: string; actorKind: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return keepCheckpoint(root, actorOf(opts), id);
+        return keepCheckpoint(root, actorOf(root, opts), id);
       }),
     );
   checkpointCmd
@@ -2628,12 +2710,12 @@ export function createProgram(): Command {
     .description(
       'Delete a checkpoint (people only); what nothing else uses goes at the next cleanup',
     )
-    .option('--author <name>', 'Actor name', 'human')
+    .option('--author <name>', PERSON)
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
-    .action((id: string, opts: { author: string; actorKind: string }) =>
+    .action((id: string, opts: { author?: string; actorKind: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return deleteCheckpoint(root, actorOf(opts), id);
+        return deleteCheckpoint(root, actorOf(root, opts), id);
       }),
     );
   checkpointCmd
@@ -2818,7 +2900,7 @@ export function createProgram(): Command {
     )
     .option('--synctex <path>', 'Explicit .synctex.gz file path')
     .option('--round <id>', 'Associate imported comments with a review round')
-    .option('--author <name>', 'Human actor name for imported comments', 'human')
+    .option('--author <name>', PERSON)
     .option('--use-pdf-author', 'Attribute comments to each annotation /T author field', false)
     .option('--history-mode <mode>', 'Has no effect any more (accepted for older calls)')
     .action(
@@ -2827,23 +2909,19 @@ export function createProgram(): Command {
         opts: {
           synctex?: string;
           round?: string;
-          author: string;
+          author?: string;
           usePdfAuthor: boolean;
           historyMode?: string;
         },
       ) =>
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          const imported = await importExternalPdfAnnotations(
-            root,
-            { kind: 'human', name: opts.author },
-            {
-              pdfPath: path.resolve(annotatedPdf),
-              ...(opts.synctex ? { synctexPath: path.resolve(opts.synctex) } : {}),
-              ...(opts.round ? { roundId: opts.round } : {}),
-              usePdfAuthor: opts.usePdfAuthor,
-            },
-          );
+          const imported = await importExternalPdfAnnotations(root, by(root, opts), {
+            pdfPath: path.resolve(annotatedPdf),
+            ...(opts.synctex ? { synctexPath: path.resolve(opts.synctex) } : {}),
+            ...(opts.round ? { roundId: opts.round } : {}),
+            usePdfAuthor: opts.usePdfAuthor,
+          });
           return { ...imported, ...historyModeNote(opts.historyMode) };
         }),
     );
@@ -2895,11 +2973,11 @@ export function createProgram(): Command {
     pdfCmd
       .command(`${pinned ? 'pin' : 'unpin'} <buildId>`)
       .description(`${pinned ? 'Pin' : 'Unpin'} a PDF build for archive retention`)
-      .option('--author <name>', 'Actor name', 'human')
-      .action((buildId: string, opts: { author: string }) =>
+      .option('--author <name>', PERSON)
+      .action((buildId: string, opts: { author?: string }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          return setPdfBuildPinned(root, { kind: 'human', name: opts.author }, buildId, pinned);
+          return setPdfBuildPinned(root, by(root, opts), buildId, pinned);
         }),
       );
   }
@@ -2962,18 +3040,14 @@ export function createProgram(): Command {
     .description('Plan or remove retention-eligible PDF artifacts')
     .option('--dry-run', 'Return the cleanup plan without removing files', false)
     .option('--force <buildIds...>', 'Explicit protected build IDs to remove')
-    .option('--author <name>', 'Actor name', 'human')
-    .action((opts: { dryRun: boolean; force?: string[]; author: string }) =>
+    .option('--author <name>', PERSON)
+    .action((opts: { dryRun: boolean; force?: string[]; author?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         if (opts.dryRun) return planPdfArchiveCleanup(root);
-        return cleanupPdfArchive(
-          root,
-          { kind: 'human', name: opts.author },
-          {
-            forceBuildIds: opts.force,
-          },
-        );
+        return cleanupPdfArchive(root, by(root, opts), {
+          forceBuildIds: opts.force,
+        });
       }),
     );
 

@@ -29,6 +29,7 @@ import {
 } from '@palimtex/core';
 import { plain } from '../../core/test/support/numbers.js';
 import { MACHINE_DIR_ENV } from '../../core/src/util/this-computer.js';
+import { writeAs01 } from '../../core/test/support/history.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -2130,7 +2131,7 @@ describe('the name a person writes under', () => {
       expect(refused.json.error).toEqual({
         code: 'NAME_TAKEN',
         message:
-          '“ann” is already used in this paper from another computer. Nothing was written. Choose another name, such as “ann 2”.',
+          '“ann” is already used in this paper from another computer. Nothing was written. Choose another name, such as “ann 2”. Set it for this paper: palimtex name "ann 2" --only-here',
         exitCode: 2,
       });
       expect(historyFilesOf(dir)).toEqual([file]);
@@ -2141,5 +2142,104 @@ describe('the name a person writes under', () => {
     } finally {
       process.env[MACHINE_DIR_ENV] = here;
     }
+  });
+
+  it('`palimtex name` says it and changes it; status says a taken one, and what has not arrived', () => {
+    const dir = tempFolder('palimtex-name-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const here = process.env[MACHINE_DIR_ENV];
+    const run = (...args: string[]) => runCli(['--project', dir, ...args]).json.data;
+    const [mine, theirs] = [tempFolder('palimtex-my-data-'), tempFolder('palimtex-their-data-')];
+    const on = (computer: string) => (process.env[MACHINE_DIR_ENV] = computer);
+    const add = (body: string) =>
+      run('comments', 'add', '--file', 'main.tex', '--line', '1', '--body', body) as {
+        commentId: string;
+        shown: string;
+        author: { name: string };
+      };
+    try {
+      on(mine);
+      run('init');
+      // Outside every paper too: the name is the computer's.
+      expect(run('name', 'Ann')).toEqual({ name: 'Ann', everyPaper: 'Ann' });
+      expect(add('Mine.')).toMatchObject({ shown: 'Ann · 1', author: { name: 'Ann' } });
+      const [file] = historyFilesOf(dir) as [string];
+      on(theirs);
+      setDisplayName('Ann');
+      const taken = {
+        ...{ name: 'Ann', isTaken: true, free: 'Ann 2' },
+        say: expect.stringMatching(
+          /^“Ann” is already used in this paper from another computer, last on /,
+        ),
+      };
+      expect(run('status')).toMatchObject({ nameProblem: taken });
+      expect(run('name', 'Ann 2', '--only-here')).toEqual({ name: 'Ann 2', everyPaper: 'Ann' });
+      const { commentId } = add('Theirs.');
+      expect(run('comments', 'list', '--all')).toMatchObject({
+        comments: [
+          { shown: 'Ann · 1', body: 'Mine.' },
+          { commentId, shown: 'Ann 2 · 1', body: 'Theirs.' },
+        ],
+      });
+      const status = run('status');
+      expect(status).not.toHaveProperty('nameProblem');
+      expect(status).not.toHaveProperty('history');
+      // The other computer's file has not been synced yet.
+      const place = path.join(dir, 'palimtex', 'history', 'users', file);
+      fs.renameSync(place, path.join(theirs, file));
+      expect(run('status')).toMatchObject({
+        history: { missing: [{ file: `users/${file}`, entries: expect.any(Number) as number }] },
+      });
+      fs.renameSync(path.join(theirs, file), place);
+      expect(run('name', 'Berg')).toEqual({ name: 'Berg', everyPaper: 'Berg' });
+      expect(run('comments', 'get', commentId)).toMatchObject({ author: { name: 'Berg' } });
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
+  it('a number 0.1 gave to two things: read as one of them, saying so; nothing is written to it', () => {
+    const dir = tempFolder('palimtex-twice-cli-');
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    runCli(['--project', dir, 'init']);
+    const made = (body: string, minute: number) => {
+      const at = `2026-06-01T10:0${minute}:00.000Z`;
+      const comment = {
+        ...{ commentId: 'C001', body, author: { kind: 'human', name: 'Ann' }, status: 'open' },
+        ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
+        anchor: { anchorId: 'ANC-0001', kind: 'pdf_only', historical: {}, current: {} },
+        ...{ createdAt: at, updatedAt: at },
+      };
+      return { type: 'comment.created', at, payload: { comment } };
+    };
+    // Two git branches, joined with the lines of both.
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const events = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    writeAs01(dir, ann, () => [made('On one', 1)], 'single');
+    const one = fs.readFileSync(events, 'utf8');
+    fs.rmSync(events);
+    writeAs01(dir, ann, () => [made('On two', 2)], 'single');
+    fs.appendFileSync(events, one);
+
+    const read = runCli(['--project', dir, 'comments', 'get', 'C001']).json;
+    expect(read.data).toMatchObject({
+      body: 'On one',
+      numberNotes: [
+        expect.stringMatching(
+          /^C001 was taken for the comment “On one” \(write \.:C001\)\. It can also mean the comment “On two” \(write C-[0-9a-f]{4}-001\)\.$/,
+        ),
+      ],
+    });
+    const reply = ['comments', 'reply', 'C001', '--body', 'Yes.'];
+    const refused = runCli(['--project', dir, ...reply]).json.error;
+    expect(refused).toMatchObject({
+      code: 'AMBIGUOUS_NUMBER',
+      message: expect.stringContaining(
+        'C001 can mean two things as an earlier version of PalimTeX gave it to more than one: ',
+      ),
+    });
+    const [other] = /C-[0-9a-f]{4}-001/.exec((refused as { message: string }).message)!;
+    reply[2] = other;
+    expect(runCli(['--project', dir, ...reply]).json.data).toMatchObject({ body: 'On two' });
   });
 });

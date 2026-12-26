@@ -2945,6 +2945,7 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     expect(brief).not.toContain('"current"');
     expect(listed[6]).toEqual({
       id: ids[6],
+      shown: 'human · 7',
       status: 'open',
       author: 'human',
       file: FINDINGS,
@@ -2977,6 +2978,7 @@ describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because 
     ).comments;
     expect(listed).toEqual({
       id,
+      shown: 'author · 1',
       status: 'open',
       author: 'author',
       page: 3,
@@ -3688,7 +3690,14 @@ describe('KF-D32 "`comments list` is hard to read … the agent piped the JSON t
       expect.objectContaining({
         id,
         status: 'proposed',
-        linkedRevisions: [{ id: revisionId, batch: proposed.batch.batchId, status: 'pending' }],
+        linkedRevisions: [
+          {
+            id: revisionId,
+            shown: 'review-agent · 2',
+            batch: proposed.batch.batchId,
+            status: 'pending',
+          },
+        ],
       }),
     ]);
   });
@@ -5292,7 +5301,11 @@ describe('KF-D118 "a history tab that can bring back changes … if it’s a sim
       cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human'),
     );
     expect(restored.kind).toBe('revert');
-    expect(restored.revision.restores).toEqual({ revisionId: id, kind: 'revert' });
+    expect(restored.revision.restores).toEqual({
+      revisionId: id,
+      shown: 'helper · 1',
+      kind: 'revert',
+    });
     const revert = restored.revision.revisionId;
     const { requestId } = requestAgent(dir, person, { items: [], checks: [revert] });
     expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({

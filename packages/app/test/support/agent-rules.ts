@@ -17,11 +17,11 @@ export const IN_BOTH: Record<string, string> = {
   'already-done': 'c6912d20 5f191ab4',
   'answer-in-the-thread': '959e122f bdc66a60',
   'ask-where-it-belongs': 'e1fe0007 762d343e',
-  'brief-and-plain': 'b737a5d3 2974a932',
+  'brief-and-plain': '32215b49 e77c4c5a',
   'change-the-script': 'dd7383a5 14f8127a',
   'check-before-suggesting': 'c8d8a3d3 29ca62f7',
   'check-the-persons-changes': 'f8690d81 95d54fc2',
-  'close-the-request-last': '9f279f51 57a15fce',
+  'close-the-request-last': 'd4c8de77 57a15fce',
   'contradicting-comments': 'eab47478 b667f2fb',
   'decisions-are-the-persons': '4fcdbf5d 737dd7de',
   'find-what-makes-a-figure': '924070dc 0cd68a2e',
@@ -41,6 +41,7 @@ export const IN_BOTH: Record<string, string> = {
   'say-only-what-was-recorded': '4365c085 237c98dd',
   'suggest-never-edit': 'd5005fae b7e67743',
   'suggest-the-new-picture': '4c9179e7 24ef1578',
+  'what-things-are-called': '948952cf 64aa7360',
   'when-the-person-runs-it': '156b5336 8fb3f0f9',
   'words-after-a-decision': 'fe83e39a c507cb1a',
 };
@@ -67,6 +68,8 @@ export const SKILL_ONLY: Record<string, string> = {
   'staging-copy':
     'The built-in agent has no copy of the paper to edit: every change goes through suggest_edits.',
   'submission-copy': 'The person exports it in the app; the built-in agent has no tool for it.',
+  'the-persons-name':
+    'The built-in agent has no command that could change it, and the app says a name that is taken itself.',
   'verify-before-finishing':
     'Open: the built-in agent has check_paper and is not told when to use it.',
   'where-to-read-more': 'About the skill’s own files.',
