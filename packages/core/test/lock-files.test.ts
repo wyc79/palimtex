@@ -18,7 +18,14 @@ import {
   verifyChain,
   withEventLock,
 } from '@palimtex/core';
-import { isHeldByAnother, lockMark, surroundings, takeLockFile } from '../src/util/lock-file.js';
+import {
+  isHeldByAnother,
+  isLockHeld,
+  lockMark,
+  surroundings,
+  takeLockFile,
+} from '../src/util/lock-file.js';
+import { MACHINE_DIR_ENV } from '../src/util/this-computer.js';
 
 /**
  * Lock files that are in the way, by whoever left them (KF-D140, KF-D141). The clock, and which
@@ -65,11 +72,12 @@ const lockOf = (dir: string, name = 'events.lock') => path.join(dir, 'palimtex',
 const state = (dir: string) => fs.readdirSync(path.join(dir, 'palimtex', 'state'));
 const locksIn = (dir: string) => state(dir).filter((name) => name.endsWith('.lock'));
 
-/** As a program of this computer signs, of another one, or of 0.1, which says neither. */
+/** As a program of this computer signs, of another one (started at another time than the one here
+ * with its number), or of 0.1, which says neither. */
 const here = (pid = 4242, began = 0) => JSON.stringify({ ...JSON.parse(lockMark()), pid, began });
 const elsewhere = (pid = 4242, n = 0) =>
   JSON.stringify({
-    ...JSON.parse(here(pid)),
+    ...JSON.parse(here(pid, 90 * MINUTE)),
     at: new Date(n).toISOString(),
     computer: '00000000-0000-4000-8000-000000000000',
   });
@@ -181,6 +189,88 @@ describe('KF-D140: a lock file left by another computer, naming a number in use 
       at: expect.stringMatching(/^\d{4}-.*Z$/) as string,
     });
     expect(text).not.toContain(os.hostname());
+  });
+
+  describe('v8: two programs of one computer that have a PalimTeX folder each', () => {
+    const machineDir = process.env[MACHINE_DIR_ENV];
+    afterEach(() => {
+      process.env[MACHINE_DIR_ENV] = machineDir;
+    });
+    /** As the program 4242 signs, of another person signed in on this computer. */
+    const theirs = (dir: string, began = 0) => {
+      process.env[MACHINE_DIR_ENV] = path.join(dir, 'their folder');
+      const mark = here(4242, began);
+      process.env[MACHINE_DIR_ENV] = machineDir;
+      const { computer } = JSON.parse(mark) as { computer: string };
+      expect(computer).not.toBe((JSON.parse(lockMark()) as { computer: string }).computer);
+      return mark;
+    };
+
+    it('the one that runs holds its locks against the other, however long', () => {
+      for (const name of ['events.lock', 'snapshots.lock', 'accept.lock', 'build-publish.lock']) {
+        const dir = paper();
+        const held = theirs(dir);
+        fs.writeFileSync(lockOf(dir, name), held);
+        const act = () => withEventLock(dir, () => 'in', { lockName: name });
+        for (let n = 0; n < 30; n += 1) expect(act, name).toThrowError(LockError);
+        expect(fs.readFileSync(lockOf(dir, name), 'utf8')).toBe(held);
+        expect(isLockHeld(lockOf(dir, name))).toBe(true);
+        expect(isHeldByAnother(held)).toBe(true);
+        // Given back while this one waits.
+        whileWaiting = () => fs.rmSync(lockOf(dir, name), { force: true });
+        expect(act(), name).toBe('in');
+        whileWaiting = undefined;
+      }
+      expect(slept).toBeGreaterThan(5 * MINUTE);
+    });
+
+    it('it says so of itself a little later than the system, and is known all the same', () => {
+      const dir = paper();
+      for (const began of [-900, 0, 1_100, 8_000]) {
+        fs.writeFileSync(lockOf(dir), theirs(dir, began));
+        expect(() => remark(dir), `${began} ms`).toThrowError(LockError);
+      }
+      const later = Date.now() + 5 * MINUTE + SECOND;
+      vi.spyOn(Date, 'now').mockImplementation(() => later);
+      expect(() => remark(dir)).toThrowError(
+        / has been working on this paper for 5 minutes\. Wait/,
+      );
+    });
+
+    it('its lock is taken after two seconds once it has ended, also when its number is in use', () => {
+      const dir = paper();
+      for (const now of ['ended', 'another program'] as const) {
+        if (now === 'ended') running.delete(4242);
+        else running.set(4242, 60 * MINUTE);
+        fs.writeFileSync(lockOf(dir), theirs(dir));
+        const waited = waitedFor(() => remark(dir));
+        expect(waited, now).toBeGreaterThanOrEqual(2 * SECOND);
+        expect(waited, now).toBeLessThan(2.5 * SECOND);
+      }
+      expect(remarks(dir).map(([id]) => id)).toEqual(['C001', 'C002']);
+    });
+
+    it('where the system does not tell which it is, it is left alone for a minute', () => {
+      const dir = paper();
+      running.set(4242, undefined);
+      fs.writeFileSync(lockOf(dir), theirs(dir));
+      expect(() => remark(dir)).toThrowError(/Try again in a minute\.$/);
+      const later = Date.now() + MINUTE;
+      vi.spyOn(Date, 'now').mockImplementation(() => later);
+      remark(dir);
+      expect(remarks(dir)).toHaveLength(1);
+    });
+
+    it('so is one that names no computer, for as long as its program runs', () => {
+      const dir = paper();
+      const unnamed = { ...(JSON.parse(here()) as object), computer: undefined };
+      fs.writeFileSync(lockOf(dir), JSON.stringify(unnamed));
+      const later = Date.now() + 5 * MINUTE;
+      vi.spyOn(Date, 'now').mockImplementation(() => later);
+      expect(() => remark(dir)).toThrowError(LockError);
+      running.set(4242, 60 * MINUTE);
+      expect(remark(dir).commentId).toBe('C001');
+    });
   });
 });
 

@@ -27,12 +27,15 @@ export const surroundings = {
  */
 export const LEFT_AFTER_MS = 2_000;
 /**
- * One that does not say which computer wrote it (0.1, or an agent's sandbox) and names a number
- * that is in use here may be held: it is left alone until it has been here for this long.
+ * One that names a number in use here may be held, though it does not say which computer wrote it
+ * (0.1, or an agent's sandbox), or names another one and the system does not tell when the program
+ * here was started: it is left alone until it has been here for this long.
  */
 export const UNSURE_AFTER_MS = 60_000;
 /** The system tells when a program was started in whole seconds. */
 const BEGAN_WITHIN_MS = 2_000;
+/** A program says it of itself once it has come that far: later, on a busy computer. */
+const SAYS_SO_WITHIN_MS = 10_000;
 
 /** What a lock file holds. Every version reads `pid`; `began` is new in 0.2. */
 interface LockMark extends ProgramMark {
@@ -140,7 +143,8 @@ function whose({ text, isClosed }: Pick<Found, 'text' | 'isClosed'>): Whose {
 /** Whether another program of this computer holds the lock with this text, as far as can be told. */
 export function isHeldByAnother(text: string): boolean {
   const standing = whose({ text, isClosed: false });
-  return (standing === 'held' || standing === 'unsure') && markIn(text)!.pid !== process.pid;
+  const isHere = standing === 'left' ? isItsProgram(text) === true : standing !== 'ended';
+  return isHere && markIn(text)!.pid !== process.pid;
 }
 
 /** Whether a program of this computer, this one too, holds the lock now, as far as can be told. */
@@ -148,9 +152,12 @@ export function isLockHeld(lockPath: string): boolean {
   const found = find(lockPath);
   if (!found || NOT_DELETED.has(found.text)) return false;
   const standing = whose(found);
-  if (standing === 'unsure') return found.ageMs < UNSURE_AFTER_MS;
-  if (standing !== 'held') return false;
-  return markIn(found.text)!.pid === process.pid || !isAnotherProgram(found.text);
+  if (standing === 'ended') return false;
+  if (standing === 'held') {
+    return markIn(found.text)!.pid === process.pid || !isAnotherProgram(found.text);
+  }
+  const mayBeHeld = standing === 'unsure' && found.ageMs < UNSURE_AFTER_MS;
+  return mayBeHeld || isItsProgram(found.text) === true;
 }
 
 /** A lock that is in the way, since when, and since when only another computer's locks were. */
@@ -175,6 +182,19 @@ function isAnotherProgram(text: string): boolean {
   return now !== undefined && now > began + BEGAN_WITHIN_MS;
 }
 
+/**
+ * Whether the program that runs here with the number in the lock is the one that wrote it, whatever
+ * the lock says of its computer. Two people signed in on one computer have a PalimTeX folder each,
+ * and so a computer number each. Undefined where the system does not tell when it was started.
+ */
+function isItsProgram(text: string): boolean | undefined {
+  const { pid, began } = markIn(text) ?? {};
+  if (pid === undefined || !surroundings.isRunning(pid)) return false;
+  const now = typeof began === 'number' ? surroundings.began(pid) : undefined;
+  if (now === undefined) return undefined;
+  return began! >= now - BEGAN_WITHIN_MS && began! <= now + SAYS_SO_WITHIN_MS;
+}
+
 interface Patience {
   /** How long a lock that nobody here holds is watched. */
   leftAfterMs: number;
@@ -196,11 +216,14 @@ function mayTake(lockPath: string, found: Found, { leftAfterMs, isLast }: Patien
   SEEN.set(lockPath, seen);
   const waited = now - seen.since;
   if (standing === 'ended') return true;
-  if (standing === 'unsure') return Math.max(waited, found.ageMs) >= UNSURE_AFTER_MS;
+  const isOld = Math.max(waited, found.ageMs) >= UNSURE_AFTER_MS;
+  if (standing === 'unsure') return isOld && isItsProgram(found.text) !== true;
   if (standing === 'left') {
     // A computer at work can send one after the other: that does not count anew each time.
     const elsewhere = now - (seen.elsewhereSince ?? now);
-    return waited >= leftAfterMs || (isLast && elsewhere >= leftAfterMs);
+    if (waited < leftAfterMs && !(isLast && elsewhere >= leftAfterMs)) return false;
+    const isIts = isItsProgram(found.text);
+    return isIts === false || (isIts === undefined && isOld);
   }
   return waited >= leftAfterMs && (seen.isAnother ??= isAnotherProgram(found.text));
 }
@@ -319,7 +342,8 @@ export function takeLockFile(
 export function heldForMinutes(lockPath: string): number | undefined {
   try {
     const found = find(lockPath);
-    const minutes = found && whose(found) === 'held' ? Math.floor(found.ageMs / 60_000) : 0;
+    if (!found || (whose(found) !== 'held' && isItsProgram(found.text) !== true)) return undefined;
+    const minutes = Math.floor(found.ageMs / 60_000);
     return minutes > 0 ? minutes : undefined;
   } catch {
     return undefined;
