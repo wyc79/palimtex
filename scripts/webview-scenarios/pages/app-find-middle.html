@@ -18,17 +18,22 @@
       const PDF = 'palimtex.pdfPanel';
       const view = (name) =>
         clickOn([...document.querySelectorAll('.view-option')].find((b) => b.textContent === name));
+      /** Where words are in a page, in however many pieces it has them. */
       const rangeOf = (page, root, words) => {
         const walk = page.document.createTreeWalker(page.document.querySelector(root), 4);
-        for (let node = walk.nextNode(); node; node = walk.nextNode()) {
-          const at = node.data.indexOf(words);
-          if (at < 0) continue;
-          const range = page.document.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + words.length);
-          return range;
+        const nodes = [];
+        while (walk.nextNode()) nodes.push(walk.currentNode);
+        const from = nodes.map((node) => node.data).join('').indexOf(words);
+        if (from < 0) throw new Error(`"${words}" is not in ${root}`);
+        const range = page.document.createRange();
+        let at = 0;
+        for (const node of nodes) {
+          const [start, end] = [from - at, from + words.length - at];
+          if (start >= 0 && start < node.length) range.setStart(node, start);
+          if (end > 0 && end <= node.length) range.setEnd(node, end);
+          at += node.length;
         }
-        throw new Error(`"${words}" is not in ${root}`);
+        return range;
       };
       const inView = (type) =>
         document.activeElement === document.querySelector(`iframe[title="${type}"]`);
@@ -40,7 +45,7 @@
             (what === 'posted' && /^(edit|suggest|comment)\./.test(type)),
         );
       const doc = await viewPage(DOC, '.ProseMirror p');
-      await wait(300);
+      await settled();
       const paper = () => doc.document.querySelector('.ProseMirror');
       const clickInPaper = (words = 'timed over') =>
         clickOn(rangeOf(doc, '.ProseMirror', words), { x: 3, y: 5 });
@@ -61,6 +66,8 @@
 
       scenario('⌘F v2: what is typed after Escape goes on where the cursor was', async () => {
         await clickInPaper();
+        const drawn = () => paper().querySelector('p').innerHTML;
+        const before = drawn();
         await press('f', { mod: true });
         await typeWords('caf');
         // Typed without its accent, far down: it is brought into sight.
@@ -70,8 +77,9 @@
         const at = found.startContainer.parentElement.getBoundingClientRect();
         check(at.top > pane.top && at.bottom < pane.bottom, 'the place found is out of sight');
         await escape();
-        await wait(80);
-        check(doc.getSelection().anchorNode.data.startsWith('Each'), 'the cursor moved');
+        check(paper().querySelector('p').contains(doc.getSelection().anchorNode), 'it moved');
+        check(written().length === 0, `written: ${JSON.stringify(written())}`);
+        check(drawn() === before, `the text was drawn anew: ${before} ||| ${drawn()}`);
       });
 
       scenario('⌘F v3: words inside a waiting suggestion, new, struck and across it', async () => {
@@ -99,9 +107,8 @@
         bringUp(range);
         const { x, y, width, height } = placeOf(range);
         await dragOver(x + 1, y + height / 2, x + width - 1, y + height / 2);
-        await wait(300);
         const popover = doc.document.querySelector('.palimtex-popover');
-        check(popover.checkVisibility(), 'no comment box');
+        await until(() => popover.checkVisibility(), 'no comment box');
         await clickOn(popover.querySelector('textarea'));
         await typeWords('how');
         const said = popover.querySelector('.palimtex-popover-preview').textContent;
@@ -115,7 +122,6 @@
         await typeWords('station');
         await until(() => findBox().says === '2 of 3' || findBox().says === '1 of 3', 'not found');
         await escape();
-        await wait(100);
         check(popover.checkVisibility(), 'the comment box closed');
         check(popover.querySelector('textarea').value === 'how', 'its words are gone');
         const after = popover.querySelector('.palimtex-popover-preview').textContent;
@@ -177,7 +183,7 @@
         await until(() => findBox().hasCursor, 'no box');
         await view('Source');
         await until(() => document.querySelector('.cm-content')?.checkVisibility(), 'no Source');
-        await wait(150);
+        await settled();
         check(!findBox().open, 'the box is still there');
         check(keysAre() === 'middle', keysAre());
       });
@@ -210,7 +216,7 @@
       scenario('⌘F v9: in a formatted note', async () => {
         await clickOn(document.querySelector('.row[data-file="reading.md"]'));
         await until(() => text()?.textContent.includes('Reading notes'), 'no note');
-        await wait(150);
+        await settled();
         await findsIn({
           click: () =>
             clickOn(rangeOf(window, '.view-pane.active .cm-content', 'Reading'), { x: 1, y: 8 }),

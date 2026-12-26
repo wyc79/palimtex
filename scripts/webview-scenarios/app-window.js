@@ -247,6 +247,27 @@ window.placeOf = (at) => {
   return { x: frame.left + left, y: frame.top + top, width, height };
 };
 
+/** All that the window and its views have written to each other so far is read, and answered. */
+window.settled = async () => {
+  const echo = (page) =>
+    new Promise((resolve) => {
+      const hear = ({ data }) => {
+        if (data !== 'echo') return;
+        page.removeEventListener('message', hear);
+        resolve();
+      };
+      page.addEventListener('message', hear);
+      page.postMessage('echo', '*');
+      // One whose page is only being loaded never answers.
+      setTimeout(resolve, 2000);
+    });
+  for (let i = 0; i < 2; i += 1) {
+    const frames = [...document.querySelectorAll('iframe')];
+    await Promise.all(frames.map((frame) => echo(frame.contentWindow)));
+    await echo(window);
+  }
+};
+
 /** Scroll to it, as one does before pointing at it. */
 window.bringUp = (at) =>
   (at.startContainer?.parentElement ?? at).scrollIntoView({ block: 'nearest' });
@@ -256,7 +277,7 @@ window.clickOn = async (at, from) => {
   window.bringUp(at);
   const { x, y, width, height } = window.placeOf(at);
   await clickAt(x + (from?.x ?? width / 2), y + (from?.y ?? height / 2));
-  await wait(60);
+  await window.settled();
 };
 
 /** What the menu runs for a shortcut a view leaves (packages/app/src/main/menu.ts). */
@@ -276,11 +297,11 @@ window.press = async (key, mods = {}) => {
   // Heard by a view and left by it.
   const command = MENU_RUNS[(mods.shift ? 'shift+' : '') + key];
   if (isMac && mods.mod && command && heard && !heard.defaultPrevented) menuCommand(command);
-  await wait(60);
+  await window.settled();
 };
 window.typeWords = async (words) => {
   for (const key of words) await pressKey(key);
-  await wait(150);
+  await window.settled();
 };
 
 /** Tell the window something as the host does. */

@@ -20,7 +20,7 @@ window.marked = (page = window) => {
 };
 window.keysAre = () => document.querySelector('.workbench').dataset.keys;
 window.until = async (is, what) => {
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 200; i += 1) {
     if (is()) return;
     await wait(50);
   }
@@ -29,11 +29,11 @@ window.until = async (is, what) => {
 const says = (words) =>
   window.until(() => window.findBox().says === words, `should say "${words}"`);
 
-/** Escape, and the moment a view's page takes to have the cursor again. */
+/** Escape, and the view's page has the cursor again. */
 window.escape = async () => {
   await pressKey('Escape');
   await window.until(() => !window.findBox().open, 'Escape leaves it open');
-  await wait(100);
+  await window.settled();
 };
 
 /**

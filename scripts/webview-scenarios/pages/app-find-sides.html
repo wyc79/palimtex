@@ -15,7 +15,7 @@
       // side's lists and every tab of the right side, and the sign of which part has the keys.
       await appWindow(await stationPaper());
       const doc = await viewPage('palimtex.documentView', '.ProseMirror p');
-      await wait(300);
+      await settled();
       const rows = () =>
         [...document.querySelectorAll('.paper-lists .row')].filter((row) => row.checkVisibility());
       const row = (label) =>
@@ -30,7 +30,7 @@
       /** Low in the part, where there is nothing. */
       const besideAll = (part) => {
         const { x, y, width, height } = placeOf(document.querySelector(part));
-        return clickAt(x + width - 12, y + height - 6).then(() => wait(80));
+        return clickAt(x + width - 12, y + height - 6).then(settled);
       };
       const shows = (type) => viewPage(type, '.ptx-sb-card, .ptx-history-row');
 
@@ -65,7 +65,6 @@
         await typeWords('results');
         await until(() => findBox().says === '1 of 1', 'not found');
         await escape();
-        await wait(60);
         check(row('Results'), 'the row found is folded away again');
         check(!row('chart-8.png') && figuresFolded(), 'another section stays open');
       });
@@ -183,7 +182,10 @@
       scenario('⌘F v18: in the Terminal, from its end', async () => {
         await tab('terminal');
         await until(() => document.querySelector('.xterm-screen'), 'no terminal');
-        await wait(300);
+        await until(
+          () => document.querySelector('.xterm-rows').textContent.includes('station 2'),
+          'nothing in the terminal',
+        );
         const typed = () => window.__asked.filter(([what]) => what === 'shell').length;
         const before = typed();
         await findsIn({
@@ -253,14 +255,12 @@
           [() => besideAll('.editor-area'), 'middle', 'center', 'editor'],
         ]) {
           await click();
-          await wait(250);
           check(keysAre() === keys, `${keysAre()} has them, not ${keys}`);
-          check(isShown(part), `${part} does not show it: ${JSON.stringify(lines())}`);
+          await until(() => isShown(part), `${part} does not show it`);
           await press('f', { mod: true });
           await until(() => findBox().over === over && findBox().hasCursor, `no box over ${over}`);
           check(keysAre() === keys, 'the box took them elsewhere');
           await escape();
-          await wait(60);
           check(keysAre() === keys, 'they went elsewhere after it');
         }
       });
@@ -270,7 +270,6 @@
         await press('f', { mod: true });
         await until(() => findBox().over === 'sidebar', 'no box');
         await clickOn(document.querySelector('.sidebar .column-header button'));
-        await wait(100);
         check(!findBox().open, 'the box is still there');
         check(keysAre() === 'middle', keysAre());
         await press('f', { mod: true });
@@ -282,7 +281,6 @@
         await press('f', { mod: true });
         await until(() => findBox().over === 'auxbar', 'no box');
         await tab('agent');
-        await wait(100);
         check(!findBox().open, 'the box of another tab is still there');
       });
 
