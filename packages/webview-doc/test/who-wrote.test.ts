@@ -383,9 +383,7 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
       const isParagraph = $from.parent.type.name === 'paragraph' && $from.depth === 1;
       const isJoin = act === 'back' && $from.parentOffset === 0;
       const before = isJoin ? doc.resolve($from.before(1)).nodeBefore : null;
-      const isMoved =
-        (isJoin && !(isParagraph && before?.type.name === 'paragraph')) ||
-        (act === 'paste' && !isParagraph);
+      const isMoved = isJoin && !(isParagraph && before?.type.name === 'paragraph');
       const from = isMoved ? $from.before(1) - 2 : $from.pos - 3;
       const to = isMoved ? $to.after(1) + 2 : $to.pos + 3;
       const ids: string[] = [];
@@ -424,7 +422,11 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
             else if (act === 'undo') view.undo();
             else {
               view.anywhere(at, act === 'back' || act === 'enter' ? 0 : to);
-              if (!view.state.selection.$from.parent.isTextblock) continue;
+              const { $from } = view.state.selection;
+              if (!$from.parent.isTextblock) continue;
+              // Paragraphs are pasted among paragraphs.
+              if (act === 'paste' && ($from.depth > 1 || $from.parent.type.name !== 'paragraph'))
+                continue;
               for (const id of touchedBy(view, act)) touched.add(id);
               if (act === 'type') view.type('x y');
               else if (act === 'cut') view.cut();

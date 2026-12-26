@@ -902,6 +902,11 @@ function collectTouchedRevisionIdsFromNode(node: PMNode, out: Set<string>): void
   node.forEach((child) => collectTouchedRevisionIdsFromNode(child, out));
 }
 
+function hasPendingWords(node: PMNode): boolean {
+  if (node.isInline) return node.marks.some(isPendingMark);
+  return node.children.some(hasPendingWords);
+}
+
 function inlineNodeRawLength(child: PMNode): number {
   return child.isText ? (child.text?.length ?? 0) : String(child.attrs.raw ?? '').length;
 }
@@ -1188,22 +1193,37 @@ function asOne(source: string, ops: readonly SourceOp[]): SourceOp[] {
 
 /** What can stand between a block taken out and its words put in elsewhere: no words. */
 const NO_WORDS = /^(?:[}\s]|\\(?:begin|end)\{[^{}]*\}|\\item\b)*$/;
-export const hasNoWords = (latex: string): boolean => NO_WORDS.test(latex);
+
+/**
+ * Whether a change of whole blocks comes right after another, but for what a block ends with: the
+ * end of a word, or a full stop, can be what the words before and after have in common.
+ */
+export const isNextTo = (source: string, last: SourceOp, op: SourceOp): boolean =>
+  NO_WORDS.test(source.slice(last.to, Math.max(last.to, op.from)).replace(/^\S+/, ''));
 
 /**
  * A block taken out, and what is put in right beside it, as one change: a paragraph made a list,
  * joined to its heading or to an empty one, an item taken out of its list. The suggestions in its
- * words go on in it (KF D143). None when the words are where they were. `isAll`: not only where one
- * is put in inside what the other takes out, which could not stand beside each other.
+ * words go on in it (KF D143). None when the words are where they were. `hasSuggestions`: whether a
+ * stretch of the file has some; without, two are one only where one is put in inside what the other
+ * takes out, which could not stand beside each other.
  */
-export function movedAsOne(source: string, ops: readonly SourceOp[], isAll = true): SourceOp[] {
+export function movedAsOne(
+  source: string,
+  ops: readonly SourceOp[],
+  hasSuggestions: (from: number, to: number) => boolean = () => true,
+): SourceOp[] {
   const all: SourceOp[] = [];
   for (const op of [...ops].sort((a, b) => a.from - b.from || a.to - b.to)) {
     const last = all.at(-1);
     const isGone = (one: SourceOp) => one.from < one.to && !one.replacement;
     const isMoved = last && isGone(last) !== isGone(op);
     const between = last && source.slice(last.to, Math.max(last.to, op.from));
-    if (!isMoved || !hasNoWords(between!) || (!isAll && op.from >= last.to)) {
+    if (
+      !isMoved ||
+      !isNextTo(source, last, op) ||
+      (op.from >= last.to && !hasSuggestions(last.from, op.to))
+    ) {
       all.push(op);
       continue;
     }
@@ -1315,6 +1335,8 @@ export function extractTrackedRuns(
   /** The blocks as they are in the file, but for those changed in ways the words do not tell. */
   const others: PMNode[] = [];
   const idsAt: Array<{ from: number; to: number; ids: Set<string> }> = [];
+  /** Where the changed blocks are that have something suggested in their words. */
+  const suggestedAt: Array<{ from: number; to: number }> = [];
   let isAll = live.every(({ entry }) => entry);
   const inFile = new Map(canonicalProj.entries.map((entry, i) => [entry, i]));
   let next = 0;
@@ -1324,8 +1346,13 @@ export function extractTrackedRuns(
     while (end < live.length && live[end]!.entry === entry && live[end]!.part > 0) end += 1;
     const parts = live.slice(i, end);
     i = end - 1;
+    const isSuggestedIn = parts.some((part) => hasPendingWords(part.node));
     if (!entry) {
       others.push(...parts.map((part) => part.node));
+      // Between the blocks of the file around it.
+      const from = canonicalProj.entries[next - 1]?.contentTo ?? 0;
+      const after = live.slice(end).find((block) => block.entry)?.entry;
+      if (isSuggestedIn) suggestedAt.push({ from, to: after?.contentFrom ?? source.length });
       continue;
     }
     const index = inFile.get(entry)!;
@@ -1348,17 +1375,16 @@ export function extractTrackedRuns(
     const ids = new Set<string>();
     for (const part of parts) collectTouchedRevisionIdsFromNode(part.node, ids);
     idsAt.push({ from: entry.contentFrom, to: entry.contentTo, ids });
+    if (isSuggestedIn) suggestedAt.push({ from: entry.contentFrom, to: entry.contentTo });
   }
   if (isAll && next === canonicalProj.entries.length) return runs;
 
   const rest = stripDeletedForProposedDoc(liveDoc.type.create(liveDoc.attrs, others));
   const blocks = diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest);
-  const suggested = new Set<string>();
-  for (const node of others)
-    if (!canonicalProj.doc.children.includes(node))
-      collectTouchedRevisionIdsFromNode(node, suggested);
   const wholes = asOne(source, blocks).map((op) => asWordsGive(source, op));
-  for (const op of movedAsOne(source, wholes, suggested.size > 0)) {
+  const hasSuggestions = (from: number, to: number) =>
+    suggestedAt.some((at) => at.from <= to && from <= at.to);
+  for (const op of movedAsOne(source, wholes, hasSuggestions)) {
     const ids = idsAt.filter((at) => at.from <= op.to && op.from <= at.to);
     const touchedRevisionIds = [...new Set(ids.flatMap((at) => [...at.ids]))];
     runs.push({ op, touchedRevisionIds, drawnAt: [], isOfBlocks: true });
@@ -1369,34 +1395,35 @@ export function extractTrackedRuns(
 const idOfPending = (node: PMNode): string =>
   String((getPendingInsertMark(node) ?? getPendingDeleteMark(node))?.attrs.revisionId ?? '');
 
-/** The words `doc` marks as a suggestion's, struck and put in, with their formats, as they stand. */
-function wordsMarked(doc: PMNode, revisionId: string): string {
-  let words = '';
-  let last: { end: number; how: string } | undefined;
+/** The words `doc` marks as each suggestion's, struck and put in, with their formats, as they stand. */
+function wordsMarked(doc: PMNode): Map<string, string> {
+  const marked = new Map<string, { words: string; end: number; how: string }>();
   doc.descendants((node, pos) => {
-    if (!node.isInline || idOfPending(node) !== revisionId) return;
+    const id = node.isInline ? idOfPending(node) : '';
+    if (!id) return;
     const formats = getFormatMarks(node.marks).map((mark) => JSON.stringify(mark));
     const how = [getPendingInsertMark(node) ? 'put' : 'struck', ...formats].join(' ');
+    const last = marked.get(id);
+    let words = last?.words ?? '';
     if (last?.end !== pos) words += '\n\n';
     if (last?.end !== pos || last.how !== how) words += `\n${how}\n`;
-    words += node.isText ? node.text : JSON.stringify(node);
-    last = { end: pos + node.nodeSize, how };
+    words += node.isText ? node.text : String(node.attrs.raw ?? '');
+    marked.set(id, { words, end: pos + node.nodeSize, how });
   });
-  return words;
+  return new Map([...marked].map(([id, { words }]) => [id, words]));
 }
 
-/** Whether the words of a suggestion's `ops` are on the page as they were drawn there. */
-export function isUntouched(
+/** Those of some suggestions whose words are on the page as they were drawn there, by their ids. */
+export function untouchedOn(
   proj: ProjectionResult,
   relPath: string,
   doc: PMNode,
-  rev: Revision,
-): boolean {
-  const drawn = hydrateInlineRevisionsIntoDoc(proj.source, relPath, proj, [rev]);
-  return (
-    drawn.hydratedRevisionIds.has(rev.revisionId) &&
-    wordsMarked(drawn.doc, rev.revisionId) === wordsMarked(doc, rev.revisionId)
-  );
+  revisions: Revision[],
+): Set<string> {
+  const drawn = hydrateInlineRevisionsIntoDoc(proj.source, relPath, proj, revisions);
+  const [before, now] = [wordsMarked(drawn.doc), wordsMarked(doc)];
+  // One that only cuts a paragraph has no words to tell it by.
+  return new Set([...before.keys()].filter((id) => before.get(id) === now.get(id)));
 }
 
 /** `doc` as it is without some of the suggestions marked in it. */

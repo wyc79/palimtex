@@ -46,16 +46,16 @@ import {
   awayFrom,
   endingFormats,
   extractTrackedRuns,
-  hasNoWords,
   hydrateInlineRevisionsIntoDoc,
   isBeside,
   isHydratableInlineRevision,
   isInCommand,
+  isNextTo,
   isSameEdit,
-  isUntouched,
   leavesHalf,
   movedAsOne,
   planSuggestingSync,
+  untouchedOn,
   withEditedBlocks,
   withPairs,
   withoutFormats,
@@ -273,9 +273,7 @@ export class SuggestedText {
     for (const one of runs) {
       if (!one.run.isOfBlocks || this.suggestedAs.has(keyOf(one.run.op))) continue;
       const last = group.at(-1)?.run.op;
-      // The end of a word can be what two changed ones have in common.
-      const between = last && this.source.slice(last.to, one.run.op.from).replace(/^\p{L}+/u, '');
-      if (between !== undefined && !hasNoWords(between)) read();
+      if (last && !isNextTo(this.source, last, one.run.op)) read();
       group.push(one);
     }
     read();
@@ -296,13 +294,14 @@ export class SuggestedText {
       this.stored().some((rev) => this.opsOf(rev).some((one) => isSameEdit(one, op)));
     if (ops.every(isStored)) return undefined;
     const isThere = this.isInBlocksOf({ from: ops[0]!.from, to: ops.at(-1)!.to });
-    let untouched = this.open().flatMap((rev) => {
-      const sourceOps = this.opsOf(rev).filter(isThere);
-      if (sourceOps.length === 0) return [];
-      const isOver = !this.inText.has(rev.revisionId);
-      const here = { ...rev, sourceOps };
-      return isOver || isUntouched(this.proj, this.relPath, doc, here) ? [{ here, isOver }] : [];
-    });
+    const there = this.open()
+      .map((rev) => ({ ...rev, sourceOps: this.opsOf(rev).filter(isThere) }))
+      .filter((rev) => rev.sourceOps.length > 0);
+    const inText = there.filter((rev) => this.inText.has(rev.revisionId));
+    const asDrawn = untouchedOn(this.proj, this.relPath, doc, inText);
+    let untouched = there
+      .map((here) => ({ here, isOver: !inText.includes(here) }))
+      .filter(({ here, isOver }) => isOver || asDrawn.has(here.revisionId));
     while (untouched.length > 0) {
       const opsOf = (some: typeof untouched) => some.flatMap(({ here }) => here.sourceOps);
       const inIt = untouched.filter(({ isOver }) => !isOver);
