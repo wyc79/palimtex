@@ -2,8 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { type FileSteps, readTextLook, tryLooks } from '../util/file-steps.js';
-import { sha256 } from '../util/hash.js';
-import { machineDataDir } from '../util/this-computer.js';
+import { fileAboutFolder } from '../util/this-computer.js';
 
 /**
  * Which files of a project's stored versions this computer wrote, and when. In this computer's own
@@ -19,15 +18,7 @@ import { machineDataDir } from '../util/this-computer.js';
 /** Of each version, the files written here (`manifest.json`, `again.json`, `day-….json`): when. */
 export type StoredHere = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
-function notesPath(root: string): string {
-  let real = path.resolve(root);
-  try {
-    real = fs.realpathSync(real);
-  } catch {
-    // As named.
-  }
-  return path.join(machineDataDir(), 'stored-versions', `${sha256(real).slice(0, 24)}.jsonl`);
-}
+const notesPath = (root: string): string => fileAboutFolder(root, 'stored-versions', '.jsonl');
 
 /** Note a file of a version just written here, with the time it holds. Never throws. */
 export function noteStoredHere(root: string, snapshotId: string, file: string, at: string): void {
