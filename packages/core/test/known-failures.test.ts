@@ -62,6 +62,7 @@ import {
   readCommentThreads,
   uncheckedChanges,
 } from '@palimtex/core';
+import { plain } from './support/numbers.js';
 
 /**
  * Online-only placeholders (Google Drive and other File Provider folders on macOS) fail to copy
@@ -914,7 +915,7 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
     const state = readCurrentState(dir);
     expect(ids(dir)).toEqual([kept]);
     expect(state.batches.size).toBe(batches - 2);
-    expect(state.agentRequests.get('SEND-001')!.checks).toEqual([kept]);
+    expect([...state.agentRequests.values()][0]!.checks).toEqual([kept]);
     expect(searchHistory(dir, 'Zircon')).toEqual([]);
     expect(searchHistory(dir, '', { relPath: FINDINGS }).map((hit) => hit.id)).not.toContain(last);
     expect(buildContextBundle(dir, { commentId }).rejectedRevisions).toEqual([]);
@@ -924,7 +925,8 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
       type: 'revision.rejected',
       payload: { revisionId: last, takenBack: true },
     });
-    expect(typed(dir, 'Error rates by shift', 'Error rates')).toBe('REV-004');
+    // Counted with the comment, and one was typed on the way.
+    expect(plain(typed(dir, 'Error rates by shift', 'Error rates'))).toBe('REV-005');
   });
 
   it('v37: a press of Reject is never taken for it, nor is taking out what began as another’s', () => {
@@ -1045,7 +1047,6 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
       meanwhile: (dir: string) => void = () => {},
     ) => {
       const dir = project();
-      initProject(dir, { rootTex: MAIN, historyMode: 'per-user' });
       const others = typed(dir, 'second layout', 'new layout', bo);
       const mine = typed(dir, FIND, 'Zircon rates');
       const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-core-'));

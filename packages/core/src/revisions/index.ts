@@ -331,7 +331,6 @@ export interface CreateCommentInput {
   restores?: Restores;
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
-  historyMode?: 'single' | 'per-user';
 }
 
 /** A to-do type as stored, or a ReviewError naming what is wrong with it. */
@@ -388,113 +387,105 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
 
   let createdComment: Comment | undefined;
 
-  transact(
-    root,
-    actor,
-    (state) => {
-      const roundId = input.roundId ?? state.activeRoundId;
-      if (input.roundId && !state.rounds.has(input.roundId)) {
-        throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
+  transact(root, actor, (state) => {
+    const roundId = input.roundId ?? state.activeRoundId;
+    if (input.roundId && !state.rounds.has(input.roundId)) {
+      throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
+    }
+
+    const supersedes = input.supersedesCommentIds ?? [];
+    for (const oldId of supersedes) {
+      if (!state.comments.has(oldId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
       }
+    }
 
-      const supersedes = input.supersedesCommentIds ?? [];
-      for (const oldId of supersedes) {
-        if (!state.comments.has(oldId)) {
-          throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
-        }
+    const conflictsWith = input.conflictsWithCommentIds ?? [];
+    for (const conflictId of conflictsWith) {
+      if (!state.comments.has(conflictId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Conflicting comment not found: ${conflictId}`);
       }
+    }
 
-      const conflictsWith = input.conflictsWithCommentIds ?? [];
-      for (const conflictId of conflictsWith) {
-        if (!state.comments.has(conflictId)) {
-          throw new ReviewError(
-            'COMMENT_NOT_FOUND',
-            `Conflicting comment not found: ${conflictId}`,
-          );
-        }
-      }
+    const commentId = nextId(state, 'comment');
+    const anchorId = nextId(state, 'anchor');
+    const at = new Date().toISOString();
 
-      const commentId = nextId(state, 'comment');
-      const anchorId = nextId(state, 'anchor');
-      const at = new Date().toISOString();
-
-      let anchor: Anchor;
-      if (input.anchor.kind === 'prebuilt') {
-        anchor = { ...input.anchor.anchor, anchorId };
-      } else if (input.anchor.kind === 'pdf_only') {
-        anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
-          sectionId: input.anchor.sectionId,
-        });
-      } else if (input.anchor.kind === 'pdf_region') {
-        anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
-          relPath: input.anchor.relPath,
-          text: preloadedText!,
-          from: input.anchor.from,
-          to: input.anchor.to,
-          sectionId: input.anchor.sectionId,
-        });
-      } else if (input.anchor.kind === 'document') {
-        anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
-      } else {
-        anchor = createSourceAnchor(
-          anchorId,
-          input.anchor.relPath,
-          preloadedText!,
-          input.anchor.from,
-          input.anchor.to,
-          {
-            kind: input.anchor.kind ?? 'source_range',
-            sectionId: input.anchor.sectionId,
-            fileId: input.anchor.fileId,
-          },
-        );
-      }
-
-      createdComment = {
-        commentId,
-        roundId,
-        ...(annotationKind !== 'comment' ? { annotationKind } : {}),
-        ...(todoType ? { todoType } : {}),
-        ...(suggestedTodoType ? { suggestedTodoType } : {}),
-        anchor,
-        body: annotationKind === 'highlight' ? (input.body ?? '') : input.body,
-        author: actor,
-        status: 'open',
-        replies: [],
-        linkedRevisionIds: [],
-        ...(input.follows ? { follows: input.follows } : {}),
-        ...(input.restores ? { restores: { ...input.restores } } : {}),
-        conflictsWithCommentIds: [...conflictsWith],
-        ...(input.externalPdfProvenance
-          ? { externalPdfProvenance: input.externalPdfProvenance }
-          : {}),
-        createdAt: at,
-        updatedAt: at,
-      };
-
-      const drafts: EventDraft[] = [
+    let anchor: Anchor;
+    if (input.anchor.kind === 'prebuilt') {
+      anchor = { ...input.anchor.anchor, anchorId };
+    } else if (input.anchor.kind === 'pdf_only') {
+      anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
+        sectionId: input.anchor.sectionId,
+      });
+    } else if (input.anchor.kind === 'pdf_region') {
+      anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
+        relPath: input.anchor.relPath,
+        text: preloadedText!,
+        from: input.anchor.from,
+        to: input.anchor.to,
+        sectionId: input.anchor.sectionId,
+      });
+    } else if (input.anchor.kind === 'document') {
+      anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
+    } else {
+      anchor = createSourceAnchor(
+        anchorId,
+        input.anchor.relPath,
+        preloadedText!,
+        input.anchor.from,
+        input.anchor.to,
         {
-          type: 'comment.created',
-          at,
-          payload: { comment: createdComment },
+          kind: input.anchor.kind ?? 'source_range',
+          sectionId: input.anchor.sectionId,
+          fileId: input.anchor.fileId,
         },
-      ];
+      );
+    }
 
-      for (const oldId of supersedes) {
-        drafts.push({
-          type: 'comment.superseded',
-          at,
-          payload: {
-            commentId: oldId,
-            supersededByCommentId: commentId,
-          },
-        });
-      }
+    createdComment = {
+      commentId,
+      roundId,
+      ...(annotationKind !== 'comment' ? { annotationKind } : {}),
+      ...(todoType ? { todoType } : {}),
+      ...(suggestedTodoType ? { suggestedTodoType } : {}),
+      anchor,
+      body: annotationKind === 'highlight' ? (input.body ?? '') : input.body,
+      author: actor,
+      status: 'open',
+      replies: [],
+      linkedRevisionIds: [],
+      ...(input.follows ? { follows: input.follows } : {}),
+      ...(input.restores ? { restores: { ...input.restores } } : {}),
+      conflictsWithCommentIds: [...conflictsWith],
+      ...(input.externalPdfProvenance
+        ? { externalPdfProvenance: input.externalPdfProvenance }
+        : {}),
+      createdAt: at,
+      updatedAt: at,
+    };
 
-      return drafts;
-    },
-    input.historyMode ? { historyMode: input.historyMode } : undefined,
-  );
+    const drafts: EventDraft[] = [
+      {
+        type: 'comment.created',
+        at,
+        payload: { comment: createdComment },
+      },
+    ];
+
+    for (const oldId of supersedes) {
+      drafts.push({
+        type: 'comment.superseded',
+        at,
+        payload: {
+          commentId: oldId,
+          supersededByCommentId: commentId,
+        },
+      });
+    }
+
+    return drafts;
+  });
 
   return createdComment!;
 }

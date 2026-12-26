@@ -20,7 +20,6 @@ import {
   projectRenderDir,
   projectState,
   readEvents,
-  resolveHistoryMode,
   rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
@@ -73,7 +72,6 @@ export interface SettingsPanelDeps {
 
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
   pdfOpenMode: ['builtin', 'external'],
-  historyMode: ['per-user', 'single'],
   'app.agentRounds': ['continue', 'new'],
 };
 
@@ -209,14 +207,13 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       profiles: submissionProfiles(config),
       recorded: (config.submission?.profiles?.length ?? 0) > 0,
     },
-    fixed: { historyMode: resolveHistoryMode(projectRoot), gitPolicy: config.gitPolicy },
+    fixed: { gitPolicy: config.gitPolicy },
     personal: {
       authorName: cfg.get<string>('authorName', ''),
       authorFallback: deps.authorFallback(),
       pdfOpenMode: cfg.get<'builtin' | 'external'>('pdfOpenMode', 'builtin'),
       autoRefreshProposedPdf: cfg.get<boolean>('autoRefreshProposedPdf', false),
       allowShellEscape: cfg.get<boolean>('allowShellEscape', false),
-      historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },
     agent: agentSettings(),
   };

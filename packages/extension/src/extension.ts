@@ -6,7 +6,6 @@ import * as vscode from 'vscode';
 import {
   type AsyncProjectFileReader,
   type Comment,
-  type HistoryMode,
   type ProjectedState,
   type ProposeRevisionItemInput,
   type RenderPdfResult,
@@ -151,11 +150,6 @@ function resolveAuthorName(): string {
     .get<string>('authorName', '')
     .trim();
   return configured || fallbackAuthorName();
-}
-
-function resolveConfiguredHistoryMode(): HistoryMode {
-  const raw = vscode.workspace.getConfiguration('palimtex').get<string>('historyMode', 'per-user');
-  return raw === 'single' ? 'single' : 'per-user';
 }
 
 function resolveProjectRootForUri(uri: vscode.Uri): string {
@@ -1423,9 +1417,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     preparedBufferRoots.add(key);
   };
-  const initializationGate = new ProjectInitializationGate(
-    resolveConfiguredHistoryMode,
-    (root, candidates) => pickProjectRoots(root, candidates),
+  const initializationGate = new ProjectInitializationGate((root, candidates) =>
+    pickProjectRoots(root, candidates),
   );
   // Checkpoints: the automatic return checkpoint on the first use of a set-up project this
   // session, checkpoint PDFs built in the background, Add Checkpoint… and Save as checkpoint.
@@ -1860,11 +1853,7 @@ export function activate(context: vscode.ExtensionContext): void {
           obviousProjectRoots(candidates) ??
           (candidates.length > 0 ? await pickProjectRoots(targetRoot, candidates) : undefined);
         if (candidates.length > 0 && !roots) return;
-        const result = initializeExtensionProject(
-          targetRoot,
-          resolveConfiguredHistoryMode(),
-          roots,
-        );
+        const result = initializeExtensionProject(targetRoot, roots);
         prepareBuffers(targetRoot);
         provider.refreshAllForRoot(targetRoot);
         sidebarProvider.refresh(targetRoot);

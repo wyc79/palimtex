@@ -77,7 +77,8 @@ export function readEveryHistoryEntry(root: string): PalimtexEvent[] {
 }
 
 /** Unfinished and left alone this long, a file was cut short; changed since, it may be arriving. */
-const WAITS = { leftAloneMs: 5_000, stillArrivingMs: 15_000 };
+export const LEFT_ALONE_MS = 5_000;
+const WAITS = { leftAloneMs: LEFT_ALONE_MS, stillArrivingMs: 15_000 };
 
 /** Where a file that was cut short is kept, as it was. */
 const PUT_ASIDE = 'palimtex/state/unfinished-history';

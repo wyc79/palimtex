@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { EventActor } from '../events/index.js';
 import type { PdfArchiveManifest } from '../pdf/archive.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import { type BlobKind, blobsDir, findBlob, readBlob, storeBlob } from '../snapshots/blobs.js';
@@ -349,18 +348,14 @@ export function versionsNotCarried({ innerRoot, outerRoot }: FileCarrier): strin
 }
 
 /** The inner folder's daily text versions, as the outer project's. */
-export function daysFromOuter(ctx: RemapContext, actor: EventActor): DailyTextVersion[] {
-  return listDailyTextVersions(ctx.innerRoot).map((version) => fromOuter(ctx, version, actor));
+export function daysFromOuter(ctx: RemapContext): DailyTextVersion[] {
+  return listDailyTextVersions(ctx.innerRoot).map((version) => fromOuter(ctx, version));
 }
 
-const fromOuter = (
-  ctx: RemapContext,
-  version: DailyTextVersion,
-  actor: EventActor,
-): DailyTextVersion => ({
+const fromOuter = (ctx: RemapContext, version: DailyTextVersion): DailyTextVersion => ({
   ...version,
-  rootTex: pathFromOuter(ctx, version.rootTex, actor),
-  compileRootRelPath: pathFromOuter(ctx, version.compileRootRelPath, actor),
+  rootTex: pathFromOuter(ctx, version.rootTex),
+  compileRootRelPath: pathFromOuter(ctx, version.compileRootRelPath),
   mergedFrom: path.posix.join(ctx.folder, version.mergedFrom ?? ''),
 });
 
@@ -381,9 +376,9 @@ export function carryDays(carrier: FileCarrier, days: readonly DailyTextVersion[
  * A sync client's second copies of a day's record ("2026-12-20 (1).json"): they are not listed, but
  * they name versions that nothing else may name.
  */
-export function carryDayCopies(carrier: FileCarrier, ctx: RemapContext, actor: EventActor): void {
+export function carryDayCopies(carrier: FileCarrier, ctx: RemapContext): void {
   for (const { name, version } of listDayCopies(ctx.innerRoot)) {
-    const day = fromOuter(ctx, version, actor);
+    const day = fromOuter(ctx, version);
     const text = `${JSON.stringify(day, null, 2)}\n`;
     const dir = path.join(snapshotsDir(ctx.outerRoot), 'daily', rootStorageKey(day.rootTex));
     let to = path.join(dir, name);
@@ -435,13 +430,12 @@ export function carryLatestOutput(
   carrier: FileCarrier,
   ctx: RemapContext,
   documents: Iterable<string>,
-  actor: EventActor,
 ): void {
   const dir = (root: string, doc: string) =>
     path.join(root, 'palimtex', 'build', 'latest', rootStorageKey(doc));
   for (const doc of documents) {
     const from = dir(ctx.innerRoot, doc);
-    const to = dir(ctx.outerRoot, pathFromOuter(ctx, doc, actor));
+    const to = dir(ctx.outerRoot, pathFromOuter(ctx, doc));
     if (fs.existsSync(from) && !fs.existsSync(to)) carrier.copy(from, to);
   }
 }
@@ -474,12 +468,7 @@ export function prepareBuild(carrier: FileCarrier, build: PdfBuildRecord): void 
 }
 
 /** The record beside a stored PDF, under the build's new number (left as it is when damaged). */
-function writeManifest(
-  ctx: RemapContext,
-  dir: string,
-  { buildId }: PdfBuildRecord,
-  actor: EventActor,
-): void {
+function writeManifest(ctx: RemapContext, dir: string, { buildId }: PdfBuildRecord): void {
   const file = path.join(dir, 'manifest.json');
   if (!fs.existsSync(file)) return;
   let manifest: PdfArchiveManifest;
@@ -489,15 +478,15 @@ function writeManifest(
     return;
   }
   if (typeof manifest.build?.artifacts?.manifestRelPath !== 'string') return;
-  const build = remapRecord(ctx, { ...manifest.build, buildId }, actor);
+  const build = remapRecord(ctx, { ...manifest.build, buildId });
   fs.writeFileSync(file, `${JSON.stringify({ ...manifest, build }, null, 2)}\n`, 'utf8');
 }
 
 /** Whether the outer project holds a build's files, the same as the inner folder. */
-export function buildCarried(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor): boolean {
+export function buildCarried(ctx: RemapContext, build: PdfBuildRecord): boolean {
   const files = buildFiles(ctx.innerRoot, build);
   if (!files) return true;
-  const manifest = manifestFromOuter(ctx, build, actor);
+  const manifest = manifestFromOuter(ctx, build);
   const dir = path.dirname(fromProjectRel(ctx.outerRoot, manifest));
   const same = (from: string, to: string) => fs.existsSync(to) && sameBytes(from, to);
   return (
@@ -513,18 +502,13 @@ export function buildCarried(ctx: RemapContext, build: PdfBuildRecord, actor: Ev
 }
 
 /** Give a build's files the place its new number names. */
-export function placeBuild(
-  carrier: FileCarrier,
-  ctx: RemapContext,
-  build: PdfBuildRecord,
-  actor: EventActor,
-): void {
-  if (buildCarried(ctx, build, actor)) return;
+export function placeBuild(carrier: FileCarrier, ctx: RemapContext, build: PdfBuildRecord): void {
+  if (buildCarried(ctx, build)) return;
   prepareBuild(carrier, build);
-  const manifest = manifestFromOuter(ctx, build, actor);
+  const manifest = manifestFromOuter(ctx, build);
   const target = path.dirname(fromProjectRel(ctx.outerRoot, manifest));
   const ready = readyBuild(carrier, build);
-  writeManifest(ctx, ready, build, actor);
+  writeManifest(ctx, ready, build);
   // Only a copy of this build that is not whole can be there: its number is in the history.
   fs.rmSync(target, { recursive: true, force: true });
   carrier.place(ready, target);

@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
   type ConsolidateResult,
-  type HistoryMode,
   acceptRevisions,
   captureDocumentVersion,
   applyProjectLayout,
@@ -76,6 +75,8 @@ import {
   tree,
   writePdf,
 } from './support/inner-folder.js';
+import { type HistoryMode, asMadeBy01, writeAs01 } from './support/history.js';
+import { plain, plainIds } from './support/numbers.js';
 import { keepUnrecordedBuildOutput } from '../src/pdf/archive.js';
 import { tempStagingDir } from '../src/sessions/index.js';
 import { readBlob } from '../src/snapshots/blobs.js';
@@ -104,13 +105,16 @@ interface Pair {
   inner: Seeded;
 }
 
+/** By 0.1, which kept its history so; there two folders use the same numbers. */
+type MadeBy = HistoryMode | 'this version';
+const madeBy = (version: MadeBy = 'single'): { madeBy01?: HistoryMode } =>
+  version === 'this version' ? {} : { madeBy01: version };
+
 /**
  * An outer project, and another PalimTeX folder further down in it, on invented papers.
  * `samePaper`: the outer project is about the inner folder's paper too.
  */
-function twoFolders(
-  input: { outer?: HistoryMode; inner?: HistoryMode; samePaper?: boolean } = {},
-): Pair {
+function twoFolders(input: { outer?: MadeBy; inner?: MadeBy; samePaper?: boolean } = {}): Pair {
   const root = tempDir();
   copyFixture('basic-paper', root);
   const innerRoot = copyFixture('basic-paper', path.join(root, ...INNER.split('/')));
@@ -119,12 +123,12 @@ function twoFolders(
   return {
     inner: setUpProject(innerRoot, {
       label: 'Inner',
-      historyMode: input.inner ?? 'single',
+      ...madeBy(input.inner),
       ...doc,
     }),
     outer: setUpProject(root, {
       label: 'Outer',
-      historyMode: input.outer ?? 'single',
+      ...madeBy(input.outer),
       ...(input.samePaper ? inFolder : doc),
     }),
   };
@@ -180,10 +184,11 @@ function merged(result: ConsolidateResult) {
 
 describe('merging an inner PalimTeX folder loses nothing', () => {
   for (const [outerMode, innerMode] of [
+    ['this version', 'this version'],
     ['single', 'single'],
     ['per-user', 'per-user'],
-    ['single', 'per-user'],
-    ['per-user', 'single'],
+    ['single', 'this version'],
+    ['this version', 'per-user'],
   ] as const) {
     it(`finds everything of both folders afterwards (outer history ${outerMode}, inner ${innerMode})`, () => {
       const pair = twoFolders({ outer: outerMode, inner: innerMode });
@@ -257,6 +262,7 @@ describe('merging an inner PalimTeX folder loses nothing', () => {
       label: 'Deep',
       doc: 'main.tex',
       section: 'sections/introduction.tex',
+      ...madeBy(),
     });
     for (const project of [outer, inner, deep]) fill(project, FULL.slice(0, 24));
     merged(consolidateNestedPalimtex(inner.root));
@@ -303,9 +309,11 @@ describe('merging an inner PalimTeX folder loses nothing', () => {
       path.join(stagingDir, inner.section),
       text.replace('Collaborative', 'Cooperative'),
     );
+    asMadeBy01(outer.root, 'single');
+    const id = asMadeBy01(inner.root, 'single')(session.sessionId);
 
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
-    const now = folder!.numbers.find(({ was }) => was === session.sessionId)!.now;
+    const now = folder!.numbers.find(({ was }) => was === id)!.now;
     expect(folder!.notes.join('\n')).toContain('Inner pass');
     expect(folder!.notes.join('\n')).toContain(now);
 
@@ -324,36 +332,46 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     fill(inner, ['comment', 'comment', 'comment', 'reply', 'suggestion', 'round']);
     const plan = planInnerFolders(outer.root);
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
-    expect(folder!.numbers).toEqual([
-      { was: 'BATCH-001', now: 'BATCH-reviewer-002' },
-      { was: 'C001', now: 'C-oskar-004' },
-      { was: 'C002', now: 'C-mira-005' },
-      { was: 'REV-001', now: 'REV-reviewer-002' },
+    const now = new Map(folder!.numbers.map((change) => [change.was, change.now]));
+    // Comments and suggestions are counted together, after the highest of either in both folders.
+    expect(folder!.numbers.map(({ was, now }) => [was, plain(now)])).toEqual([
+      ['BATCH-001', 'BATCH-002'],
+      ['C001', 'C004'],
+      ['C002', 'C005'],
+      ['REV-001', 'REV-006'],
     ]);
+    // All under one code, which is no one's name and not the one this computer writes under.
+    const codes = new Set([...now.values()].map((id) => id.split('-').at(-2)));
+    expect([...codes]).toEqual([expect.stringMatching(/^[a-z0-9]{4}$/)]);
     expect(plan.map(({ numbers }) => numbers)).toEqual([folder!.numbers]);
 
     const state = readCurrentState(outer.root);
-    expect([...state.comments.keys()].sort()).toEqual([
-      'C-mira-005',
-      'C-oskar-004',
+    expect([...state.comments.keys()].map(plain).sort()).toEqual([
       'C001',
       'C002',
       'C003',
+      'C004',
+      'C005',
     ]);
     // C003 was free, and R001 too. Each says where it was made.
     expect(state.comments.get('C003')!.mergedFrom).toEqual({ folder: INNER, id: 'C003' });
-    expect(state.comments.get('C-mira-005')!.mergedFrom).toEqual({ folder: INNER, id: 'C002' });
+    expect(state.comments.get(now.get('C002')!)!.mergedFrom).toEqual({ folder: INNER, id: 'C002' });
     expect(state.comments.get('C002')!.mergedFrom).toBeUndefined();
     expect(state.rounds.get('R001')!.mergedFrom).toEqual({ folder: INNER, id: 'R001' });
     expect(state.mergedFolders).toMatchObject([
-      { folder: INNER, setAside: folder!.setAside, numbers: { C001: 'C-oskar-004', C003: 'C003' } },
+      {
+        folder: INNER,
+        setAside: folder!.setAside,
+        numbers: { C001: now.get('C001'), C003: 'C003' },
+      },
     ]);
     // The next new one does not take any of them.
     const next = createComment(outer.root, person('mira'), {
       body: 'After the merge',
       anchor: { relPath: outer.section, from: 0, to: 9 },
     });
-    expect(next.commentId).toBe('C-mira-006');
+    expect(plain(next.commentId)).toBe('C007');
+    expect(codes).not.toContain(next.commentId.split('-')[1]);
   });
 
   it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {
@@ -366,12 +384,14 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     merged(consolidateNestedPalimtex(outer.root)); // First papers/annex/, then papers/harbour/.
     // C002 was free when the annex came, so it is the annex's: not this project's own.
     const state = () => readCurrentState(outer.root);
+    const theirs = [...state().comments.values()].find((c) => c.body === 'Inner comment 2')!;
+    expect(plain(theirs.commentId)).toBe('C005');
     expect(meaningsOf(state(), 'C002')).toEqual([
       { id: 'C002', name: '.:C002', what: 'the comment “Annex comment 2” of papers/annex/' },
       {
-        id: 'C-mira-005',
+        id: theirs.commentId,
         name: 'papers/harbour:C002',
-        what: 'the comment “Inner comment 2” of papers/harbour/, C-mira-005 since papers/harbour/ was merged',
+        what: `the comment “Inner comment 2” of papers/harbour/, ${theirs.commentId} since papers/harbour/ was merged`,
       },
     ]);
     expect(meaningsOf(state(), 'papers/annex/:C002')!.map(({ id }) => id)).toEqual(['C002']);
@@ -411,18 +431,16 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
     fill(outer, ['comment']);
     fill(inner, ['comment', 'suggestion', 'day']);
     const [plan] = planInnerFolders(outer.root);
-    expect(describeInnerFolder(plan!)).toEqual([
+    expect(describeInnerFolder(plan!).map(plain)).toEqual([
       'papers/harbour/ has a PalimTeX folder of its own, with 1 comment, 1 suggestion and 1 text version.',
-      '1 number is used here too and will change: C001 becomes C-oskar-002.',
-      'Each person’s new comments are kept in a file of their own, and their numbers carry the person’s name.',
+      '1 number is used here too and will change: C001 becomes C002.',
       'papers/harbour/main.tex is a document of this project now.',
       `The old folder is not deleted. It is put in ${plan!.setAside}/.`,
     ]);
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
-    expect(describeMergedFolder(folder!)).toEqual([
+    expect(describeMergedFolder(folder!).map(plain)).toEqual([
       'Merged papers/harbour/palimtex/ into this project: 1 comment, 1 suggestion and 1 text version.',
-      '1 number changed, as this project used it already: C001 is now C-oskar-002.',
-      'Each person’s new comments are kept in a file of their own, and their numbers carry the person’s name.',
+      '1 number changed, as this project used it already: C001 is now C002.',
       'papers/harbour/main.tex is a document of this project now.',
       `The old folder was not deleted. It is in ${folder!.setAside}/.`,
     ]);
@@ -473,7 +491,6 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
 
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
     expect(folder!.settings).toEqual([
-      expect.stringContaining('numbers carry the person’s name'),
       'The last 4 PDFs of each document are kept, as in papers/harbour/ (it was 2).',
       'A text version of each day is kept for 30 days, as in papers/harbour/ (it was 5).',
     ]);
@@ -872,13 +889,15 @@ describe('an inner PalimTeX folder that cannot be merged', () => {
     merged(consolidateNestedPalimtex(copy));
     const users = (root: string) => path.join(root, 'palimtex', 'history', 'users');
     const [file] = fs.readdirSync(users(copy)).filter((name) => /^merged-.*\.jsonl$/.test(name));
-    // The readable copy written next cannot be: a folder has its name.
-    const readable = path.join(users(pair.outer.root), file!.replace(/\.jsonl$/, '.diff.md'));
-    fs.mkdirSync(readable, { recursive: true });
+    expect(file).toBeDefined();
     const before = expected(pair);
 
-    const [folder] = consolidateNestedPalimtex(pair.outer.root).merged;
-    expect(folder!.unfinished).toContain('EISDIR');
+    const [folder] = consolidateNestedPalimtex(pair.outer.root, {
+      onStep: (step) => {
+        if (step === 'history') throw new Error('made up');
+      },
+    }).merged;
+    expect(folder!.unfinished).toContain('made up');
     expect(lost(before, seen(pair.outer.root))).toEqual({});
     expect(findNestedPalimtexDirs(pair.outer.root)).toEqual([pair.inner.root]);
     merged(consolidateNestedPalimtex(pair.outer.root));
@@ -1260,8 +1279,10 @@ describe('numbers in what PalimTeX writes and agents cite', () => {
     const applied = suggest(inner, 'Joint'); // The same change again: in the file once accepted.
     acceptRevisions(inner.root, person('mira'), [first]);
     closeAppliedRevision(inner.root, person('mira'), applied);
+    asMadeBy01(outer.root, 'single');
+    const id = asMadeBy01(inner.root, 'single')(first);
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
-    const now = folder!.numbers.find(({ was }) => was === first)!.now;
+    const now = folder!.numbers.find(({ was }) => was === id)!.now;
     const revisions = [...readCurrentState(outer.root).revisions.values()];
     const place = `${INNER}/${inner.section}`;
     expect(revisions.find((r) => r.explanation === 'Shared')!.conflictReason).toBe(
@@ -1288,7 +1309,10 @@ describe('numbers in what PalimTeX writes and agents cite', () => {
     expect(replies).toEqual([words]);
     const reasons = [...state.revisions.values()].map((r) => r.decision?.reason).filter(Boolean);
     // The last is PalimTeX's own sentence, which names a number.
-    expect(reasons).toEqual([words, 'Made the Proposed PDF REV-reviewer-003 the Original']);
+    expect(reasons.map((reason) => plain(reason!))).toEqual([
+      words,
+      'Made the Proposed PDF REV-004 the Original',
+    ]);
   });
 });
 
@@ -1324,7 +1348,7 @@ describe('an open agent session whose working copy is not on this computer', () 
   it('nor when the project around it is set up just before, as VS Code does', () => {
     const { root } = movedSince();
     fs.rmSync(path.join(root, 'palimtex'), { recursive: true });
-    initProject(root, { rootTex: 'main.tex', historyMode: 'per-user' });
+    initProject(root, { rootTex: 'main.tex' });
     merged(consolidateNestedPalimtex(root));
     expect([...readCurrentState(root).comments.values()]).toHaveLength(1);
   });
@@ -1337,13 +1361,13 @@ describe('what the merge does that shows only later', () => {
     fill(outer, steps);
     fill(inner, steps);
     const [first] = merged(consolidateNestedPalimtex(outer.root));
-    expect(first!.numbers).toContainEqual({ was: 'C001', now: 'C-oskar-002' });
+    expect(plainIds(first!.numbers)).toContainEqual({ was: 'C001', now: 'C003' });
     const other = setUpProject(inner.root, { ...inner, label: 'Other' });
     fill(other, steps);
     const before = seen(other.root, INNER);
     const [folder] = merged(consolidateNestedPalimtex(outer.root));
     // C001 of this one is a new comment, not the one that was C001 there before.
-    expect(folder!.numbers).toContainEqual({ was: 'C001', now: 'C-oskar-003' });
+    expect(plainIds(folder!.numbers)).toContainEqual({ was: 'C001', now: 'C006' });
     // Nor are its suggestions accepted together with that one's, which had the same name for it.
     const groups = [...readCurrentState(outer.root).revisions.values()].map((r) => r.groupId);
     expect([groups.length, new Set(groups).size]).toEqual([6, 3]);
@@ -1364,6 +1388,7 @@ describe('what the merge does that shows only later', () => {
     const { outer, inner } = twoFolders();
     const day = '2026-11-20';
     publish(inner, 'canonical', `${day}T12:00:00.000Z`);
+    asMadeBy01(inner.root, 'single');
     // As after switching git branches: the PDF is there, its entry is on the other branch.
     const theirs = path.join(outer.root, 'palimtex', 'build', 'archive', day, 'BLD-000001');
     fs.mkdirSync(theirs, { recursive: true });
@@ -1372,10 +1397,7 @@ describe('what the merge does that shows only later', () => {
     expect(fs.readFileSync(path.join(theirs, 'manuscript.pdf'), 'utf8')).toBe(
       'the other branch’s PDF',
     );
-    expect(folder!.numbers).toContainEqual({
-      was: 'BLD-000001',
-      now: 'BLD-system-000002'.replace('system', 'palimtexrend'),
-    });
+    expect(plainIds(folder!.numbers)).toContainEqual({ was: 'BLD-000001', now: 'BLD-000002' });
   });
 
   it('the last output of a build that nothing records comes over', () => {
@@ -1545,10 +1567,10 @@ describe('what the merge does that shows only later', () => {
       merged(consolidateNestedPalimtex(outer.root));
       at(30);
       resolveComment(outer.root, person('ada'), 'C001');
-      // `palimtex init` run again sets the project back to one file.
-      initProject(outer.root, { rootTex: 'main.tex', historyMode: 'single' });
+      // A co-author on 0.1 goes on with the one file.
       at(40);
-      reopenComment(outer.root, person('mira'), 'C001');
+      const reopened = { type: 'comment.reopened', payload: { commentId: 'C001' } };
+      writeAs01(outer.root, person('mira'), () => [reopened], 'single');
       const { comments } = readCurrentState(outer.root);
       expect(comments.get('C001')!.status).toBe('reopened');
     });
@@ -1572,7 +1594,7 @@ describe('what the merge does that shows only later', () => {
             label,
             doc: `${folder}main.tex`,
             section: `${folder}sections/introduction.tex`,
-            historyMode: random() < 0.6 ? 'per-user' : 'single',
+            madeBy01: random() < 0.6 ? 'per-user' : 'single',
           });
         const inner = setUp(innerRoot, 'harbour', '');
         const outer = setUp(root, 'top', samePaper ? `${INNER}/` : '');
@@ -1637,8 +1659,8 @@ describe('folders as people have them', () => {
     const innerRoot = copyFixture('basic-paper', path.join(root, ...folder.split('/')));
     const doc = { doc: 'main.tex', section: 'sections/introduction.tex' };
     return {
-      inner: setUpProject(innerRoot, { label: 'Inner', historyMode: 'single', ...doc }),
-      outer: setUpProject(root, { label: 'Outer', historyMode: 'single', ...doc }),
+      inner: setUpProject(innerRoot, { label: 'Inner', madeBy01: 'single', ...doc }),
+      outer: setUpProject(root, { label: 'Outer', madeBy01: 'single', ...doc }),
     };
   }
 
@@ -1996,7 +2018,7 @@ describe('for any two projects', () => {
   }
 
   it('every kind of entry is known to the merge: a new field has to say what it is', () => {
-    const { inner } = twoFolders();
+    const { inner } = twoFolders({ inner: 'this version' });
     fill(inner);
     const strings = new Map<string, unknown>();
     const walk = (value: unknown, key: string) => {
@@ -2007,7 +2029,10 @@ describe('for any two projects', () => {
         }
       }
     };
-    for (const event of readEvents(inner.root).events) walk(event.payload, event.type);
+    // Whose a history file is stays with the file, and is not merged.
+    for (const { type, payload } of readEvents(inner.root).events) {
+      if (!type.startsWith('writer.')) walk(payload, type);
+    }
     const unknown = [...strings].filter(
       ([key, value]) => !isKnownField(key) && !idKindOf(String(value)),
     );

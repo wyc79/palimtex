@@ -21,6 +21,7 @@ import {
   setProjectRoots,
   updateReviewSettings,
 } from '@palimtex/core';
+import { named, nth, short } from '../../core/test/support/numbers.js';
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -52,7 +53,7 @@ let states: (AgentSessionState | undefined)[] = [];
 
 const inPaper = (file: string) => path.join(paper, file);
 const read = (file: string) => fs.readFileSync(inPaper(file));
-const suggestion = (id: string) => readCurrentState(paper).revisions.get(id);
+const suggestion = (id: string) => readCurrentState(paper).revisions.get(nth(paper, id));
 
 /** A script that draws a figure: here it copies whichever picture its settings name. */
 function addFigureScript(): void {
@@ -93,8 +94,13 @@ const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 const run = (command: string, more: object = {}) =>
   call('run_command', { command, why: 'Redraws the figure.', ...more });
 
-const asks = async () =>
-  (await service.state()).items.filter((item): item is Ask => item.kind === 'ask');
+/** With each thing named as the n-th of its kind (`REV-001`), as the script names it. */
+const asks = async () => {
+  const items = JSON.parse(
+    short(paper, JSON.stringify((await service.state()).items)),
+  ) as AgentItem[];
+  return items.filter((item): item is Ask => item.kind === 'ask');
+};
 
 /** The question once it is in this state. */
 async function question(state: Ask['state'], which = -1): Promise<Ask> {
@@ -118,12 +124,15 @@ async function runOnce(command: string, more: object = {}): Promise<Ask> {
 }
 
 /** What the tool answered the model in its last request. */
-const answered = () => pi.requests.at(-1)!;
+const answered = () => short(paper, pi.requests.at(-1)!);
 
 beforeEach(() => {
   paper = copyPaper(path.join(temp, `paper-${++count}`), { reviewed: true });
   addFigureScript();
-  pi = scriptedPi({ dataDir: path.join(temp, `data-${count}`) });
+  pi = scriptedPi({
+    dataDir: path.join(temp, `data-${count}`),
+    named: (text) => named(paper, text),
+  });
   states = [];
   service = newService();
 });
@@ -229,12 +238,14 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
       assetOps: [{ kind: 'replace_asset', targetRelPath: 'figures/results.png' }],
     });
     const looked = items.find((item) => item.kind === 'step' && item.tool === 'look_at_picture');
-    expect(looked).toMatchObject({ text: 'Looked at results.png as REV-002 would make it' });
+    expect(looked).toMatchObject({
+      text: `Looked at results.png as ${nth(paper, 'REV-002')} would make it`,
+    });
     const seen = pi.requests.at(-2)!;
     expect(seen).toContain(read('figures/architecture.png').toString('base64'));
     expect(seen).not.toContain(figure.toString('base64'));
 
-    acceptRevisions(paper, ana, ['REV-002']);
+    acceptRevisions(paper, ana, [nth(paper, 'REV-002')]);
     expect(read('figures/results.png').equals(read('figures/architecture.png'))).toBe(true);
   });
 
@@ -424,7 +435,7 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
     );
     service.send('Redraw it, please.');
     const asked = await question('asking');
-    rejectRevision(paper, ana, 'REV-001');
+    rejectRevision(paper, ana, nth(paper, 'REV-001'));
     service.answer(asked.id, true);
     await settled(service);
     expect((await asks())[0]).toMatchObject({
@@ -510,7 +521,7 @@ describe('T28: a command and the letters of the paper’s files', () => {
       'In Review: results.tex, REV-001',
     );
     expect(suggestion('REV-001')!.sourceOps[0]).toMatchObject({ from: 0, expectedOriginal: words });
-    acceptRevisions(paper, ana, ['REV-001']);
+    acceptRevisions(paper, ana, [nth(paper, 'REV-001')]);
     expect(read(RESULTS)).toEqual(now);
   });
 
@@ -1221,7 +1232,7 @@ describe('KF-D103: "in the proposed version, I should be able to see the changed
 
     const convert = await runOnce('cp results.svg results.png', { folder: 'figures' });
     expect(convert.result).toBe('Done in under a second. In Review: results.png, REV-001.');
-    acceptRevisions(paper, ana, ['REV-001']);
+    acceptRevisions(paper, ana, [nth(paper, 'REV-001')]);
     expect(read('figures/results.png').toString()).toBe('<svg>two</svg>\n');
   });
 
@@ -1412,7 +1423,10 @@ describe('KF-D104: "allow all similar runs … Allow all executions": runs allow
     service.send('Larger labels.');
     service.answer((await question('asking')).id, true);
     await settled(service);
-    expect(suggestion('REV-001')!.decision!.actor).toEqual({ kind: 'human', name: 'Ana' });
+    expect(suggestion('REV-001')!.decision!.actor).toEqual({
+      kind: 'human',
+      name: 'Ana',
+    });
   });
 
   it.each([
@@ -1443,7 +1457,10 @@ describe('KF-D104: "allow all similar runs … Allow all executions": runs allow
       expect(read('analysis/style.txt').toString()).toBe('results.png\n');
       service.answer(asked.id, true);
       await settled(service);
-      expect(suggestion('REV-001')!.decision!.actor).toEqual({ kind: 'human', name: 'Ana' });
+      expect(suggestion('REV-001')!.decision!.actor).toEqual({
+        kind: 'human',
+        name: 'Ana',
+      });
     },
   );
 
@@ -1541,7 +1558,7 @@ describe('what a command writes', () => {
 it('the agent’s name is on what a command made', async () => {
   await runOnce('cp figures/architecture.png figures/results.png');
   const state = readCurrentState(paper);
-  const revision = state.revisions.get('REV-001')!;
+  const revision = state.revisions.get(nth(paper, 'REV-001'))!;
   expect(state.batches.get(revision.batchId)!.provenance.author).toBe(AGENT_NAME);
   expect(revision.explanation).toBe(
     'Redraws the figure. (Made by cp figures/architecture.png figures/results.png)',

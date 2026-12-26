@@ -1,11 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {
-  type Anchor,
-  anchorSpan,
-  normalizeLegacyAnchor,
-  withPdfDocument,
-} from '../anchors/index.js';
+import { type Anchor, normalizeLegacyAnchor, withPdfDocument } from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type { CheckpointRecord } from '../snapshots/checkpoints.js';
@@ -25,18 +20,28 @@ import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { hasEnded, isProcessAlive, thisProgram } from '../util/program.js';
-import { mendHistoryFile } from './history-files.js';
+import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
   type IdKind,
   formatId,
   idKindOf,
+  idNamePartOf,
   idNumberOf,
   parseNumericSuffix,
-  renameIds,
 } from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
 import { MAKES, inOrder } from './order.js';
-import { tellApart } from './twice.js';
+import { markOf } from './seen.js';
+import { given, tellApart } from './twice.js';
+import {
+  type HistoryWriter,
+  type NumbersGiven,
+  computerName,
+  historyWriter,
+  noteWritten,
+  ownHistoryFiles,
+  streamOfCode,
+} from './writer.js';
 
 export { type IdKind, idKindOf, idNumberOf, isProcessAlive };
 
@@ -85,7 +90,8 @@ export type EventType =
   | 'agent.requested'
   | 'agent.request_taken_back'
   | 'agent.request_answered'
-  | 'agent.check_answered';
+  | 'agent.check_answered'
+  | 'writer.started';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -97,8 +103,6 @@ export interface EventActor {
   onBehalfOf?: string;
   instruction?: string;
 }
-
-export type HistoryMode = 'single' | 'per-user';
 
 /** The inner PalimTeX folder an entry was merged from, and the entry there. */
 export interface EventOrigin {
@@ -202,7 +206,6 @@ export interface LockOptions {
   timeoutMs?: number;
   staleMs?: number;
   lockName?: string;
-  historyMode?: HistoryMode;
 }
 
 export interface TransactOptions extends LockOptions {
@@ -262,67 +265,6 @@ export interface ProjectedState {
   /** Inner PalimTeX folders merged into this project, oldest first. */
   mergedFolders: MergedFolderRecord[];
   counters: ProjectedCounters;
-}
-
-function eventsFilePath(root: string): string {
-  return path.join(root, 'palimtex', 'history', 'events.jsonl');
-}
-
-function usersHistoryDir(root: string): string {
-  return path.join(root, 'palimtex', 'history', 'users');
-}
-
-/** The file entries are added to: a person's own, or the one of all. */
-function historyFileOf(root: string, streamId: string | undefined): string {
-  return streamId ? path.join(usersHistoryDir(root), `${streamId}.jsonl`) : eventsFilePath(root);
-}
-
-export function sanitizeActorSlug(actor: EventActor): string {
-  const cleanKind = actor.kind.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'user';
-  const cleanName = actor.name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32);
-  return cleanName ? `${cleanKind}-${cleanName}` : cleanKind;
-}
-
-/** What a person's or agent's numbers carry in a history kept per person (`C-ann-001`). */
-export function idNamespaceOf(actor: EventActor): string {
-  const clean = actor.name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '')
-    .slice(0, 12);
-  return clean || actor.kind;
-}
-
-/** The history storage a project uses: its config, else what is on disk. */
-export function resolveHistoryMode(root: string, explicitMode?: HistoryMode): HistoryMode {
-  if (explicitMode) return explicitMode;
-  const configPath = path.join(root, 'palimtex', 'config.json');
-  if (fs.existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { historyMode?: unknown };
-      if (parsed.historyMode === 'per-user' || parsed.historyMode === 'single') {
-        return parsed.historyMode;
-      }
-    } catch {
-      // Ignore invalid config and fall back below.
-    }
-  }
-  const uDir = usersHistoryDir(root);
-  if (fs.existsSync(uDir)) {
-    try {
-      if (fs.readdirSync(uDir).some((f) => f.endsWith('.jsonl'))) {
-        return 'per-user';
-      }
-    } catch {
-      // Ignore unreadable directory.
-    }
-  }
-  return 'single';
 }
 
 function lockFilePath(root: string, lockName = 'events.lock'): string {
@@ -592,7 +534,7 @@ export function readEvents(root: string): EventLogRead {
       // Told by `checkHistory`.
     }
   }
-  for (const name of namesIn(usersHistoryDir(root))) read(`users/${name}`);
+  for (const name of namesIn(path.join(historyDir(root), 'users'))) read(`users/${name}`);
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
   return { ...asRead(files), truncatedTail, files };
@@ -1493,93 +1435,142 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
 
 /** Whether this version knows an entry's type; a newer one may write others. */
 export function knowsEventType(type: string): boolean {
-  // `review.*` are entries of an older kind, kept as evidence.
-  return type in REDUCERS || type.startsWith('review.');
+  // `review.*` are entries of an older kind, kept as evidence; `writer.*` are of a file itself.
+  return type in REDUCERS || type.startsWith('review.') || type === 'writer.started';
 }
+
+/** Comments and suggestions are counted together: a person's number 12 is one thing. */
+const COUNTED_TOGETHER: readonly IdKind[] = ['comment', 'revision'];
 
 /**
  * Allocate the next deterministic ID from projected state.
  */
-export function nextId(state: ProjectedState, kind: IdKind): string {
-  state.counters[kind] += 1;
-  return formatId(kind, state.counters[kind], state.idNamespace);
-}
-
-function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
-  const chunks: string[] = [];
-  for (const ev of events) {
-    const entityId =
-      (ev.payload.commentId as string | undefined) ??
-      (ev.payload.comment as Comment | undefined)?.commentId ??
-      (ev.payload.revisionId as string | undefined) ??
-      (ev.payload.revision as Revision | undefined)?.revisionId ??
-      (ev.payload.roundId as string | undefined) ??
-      ev.eventId;
-    const lines: string[] = [
-      `## ${ev.at} · ${ev.type} · ${ev.actor.kind}:${ev.actor.name} · ${entityId}`,
-    ];
-    if (ev.actor.onBehalfOf) {
-      lines.push(`- On behalf of: ${ev.actor.onBehalfOf}: "${ev.actor.instruction ?? ''}"`);
-    }
-
-    if (ev.type === 'comment.created' && ev.payload.comment) {
-      const c = ev.payload.comment as Comment;
-      const rel = anchorSpan(c.anchor).relPath ?? 'pdf_only';
-      lines.push(`- File: \`${rel}\``);
-      if (c.anchor.historical.quote) {
-        lines.push(`- Quote: \`${c.anchor.historical.quote.replace(/\r?\n/g, ' ')}\``);
-      }
-      if (c.externalPdfProvenance) {
-        const p = c.externalPdfProvenance;
-        lines.push(
-          `- External PDF: \`${p.sourcePdfFileName}\` (page ${p.page}, ${p.subtype}, id=${p.externalAnnotationId}${p.externalAuthor ? `, author=${p.externalAuthor}` : ''}${p.externalTimestamp ? `, at=${p.externalTimestamp}` : ''})`,
-        );
-      }
-      lines.push(`- Body: ${c.body}`);
-    } else if (ev.type === 'comment.edited' || ev.type === 'comment.reply_edited') {
-      lines.push(`- Updated body: ${String(ev.payload.body ?? '')}`);
-    } else if (ev.type === 'comment.reanchored' && ev.payload.anchor) {
-      const a = ev.payload.anchor as Anchor;
-      lines.push(
-        `- New range: \`${a.current.relPath ?? ''}\` (${a.current.from ?? ''}..${a.current.to ?? ''})`,
-      );
-      if (ev.payload.carried) lines.push('- Moved with the text it is on');
-      if (a.historical.quote) {
-        lines.push(`- Quote: \`${a.historical.quote.replace(/\r?\n/g, ' ')}\``);
-      }
-    } else if (ev.type === 'comment.deleted') {
-      lines.push(`- Deleted comment ${String(ev.payload.commentId ?? '')}`);
-    } else if (ev.type === 'revision.proposed' && ev.payload.revision) {
-      const r = ev.payload.revision as Revision;
-      if (r.explanation) lines.push(`- Explanation: ${r.explanation}`);
-      for (const op of r.sourceOps ?? []) {
-        lines.push('```diff');
-        lines.push(`--- ${op.relPath}`);
-        lines.push(`+++ ${op.relPath} (${r.revisionId})`);
-        if (op.expectedOriginal) {
-          for (const l of op.expectedOriginal.split(/\r?\n/)) {
-            lines.push(`- ${l}`);
-          }
-        }
-        if (op.replacement) {
-          for (const l of op.replacement.split(/\r?\n/)) {
-            lines.push(`+ ${l}`);
-          }
-        }
-        lines.push('```');
-      }
-    } else if (ev.payload.reason) {
-      lines.push(`- Reason: ${String(ev.payload.reason)}`);
-    }
-
-    lines.push('');
-    chunks.push(lines.join('\n'));
-  }
-  return `${chunks.join('\n')}`;
+export function nextId({ counters, idNamespace }: ProjectedState, kind: IdKind): string {
+  const together = COUNTED_TOGETHER.includes(kind) ? COUNTED_TOGETHER : [kind];
+  const number = Math.max(...together.map((each) => counters[each])) + 1;
+  for (const each of together) counters[each] = number;
+  return formatId(kind, number, idNamespace);
 }
 
 /**
- * Atomically read, project, validate, and append events under the advisory event lock.
+ * This computer counts for itself, on from what it gave last. Its first number of a kind is after
+ * the highest in the files of versions before 0.2, so that no two people's look the same.
+ */
+function countOnFrom(
+  { counters }: ProjectedState,
+  numbers: NumbersGiven,
+  events: readonly PalimtexEvent[],
+): void {
+  const before: NumbersGiven = {};
+  for (const event of events) {
+    if (event.step !== undefined) continue;
+    for (const id of given(event)) {
+      const kind = idKindOf(id);
+      if (kind) before[kind] = Math.max(before[kind] ?? 0, idNumberOf(id));
+    }
+  }
+  const own = COUNTED_TOGETHER.map((kind) => numbers[kind] ?? 0);
+  for (const kind of Object.keys(counters) as IdKind[]) {
+    const isTogether = COUNTED_TOGETHER.includes(kind) && Math.max(...own) > 0;
+    counters[kind] = isTogether ? Math.max(...own) : (numbers[kind] ?? before[kind] ?? 0);
+  }
+}
+
+/** The highest number of each kind that entries give with this computer's code. */
+function numbersGiven(entries: readonly PalimtexEvent[], code: string): NumbersGiven {
+  const numbers: NumbersGiven = {};
+  for (const id of entries.flatMap((entry) => given(entry))) {
+    const kind = idKindOf(id);
+    if (kind && idNamePartOf(id) === code) {
+      numbers[kind] = Math.max(numbers[kind] ?? 0, idNumberOf(id));
+    }
+  }
+  return numbers;
+}
+
+/** The first entry of a file: whose it is, without the computer's number, and what went before. */
+const startOfFile = ({ earlier }: HistoryWriter, at: string): Unwritten => {
+  const computer = computerName();
+  return {
+    type: 'writer.started',
+    at,
+    actor: { kind: 'system', name: 'palimtex' },
+    payload: {
+      ...(computer ? { computer } : {}),
+      ...(earlier.length > 0 ? { continues: earlier } : {}),
+    },
+  };
+};
+
+/** An entry before it is in its file: what `transact` adds is where it stands there. */
+type Unwritten = Omit<
+  PalimtexEvent,
+  'schemaVersion' | 'seq' | 'eventId' | 'streamId' | 'prevHash' | 'hash'
+>;
+
+/** The entries as they follow `last` in the file of `streamId`. */
+function inFile(
+  entries: readonly Unwritten[],
+  streamId: string,
+  last: PalimtexEvent | undefined,
+): PalimtexEvent[] {
+  let before = last;
+  return entries.map(({ step, seen, type, at, actor, payload, origin }) => {
+    const seq = (before?.seq ?? 0) + 1;
+    const withoutHash: Omit<PalimtexEvent, 'hash'> = {
+      schemaVersion: SCHEMA_VERSION,
+      seq,
+      eventId: formatEventId(seq, streamId),
+      streamId,
+      ...(step === undefined ? {} : { step }),
+      ...(seen && Object.keys(seen).length > 0 ? { seen } : {}),
+      ...{ type, at, actor, payload },
+      ...(origin ? { origin } : {}),
+      prevHash: before?.hash ?? '',
+    };
+    before = { ...withoutHash, hash: computeEventHash(withoutHash) };
+    return before;
+  });
+}
+
+const asLines = (entries: readonly PalimtexEvent[]): string =>
+  entries.map((entry) => `${JSON.stringify(entry)}\n`).join('');
+
+/** What this computer's next entry says that it has read, beyond what its file says already. */
+function readSince(
+  files: readonly HistoryFile[],
+  own: string,
+  before: readonly PalimtexEvent[],
+): Record<string, string> {
+  const said: Record<string, string> = {};
+  for (const { seen } of before) Object.assign(said, seen);
+  const seen: Record<string, string> = {};
+  for (const { name, entries } of files) {
+    const mark = name === own ? undefined : markOf(entries);
+    if (mark && mark !== said[name]) seen[name] = mark;
+  }
+  return seen;
+}
+
+/**
+ * This computer's own files, each made whole again if a program was stopped while it wrote. One of
+ * which nothing is left goes: nobody writes it on, and its end would be missing for ever.
+ */
+function mendOwnFiles(root: string): void {
+  for (const name of ownHistoryFiles(root)) {
+    const file = path.join(historyDir(root), ...name.split('/'));
+    const found = fs.statSync(file, { throwIfNoEntry: false });
+    if (!found) continue;
+    const isLeft = found.size > 0 || Date.now() - found.mtimeMs > LEFT_ALONE_MS;
+    // Waits by itself for what is still arriving.
+    if (found.size > 0) mendHistoryFile(root, file);
+    if (isLeft && fs.statSync(file).size === 0) fs.rmSync(file);
+  }
+}
+
+/**
+ * Atomically read, project, validate, and append events under the advisory event lock: to this
+ * computer's own file (`writer.ts`), each with its step and what had been read of the others.
  */
 export function transact(
   root: string,
@@ -1587,126 +1578,99 @@ export function transact(
   fn: (state: ProjectedState, events: PalimtexEvent[]) => EventDraft[],
   opts: TransactOptions = {},
 ): PalimtexEvent[] {
-  const mode = resolveHistoryMode(root, opts.historyMode);
-  const streamId = opts.ownFile?.id ?? (mode === 'per-user' ? sanitizeActorSlug(actor) : undefined);
-  const lockOpts: LockOptions = streamId
-    ? { ...opts, lockName: opts.lockName ?? `events-${streamId}.lock` }
-    : opts;
+  return withEventLock(
+    root,
+    () => {
+      if (!opts.asItLies) mendOwnFiles(root);
+      const { events, files } = readEvents(root);
+      const state = projectState(events);
+      const entryOf = (draft: EventDraft, at: string): Unwritten => ({
+        type: draft.type,
+        at,
+        actor: draft.actor ?? actor,
+        payload: draft.payload,
+        ...(draft.origin ? { origin: draft.origin } : {}),
+      });
+      const now = new Date().toISOString();
+      let written: string;
+      let before: readonly PalimtexEvent[] = [];
+      let created: PalimtexEvent[];
 
-  const runTransaction = () =>
-    withEventLock(
-      root,
-      () => {
-        const { events, files, exact } = readEvents(root);
-        const state = projectState(events);
-        if (streamId) {
-          state.idNamespace = idNamespaceOf(actor);
-        }
+      if (opts.ownFile) {
+        const { id, check } = opts.ownFile;
         const drafts = fn(state, events);
-        if (drafts.length === 0) {
-          return [];
+        if (drafts.length === 0) return [];
+        written = fileOfStream(id);
+        const file = path.join(historyDir(root), ...written.split('/'));
+        if (files.some(({ name }) => name === written) || fs.existsSync(file)) {
+          throw new EventLogError('HISTORY_FILE_EXISTS', `${file} is there already.`);
         }
-
-        const written = fileOfStream(streamId);
-        const before = files.find((file) => file.name === written)?.entries ?? [];
-        const own =
-          before.length > 0
-            ? before
-            : asWritten({ files }).filter((entry) => entry.streamId === streamId);
-        // With files in users/, versions before 0.2 show one entry of a number: after the highest.
-        // With the shared one alone they show all, and go on from its last line: so does this one,
-        // or what they answer next would seem to be about the other side of a git merge.
-        const isAlone = files.every(({ name }) => !name.startsWith('users/'));
-        const last = own.reduce<PalimtexEvent | undefined>(
-          (highest, entry) => (!isAlone && highest && highest.seq > entry.seq ? highest : entry),
+        created = inFile(
+          drafts.map((draft) => entryOf(draft, draft.at ?? now)),
+          id,
           undefined,
         );
-        let seq = last?.seq ?? 0;
-        let prevHash = last?.hash ?? '';
-        const meant = (id: string) => exact.get(id) ?? id;
+        check?.(asRead([...files, { name: written, entries: created }]).events);
+        writeFileAtomicSync(file, asLines(created));
+      } else {
+        const writer = historyWriter(root, files, events);
+        state.idNamespace = writer.code;
+        countOnFrom(state, writer.numbers, events);
+        const drafts = fn(state, events);
+        if (drafts.length === 0) return [];
+        const streamId = streamOfCode(writer.code);
+        written = fileOfStream(streamId);
+        before = files.find(({ name }) => name === written)?.entries ?? [];
+        const last = before.at(-1);
+        let step = events.reduce((highest, event) => Math.max(highest, event.step ?? 0), 0);
+        let at = last?.at ?? '';
+        // Never dated before the one it follows: versions before 0.2 would call the file broken.
+        const dated = (time = now) => (at = time > at ? time : at);
+        const entries = [
+          ...(writer.isNew ? [startOfFile(writer, dated(drafts[0]!.at))] : []),
+          ...drafts.map((draft) => entryOf(draft, dated(draft.at))),
+        ].map((entry) => ({ ...entry, step: (step += 1) }));
+        const seen = readSince(files, written, before);
+        const [first, ...rest] = entries;
+        const all = inFile([{ ...first!, seen }, ...rest], streamId, last);
+        if (opts.asItLies) mendOwnFiles(root);
+        if (writer.isNew) noteWritten(root, writer, [], {});
+        append(path.join(historyDir(root), ...written.split('/')), asLines(all));
+        noteWritten(root, writer, [...before, ...all], numbersGiven(all, writer.code));
+        created = writer.isNew ? all.slice(1) : all;
+        before = [...before, ...all.slice(0, all.length - created.length)];
+      }
 
-        const created: PalimtexEvent[] = [];
-        for (const draft of drafts) {
-          seq += 1;
-          const withoutHash: Omit<PalimtexEvent, 'hash'> = {
-            schemaVersion: SCHEMA_VERSION,
-            seq,
-            eventId: formatEventId(seq, streamId),
-            ...(streamId ? { streamId } : {}),
-            type: draft.type,
-            at: draft.at ?? new Date().toISOString(),
-            actor: draft.actor ?? actor,
-            payload: exact.size > 0 ? renameIds(draft.payload, meant) : draft.payload,
-            ...(draft.origin ? { origin: draft.origin } : {}),
-            prevHash,
-          };
-          const hash = computeEventHash(withoutHash);
-          const full: PalimtexEvent = { ...withoutHash, hash };
-          created.push(full);
-          prevHash = hash;
-        }
+      const after = files.filter(({ name }) => name !== written);
+      after.push({ name: written, entries: [...before, ...created] });
+      const isStored = (snapshotId: string) =>
+        fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId));
+      rememberForCleanup(root, (memory) => noteHistory(memory, after, isStored));
+      return created;
+    },
+    opts,
+  );
+}
 
-        const filePath = historyFileOf(root, streamId);
-        const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
-        if (opts.ownFile) {
-          if (last || fs.existsSync(filePath)) {
-            throw new EventLogError('HISTORY_FILE_EXISTS', `${filePath} is there already.`);
-          }
-          opts.ownFile.check?.(asRead([...files, { name: written, entries: created }]).events);
-          writeFileAtomicSync(filePath, chunk);
-        } else {
-          if (opts.asItLies) mendHistoryFile(root, filePath);
-          fs.mkdirSync(path.dirname(filePath), { recursive: true });
-          const fd = fs.openSync(filePath, 'a');
-          try {
-            fs.writeSync(fd, chunk, undefined, 'utf8');
-            fs.fsyncSync(fd);
-          } finally {
-            fs.closeSync(fd);
-          }
-        }
-
-        if (streamId) {
-          const diffPath = path.join(usersHistoryDir(root), `${streamId}.diff.md`);
-          fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
-        }
-
-        const now = files.filter((file) => file.name !== written);
-        now.push({ name: written, entries: [...before, ...created] });
-        const isStored = (snapshotId: string) =>
-          fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId));
-        rememberForCleanup(root, (memory) => noteHistory(memory, now, isStored));
-        return created;
-      },
-      lockOpts,
-    );
-  const mendThenRun = () => {
-    if (!opts.asItLies) mendHistoryFile(root, historyFileOf(root, streamId));
-    return runTransaction();
-  };
-  if (!streamId) return withEventLock(root, mendThenRun, lockOpts);
-  return withEventLock(root, mendThenRun, {
-    timeoutMs: opts.timeoutMs,
-    staleMs: opts.staleMs,
-    lockName: 'events.lock',
-  });
+function append(file: string, lines: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, 'a');
+  try {
+    fs.writeSync(fd, lines, undefined, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
- * Execute `fn` while holding every lock `transact` takes to write as `actor`, their history file
- * whole: what `fn` changes before it writes to the history cannot be left standing alone because a
- * lock was not free, or the history is still arriving.
+ * Execute `fn` while holding what `transact` takes to write as `actor`, this computer's history
+ * files whole: what `fn` changes before it writes to the history cannot be left standing alone
+ * because the lock was not free, or the history is still arriving.
  */
 export function withHistoryHeld<T>(root: string, actor: EventActor, fn: () => T): T {
-  const own = () => {
-    const streamId = resolveHistoryMode(root) === 'per-user' ? sanitizeActorSlug(actor) : undefined;
-    const mendThenRun = () => {
-      mendHistoryFile(root, historyFileOf(root, streamId));
-      return fn();
-    };
-    return streamId
-      ? withEventLock(root, mendThenRun, { lockName: `events-${streamId}.lock` })
-      : mendThenRun();
-  };
-  return withEventLock(root, own);
+  return withEventLock(root, () => {
+    mendOwnFiles(root);
+    return fn();
+  });
 }

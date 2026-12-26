@@ -18,6 +18,7 @@ import {
   updateLayoutSettings,
   writeLatestRenderedCopy,
 } from '@palimtex/core';
+import { ownFile } from '../../core/test/support/history.js';
 
 const ui = vi.hoisted(() => ({
   answers: [] as Array<string | undefined>,
@@ -250,11 +251,11 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
       { body: 'Is this the right word?', anchor: { relPath: 'main.tex', from: 0, to: 14 } },
     );
     const store = path.join(inner, 'palimtex');
-    const before = fs.readFileSync(path.join(store, 'history', 'events.jsonl'), 'utf8');
+    const before = fs.readFileSync(ownFile(inner), 'utf8');
 
     await new LayoutTidier({ actor: () => ACTOR }).touch(root);
     expect(fs.existsSync(olderFolder(root))).toBe(false);
-    expect(fs.readFileSync(path.join(store, 'history', 'events.jsonl'), 'utf8')).toBe(before);
+    expect(fs.readFileSync(ownFile(inner), 'utf8')).toBe(before);
     expect(readCurrentState(root).comments.size).toBe(0);
 
     // Only the inner folder is left to do: tidying asks nothing, the merge has its own question.

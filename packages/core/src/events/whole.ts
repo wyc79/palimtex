@@ -12,6 +12,7 @@ import {
   parseJsonlEventsFile,
 } from './index.js';
 import { byFile, inOrder } from './order.js';
+import { missingParts } from './seen.js';
 
 export interface HistoryCheck {
   /** Why something it says may be missing; empty when it is all there. */
@@ -108,6 +109,7 @@ export function checkHistory(
 ): HistoryCheck {
   const { problems, more } = besides(root, files, isPerPerson);
   if (truncatedTail) problems.push({ path: '', why: 'its end is missing' });
+  for (const { file } of missingParts(files)) problems.push({ path: file, why: MISSING });
 
   const entries = new Map<string, PalimtexEvent>();
   for (const entry of [...files.flatMap((file) => file.entries), ...more]) {

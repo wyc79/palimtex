@@ -223,9 +223,9 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
   return { folder, root: innerRoot, events, state, config, agentNotes, instructions, notes };
 }
 
-/** The entries that say something of a paper; the one that sets a project up does not. */
+/** The entries that say something of a paper: not the one that sets it up, nor whose a file is. */
 const ofPaper = (events: readonly PalimtexEvent[]) =>
-  events.filter((event) => event.type !== 'project.initialized');
+  events.filter(({ type }) => type !== 'project.initialized' && !type.startsWith('writer.'));
 
 /** What a history shares with another one it is a copy of: how many entries it has besides. */
 function copied(events: readonly PalimtexEvent[], others: ReadonlySet<string>): number | undefined {

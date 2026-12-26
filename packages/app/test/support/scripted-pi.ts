@@ -36,8 +36,25 @@ export interface ScriptedPi {
 export const MAIN_MODEL = 'scripted/main';
 export const CHEAP_MODEL = 'scripted/cheap';
 
-/** `signedIn: false` leaves the scripted model out, so only real sign-ins count. */
-export function scriptedPi(options: { dataDir: string; signedIn?: boolean }): ScriptedPi {
+/** Everything a scripted answer says, its words and what it calls tools with, through `change`. */
+const inWords = <T>(value: T, change: (text: string) => string): T => {
+  if (typeof value === 'string') return change(value) as T;
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => inWords(item, change) as unknown) as T;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, inWords(item as unknown, change)]),
+  ) as T;
+};
+
+/**
+ * `signedIn: false` leaves the scripted model out, so only real sign-ins count. `named`: what the
+ * script says as the model would, which is told the numbers of what it makes (`REV-001`).
+ */
+export function scriptedPi(options: {
+  dataDir: string;
+  signedIn?: boolean;
+  named?: (text: string) => string;
+}): ScriptedPi {
   const provider = faux.fauxProvider({
     provider: 'scripted',
     tokensPerSecond: 0,
@@ -69,7 +86,9 @@ export function scriptedPi(options: { dataDir: string; signedIn?: boolean }): Sc
         replies.map((reply): Reply => (context, streamOptions, state, model) => {
           requests.push(JSON.stringify(context));
           asked.push(`${model.provider}/${model.id}`);
-          return typeof reply === 'function' ? reply(context, streamOptions, state, model) : reply;
+          const { named } = options;
+          if (typeof reply === 'function') return reply(context, streamOptions, state, model);
+          return named ? { ...reply, content: inWords(reply.content, named) } : reply;
         }),
       );
     },

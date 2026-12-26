@@ -31,10 +31,10 @@ describe('extension project initialization', () => {
   it('recognizes an existing project without prompting or rewriting its config', async () => {
     const { project } = makeProjectContainer();
     fs.writeFileSync(path.join(project, 'main.tex'), '\\documentclass{article}\n', 'utf8');
-    initProject(project, { historyMode: 'single' });
+    initProject(project);
     const configPath = path.join(project, 'palimtex', 'config.json');
     const before = fs.readFileSync(configPath, 'utf8');
-    const gate = new ProjectInitializationGate(() => 'per-user');
+    const gate = new ProjectInitializationGate();
 
     const ready = await gate.ensure(project, () => {
       throw new Error('existing projects must not prompt');
@@ -48,14 +48,16 @@ describe('extension project initialization', () => {
   it('initializes only the selected root after explicit consent', async () => {
     const { container, project } = makeProjectContainer();
     fs.writeFileSync(path.join(project, 'paper.tex'), '\\documentclass{article}\n', 'utf8');
-    const gate = new ProjectInitializationGate(() => 'per-user');
+    const gate = new ProjectInitializationGate();
 
     expect(await gate.ensure(project, async () => 'initialize')).toBe(true);
 
     const config = JSON.parse(
       fs.readFileSync(path.join(project, 'palimtex', 'config.json'), 'utf8'),
-    ) as { rootTex: string; historyMode: string };
-    expect(config).toMatchObject({ rootTex: 'paper.tex', historyMode: 'per-user' });
+    ) as { rootTex: string };
+    expect(config).toMatchObject({ rootTex: 'paper.tex' });
+    // Only versions before 0.2 go by it.
+    expect(config).not.toHaveProperty('historyMode');
     expect(fs.existsSync(path.join(container, 'palimtex'))).toBe(false);
   });
 
@@ -65,7 +67,7 @@ describe('extension project initialization', () => {
   ])('leaves the project untouched after %s', async (_label, choice) => {
     const { project } = makeProjectContainer();
     fs.writeFileSync(path.join(project, 'main.tex'), '\\documentclass{article}\n', 'utf8');
-    const gate = new ProjectInitializationGate(() => 'per-user');
+    const gate = new ProjectInitializationGate();
 
     expect(await gate.ensure(project, async () => choice)).toBe(false);
     expect(fs.existsSync(path.join(project, 'palimtex'))).toBe(false);
@@ -74,7 +76,7 @@ describe('extension project initialization', () => {
   it('refuses to set up a folder without a manuscript and leaves nothing behind (P5)', () => {
     const { project } = makeProjectContainer();
 
-    expect(() => initializeExtensionProject(project, 'single')).toThrow(/No root \.tex/);
+    expect(() => initializeExtensionProject(project)).toThrow(/No root \.tex/);
     expect(fs.existsSync(path.join(project, 'palimtex'))).toBe(false);
   });
 
@@ -85,16 +87,13 @@ describe('extension project initialization', () => {
       fs.writeFileSync(path.join(project, rel), '\\documentclass{article}\n', 'utf8');
     }
     const seen: string[][] = [];
-    const gate = new ProjectInitializationGate(
-      () => 'per-user',
-      async (_root, candidates) => {
-        seen.push(candidates.map((c) => `${c.path}:${c.suggestedRole}`));
-        return [
-          { path: 'src/article.tex', role: 'main' },
-          { path: 'src/supplement.tex', role: 'supplement' },
-        ];
-      },
-    );
+    const gate = new ProjectInitializationGate(async (_root, candidates) => {
+      seen.push(candidates.map((c) => `${c.path}:${c.suggestedRole}`));
+      return [
+        { path: 'src/article.tex', role: 'main' },
+        { path: 'src/supplement.tex', role: 'supplement' },
+      ];
+    });
 
     expect(await gate.ensure(project, async () => 'initialize')).toBe(true);
     expect(seen).toEqual([
@@ -115,13 +114,10 @@ describe('extension project initialization', () => {
     const { project } = makeProjectContainer();
     fs.writeFileSync(path.join(project, 'paper.tex'), '\\documentclass{article}\n', 'utf8');
     let asked = 0;
-    const gate = new ProjectInitializationGate(
-      () => 'per-user',
-      async () => {
-        asked += 1;
-        return undefined;
-      },
-    );
+    const gate = new ProjectInitializationGate(async () => {
+      asked += 1;
+      return undefined;
+    });
     expect(await gate.ensure(project, async () => 'initialize')).toBe(true);
     expect(asked).toBe(0);
 
@@ -136,7 +132,7 @@ describe('extension project initialization', () => {
   it('shares one consent prompt across concurrent entry points for the same root', async () => {
     const { project } = makeProjectContainer();
     fs.writeFileSync(path.join(project, 'main.tex'), '\\documentclass{article}\n', 'utf8');
-    const gate = new ProjectInitializationGate(() => 'per-user');
+    const gate = new ProjectInitializationGate();
     let promptCount = 0;
     let resolveChoice!: (choice: 'initialize') => void;
     const choice = new Promise<'initialize'>((resolve) => {
@@ -162,7 +158,7 @@ describe('extension project initialization', () => {
     // Not set up yet: there is nothing to watch.
     expect(updates.watch(dir)).toBe(false);
     fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n', 'utf8');
-    initProject(dir, { historyMode: 'per-user' });
+    initProject(dir);
     transact(dir, { kind: 'human', name: 'alice' }, () => [
       { type: 'round.started', payload: { roundId: 'R-alice-001', name: 'R1' } },
     ]);

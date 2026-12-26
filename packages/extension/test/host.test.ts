@@ -17,6 +17,9 @@ import {
   startSession,
   transact,
 } from '@palimtex/core';
+import { MACHINE_DIR_ENV } from '@palimtex/core';
+import { writeAs01 } from '../../core/test/support/history.js';
+import { nth } from '../../core/test/support/numbers.js';
 import { type EditorBuffersFile, EditorBufferRegistry } from '../src/buffer-sync.js';
 import { buildOsDictationCommand } from '../src/dictation.js';
 import { EventLogTailer } from '../src/event-watcher.js';
@@ -103,14 +106,19 @@ describe('extension host pure core helpers (T2.1)', () => {
     tailer.poll();
     tailer.dispose();
 
-    expect(seen.map((e) => e.type)).toEqual(['project.initialized', 'round.started']);
+    // The first entry of a file says whose it is.
+    expect(seen.map((e) => e.type)).toEqual([
+      'writer.started',
+      'project.initialized',
+      'round.started',
+    ]);
   });
 
-  it('tails events across multiple per-user stream files in palimtex/history/users/', () => {
+  it('tails events across the files of several computers in palimtex/history/users/', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tail-users-'));
     tempDirs.push(dir);
     fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n', 'utf8');
-    initProject(dir, { historyMode: 'per-user' });
+    initProject(dir);
 
     const seen: PalimtexEvent[] = [];
     const tailer = new EventLogTailer(dir, (newEvents) => {
@@ -121,15 +129,21 @@ describe('extension host pure core helpers (T2.1)', () => {
     transact(dir, { kind: 'human', name: 'alice' }, () => [
       { type: 'round.started', payload: { roundId: 'R-alice-001', name: 'R1' } },
     ]);
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = path.join(dir, 'the other computer');
     transact(dir, { kind: 'human', name: 'bob' }, () => [
       { type: 'round.started', payload: { roundId: 'R-bob-001', name: 'R2' } },
     ]);
+    process.env[MACHINE_DIR_ENV] = here;
 
     const pulled = tailer.poll();
     tailer.dispose();
 
-    expect(pulled).toHaveLength(2);
-    expect(seen.map((e) => e.actor.name).sort()).toEqual(['alice', 'bob']);
+    expect(fs.readdirSync(path.join(dir, 'palimtex', 'history', 'users'))).toHaveLength(2);
+    const told = (events: PalimtexEvent[]) =>
+      events.filter((e) => e.type === 'round.started').map((e) => e.actor.name);
+    expect(told(pulled).sort()).toEqual(['alice', 'bob']);
+    expect(told(seen).sort()).toEqual(['alice', 'bob']);
   });
 
   it('tails an entry in a conflict copy that has the number of one it has seen', () => {
@@ -137,10 +151,14 @@ describe('extension host pure core helpers (T2.1)', () => {
     tempDirs.push(dir);
     fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n', 'utf8');
     initProject(dir);
+    // By 0.1, which gave both one number.
     const start = (name: string) =>
-      transact(dir, { kind: 'human', name: 'alice' }, () => [
-        { type: 'round.started', payload: { roundId: 'R001', name } },
-      ]);
+      writeAs01(
+        dir,
+        { kind: 'human', name: 'alice' },
+        () => [{ type: 'round.started', payload: { roundId: 'R001', name } }],
+        'single',
+      );
     const history = path.join(dir, 'palimtex', 'history', 'events.jsonl');
     start('Theirs');
     fs.renameSync(history, path.join(dir, 'there'));
@@ -233,10 +251,10 @@ describe('extension host pure core helpers (T2.1)', () => {
 
     const res = reconcileExternalTextChange(dir, introRel, nextText);
 
-    expect(res.conflictingRevisionIds).toEqual(['REV-001']);
+    expect(res.conflictingRevisionIds).toEqual([nth(dir, 'REV-001')]);
     const state = readCurrentState(dir);
-    expect(state.revisions.get('REV-001')?.status).toBe('conflicting');
-    expect(state.revisions.get('REV-002')?.status).toBe('pending');
+    expect(state.revisions.get(nth(dir, 'REV-001'))?.status).toBe('conflicting');
+    expect(state.revisions.get(nth(dir, 'REV-002'))?.status).toBe('pending');
   });
 
   describe('live edits are judged like the same edit found on opening (finding 6)', () => {

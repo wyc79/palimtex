@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProgram } from '../src/index.js';
+import { plain } from '../../core/test/support/numbers.js';
 
 const tempDirs: string[] = [];
 
@@ -43,9 +44,9 @@ describe('@palimtex/cli smoke test', () => {
       const initEnv = JSON.parse(logs[0]!);
       const statusEnv = JSON.parse(logs[1]!);
       expect(initEnv.ok).toBe(true);
-      expect(initEnv.data.activeRoundId).toBe('R001');
+      expect(plain(initEnv.data.activeRoundId)).toBe('R001');
       expect(statusEnv.ok).toBe(true);
-      expect(statusEnv.data.activeRoundId).toBe('R001');
+      expect(statusEnv.data.activeRoundId).toBe(initEnv.data.activeRoundId);
       expect(statusEnv.data.chainValid).toBe(true);
     } finally {
       spy.mockRestore();

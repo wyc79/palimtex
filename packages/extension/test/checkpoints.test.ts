@@ -22,6 +22,7 @@ import {
   recordDailyTextVersions,
   setProjectRoots,
 } from '@palimtex/core';
+import { nth } from '../../core/test/support/numbers.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 /** Synchronous reads of whole files, so a test can tell the host never read a project file so. */
@@ -213,7 +214,7 @@ describe('PalimTeX: Add Checkpoint… (decision 5)', () => {
     const added = await service.addFromPalette(dir, PERSON);
     await service.settled();
     expect(added).toMatchObject({
-      checkpointId: 'CKP-001',
+      checkpointId: nth(dir, 'CKP-001'),
       name: 'Sent to co-authors',
       note: 'Round one',
     });
@@ -227,13 +228,12 @@ describe('PalimTeX: Add Checkpoint… (decision 5)', () => {
     ]);
     expect(runs).toHaveLength(2);
     expect(vscodeState.infos[0]).toBe(
-      'PalimTeX saved the checkpoint “Sent to co-authors” (CKP-001): the text and figures of src/article.tex and src/supplement.tex. Their PDFs are being built.',
+      `PalimTeX saved the checkpoint “Sent to co-authors” (${nth(dir, 'CKP-001')}): the text and figures of src/article.tex and src/supplement.tex. Their PDFs are being built.`,
     );
     // Every project file was read without blocking the extension host (KF D4).
     expect(projectFilesReadSync(dir, readsBefore)).toEqual([]);
-    expect(readEvents(dir).events.find((e) => e.type === 'checkpoint.created')!.actor).toEqual(
-      PERSON,
-    );
+    const { actor } = readEvents(dir).events.find((e) => e.type === 'checkpoint.created')!;
+    expect(actor).toEqual(PERSON);
   });
 
   it('a name already used is refused in the box; Escape saves nothing', async () => {
@@ -243,7 +243,7 @@ describe('PalimTeX: Add Checkpoint… (decision 5)', () => {
     vscodeState.inputAnswers.push('Submitted');
     expect(await service.addFromPalette(dir, PERSON)).toBeUndefined();
     expect(vscodeState.inputBoxes[0]!.problem).toBe(
-      'The checkpoint CKP-001 is already named "Submitted".',
+      `The checkpoint ${nth(dir, 'CKP-001')} is already named "Submitted".`,
     );
     vscodeState.inputAnswers.push('Revised', undefined);
     expect(await service.addFromPalette(dir, PERSON)).toBeUndefined();

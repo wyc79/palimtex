@@ -73,7 +73,7 @@ function setUp(seed: number, { below, one }: Numbers): string {
   const dir = path.join(base, `project-${seed}`);
   fs.mkdirSync(dir);
   for (const name of ROOTS) fs.writeFileSync(path.join(dir, name), `${name}\n`);
-  initProject(dir, { rootTex: ROOTS[0]!, historyMode: seed % 2 ? 'per-user' : 'single' });
+  initProject(dir, { rootTex: ROOTS[0]! });
   setProjectRoots(
     dir,
     ROOTS.map((name, i) => ({ path: name, role: i === 0 ? 'main' : 'supplement' })),

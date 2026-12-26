@@ -206,20 +206,27 @@ export function historyWriter(
 /** Of the signs a hash is written with alone, as the codes of numbers given twice are. */
 const isLikeHash = (code: string): boolean => /^[0-9a-f]+$/.test(code);
 
-/** A code nobody could take for a name or another code in this paper. */
-function newCode(
+/**
+ * A code nobody could take for a name or another code in this paper: at random, or from a text
+ * (`from`), the same for the same one.
+ */
+export function newCode(
   files: readonly HistoryFile[],
   events: readonly PalimtexEvent[],
-  mine: readonly string[],
+  mine: ReadonlyArray<string | undefined> = [],
+  from?: string,
 ): string {
   const used = new Set<string | undefined>(mine);
   for (const { entries } of files) used.add(codeOfStream(entries[0]?.streamId));
   for (const event of events) for (const id of given(event)) used.add(idNamePartOf(id));
-  for (;;) {
-    const signs = Array.from(
-      { length: CODE_LENGTH },
-      () => CODE_SIGNS[randomInt(CODE_SIGNS.length)],
-    );
+  for (let attempt = 0; ; attempt += 1) {
+    const drawn = from === undefined ? undefined : sha256(`${attempt} ${from}`);
+    const signs = Array.from({ length: CODE_LENGTH }, (_sign, at) => {
+      const number = drawn ? Number.parseInt(drawn.slice(at * 4, at * 4 + 4), 16) : undefined;
+      return CODE_SIGNS[
+        number === undefined ? randomInt(CODE_SIGNS.length) : number % CODE_SIGNS.length
+      ];
+    });
     const code = signs.join('');
     if (!isLikeHash(code) && !used.has(code)) return code;
   }

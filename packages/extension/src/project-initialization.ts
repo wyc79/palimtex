@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  type HistoryMode,
   type InitProjectResult,
   type ProjectRootConfig,
   type RootCandidate,
@@ -64,7 +63,6 @@ export function buildProjectSetupRequiredHtml(projectRoot: string): string {
 
 export function initializeExtensionProject(
   projectRoot: string,
-  historyMode: HistoryMode,
   roots?: readonly ProjectRootConfig[],
 ): InitProjectResult {
   const root = path.resolve(projectRoot);
@@ -74,7 +72,7 @@ export function initializeExtensionProject(
 
   try {
     // Without a choice, discovery finds the root or fails: never guess a missing main.tex.
-    const result = initProject(root, { ...(main ? { rootTex: main.path } : {}), historyMode });
+    const result = initProject(root, main ? { rootTex: main.path } : {});
     if (roots && roots.length > 1) {
       return { ...result, config: setProjectRoots(root, roots) };
     }
@@ -90,10 +88,7 @@ export function initializeExtensionProject(
 export class ProjectInitializationGate {
   private readonly inFlight = new Map<string, Promise<boolean>>();
 
-  constructor(
-    private readonly resolveHistoryMode: () => HistoryMode,
-    private readonly chooseRoots?: ChooseProjectRoots,
-  ) {}
+  constructor(private readonly chooseRoots?: ChooseProjectRoots) {}
 
   ensure(
     projectRoot: string,
@@ -126,7 +121,7 @@ export class ProjectInitializationGate {
         roots = await this.chooseRoots(projectRoot, candidates);
         if (!roots) return false;
       }
-      initializeExtensionProject(projectRoot, this.resolveHistoryMode(), roots);
+      initializeExtensionProject(projectRoot, roots);
     }
     return true;
   }

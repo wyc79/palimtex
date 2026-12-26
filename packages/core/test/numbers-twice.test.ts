@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  type HistoryMode,
   type PalimtexEvent,
   type PdfBuildRecord,
   type ProjectedState,
@@ -26,10 +25,13 @@ import {
 import { byFile, inOrder } from '../src/events/order.js';
 import { checkHistory } from '../src/events/whole.js';
 import {
+  type HistoryMode,
   MINUTE,
   START,
+  asMadeBy01,
   entryAfter,
   mergeAs01,
+  nextIdAs01,
   person,
   readAs01,
   shown,
@@ -65,7 +67,7 @@ function paper(): string {
 }
 
 const old = (mode: HistoryMode) =>
-  writesWith((root, actor, work) => writeAs01(root, actor, work, mode));
+  writesWith((root, actor, work) => writeAs01(root, actor, work, mode), nextIdAs01);
 const perUser = old('per-user');
 const shared = old('single');
 /** The writer of this version. */
@@ -388,13 +390,10 @@ describe('a number given twice by 0.1', () => {
     shared(other, 5, ann).comment('on two');
     join(root, other);
     now(root, 10, ben).comment('by this version');
-    const seen = projectState(readAs01(root)).comments.get(number)!.body;
-    expect(seen).toBe('on two');
+    const { body } = projectState(readAs01(root)).comments.get(number)!;
     shared(root, 11, ann).reply(number, 'to what 0.1 shows');
-    expect(shown(readCurrentState(root)).comments).toMatchObject({
-      'on one': { replies: [] },
-      [seen]: { replies: ['to what 0.1 shows'] },
-    });
+    const { comments } = shown(readCurrentState(root));
+    expect(comments[body]!.replies).toEqual(['to what 0.1 shows']);
     expectWhole(root);
   });
 
@@ -441,12 +440,12 @@ describe('a number given twice by 0.1', () => {
       label: 'Paper',
       doc: 'main.tex',
       section: 'sections/introduction.tex',
-      historyMode: 'single',
     });
     const history = historyFile(root);
     const made = (publishedAt: string) => {
       const buildId = publish(p, 'canonical', publishedAt);
-      return readCurrentState(root).pdfBuilds.get(buildId)!;
+      const now = asMadeBy01(root, 'single');
+      return readCurrentState(root).pdfBuilds.get(now(buildId))!;
     };
     const first = made('2026-11-20T12:00:00.000Z');
     const onOne = fs.readFileSync(history, 'utf8');
@@ -485,13 +484,12 @@ describe('two PDFs with one number and one folder', () => {
     vi.setSystemTime(Date.parse('2026-11-25T12:00:00.000Z'));
     const root = copyFixture('basic-paper', tempDir());
     const doc = { doc: 'main.tex', section: 'sections/introduction.tex' };
-    const set = { label: 'Paper', ...doc, historyMode: 'single' as const };
-    const p = setUpProject(root, set);
+    const p = setUpProject(root, { label: 'Paper', ...doc });
     updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
     const other = branchOf(root);
     const first = publish(p, 'canonical', '2026-11-20T11:00:00.000Z');
     const second = publish({ ...p, root: other, n: 50 }, 'canonical', '2026-11-20T12:00:00.000Z');
-    expect(second).toBe(first);
+    expect(asMadeBy01(other, 'single')(second)).toBe(asMadeBy01(root, 'single')(first));
     for (const [here, there] of [
       [branchOf(root), other],
       [branchOf(other), root],

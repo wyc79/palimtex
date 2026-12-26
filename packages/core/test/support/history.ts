@@ -9,20 +9,133 @@ import { vi } from 'vitest';
 import {
   type EventActor,
   type EventDraft,
-  type HistoryMode,
   type PalimtexEvent,
   type ProjectedState,
   computeEventHash,
   nextId,
   projectState,
-  sanitizeActorSlug,
+  readEvents,
 } from '@palimtex/core';
+import { type IdKind, formatId, idKindOf, idNamePartOf, idNumberOf } from '../../src/events/ids.js';
+import { given } from '../../src/events/twice.js';
+import { fileAboutFolder } from '../../src/util/this-computer.js';
 
 export const START = Date.parse('2026-06-01T10:00:00.000Z');
 export const MINUTE = 60_000;
 export const person = (name: string): EventActor => ({ kind: 'human', name });
 
+/** How 0.1 kept a history: one file for all, or one for each person and program. */
+export type HistoryMode = 'single' | 'per-user';
+
+/** The name 0.1 gave the file of a person or program (`human-ann`). */
+export const slugOf = ({ kind, name }: EventActor): string =>
+  [kind, ...(name.toLowerCase().match(/[a-z0-9]+/g) ?? [])].join('-').slice(0, 38);
+
 const historyDir = (root: string) => path.join(root, 'palimtex', 'history');
+
+/** This computer's own history file in a paper that only it has written in. */
+export function ownFile(root: string): string {
+  const users = path.join(historyDir(root), 'users');
+  const names = fs.readdirSync(users).filter((name) => /^w-[a-z0-9]+\.jsonl$/.test(name));
+  if (names.length !== 1) throw new Error(`Not one file of a computer: ${names.join(', ')}`);
+  return path.join(users, names[0]!);
+}
+
+/** What 0.1 put in the numbers a person gave, where each had a file (`C-ann-001`). */
+const nameIn01 = ({ kind, name }: EventActor): string =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 12) || kind;
+
+/** Every file and folder below `dir`, the deepest first. */
+function under(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const at = path.join(dir, entry.name);
+    return [...(entry.isDirectory() ? under(at) : []), at];
+  });
+}
+
+/**
+ * The paper as if 0.1 had made it: the same entries in its files and its form, everything under
+ * the numbers it would have given (each kind counted for itself, with a person's name where each
+ * has a file), and nothing that this version notes about whose a file is. Returns each number that
+ * was, and the one it is now.
+ */
+export function asMadeBy01(root: string, mode: HistoryMode): (id: string) => string {
+  const log = readEvents(root);
+  const written = new Map(
+    log.files.flatMap(({ entries }) => entries.map((entry) => [entry.hash, entry])),
+  );
+  const codes = new Set(log.files.map(({ name }) => /^users\/w-(.+)\.jsonl$/.exec(name)?.[1]));
+  const isOfThisVersion = (id: string) => codes.has(idNamePartOf(id) ?? '');
+  const counts = new Map<IdKind, number>();
+  const now = new Map<string, string>();
+  // What an older version gave stays, and is counted on from.
+  for (const id of log.events.flatMap((event) => given(event))) {
+    const kind = isOfThisVersion(id) ? undefined : idKindOf(id);
+    if (kind) counts.set(kind, Math.max(counts.get(kind) ?? 0, idNumberOf(id)));
+  }
+  for (const event of log.events) {
+    for (const id of given(event)) {
+      const kind = idKindOf(id);
+      if (!kind || !isOfThisVersion(id) || now.has(id)) continue;
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+      const name = mode === 'per-user' ? nameIn01(event.actor) : undefined;
+      now.set(id, formatId(kind, counts.get(kind)!, name));
+    }
+  }
+  // Each has a code in it, so it stands for nothing else wherever it is: in paths and sentences too.
+  const any = new RegExp([...now.keys(), '(?!)'].join('|'), 'g');
+  const renamed = (text: string) => text.replace(any, (id) => now.get(id)!);
+
+  const lines = new Map<string, PalimtexEvent[]>();
+  for (const { hash } of log.events) {
+    const { type, at, actor, payload, origin } = written.get(hash)!;
+    if (type.startsWith('writer.')) continue;
+    const streamId = mode === 'single' ? undefined : slugOf(actor);
+    const name = streamId ? `users/${streamId}.jsonl` : 'events.jsonl';
+    const before = lines.get(name) ?? [];
+    const seq = before.length + 1;
+    const number = String(seq).padStart(6, '0');
+    const entry = {
+      ...{ schemaVersion: 2, seq },
+      eventId: streamId ? `EVT-${streamId}-${number}` : `EVT-${number}`,
+      ...(streamId ? { streamId } : {}),
+      ...{ type, at, actor },
+      payload: JSON.parse(renamed(JSON.stringify(payload))) as Record<string, unknown>,
+      ...(origin ? { origin } : {}),
+      prevHash: before.at(-1)?.hash ?? '',
+    };
+    if (before.length === 0) lines.set(name, before);
+    before.push({ ...entry, hash: computeEventHash(entry) });
+  }
+  const store = path.join(root, 'palimtex');
+  fs.rmSync(path.join(store, 'history'), { recursive: true, force: true });
+  for (const dir of ['build', 'staging', 'state'].map((name) => path.join(store, name))) {
+    for (const file of under(dir)) {
+      if (/\.json$/.test(file)) fs.writeFileSync(file, renamed(fs.readFileSync(file, 'utf8')));
+      const name = renamed(path.basename(file));
+      if (name.startsWith('writer.')) fs.rmSync(file);
+      else if (name !== path.basename(file))
+        fs.renameSync(file, path.join(path.dirname(file), name));
+    }
+  }
+  fs.mkdirSync(path.join(store, 'history', ...(mode === 'per-user' ? ['users'] : [])), {
+    recursive: true,
+  });
+  for (const [name, entries] of lines) {
+    const text = entries.map((entry) => `${JSON.stringify(entry)}\n`).join('');
+    fs.writeFileSync(path.join(historyDir(root), ...name.split('/')), text);
+  }
+  fs.rmSync(fileAboutFolder(root, 'writers', '.json'), { force: true });
+  const config = path.join(store, 'config.json');
+  const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
+  fs.writeFileSync(config, `${JSON.stringify({ ...settings, historyMode: mode }, null, 2)}\n`);
+  return (id) => now.get(id) ?? id;
+}
+
 const linesOf = (file: string): PalimtexEvent[] =>
   fs
     .readFileSync(file, 'utf8')
@@ -55,15 +168,19 @@ export function readAs01(root: string): PalimtexEvent[] {
   );
 }
 
-/** Adds entries as 0.1 did: after the last one it reads of that person, by time. */
+/**
+ * Adds entries as 0.1 did: after the last one it reads of that person, by time. `isInTurn`: after
+ * the last one of their file, whatever the clock says, as a whole file has them.
+ */
 export function writeAs01(
   root: string,
   actor: EventActor,
   work: (state: ProjectedState) => EventDraft[],
   mode: HistoryMode,
+  isInTurn = false,
 ): PalimtexEvent[] {
-  const streamId = mode === 'per-user' ? sanitizeActorSlug(actor) : undefined;
-  const events = readAs01(root);
+  const streamId = mode === 'per-user' ? slugOf(actor) : undefined;
+  const events = isInTurn ? readEvents(root).events : readAs01(root);
   const state = projectState(events);
   if (streamId) state.idNamespace = actor.name.toLowerCase().replace(/[^a-z0-9]+/g, '');
   const last = events.filter((event) => event.streamId === streamId).at(-1);
@@ -118,6 +235,12 @@ export function mergeAs01(outer: string, inner: string): void {
   fs.rmSync(path.join(inner, 'palimtex'), { recursive: true });
 }
 
+/** The next number of 0.1, which counted each kind for itself. */
+export function nextIdAs01(state: ProjectedState, kind: IdKind): string {
+  state.counters[kind] += 1;
+  return formatId(kind, state.counters[kind], state.idNamespace);
+}
+
 type Write = (
   root: string,
   actor: EventActor,
@@ -125,63 +248,65 @@ type Write = (
 ) => unknown;
 
 /** One entry after another, each written when its writer's clock says `clock` minutes past ten. */
-export const writesWith = (write: Write) => (root: string, clock: number, actor: EventActor) => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(START + clock * MINUTE);
-  const put = (type: string, payload: Record<string, unknown>) =>
-    void write(root, actor, () => [{ type, payload }]);
-  return {
-    put,
-    comment: (body?: string) => {
-      let commentId = '';
-      const at = new Date().toISOString();
-      write(root, actor, (state) => {
-        commentId = nextId(state, 'comment');
-        const comment = {
-          ...{ commentId, body: body ?? `Comment ${commentId}`, author: actor, status: 'open' },
-          ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
-          anchor: { anchorId: nextId(state, 'anchor'), historical: {}, current: {} },
-          ...{ createdAt: at, updatedAt: at },
-        };
-        return [{ type: 'comment.created', payload: { comment } }];
-      });
-      return commentId;
-    },
-    suggestion: (commentIds: string[] = [], explanation?: string) => {
-      let revisionId = '';
-      const at = new Date().toISOString();
-      write(root, actor, (state) => {
-        const batchId = nextId(state, 'batch');
-        revisionId = nextId(state, 'revision');
-        const batch = { batchId, name: batchId, status: 'open', revisionIds: [revisionId] };
-        const revision = {
-          ...{ revisionId, batchId, commentIds, status: 'pending' },
-          ...{
-            explanation: explanation ?? revisionId,
-            sourceOps: [],
-            createdAt: at,
-            updatedAt: at,
-          },
-        };
-        return [
-          { type: 'batch.created', payload: { batch } },
-          { type: 'revision.proposed', payload: { revision } },
-        ];
-      });
-      return revisionId;
-    },
-    reply: (commentId: string, body?: string) =>
-      put('comment.replied', {
-        commentId,
-        reply: { replyId: `REP-${commentId}-${clock}`, ...(body ? { body } : {}) },
-      }),
-    resolve: (commentId: string) =>
-      put('comment.status_changed', { commentId, status: 'resolved' }),
-    reopen: (commentId: string) => put('comment.reopened', { commentId }),
-    accept: (revisionId: string) => put('revision.accepted', { revisionId }),
-    conflict: (revisionId: string) => put('revision.conflicted', { revisionId }),
+export const writesWith =
+  (write: Write, next: typeof nextId = nextId) =>
+  (root: string, clock: number, actor: EventActor) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START + clock * MINUTE);
+    const put = (type: string, payload: Record<string, unknown>) =>
+      void write(root, actor, () => [{ type, payload }]);
+    return {
+      put,
+      comment: (body?: string) => {
+        let commentId = '';
+        const at = new Date().toISOString();
+        write(root, actor, (state) => {
+          commentId = next(state, 'comment');
+          const comment = {
+            ...{ commentId, body: body ?? `Comment ${commentId}`, author: actor, status: 'open' },
+            ...{ replies: [], linkedRevisionIds: [], conflictsWithCommentIds: [] },
+            anchor: { anchorId: next(state, 'anchor'), historical: {}, current: {} },
+            ...{ createdAt: at, updatedAt: at },
+          };
+          return [{ type: 'comment.created', payload: { comment } }];
+        });
+        return commentId;
+      },
+      suggestion: (commentIds: string[] = [], explanation?: string) => {
+        let revisionId = '';
+        const at = new Date().toISOString();
+        write(root, actor, (state) => {
+          const batchId = next(state, 'batch');
+          revisionId = next(state, 'revision');
+          const batch = { batchId, name: batchId, status: 'open', revisionIds: [revisionId] };
+          const revision = {
+            ...{ revisionId, batchId, commentIds, status: 'pending' },
+            ...{
+              explanation: explanation ?? revisionId,
+              sourceOps: [],
+              createdAt: at,
+              updatedAt: at,
+            },
+          };
+          return [
+            { type: 'batch.created', payload: { batch } },
+            { type: 'revision.proposed', payload: { revision } },
+          ];
+        });
+        return revisionId;
+      },
+      reply: (commentId: string, body?: string) =>
+        put('comment.replied', {
+          commentId,
+          reply: { replyId: `REP-${commentId}-${clock}`, ...(body ? { body } : {}) },
+        }),
+      resolve: (commentId: string) =>
+        put('comment.status_changed', { commentId, status: 'resolved' }),
+      reopen: (commentId: string) => put('comment.reopened', { commentId }),
+      accept: (revisionId: string) => put('revision.accepted', { revisionId }),
+      conflict: (revisionId: string) => put('revision.conflicted', { revisionId }),
+    };
   };
-};
 
 /** What can be seen of a history, told by words and not by numbers. */
 export function shown({ comments, revisions }: ProjectedState): {

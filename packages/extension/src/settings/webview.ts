@@ -558,15 +558,6 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       el(
         'div',
         { className: 'ptx-row' },
-        el('span', { className: 'ptx-key', textContent: 'History storage' }),
-        el('span', {
-          textContent:
-            state.fixed.historyMode === 'per-user' ? 'Per-user files' : 'Single shared file',
-        }),
-      ),
-      el(
-        'div',
-        { className: 'ptx-row' },
         el('span', { className: 'ptx-key', textContent: 'Git' }),
         el('span', {
           textContent:
@@ -625,18 +616,6 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Allow shell escape',
         checkbox('allowShellEscape', personal.allowShellEscape),
         'LaTeX Workshop recipes in trusted workspaces only. Lets LaTeX run external programs.',
-      ),
-      field(
-        'History storage for new projects',
-        select(
-          [
-            ['per-user', 'Per-user files (Google Drive, Box, Git)'],
-            ['single', 'Single shared file'],
-          ],
-          personal.historyMode,
-          'History storage for new projects',
-          (value) => send({ type: 'settings.personal', key: 'historyMode', value }),
-        ),
       ),
       el('div', { className: 'ptx-row' }, openAll),
     );

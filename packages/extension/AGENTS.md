@@ -38,7 +38,6 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.tidyProjectFolders: Tidy Project Folders (palette): every change in a modal, then the older shape tidied into the one shape (KF D44). palimtex.consolidateStores: merge PalimTeX folders further down into the project's, after showing what changes
 - palimtex.doc.toggleBold, toggleItalic, toggleUnderline, undo, redo: in Document View (Cmd/Ctrl+B, I, U, Z; redo Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
 - palimtex.authorName (setting): name on comments, revisions and history files; empty means the OS username
-- palimtex.historyMode (setting): per-user streams (default) or one shared events file
 - palimtex.renderOutputDir (setting): deprecated and no longer read (the render folder is `renderDir` in palimtex/config.json)
 - palimtex.pdfOpenMode (setting): builtin PDF View (default) or the OS viewer
 - palimtex.autoRefreshProposedPdf (setting): rebuild the Proposed PDF after every suggestion change (default off since KF D8: PDF View says it is outdated and Recompile PDF rebuilds it). palimtex.showAgentChanges (setting): when an agent's suggestions land, open (default) the Proposed PDF beside the editor with each change marked, notify first, or off (KF D22)

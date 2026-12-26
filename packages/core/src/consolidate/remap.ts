@@ -1,14 +1,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  type EventActor,
   type EventDraft,
   type IdKind,
   type MergedFrom,
   type PalimtexEvent,
   type ProjectedState,
   idKindOf,
-  idNamespaceOf,
   idNumberOf,
   nextId,
 } from '../events/index.js';
@@ -36,7 +34,7 @@ export class UnknownRecordError extends Error {}
 
 /**
  * The numbers of an inner folder's things in the outer project: their own while it does not use
- * them, else the next free one of whoever made the thing (`nextId`, so inside `transact`).
+ * them, else the next free one, with a code of the merge (`nextId`, so inside `transact`).
  */
 export class Renumbering {
   /** Every number of the inner folder met so far, and the outer project's. */
@@ -57,8 +55,8 @@ export class Renumbering {
       /** What an earlier merge of this folder gave (it was interrupted, or the folder went on). */
       known: ReadonlyMap<string, string>;
       knownGroups: ReadonlyMap<string, string>;
-      /** Numbers carry a person's name (`C-ann-004`). */
-      perPerson: boolean;
+      /** What new numbers carry (`C-k7qm-004`): the merge's own code. */
+      code: string;
     },
   ) {
     this.numbers = new Map(input.known);
@@ -70,11 +68,11 @@ export class Renumbering {
     }
   }
 
-  private give(id: string, actor: EventActor): string {
+  private give(id: string): string {
     const kind: IdKind = idKindOf(id)!;
     let number = id;
     if (this.input.taken.has(id)) {
-      this.outer.idNamespace = this.input.perPerson ? idNamespaceOf(actor) : undefined;
+      this.outer.idNamespace = this.input.code;
       number = nextId(this.outer, kind);
     }
     this.numbers.set(id, number);
@@ -82,17 +80,17 @@ export class Renumbering {
   }
 
   /** The number of a thing named anywhere. */
-  of(id: string, actor: EventActor): string {
-    return this.numbers.get(id) ?? this.give(id, actor);
+  of(id: string): string {
+    return this.numbers.get(id) ?? this.give(id);
   }
 
   /**
    * The number of a thing made here. One made under a number that an earlier merge brought over
    * already is another thing (the folder was put back from a backup, and went on from there).
    */
-  made(id: string, actor: EventActor): string {
-    if (!this.before.delete(id)) return this.of(id, actor);
-    return this.give(id, actor);
+  made(id: string): string {
+    if (!this.before.delete(id)) return this.of(id);
+    return this.give(id);
   }
 
   /** Suggestions accepted together: a name the outer project uses too must not join them up. */
@@ -138,14 +136,14 @@ export const isKnownField = (key: string): boolean =>
 const isAbsolute = (value: string) => path.isAbsolute(value) || path.win32.isAbsolute(value);
 
 /** A path of the inner project, as the outer project sees it. */
-export function pathFromOuter(ctx: RemapContext, value: string, actor: EventActor): string {
+export function pathFromOuter(ctx: RemapContext, value: string): string {
   if (!value) return value;
   if (isAbsolute(value)) {
     const rel = path.relative(ctx.outerRoot, value);
     return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? toPosix(rel) : value;
   }
   const rel = path.posix.normalize(toPosix(value));
-  if (rel === 'palimtex' || rel.startsWith('palimtex/')) return storedPath(ctx, rel, actor);
+  if (rel === 'palimtex' || rel.startsWith('palimtex/')) return storedPath(ctx, rel);
   const joined = path.posix.join(ctx.folder, rel);
   // A record of the inner folder that already names the file from the outer project.
   if (rel === ctx.folder || rel.startsWith(`${ctx.folder}/`)) {
@@ -156,9 +154,9 @@ export function pathFromOuter(ctx: RemapContext, value: string, actor: EventActo
 }
 
 /** Where a file of the inner `palimtex/` is once merged. */
-function storedPath(ctx: RemapContext, rel: string, actor: EventActor): string {
+function storedPath(ctx: RemapContext, rel: string): string {
   const [, area = '', kind = '', third = '', fourth = ''] = rel.split('/');
-  const number = (id: string) => (idKindOf(id) ? ctx.numbers.of(id, actor) : id);
+  const number = (id: string) => (idKindOf(id) ? ctx.numbers.of(id) : id);
   const under = (...parts: string[]) => {
     const rest = rel.split('/').slice(parts.length);
     return [...parts, ...rest].join('/');
@@ -188,14 +186,14 @@ function mergedFrom(ctx: RemapContext, id: string, record: object): MergedFrom {
 }
 
 /** A PDF build's record (or its reservation): its document named from both folders. */
-function remapBuild(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor): PdfBuildRecord {
+function remapBuild(ctx: RemapContext, build: PdfBuildRecord): PdfBuildRecord {
   const { artifacts, ...rest } = build;
   const compileRoot = build.compileRootRelPath ?? '.';
   const document = build.projectRootTex ?? path.posix.join(compileRoot, toPosix(build.rootTex));
-  const projectRootTex = pathFromOuter(ctx, document, actor);
+  const projectRootTex = pathFromOuter(ctx, document);
   const { proposal } = ctx;
-  const walked = remapFields(ctx, rest, actor) as Omit<PdfBuildRecord, 'artifacts'>;
-  const manifestRelPath = artifacts && manifestFromOuter(ctx, build, actor);
+  const walked = remapFields(ctx, rest) as Omit<PdfBuildRecord, 'artifacts'>;
+  const manifestRelPath = artifacts && manifestFromOuter(ctx, build);
   return {
     ...walked,
     projectId: ctx.outerProjectId,
@@ -206,14 +204,14 @@ function remapBuild(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor)
       : {}),
     ...(artifacts
       ? {
-          compileRootRelPath: pathFromOuter(ctx, compileRoot, actor),
+          compileRootRelPath: pathFromOuter(ctx, compileRoot),
           artifacts: {
             ...artifacts,
             manifestRelPath: manifestRelPath!,
             // Kept with its record, also one an older version kept in the render folder.
             ...(artifacts.pdfRelPath ? { pdfRelPath: archivedPdf(manifestRelPath!) } : {}),
             ...(artifacts.synctexRelPath
-              ? { synctexRelPath: pathFromOuter(ctx, artifacts.synctexRelPath, actor) }
+              ? { synctexRelPath: pathFromOuter(ctx, artifacts.synctexRelPath) }
               : {}),
           },
         }
@@ -228,11 +226,10 @@ function remapBuild(ctx: RemapContext, build: PdfBuildRecord, actor: EventActor)
 export const manifestFromOuter = (
   ctx: RemapContext,
   build: Pick<PdfBuildRecord, 'artifacts' | 'buildId'>,
-  actor: EventActor,
 ): string => {
   const { artifacts, buildId } = build;
   const under = `/${storedNumberOf(build)}/`;
-  return pathFromOuter(ctx, artifacts.manifestRelPath.replace(under, `/${buildId}/`), actor);
+  return pathFromOuter(ctx, artifacts.manifestRelPath.replace(under, `/${buildId}/`));
 };
 
 /** Where a build's PDF is kept, beside its record's `manifest.json`. */
@@ -246,8 +243,8 @@ const isBuildLike = (value: object): value is PdfBuildRecord =>
  * Any record of the inner folder (an entry's payload, a comment, a suggestion, a build …) as the
  * outer project holds it.
  */
-export function remapRecord<T>(ctx: RemapContext, record: T, actor: EventActor): T {
-  return remapValue(ctx, record, '', {}, actor) as T;
+export function remapRecord<T>(ctx: RemapContext, record: T): T {
+  return remapValue(ctx, record, '', {}) as T;
 }
 
 /**
@@ -290,63 +287,50 @@ function filesOfSuggestion(revisionId: string | undefined, ctx: RemapContext): s
 }
 
 /** PalimTeX's own sentence with the numbers and files as they are now. */
-function rewordNumbers(
-  ctx: RemapContext,
-  text: string,
-  files: readonly string[],
-  actor: EventActor,
-): string {
+function rewordNumbers(ctx: RemapContext, text: string, files: readonly string[]): string {
   const now = (name: string) =>
-    files.includes(name)
-      ? pathFromOuter(ctx, name, actor)
-      : (ctx.numbers.numbers.get(name) ?? name);
+    files.includes(name) ? pathFromOuter(ctx, name) : (ctx.numbers.numbers.get(name) ?? name);
   return rewordSentence(text, now, files);
 }
 
-function remapFields(ctx: RemapContext, record: object, actor: EventActor): object {
+function remapFields(ctx: RemapContext, record: object): object {
   const value = withCause(ctx, record);
   return Object.fromEntries(
     Object.entries(value)
       .filter(([key, item]) => item !== undefined && key !== 'mergedFrom')
-      .map(([key, item]) => [key, remapValue(ctx, item, key, value, actor)]),
+      .map(([key, item]) => [key, remapValue(ctx, item, key, value)]),
   );
 }
 
-function remapValue(
-  ctx: RemapContext,
-  value: unknown,
-  key: string,
-  parent: object,
-  actor: EventActor,
-): unknown {
-  if (Array.isArray(value)) return value.map((item) => remapValue(ctx, item, key, parent, actor));
+function remapValue(ctx: RemapContext, value: unknown, key: string, parent: object): unknown {
+  if (Array.isArray(value)) return value.map((item) => remapValue(ctx, item, key, parent));
   if (value && typeof value === 'object') {
     if (isActor(value)) return value;
-    if (isBuildLike(value)) return remapBuild(ctx, value, actor);
-    return remapFields(ctx, value, actor);
+    if (isBuildLike(value)) return remapBuild(ctx, value);
+    return remapFields(ctx, value);
   }
   if (typeof value !== 'string') return value;
   const own = ownSentence(ctx, key, value, parent);
-  if (own) return rewordNumbers(ctx, value, own.files, actor);
+  if (own) return rewordNumbers(ctx, value, own.files);
   if (WORDS.has(key) || PLAIN.has(key)) return value;
   if (key === 'citedHistoryIds') {
     const parts = value.split(':');
-    return parts.map((id) => (idKindOf(id) ? ctx.numbers.of(id, actor) : id)).join(':');
+    return parts.map((id) => (idKindOf(id) ? ctx.numbers.of(id) : id)).join(':');
   }
   if (key === 'groupId') return ctx.numbers.group(value);
   const { sessionId, stagingAbsDir } = parent as { sessionId?: string; stagingAbsDir?: string };
   // A session's copy outside the project is in a folder named after the project.
   if (sessionId && stagingAbsDir && (key === 'stagingAbsDir' || key === 'stagingRelDir')) {
-    const dir = ctx.sessionDir(ctx.numbers.of(sessionId, actor));
+    const dir = ctx.sessionDir(ctx.numbers.of(sessionId));
     return key === 'stagingAbsDir' ? dir : toPosix(path.relative(ctx.outerRoot, dir));
   }
   // A build's own is relative to the folder it was compiled in (`remapBuild`).
-  if (key === 'rootTex') return isBuildLike(parent) ? value : pathFromOuter(ctx, value, actor);
+  if (key === 'rootTex') return isBuildLike(parent) ? value : pathFromOuter(ctx, value);
   // What a Redline was made against: a folder or file, or a git ref.
-  if (key === 'path') return pathFromOuter(ctx, value, actor);
-  if (PATHS.has(key)) return pathFromOuter(ctx, value, actor);
+  if (key === 'path') return pathFromOuter(ctx, value);
+  if (PATHS.has(key)) return pathFromOuter(ctx, value);
   if (key === 'streamKey' || key === 'projectId') return value;
-  if (idKindOf(value)) return ctx.numbers.of(value, actor);
+  if (idKindOf(value)) return ctx.numbers.of(value);
   if (value && fs.existsSync(path.join(ctx.innerRoot, value))) {
     throw new UnknownRecordError(
       `it has an entry naming a file (${value}) in a way this version of PalimTeX does not know`,
@@ -361,7 +345,6 @@ export function remapEvents(ctx: RemapContext, events: readonly PalimtexEvent[])
   let activeRound: string | undefined;
   return events.map((event) => {
     const payload = { ...event.payload };
-    const { actor } = event;
     // Entries of old versions left the round to be worked out.
     if (event.type === 'round.started') {
       payload.roundId ??= `R${String(rounds + 1).padStart(3, '0')}`;
@@ -379,14 +362,14 @@ export function remapEvents(ctx: RemapContext, events: readonly PalimtexEvent[])
     let origin: { mergedFrom: MergedFrom } | undefined;
     if (makes && record && typeof id === 'string' && idKindOf(id)) {
       // A PDF gets its number when it is reserved; its publication is about that one.
-      if (event.type !== 'pdf.build_published') ctx.numbers.made(id, actor);
+      if (event.type !== 'pdf.build_published') ctx.numbers.made(id);
       const anchorId = (record.anchor as { anchorId?: unknown } | undefined)?.anchorId;
-      if (typeof anchorId === 'string' && idKindOf(anchorId)) ctx.numbers.made(anchorId, actor);
+      if (typeof anchorId === 'string' && idKindOf(anchorId)) ctx.numbers.made(anchorId);
       origin = { mergedFrom: mergedFrom(ctx, id, record) };
     }
 
     if (event.type === 'project.consolidated') {
-      return { ...carried(ctx, event), payload: remapMerge(ctx, event.payload, actor) };
+      return { ...carried(ctx, event), payload: remapMerge(ctx, event.payload) };
     }
     const about = String(payload.revisionId);
     const why = ctx.inner.revisions.get(about)?.appliedReason;
@@ -396,8 +379,8 @@ export function remapEvents(ctx: RemapContext, events: readonly PalimtexEvent[])
     ) {
       Object.assign(payload, { [CAUSE]: about });
     }
-    const remapped = remapRecord(ctx, payload, actor);
-    if (event.type === 'pdf.artifacts_relocated') moveInWithRecords(ctx, payload, remapped, actor);
+    const remapped = remapRecord(ctx, payload);
+    if (event.type === 'pdf.artifacts_relocated') moveInWithRecords(ctx, payload, remapped);
     const made = makes?.record
       ? { ...remapped, [makes.record]: { ...(remapped[makes.record] as object), ...origin } }
       : { ...remapped, ...origin };
@@ -413,11 +396,7 @@ const carried = (ctx: RemapContext, { type, at, actor, eventId, hash }: Palimtex
 });
 
 /** An inner folder that had itself taken in another one: which numbers it gave, as they are now. */
-function remapMerge(
-  ctx: RemapContext,
-  payload: Record<string, unknown>,
-  actor: EventActor,
-): Record<string, unknown> {
+function remapMerge(ctx: RemapContext, payload: Record<string, unknown>): Record<string, unknown> {
   const { folder, setAside, numbers, activeRoundId } = payload as {
     folder: string;
     setAside: string;
@@ -427,11 +406,11 @@ function remapMerge(
   return {
     ...payload,
     folder: path.posix.join(ctx.folder, folder),
-    setAside: pathFromOuter(ctx, setAside, actor),
+    setAside: pathFromOuter(ctx, setAside),
     numbers: Object.fromEntries(
-      Object.entries(numbers).map(([was, now]) => [was, ctx.numbers.of(now, actor)]),
+      Object.entries(numbers).map(([was, now]) => [was, ctx.numbers.of(now)]),
     ),
-    ...(activeRoundId ? { activeRoundId: ctx.numbers.of(activeRoundId, actor) } : {}),
+    ...(activeRoundId ? { activeRoundId: ctx.numbers.of(activeRoundId) } : {}),
   };
 }
 
@@ -440,7 +419,6 @@ function moveInWithRecords(
   ctx: RemapContext,
   payload: Record<string, unknown>,
   remapped: Record<string, unknown>,
-  actor: EventActor,
 ): void {
   const moved = payload.builds as Array<{ buildId: string }> | undefined;
   if (!Array.isArray(moved)) return;
@@ -449,8 +427,8 @@ function moveInWithRecords(
     return build
       ? [
           {
-            buildId: ctx.numbers.of(buildId, actor),
-            pdfRelPath: archivedPdf(manifestFromOuter(ctx, build, actor)),
+            buildId: ctx.numbers.of(buildId),
+            pdfRelPath: archivedPdf(manifestFromOuter(ctx, build)),
           },
         ]
       : [];

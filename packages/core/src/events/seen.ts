@@ -1,4 +1,4 @@
-import type { PalimtexEvent } from './index.js';
+import type { HistoryFile, PalimtexEvent } from './index.js';
 
 /**
  * What a writer had read of another history file when it wrote an entry (`seen` in it): how many
@@ -38,4 +38,38 @@ export function lastRead(
   const isAsItWas = isIt(entries[read.count - 1]);
   const at = isAsItWas ? read.count - 1 : entries.findIndex(isIt);
   return at < 0 ? undefined : { at, isAsItWas };
+}
+
+/** A file of which entries had been read that are not here, and how many it had then. */
+export interface MissingPart {
+  file: string;
+  entries: number;
+}
+
+/**
+ * What a writer had read and is not here: not arrived yet, or lost. Only what somebody wrote after
+ * reading it tells of it.
+ */
+export function missingParts(files: readonly HistoryFile[]): MissingPart[] {
+  const marks = new Map<string, Set<string>>();
+  for (const { entries } of files) {
+    for (const { seen } of entries) {
+      if (!seen) continue;
+      for (const [file, mark] of Object.entries(seen)) {
+        const known = marks.get(file);
+        if (known) known.add(mark);
+        else marks.set(file, new Set([mark]));
+      }
+    }
+  }
+  if (marks.size === 0) return [];
+  const here = new Set<string>();
+  for (const { entries } of files) for (const { hash } of entries) here.add(hashStart(hash));
+  return [...marks].flatMap(([file, read]) => {
+    const missing = [...read].flatMap((mark) => {
+      const named = parseMark(mark);
+      return named && !here.has(named.hash) ? [named.count] : [];
+    });
+    return missing.length > 0 ? [{ file, entries: Math.max(...missing) }] : [];
+  });
 }

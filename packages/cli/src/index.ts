@@ -9,7 +9,6 @@ import {
   EventLogError,
   type ExitCode,
   type EngineOption,
-  type HistoryMode,
   type AgentRequestRecord,
   type ProjectedState,
   type ThreadEntry,
@@ -344,6 +343,14 @@ function withAppliedNotice(result: AcceptRevisionsResult) {
 }
 
 /** Commander collector for repeatable options. */
+/** What a call that still chooses how the history is kept is told. */
+const historyModeNote = (mode: string | undefined): { note?: string } =>
+  mode === undefined
+    ? {}
+    : {
+        note: '--history-mode has no effect any more: each computer keeps one history file of its own.',
+      };
+
 function collectValues(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
@@ -805,7 +812,7 @@ export function createProgram(): Command {
       [] as string[],
     )
     .option('--git-policy <policy>', 'Git policy: track-history or ignore-all', 'track-history')
-    .option('--history-mode <mode>', 'History mode: single | per-user', 'single')
+    .option('--history-mode <mode>', 'Has no effect any more (accepted for older calls)')
     .option('--start-round <name>', 'Optionally start Round 1 immediately with this name')
     .action(
       (opts: {
@@ -813,7 +820,7 @@ export function createProgram(): Command {
         supplement: string[];
         latestOnly: string[];
         gitPolicy: string;
-        historyMode: string;
+        historyMode?: string;
         startRound?: string;
       }) =>
         runAction(() => {
@@ -823,19 +830,12 @@ export function createProgram(): Command {
               `Invalid --git-policy "${opts.gitPolicy}"; expected track-history or ignore-all.`,
             );
           }
-          if (opts.historyMode !== 'per-user' && opts.historyMode !== 'single') {
-            throw new CliError(
-              'INVALID_HISTORY_MODE',
-              `Invalid --history-mode "${opts.historyMode}"; expected per-user or single.`,
-            );
-          }
           const targetDir = path.resolve(
             (program.opts().project as string | undefined) ?? process.cwd(),
           );
           const res = initProject(targetDir, {
             ...(opts.root[0] ? { rootTex: opts.root[0] } : {}),
             gitPolicy: opts.gitPolicy,
-            historyMode: opts.historyMode as HistoryMode,
           });
           if (opts.root.length > 1 || opts.supplement.length > 0 || opts.latestOnly.length > 0) {
             const latestOnly = new Set(opts.latestOnly);
@@ -887,6 +887,7 @@ export function createProgram(): Command {
             rootDir: res.rootDir,
             config: res.config,
             createdConfig: res.createdConfig,
+            ...historyModeNote(opts.historyMode),
             activeRoundId,
             graph: {
               fileCount: graph.files.length,
@@ -2815,7 +2816,7 @@ export function createProgram(): Command {
     .option('--round <id>', 'Associate imported comments with a review round')
     .option('--author <name>', 'Human actor name for imported comments', 'human')
     .option('--use-pdf-author', 'Attribute comments to each annotation /T author field', false)
-    .option('--history-mode <mode>', 'Override history mode: single | per-user')
+    .option('--history-mode <mode>', 'Has no effect any more (accepted for older calls)')
     .action(
       (
         annotatedPdf: string,
@@ -2829,17 +2830,7 @@ export function createProgram(): Command {
       ) =>
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          if (
-            opts.historyMode &&
-            opts.historyMode !== 'per-user' &&
-            opts.historyMode !== 'single'
-          ) {
-            throw new CliError(
-              'INVALID_HISTORY_MODE',
-              `Invalid --history-mode "${opts.historyMode}"; expected per-user or single.`,
-            );
-          }
-          return importExternalPdfAnnotations(
+          const imported = await importExternalPdfAnnotations(
             root,
             { kind: 'human', name: opts.author },
             {
@@ -2847,9 +2838,9 @@ export function createProgram(): Command {
               ...(opts.synctex ? { synctexPath: path.resolve(opts.synctex) } : {}),
               ...(opts.round ? { roundId: opts.round } : {}),
               usePdfAuthor: opts.usePdfAuthor,
-              ...(opts.historyMode ? { historyMode: opts.historyMode as HistoryMode } : {}),
             },
           );
+          return { ...imported, ...historyModeNote(opts.historyMode) };
         }),
     );
 

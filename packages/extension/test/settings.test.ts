@@ -32,6 +32,7 @@ import {
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
   SettingsState,
@@ -397,14 +398,13 @@ describe('PalimTeX Settings page', () => {
       removableBuilds: 0,
     });
     expect(state().renderDir).toBe('rendered_pdfs');
-    expect(state().fixed).toEqual({ historyMode: 'single', gitPolicy: 'track-history' });
+    expect(state().fixed).toEqual({ gitPolicy: 'track-history' });
     expect(state().personal).toEqual({
       authorName: '',
       authorFallback: 'os-user',
       pdfOpenMode: 'builtin',
       autoRefreshProposedPdf: false,
       allowShellEscape: false,
-      historyMode: 'per-user',
     });
   });
 
@@ -858,8 +858,8 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
     expect(
       state().checkpoints.list.map((cp) => [cp.checkpointId, cp.kind, cp.documents.length]),
     ).toEqual([
-      ['CKP-002', 'automatic', 2],
-      ['CKP-001', 'manual', 2],
+      [nth(dir, 'CKP-002'), 'automatic', 2],
+      [nth(dir, 'CKP-001'), 'manual', 2],
     ]);
     expect(state().checkpoints.list[1]).toMatchObject({
       name: 'Submitted',
@@ -890,24 +890,33 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
     takeAutomaticCheckpoint(dir);
     const { state, send } = await open(dir);
 
-    await send({ type: 'settings.keepCheckpoint', checkpointId: 'CKP-002' });
-    expect(state().checkpoints.list[0]).toMatchObject({ checkpointId: 'CKP-002', kind: 'manual' });
+    await send({ type: 'settings.keepCheckpoint', checkpointId: nth(dir, 'CKP-002') });
+    expect(state().checkpoints.list[0]).toMatchObject({
+      checkpointId: nth(dir, 'CKP-002'),
+      kind: 'manual',
+    });
     await send({
       type: 'settings.renameCheckpoint',
-      checkpointId: 'CKP-002',
+      checkpointId: nth(dir, 'CKP-002'),
       name: 'Back from the conference',
     });
     expect(state().checkpoints.list[0]!.name).toBe('Back from the conference');
-    await send({ type: 'settings.renameCheckpoint', checkpointId: 'CKP-002', name: 'Submitted' });
-    expect(state().error).toBe('The checkpoint CKP-001 is already named "Submitted".');
+    await send({
+      type: 'settings.renameCheckpoint',
+      checkpointId: nth(dir, 'CKP-002'),
+      name: 'Submitted',
+    });
+    expect(state().error).toBe(
+      `The checkpoint ${nth(dir, 'CKP-001')} is already named "Submitted".`,
+    );
 
     ui.warningAnswers.push(undefined);
-    await send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' });
+    await send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') });
     expect(listCheckpoints(dir)).toHaveLength(2);
     expect(ui.warnings.at(-1)).toBe('Delete the checkpoint “Submitted”?');
     ui.warningAnswers.push('Delete');
-    await send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' });
-    expect(state().checkpoints.list.map((cp) => cp.checkpointId)).toEqual(['CKP-002']);
+    await send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') });
+    expect(state().checkpoints.list.map((cp) => cp.checkpointId)).toEqual([nth(dir, 'CKP-002')]);
     expect(state().notice).toBe('Deleted the checkpoint “Submitted”.');
     const actors = readEvents(dir)
       .events.filter((e) =>
@@ -1292,7 +1301,7 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open"', () => {
     ui.warningAnswers.push('Delete');
     expect(
       await looksAtStore(() =>
-        send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' }),
+        send({ type: 'settings.deleteCheckpoint', checkpointId: nth(dir, 'CKP-001') }),
       ),
     ).toBeGreaterThan(0);
     // Built elsewhere (a render), or refreshed from outside.

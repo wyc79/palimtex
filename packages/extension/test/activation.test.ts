@@ -535,7 +535,7 @@ describe('extension initialization boundary', () => {
 
   it('does not recover an incomplete transaction during an ordinary command', async () => {
     const root = makeWorkspace();
-    initProject(root, { historyMode: 'per-user' });
+    initProject(root);
     const journalPath = path.join(root, 'palimtex', 'state', 'tx-journal.json');
     fs.writeFileSync(
       journalPath,
@@ -672,7 +672,7 @@ describe('extension initialization boundary', () => {
     fs.mkdirSync(nested);
     const texPath = path.join(nested, 'main.tex');
     fs.writeFileSync(texPath, '\\documentclass{article}\n', 'utf8');
-    initProject(nested, { historyMode: 'per-user' });
+    initProject(nested);
     vscodeState.workspaceRoot = root;
     activate(makeContext(root));
 
@@ -726,7 +726,7 @@ describe('extension initialization boundary', () => {
   describe('a PalimTeX folder further down in the project', () => {
     const withInner = () => {
       const root = makeWorkspace();
-      initProject(root, { historyMode: 'per-user' });
+      initProject(root);
       const inner = path.join(root, 'papers', 'harbour');
       fs.mkdirSync(inner, { recursive: true });
       fs.copyFileSync(path.join(root, 'main.tex'), path.join(inner, 'main.tex'));
@@ -738,7 +738,6 @@ describe('extension initialization boundary', () => {
           {
             body: `On ${path.basename(project)}`,
             anchor: { relPath: 'main.tex', from: 0, to: 5 },
-            historyMode: 'single',
           },
         );
       }

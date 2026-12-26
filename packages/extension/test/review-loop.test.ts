@@ -22,6 +22,7 @@ import {
   requestAgent,
   setProjectRoots,
 } from '@palimtex/core';
+import { nth } from '../../core/test/support/numbers.js';
 import { activate } from '../src/extension.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 import type { LitPlace } from '@palimtex/webview-doc';
@@ -104,7 +105,12 @@ describe("a comment's thread on its sidebar card", () => {
     const thread = cardOf(snap(dir), id).thread!;
     expect(thread.map((entry) => [entry.kind, entry.who, entry.summary, entry.text])).toEqual([
       ['reply', 'reviewer', 'replied', 'Say it in percent.'],
-      ['sent', 'reviewer', 'sent it and a reply to the agent in SEND-001', undefined],
+      [
+        'sent',
+        'reviewer',
+        `sent it and a reply to the agent in ${nth(dir, 'SEND-001')}`,
+        undefined,
+      ],
       ['reply', 'review-agent', 'replied', 'It fell by a third.'],
     ]);
     expect(thread.map((entry) => entry.byAgent)).toEqual([false, false, true]);
@@ -114,7 +120,7 @@ describe("a comment's thread on its sidebar card", () => {
     expect(cardOf(snap(dir), id)).toMatchObject({
       unsentCount: 0,
       sendState: 'waiting',
-      lastRequestId: 'SEND-001',
+      lastRequestId: nth(dir, 'SEND-001'),
     });
   });
 

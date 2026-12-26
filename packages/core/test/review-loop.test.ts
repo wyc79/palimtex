@@ -41,6 +41,7 @@ import {
   type PalimtexEvent,
   type ThreadEntry,
 } from '@palimtex/core';
+import { plain } from './support/numbers.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const INTRO = 'sections/introduction.tex';
@@ -221,8 +222,8 @@ describe('Send to Agent: requests and what has not been sent (KF D31)', () => {
     expect(unsentKeys(dir)).toEqual([c1, c2]);
 
     const first = requestAgent(dir, person, { items: [{ commentId: c1 }], note: 'Start here.' });
+    expect(plain(first.requestId)).toBe('SEND-001');
     expect(first).toMatchObject({
-      requestId: 'SEND-001',
       note: 'Start here.',
       requestedBy: person,
     });
@@ -234,27 +235,28 @@ describe('Send to Agent: requests and what has not been sent (KF D31)', () => {
       items: [{ commentId: c1, replyId: reply.replyId }, { commentId: c2 }],
       document: 'main.tex',
     });
-    expect(second.requestId).toBe('SEND-002');
+    expect(plain(second.requestId)).toBe('SEND-002');
     expect(second.document).toBe('main.tex');
     expect(unsentKeys(dir)).toEqual([]);
     expect(kinds(commentThread(dir, c1))).toEqual(['comment', 'sent', 'reply', 'sent']);
     expect(commentThread(dir, c1)!.at(-1)).toMatchObject({
       kind: 'sent',
-      requestId: 'SEND-002',
+      requestId: second.requestId,
       replyId: reply.replyId,
     });
 
-    answerAgentRequest(dir, agent, 'SEND-002', 'Proposed a definition.');
+    answerAgentRequest(dir, agent, second.requestId, 'Proposed a definition.');
     expect(commentThread(dir, c2)!.at(-1)).toMatchObject({
       kind: 'answered',
-      requestId: 'SEND-002',
+      requestId: second.requestId,
       note: 'Proposed a definition.',
       actor: agent,
     });
     expect(kinds(commentThread(dir, c1)).filter((k) => k === 'answered')).toHaveLength(1);
     const state = readCurrentState(dir);
-    expect(listAgentRequests(state, { open: true }).map((r) => r.requestId)).toEqual(['SEND-001']);
-    expect(listAgentRequests(state).map((r) => r.requestId)).toEqual(['SEND-001', 'SEND-002']);
+    const [one, two] = [first.requestId, second.requestId];
+    expect(listAgentRequests(state, { open: true }).map((r) => r.requestId)).toEqual([one]);
+    expect(listAgentRequests(state).map((r) => r.requestId)).toEqual([one, two]);
   });
 
   it('an agent’s reply or suggestion after a comment answers it; a person’s reply after that is new', () => {

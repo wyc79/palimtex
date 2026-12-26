@@ -10,7 +10,6 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   type EventActor,
-  type HistoryMode,
   type ProjectedState,
   acceptRevisions,
   answerAgentRequest,
@@ -59,6 +58,7 @@ import {
   takeBackFromAgent,
   writePaperInstructions,
 } from '@palimtex/core';
+import { type HistoryMode, asMadeBy01 } from './history.js';
 
 const FIXTURES = fileURLToPath(new URL('../../../../tests/fixtures', import.meta.url));
 
@@ -92,17 +92,17 @@ export interface Seeded {
   people: [string, string];
   /** Counts up, for texts and days that differ. */
   n: number;
+  /** Once it is filled (`fill`), it is as a version before 0.2 would have left it. */
+  madeBy01?: HistoryMode;
 }
 
 export function setUpProject(
   root: string,
-  input: { label: string; doc: string; section: string; historyMode?: HistoryMode },
+  input: { label: string; doc: string; section: string; madeBy01?: HistoryMode },
 ): Seeded {
-  initProject(root, {
-    rootTex: input.doc,
-    ...(input.historyMode ? { historyMode: input.historyMode } : {}),
-  });
+  initProject(root, { rootTex: input.doc });
   return {
+    ...(input.madeBy01 ? { madeBy01: input.madeBy01 } : {}),
     root,
     label: input.label,
     doc: input.doc,
@@ -457,6 +457,7 @@ export const FULL: readonly string[] = [
 
 export function fill(p: Seeded, steps: readonly string[] = FULL): Seeded {
   for (const step of steps) STEPS[step]!(p);
+  if (p.madeBy01) asMadeBy01(p.root, p.madeBy01);
   return p;
 }
 
@@ -624,7 +625,11 @@ export function seen(root: string, folder = ''): Seen {
     threads: list(
       [...readCommentThreads(root).threads].map(([id, thread]) => [
         commentWords(id),
-        thread.map((entry) => ({ kind: entry.kind, at: entry.at, actor: entry.actor })),
+        thread.map((entry) => ({
+          kind: entry.kind,
+          at: entry.at,
+          actor: entry.actor,
+        })),
       ]),
     ),
     suggestions: list(suggestions),

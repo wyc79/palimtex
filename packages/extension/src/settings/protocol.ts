@@ -97,7 +97,7 @@ export interface SettingsState {
   /** Venues' requirements (`submission.profiles`); the default one until any is recorded. */
   submission: { profiles: SubmissionProfile[]; recorded: boolean };
   /** Chosen when the project was set up. */
-  fixed: { historyMode: 'per-user' | 'single'; gitPolicy: string };
+  fixed: { gitPolicy: string };
   personal: {
     authorName: string;
     /** Shown when the name is empty: the name used instead. */
@@ -105,8 +105,6 @@ export interface SettingsState {
     pdfOpenMode: 'builtin' | 'external';
     autoRefreshProposedPdf: boolean;
     allowShellEscape: boolean;
-    /** History storage for projects set up from now on. */
-    historyMode: 'per-user' | 'single';
   };
   /** Where Send to Agent goes, for the person on this computer (KF D128). */
   agent: {
@@ -148,7 +146,6 @@ export type PersonalSettingKey =
   | 'pdfOpenMode'
   | 'autoRefreshProposedPdf'
   | 'allowShellEscape'
-  | 'historyMode'
   | 'agentLaunch'
   | 'agentCommand'
   | 'app.agentRounds';
