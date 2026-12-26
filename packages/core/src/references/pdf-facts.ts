@@ -58,7 +58,7 @@ export const lettersOfLatex = (title: string): string =>
       ),
   );
 
-/** Reads what matching needs of a PDF. `file` is where its bytes are from. */
+/** Reads what matching needs of a PDF; fails when nothing here reads PDFs. `file`: its bytes' own. */
 export async function readPdfFacts(
   bytes: Uint8Array,
   file: string,
@@ -84,7 +84,9 @@ export async function readPdfFacts(
       await pdf.close();
     }
   } catch (error) {
-    return { ...nothing, problem: error instanceof PdfNotReadError ? error.why : 'damaged' };
+    const why = error instanceof PdfNotReadError ? error.why : 'damaged';
+    if (why === 'no-reader') throw error;
+    return { ...nothing, problem: why };
   }
 }
 

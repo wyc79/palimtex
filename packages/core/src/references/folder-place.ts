@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BibEntry } from '../latex/commands.js';
-import { openPdf } from '../pdf/page-text.js';
+import { PdfNotReadError, openPdf } from '../pdf/page-text.js';
 import { plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
@@ -36,8 +36,7 @@ const KEEP_AFTER = 50;
 const PROBLEMS: Record<NonNullable<PdfFacts['problem']>, string> = {
   damaged: 'The file is damaged and cannot be read.',
   locked: 'It opens only with a password.',
-  'not-here': 'It is not downloaded to this computer.',
-  'no-reader': 'PalimTeX has nothing to read PDFs with on this computer.',
+  'not-here': 'It could not be read. It may not be downloaded to this computer.',
 };
 
 interface PdfFile extends FolderPdf {
@@ -158,7 +157,8 @@ export class FolderPlace implements ReferencePlace {
       const bytes = await readFileWatched(absFile, STALL_MS, () => new Error('No answer.'));
       this.silent = 0;
       return { size, mtimeMs, ...(await readPdfFacts(bytes, absFile)) };
-    } catch {
+    } catch (error) {
+      if (error instanceof PdfNotReadError) throw error;
       this.silent += 1;
       return {
         ...{ size, mtimeMs, readable: false, own: [], named: [], start: [] },
@@ -208,8 +208,17 @@ export class FolderPlace implements ReferencePlace {
     return file && this.placePdf(file);
   }
 
+  /** As when it was listed: not a link that was put in its place since. */
   has(id: string): boolean {
-    return isContained(this.root, id) && fs.existsSync(id);
+    try {
+      return (
+        isContained(this.root, id) &&
+        (this.state === 'shared_folder' || isContained(this.root, fs.realpathSync(id))) &&
+        fs.statSync(id).isFile()
+      );
+    } catch {
+      return false;
+    }
   }
 
   async open(id: string): Promise<ReferenceText> {
@@ -228,11 +237,14 @@ export class FolderPlace implements ReferencePlace {
 
   describe(): ReferenceFolder {
     const files = this.files();
-    const notHere = files.filter((f) => !f.facts || f.facts.problem === 'not-here').length;
+    const gaveUp = this.silent >= MOST_SILENT;
+    const notRead = files.filter(({ facts }) =>
+      facts ? facts.problem === 'not-here' : gaveUp,
+    ).length;
     const problem = this.listed!.missing
       ? 'This folder is not there now.'
-      : this.silent > 0 && notHere > 0
-        ? `${plural(notHere, 'PDF')} could not be read: not downloaded to this computer. Download them, then look again.`
+      : notRead > 0
+        ? `${plural(notRead, 'PDF')} could not be read. If they are not downloaded to this computer, download them, then look again.`
         : undefined;
     return {
       kind: this.state,

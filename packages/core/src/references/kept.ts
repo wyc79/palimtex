@@ -117,7 +117,7 @@ export interface PdfFacts {
   /** The start of its first page with text: each line's letters and digits. */
   start: string[];
   /** Why it could not be read. */
-  problem?: 'damaged' | 'locked' | 'not-here' | 'no-reader';
+  problem?: 'damaged' | 'locked' | 'not-here';
 }
 
 export const keptFacts = (folder: string): Record<string, PdfFacts> =>

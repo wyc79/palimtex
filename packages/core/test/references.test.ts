@@ -254,6 +254,21 @@ describe('which references have a PDF', () => {
     expect((await told('mentioned'))[0]).toBe('No PDF found');
   });
 
+  it('asks about the paper’s own folder first, then about a shared one', async () => {
+    paperWith(entry('lanterns', LANTERNS));
+    await putPdf(path.join(paper, 'bib_pdfs'), 'reply.pdf', {
+      pages: [[`A reply to ${LANTERNS}`]],
+    });
+    const shared = await putPdf(library, 'x.pdf', { pages: [[LANTERNS]] });
+    setSharedReferenceFolders([library]);
+    expect(await told('lanterns')).toEqual(['Not sure', ['bib_pdfs/reply.pdf']]);
+    await confirmReference(paper, 'lanterns', { none: true });
+    expect(await told('lanterns')).toEqual(['Not sure', [shared]]);
+    expect(await confirmReference(paper, 'lanterns', {})).toMatchObject({
+      inWords: 'In the shared folder',
+    });
+  });
+
   it('takes a short title only for lines of its own', async () => {
     paperWith([entry('short', 'Tides'), entry('other', 'Clocks')].join('\n'));
     const own = path.join(paper, 'bib_pdfs');
@@ -273,6 +288,37 @@ describe('which references have a PDF', () => {
     fs.rmSync(path.join(paper, 'bib_pdfs'), { recursive: true });
     fs.symlinkSync(library, path.join(paper, 'bib_pdfs'));
     expect((await told('private'))[0]).toBe('No PDF found');
+  });
+
+  it('does not follow a link put in a known PDF’s place', async () => {
+    paperWith(entry('known', HARBOUR));
+    const own = await putPdf(path.join(paper, 'bib_pdfs'), 'known.pdf', {
+      pages: [['The words of the paper itself']],
+    });
+    expect((await readReferencePages(paper, 'known')).pages).toHaveLength(1);
+    const secret = await putPdf(library, 'diary.pdf', { pages: [['Not for any agent to read']] });
+    fs.rmSync(own);
+    fs.symlinkSync(secret, own);
+    await expect(readReferencePages(paper, 'known')).rejects.toMatchObject({ code: 'NO_PDF' });
+  });
+
+  it('says which PDFs could not be read, and reads them when asked again', async () => {
+    paperWith([entry('here', HARBOUR), entry('away', LANTERNS)].join('\n'));
+    await putPdf(library, 'here.pdf', { pages: [['The words that can be read']] });
+    const away = await putPdf(library, 'away.pdf', { pages: [['The words that cannot yet']] });
+    setSharedReferenceFolders([library]);
+    fs.chmodSync(away, 0o000);
+    const list = await lookForReferences(paper);
+    fs.chmodSync(away, 0o600);
+    if (process.getuid?.() === 0) return; // root reads everything
+    expect(list.references.map(({ inWords }) => inWords)).toEqual([
+      'In the shared folder',
+      'PDF without readable text',
+    ]);
+    expect(list.folders[0]!.problem).toMatch(/^1 PDF could not be read/);
+    const again = await lookForReferences(paper, { again: true });
+    expect(again.references[1]!.inWords).toBe('In the shared folder');
+    expect(again.folders[0]!.problem).toBeUndefined();
   });
 
   it('says that a shared folder is not there, and knows its PDFs again once it is', async () => {

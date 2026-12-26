@@ -202,11 +202,15 @@ function row(
     const { id, problem } = sure[0].pdf;
     return inState('no_text', { pdf: pdfName(root, id), ...(problem ? { problem } : {}) });
   }
+  // One place at a time, in order: the next one's are asked about when the person says no.
   const possible = answers
-    .flatMap((answer) => answer.possible)
-    .map(({ id }) => pdfName(root, id))
-    .filter(({ path: shown }) => !confirmed.not?.includes(shown));
-  return possible.length > 0 ? inState('not_sure', { possible }) : inState('no_pdf');
+    .map((answer) =>
+      answer.possible
+        .map(({ id }) => pdfName(root, id))
+        .filter(({ path: shown }) => !confirmed.not?.includes(shown)),
+    )
+    .find((ofPlace) => ofPlace.length > 0);
+  return possible ? inState('not_sure', { possible }) : inState('no_pdf');
 }
 
 /** The PDF a person said it is: where it was, else the same file wherever it was moved to. */
@@ -296,12 +300,12 @@ export async function confirmReference(
 
 async function rowOf(root: string, key: string, timeIsUp?: TimeIsUp): Promise<ReferenceRow> {
   const kept = keptAnswers(root);
-  // As kept while the .bib files are the same and its PDF is there: no folder is gone through.
+  // As kept while the .bib files are the same and its PDF is there: no folder is looked through.
   const known =
     kept?.bib === entriesOf(root).stamp
       ? kept.list.references.find((reference) => reference.key === key && reference.pdf)
       : undefined;
-  if (known && !known.problem && placeOf(root, known.pdf!)) return known;
+  if (known && known.state !== 'no_text' && placeOf(root, known.pdf!)) return known;
   const { references } = await lookForReferences(root, { ...(timeIsUp ? { timeIsUp } : {}) });
   const found = references.find((reference) => reference.key === key);
   if (!found) {
