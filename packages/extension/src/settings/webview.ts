@@ -1,5 +1,6 @@
 import './styles.css';
 import { formatBytes, plural } from '@palimtex/core/browser';
+import { el } from './dom.js';
 import type {
   CheckpointSettingKey,
   DocumentRoleChoice,
@@ -10,10 +11,12 @@ import type {
   SettingsState,
   SettingsWebviewToHostMessage,
   SubmissionProfile,
+  TidiedWebviewToHostMessage,
 } from './protocol.js';
+import { mountTidiedPage } from './tidied-webview.js';
 
 interface VsCodeApiLike {
-  postMessage(msg: SettingsWebviewToHostMessage): void;
+  postMessage(msg: SettingsWebviewToHostMessage | TidiedWebviewToHostMessage): void;
 }
 declare function acquireVsCodeApi(): VsCodeApiLike;
 
@@ -40,17 +43,6 @@ const COLOR_OPTIONS: Array<[SubmissionProfile['figures']['color'], string]> = [
   ['rgb', 'RGB'],
   ['cmyk', 'CMYK'],
 ];
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {},
-  ...children: Array<Node | string>
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  Object.assign(node, props);
-  for (const child of children) node.append(child);
-  return node;
-}
 
 function select<T extends string>(
   options: Array<[T, string]>,
@@ -180,6 +172,25 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         el('span', { className: 'ptx-key', textContent: 'Render folder' }),
         el('code', { textContent: state.renderDir }),
         change,
+      ),
+    );
+  };
+
+  /** When the folders were last tidied, with the page of what was moved (KF D129). */
+  const tidiedGroup = (tidiedAt: string): HTMLElement => {
+    const show = el('button', { type: 'button', textContent: 'Show What Moved' });
+    show.dataset.action = 'show-tidied';
+    show.addEventListener('click', () => send({ type: 'settings.showTidied' }));
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Project Folders' }),
+      el(
+        'div',
+        { className: 'ptx-row' },
+        el('span', { className: 'ptx-key', textContent: 'Last tidied' }),
+        el('span', { textContent: new Date(tidiedAt).toLocaleString() }),
+        show,
       ),
     );
   };
@@ -777,6 +788,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         }),
         documentsGroup(state),
         outputGroup(state),
+        ...(state.tidiedAt ? [tidiedGroup(state.tidiedAt)] : []),
         ...(state.notesFolder === undefined ? [] : [notesGroup(state.notesFolder)]),
         archiveGroup(state),
         textVersionsGroup(state),
@@ -805,5 +817,9 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
 }
 
 if (typeof document !== 'undefined') {
-  mountSettingsWebview(document.getElementById('app') ?? document.body);
+  const app = document.getElementById('app') ?? document.body;
+  if (app.dataset.page === 'tidied') {
+    const vscode = acquireVsCodeApi();
+    mountTidiedPage(app, (msg) => vscode.postMessage(msg));
+  } else mountSettingsWebview(app);
 }

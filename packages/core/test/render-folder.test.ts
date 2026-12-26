@@ -9,6 +9,7 @@ import {
   type PdfBuildRecord,
   type PdfBuildType,
   type RenderMoveStep,
+  type TidyReport,
   cancelRenderFolderMove,
   captureSourceSnapshot,
   cleanupPdfArchive,
@@ -22,6 +23,7 @@ import {
   projectRenderDir,
   publishPdfBuild,
   readCurrentState,
+  readTidyReport,
   recordUntrackedPdfOpened,
   recoverPdfPublications,
   recoverRenderFolderMove,
@@ -439,6 +441,9 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
 });
 
 describe('tidying a project into the one shape (layout check and apply)', () => {
+  /** When the loose files below were written, which gives those with no day in their name one. */
+  const WRITTEN = new Date(2026, 11, 1, 12);
+
   function olderProject() {
     const root = makeProject((c) => {
       delete c.renderDir;
@@ -457,6 +462,7 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
     };
     for (const [name, body] of Object.entries(loose)) {
       fs.writeFileSync(path.join(renderRoot, name), body);
+      fs.utimesSync(path.join(renderRoot, name), WRITTEN, WRITTEN);
     }
     for (const stale of ['canonical', 'proposed', 'redline', 'shadow-canonical']) {
       fs.mkdirSync(path.join(root, 'palimtex', 'build', stale, 'sections'), { recursive: true });
@@ -500,14 +506,13 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
     expect(config(root).renderDir).toBe('rendered_pdfs');
     // Only the file PalimTeX did not write stays in the older folder.
     expect(listFiles(renderRoot)).toEqual(['notes.txt']);
-    const mtimeDay = local(new Date().toISOString()).date;
     expect(listFiles(path.join(root, 'palimtex', 'build', 'legacy'))).toEqual(
       [
         '2026-11-29/main_redline_20261129-171502.pdf',
         '2026-11-30/main_20261130-080902.pdf',
         '2026-11-30/main_20261130-080902.synctex.gz',
-        `${mtimeDay}/main.pdf`,
-        `${mtimeDay}/main.synctex.gz`,
+        '2026-12-01/main.pdf',
+        '2026-12-01/main.synctex.gz',
       ].sort(),
     );
     for (const stale of ['canonical', 'proposed', 'redline', 'shadow-canonical']) {
@@ -787,6 +792,239 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
       if (before === undefined) delete process.env[MACHINE_DIR_ENV];
       else process.env[MACHINE_DIR_ENV] = before;
     }
+  });
+
+  describe('says where everything went (KF D129)', () => {
+    /** Each file named as moved is at its new place, with what it held, and not at the old one. */
+    const expectMoves = (root: string, before: Map<string, string>, report: TidyReport) => {
+      for (const { from, to } of report.moved) {
+        expect(fs.existsSync(abs(root, from)), from).toBe(false);
+        expect(sha256(fs.readFileSync(abs(root, to))), to).toBe(before.get(from));
+      }
+    };
+    const contents = (root: string) =>
+      new Map(listFiles(root).map((rel) => [rel, sha256(fs.readFileSync(abs(root, rel)))]));
+
+    it('KF-D129: every file moved, from where to where, what was deleted and what was left; every file there was before is accounted for', () => {
+      const { root, recorded } = olderProject();
+      const before = contents(root);
+      const { report } = applyProjectLayout(root, ACTOR);
+      const older = (name: string) => `palimtex/rendered/${name}`;
+      const aside = (rel: string) => `palimtex/build/legacy/${rel}`;
+      expect(report!.moved.map(({ from, to, what }) => [from, to, what]).sort()).toEqual(
+        [
+          [recorded.artifacts.pdfRelPath, archived(recorded), 'stored-pdf'],
+          [older('main.pdf'), aside('2026-12-01/main.pdf'), 'set-aside'],
+          [older('main.synctex.gz'), aside('2026-12-01/main.synctex.gz'), 'set-aside'],
+          [
+            older('main_20261130-080902.pdf'),
+            aside('2026-11-30/main_20261130-080902.pdf'),
+            'set-aside',
+          ],
+          [
+            older('main_20261130-080902.synctex.gz'),
+            aside('2026-11-30/main_20261130-080902.synctex.gz'),
+            'set-aside',
+          ],
+          [
+            older('main_redline_20261129-171502.pdf'),
+            aside('2026-11-29/main_redline_20261129-171502.pdf'),
+            'set-aside',
+          ],
+        ].sort(),
+      );
+      expectMoves(root, before, report!);
+      expect(report!.deleted).toEqual(
+        ['canonical', 'proposed', 'redline', 'shadow-canonical'].map((name) => ({
+          path: `palimtex/build/${name}`,
+          what: 'build-folder',
+        })),
+      );
+      expect(report!.written).toEqual([
+        { path: 'rendered_pdfs/main.pdf', document: 'main.tex', buildType: 'canonical' },
+      ]);
+      expect(report!.left).toEqual([{ path: older('notes.txt'), why: 'not-palimtex' }]);
+      expect(report!.renderDir).toBe('rendered_pdfs');
+
+      // Nothing went without a word: what is gone is in the report.
+      const said = [
+        ...report!.moved.map(({ from }) => from),
+        ...report!.deleted.map((d) => d.path),
+      ];
+      const gone = [...before.keys()].filter((rel) => !fs.existsSync(abs(root, rel)));
+      expect(
+        gone.filter((rel) => !said.some((path) => rel === path || rel.startsWith(`${path}/`))),
+      ).toEqual([]);
+
+      // Kept with the project, so that it can be read again; tidying a tidy project keeps it.
+      expect(readTidyReport(root)).toEqual(report);
+      expect(applyProjectLayout(root, ACTOR).report).toBeUndefined();
+      expect(readTidyReport(root)).toEqual(report);
+    });
+
+    it('KF-D129 v1: a copy that was deleted is named with where the same PDF is, a SyncTeX only when there is another', () => {
+      const root = makeProject((c) => {
+        c.renderDir = 'palimtex/rendered';
+      });
+      const recorded = publishOlderShape(root, 'canonical', '2026-11-30T18:37:11.000Z');
+      const copy = (name: string) => `palimtex/rendered/${name}`;
+      for (const name of ['main_20261130-183711.pdf', 'main_a.pdf']) {
+        fs.copyFileSync(abs(root, recorded.artifacts.pdfRelPath!), abs(root, copy(name)));
+      }
+      fs.copyFileSync(
+        abs(root, recorded.artifacts.synctexRelPath!),
+        abs(root, copy('main_20261130-183711.synctex.gz')),
+      );
+      fs.writeFileSync(abs(root, copy('main_a.synctex.gz')), 'of another build');
+
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report!.deleted).toEqual([
+        { path: copy('main_20261130-183711.pdf'), what: 'copy', keptAt: archived(recorded) },
+        { path: copy('main_a.pdf'), what: 'copy', keptAt: archived(recorded) },
+        {
+          path: copy('main_20261130-183711.synctex.gz'),
+          what: 'synctex',
+          keptAt: recorded.artifacts.synctexRelPath,
+        },
+        { path: copy('main_a.synctex.gz'), what: 'synctex' },
+      ]);
+      for (const { keptAt } of report!.deleted) {
+        if (keptAt) expect(fs.existsSync(abs(root, keptAt)), keptAt).toBe(true);
+      }
+      expect(report!.formerRenderDir).toBe('palimtex/rendered');
+      // The emptied folder is named once, not each folder in it.
+      expect(report!.emptyFolders).toEqual(['palimtex/rendered']);
+    });
+
+    it('KF-D129 v2: stopped after the files were moved and finished by the next render, it is said all the same', () => {
+      const { root } = olderProject();
+      const before = contents(root);
+      expect(() => applyProjectLayout(root, ACTOR, { hooks: crashAt('committed') })).toThrow(
+        /simulated stop/,
+      );
+      publish(root, 'canonical', '2026-12-02T10:00:00.000Z');
+      const report = readTidyReport(root)!;
+      expect(report.moved).toHaveLength(6);
+      expectMoves(root, before, report);
+      expect(report.deleted.map(({ path }) => path)).toContain('palimtex/build/shadow-canonical');
+    });
+
+    it('KF-D129 v3: stopped after the files were moved and run again, one report has both halves', () => {
+      const { root } = olderProject();
+      const before = contents(root);
+      expect(() => applyProjectLayout(root, ACTOR, { hooks: crashAt('deleted', 2) })).toThrow(
+        /simulated stop/,
+      );
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report!.moved).toHaveLength(6);
+      expectMoves(root, before, report!);
+      expect(report!.written.map(({ path }) => path)).toEqual(['rendered_pdfs/main.pdf']);
+      expect(readTidyReport(root)).toEqual(report);
+    });
+
+    it('KF-D129 v4: a file that changed meanwhile stays, and is named as left with where its earlier copy is', () => {
+      const { root, renderRoot } = olderProject();
+      const { report } = applyProjectLayout(root, ACTOR, {
+        hooks: {
+          onStep: (step) => {
+            if (step === 'committed') {
+              fs.writeFileSync(path.join(renderRoot, 'main_20261130-080902.pdf'), 'written anew');
+            }
+          },
+        },
+      });
+      const changed = 'palimtex/rendered/main_20261130-080902.pdf';
+      expect(report!.moved.map(({ from }) => from)).not.toContain(changed);
+      expect(report!.left).toContainEqual({
+        path: changed,
+        why: 'changed',
+        copy: 'palimtex/build/legacy/2026-11-30/main_20261130-080902.pdf',
+      });
+      expect(fs.readFileSync(abs(root, changed), 'utf8')).toBe('written anew');
+    });
+
+    it('KF-D129 v5: when something after the moves fails, the moves are said, and the failure too', () => {
+      const { root } = olderProject();
+      // A file has the name of the folder the current PDFs go to.
+      fs.writeFileSync(path.join(root, 'rendered_pdfs'), 'a list of PDFs\n');
+      expect(() => applyProjectLayout(root, ACTOR)).toThrow(/rendered_pdfs/);
+      expect(readTidyReport(root)!.moved).toHaveLength(6);
+    });
+
+    /** Nothing in this folder can be removed while `fn` runs, as when another program holds it. */
+    const whileLocked = <T>(dir: string, fn: () => T): T => {
+      fs.chmodSync(dir, 0o555);
+      try {
+        return fn();
+      } finally {
+        fs.chmodSync(dir, 0o755);
+      }
+    };
+
+    it('KF-D129 v22: stopped by a copy that cannot be deleted, what was moved and deleted until then is said, however often it stops', () => {
+      const root = makeProject((c) => {
+        c.renderDir = 'palimtex/rendered';
+      });
+      const recorded = publishOlderShape(root, 'canonical', '2026-11-30T18:37:11.000Z');
+      const from = recorded.artifacts.pdfRelPath!;
+      const copies = ['rendered_main', 'rendered_supplementary'].map((dir) => {
+        fs.mkdirSync(path.join(root, dir));
+        fs.copyFileSync(abs(root, from), path.join(root, dir, 'main.pdf'));
+        return { path: `${dir}/main.pdf`, what: 'copy', keptAt: archived(recorded) };
+      });
+      const moved = [{ from, to: archived(recorded), what: 'stored-pdf' }];
+      whileLocked(path.join(root, 'rendered_supplementary'), () => {
+        for (const run of ['first', 'again']) {
+          expect(() => applyProjectLayout(root, ACTOR), run).toThrow(/rendered_supplementary/);
+          expect(fs.existsSync(path.join(root, 'rendered_supplementary', 'main.pdf'))).toBe(true);
+          expect(readTidyReport(root), run).toMatchObject({ moved, deleted: [copies[0]] });
+          // Only what the run after it finds: not the report of the one before.
+          fs.rmSync(path.join(root, 'palimtex', 'state', 'last-tidying.json'));
+        }
+      });
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report).toMatchObject({ moved, deleted: copies, renderDir: 'rendered_pdfs' });
+    });
+
+    it('KF-D129 v23: stopped before anything went, there is no report', () => {
+      const { root, renderRoot } = olderProject();
+      // Copying fails: a file is where a folder for the set-aside ones has to be.
+      fs.writeFileSync(path.join(root, 'palimtex', 'build', 'legacy'), 'in the way\n');
+      const before = listFiles(renderRoot);
+      expect(() => applyProjectLayout(root, ACTOR)).toThrow();
+      expect(listFiles(renderRoot)).toEqual(before);
+      expect(readTidyReport(root)).toBeUndefined();
+    });
+
+    it('KF-D129 v24: run again after a stop, the working folders the stopped run deleted are in the report too', () => {
+      const { root } = olderProject();
+      const build = path.join(root, 'palimtex', 'build');
+      const named = (report?: TidyReport) =>
+        report?.deleted.map(({ path: rel }) => path.posix.basename(rel));
+      whileLocked(path.join(build, 'proposed', 'sections'), () => {
+        expect(() => applyProjectLayout(root, ACTOR)).toThrow(/proposed/);
+      });
+      expect(fs.readdirSync(build)).not.toContain('canonical');
+      expect(named(readTidyReport(root))).toEqual(['canonical']);
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(named(report)).toEqual(['canonical', 'proposed', 'redline', 'shadow-canonical']);
+    });
+
+    it('KF-D129 v6: a report that cannot be kept does not stop the tidying, and one that cannot be read is none', () => {
+      const { root } = olderProject();
+      const kept = path.join(root, 'palimtex', 'state', 'last-tidying.json');
+      fs.mkdirSync(kept, { recursive: true });
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report!.moved).toHaveLength(6);
+      expect(readTidyReport(root)).toBeUndefined();
+      expect(planProjectLayout(root).matches).toBe(true);
+
+      fs.rmdirSync(kept);
+      for (const text of ['{', '[]', 'null', '{"schemaVersion":1}', '{"schemaVersion":2}']) {
+        fs.writeFileSync(kept, text);
+        expect(readTidyReport(root), text).toBeUndefined();
+      }
+    });
   });
 
   it('waits for a pending render folder move, and says so', () => {

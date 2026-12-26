@@ -23,6 +23,8 @@ npm run install:skill [-- <skills folder>...]
 
 Run Option B again after the skill changes: an agent reads the copy in its skills folder, not this repository.
 
+The built-in agent of the desktop app has the same rules in its own terms (`packages/app/src/agent/prompt.ts`). Each rule in `SKILL.md` ends with its name, `<!-- rule: its-name -->`, as it does there: after a change here, `npm run check` fails until the same rule was looked at on the other side, and says how to confirm the two.
+
 For always-on repository rules inside a manuscript repo, copy [palimtex-review/assets/AGENTS-template.md](palimtex-review/assets/AGENTS-template.md) into the paper's `AGENTS.md`.
 
 ## Usage Example

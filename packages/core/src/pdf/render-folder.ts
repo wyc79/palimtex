@@ -21,6 +21,7 @@ import { localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { type PdfBuildRecord, type PdfBuildType, newestStreamBuild } from './builds.js';
 import { hasPendingRedlineChanges } from './proposed-changes.js';
+import { reportJournal, saveTidyReport, startTidyReport } from './tidy-report.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
 /** PalimTeX-owned folders a render folder may never live in. */
@@ -76,6 +77,8 @@ export interface RenderMoveResult {
   relocatedBuildIds: string[];
   keptChangedSources: string[];
   removedStaleDirs: string[];
+  /** Older folders removed once nothing was left in them (the topmost of each). */
+  removedEmptyDirs: string[];
   restoredLatestCopies: string[];
   /** Stale top-level Redline copies removed (or filed into archive/) by Organize. */
   removedStaleRedlineCopies?: string[];
@@ -86,6 +89,13 @@ export interface RenderRootRef {
   compileRoot: string;
   /** Root TeX relative to the compile root. */
   rootTex: string;
+}
+
+/** A copy tidying removes, and where the same file stays (a SyncTeX may have no other). */
+export interface RemovedCopy {
+  path: string;
+  sha256: string;
+  keptAt?: string;
 }
 
 export interface RenderMoveJournal {
@@ -101,7 +111,7 @@ export interface RenderMoveJournal {
   /** Folders to remove once emptied (old render folder, migrated legacy folders). */
   pruneRoots: string[];
   /** Copies of recorded builds removed after the commit, each only while its content is unchanged. */
-  removeFiles?: Array<{ path: string; sha256: string }>;
+  removeFiles?: RemovedCopy[];
 }
 
 export function isInside(parent: string, child: string): boolean {
@@ -320,6 +330,7 @@ function emptyResult(journal: RenderMoveJournal): RenderMoveResult {
       .sort(),
     keptChangedSources: [],
     removedStaleDirs: [],
+    removedEmptyDirs: [],
     restoredLatestCopies: [],
   };
 }
@@ -442,27 +453,37 @@ export function executeJournal(
       result.removedStaleDirs.push(staleDir);
     }
   }
-  for (const pruneRoot of journal.pruneRoots) pruneEmptyTree(root, pruneRoot);
+  for (const pruneRoot of journal.pruneRoots) {
+    result.removedEmptyDirs.push(...pruneEmptyTree(root, pruneRoot));
+  }
   fs.rmSync(journalPath(root), { force: true });
   return result;
 }
 
-/** Remove every empty folder in and under `rel` (Finder's `.DS_Store` aside), deepest first. */
-export function pruneEmptyTree(root: string, rel: string): void {
+/**
+ * Remove every empty folder in and under `rel` (Finder's `.DS_Store` aside), deepest first;
+ * returns the topmost ones removed.
+ */
+export function pruneEmptyTree(root: string, rel: string): string[] {
   const abs = fromProjectRel(root, rel);
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(abs, { withFileTypes: true });
   } catch {
-    return;
+    return [];
   }
-  for (const entry of entries) {
-    if (entry.isDirectory()) pruneEmptyTree(root, `${rel}/${entry.name}`);
-  }
-  if (isEmptyDir(abs)) fs.rmSync(abs, { recursive: true, force: true });
+  const removed = entries
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) => pruneEmptyTree(root, `${rel}/${entry.name}`));
+  if (!isEmptyDir(abs)) return removed;
+  fs.rmSync(abs, { recursive: true, force: true });
+  return [rel];
 }
 
-/** Finish a move whose relocation is already committed. Caller holds the publish lock. */
+/**
+ * Finish a move whose relocation is already committed; what a tidying finished here did is kept as
+ * its report. Caller holds the publish lock.
+ */
 export function finishCommittedRenderMoveLocked(
   root: string,
   actor: EventActor,
@@ -470,7 +491,13 @@ export function finishCommittedRenderMoveLocked(
   const journal = readJournal(root);
   if (!journal) return null;
   if (journal.phase !== 'committed' && !relocationRecorded(root, journal.moveId)) return null;
-  return executeJournal(root, actor, journal);
+  const result = executeJournal(root, actor, journal);
+  if (journal.kind !== 'move') {
+    const report = startTidyReport(journal.toRenderDir);
+    reportJournal(report, root, journal, result);
+    saveTidyReport(root, report);
+  }
+  return result;
 }
 
 /**
@@ -763,9 +790,15 @@ export function legacyFileTarget(
   }
 }
 
-/** SHA-256 of every recorded build's PDF that is still on disk (a copy of one may be removed). */
-export function recordedPdfHashes(root: string, state: ProjectedState): Set<string> {
-  return new Set(
+/**
+ * Every recorded build whose PDF is still on disk, by the PDF's SHA-256 (a copy of one may be
+ * removed).
+ */
+export function recordedBuildsByPdf(
+  root: string,
+  state: ProjectedState,
+): Map<string, PdfBuildRecord> {
+  return new Map(
     [...state.pdfBuilds.values()]
       .filter(
         (build) =>
@@ -773,8 +806,15 @@ export function recordedPdfHashes(root: string, state: ProjectedState): Set<stri
           build.artifacts.pdfRelPath &&
           fs.existsSync(fromProjectRel(root, build.artifacts.pdfRelPath)),
       )
-      .map((build) => build.pdfSha256),
+      .map((build) => [build.pdfSha256, build]),
   );
+}
+
+/** A copy gone from the render folder: its PDF stays at `keptAt`, or it was moved to `setAside`. */
+export interface PrunedCopy {
+  path: string;
+  keptAt?: string;
+  setAside?: string;
 }
 
 /**
@@ -783,15 +823,11 @@ export function recordedPdfHashes(root: string, state: ProjectedState): Set<stri
  * it); any other copy (e.g. a build with LaTeX errors, never recorded) is set aside in
  * `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
  */
-function pruneStaleRenderedCopiesLocked(
-  root: string,
-  roots?: RenderRootRef[],
-): { removed: string[]; filed: string[] } {
+function pruneStaleRenderedCopiesLocked(root: string, roots?: RenderRootRef[]): PrunedCopy[] {
   const state = projectState(readEvents(root).events);
   const renderDir = normalizeRenderDir(root, projectRenderDir(root));
-  const removed: string[] = [];
-  const filed: string[] = [];
-  const recordedHashes = recordedPdfHashes(root, state);
+  const pruned: PrunedCopy[] = [];
+  const recorded = recordedBuildsByPdf(root, state);
   for (const rel of staleRenderedCopyPaths(
     root,
     state,
@@ -800,9 +836,10 @@ function pruneStaleRenderedCopiesLocked(
   )) {
     const abs = fromProjectRel(root, rel);
     const hash = hashFile(abs);
-    if (recordedHashes.has(hash)) {
+    const build = recorded.get(hash);
+    if (build) {
       fs.rmSync(abs, { force: true });
-      removed.push(rel);
+      pruned.push({ path: rel, keptAt: build.artifacts.pdfRelPath });
       continue;
     }
     const { date } = localRenderStamp(fs.statSync(abs).mtime.toISOString());
@@ -816,9 +853,9 @@ function pruneStaleRenderedCopiesLocked(
       );
     }
     fs.rmSync(abs, { force: true }); // identical content is already set aside
-    filed.push(target);
+    pruned.push({ path: rel, setAside: target });
   }
-  return { removed, filed };
+  return pruned;
 }
 
 /**
@@ -830,11 +867,15 @@ export function pruneStaleRenderedCopies(
   options: { roots?: RenderRootRef[] } = {},
 ): { removed: string[]; filed: string[] } {
   const absRoot = path.resolve(root);
-  return withEventLock(
+  const pruned = withEventLock(
     absRoot,
     () => pruneStaleRenderedCopiesLocked(absRoot, options.roots),
     BUILD_PUBLISH_LOCK,
   );
+  return {
+    removed: pruned.filter(({ setAside }) => !setAside).map((copy) => copy.path),
+    filed: pruned.flatMap(({ setAside }) => setAside ?? []),
+  };
 }
 
 export { pruneStaleRenderedCopiesLocked };

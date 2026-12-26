@@ -13,6 +13,7 @@ import {
   readCurrentState,
   requestAgent,
 } from '@palimtex/core';
+import type { TidiedState } from '../../extension/src/settings/protocol.js';
 import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
@@ -45,6 +46,7 @@ import {
   opened,
   openedText,
   picked,
+  revealed,
   root,
   services,
   waitForNote,
@@ -783,6 +785,37 @@ describe('the extension on the app layer', () => {
         expect.objectContaining({ keptBuilds: 0, keptBytes: 0, removableBuilds: 0 }),
       ]),
     );
+  });
+
+  it('KF-D129 v20: in the app, tidying opens the page of what was moved, whose button shows the file in the system’s file manager', async () => {
+    const older = path.join(folder, 'palimtex', 'rendered');
+    fs.mkdirSync(older, { recursive: true });
+    fs.writeFileSync(path.join(older, 'main_20261130-080902.pdf'), '%PDF-1.4\nan old one\n');
+    const asked = dialogs.length;
+    await services.commands.execute('palimtex.tidyProjectFolders');
+    expect(dialogs[asked]).toMatchObject({ modal: true, items: ['Tidy'] });
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.tidied',
+    );
+    expect(created).toMatchObject({
+      title: 'What Tidying Moved (paper)',
+      placement: { kind: 'editor' },
+    });
+    const id = created.id as string;
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'tidied.ready' } });
+    const { message } = await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === id);
+    const { report } = (message as { state: TidiedState }).state;
+    expect(report.moved).toMatchObject([
+      { from: 'palimtex/rendered/main_20261130-080902.pdf', what: 'set-aside' },
+    ]);
+    const { to: at } = report.moved[0]!;
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'tidied.show', path: at },
+    });
+    await vi.waitFor(() => expect(revealed).toEqual([path.join(folder, at)]));
+    expect(fs.existsSync(revealed[0]!)).toBe(true);
   });
 
   it('moves a comment to the words it was put on, or nowhere when saving first gave another text', async () => {
