@@ -717,12 +717,11 @@ export function buildRevisionCards(
 
     const citedHistoryIds = [...new Set(ordered.flatMap((r) => r.citedHistoryIds))];
     const verificationFindings = [...new Set(ordered.flatMap((r) => r.verificationFindings))];
-    const conflictReasons: string[] = [];
-    for (const c of conflicts) {
-      if (c.revisionIds.some((id) => revSet.has(id))) {
-        conflictReasons.push(c.message);
-      }
-    }
+    // Each said once, however many others there are.
+    const reasons = new Set(
+      conflicts.filter((c) => c.revisionIds.some((id) => revSet.has(id))).map((c) => c.message),
+    );
+    const conflictReasons = [...reasons];
     for (const r of ordered) {
       if (r.status === 'conflicting') {
         conflictReasons.push(

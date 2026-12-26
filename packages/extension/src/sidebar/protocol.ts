@@ -9,13 +9,21 @@ import type {
   RoundRecord,
   VerifyReport,
 } from '@palimtex/core';
-import type { CommentDraft, LitPlace } from '@palimtex/webview-doc';
+import type { ChangeWriters, CommentDraft, LitPlace } from '@palimtex/webview-doc';
 import type { AgentLaunchMode } from '../agent-launch.js';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
 
 export type SidebarCommentSurface = 'doc' | 'pdf' | 'pdf_only' | 'external_pdf';
+
+/** What a suggestion takes out and puts in at one place, and whose those words are (KF D132). */
+export interface SidebarChange {
+  relPath: string;
+  removed: string;
+  inserted: string;
+  writers?: ChangeWriters;
+}
 
 /**
  * One step of a comment's thread as a card shows it (core's `buildCommentThreads`, KF D31, D35):
@@ -39,7 +47,7 @@ export interface SidebarThreadEntry {
   /** What the agent will do when the person approves its reply, while it waits for that (D71). */
   ifApproved?: string;
   /** A suggestion's change in each place: the text it takes out and the text it puts in. */
-  changes?: Array<{ relPath: string; removed: string; inserted: string }>;
+  changes?: SidebarChange[];
   revisionId?: string;
   /** A suggestion's status now (`proposed` entries). */
   revisionStatus?: string;
@@ -165,6 +173,18 @@ export interface SidebarCommentItem {
 export type SidebarAgentSaid =
   { kind: 'waits'; entryId: string; ifApproved?: string } | { kind: 'nothing' };
 
+/** Another format of the paper, read and decided as one (0.2 plan, A format change as one card). */
+export interface SidebarFormatChange {
+  /** What changes, by name, a line for each: `Citation style: numbered to author and year`. */
+  what: string[];
+  /** Each document's pages in its Original and its Proposed PDF, as far as they are known. */
+  pages: Array<{ document: string; label: string; now?: number; proposed?: number }>;
+  /** Every suggestion it is made of, the card's own first. */
+  revisionIds: string[];
+  /** The lines of LaTeX it changes, file by file. */
+  sources: Array<{ relPath: string; diff: string }>;
+}
+
 export interface SidebarRevisionItem {
   revisionId: string;
   /** As a comment's: its number in a merged folder. */
@@ -174,6 +194,10 @@ export interface SidebarRevisionItem {
   groupId?: string;
   status: string;
   explanation: string;
+  /** What a person says it is for: its explanation in their own words. */
+  note?: string;
+  /** It and those decided with it change only how the paper is set: they are this one card. */
+  format?: SidebarFormatChange;
   commentIds: string[];
   citedHistoryIds: string[];
   verificationFindings: string[];
@@ -184,7 +208,11 @@ export interface SidebarRevisionItem {
   places?: Array<{ relPath: string; from: number; to: number }>;
   diffPreview: string;
   /** Its change in each place: the text it takes out and the text it puts in. */
-  changes: Array<{ relPath: string; removed: string; inserted: string }>;
+  changes: SidebarChange[];
+  /** Whose suggestion it is: who began it, while it has words of theirs; absent: its batch's. */
+  suggestedBy?: { name: string; agent: boolean };
+  /** Whoever else changed it while it waited, each by name (KF D132). */
+  editedBy?: Array<{ name: string; agent: boolean }>;
   /**
    * Figure/binary files this revision adds or replaces (shown on the card, P3). `whole`: a table or
    * a text that waits as a file, so that accepting writes over what was changed in it since (T28).
@@ -257,6 +285,7 @@ export interface SidebarGroupPlace {
   /** The words it takes out and puts in; none for a file. */
   removed?: string;
   inserted?: string;
+  writers?: ChangeWriters;
   /** A picture or other file it adds, or replaces. */
   file?: 'new' | 'replaced';
 }
@@ -326,8 +355,12 @@ export interface SidebarHistoryItem {
   /** When it was decided. */
   at: string;
   suggestedBy: { name: string; agent: boolean };
+  /** Whoever else changed it before that (KF D132). */
+  editedBy?: Array<{ name: string; agent: boolean }>;
   decidedBy: { name: string; agent: boolean };
-  changes: Array<{ relPath: string; removed: string; inserted: string }>;
+  changes: SidebarChange[];
+  /** What a person said it was for. */
+  note?: string;
   /** Pictures and other files it put in or replaced. */
   files: string[];
   /** Where its words are now (accepted) or would go (rejected), to show it. */
@@ -481,6 +514,10 @@ export type SidebarWebviewToHostMessage =
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
   | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
+  /** A document's Proposed PDF, at the page being read when one of its PDFs is on screen. */
+  | { type: 'pdf.showProposed'; document: string }
+  /** What a change of the person's own is for, as its note; an empty one takes the note away. */
+  | ({ type: 'revision.note'; revisionId: string; note: string } & RequestScope)
   | { type: 'batch.accept'; batchId: string; reason?: string; resolve?: true }
   | {
       type: 'reveal.doc';
@@ -546,9 +583,9 @@ export type SidebarWebviewToHostMessage =
 export interface SidebarDraftBox {
   /**
    * `follow`: what to do next, written on accepting a suggestion (KF D86); `instead`: what to do
-   * instead, on rejecting it (KF D110).
+   * instead, on rejecting it (KF D110); `about`: what a change of one's own is for.
    */
-  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow' | 'instead';
+  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow' | 'instead' | 'about';
   /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
   card: string;
   /** On a suggestion's card, the comment that card is under; empty with none. */

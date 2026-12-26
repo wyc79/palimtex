@@ -4,11 +4,13 @@ import {
   type AnchorCurrent,
   type Comment,
   type ContentsEntry,
+  type FormatChange,
   type PalimtexEvent,
   type PdfRect,
   type ProjectRootConfig,
   type ProjectedState,
   type Revision,
+  type RevisionBatch,
   type ThreadEntry,
   type VerifyReport,
   TODO_TYPES,
@@ -36,6 +38,7 @@ import {
   needsAnchorChoice,
   notUtf8Notice,
   offsetToLineCol,
+  listFormatChanges,
   placeComments,
   projectState,
   readEvents,
@@ -83,6 +86,7 @@ import {
   sidebarThread,
   sidebarUnsentItems,
 } from './threads.js';
+import { changesOf, suggestersOf } from './writers.js';
 
 /** Reads a project file as text. */
 type ReadText = (absFile: string) => string;
@@ -319,6 +323,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
 function toSidebarRevision(
   projectRoot: string,
   rev: Revision,
+  batch: RevisionBatch | undefined,
   documentsOf: (rev: Revision) => string[],
   readText: ReadText | undefined,
   card?: RevisionCardModel,
@@ -347,19 +352,6 @@ function toSidebarRevision(
       diffPreview = opsPreview();
     }
   }
-  // Only while it waits: afterwards the paper has the picture, or the person did not want it.
-  const waits = rev.status === 'pending' || rev.status === 'conflicting';
-  const newPictures = (waits ? rev.assetOps : []).flatMap((aop) =>
-    aop.stagedRelPath && DRAWN_PICTURE.test(aop.targetRelPath)
-      ? [
-          {
-            relPath: aop.targetRelPath,
-            staged: aop.stagedRelPath,
-            replaces: aop.kind === 'replace_asset',
-          },
-        ]
-      : [],
-  );
   const formerly = describeFormerNumber(rev.revisionId, rev.mergedFrom);
   return {
     revisionId: rev.revisionId,
@@ -369,25 +361,16 @@ function toSidebarRevision(
     ...(rev.groupId ? { groupId: rev.groupId } : {}),
     status: rev.status,
     explanation: rev.explanation,
+    ...(rev.noteBy ? { note: rev.explanation } : {}),
     commentIds: rev.commentIds,
     citedHistoryIds: rev.citedHistoryIds,
     verificationFindings: rev.verificationFindings,
     ...places[0],
     ...(places.length > 1 ? { places } : {}),
     diffPreview,
-    changes: revisionChanges(rev),
-    ...(rev.assetOps.length > 0
-      ? {
-          assetFiles: rev.assetOps.map((aop) => ({
-            relPath: aop.targetRelPath,
-            kind: aop.kind,
-            ...(waits && aop.kind === 'replace_asset' && !PICTURE.test(aop.targetRelPath)
-              ? { whole: true as const }
-              : {}),
-          })),
-        }
-      : {}),
-    ...(newPictures.length > 0 ? { newPictures } : {}),
+    changes: changesOf(rev, batch),
+    ...suggestersOf(rev, batch),
+    ...picturesOf([rev]),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
     ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
     ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),
@@ -578,20 +561,23 @@ export function sectionAt(
  */
 function placesOfGroups(
   revisions: readonly Revision[],
+  batches: ReadonlyMap<string, RevisionBatch>,
   roots: readonly ProjectRootConfig[],
   labelOf: (document: string) => string | undefined,
   contentsOf: (document: string) => ContentsEntry[],
 ): SidebarGroupPlace[] {
-  const places = revisions.flatMap((rev) =>
-    rev.sourceOps.map((op) => ({
+  const places = revisions.flatMap((rev) => {
+    const changes = changesOf(rev, batches.get(rev.batchId));
+    return rev.sourceOps.map((op, i) => ({
       revisionId: rev.revisionId,
       relPath: op.relPath,
       at: op.from,
       to: op.to,
       removed: op.expectedOriginal,
       inserted: op.replacement,
-    })),
-  );
+      writers: changes[i]!.writers,
+    }));
+  });
   const { found, rest } = placesByContents(roots, places, contentsOf);
   const item = ({ at, ...place }: (typeof places)[number], where: string) => ({
     ...place,
@@ -618,6 +604,104 @@ function placesOfGroups(
     ),
   ];
 }
+
+/** The format changes waiting; none where the project's documents cannot be read. */
+export function formatChangesIn(
+  projectRoot: string,
+  state: ProjectedState,
+  readText: ReadText | undefined,
+): FormatChange[] {
+  try {
+    return listFormatChanges(projectRoot, state, readText ? { readText } : {});
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    return [];
+  }
+}
+
+/** The files that suggestions put in or replace, and which of them are drawn on the card. */
+function picturesOf(
+  revisions: readonly Revision[],
+): Pick<SidebarRevisionItem, 'assetFiles' | 'newPictures'> {
+  // Only while it waits: afterwards the paper has the picture, or the person did not want it.
+  const files = revisions.flatMap(({ status, assetOps }) => {
+    const waits = status === 'pending' || status === 'conflicting';
+    return assetOps.map((op) => ({ ...op, waits, replaces: op.kind === 'replace_asset' }));
+  });
+  const newPictures = files.flatMap(({ targetRelPath, stagedRelPath, waits, replaces }) =>
+    waits && stagedRelPath && DRAWN_PICTURE.test(targetRelPath)
+      ? [{ relPath: targetRelPath, staged: stagedRelPath, replaces }]
+      : [],
+  );
+  return {
+    ...(files.length > 0
+      ? {
+          assetFiles: files.map(({ targetRelPath, kind, waits, replaces }) => ({
+            relPath: targetRelPath,
+            kind,
+            ...(waits && replaces && !PICTURE.test(targetRelPath) ? { whole: true as const } : {}),
+          })),
+        }
+      : {}),
+    ...(newPictures.length > 0 ? { newPictures } : {}),
+  };
+}
+
+/** The longest the lines of LaTeX of one file are sent to the list. */
+const MOST_SOURCE = 20_000;
+
+/** What a diff has before the lines themselves: its file's name twice over, and line numbers. */
+const DIFF_HEAD = /^Index: .*\n=+\n--- .*\n\+\+\+ .*\n/gm;
+const DIFF_PLACE = /^@@ .* @@.*\n/gm;
+
+/** What the one card of a format change has that a suggestion's own has not. */
+function formatCard(
+  format: FormatChange,
+  from: {
+    projectRoot: string;
+    state: ProjectedState;
+    documentsOf: (rev: Revision) => string[];
+    labelOf: (document: string) => string | undefined;
+    readText: ReadText | undefined;
+  },
+): Partial<SidebarRevisionItem> {
+  const { projectRoot, state, documentsOf, labelOf, readText } = from;
+  const revisions = format.revisionIds.map((id) => state.revisions.get(id)!);
+  const sources = revisions.flatMap((rev) => {
+    if (rev.sourceOps.length === 0) return [];
+    // Its files are named over their lines.
+    const diff = formatRevisionDiff(projectRoot, rev, readText)
+      .replace(DIFF_HEAD, '')
+      .replace(DIFF_PLACE, '…\n')
+      .replace(/^…\n/, '');
+    const relPath = [...new Set(rev.sourceOps.map((op) => op.relPath))].join(', ');
+    const rest = diff.length > MOST_SOURCE ? '\n… and more, in the file itself' : '';
+    return [{ relPath, diff: diff.slice(0, MOST_SOURCE) + rest }];
+  });
+  return {
+    explanation: format.explanation,
+    commentIds: [...new Set(revisions.flatMap((rev) => rev.commentIds))],
+    documents: [...new Set(revisions.flatMap(documentsOf))],
+    diffPreview: '',
+    changes: [],
+    editableText: undefined,
+    // Its pictures: a journal's logo.
+    ...picturesOf(revisions),
+    format: {
+      what: format.what,
+      pages: format.pages.map((page) => ({
+        ...page,
+        label: labelOf(page.document) ?? page.document,
+      })),
+      revisionIds: format.revisionIds,
+      sources,
+    },
+  };
+}
+
+/** Two suggestions on the same words (KF D131), and what the card of each says. */
+const BETWEEN_CHANGES: ReadonlySet<string> = new Set(['internal_op_overlap', 'pending_op_overlap']);
+const ON_SAME_WORDS = 'Another change is on these words too, and only one of them can be accepted';
 
 /** The suggestions decided together with each pending one, itself among them, when there are any. */
 export function decidedTogether(
@@ -683,12 +767,10 @@ export function historyOf(projectRoot: string, state: ProjectedState): SidebarHi
       revisionId: rev.revisionId,
       outcome,
       at: rev.decision.at,
-      suggestedBy: {
-        name: batch?.provenance.author ?? '',
-        agent: batch?.origin.startsWith('agent_') ?? false,
-      },
+      ...suggestersOf(rev, batch),
       decidedBy: { name: rev.decision.actor.name, agent: rev.decision.actor.kind === 'agent' },
-      changes: revisionChanges(rev),
+      changes: changesOf(rev, batch),
+      ...(rev.noteBy ? { note: rev.explanation } : {}),
       files: rev.assetOps.map((asset) => asset.targetRelPath),
       ...(place ? { place } : {}),
       ...(rev.restores ? { restores: { kind: rev.restores.kind } } : {}),
@@ -767,6 +849,13 @@ export function buildSidebarSnapshot(
   } catch {
     state = createInitialState();
   }
+  // Another format of the paper is one card, its first suggestion's.
+  const formatOf = new Map(
+    formatChangesIn(projectRoot, state, opts.readText).flatMap((format) =>
+      format.revisionIds.map((id) => [id, format] as const),
+    ),
+  );
+  const isOnAnother = (id: string) => (formatOf.get(id)?.revisionIds[0] ?? id) !== id;
   const threads = buildCommentThreads(events, state);
   const unsent = unsentAgentItems(state, threads);
   const unsentCount = new Map<string, number>();
@@ -777,7 +866,16 @@ export function buildSidebarSnapshot(
     const entries: readonly ThreadEntry[] = threads.get(c.commentId) ?? [];
     const count = unsentCount.get(c.commentId) ?? 0;
     const said = count === 0 ? agentSaidOn(c, entries, state) : undefined;
-    const thread = sidebarThread(c, entries, state);
+    const told = new Set<FormatChange>();
+    const thread = sidebarThread(c, entries, state).flatMap((entry) => {
+      // What is on one card is one entry too, that card's, whichever parts of it answer this.
+      const format = entry.kind === 'proposed' && formatOf.get(entry.revisionId ?? '');
+      if (!format) return [entry];
+      if (told.has(format)) return [];
+      told.add(format);
+      const text = [...format.what, format.explanation].filter(Boolean).join('\n');
+      return [{ ...entry, revisionId: format.revisionIds[0], text, changes: [] }];
+    });
     if (said?.kind === 'waits' && said.ifApproved) {
       const last = thread.find((entry) => entry.entryId === said.entryId);
       if (last) last.ifApproved = said.ifApproved;
@@ -841,12 +939,16 @@ export function buildSidebarSnapshot(
     buildRevisionCards(
       allRevs,
       [...state.batches.values()],
-      conflicts.filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments'),
+      conflicts
+        .filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments')
+        .map((c) => (BETWEEN_CHANGES.has(c.kind) ? { ...c, message: ON_SAME_WORDS } : c)),
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
   const contentsOf = contentsReader(projectRoot, opts.readText);
-  const together = allRevs.filter((r) => (cardOf.get(r.revisionId)?.revisionIds.length ?? 0) > 1);
+  const together = allRevs.filter(
+    (r) => (cardOf.get(r.revisionId)?.revisionIds.length ?? 0) > 1 && !formatOf.has(r.revisionId),
+  );
 
   const documentsOf = documentsByRevision(projectRoot, roots, opts.readText);
   const checks = checksOf(state, opts.me);
@@ -855,16 +957,31 @@ export function buildSidebarSnapshot(
     const activeRevs = batch.revisionIds
       .map((id) => state.revisions.get(id))
       .filter((r): r is Revision => isActiveRevision(r))
+      .filter((r) => !isOnAnother(r.revisionId))
       .map((r) => {
         const item = toSidebarRevision(
           projectRoot,
           r,
+          batch,
           documentsOf,
           opts.readText,
           cardOf.get(r.revisionId),
         );
         const check = checks.get(r.revisionId);
-        return check ? { ...item, check } : item;
+        const format = formatOf.get(r.revisionId);
+        return {
+          ...item,
+          ...(format
+            ? formatCard(format, {
+                projectRoot,
+                state,
+                documentsOf,
+                labelOf,
+                readText: opts.readText,
+              })
+            : {}),
+          ...(check ? { check } : {}),
+        };
       });
     if (activeRevs.length > 0) {
       pendingBatches.push({
@@ -882,7 +999,9 @@ export function buildSidebarSnapshot(
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
     .filter(isSettledRevision)
-    .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
+    .map((r) =>
+      toSidebarRevision(projectRoot, r, state.batches.get(r.batchId), documentsOf, opts.readText),
+    )
     .reverse();
 
   const touchedFiles = [
@@ -917,7 +1036,7 @@ export function buildSidebarSnapshot(
     highlights,
     pendingBatches,
     ...(together.length > 0
-      ? { groupPlaces: placesOfGroups(together, roots, labelOf, contentsOf) }
+      ? { groupPlaces: placesOfGroups(together, state.batches, roots, labelOf, contentsOf) }
       : {}),
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,

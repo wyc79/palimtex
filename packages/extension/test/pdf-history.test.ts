@@ -1630,6 +1630,29 @@ describe('KF-D78 "when switching between original and proposed, if both have bee
     expect(runs.map((run) => run.mode)).toEqual(['proposed']);
   });
 
+  it('a format change’s button shows the Proposed PDF in the same panel, rendered when it lacks the change (0.2 plan)', async () => {
+    const root = makeProject();
+    publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const proposed = publish(root, 'proposed', '2026-12-17T09:01:00.000Z');
+    const { manager, panel, runs, switchTo } = await reopened(root, proposed);
+    await switchTo('canonical');
+    const shown = () => [
+      panel.last('pdf.load').mode,
+      panel.last('pdf.versionState').displayedBuildId,
+    ];
+    expect(await manager.showProposed(root, 'main.tex')).toBe(true);
+    expect(shown()).toEqual(['proposed', proposed.buildId]);
+    expect(runs).toEqual([]);
+
+    await switchTo('canonical');
+    suggest(root, 'Text.', 'Words.');
+    expect(await manager.showProposed(root, 'main.tex')).toBe(true);
+    expect(shown()[0]).toBe('proposed');
+    expect(shown()[1]).not.toBe(proposed.buildId);
+    expect(runs.map((run) => run.mode)).toEqual(['proposed']);
+    expect(vscodeState.panels).toHaveLength(1);
+  });
+
   it('v3: an agent rendered a newer one meanwhile: that one is shown', async () => {
     const root = makeProject();
     const original = publish(root, 'canonical', '2026-12-17T09:00:00.000Z');

@@ -142,9 +142,12 @@ export {
   correctionParts,
   drawChange,
   drawCorrection,
+  writtenParts,
   type ChangePart,
+  type ChangeWriters,
 } from './change-words.js';
-export { hasCalmLook } from './look.js';
+export { writerClass, writerDecorations, writerTitle, type WrittenRun } from './who-wrote.js';
+export { followColors, hasCalmLook, type ColorsMessage } from './look.js';
 export {
   CUSTOM_TODO_TYPE,
   createTodoToggle,

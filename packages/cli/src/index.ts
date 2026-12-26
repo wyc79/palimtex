@@ -120,6 +120,7 @@ import {
   isOpenTodo,
   isTodoComment,
   listCommentAnchorCandidates,
+  listFormatChanges,
   listPdfBuilds,
   resolvePdfDocument,
   selectCommentsForPdf,
@@ -260,6 +261,9 @@ function parseEngine(value: string): EngineOption {
   return value;
 }
 
+const REPLACES_HELP =
+  'Comma-separated IDs of your own pending suggestions this one takes the place of (they become superseded). A second suggestion on words one of your own waits on is refused without it';
+
 const PROPOSAL_HELP = `
 Each op in sourceOps needs only:
   relPath           project-relative file
@@ -274,6 +278,8 @@ Optional:
   kind              replace (default), insert, delete, ...
 An insertion: expectedOriginal "" with contextPrefix and/or contextSuffix found together
 once (or from = to). Text found more than once is refused with each match's line.
+Two suggestions on the same words are refused, in one proposal or beside one of your own
+that still waits: send one that makes the whole change (--replaces <ids> for the waiting one).
 The result names the round the batch joined (round: null when none).
 The proposal is recorded as the agent named by --author, else the file's "author"
 field, else "agent".
@@ -541,6 +547,7 @@ function changeToCheck(
     ...(op ? { file: op.relPath } : {}),
     ...(op && text !== undefined ? { line: offsetToLineCol(text, op.from).line + 1 } : {}),
     ...(op ? { removed: op.expectedOriginal, inserted: op.replacement } : {}),
+    ...(revision?.noteBy ? { noteFromPerson: revision.explanation } : {}),
     ...((revision?.sourceOps.length ?? 0) > 1
       ? {
           otherChanges: revision!.sourceOps.slice(1).map((other) => ({
@@ -1820,7 +1827,13 @@ export function createProgram(): Command {
         const warnings = findAddedInvisibleCharacters(list, (relPath) =>
           readProjectText(root, relPath),
         );
+        // Another format of the paper is read and decided as one.
+        const listedIds = new Set(list.map((r) => r.revisionId));
+        const formatChanges = listFormatChanges(root, state).filter(({ revisionIds }) =>
+          revisionIds.some((id) => listedIds.has(id)),
+        );
         return {
+          ...(formatChanges.length > 0 ? { formatChanges } : {}),
           revisions: list.map((r) => {
             const own = warnings.filter((w) => w.revisionId === r.revisionId);
             return own.length > 0 ? { ...r, warnings: own } : r;
@@ -1912,10 +1925,7 @@ export function createProgram(): Command {
       .option('--agent <name>', 'Older name for --author')
       .option('--batch-name <name>', 'Override batch name')
       .option('--round <id>', 'Target round ID (default: the active round, see status)')
-      .option(
-        '--replaces <ids>',
-        'Comma-separated IDs of your own pending suggestions this one takes the place of (they become superseded), instead of a second suggestion on the same words',
-      )
+      .option('--replaces <ids>', REPLACES_HELP)
       .option(
         '--compile',
         'With --dry-run (or validate): also compile the proposed text in a scratch folder, as verify --compile does',
@@ -2178,6 +2188,7 @@ export function createProgram(): Command {
       '--notes <file>',
       'JSON file mapping captured files to {"explanation": "...", "commentIds": [...]}',
     )
+    .option('--replaces <ids>', REPLACES_HELP)
     .option('--agent <name>', 'Agent name', 'agent')
     .action(
       (
@@ -2189,6 +2200,7 @@ export function createProgram(): Command {
           round?: string;
           comment?: string;
           notes?: string;
+          replaces?: string;
           agent: string;
         },
       ) =>
@@ -2216,6 +2228,7 @@ export function createProgram(): Command {
             roundId: opts.round,
             ...(commentIds.length > 0 ? { commentIds } : {}),
             ...(notes ? { notes } : {}),
+            replaces: listedIds(opts.replaces),
           });
         }),
     );

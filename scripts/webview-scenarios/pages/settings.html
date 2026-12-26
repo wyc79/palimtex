@@ -18,6 +18,7 @@
       // selector, one page for all settings). Invented project content only.
       const baseState = () => ({
         projectName: 'two-doc-paper',
+        colors: {},
         documents: [
           {
             path: 'src/article.tex',
@@ -958,6 +959,42 @@
           show(unasked());
           check(!/were lost|Nothing is removed/.test(group()), 'still said');
           check(shownButtons() === ASK, shownButtons());
+        },
+      );
+
+      scenario(
+        'KF-D132 v24: Colours: each one changed by itself, seen at once, and put back with Reset',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const section = () => document.getElementById('ptx-colors');
+          const color = (name) => section().querySelector(`[data-color="${name}"]`);
+          const reset = (name) => section().querySelector(`[data-reset="${name}"]`);
+          const labels = [...section().querySelectorAll('.ptx-color label')].map((l) =>
+            l.innerText.trim(),
+          );
+          check(
+            labels.join() ===
+              'Words a person adds,Words a person deletes,Words an agent adds,Words an agent deletes,Comments,To-dos',
+            labels.join(),
+          );
+          check(color('agentAdded').value === '#00a3d9', color('agentAdded').value);
+          check(reset('agentAdded').disabled, 'Reset is offered for a usual colour');
+          const drawn = () =>
+            getComputedStyle(section().querySelector('.ptx-by-agent ins')).backgroundColor;
+          const usual = drawn();
+          color('agentAdded').value = '#7a00ff';
+          color('agentAdded').dispatchEvent(new Event('input', { bubbles: true }));
+          check(drawn() !== usual, 'not seen while it is chosen');
+          color('agentAdded').dispatchEvent(new Event('change', { bubbles: true }));
+          const sent = () => JSON.stringify(posted('settings.colors').at(-1)?.colors);
+          check(sent() === '{"agentAdded":"#7a00ff"}', sent());
+          show({ ...baseState(), colors: { agentAdded: '#7a00ff', todo: '#123456' } });
+          check(color('agentAdded').value === '#7a00ff', 'the chosen colour is not shown');
+          reset('agentAdded').click();
+          check(sent() === '{"todo":"#123456"}', sent());
+          show(baseState());
+          check(drawn() === usual, 'put back, and drawn in the old colour');
         },
       );
 

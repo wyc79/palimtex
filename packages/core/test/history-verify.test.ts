@@ -485,24 +485,22 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
       'replace',
     );
 
-    const p1 = proposeRevisions(dir, agent, {
-      batchName: 'Round 1 discussion edits',
-      revisions: [
-        {
-          commentIds: [c1.commentId],
-          sourceOps: [opAccept],
-          explanation: 'Qualify fidelity claim',
-        },
-        {
-          commentIds: [c1.commentId],
-          sourceOps: [opReject],
-          explanation: 'Broaden universal generalizability claim',
-        },
-      ],
-    });
+    // Two agents on the same words: one of them alone would be refused the second (KF D131).
+    const [accepted, rejected] = (
+      [
+        [agent, opAccept, 'Qualify fidelity claim'],
+        [{ ...agent, name: 'codex' }, opReject, 'Broaden universal generalizability claim'],
+      ] as const
+    ).map(
+      ([by, op, explanation]) =>
+        proposeRevisions(dir, by, {
+          batchName: 'Round 1 discussion edits',
+          revisions: [{ commentIds: [c1.commentId], sourceOps: [op], explanation }],
+        }).revisions[0]!.revisionId,
+    );
 
-    acceptRevisions(dir, human, [p1.revisions[0]!.revisionId]);
-    rejectRevision(dir, human, p1.revisions[1]!.revisionId, 'Too strong; unsupported universality');
+    acceptRevisions(dir, human, [accepted!]);
+    rejectRevision(dir, human, rejected!, 'Too strong; unsupported universality');
     resolveComment(dir, human, c1.commentId, 'Qualified appropriately');
     completeRound(dir, human, { roundId: 'R001' });
 

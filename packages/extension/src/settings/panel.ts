@@ -44,6 +44,7 @@ import {
   syncArchiveSettings,
 } from '../archive-settings.js';
 import { emptyHeldNow, putBackFromList } from '../held-versions.js';
+import { chosenColors, colorsAttribute, saveColors } from '../change-colors.js';
 import { chooseRenderFolder } from '../render-folder.js';
 import {
   connectBibliography,
@@ -244,6 +245,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },
     agent: agentSettings(),
+    colors: chosenColors(),
   };
 }
 
@@ -261,7 +263,7 @@ export function settingsPageHtml(
     vscode.Uri.joinPath(extensionUri, 'dist', 'webview-settings.css'),
   );
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
@@ -606,6 +608,9 @@ export function openSettingsPanel(
           .update(msg.key, msg.value, vscode.ConfigurationTarget.Global);
         return;
       }
+      case 'settings.colors':
+        await saveColors(msg.colors);
+        return;
       case 'settings.sideTabs': {
         // As asked from now on, so the page does not go back to the old ones while it is saved.
         const before = sideTabs ?? [];

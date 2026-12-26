@@ -80,7 +80,6 @@
   --vscode-menu-foreground: var(--text);
   --vscode-menu-selectionBackground: var(--chosen);
   --vscode-menu-selectionForeground: var(--text);
-  --vscode-charts-green: var(--accent);
   --vscode-gitDecoration-addedResourceForeground: var(--added);
   --vscode-gitDecoration-deletedResourceForeground: var(--removed);
   --vscode-scrollbarSlider-background: rgba(128, 128, 128, 0.32);
@@ -668,28 +667,31 @@ body :is(.palimtex-chip-cite, .palimtex-chip-ref) {
   font-size: 1em;
 }
 
-/* Tracked changes: ink that reads on either ground. */
+/* Tracked changes: their colours are the page's own (change-colors.css). */
+body
+  :is(.palimtex-chip-cite, .palimtex-chip-ref):is(
+    .palimtex-rev-del,
+    .palimtex-rev-del *,
+    .palimtex-rev-gone *
+  ) {
+  background: var(--ptx-deleted-soft);
+  color: var(--ptx-deleted-ink);
+}
+
+body
+  :is(.palimtex-chip-cite, .palimtex-chip-ref):is(.palimtex-rev-ins, .palimtex-rev-ins *):not(
+    .palimtex-rev-gone *
+  ) {
+  color: var(--ptx-added-ink);
+}
+
 body .palimtex-rev-ins {
-  background: var(--added-soft);
-  color: var(--added);
-  border-bottom: 1px solid currentColor;
+  border-bottom-width: 1px;
   font-weight: inherit;
 }
 
-body .palimtex-rev-del {
-  background: var(--removed-soft);
-  color: var(--removed);
-}
-
-/* The person's own words the agent's correction replaced (KF D118): struck, in amber. */
-body .palimtex-rev-was {
-  background: var(--warning-soft);
-  color: var(--warning);
-  text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
-}
-
-body .palimtex-rev-eq-head {
-  color: var(--added);
+body .palimtex-rev-ins :is(.ptx-by-person, .ptx-by-agent) {
+  border-bottom-width: 1px;
 }
 
 body .palimtex-comment-highlight {
@@ -809,14 +811,14 @@ body .ptx-pdf-point-pin .ptx-pdf-pin-tag {
 
 body .ptx-pdf-pin-box.comment {
   border: none;
-  border-bottom: 1.5px solid #d9a51f;
-  background: #fdf1cb;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--ptx-comment) 92%, #ffffff);
+  background: color-mix(in srgb, var(--ptx-comment) 22%, #ffffff);
 }
 
 body .ptx-pdf-pin-box.comment.ambiguous {
   border: none;
-  border-bottom: 1.5px dashed #c2740c;
-  background: #fdf1cb;
+  border-bottom: 1.5px dashed color-mix(in srgb, var(--ptx-comment) 80%, #000000);
+  background: color-mix(in srgb, var(--ptx-comment) 22%, #ffffff);
 }
 
 /* A box drawn on the page (a figure, a formula): its outline, the picture left alone. */
@@ -824,7 +826,7 @@ body .ptx-pdf-pin-box.comment.pdf_only {
   border: none;
   border-radius: 4px;
   background: transparent;
-  box-shadow: 0 0 0 1.5px #d9a51f;
+  box-shadow: 0 0 0 1.5px var(--ptx-comment);
   clip-path: none;
 }
 
@@ -835,8 +837,8 @@ body .ptx-pdf-pin-box.comment.answered:not(.hover, .pulse) {
 }
 
 body .ptx-pdf-pin-box.comment.todo {
-  border-bottom: 1.5px solid #5b7fb5;
-  background: #e6eefa;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--ptx-todo) 80%, #ffffff);
+  background: color-mix(in srgb, var(--ptx-todo) 12%, #ffffff);
 }
 
 body .ptx-pdf-pin-box.highlight {
@@ -846,26 +848,26 @@ body .ptx-pdf-pin-box.highlight {
 body .ptx-pdf-pin-box.revision,
 body .ptx-pdf-pin-box.revision:is(.change-insert, .change-replace) {
   border: none;
-  border-bottom: 1.5px solid #4aa873;
-  background: #def3e6;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--ptx-added) 80%, #ffffff);
+  background: color-mix(in srgb, var(--ptx-added) 16%, #ffffff);
 }
 
 body .ptx-pdf-pin-box.revision.change-delete {
   border: none;
-  background: #d65a5a;
+  background: color-mix(in srgb, var(--ptx-deleted) 80%, #ffffff);
   clip-path: none;
 }
 
 body .ptx-pdf-pin-box.comment:is(.hover, .pulse):not(.pdf_only) {
-  background: #fbe196;
+  background: color-mix(in srgb, var(--ptx-comment) 46%, #ffffff);
 }
 
 body .ptx-pdf-pin-box.comment.pdf_only:is(.hover, .pulse) {
-  background: rgba(251, 225, 150, 0.35);
+  background: color-mix(in srgb, var(--ptx-comment) 18%, transparent);
 }
 
 body .ptx-pdf-pin-box.comment.todo:is(.hover, .pulse) {
-  background: #cdddf5;
+  background: color-mix(in srgb, var(--ptx-todo) 26%, #ffffff);
 }
 
 body .ptx-pdf-pin-box.highlight:is(.hover, .pulse) {
@@ -873,11 +875,17 @@ body .ptx-pdf-pin-box.highlight:is(.hover, .pulse) {
 }
 
 body .ptx-pdf-pin-box.revision:is(.hover, .pulse):not(.change-delete) {
-  background: #bfe7cf;
+  background: color-mix(in srgb, var(--ptx-added) 34%, #ffffff);
 }
 
 body .ptx-pdf-pin-box.pulse:not(.pdf_only) {
   box-shadow: none;
+}
+
+/* Words another change has the tint of (KF D131): nothing more over them. */
+body .ptx-pdf-pin-box.revision.under:not(.change-delete) {
+  border-bottom-color: transparent;
+  background: transparent;
 }
 
 /* No words to deepen (a deletion's mark in the margin, a place with no mark): a ring (KF D127). */
@@ -893,14 +901,14 @@ body .ptx-pdf-point-pin {
   width: 12px;
   height: 12px;
   border: 2px solid #ffffff;
-  background: #d9a51f;
+  background: var(--ptx-comment);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16);
   cursor: default;
 }
 
 body .ptx-pdf-point-pin.todo {
   border-radius: 4px;
-  background: #5b7fb5;
+  background: var(--ptx-todo);
 }
 
 body .ptx-pdf-point-pin:is(.hover, .pulse) {
@@ -1057,12 +1065,12 @@ body .ptx-pdf-peek .ptx-pdf-peek-fold:hover {
 }
 
 body :is(.ptx-pdf-change-words, .ptx-sb-change) del {
-  color: var(--removed);
-  text-decoration-color: color-mix(in srgb, var(--removed) 60%, transparent);
+  color: var(--ptx-deleted-ink);
+  text-decoration-color: color-mix(in srgb, var(--ptx-deleted-ink) 60%, transparent);
 }
 
 body :is(.ptx-pdf-change-words, .ptx-sb-change) ins {
-  color: var(--added);
+  color: var(--ptx-added-ink);
   text-decoration: none;
 }
 
@@ -1654,6 +1662,24 @@ body .ptx-sb-why {
   line-height: 16px;
 }
 
+/* Another format of the paper: what changes is read as the words of a change are. */
+body .ptx-sb-format {
+  gap: 4px;
+  margin-top: 4px;
+}
+
+body .ptx-sb-format-what {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+body :is(.ptx-sb-format-pages, .ptx-sb-format-file) {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
 /* A suggested picture beside the one it replaces: one height at rest, whole when opened. */
 body .ptx-sb-pictures {
   display: flex;
@@ -1705,16 +1731,17 @@ body .ptx-sb-calm .ptx-sb-thread-offer {
   display: none;
 }
 
+body .ptx-sb-edited {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
 body .ptx-sb-change {
   font-family: var(--serif);
   font-size: 14px;
   line-height: 20px;
   overflow-wrap: anywhere;
-}
-
-body :is(.ptx-pdf-change-words, .ptx-sb-change) del.ptx-was {
-  color: var(--warning);
-  text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
 }
 
 /* The other places accepted or rejected with it (KF D126): named at rest, listed when opened. */
@@ -2265,7 +2292,6 @@ body .ptx-sb-make-todo :is(select, input) {
 body .ptx-sb-make-todo.suggested {
   padding: 4px;
   border-radius: 8px;
-  background: var(--accent-soft);
 }
 
 body .ptx-sb-todo {
@@ -2452,6 +2478,12 @@ body .ptx-history-head .ptx-sb-thread-time {
   color: var(--text-3);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+body .ptx-history-note {
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 body .ptx-history-files,

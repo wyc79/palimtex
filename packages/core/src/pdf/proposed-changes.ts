@@ -4,7 +4,7 @@ import { type ProjectedState, projectState, readEvents } from '../events/index.j
 import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { isProposedRevision } from '../revisions/status.js';
 import type { Revision } from '../revisions/types.js';
-import { type SourceOp, applyOps, mapThroughOps, validateOp } from '../source/ops.js';
+import { type SourceOp, applyOps, mapThroughOps, transformOp, validateOp } from '../source/ops.js';
 import { decodePaperText, encodePaperText, readPaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 
@@ -66,8 +66,10 @@ export interface AppliedRevisionOps {
 
 /**
  * The one way suggestions are applied to a file's text (Proposed renders, archive status, verify,
- * acceptance): every suggestion's ops at once when they validate together, otherwise suggestion
- * by suggestion in the order given, so one written against the text after another still applies.
+ * acceptance): every suggestion's ops at once when they validate together and none builds on another,
+ * otherwise suggestion
+ * by suggestion in the order given, so one written against the text after another still applies, and
+ * one written on the same text as an earlier one is put where that one moved its words.
  * A suggestion that does not apply is left out (`onFailure: 'skip'`, the default), or, with
  * `'stop'`, nothing is applied and the failure is returned for the caller to report or throw.
  */
@@ -82,7 +84,12 @@ export function applyRevisionOps(
     .filter((entry) => entry.ops.length > 0);
   const allOps = perRevision.flatMap((entry) => entry.ops);
   if (allOps.length === 0) return { text, steps: [], failures: [] };
-  if (allOps.every((op) => validateOp(text, op).ok)) {
+  // One that builds on another here has a step of its own: it is written on the text after that one.
+  const here = new Set(perRevision.map(({ revision }) => revision.revisionId));
+  const isChained = perRevision.some(({ revision }) =>
+    revision.dependsOnRevisionIds?.some((id) => here.has(id)),
+  );
+  if (!isChained && allOps.every((op) => validateOp(text, op).ok)) {
     try {
       const textAfter = applyOps(text, allOps);
       return { text: textAfter, steps: [{ ops: allOps, textAfter }], failures: [] };
@@ -93,7 +100,26 @@ export function applyRevisionOps(
   let current = text;
   const steps: AppliedRevisionOps['steps'] = [];
   const failures: AppliedRevisionOps['failures'] = [];
-  for (const { revision, ops } of perRevision) {
+  const isOn = (base: string, ops: readonly SourceOp[]) =>
+    ops.every((op) => validateOp(base, op).ok);
+  /** A suggestion's ops on the text now, through the steps since the text they were written on. */
+  const placed = (ops: SourceOp[]): SourceOp[] => {
+    if (isOn(current, ops)) return ops;
+    const texts = [text, ...steps.map((step) => step.textAfter)];
+    const written = texts.flatMap((base, i) => (isOn(base, ops) ? [i] : [])).at(-1);
+    if (written === undefined) return ops;
+    const now = ops.map((op) =>
+      steps
+        .slice(written)
+        .reduce<SourceOp | undefined>(
+          (at, step) => at && transformOp(at, step.ops, step.textAfter),
+          op,
+        ),
+    );
+    return now.every((op) => op !== undefined) ? now : ops;
+  };
+  for (const { revision, ops: written } of perRevision) {
+    const ops = placed(written);
     try {
       current = applyOps(current, ops);
       steps.push({ ops, textAfter: current });
@@ -190,11 +216,12 @@ export function proposedChanges(
     const relPath = toPosix(path.relative(absRoot, path.resolve(absCompile, compileRel)));
     const text = readText(relPath);
     if (text === undefined) continue;
-    const owners = new Map<SourceOp, Revision>();
+    // Also by number: an op put where an earlier one moved its words is a copy.
+    const owners = new Map<SourceOp | string, Revision>();
     const opsFor = compileFileOps(absRoot, absCompile, compileRel);
     const applied = applyRevisionOps(text, fileRevisions, (revision) => {
       const ops = opsFor(revision);
-      for (const op of ops) owners.set(op, revision);
+      for (const op of ops) owners.set(op, revision).set(op.opId, revision);
       return ops;
     });
     const placed: Array<{ op: SourceOp; from: number; to: number }> = [];
@@ -212,7 +239,7 @@ export function proposedChanges(
       }
     }
     for (const { op, from, to } of placed) {
-      const revision = owners.get(op);
+      const revision = owners.get(op) ?? owners.get(op.opId);
       if (!revision) continue;
       const inserted = op.replacement;
       const deleted = op.expectedOriginal;

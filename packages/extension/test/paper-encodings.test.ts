@@ -344,17 +344,21 @@ describe('Accept all with a suggestion that brings a letter nobody could read', 
     const broken = 'Un caf\uFFFD noir. The end.\n';
     fs.writeFileSync(path.join(dir, 'plain.tex'), broken);
     const at = broken.indexOf('The end');
-    const { revisions } = proposeRevisions(dir, agent, {
-      revisions: [
-        {
-          sourceOps: [
-            makeOp(broken, 'plain.tex', 0, 12, '', 'delete'),
-            makeOp(broken, 'plain.tex', at, at + 7, 'Un caf\uFFFD noir', 'replace'),
-          ],
-          explanation: 'moved',
-        },
-      ],
-    });
+    const { revisions } = proposeRevisions(
+      dir,
+      { ...agent, name: 'another' },
+      {
+        revisions: [
+          {
+            sourceOps: [
+              makeOp(broken, 'plain.tex', 0, 12, '', 'delete'),
+              makeOp(broken, 'plain.tex', at, at + 7, 'Un caf\uFFFD noir', 'replace'),
+            ],
+            explanation: 'moved',
+          },
+        ],
+      },
+    );
     transact(dir, agent, () => [
       {
         type: 'revision.rebased',

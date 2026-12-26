@@ -626,6 +626,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     ['session', 'capture', 'SES-001'],
     ['session', 'capture', '.:SES-001', '--comment', 'C001'],
     ['session', 'capture', '.:SES-001', '--round', 'R001'],
+    ['session', 'capture', '.:SES-001', '--replaces', 'REV-001'],
     ['session', 'discard', 'SES-001'],
     ['render', '--batch', 'BATCH-001'],
     ['render', '--revisions', 'REV-001'],
@@ -739,6 +740,8 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     const recorded = async (commentId: string, cited: string) => {
       const answer = await propose(commentId, cited);
       const { revisions } = answer.data as { revisions: Array<Record<string, unknown>> };
+      // Its place is free for the same proposal again (KF D131).
+      await data(root, 'revisions', 'reject', String(revisions[0]!.revisionId));
       expect(answer.data).not.toHaveProperty('numberNotes');
       return [revisions[0]!.commentIds, revisions[0]!.citedHistoryIds];
     };

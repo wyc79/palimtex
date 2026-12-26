@@ -72,6 +72,14 @@ export {
   withLocalDates,
   type LocalClock,
 } from './util/format.js';
+export {
+  CHANGE_COLORS,
+  colorsStyle,
+  putColors,
+  readColors,
+  type ChangeColor,
+  type ChosenColors,
+} from './util/change-colors.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
 export {
   NotUtf8Error,
@@ -231,6 +239,7 @@ export {
   offsetToLineCol,
   opsAfter,
   partition,
+  isOnSameWords,
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,
@@ -473,6 +482,7 @@ export {
   todoTypeLabel,
   type SuggestedTodoType,
   promoteHighlightToComment,
+  ownSuggestionsOn,
   proposeRevisions,
   readCurrentState,
   reanchorComment,
@@ -488,6 +498,7 @@ export {
   INVISIBLE_CHARACTERS,
   findAddedInvisibleCharacters,
   listActiveRounds,
+  noteRevision,
   placeProposalOp,
   proposalRound,
   type ActiveRoundSummary,
@@ -518,9 +529,27 @@ export {
   type RevisionBatch,
   type RevisionDecision,
   type RevisionStatus,
+  type RevisionWriters,
   type SessionRecord,
   type SessionStatus,
+  type WordsBy,
+  type Writer,
+  type WrittenEdit,
+  type WrittenWords,
+  batchWriter,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  withWriters,
+  writersOf,
+  writtenEdits,
 } from './revisions/index.js';
+export {
+  listFormatChanges,
+  type FormatChange,
+  type FormatChangePages,
+} from './revisions/format-changes.js';
 export {
   buildCommentThreads,
   commentThread,

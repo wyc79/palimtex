@@ -365,6 +365,39 @@
           "default": "",
           "description": "Your collaborator name for comments, revisions, and per-user history files. Leave empty to use your OS username."
         },
+        "palimtex.colors": {
+          "type": "object",
+          "scope": "application",
+          "default": {},
+          "additionalProperties": false,
+          "properties": {
+            "personAdded": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "personDeleted": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "agentAdded": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "agentDeleted": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "comment": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "todo": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            }
+          },
+          "description": "Your own colors for changes, comments and to-dos in Document View, PDF View and the review sidebar, as #rrggbb. Easier to choose on the PalimTeX Settings page, under Colours."
+        },
         "palimtex.historyMode": {
           "type": "string",
           "enum": [

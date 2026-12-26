@@ -2197,3 +2197,74 @@ describe('placing what an agent anchors or proposes (D13)', () => {
     ).toEqual([]);
   });
 });
+
+describe('another format of the paper, for an agent in a terminal (0.2 plan)', () => {
+  it('a staged switch of template and citations is told as the person’s one card tells it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-format-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    const run = <T>(...args: string[]) => {
+      const { status, json } = runCli(['--project', dir, ...args]);
+      expect(status).toBe(0);
+      return json.data as T;
+    };
+    run('init');
+    const { session, stagingDir } = run<{ session: { sessionId: string }; stagingDir: string }>(
+      ...['session', 'start', '--name', 'Harbour journal', '--agent', 'claude'],
+    );
+    const edit = (relPath: string, change: (text: string) => string) => {
+      const file = path.join(stagingDir, relPath);
+      fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+    };
+    edit('main.tex', (text) =>
+      text
+        .replace('\\documentclass[twocolumn]{article}', '\\documentclass{harbour}')
+        .replace('lineno,cite}', 'lineno}\n\\usepackage{natbib}')
+        .replace('\\bibliographystyle{plain}', '\\bibliographystyle{plainnat}'),
+    );
+    fs.writeFileSync(path.join(stagingDir, 'harbour.cls'), '\\LoadClass{article}\n');
+    for (const name of ['introduction', 'related', 'methods', 'discussion']) {
+      edit(`sections/${name}.tex`, (text) => text.replaceAll('\\cite{', '\\citep{'));
+    }
+    edit('sections/results.tex', (text) => `${text}\nOne more sentence.\n`);
+    const { revisions } = run<{ revisions: { revisionId: string }[] }>(
+      ...['session', 'capture', session.sessionId, '--agent', 'claude'],
+      ...['--instruction', 'The harbour journal asks for its own class.'],
+    );
+
+    const list = run<{
+      formatChanges: { revisionIds: string[] }[];
+      revisions: { revisionId: string; groupId?: string; sourceOps: { relPath: string }[] }[];
+    }>('revisions', 'list');
+    expect(list.formatChanges).toEqual([
+      {
+        revisionIds: expect.any(Array) as string[],
+        what: [
+          'Template: article to harbour',
+          'Style file added: harbour.cls',
+          'Citation style: numbered to author and year',
+          'Bibliography style: plain to plainnat',
+          'Package added: natbib',
+          'Package taken out: cite',
+          '7 citations rewritten to match',
+        ],
+        explanation: 'The harbour journal asks for its own class.',
+        pages: [{ document: 'main.tex' }],
+      },
+    ]);
+    const [format] = list.formatChanges;
+    expect(format!.revisionIds).toHaveLength(revisions.length - 1);
+    const words = list.revisions.filter((r) => !format!.revisionIds.includes(r.revisionId));
+    expect(words.map((r) => r.sourceOps.map((op) => op.relPath))).toEqual([
+      ['sections/results.tex'],
+    ]);
+    // Accepted by any of its parts, all of it and nothing else.
+    const last = format!.revisionIds.at(-1)!;
+    run('revisions', 'accept', last, '--human-confirm');
+    expect(run<object>('revisions', 'list')).not.toHaveProperty('formatChanges');
+    expect(fs.readFileSync(path.join(dir, 'main.tex'), 'utf8')).toContain('{harbour}');
+    expect(fs.readFileSync(path.join(dir, 'sections/results.tex'), 'utf8')).not.toContain(
+      'One more sentence.',
+    );
+  });
+});

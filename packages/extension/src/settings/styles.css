@@ -1,3 +1,5 @@
+@import '../../../webview-doc/src/change-colors.css';
+
 :root {
   color-scheme: light dark;
 }
@@ -249,4 +251,37 @@ button:disabled {
   padding: 8px 12px;
   border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
   border-radius: 4px;
+}
+
+.ptx-row.ptx-color {
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.ptx-color label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 200px;
+}
+
+.ptx-color input {
+  width: 36px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.5));
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ptx-color-sample del {
+  color: var(--ptx-deleted-ink);
+  background: var(--ptx-deleted-soft);
+}
+
+.ptx-color-sample ins {
+  color: var(--ptx-added-ink);
+  background: var(--ptx-added-soft);
+  text-decoration: none;
 }

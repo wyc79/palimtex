@@ -6,6 +6,8 @@ import {
   type LitPlace,
   createDiscardPrompt,
   createDocSnippetEditor,
+  drawChange,
+  followColors,
   hasCalmLook,
   hasDraftText,
   keepEditHistoryInTextFields,
@@ -34,6 +36,7 @@ import {
   actionButton,
   drawCalmComment,
   drawCalmRevision,
+  editedWords,
   moreButton,
 } from './calm-view.js';
 import type {
@@ -43,6 +46,7 @@ import type {
   SidebarCommentItem,
   SidebarCommentSurface,
   SidebarDraftBox,
+  SidebarFormatChange,
   SidebarGroupPlace,
   SidebarHostToWebviewMessage,
   SidebarRevisionItem,
@@ -50,6 +54,7 @@ import type {
   SidebarThreadEntry,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
+import { drawFormatChange, drawSourceLines } from './format-card.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
 import { renderHistoryPage } from './history-page.js';
 import { type SummaryFolds, renderChangeSummaries } from './summary-view.js';
@@ -108,6 +113,7 @@ const REFUSED_WORDS: Record<string, string> = {
   resolve: 'Not resolved.',
   delete: 'Not deleted.',
   restore: 'Not put back.',
+  note: 'The note is not saved.',
 };
 
 /** Messages of someone reading or typing: why something was refused stays on screen. */
@@ -119,6 +125,7 @@ const LOOKING: ReadonlySet<SidebarWebviewToHostMessage['type']> = new Set([
   'reveal.doc',
   'reveal.pdf',
   'jump.source',
+  'pdf.showProposed',
   'dictate',
   'review.lit',
 ] as const);
@@ -130,6 +137,7 @@ const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
   'promote',
   'follow',
   'instead',
+  'about',
 ]);
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card' | 'replyId'>) =>
   [e.mode, e.card, ...(e.replyId ? [e.replyId] : [])].join(':');
@@ -164,6 +172,7 @@ interface AmendBox {
 
 export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
+  followColors();
   /** PalimTeX: Review Threads, every thread on one page in the editor area (request 4). */
   const threadsPage = mountEl.dataset.mode === 'threads';
   /** History, the desktop app's tab (KF D118): what was accepted or rejected, to put back. */
@@ -566,7 +575,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /** The reply, edit or Add Comment box: Dictate, Cmd/Ctrl+Enter sends, Escape cancels. */
-  function renderEditor(editor: OpenEditor, initial: string): HTMLElement {
+  function renderEditor(editor: OpenEditor, initial = ''): HTMLElement {
     const key = editorKey(editor);
     const labels = {
       // Nothing written here goes out by itself (KF D87).
@@ -581,6 +590,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       instead: { submit: 'Reject and instruct', placeholder: 'What should it do instead?' },
       edit: { submit: 'Save', placeholder: 'Edit comment…' },
       promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
+      about: { submit: 'Save note', placeholder: 'What is this change for?' },
     }[editor.mode];
     const box = document.createElement('div');
     box.className = 'ptx-sb-inline-editor';
@@ -595,7 +605,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     // Escape or Cancel with typed words asks first (KF D21).
     const prompt = createDiscardPrompt();
-    const changed = () => hasDraftText(textarea.value) && textarea.value !== initial;
+    const changed = () =>
+      (hasDraftText(textarea.value) || editor.mode === 'about') && textarea.value !== initial;
     const cancel = (then?: () => void) => {
       const and = (close: () => void) => () => {
         close();
@@ -613,6 +624,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     openBox = { changed, cancel };
     const submit = () => {
       const text = textarea.value.trim();
+      if (editor.mode === 'about') {
+        if (text === initial.trim()) return closeEditor();
+        // The box stays until it is stored: refused, the words are still here.
+        const revisionId = editor.card.slice('revision:'.length);
+        const request = `note:${revisionId}`;
+        following = { box: key, request, failed: false };
+        requestOnce(
+          request,
+          (requestId) => ({ type: 'revision.note', revisionId, note: text, requestId }),
+          submitBtn,
+        );
+        return;
+      }
       if (!text) return;
       if (editor.mode === 'follow') {
         // The box stays until the change is in the paper: refused, the words are still here.
@@ -1167,12 +1191,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const instructing = openEditor?.card === key ? openEditor : null;
     const open = isOpen(key) || editing;
     const batch = snapshot?.pendingBatches.find((b) => b.batchId === rev.batchId);
+    const by = rev.suggestedBy;
     const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
     const card = document.createElement('div');
     card.className = `ptx-sb-card${batch ? '' : ' ptx-sb-settled'}${conflicting ? ' conflict' : ''}${open ? ' active' : ''}`;
     card.dataset.revisionId = rev.revisionId;
     const toggle = opensOnClick(card, key, () => {
-      if (!rev.relPath) return;
+      // How the paper is set is in no words of it to go to.
+      if (!rev.relPath || rev.format) return;
       post({
         type: 'reveal.doc',
         relPath: rev.relPath,
@@ -1185,12 +1211,18 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     drawCalmRevision(card, rev, {
       open,
       toggle,
-      who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
-      byAgent: batch?.origin.startsWith('agent_') ?? false,
+      who: by?.name ?? batch?.provenance.agentName ?? batch?.provenance.author ?? '',
+      byAgent: by?.agent ?? batch?.origin.startsWith('agent_') ?? false,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
-      actions: batch ? revisionActions(rev, commentId) : placeActions(rev),
+      // The note is written on the card that is open.
+      actions: batch
+        ? revisionActions(rev, commentId).filter((action) => open || action.name !== 'note')
+        : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
-      ...(instructing && batch ? { instruct: renderEditor(instructing, '') } : {}),
+      ...(instructing && batch
+        ? { instruct: renderEditor(instructing, instructing.mode === 'about' ? rev.note : '') }
+        : {}),
+      sources: linesShown.has(rev.revisionId),
       ...(batch ? { also: alsoChanges(rev.revisionId, !open) } : {}),
       ...(projectUri ? { projectUri } : {}),
     });
@@ -1406,6 +1438,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** Where a suggestion can be seen: Document View, its LaTeX source, the PDF. */
   function placeActions(rev: SidebarRevisionItem): CardAction[] {
     const { relPath, revisionId, from, to } = rev;
+    if (rev.format) return formatActions(rev, rev.format);
     if (!relPath) return [];
     return [
       {
@@ -1422,6 +1455,30 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         name: 'pdf',
         label: 'PDF',
         run: () => post({ type: 'reveal.pdf', relPath, offset: from, revisionId }),
+      },
+    ];
+  }
+
+  /** The cards of a format change whose lines of LaTeX are shown. */
+  const linesShown = new Set<string>();
+
+  /** To judge another format of the paper: its Proposed PDF, and the lines of LaTeX. */
+  function formatActions({ revisionId }: SidebarRevisionItem, format: SidebarFormatChange) {
+    const several = format.pages.length > 1;
+    return [
+      ...format.pages.map(({ document, label }): CardAction => ({
+        name: 'show-proposed',
+        label: `Open the Proposed PDF${several ? ` of ${label}` : ''}`,
+        title: 'Opens at the page you are reading; switch to the Original there to compare',
+        run: () => post({ type: 'pdf.showProposed', document }),
+      })),
+      {
+        name: 'source-lines',
+        label: linesShown.has(revisionId) ? 'Hide the source lines' : 'Show the source lines',
+        run: () => {
+          if (!linesShown.delete(revisionId)) linesShown.add(revisionId);
+          render();
+        },
       },
     ];
   }
@@ -1451,7 +1508,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         revisionId: place.revisionId,
         ...(calm ? { inFront: true } : {}),
       });
-    return drawAlsoChanges(otherPlaces(revisionId), goTo, brief);
+    return drawAlsoChanges(otherPlaces(revisionId), goTo, brief, snapshot?.me);
   }
 
   /** Reject a suggestion and those it goes together with. */
@@ -1575,7 +1632,52 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         }
       },
     };
-    return [...decide, ...(rev.editableText !== undefined ? [edit] : []), ...placeActions(rev)];
+    return [
+      ...decide,
+      ...noteActions(rev),
+      ...(rev.editableText !== undefined ? [edit] : []),
+      ...placeActions(rev),
+    ];
+  }
+
+  /** What a change of the person's own is for, said on it; not while the agent is checking it. */
+  function noteActions(rev: SidebarRevisionItem): CardAction[] {
+    const by = rev.suggestedBy;
+    const isOwn = by !== undefined && !by.agent && by.name === snapshot?.me;
+    if (!isOwn || rev.status !== 'pending' || rev.check?.state === 'sent') return [];
+    return [
+      {
+        name: 'note',
+        label: rev.note === undefined ? 'Add a note' : 'Edit note',
+        title: 'Say what this change is for, to a co-author or the agent',
+        run: () =>
+          startEditor({
+            mode: 'about',
+            card: `revision:${rev.revisionId}`,
+            commentId: '',
+            pdfNote: false,
+          }),
+      },
+    ];
+  }
+
+  /**
+   * A suggestion's change in VS Code's list: its lines as the file has them, in the colours of
+   * whoever wrote it; one that several people changed, word by word, by whose each is (KF D132).
+   */
+  function drawDiff(rev: SidebarRevisionItem): HTMLElement[] {
+    if (rev.changes?.some((change) => change.writers?.struck)) {
+      return rev.changes.map((change) => {
+        const words = document.createElement('div');
+        words.className = 'ptx-sb-change';
+        words.title = change.relPath;
+        drawChange(words, change, undefined, snapshot?.me);
+        return words;
+      });
+    }
+    if (rev.format) return [drawFormatChange(rev.format, rev, linesShown.has(rev.revisionId))];
+    if (!rev.diffPreview) return [];
+    return [drawSourceLines(rev.diffPreview, rev.changes?.[0]?.writers?.by)];
   }
 
   /**
@@ -1588,7 +1690,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
     rBox.className = `ptx-sb-card${conflicting ? ' conflict' : ''}${activeCard === revKey ? ' active' : ''}`;
     rBox.dataset.revisionId = rev.revisionId;
-    if (rev.relPath) {
+    if (rev.relPath && !rev.format) {
       // Clicking the card (not its controls) shows the suggestion in Document View.
       rBox.title = 'Click to show it in Document View';
       rBox.addEventListener('click', (ev) => {
@@ -1612,12 +1714,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (rev.formerly) rId.title = `Was ${rev.formerly}`;
     const rPill = document.createElement('span');
     rPill.className = `ptx-sb-pill${conflicting ? ' warn' : ''}`;
-    rPill.textContent = rev.relPath ?? 'asset';
+    rPill.textContent = rev.format ? 'format' : (rev.relPath ?? 'asset');
     rHead.append(rId, rPill);
 
     const rExp = document.createElement('div');
     rExp.textContent = rev.explanation || 'Pending revision';
-    rBox.append(rHead, rExp);
+    rBox.append(rHead, ...(rev.format ? [] : [rExp]));
 
     if (rev.conflictReasons?.length) {
       const warn = document.createElement('div');
@@ -1645,12 +1747,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         rBox.appendChild(note);
       }
     }
-    if (rev.diffPreview) {
-      const pre = document.createElement('pre');
-      pre.className = 'ptx-sb-diff';
-      pre.textContent = rev.diffPreview;
-      rBox.appendChild(pre);
+    const edited = editedWords(rev.editedBy, snapshot?.me);
+    if (edited) {
+      const by = document.createElement('div');
+      by.className = 'ptx-sb-meta ptx-sb-edited';
+      by.textContent = edited;
+      rBox.appendChild(by);
     }
+    rBox.append(...drawDiff(rev));
     if (rev.status === 'already_applied') {
       const note = document.createElement('div');
       note.className = 'ptx-sb-meta';
@@ -1663,6 +1767,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     rActs.className = 'ptx-sb-actions';
     rActs.append(...revisionActions(rev).map(actionButton));
     rBox.appendChild(rActs);
+    if (openEditor?.card === revKey) rBox.appendChild(renderEditor(openEditor, rev.note));
     if (amendBox?.revisionId === rev.revisionId) rBox.appendChild(amendBox.element);
     return rBox;
   }
@@ -1717,12 +1822,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       reason.textContent = `Reason: ${rev.decisionReason}`;
       card.appendChild(reason);
     }
-    if (rev.diffPreview) {
-      const pre = document.createElement('pre');
-      pre.className = 'ptx-sb-diff';
-      pre.textContent = rev.diffPreview;
-      card.appendChild(pre);
-    }
+    card.append(...drawDiff(rev));
     if (rev.relPath) {
       const actions = document.createElement('div');
       actions.className = 'ptx-sb-actions';
@@ -1892,7 +1992,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (revisionId) {
       const revisions = [...s.pendingBatches.flatMap((b) => b.revisions), ...s.historicalRevisions];
       const rev = revisions.find((r) => r.revisionId === revisionId);
-      if (!rev) return [];
+      if (!rev || rev.format) return [];
       const { relPath, from, to, places = [{ relPath, from, to }] } = rev;
       const also = otherPlaces(revisionId).filter((place) => place.relPath);
       return [
@@ -2104,6 +2204,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       return;
     }
     const s = calm && !todosPage ? reviewList(snapshot) : snapshot;
+    // Another format of the paper is one card: that of the first of its suggestions.
+    const lead = s.pendingBatches
+      .flatMap((b) => b.revisions)
+      .find((r) => ref.kind === 'revision' && r.format?.revisionIds.includes(ref.id));
+    if (lead) ref = { ...ref, id: lead.revisionId };
     let key: CardKey;
     if (ref.pdfNote) {
       if (!s.pdfNotes?.notes.some((n) => n.commentId === ref.id)) return;

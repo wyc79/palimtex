@@ -498,6 +498,45 @@
         },
       );
 
+      scenario(
+        'KF-D131 v10: words two changes are on have one even tint, not one over the other',
+        async () => {
+          await load({
+            comments: [],
+            revisions: [
+              mkRevision('REV-001', 'the slowest station', 'one station'),
+              mkRevision('REV-002', 'slowest station. It', 'last station. This'),
+            ],
+          });
+          for (const mode of ['suggesting', 'editing']) {
+            await send({ type: 'mode.set', mode });
+            await wait(100);
+            const marks = [...editor.querySelectorAll('.palimtex-rev-ins, .palimtex-rev-del')];
+            const at = (id) => marks.filter((mark) => mark.dataset.revisionId === id);
+            check(
+              at('REV-001').length > 0 && at('REV-002').length > 0,
+              `${mode}: one is not drawn`,
+            );
+            const tints = (mark) => {
+              let count = 0;
+              for (let el = mark; el && el !== editor; el = el.parentElement) {
+                const { backgroundColor } = getComputedStyle(el);
+                if (
+                  /palimtex-rev-(ins|del)/.test(el.className) &&
+                  !/, 0\)$/.test(backgroundColor)
+                ) {
+                  count += 1;
+                }
+              }
+              return count;
+            };
+            const most = Math.max(...marks.map(tints));
+            check(most === 1, `${mode}: ${most} tints over each other`);
+          }
+          await load();
+        },
+      );
+
       await finish();
     </script>
   </body>

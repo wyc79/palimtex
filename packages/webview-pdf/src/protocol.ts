@@ -1,5 +1,5 @@
 import type { AnchorStatus, PdfRect } from '@palimtex/core';
-import type { LitPlace } from '@palimtex/webview-doc';
+import type { ChangeWriters, LitPlace } from '@palimtex/webview-doc';
 import type { PdfCommentDraft } from './drafts.js';
 
 export type PdfMode = 'canonical' | 'proposed' | 'redline';
@@ -39,6 +39,7 @@ export interface PdfOverlayPin {
   suggestedTodoType?: string;
   /** A suggestion's mark: what it changes and the comments it answers (KF D22). */
   change?: PdfChangeMark;
+
   /** Resolved or settled: no mark, only its place, lit while its card is open (KF D127). */
   unmarked?: true;
 }
@@ -365,6 +366,8 @@ export interface PdfChangeMark {
   answers?: Array<{ commentId: string; author?: string; body: string }>;
   /** Pages of the Original PDF the changed text is on, when its SyncTeX says. */
   originalPages?: number[];
+  /** Whose its words are: of one writer, or part by part (KF D132). */
+  writers?: ChangeWriters;
   /** Accept and Reject on it are for other suggestions too, which its card in Review lists. */
   alsoOthers?: true;
 }

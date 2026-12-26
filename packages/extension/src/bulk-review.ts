@@ -15,6 +15,7 @@ import {
   rejectRevision,
   resolveComment,
 } from '@palimtex/core';
+import { decidedTogether } from './sidebar/model.js';
 
 /** One-click review actions over the comments or suggestions a view is showing. */
 export type BulkReviewAction =
@@ -141,8 +142,14 @@ export async function runBulkReview(
   if (listed.length === 0) return 0;
   const batchIds = new Set(listed.map((id) => state.revisions.get(id)!.batchId));
   const listedSet = new Set(listed);
+  // What is decided together with one of them is on its card, whichever batch it is of.
+  const together = decidedTogether(state);
+  const withListed = new Set(listed.flatMap((id) => together.get(id) ?? []));
   const extra = [...state.revisions.values()].filter(
-    (rev) => batchIds.has(rev.batchId) && isActiveRevision(rev) && !listedSet.has(rev.revisionId),
+    (rev) =>
+      (batchIds.has(rev.batchId) || withListed.has(rev.revisionId)) &&
+      isActiveRevision(rev) &&
+      !listedSet.has(rev.revisionId),
   );
   const targets = [...listed, ...extra.map((rev) => rev.revisionId)];
   const ok = await confirm(

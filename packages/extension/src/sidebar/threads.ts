@@ -12,6 +12,7 @@ import {
   isTodoComment,
   suggestedTodoTypeOf,
 } from '@palimtex/core';
+import { changesOf } from './writers.js';
 import type {
   SidebarAgentSaid,
   SidebarChangeSummary,
@@ -103,7 +104,7 @@ function sentSummary(requestId: string, comment: boolean, replies: number): stri
 export function sidebarThread(
   comment: Comment,
   entries: readonly ThreadEntry[],
-  state: Pick<ProjectedState, 'revisions'>,
+  state: Pick<ProjectedState, 'revisions' | 'batches'>,
 ): SidebarThreadEntry[] {
   const shown: SidebarThreadEntry[] = [];
   let lastAccepted: SidebarThreadEntry | undefined;
@@ -148,7 +149,9 @@ export function sidebarThread(
       const revision = state.revisions.get(entry.revisionId);
       item.revisionId = entry.revisionId;
       item.revisionStatus = revision?.status ?? entry.status;
-      item.changes = entry.changes;
+      item.changes = revision
+        ? changesOf(revision, state.batches.get(revision.batchId))
+        : entry.changes;
       if (isProposedRevision(revision)) item.canDecide = true;
     } else if (entry.kind === 'decided') {
       item.revisionId = entry.revisionId;

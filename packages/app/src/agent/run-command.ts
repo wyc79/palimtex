@@ -19,6 +19,7 @@ import {
   fromProjectRel,
   isContained,
   notToBeConverted,
+  ownSuggestionsOn,
   plural,
   proposeRevisions,
   readCurrentState,
@@ -28,7 +29,6 @@ import {
   stageAsset,
   supersedeRevisions,
   toPosix,
-  validateProposalInputs,
   type ProposeRevisionsInput,
   type Revision,
 } from '@palimtex/core';
@@ -552,18 +552,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     files: readonly string[],
   ): { id: string; files: string[] }[] {
     const state = readCurrentState(root);
-    const { conflicts } = validateProposalInputs(
-      root,
-      { kind: 'agent', name: AGENT_NAME },
-      proposal,
-    );
-    const overlapping = new Set(conflicts.flatMap(({ revisionIds }) => revisionIds));
+    const ops = proposal.revisions.flatMap((revision) => revision.sourceOps ?? []);
+    const overlapping = new Set(ownSuggestionsOn(root, state, AGENT_NAME, ops));
     return [...state.revisions.values()]
       .filter(
         (revision) =>
-          revision.status === 'pending' &&
-          state.batches.get(revision.batchId)?.provenance.author === AGENT_NAME &&
-          (overlapping.has(revision.revisionId) ||
+          overlapping.has(revision.revisionId) ||
+          (revision.status === 'pending' &&
+            state.batches.get(revision.batchId)?.provenance.author === AGENT_NAME &&
             revision.assetOps.some((op) => files.includes(toPosix(op.targetRelPath)))),
       )
       .map((revision) => ({ id: revision.revisionId, files: filesOf(revision) }));

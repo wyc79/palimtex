@@ -317,6 +317,7 @@ import {
 } from '../src/settings/panel.js';
 import { openTidiedPage } from '../src/settings/tidied-page.js';
 import { describeKept } from '../src/archive-settings.js';
+import { keepColors } from '../src/change-colors.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -848,6 +849,45 @@ describe('PalimTeX Settings page', () => {
     expect(state().notesFolder).toBe('writing/ideas');
     await send({ type: 'settings.notesFolder', folder: '' });
     expect(state().notesFolder).toBe('');
+  });
+
+  it('KF-D132 v23: Colours are the person’s, for every paper: open views take them at once, the usual ones are not kept', async () => {
+    const dir = project();
+    const config = fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8');
+    const { state, send, panel } = await open(dir);
+    expect(state().colors).toEqual({});
+    await send({ type: 'settings.colors', colors: { agentAdded: '#7A00FF', todo: 'purple' } });
+    expect(ui.updates).toEqual([{ key: 'colors', value: { agentAdded: '#7a00ff' }, target: 1 }]);
+    expect(state().colors).toEqual({ agentAdded: '#7a00ff' });
+    // An open view is told, and a page that was closed is not.
+    const page = () => {
+      const posted: unknown[] = [];
+      let closed = () => {};
+      const webview = { postMessage: async (message: unknown) => posted.push(message) > 0 };
+      const onDidDispose = (listener: () => void) => ((closed = listener), { dispose() {} });
+      keepColors({ webview, onDidDispose } as never);
+      return { posted, close: () => closed() };
+    };
+    const [view, gone] = [page(), page()];
+    gone.close();
+    for (const changed of ui.configChanged)
+      changed({
+        affectsConfiguration: (key: string) => key.startsWith('palimtex.colors'),
+      } as never);
+    expect([view.posted, gone.posted]).toEqual([
+      [{ type: 'colors.set', colors: { agentAdded: '#7a00ff' } }],
+      [],
+    ]);
+    // A page opened later has them from the start.
+    panel.close();
+    await open(dir);
+    expect(ui.panels.at(-1)!.html()).toContain(
+      '<html lang="en" style="--ptx-agent-added: #7a00ff">',
+    );
+    // The usual colour again: nothing is kept.
+    await send({ type: 'settings.colors', colors: { agentAdded: '#00A3D9' } });
+    expect(ui.updates.at(-1)).toEqual({ key: 'colors', value: undefined, target: 1 });
+    expect(fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8')).toBe(config);
   });
 
   it('KF-D128 v7: in VS Code the section has Claude Code’s chats and not the app’s agent; an unknown place is refused', async () => {

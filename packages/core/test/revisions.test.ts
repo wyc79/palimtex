@@ -31,6 +31,7 @@ import {
   isProposedRevision,
   isSettledRevision,
   makeOp,
+  noteRevision,
   placeProposalOp,
   proposeRevisions,
   readCurrentState,
@@ -291,7 +292,9 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
         { commentIds: [c1.commentId], sourceOps: [opA], explanation: 'A', groupId: 'grp-1' },
       ],
     });
-    const b2 = proposeRevisions(dir, agent, {
+    // One agent's second one is refused (KF D131); another's waits beside it.
+    const other = { kind: 'agent' as const, name: 'other-agent' };
+    const b2 = proposeRevisions(dir, other, {
       revisions: [
         {
           commentIds: [c2.commentId],
@@ -894,20 +897,24 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
       ],
     });
     const eventsBefore = readEvents(dir).events.length;
-    const preview = validateProposalInputs(dir, agent, {
-      revisions: [
-        {
-          sourceOps: [
-            placeProposalOp(intro, {
-              relPath: introRel,
-              expectedOriginal: 'reconciling direct',
-              replacement: 'joining\u00a0direct',
-            }),
-          ],
-          explanation: 'Overlaps the pending one',
-        },
-      ],
-    });
+    const preview = validateProposalInputs(
+      dir,
+      { ...agent, name: 'another agent' },
+      {
+        revisions: [
+          {
+            sourceOps: [
+              placeProposalOp(intro, {
+                relPath: introRel,
+                expectedOriginal: 'reconciling direct',
+                replacement: 'joining\u00a0direct',
+              }),
+            ],
+            explanation: 'Overlaps the pending one',
+          },
+        ],
+      },
+    );
     expect(readEvents(dir).events.length).toBe(eventsBefore);
     expect(preview).toMatchObject({
       ok: true,
@@ -1082,6 +1089,7 @@ describe('D25: a suggestion whose change is already in the file is already_appli
   function suggest(
     dir: string,
     ops: Array<{ after: string; insert: string } | { find: string; by: string }>,
+    who = agent,
   ) {
     const text = intro(dir);
     const sourceOps = ops.map((op) => {
@@ -1092,7 +1100,7 @@ describe('D25: a suggestion whose change is already in the file is already_appli
       const at = text.indexOf(op.find);
       return makeOp(text, introRel, at, at + op.find.length, op.by, 'replace');
     });
-    return proposeRevisions(dir, agent, {
+    return proposeRevisions(dir, who, {
       batchName: 'Suggestion',
       revisions: [{ sourceOps, explanation: 'x' }],
     }).revisions[0]!.revisionId;
@@ -1248,8 +1256,98 @@ describe('D25: a suggestion whose change is already in the file is already_appli
   it('v6: the same passage accepted from another suggestion makes this one already applied', () => {
     const dir = copyBasicPaper();
     const first = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
-    const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
+    const other = { ...agent, name: 'another agent' };
+    const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }], other);
     acceptRevisions(dir, person, [first]);
     expect(statusOf(dir, second).status).toBe('already_applied');
+  });
+});
+
+describe('a note on a change of one’s own (0.2 plan)', () => {
+  const ana = { kind: 'human' as const, name: 'ana' };
+  const bo = { kind: 'human' as const, name: 'bo' };
+  const claude = { kind: 'agent' as const, name: 'claude' };
+  const REL = 'sections/introduction.tex';
+
+  function change(root: string, actor: typeof ana | typeof claude, by: string): string {
+    const text = fs.readFileSync(path.join(root, REL), 'utf8');
+    const [word] = /[A-Z]\w{5,}/.exec(text)!;
+    const at = text.indexOf(word);
+    const { revisions } = proposeRevisions(root, actor, {
+      batchName: 'Typed',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, REL, at, at + word.length, by, 'replace')],
+          explanation: `Suggested replace in ${REL}`,
+        },
+      ],
+    });
+    return revisions[0]!.revisionId;
+  }
+  const open = (root: string) =>
+    [...readCurrentState(root).revisions.values()].filter(isActiveRevision);
+
+  it('is kept as its explanation, in the person’s words, also when the change is edited and accepted', () => {
+    const root = copyBasicPaper();
+    const id = change(root, ana, 'Typed');
+    const noted = noteRevision(root, ana, id, '  Bo asked for the shorter word.  ');
+    expect(open(root).map((rev) => rev.revisionId)).toEqual([noted.revisionId]);
+    expect(noted).toMatchObject({
+      explanation: 'Bo asked for the shorter word.',
+      noteBy: { kind: 'human', name: 'ana' },
+      sourceOps: [{ replacement: 'Typed' }],
+    });
+    // Typed on in Document View: the note stays, not what the view says for itself.
+    const [op] = noted.sourceOps;
+    const { revisions } = supersedeRevisions(
+      root,
+      ana,
+      [noted.revisionId],
+      {
+        batchName: 'Typing',
+        revisions: [
+          { sourceOps: [{ ...op!, replacement: 'Typed on' }], explanation: 'Suggested replace' },
+        ],
+      },
+      'Updated in Suggesting mode',
+    );
+    expect(revisions[0]).toMatchObject({
+      explanation: 'Bo asked for the shorter word.',
+      noteBy: ana,
+    });
+    acceptRevisions(root, ana, [revisions[0]!.revisionId]);
+    expect(readCurrentState(root).revisions.get(revisions[0]!.revisionId)).toMatchObject({
+      status: 'accepted',
+      explanation: 'Bo asked for the shorter word.',
+      noteBy: ana,
+    });
+  });
+
+  it('an empty one takes the note away', () => {
+    const root = copyBasicPaper();
+    const noted = noteRevision(root, ana, change(root, ana, 'Typed'), 'For Bo.');
+    const bare = noteRevision(root, ana, noted.revisionId, ' ');
+    expect(bare).toMatchObject({ explanation: `Suggested change in ${REL}` });
+    expect(bare).not.toHaveProperty('noteBy');
+  });
+
+  it('goes only on a change of one’s own that still waits', () => {
+    const root = copyBasicPaper();
+    const refusal = (actor: typeof ana | typeof claude, id: string) => {
+      try {
+        noteRevision(root, actor, id, 'Mine.');
+        return 'none';
+      } catch (err) {
+        return (err as ReviewError).code;
+      }
+    };
+    const own = change(root, ana, 'Typed');
+    const agents = change(root, claude, 'Written');
+    expect(refusal(bo, own)).toBe('NOT_YOUR_SUGGESTION');
+    expect(refusal(ana, agents)).toBe('NOT_YOUR_SUGGESTION');
+    expect(refusal(claude, agents)).toBe('NOT_YOUR_SUGGESTION');
+    expect(refusal(ana, 'REV-099')).toBe('REVISION_NOT_FOUND');
+    rejectRevision(root, ana, own);
+    expect(refusal(ana, own)).toBe('INVALID_REVISION_STATE');
   });
 });
