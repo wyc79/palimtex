@@ -146,7 +146,6 @@ import {
   keptTextDiff,
   listKeptTexts,
   putKeptTextBack,
-  readKeptText,
   readEvents,
   recoverIncompleteTransaction,
   recoverRenderFolderMove,
@@ -173,6 +172,7 @@ import {
   listTextVersions,
   recordDailyTextVersions,
   findTextVersion,
+  findKeptText,
   openHeld,
   emptyHeld,
   listHeld,
@@ -2887,7 +2887,7 @@ export function createProgram(): Command {
     .action((id: string, opts: { diff: boolean }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const kept = readKeptText(root, id);
+        const kept = findKeptText(root, { kind: 'system', name: 'palimtex' }, id);
         const { bytes, ...listed } = kept;
         if (!opts.diff) return { ...asListed(listed), text: decodePaperText(bytes).text };
         const diff = keptTextDiff(root, kept);

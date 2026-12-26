@@ -15,6 +15,7 @@ import {
   checkpointFromBuild,
   consolidateNestedPalimtex,
   createComment,
+  deleteCheckpoint,
   ensureProjectIdentity,
   formatBytes,
   setPdfBuildPinned,
@@ -22,8 +23,10 @@ import {
   getPdfArchiveStats,
   getSourceSnapshot,
   initProject,
+  keepFileText,
   listCheckpoints,
   listDailyTextVersions,
+  listKeptTexts,
   listPdfBuilds,
   listProjectRoots,
   makeOp,
@@ -1337,6 +1340,30 @@ describe('what cleanups removed and is not deleted yet', () => {
     expect(state().notice).toBe(
       'There is nothing to put back: no cleanup removed anything lately.',
     );
+  });
+
+  it('a kept text a person deleted is listed there as that, and back among the kept ones', async () => {
+    const dir = project();
+    const { checkpointId } = (await keepFileText(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        file: path.join(dir, 'src/sections/introduction.tex'),
+        data: Buffer.from('Typed here.\n'),
+        name: 'introduction.tex as typed here, not saved, 2026-11-20 09:05',
+      },
+    ))!;
+    deleteCheckpoint(dir, { kind: 'human', name: 'reviewer' }, checkpointId);
+    const { state, send } = await open(dir);
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    ui.pickAnswers.push((all) => all);
+    await send({ type: 'settings.putBack' });
+    expect(ui.picks.at(-1)!.map(({ label, description }) => `${label}: ${description}`)).toEqual([
+      'introduction.tex as typed here, not saved, 2026-11-20 09:05: Kept text of one file',
+    ]);
+    expect(state().notice).toBe('Put back: 1 kept text, listed with the earlier versions again.');
+    expect(listKeptTexts(dir)).toMatchObject([{ file: 'src/sections/introduction.tex' }]);
   });
 
   it('Empty Now asks, saying what goes and since when; then says what is free', async () => {

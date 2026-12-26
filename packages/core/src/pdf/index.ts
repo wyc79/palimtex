@@ -34,6 +34,7 @@ export {
 } from './archive.js';
 export {
   findTextVersion,
+  findKeptText,
   openHeld,
   type BroughtBack,
   type HeldTally,

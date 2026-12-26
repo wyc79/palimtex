@@ -32,7 +32,9 @@ import {
 import { assertLettersKept } from '../revisions/letters.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
-import { type SourceOp, transformOp, validateOp } from '../source/ops.js';
+import type { TextStep } from '../anchors/index.js';
+import { textChanges } from '../source/edit-history.js';
+import { type SourceOp, makeOp, transformOp, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -371,7 +373,8 @@ function computePatchedSources(
 }
 
 /**
- * After an accept, carry every other active revision on the changed files to its place in the
+ * After an accept, or once a kept text was put back in a file (nothing `accepted`), carry every
+ * other active revision on the changed files to its place in the
  * new text, so suggestions can be accepted one at a time. One whose change the accept already
  * made (the same passage) becomes `already_applied`; one whose text (or insertion point) the
  * accepted change touched becomes conflicting.
@@ -380,10 +383,11 @@ function carryOtherRevisions(
   root: string,
   state: ProjectedState,
   accepted: Revision[],
-  stepsByFile: Map<string, PatchStep[]>,
+  stepsByFile: ReadonlyMap<string, readonly TextStep[]>,
   patchedByFile: Map<string, string>,
 ): EventDraft[] {
   const acceptedIds = new Set(accepted.map((r) => r.revisionId));
+  const isAccept = accepted.length > 0;
   const textOf = (relPath: string): string | undefined => {
     const rel = toPosix(relPath);
     if (patchedByFile.has(rel)) return patchedByFile.get(rel);
@@ -419,7 +423,7 @@ function carryOtherRevisions(
     }
     // Written on the text after one accepted just now: only what came after that text moves it.
     const isAfter = rev.dependsOnRevisionIds.some((id) => acceptedIds.has(id));
-    const stepsSince = (op: SourceOp): readonly PatchStep[] => {
+    const stepsSince = (op: SourceOp): readonly TextStep[] => {
       const steps = stepsByFile.get(toPosix(op.relPath)) ?? [];
       const on = steps
         .map((step) => isAfter && validateOp(step.textAfter, op).ok)
@@ -435,7 +439,10 @@ function carryOtherRevisions(
         current = current && transformOp(current, step.ops, step.textAfter);
       }
       if (!current) {
-        reason = `A suggestion accepted just now (${acceptedOn(rel)}) changed the same text in ${rel}.`;
+        const what = isAccept
+          ? `suggestion accepted just now (${acceptedOn(rel)})`
+          : 'kept text put back just now';
+        reason = `A ${what} changed the same text in ${rel}.`;
         break;
       }
       carried.push(current);
@@ -457,7 +464,12 @@ function carryOtherRevisions(
       }
     }
     if (reason) {
-      drafts.push({ type: 'revision.conflicted', payload: { revisionId: rev.revisionId, reason } });
+      const payload = {
+        revisionId: rev.revisionId,
+        reason,
+        ...(isAccept ? {} : { onlyInItsPlace: true }),
+      };
+      drafts.push({ type: 'revision.conflicted', payload });
     }
   }
   return drafts;
@@ -837,6 +849,28 @@ function planAcceptance(root: string, actor: EventActor, revisionIds: string[]):
  * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
  * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
  */
+/**
+ * What waits on a file, carried through a kept text put back in it: suggestions as an accept
+ * carries them, and open comments with their words.
+ */
+export function carryThroughPutBack(
+  root: string,
+  state: ProjectedState,
+  relPath: string,
+  before: string,
+  after: string,
+): EventDraft[] {
+  const ops = textChanges(before, after).map(({ from, removed, inserted }) => {
+    const kind = !removed ? 'insert' : inserted ? 'replace' : 'delete';
+    return makeOp(before, relPath, from, from + removed.length, inserted, kind);
+  });
+  const steps = new Map([[relPath, [{ ops, textAfter: after }]]]);
+  return [
+    ...carryOtherRevisions(root, state, [], steps, new Map([[relPath, after]])),
+    ...carryCommentsThrough(state, steps, new Map([[relPath, before]])),
+  ];
+}
+
 function acceptHoldingLocks(
   root: string,
   actor: EventActor,

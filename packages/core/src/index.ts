@@ -825,6 +825,7 @@ export {
   describeOtherHistory,
   describeStopped,
   findTextVersion,
+  findKeptText,
   openHeld,
   type BroughtBack,
   type HeldTally,

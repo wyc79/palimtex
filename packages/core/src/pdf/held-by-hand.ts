@@ -51,6 +51,8 @@ export interface HeldItem {
   day: string;
   buildType?: PdfBuildType;
   snapshotId: string;
+  /** A text kept of one file, not a version of the paper: what it was called, and that file. */
+  keptText?: { name: string; file: string };
   why: HeldWhy;
   removedAt: string;
   removedBy?: string;
@@ -117,15 +119,23 @@ export function listHeld(root: string): HeldItem[] {
 
   const others = [...versionsHeld(held).keys()].filter((id) => !told.has(id) && isAway(id));
   const manifests = runFileSteps(heldManifests(versionsHeld(held), others));
+  const keptTexts = new Map<string, { rootTex: string; name: string; file: string }>();
+  for (const { name, keptFile: file, documents } of state.checkpoints.values()) {
+    if (!file) continue;
+    for (const { rootTex, snapshotId } of documents)
+      keptTexts.set(snapshotId, { rootTex, name, file });
+  }
   const texts = others.map((snapshotId): HeldItem => {
     const manifest = manifests.get(snapshotId);
-    const rootTex = manifest && documentOfVersion(absRoot, state, manifest);
+    const kept = keptTexts.get(snapshotId);
+    const rootTex = kept?.rootTex ?? (manifest && documentOfVersion(absRoot, state, manifest));
     return {
       what: 'text',
       id: snapshotId,
       ...(rootTex ? { rootTex } : {}),
       day: manifest?.day?.date ?? localDateKey(new Date(manifest?.createdAt ?? 0)),
       snapshotId,
+      ...(kept ? { keptText: { name: kept.name, file: kept.file } } : {}),
       ...from(versionPath(snapshotId)),
     };
   });
@@ -233,16 +243,21 @@ function pin(root: string, actor: EventActor, buildId: string): void {
   if (build && !build.pinned) setPdfBuildPinned(root, actor, buildId, true);
 }
 
+/** A text kept of one file is one again, under its own name. */
 function keepAsCheckpoint(
   root: string,
   actor: EventActor,
-  { day, snapshotId }: HeldItem,
+  { day, snapshotId, keptText }: HeldItem,
   rootTex: string,
 ): void {
   for (let nth = 1; ; nth += 1) {
-    const name = `Text of ${day}, put back${nth > 1 ? ` (${nth})` : ''}`;
+    const name = `${keptText?.name ?? `Text of ${day}, put back`}${nth > 1 ? ` (${nth})` : ''}`;
     try {
-      createCheckpoint(root, actor, { name, documents: [{ rootTex, snapshotId }] });
+      createCheckpoint(root, actor, {
+        name,
+        documents: [{ rootTex, snapshotId }],
+        ...(keptText ? { keptFile: keptText.file } : {}),
+      });
       return;
     } catch (error) {
       const isTaken = error instanceof CheckpointError && error.code === 'CHECKPOINT_NAME_TAKEN';

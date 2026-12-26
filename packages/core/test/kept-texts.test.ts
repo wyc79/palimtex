@@ -8,23 +8,34 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  acceptRevisions,
   addCheckpoint,
+  checkRevisionsAgainstDisk,
+  cleanupPdfArchive,
+  createComment,
   deleteCheckpoint,
+  findKeptText,
   initProject,
   keepFileText,
   keptTextName,
   listCheckpoints,
+  listHeld,
   listKeptTexts,
   makeOp,
   proposeRevisions,
+  putBackHeld,
   putKeptTextBack,
   readCurrentState,
   readEvents,
   readKeptText,
+  rejectRevision,
   renameCheckpoint,
+  reviewSettings,
   setProjectRoots,
+  updatePdfArchiveSettings,
   updateReviewSettings,
   type EventActor,
+  type KeptText,
   type KeptTextFrom,
 } from '@palimtex/core';
 
@@ -341,5 +352,178 @@ describe('a kept text is put back', () => {
     await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, 'All other words.\n'));
     const { status } = readCurrentState(dir).revisions.get(revisions[0]!.revisionId)!;
     expect(status).toBe('conflicting');
+  });
+
+  describe('what waits on the file goes along, never to other words', () => {
+    const SAME = 'The kettle was warm before noon.';
+    const LINES = ['One.', SAME, 'Two.', SAME, 'Three.', ''];
+    const FIRST_GONE = LINES.filter((_, i) => i !== 1).join('\n');
+    const SECOND_GONE = LINES.filter((_, i) => i !== 3).join('\n');
+    const TEXT = LINES.join('\n');
+
+    /** A suggestion on words, and a comment, in the second of two equal sentences. */
+    async function onTheSecond(kept: string, words = 'warm') {
+      const dir = paper();
+      fs.writeFileSync(path.join(dir, INTRO), TEXT);
+      const from = TEXT.lastIndexOf(words);
+      const op = makeOp(TEXT, INTRO, from, from + words.length, 'hot', 'replace');
+      const { revisions } = proposeRevisions(dir, ON_REQUEST, {
+        revisions: [{ sourceOps: [op], explanation: 'Plainer.' }],
+      });
+      const { commentId } = createComment(dir, PERSON, {
+        body: 'Was it?',
+        anchor: { relPath: INTRO, from: TEXT.lastIndexOf(SAME), to: TEXT.lastIndexOf(SAME) + 32 },
+      });
+      const { replaced } = await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, kept));
+      const now = () => {
+        const state = readCurrentState(dir);
+        const { status, sourceOps } = state.revisions.get(revisions[0]!.revisionId)!;
+        const { current } = state.comments.get(commentId)!.anchor;
+        return {
+          status,
+          at: sourceOps[0]!.from,
+          comment: current.status === 'orphaned' ? 'gone' : current.from,
+        };
+      };
+      return { dir, now, undo: () => putKeptTextBack(dir, PERSON, replaced.id) };
+    }
+    const there = {
+      status: 'pending',
+      at: TEXT.lastIndexOf('warm'),
+      comment: TEXT.lastIndexOf(SAME),
+    };
+
+    it.each(['warm', SAME])(
+      'its own sentence is gone: marked so though the other is there, and back once that text is (%s)',
+      async (words) => {
+        const { dir, now, undo } = await onTheSecond(SECOND_GONE, words);
+        const isMarked = () => expect(now().status).toBe('conflicting');
+        isMarked();
+        // Nor does the look at the file after the next save put it on the other one.
+        checkRevisionsAgainstDisk(dir, { actor: SYSTEM });
+        isMarked();
+        await undo();
+        expect(textOf(dir, INTRO)).toBe(TEXT);
+        expect(now()).toMatchObject({ status: 'pending', at: TEXT.lastIndexOf(words) });
+      },
+    );
+
+    it('the other one is gone: it follows its own', async () => {
+      const { now, undo } = await onTheSecond(FIRST_GONE);
+      expect(now()).toEqual({
+        status: 'pending',
+        at: FIRST_GONE.indexOf('warm'),
+        comment: FIRST_GONE.indexOf(SAME),
+      });
+      await undo();
+      expect(now()).toEqual(there);
+    });
+  });
+
+  it('by an agent under the same rule as an accept and a reject, whatever the settings say', async () => {
+    const answers = async (settings: object) => {
+      const dir = paper();
+      const text = textOf(dir, INTRO);
+      const ids = [0, 1].map((at) => {
+        const op = makeOp(text, INTRO, at, at, 'A', 'insert');
+        const suggester: EventActor = { kind: 'agent', name: `helper-${at}` };
+        return proposeRevisions(dir, suggester, {
+          revisions: [{ sourceOps: [op], explanation: 'A' }],
+        }).revisions[0]!.revisionId;
+      });
+      const kept = await keep(dir, INTRO, 'Theirs.\n');
+      const file = path.join(dir, 'palimtex/config.json');
+      const config = JSON.parse(fs.readFileSync(file, 'utf8')) as object;
+      fs.writeFileSync(file, JSON.stringify({ ...config, ...settings }));
+      const answer = async (act: () => unknown) => {
+        try {
+          await act();
+          return 'done';
+        } catch (error) {
+          return (error as { code: string }).code;
+        }
+      };
+      return [
+        await answer(() => acceptRevisions(dir, ON_REQUEST, [ids[0]!])),
+        await answer(() => rejectRevision(dir, ON_REQUEST, ids[1]!)),
+        await answer(() => putKeptTextBack(dir, ON_REQUEST, kept)),
+        reviewSettings(dir).delegatedDecisions,
+      ];
+    };
+    const allowed = { delegatedDecisions: 'allowed' };
+    const spelling = { language: 'en', grammar: 'off' };
+    const [OFF, UNKNOWN] = ['DELEGATED_DECISIONS_OFF', 'DELEGATED_DECISIONS_UNKNOWN'];
+    for (const [settings, said, forAll] of [
+      [{}, 'done', 'allowed'],
+      [{ review: allowed, spelling }, 'done', 'allowed'],
+      [{ spelling }, UNKNOWN, 'off'],
+      [{ review: { ...allowed, pictures: 'small' } }, UNKNOWN, 'off'],
+      [{ review: allowed, agentDecision: 'off' }, UNKNOWN, 'off'],
+      [{ review: { delegatedDecisions: 'off' }, spelling }, OFF, 'off'],
+    ] as const) {
+      expect(await answers(settings), JSON.stringify(settings)).toEqual([said, said, said, forAll]);
+    }
+  });
+});
+
+describe('a kept text and what cleanups remove', () => {
+  const later = (days = 0) => new Date(Date.now() + days * 86_400_000 + 7_200_000).toISOString();
+  /** `goesByWhatIsHere`: the person who says that what is missing of the history will not come. */
+  const cleanUp = (dir: string, goesByWhatIsHere?: EventActor) =>
+    cleanupPdfArchive(dir, goesByWhatIsHere ?? SYSTEM, {
+      now: later(),
+      asItIs: goesByWhatIsHere !== undefined,
+    });
+
+  it('no cleanup removes one, and Put Back… lists none', async () => {
+    const dir = paper();
+    const id = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    updatePdfArchiveSettings(dir, {
+      recentBuilds: 1,
+      dailyCanonicalDays: 0,
+      dailyTextVersionDays: 1,
+    });
+    cleanUp(dir);
+    cleanupPdfArchive(dir, SYSTEM, { now: later(400) });
+    expect(listHeld(dir)).toEqual([]);
+    expect(readKeptText(dir, id).bytes.toString()).toBe('Mine.\n');
+  });
+
+  it('one set aside while the history that names it was away is opened and put back all the same', async () => {
+    const dir = paper();
+    createComment(dir, PERSON, { body: 'Hm.', anchor: { relPath: INTRO, from: 0, to: 5 } });
+    const id = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    const events = path.join(dir, 'palimtex/history/events.jsonl');
+    const whole = fs.readFileSync(events, 'utf8');
+    const without = whole.split('\n').filter((line) => !line.includes('"checkpoint.created"'));
+    fs.writeFileSync(events, without.join('\n'));
+    cleanUp(dir, PERSON);
+    expect(listHeld(dir)).toHaveLength(1);
+    fs.writeFileSync(events, whole);
+    expect(() => readKeptText(dir, id)).toThrow(/cannot be read here/);
+    expect(findKeptText(dir, SYSTEM, id).bytes.toString()).toBe('Mine.\n');
+    expect(listHeld(dir)).toEqual([]);
+    await putKeptTextBack(dir, PERSON, id);
+    expect(textOf(dir, INTRO)).toBe('Mine.\n');
+  });
+
+  it('one a person deleted is listed there as what it is, and is a kept text again once put back', async () => {
+    const dir = paper();
+    const id = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    const [{ name }] = listKeptTexts(dir) as [KeptText];
+    deleteCheckpoint(dir, PERSON, id);
+    cleanUp(dir);
+    const [item, ...others] = listHeld(dir);
+    expect(others).toEqual([]);
+    expect(item).toMatchObject({
+      what: 'text',
+      rootTex: 'src/article.tex',
+      keptText: { name, file: INTRO },
+    });
+    putBackHeld(dir, PERSON, { ids: [item!.snapshotId] });
+    expect(listKeptTexts(dir)).toMatchObject([{ name, file: INTRO, from: 'typed' }]);
+    expect(readKeptText(dir, name).bytes.toString()).toBe('Mine.\n');
+    cleanUp(dir);
+    expect(listHeld(dir)).toEqual([]);
   });
 });

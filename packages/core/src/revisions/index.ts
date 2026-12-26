@@ -1303,7 +1303,10 @@ function planDiskCheck(
         payload: { revisionId: rev.revisionId, reason: fit.applied },
       });
       result.alreadyApplied.push({ revisionId: rev.revisionId, reason: fit.applied });
-    } else if (wasConflicting && ('reason' in fit || !rev.conflictsWithFile)) {
+    } else if (
+      wasConflicting &&
+      ('reason' in fit || !rev.conflictsWithFile || (rev.onlyInItsPlace && fit.moved))
+    ) {
       continue;
     } else if ('reason' in fit) {
       drafts.push({

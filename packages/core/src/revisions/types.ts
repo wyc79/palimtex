@@ -193,6 +193,11 @@ export interface Revision {
    * again once its words are back. Absent when accepting another suggestion made it conflict.
    */
   conflictsWithFile?: true;
+  /**
+   * Of those, one whose words went as another text of the whole file was put in: `pending` again
+   * only once they are right where they were, not when the same words stand somewhere else.
+   */
+  onlyInItsPlace?: true;
   /** Why the revision is `already_applied` (e.g. the passage it inserts is already there). */
   appliedReason?: string;
   /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */

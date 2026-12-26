@@ -1289,6 +1289,8 @@ const REDUCERS: Record<string, Reducer> = {
     const isByAccept = rev.status === 'conflicting' && !rev.conflictsWithFile;
     if (event.actor.kind === 'system' && !isByAccept) rev.conflictsWithFile = true;
     else delete rev.conflictsWithFile;
+    if (rev.conflictsWithFile && event.payload.onlyInItsPlace === true) rev.onlyInItsPlace = true;
+    else delete rev.onlyInItsPlace;
     rev.status = 'conflicting';
     rev.conflictReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
@@ -1305,6 +1307,7 @@ const REDUCERS: Record<string, Reducer> = {
     rev.appliedReason = typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
     delete rev.conflictReason;
     delete rev.conflictsWithFile;
+    delete rev.onlyInItsPlace;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },
@@ -1322,6 +1325,7 @@ const REDUCERS: Record<string, Reducer> = {
     delete rev.appliedReason;
     delete rev.conflictReason;
     delete rev.conflictsWithFile;
+    delete rev.onlyInItsPlace;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },

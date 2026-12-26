@@ -8,8 +8,8 @@ import {
   type KeptText,
   type KeptTextFrom,
   decodePaperText,
+  findKeptText,
   localClock,
-  readKeptText,
   toPosix,
 } from '@palimtex/core';
 import type { KeptBeforePutBack, KeptTextDto, KeptTextParams } from '../shared/protocol.js';
@@ -127,7 +127,7 @@ export class KeptTexts {
 
   private find({ document, id }: KeptTextParams) {
     const root = projectRootIn(this.folder, path.join(this.folder, ...document.split('/')));
-    const { bytes, ...kept } = readKeptText(root, id);
+    const { bytes, ...kept } = findKeptText(root, { kind: 'system', name: 'palimtex' }, id);
     const { text, exact } = decodePaperText(bytes);
     const absFile = path.join(root, ...kept.file.split('/'));
     return { kept, absFile, name: path.basename(absFile), raw: text, isWhole: exact };

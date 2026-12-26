@@ -6,21 +6,18 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type EventActor, LockError } from '../events/index.js';
+import { type EventActor, LockError, transact } from '../events/index.js';
+import { findKeptText } from '../pdf/give-back.js';
 import { assertMayDecide, checkRevisionsAgainstDisk } from '../revisions/index.js';
 import { assertWholeFileFits } from '../revisions/letters.js';
 import { keepFileText } from '../snapshots/checkpoints.js';
-import {
-  type KeptText,
-  keptTextName,
-  listKeptTexts,
-  readKeptText,
-} from '../snapshots/kept-texts.js';
+import { type KeptText, keptTextName, listKeptTexts } from '../snapshots/kept-texts.js';
 import { sha256 } from '../util/hash.js';
 import { NotUtf8Error, decodePaperText, encodePaperText } from '../util/paper-text.js';
 import {
   BUSY,
   TransactionError,
+  carryThroughPutBack,
   changePaperFile,
   checkUnsavedBuffers,
   journalPath,
@@ -35,6 +32,9 @@ export interface KeptTextPutBack {
   /** The text it replaced: put this one back to undo it. */
   replaced: KeptText;
 }
+
+/** Nobody decides that what waits follows its words. */
+const PALIMTEX: EventActor = { kind: 'system', name: 'palimtex' };
 
 const refused = (code: string, why: string) =>
   new TransactionError(code, `${why} Nothing was changed.`);
@@ -107,7 +107,7 @@ export async function putKeptTextBack(
 ): Promise<KeptTextPutBack> {
   const absRoot = path.resolve(root);
   assertMayDecide(absRoot, actor, 'put-back');
-  const { bytes, ...kept } = readKeptText(absRoot, idOrName);
+  const { bytes, ...kept } = findKeptText(absRoot, PALIMTEX, idOrName);
   const { file } = kept;
   assertFree(absRoot, file);
   const { before, after } = plan(absRoot, kept, bytes);
@@ -138,7 +138,10 @@ export async function putKeptTextBack(
     throw error;
   }
   try {
-    checkRevisionsAgainstDisk(absRoot, { relPaths: [file] });
+    // What waits on the file goes along exactly; then what fits now that did not before.
+    const [was, is] = [before, after].map((data) => decodePaperText(data).text) as [string, string];
+    transact(absRoot, PALIMTEX, (state) => carryThroughPutBack(absRoot, state, file, was, is));
+    checkRevisionsAgainstDisk(absRoot, { relPaths: [file], actor: PALIMTEX });
   } catch {
     // The text is back all the same; the next look at the suggestions compares them.
   }
