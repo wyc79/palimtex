@@ -6,6 +6,7 @@ import {
   type ThreadEntry,
   type UnsentAgentItem,
   describeActor,
+  describeUnplaced,
   isClosedComment,
   isDelegatedActor,
   isProposedRevision,
@@ -42,12 +43,14 @@ const DECISION_WORDS = {
 } as const;
 
 /** What one entry says after who did it. */
-function summaryOf(entry: ThreadEntry): string {
+function summaryOf(entry: ThreadEntry, commentId: string): string {
   switch (entry.kind) {
     case 'comment':
       return 'commented';
     case 'reply':
       return 'replied';
+    case 'unplaced':
+      return describeUnplaced(entry, commentId, (id) => id);
     case 'proposed':
       return `proposed ${entry.revisionId} in ${entry.batchId}${entry.batchName ? ` (${entry.batchName})` : ''}`;
     case 'decided':
@@ -80,6 +83,7 @@ function textOf(entry: ThreadEntry): string | undefined {
       return entry.reason;
     case 'answered':
     case 'sent':
+    case 'unplaced':
       return undefined;
   }
 }
@@ -139,7 +143,7 @@ export function sidebarThread(
       who: who(entry.actor),
       name: entry.actor.name,
       byAgent: entry.actor.kind !== 'human',
-      summary: summaryOf(entry),
+      summary: summaryOf(entry, comment.commentId),
       ...(text ? { text } : {}),
     };
     if (entry.kind === 'reply') {

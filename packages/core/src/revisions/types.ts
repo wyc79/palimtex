@@ -16,10 +16,29 @@ export type CommentStatus =
 /** A review comment, a reading highlight, or a to-do (a comment the author has to act on). */
 export type CommentAnnotationKind = 'comment' | 'highlight' | 'todo';
 
+/**
+ * What somebody did to one of several things that had one number in a version before 0.2, where
+ * nothing they wrote says to which (`events/twice.ts`). It is with each of those things, and has
+ * changed none of them.
+ */
+export interface UnplacedEntry {
+  /** The entry's type: `revision.accepted`, `comment.status_changed` … */
+  what: string;
+  actor: EventActor;
+  at: string;
+  /** Every thing it can be about, the likeliest first. */
+  mayBe: string[];
+  /** The new words, or why. */
+  text?: string;
+  status?: CommentStatus;
+}
+
 export interface CommentReply {
   replyId: string;
   actor: EventActor;
   body: string;
+  /** Other comments it may be on instead, as nothing in it says which (`events/twice.ts`). */
+  mayBeOn?: string[];
   /** What the agent that wrote it will do when the person approves, in one sentence (KF D71). */
   ifApproved?: string;
   at: string;
@@ -65,6 +84,7 @@ export interface Comment {
   restores?: Restores;
   conflictsWithCommentIds: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
+  unplaced?: UnplacedEntry[];
   createdAt: string;
   updatedAt: string;
 }
@@ -169,6 +189,7 @@ export interface Revision {
   appliedReason?: string;
   /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */
   restores?: Restores;
+  unplaced?: UnplacedEntry[];
 }
 
 /**

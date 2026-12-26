@@ -7,9 +7,11 @@ import {
   type HistoryMode,
   type PalimtexEvent,
   type PdfBuildRecord,
+  type ProjectedState,
   buildCommentThreads,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
+  describeUnplaced,
   getPdfBuildStatus,
   initProject,
   listPdfBuilds,
@@ -22,9 +24,11 @@ import {
   verifyChain,
 } from '@palimtex/core';
 import { byFile, inOrder } from '../src/events/order.js';
+import { checkHistory } from '../src/events/whole.js';
 import {
   MINUTE,
   START,
+  entryAfter,
   mergeAs01,
   person,
   readAs01,
@@ -287,6 +291,76 @@ describe('a number given twice by 0.1', () => {
     expectWhole(root);
   });
 
+  it('an accept that can be of either of two suggestions is of neither, and both say so', () => {
+    const root = paper();
+    perUser(root, 0, ann).comment('before');
+    const other = branchOf(root);
+    const [one, two] = [root, other].map((branch, index) => {
+      const write = perUser(branch, 1 + index, ann);
+      const id = write.suggestion([write.comment(`on ${index}`)], `change ${index}`);
+      if (index === 1) {
+        perUser(branch, 5, ben).accept(id);
+        perUser(branch, 6, ben).reply('C-ann-002', 'which?');
+        perUser(branch, 7, ben).resolve('C-ann-002');
+      }
+      return id;
+    });
+    expect(two).toBe(one);
+    join(root, other, 'users/human-ann.jsonl');
+    fs.copyFileSync(
+      historyFile(other, 'users/human-ben.jsonl'),
+      historyFile(root, 'users/human-ben.jsonl'),
+    );
+    const { events } = readEvents(root);
+    const state = projectState(events);
+    const [first, second] = [...state.revisions.values()].map(({ revisionId }) => revisionId);
+    for (const { status, unplaced } of state.revisions.values()) {
+      expect(status).toBe('pending');
+      expect(unplaced).toMatchObject([{ what: 'revision.accepted', actor: ben }]);
+      expect([...unplaced![0]!.mayBe].sort()).toEqual([first, second].sort());
+    }
+    const [, on0, on1] = [...state.comments.values()];
+    for (const comment of [on0!, on1!]) {
+      expect(comment.status).toBe('proposed');
+      expect(comment.unplaced).toMatchObject([{ status: 'resolved', actor: ben }]);
+      const thread = buildCommentThreads(events, state).get(comment.commentId)!;
+      const kinds = thread.map((entry) => entry.kind);
+      expect(kinds.filter((kind) => kind === 'unplaced')).toHaveLength(2);
+      expect(kinds[0]).toBe('comment');
+    }
+    // The reply is with the likelier, and says that it may be on the other.
+    expect([on0!, on1!].flatMap(({ replies }) => replies)).toMatchObject([
+      { body: 'which?', mayBeOn: [on0!.commentId] },
+    ]);
+    const say = describeUnplaced(
+      state.revisions.get(first!)!.unplaced![0]!,
+      first!,
+      (id) => `<${id}>`,
+    );
+    expect(say).toBe(
+      `accepted this suggestion or <${second}>. They had the same number, and nothing says which one was meant, so nothing was changed.`,
+    );
+    expectWhole(root);
+  });
+
+  it('eight thousand comments on each side of a join are read', () => {
+    const root = paper();
+    const side = (from: PalimtexEvent | undefined, name: string, hour: number) => {
+      const entries: PalimtexEvent[] = [];
+      for (let n = 1, last = from; n <= 8000; n += 1) {
+        const at = new Date(START + hour * 60 * MINUTE + n * 1000).toISOString();
+        const commentId = `C${String(n).padStart(3, '0')}`;
+        const comment = { commentId, body: `${name} ${n}`, author: ann, status: 'open' };
+        last = entryAfter(last, '', { at, type: 'comment.created', payload: { comment } });
+        entries.push(last);
+      }
+      return entries;
+    };
+    const lines = [...side(undefined, 'one', 0), ...side(undefined, 'two', 10)];
+    fs.writeFileSync(historyFile(root), lines.map((e) => `${JSON.stringify(e)}\n`).join(''));
+    expect(readCurrentState(root).comments.size).toBe(16_000);
+  });
+
   it('in a file whose lines somebody put in another order: every reply is under its comment', () => {
     const root = paper();
     shared(root, 0, ann).comment('before');
@@ -324,11 +398,19 @@ describe('a number given twice by 0.1', () => {
     expectWhole(root);
   });
 
-  it('a copy of a history file that cannot be read keeps nobody from the paper', () => {
+  it('a copy of a history file that cannot be read, or is cut short, keeps nobody from the paper', () => {
     const root = paper();
     shared(root, 0, ann).comment('here');
-    fs.writeFileSync(historyFile(root, 'events (1).jsonl'), 'nothing of ours\n');
+    const copy = historyFile(root, 'events (1).jsonl');
+    fs.writeFileSync(copy, 'nothing of ours\n');
     expect(bodies(readEvents(root).events)).toEqual(['here']);
+    // Its end would be missing for ever, as nobody writes it on: a cleanup goes by it, no more.
+    fs.writeFileSync(copy, `${fs.readFileSync(historyFile(root), 'utf8')}{"seq`);
+    const log = readEvents(root);
+    expect([bodies(log.events), log.truncatedTail]).toEqual([['here'], false]);
+    expect(checkHistory(root, log, {}).problems).toEqual([
+      { path: 'events (1).jsonl', why: 'its end is missing' },
+    ]);
   });
 
   it('a sentence of PalimTeX’s own names the suggestion it is about', () => {
@@ -544,6 +626,23 @@ describe('any history 0.1 can have written', () => {
     accepted: new Set(),
   });
 
+  /** What stands on another thing than it was meant for says so, and decides nothing. */
+  function expectNothingSilent({ comments, revisions }: ProjectedState, said: Said): void {
+    const on = new Map(said.replies);
+    for (const comment of comments.values()) {
+      for (const { body, mayBeOn = [] } of comment.replies) {
+        const possible = [comment, ...mayBeOn.map((id) => comments.get(id)!)];
+        expect(possible.map((each) => each.body)).toContain(on.get(body));
+      }
+    }
+    for (const { explanation, status, unplaced = [] } of revisions.values()) {
+      if (status === 'accepted') expect(said.accepted).toContain(explanation);
+      else if (said.accepted.has(explanation)) {
+        expect(unplaced.map(({ what }) => what)).toContain('revision.accepted');
+      }
+    }
+  }
+
   /**
    * All that was said is there; `onIts`: and on what it was on. Where each person has a file, which
    * of two things with one number another person means is told by time alone: not between two git
@@ -552,6 +651,7 @@ describe('any history 0.1 can have written', () => {
   function expectSaid(root: string, said: Said, onIts = true): void {
     const { events } = readEvents(root);
     const state = projectState(events);
+    expectNothingSilent(state, said);
     const { comments, suggestions } = shown(state);
     expect(Object.keys(comments).sort()).toEqual([...said.comments].sort());
     expect(Object.keys(suggestions).sort()).toEqual(said.suggestions.map(([text]) => text).sort());

@@ -5,6 +5,7 @@ import {
   type ProjectedState,
   projectState,
   readEvents,
+  unplacedEntry,
 } from '../events/index.js';
 import { inReadingOrder } from '../events/order.js';
 import type {
@@ -15,6 +16,7 @@ import type {
   Revision,
   RevisionBatch,
   RevisionStatus,
+  UnplacedEntry,
 } from './types.js';
 
 /** What a suggestion changes in one place: the text it takes out and the text it puts in. */
@@ -40,7 +42,16 @@ interface ThreadEntryBase {
  */
 export type ThreadEntry =
   | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
-  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string; ifApproved?: string })
+  | (ThreadEntryBase & {
+      kind: 'reply';
+      replyId: string;
+      body: string;
+      ifApproved?: string;
+      /** Other comments it may be on instead (`CommentReply.mayBeOn`). */
+      mayBeOn?: string[];
+    })
+  /** What nothing says which of several things it is about: in the thread of each. */
+  | (ThreadEntryBase & { kind: 'unplaced' } & Omit<UnplacedEntry, 'at' | 'actor'>)
   | (ThreadEntryBase & {
       kind: 'proposed';
       revisionId: string;
@@ -107,7 +118,13 @@ export function buildCommentThreads(
     // Two entries can have one number: an entry is known by its hash.
     const eventKey = event.hash || event.eventId;
     const p = event.payload;
-    if (event.type === 'comment.created') {
+    const unplaced = event.actor.kind === 'system' ? undefined : unplacedEntry(event);
+    if (unplaced) {
+      const { mayBe } = unplaced;
+      for (const id of new Set(mayBe.flatMap((each) => revisionComments.get(each) ?? each))) {
+        push(id, { ...unplaced, entryId: `${eventKey}:${id}`, kind: 'unplaced' });
+      }
+    } else if (event.type === 'comment.created') {
       const comment = p.comment as Comment | undefined;
       if (!comment) continue;
       const quote = comment.anchor ? anchorSpan(comment.anchor).quote : undefined;
@@ -128,6 +145,7 @@ export function buildCommentThreads(
         replyId: reply.replyId,
         body: reply.body,
         ...(reply.ifApproved ? { ifApproved: reply.ifApproved } : {}),
+        ...(event.unsure?.[p.commentId] ? { mayBeOn: event.unsure[p.commentId] } : {}),
       });
     } else if (event.type === 'comment.edited') {
       // Editing a comment changes its words, nothing more (KF D49).

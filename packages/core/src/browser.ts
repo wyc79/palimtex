@@ -98,6 +98,7 @@ export {
   todoTypeLabel,
   type SuggestedTodoType,
 } from './revisions/todos.js';
+export { describeMayBeOn, describeUnplaced } from './revisions/unplaced.js';
 export {
   findBalanced,
   findIncludeGraphics,

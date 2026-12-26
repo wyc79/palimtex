@@ -249,7 +249,17 @@ describe('the history file of this computer', () => {
     const inside = [comment(root), comment(root), comment(root)];
     expect(new Set(inside.map(codeOf)).size).toBe(1);
     expect(codeOf(inside[0]!)).not.toBe(codeOf(outside));
-    expect(fs.readdirSync(state(root))).toContain('writer.json');
+    // In a synced folder another computer without one has a note of its own: it knows the folder,
+    // which can be at the same place there, by another number.
+    const [note] = fs.readdirSync(state(root)).filter((name) => name.startsWith('writer.here-'));
+    const elsewhere = path.join(tempDir(), 'there');
+    fs.cpSync(root, elsewhere, { recursive: true });
+    const there = path.join(state(elsewhere), note!);
+    fs.writeFileSync(there, fs.readFileSync(there, 'utf8').replaceAll(root, elsewhere));
+    expect(codeOf(comment(elsewhere))).not.toBe(codeOf(inside[0]!));
+    expect(fs.readdirSync(state(elsewhere)).filter((name) => name.includes('here-'))).toHaveLength(
+      2,
+    );
     on('one computer');
     expect(codeOf(comment(root))).toBe(codeOf(outside));
   });
@@ -268,6 +278,13 @@ describe('the history file of this computer', () => {
     const after = comment(root);
     expect([first, ...inside, after].map(idNumberOf)).toEqual([1, 2, 3, 4]);
     expect(files(root)).toHaveLength(1);
+  });
+
+  it('no code looks like the start of a hash, which numbers given twice by 0.1 are read with', () => {
+    const root = paper();
+    for (let n = 0; n < 2000; n += 1) {
+      expect(historyWriter(root, [], []).code).toMatch(/[^0-9a-f]/);
+    }
   });
 
   it('a new paper in the place of an earlier one starts from the beginning', () => {

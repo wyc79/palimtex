@@ -17,6 +17,9 @@ import { lastRead } from './seen.js';
  *   one that kept the number among those its writer had read. Otherwise the one that kept it.
  * - 0.1 added the entries of an inner folder after the latest one of each person, whatever their
  *   times: those follow an entry of the project around it, and mean things that were added so too.
+ *
+ * Where that leaves more than one, the entry says so (`unsure`): it goes with the likeliest, and
+ * nobody is told that it is certain, nor does it decide anything (`projectState`).
  */
 
 /** A thing whose number another one has too. */
@@ -24,8 +27,19 @@ interface Thing {
   /** Its first entry: a PDF's number is reserved, then the PDF is published. */
   entry: PalimtexEvent;
   isPublished: boolean;
+  /** The number it was given. */
+  number: string;
   /** The number it is read under. */
   id: string;
+  /** Added by 0.1 from an inner folder, after what its writer had written here. */
+  isAdded: boolean;
+}
+
+/** What an entry means by a number that several things had. */
+interface Meant {
+  id: string;
+  /** The others it may mean as well, where nothing in the entries says which. */
+  or: string[];
 }
 
 export interface ToldApart {
@@ -101,20 +115,27 @@ function areSeveral(entries: readonly PalimtexEvent[]): boolean {
   return !(entries.length === 2 && published === 1);
 }
 
-type Nearest = ReadonlyMap<string, Thing>;
-const NONE: Nearest = new Map();
+/** So far a clock can be off, and another person's entry still be about a thing made after it. */
+const CLOCKS_DIFFER_MS = 60 * 60_000;
 
 class Twice {
   private readonly byHash = new Map<string, PalimtexEvent>();
-  /** After each entry: the nearest thing of each number along its chain. */
-  private readonly nearest = new Map<string, Nearest>();
+  /** The entries that follow each, and those that follow none that is there. */
+  private readonly followers = new Map<string, PalimtexEvent[]>();
+  private readonly first: PalimtexEvent[] = [];
+  /** When the walk along the chains came to each entry, and when it had been to all after it. */
+  private readonly walked = new Map<string, { from: number; to: number }>();
   /** The things of each number, the one that kept it first. */
   private readonly things = new Map<string, Thing[]>();
+  /** What each entry makes, of those. */
+  private readonly madeIn = new Map<string, Thing[]>();
   /** The things that have a number with a code, by it. */
   private readonly coded = new Map<string, Thing>();
   /** What a writer had read of the other files, by its entry. */
   private readonly read = new Map<string, Readonly<Record<string, string>>>();
   private readonly exact = new Map<string, string>();
+  /** Entries that stand after one that 0.1 added to their file: added too, or written since. */
+  private readonly sinceAdded = new Set<string>();
   private places: Map<string, Array<readonly [HistoryFile, number]>> | undefined;
   /** Things by their number without a name part, for a code that is longer or shorter elsewhere. */
   private byNumber: Map<string, PalimtexEvent[]> | undefined;
@@ -125,49 +146,100 @@ class Twice {
     private readonly makers: ReadonlyMap<string, readonly PalimtexEvent[]>,
     private readonly twice: ReadonlySet<string>,
   ) {
-    // Each after the one it follows.
-    const inTurn = lines.flat().sort((a, b) => a.seq - b.seq);
-    for (const event of inTurn) this.byHash.set(event.hash, event);
+    for (const line of lines) for (const event of line) this.byHash.set(event.hash, event);
+    for (const line of lines) {
+      let isSinceAdded = false;
+      for (const event of line) {
+        const before = event.prevHash ? this.byHash.get(event.prevHash) : undefined;
+        const followers = before && this.followers.get(before.hash);
+        if (followers) followers.push(event);
+        else if (before) this.followers.set(before.hash, [event]);
+        else this.first.push(event);
+        isSinceAdded ||= this.isAdded(event);
+        if (isSinceAdded) this.sinceAdded.add(event.hash);
+      }
+    }
     const alone: Thing[] = [];
-    for (const event of inTurn) this.follow(event, alone);
+    this.alongChains((event, near) => this.make(event, near, alone));
     this.publishReserved(alone);
     this.nameThem();
   }
 
-  private follow(event: PalimtexEvent, alone: Thing[]): void {
-    const before = this.nearest.get(event.prevHash) ?? NONE;
-    const ids = given(event).filter((id) => this.twice.has(id));
-    let after: Map<string, Thing> | undefined;
-    for (const id of ids) {
-      const isPublished = event.type === PUBLISHED;
-      let thing = isPublished ? before.get(id) : undefined;
-      if (thing) thing.isPublished = true;
-      else {
-        thing = { entry: event, isPublished, id };
-        this.things.set(id, [...(this.things.get(id) ?? []), thing]);
-        if (isPublished) alone.push(thing);
+  /**
+   * Goes along every chain from its first entry on. `visit` is given the nearest thing of a number
+   * before the entry there is on that chain, and returns those the entry itself makes.
+   */
+  private alongChains(
+    visit: (event: PalimtexEvent, near: (id: string) => Thing | undefined) => readonly Thing[],
+  ): void {
+    const nearest = new Map<string, Thing[]>();
+    const near = (id: string) => nearest.get(id)?.at(-1);
+    let count = 0;
+    const next: Array<{ event: PalimtexEvent; made?: readonly Thing[] }> = this.first
+      .map((event) => ({ event }))
+      .reverse();
+    for (let step = next.pop(); step; step = next.pop()) {
+      const { event, made } = step;
+      count += 1;
+      if (made) {
+        // Been to all after it.
+        this.walked.get(event.hash)!.to = count;
+        for (const { number } of made) nearest.get(number)!.pop();
+        continue;
       }
-      (after ??= new Map(before)).set(id, thing);
+      this.walked.set(event.hash, { from: count, to: count });
+      const things = visit(event, near);
+      for (const thing of things) {
+        const before = nearest.get(thing.number);
+        if (before) before.push(thing);
+        else nearest.set(thing.number, [thing]);
+      }
+      next.push({ event, made: things });
+      const followers = this.followers.get(event.hash) ?? [];
+      for (let index = followers.length - 1; index >= 0; index -= 1) {
+        next.push({ event: followers[index]! });
+      }
     }
-    this.nearest.set(event.hash, after ?? before);
+  }
+
+  private make(
+    event: PalimtexEvent,
+    near: (id: string) => Thing | undefined,
+    alone: Thing[],
+  ): readonly Thing[] {
     if (event.step !== undefined) {
-      const earlier = this.read.get(event.prevHash);
-      this.read.set(event.hash, event.seen ? { ...earlier, ...event.seen } : (earlier ?? {}));
+      const earlier = this.read.get(event.prevHash) ?? {};
+      this.read.set(event.hash, event.seen ? { ...earlier, ...event.seen } : earlier);
     }
+    const isPublished = event.type === PUBLISHED;
+    const made = given(event).flatMap((number) => {
+      if (!this.twice.has(number)) return [];
+      const reserved = isPublished ? near(number) : undefined;
+      if (reserved) {
+        reserved.isPublished = true;
+        return [reserved];
+      }
+      const isAdded = this.isAdded(event);
+      const thing: Thing = { entry: event, isPublished, number, id: number, isAdded };
+      const same = this.things.get(number);
+      if (same) same.push(thing);
+      else this.things.set(number, [thing]);
+      if (isPublished) alone.push(thing);
+      return [thing];
+    });
+    if (made.length > 0) this.madeIn.set(event.hash, made);
+    return made;
   }
 
   /** A PDF published in another file than its number was reserved in is that reserved one. */
   private publishReserved(alone: readonly Thing[]): void {
     for (const published of alone) {
-      const things = this.things.get(published.id)!;
+      const things = this.things.get(published.number)!;
       const reserved = inOrderMade(things).find((thing) => !thing.isPublished);
       if (!reserved) continue;
       reserved.isPublished = true;
-      this.things.set(
-        published.id,
-        things.filter((thing) => thing !== published),
-      );
-      published.entry = reserved.entry;
+      things.splice(things.indexOf(published), 1);
+      this.madeIn.set(published.entry.hash, [reserved]);
     }
   }
 
@@ -191,45 +263,69 @@ class Twice {
   }
 
   toldApart(): ToldApart {
-    const lines = this.lines.map((line) =>
-      line.map((event) => {
-        const payload = renameIds(event.payload, (id) => this.meantBy(event, id));
-        return payload === event.payload ? event : { ...event, payload };
-      }),
-    );
+    const read = new Map<string, PalimtexEvent>();
+    this.alongChains((event, near) => {
+      const made = this.madeIn.get(event.hash) ?? [];
+      const unsure: Record<string, string[]> = {};
+      const payload = renameIds(event.payload, (id) => {
+        const meant = this.meantBy(event, id, made, near);
+        if (meant.or.length > 0) unsure[meant.id] = meant.or;
+        return meant.id;
+      });
+      if (Object.keys(unsure).length > 0) read.set(event.hash, { ...event, payload, unsure });
+      else if (payload !== event.payload) read.set(event.hash, { ...event, payload });
+      return made;
+    });
+    const lines = this.lines.map((line) => line.map((event) => read.get(event.hash) ?? event));
     return { lines, exact: this.exact };
   }
 
-  /** The number of what an entry means by `id`. */
-  private meantBy(event: PalimtexEvent, id: string): string {
+  /** What an entry means by `id`. */
+  private meantBy(
+    event: PalimtexEvent,
+    id: string,
+    made: readonly Thing[],
+    near: (id: string) => Thing | undefined,
+  ): Meant {
     const things = this.things.get(id);
-    if (!things) return this.makers.has(id) ? id : (this.byCode(id) ?? id);
-    // Also what the entry itself makes.
-    const near = this.nearest.get(event.hash)?.get(id);
-    if (given(event).includes(id)) return this.numberOf(near!, id);
+    if (!things) {
+      return { id: this.makers.has(id) ? id : (this.byCode(id) ?? id), or: [] };
+    }
+    const own = things.length === 1 ? things[0] : made.find(({ number }) => number === id);
+    if (own) return { id: own.id, or: [] };
+    const nearest = near(id);
     if (event.step !== undefined) {
       const known = things.find((thing) => this.hadRead(event, thing.entry));
-      if (known) return known.id;
+      if (known) return { id: known.id, or: [] };
     }
-    const isAdded = this.isAddedLater(event);
-    const alike = things.filter(({ entry }) => this.isAddedLater(entry) === isAdded);
+    // 0.1 shows the thing its own file ends with, and never added an inner folder's to this one.
+    if (nearest && event.streamId === undefined) return { id: nearest.id, or: [] };
+    return this.likeliest(event, things, nearest);
+  }
+
+  /** The likeliest of several things, and the others that nothing in the entry rules out. */
+  private likeliest(event: PalimtexEvent, things: readonly Thing[], nearest?: Thing): Meant {
+    const isAdded = this.isAdded(event);
+    const alike = things.filter((thing) => thing.isAdded === isAdded);
     const from = alike.length > 0 ? alike : things;
-    if (near && from.some(({ entry }) => entry === near.entry)) return this.numberOf(near, id);
     const before = from.filter(({ entry }) => entry.at <= event.at);
-    return (before.at(-1) ?? from[0]!).id;
+    const its = nearest && from.includes(nearest) ? nearest : (before.at(-1) ?? from[0]!);
+    // On its own chain, before 0.1 added anything to it, there is no other.
+    if (its === nearest && !this.sinceAdded.has(event.hash)) return { id: its.id, or: [] };
+    const until = Date.parse(event.at) + CLOCKS_DIFFER_MS;
+    const possible = isAdded ? from : things;
+    const others = possible.filter(
+      (thing) => thing !== its && !(Date.parse(thing.entry.at) > until),
+    );
+    return { id: its.id, or: others.map((thing) => thing.id) };
   }
 
   /**
    * Whether an entry is dated before the one it follows, as those of an inner folder are. 0.1 added
    * them to each person's file; in the shared one the chain alone says what is meant.
    */
-  private isAddedLater({ streamId, prevHash, at }: PalimtexEvent): boolean {
+  private isAdded({ streamId, prevHash, at }: PalimtexEvent): boolean {
     return streamId !== undefined && (this.byHash.get(prevHash)?.at ?? '') > at;
-  }
-
-  /** A publication that turned out to be of a reserved number is read as that one. */
-  private numberOf(thing: Thing, id: string): string {
-    return this.things.get(id)!.find(({ entry }) => entry === thing.entry)!.id;
   }
 
   /** The thing whose number and code `id` has: `C-9c1e-003`, also where it is `C003` by now. */
@@ -248,9 +344,10 @@ class Twice {
         else this.byNumber.set(key(each), [...entries]);
       }
     }
-    const made = this.byNumber.get(key(id))?.find(({ hash }) => hash.startsWith(code));
-    const its = made && given(made).find((each) => idKindOf(each) === kind);
-    return its && (this.things.has(its) ? this.meantBy(made!, its) : its);
+    const maker = this.byNumber.get(key(id))?.find(({ hash }) => hash.startsWith(code));
+    const its = maker && given(maker).find((each) => idKindOf(each) === kind);
+    const told = maker && this.madeIn.get(maker.hash)?.find(({ number }) => number === its);
+    return told?.id ?? its;
   }
 
   /** Whether the writer of a numbered entry had read another one, when it wrote it. */
@@ -280,12 +377,10 @@ class Twice {
     return this.places.get(hash) ?? [];
   }
 
+  /** Whether one entry comes before another along its chain. */
   private isBefore(earlier: PalimtexEvent, later: PalimtexEvent): boolean {
-    let at: PalimtexEvent | undefined = later;
-    while (at && at !== earlier && at.hash !== earlier.hash && at.seq > earlier.seq) {
-      at = this.byHash.get(at.prevHash);
-    }
-    return at?.hash === earlier.hash;
+    const [a, b] = [this.walked.get(earlier.hash), this.walked.get(later.hash)];
+    return a !== undefined && b !== undefined && a.from <= b.from && b.to <= a.to;
   }
 }
 

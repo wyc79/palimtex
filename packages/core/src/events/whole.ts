@@ -8,6 +8,7 @@ import {
   computeEventHash,
   historyDir,
   isConflictCopy,
+  isSharedCopy,
   parseJsonlEventsFile,
 } from './index.js';
 import { byFile, inOrder } from './order.js';
@@ -62,6 +63,11 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
   }
   const more: PalimtexEvent[] = [];
   const read = new Set(files.map((file) => file.name));
+  for (const file of files) {
+    if (file.isCut && isSharedCopy(file)) {
+      problems.push({ path: file.name, why: 'its end is missing' });
+    }
+  }
   const namesOf = (dir: string) => {
     try {
       return fs.readdirSync(path.join(historyDir(root), dir));

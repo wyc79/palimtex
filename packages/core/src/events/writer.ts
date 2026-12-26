@@ -74,13 +74,25 @@ export function computerName(): string | undefined {
   return number && sha256(number).slice(0, 12);
 }
 
+/**
+ * What stands for the computer in the name of the note where its number cannot be had, as in a
+ * sandbox: how the system knows the two folders. Another computer in a synced folder, whose path
+ * can be the same, knows them by other numbers, so the two have a note each.
+ */
+function folderName(root: string): string {
+  const known = [root, path.join(root, 'palimtex')].map(
+    (dir) => fs.statSync(dir, { bigint: true, throwIfNoEntry: false })?.ino ?? '',
+  );
+  return `here-${sha256(known.join(' ')).slice(0, 12)}`;
+}
+
 /** Where the note is kept, the computer's own folder first; not there for one without a number. */
 function notePaths(root: string): string[] {
   const computer = computerName();
   const state = path.join(path.resolve(root), 'palimtex', 'state');
   return computer
     ? [fileAboutFolder(root, 'writers', '.json'), path.join(state, `writer.${computer}.json`)]
-    : [path.join(state, 'writer.json')];
+    : [path.join(state, `writer.${folderName(path.resolve(root))}.json`)];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -191,6 +203,9 @@ export function historyWriter(
   };
 }
 
+/** Of the signs a hash is written with alone, as the codes of numbers given twice are. */
+const isLikeHash = (code: string): boolean => /^[0-9a-f]+$/.test(code);
+
 /** A code nobody could take for a name or another code in this paper. */
 function newCode(
   files: readonly HistoryFile[],
@@ -206,7 +221,7 @@ function newCode(
       () => CODE_SIGNS[randomInt(CODE_SIGNS.length)],
     );
     const code = signs.join('');
-    if (/[a-z]/.test(code) && !used.has(code)) return code;
+    if (!isLikeHash(code) && !used.has(code)) return code;
   }
 }
 

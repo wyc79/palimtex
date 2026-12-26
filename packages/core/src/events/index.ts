@@ -18,6 +18,7 @@ import type {
   Revision,
   RevisionBatch,
   SessionRecord,
+  UnplacedEntry,
 } from '../revisions/types.js';
 import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -34,7 +35,7 @@ import {
   renameIds,
 } from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
-import { afterSubjects, inOrder } from './order.js';
+import { MAKES, inOrder } from './order.js';
 import { tellApart } from './twice.js';
 
 export { type IdKind, idKindOf, idNumberOf, isProcessAlive };
@@ -146,6 +147,12 @@ export interface PalimtexEvent {
   origin?: EventOrigin;
   prevHash: string;
   hash: string;
+  /**
+   * Never stored: for a number in the payload, the other things it may mean as well. Versions
+   * before 0.2 could give a number twice, and nothing in the entry says which was meant
+   * (`twice.ts`).
+   */
+  unsure?: Record<string, string[]>;
 }
 
 export interface EventDraft {
@@ -522,6 +529,8 @@ export interface HistoryFile {
   /** Its path in `palimtex/history`. */
   name: string;
   entries: PalimtexEvent[];
+  /** Its last line is not whole. */
+  isCut?: true;
 }
 
 export interface EventLogRead {
@@ -550,6 +559,10 @@ export const fileOfStream = (streamId: string | undefined): string =>
 export const isConflictCopy = ({ name, entries }: HistoryFile): boolean =>
   entries.length > 0 && name !== fileOfStream(entries[0]!.streamId);
 
+/** A copy of the shared file, beside it in `palimtex/history`. */
+export const isSharedCopy = ({ name }: HistoryFile): boolean =>
+  name !== SHARED_FILE && !name.includes('/');
+
 /**
  * Read `palimtex/history/events.jsonl` plus all per-user stream files in
  * `palimtex/history/users/*.jsonl`, and cloud-sync conflict copies of either. Fails when one that
@@ -559,13 +572,12 @@ export const isConflictCopy = ({ name, entries }: HistoryFile): boolean =>
  */
 export function readEvents(root: string): EventLogRead {
   const files: HistoryFile[] = [];
-  let truncatedTail = false;
   const read = (name: string) => {
     const file = path.join(historyDir(root), ...name.split('/'));
     const found = ifThere(file, () => parseJsonlEventsFile(file), undefined);
     if (!found) return;
-    truncatedTail ||= found.truncatedTail;
-    files.push({ name, entries: found.events });
+    const { events: entries, truncatedTail: isCut } = found;
+    files.push({ name, entries, ...(isCut ? { isCut } : {}) });
   };
   const namesIn = (dir: string) =>
     ifThere(dir, () => fs.readdirSync(dir), [])
@@ -581,6 +593,8 @@ export function readEvents(root: string): EventLogRead {
     }
   }
   for (const name of namesIn(usersHistoryDir(root))) read(`users/${name}`);
+  // Nobody writes a copy of the shared file on, so its end would be missing for ever.
+  const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
   return { ...asRead(files), truncatedTail, files };
 }
 
@@ -600,8 +614,8 @@ function asRead(files: readonly HistoryFile[]): Pick<EventLogRead, 'events' | 'e
     inTurn.map(({ entries }) => entries),
     files,
   );
-  const events = inOrder(inTurn.map(({ name }, index) => ({ name, entries: lines[index]! })));
-  return { events: exact.size > 0 ? afterSubjects(events) : events, exact };
+  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]! }));
+  return { events: inOrder(told, exact.size > 0), exact };
 }
 
 /** Every entry once, as it was written. */
@@ -1053,7 +1067,8 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof commentId !== 'string' || !reply) return;
     const comment = state.comments.get(commentId);
     if (!comment) return;
-    comment.replies.push(reply);
+    const mayBeOn = event.unsure?.[commentId];
+    comment.replies.push(mayBeOn ? { ...reply, mayBeOn } : reply);
     comment.updatedAt = event.at;
     if (event.payload.needsClarification === true) {
       comment.status = 'needs_clarification';
@@ -1377,6 +1392,43 @@ const REDUCERS: Record<string, Reducer> = {
   },
 };
 
+/** What only adds something, and goes with the likeliest thing: nothing there is changed by it. */
+const ADDS = new Set(['comment.replied', 'agent.requested', ...Object.keys(MAKES)]);
+
+/** What an entry would have changed one of, when nothing says which of several (`unsure`). */
+export function unplacedEntry(event: PalimtexEvent): UnplacedEntry | undefined {
+  if (!event.unsure || ADDS.has(event.type)) return undefined;
+  const { payload, actor, at } = event;
+  const about = [payload.commentId, payload.revisionId, payload.buildId, payload.checkpointId]
+    .concat(payload.roundId, payload.sessionId, payload.requestId)
+    .find((id): id is string => typeof id === 'string');
+  const others = about === undefined ? undefined : event.unsure[about];
+  if (!others) return undefined;
+  const text = [payload.body, payload.reason].find((words) => typeof words === 'string');
+  return {
+    ...{ what: event.type, actor, at, mayBe: [about!, ...others] },
+    ...(typeof text === 'string' ? { text } : {}),
+    ...(payload.status ? { status: payload.status as CommentStatus } : {}),
+  };
+}
+
+/**
+ * An entry that would change one of several things, and nothing says which: it changes none of
+ * them, so nobody is told of an accept that nobody gave. What a person or an agent did is noted
+ * with each; what looking at the files found is found again.
+ */
+function leaveUnplaced(state: ProjectedState, event: PalimtexEvent, entry: UnplacedEntry): void {
+  for (const id of entry.mayBe) {
+    // A PDF that may be the pinned one is kept.
+    const build = state.pdfBuilds.get(id);
+    if (build && event.payload.pinned === true) build.pinned = true;
+    const thing = state.revisions.get(id) ?? state.comments.get(id);
+    if (thing && entry.actor.kind !== 'system') {
+      thing.unplaced = [...(thing.unplaced ?? []), entry];
+    }
+  }
+}
+
 export function createInitialState(): ProjectedState {
   return {
     initialized: false,
@@ -1416,6 +1468,11 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   const decided = new Set<string>();
   const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
   for (const event of events) {
+    const unplaced = unplacedEntry(event);
+    if (unplaced) {
+      leaveUnplaced(state, event, unplaced);
+      continue;
+    }
     const reducer = REDUCERS[event.type];
     if (reducer) {
       reducer(state, event);

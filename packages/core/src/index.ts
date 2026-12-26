@@ -544,7 +544,13 @@ export {
   type TakenBack,
   type UnsentAgentItem,
 } from './revisions/requests.js';
-export type { AgentRequestItem, AgentRequestRecord, CheckAnswer } from './revisions/types.js';
+export type {
+  AgentRequestItem,
+  AgentRequestRecord,
+  CheckAnswer,
+  UnplacedEntry,
+} from './revisions/types.js';
+export { describeMayBeOn, describeUnplaced } from './revisions/unplaced.js';
 export {
   SimulatedCrashError,
   TransactionError,

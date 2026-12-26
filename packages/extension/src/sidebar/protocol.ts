@@ -25,7 +25,7 @@ export interface SidebarThreadEntry {
   entryId: string;
   /** A reply's own ID, to edit it by (KF D96). */
   replyId?: string;
-  kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
+  kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered' | 'unplaced';
   at: string;
   /** Who: `alice`, `claude`, or `claude on behalf of alice: "accept the rest"`. */
   who: string;

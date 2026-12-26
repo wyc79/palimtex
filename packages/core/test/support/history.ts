@@ -90,7 +90,7 @@ export function writeAs01(
   return written;
 }
 
-/** An entry after the last one of its file. */
+/** An entry after the last one of its file; of the shared file with an empty `streamId`. */
 export function entryAfter(
   before: PalimtexEvent | undefined,
   streamId: string,
@@ -98,7 +98,8 @@ export function entryAfter(
 ): PalimtexEvent {
   const seq = (before?.seq ?? 0) + 1;
   const entry = {
-    ...{ schemaVersion: 2, seq, eventId: `EVT-${streamId}-${seq}`, streamId, type: 'noted' },
+    ...{ schemaVersion: 2, seq, eventId: `EVT-${streamId}-${seq}`, type: 'noted' },
+    ...(streamId ? { streamId } : {}),
     ...{ at: new Date(START).toISOString(), actor: person('Ann'), payload: {} },
     ...rest,
     prevHash: before?.hash ?? '',
