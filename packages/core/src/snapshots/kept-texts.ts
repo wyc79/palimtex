@@ -22,14 +22,19 @@ import { readSnapshotFile } from './index.js';
  * putting one back is `../transactions/put-back.ts`.
  */
 
-/** Whose text it is: typed here and not saved, another program's, or the one put back over. */
-export type KeptTextFrom = 'typed' | 'other-program' | 'replaced';
+/**
+ * Whose text it is: typed here and not saved, another program's, the one put back over, or the two
+ * of an accept that nobody could tell should be undone (`../transactions/left-standing.ts`).
+ */
+export type KeptTextFrom = 'typed' | 'other-program' | 'replaced' | 'before-accept' | 'with-accept';
 
 /** After the file's name: whose text it is. Written into the kept text's name, and read from it. */
 export const KEPT_TEXT_WORDS: Readonly<Record<KeptTextFrom, string>> = {
   typed: 'as typed here, not saved',
   'other-program': 'as another program wrote it',
   replaced: 'as it was before a kept text was put back',
+  'before-accept': 'as it was before an accept',
+  'with-accept': 'as it was after an accept',
 };
 
 export interface KeptText {

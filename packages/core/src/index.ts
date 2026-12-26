@@ -675,6 +675,7 @@ export {
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
 export { putKeptTextBack, type KeptTextPutBack } from './transactions/put-back.js';
+export { recoverAccept, type AcceptRecovered } from './transactions/left-standing.js';
 export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
 export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
 export {

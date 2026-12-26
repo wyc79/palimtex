@@ -42,6 +42,12 @@ import { checkUnsavedBuffers } from '../util/unsaved-buffers.js';
 // Called only at run time, so this import cycle with recover.ts is safe.
 import { recoverIncompleteTransaction } from './recover.js';
 import {
+  type AcceptHere,
+  noteAcceptBegun,
+  noteAcceptEnded,
+  noteAcceptWrites,
+} from './accepts-here.js';
+import {
   NotUtf8Error,
   type PaperText,
   decodePaperText,
@@ -187,6 +193,7 @@ export function acceptBackupsPath(root: string, txId = ''): string {
  * its record stays, which is in the way of the next accept, that is returned for the person.
  */
 function clearUp(root: string, journal: TxJournal): string | undefined {
+  noteAcceptEnded(root, journal.txId, 'finished');
   try {
     writeJournal(root, { ...journal, state: 'committed' });
   } catch {
@@ -501,6 +508,8 @@ interface AcceptProgress {
   journal?: TxJournal;
   /** The files of the paper it has changed. */
   written: Set<string>;
+  /** What this computer knows of it, also where that cannot be noted. */
+  here?: AcceptHere;
 }
 
 /**
@@ -524,7 +533,7 @@ export function acceptRevisions(
     } catch (error) {
       // A crash is simulated as one: nobody is there to put anything back.
       if (error instanceof SimulatedCrashError || !progress.journal) throw error;
-      return putBackAfter(root, error, progress.journal, progress.written);
+      return putBackAfter(root, error, progress.journal, progress);
     }
   });
 }
@@ -565,6 +574,8 @@ export function changePaperFile(
   relPath: string,
   data: string | Uint8Array | null,
   expected: Contents,
+  /** Told of the new file right before it takes the place of the other. */
+  onWritten?: (written: string) => void,
 ): void {
   const file = resolveInsideRoot(root, relPath);
   const assertUnchanged = () => {
@@ -577,7 +588,12 @@ export function changePaperFile(
   try {
     assertUnchanged();
     if (data === null) fs.rmSync(file, { force: true });
-    else writeFileAtomicSync(file, data, assertUnchanged);
+    else {
+      writeFileAtomicSync(file, data, (written) => {
+        onWritten?.(written);
+        assertUnchanged();
+      });
+    }
   } catch (error) {
     if (error instanceof TransactionError) throw error;
     throw new TransactionError(
@@ -596,7 +612,7 @@ function putBackAfter(
   root: string,
   error: unknown,
   journal: TxJournal,
-  written: ReadonlySet<string>,
+  { written, here }: AcceptProgress,
 ): AcceptRevisionsResult {
   if (isInHistory(root, journal)) return acceptedAll(journal, [], clearUp(root, journal));
   const [code, why, exitCode] =
@@ -614,7 +630,7 @@ function putBackAfter(
   try {
     const asBefore = files.filter((relPath) => !written.has(relPath));
     writeJournal(root, { ...journal, undo: { by: [], asBefore, putBack: [] } });
-    done = recoverIncompleteTransaction(root);
+    done = recoverIncompleteTransaction(root, here);
   } catch (second) {
     const next = second instanceof TransactionError ? second.message : `${whyNotWritten(second)}.`;
     throw new TransactionError(
@@ -894,6 +910,9 @@ function acceptHoldingLocks(
   }
 
   const expandedIds = expandedRevisions.map((r) => r.revisionId);
+  const { events, files } = readEvents(root);
+  const here = noteAcceptBegun(root, txId, files);
+  progress.here = here;
   const journal: TxJournal = {
     txId,
     state: 'preparing',
@@ -901,13 +920,17 @@ function acceptHoldingLocks(
     sourceTargets,
     assetTargets,
     startedAt: new Date().toISOString(),
-    historyEnd: readEvents(root).events.at(-1)?.hash,
+    historyEnd: events.at(-1)?.hash,
     pid: process.pid,
     begun: [],
   };
-  const begin = (relPath: string) => {
+  const write = (relPath: string, bytes: string | Uint8Array, expected: Contents) => {
     journal.begun!.push(relPath);
     writeJournal(root, journal);
+    changePaperFile(root, relPath, bytes, expected, (written) =>
+      noteAcceptWrites(root, here, relPath, written),
+    );
+    progress.written.add(relPath);
   };
 
   // Step 1: preparing
@@ -920,9 +943,7 @@ function acceptHoldingLocks(
   // Step 2: copy staged assets to canonical targets
   for (const [n, item] of assetOpsToCopy.entries()) {
     const bytes = fs.readFileSync(item.stagedAbs);
-    begin(item.targetRelPath);
-    changePaperFile(root, item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
-    progress.written.add(item.targetRelPath);
+    write(item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
   }
   journal.state = 'assets_copied';
   writeJournal(root, journal);
@@ -935,10 +956,8 @@ function acceptHoldingLocks(
   for (const [relPath, nextText] of patchedByFile.entries()) {
     const target = resolveInsideRoot(root, relPath);
     textBefore.set(relPath, fs.existsSync(target) ? readPaperText(target) : '');
-    begin(relPath);
     const bytes = encodePaperText(nextText, markedFiles.has(relPath));
-    changePaperFile(root, relPath, bytes, planned.get(relPath) ?? null);
-    progress.written.add(relPath);
+    write(relPath, bytes, planned.get(relPath) ?? null);
   }
   journal.state = 'sources_applied';
   writeJournal(root, journal);

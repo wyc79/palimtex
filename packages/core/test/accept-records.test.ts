@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
   LockError,
+  MACHINE_DIR_ENV,
   type PalimtexConfig,
   type RecoveryResult,
   ReviewError,
@@ -28,10 +29,13 @@ import {
   createComment,
   ensureProjectIdentity,
   initProject,
+  listKeptTexts,
   makeOp,
   proposeRevisions,
   readCurrentState,
   readDecisionRule,
+  readKeptText,
+  recoverAccept,
   recoverIncompleteTransaction,
   rejectAndInstruct,
   rejectRevision,
@@ -43,7 +47,8 @@ import {
   updateReviewSettings,
 } from '@palimtex/core';
 import { stampOf } from '../src/transactions/index.js';
-import { type HistoryMode, asMadeBy01, ownFile } from './support/history.js';
+import { writeAsAccept } from './support/accepts.js';
+import { type HistoryMode, asMadeBy01, historyNow, ownFile } from './support/history.js';
 import { surroundings } from '../src/util/lock-file.js';
 
 const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
@@ -437,7 +442,7 @@ describe('an accept that stopped half way', () => {
       ['preparing', NEW_PICTURE, picture],
     ] as const) {
       stopAccept(dir, ids, step);
-      fs.writeFileSync(path.join(dir, rel), bytes);
+      writeAsAccept(dir, rel, bytes);
       const record = readRecord(dir);
       writeRecord(dir, { ...record, begun: [...(record.begun as string[]), rel] });
       expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
@@ -843,7 +848,7 @@ describe('after a half-done accept was undone, "accept them again" accepts all o
     const after = new Map(written.map((rel) => [rel, fs.readFileSync(path.join(dir, rel))]));
     recoverIncompleteTransaction(dir);
     stopAccept(dir, ids, 'preparing');
-    for (const [rel, bytes] of after) fs.writeFileSync(path.join(dir, rel), bytes);
+    for (const [rel, bytes] of after) writeAsAccept(dir, rel, bytes);
     writeRecord(dir, { ...readRecord(dir), begun: written });
   }
   const twoFiles = (dir: string) =>
@@ -968,6 +973,108 @@ describe('an accept that was undone is not undone again', () => {
       const said = `There are ${n} records of accepts in palimtex/state/unused-accept-records`;
       if (n > 3) expect(result.message).toContain(said);
       else expect(result.message).not.toContain('records of accepts');
+    }
+  });
+});
+
+describe('KF-D147 a record nobody can tell is the latest one', () => {
+  const storeOf = (dir: string) => path.join(dir, 'palimtex');
+  const copyAll = (dir: string) => {
+    const copy = tempDir('palimtex-store-copy-');
+    fs.cpSync(storeOf(dir), copy, { recursive: true });
+    return () => {
+      fs.rmSync(storeOf(dir), { recursive: true });
+      fs.cpSync(copy, storeOf(dir), { recursive: true });
+    };
+  };
+
+  it('v9: the change was closed as in the paper since, and the history from before that is back', () => {
+    const { dir, ids } = newPaper();
+    const [first] = ids as [string];
+    stopAccept(dir, [first], 'sources_applied');
+    const older = copyAll(dir);
+    checkRevisionsAgainstDisk(dir);
+    closeAppliedRevision(dir, PERSON, first);
+    older();
+    expect(statusOf(dir, first)).toBe('pending');
+    const { leftStanding } = recoverLeavingAlone(dir, 'may-be-older');
+    expect(leftStanding).toEqual([INTRO]);
+    expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('v10: a record from before the accept came to its last file: not half undone', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    const record = readRecord(dir);
+    writeRecord(dir, { ...record, state: 'assets_copied', begun: [NEW_PICTURE, OLD_PICTURE] });
+    recoverLeavingAlone(dir, 'may-be-older');
+  });
+
+  it('v11: where this computer can note nothing, one that fails is put back, one cut off is told', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    const here = process.env[MACHINE_DIR_ENV];
+    // As in a sandbox: there is no such folder, and none can be made.
+    const closed = path.join(tempDir('palimtex-closed-'), 'a file');
+    fs.writeFileSync(closed, '');
+    process.env[MACHINE_DIR_ENV] = path.join(closed, 'PalimTeX');
+    try {
+      fs.chmodSync(path.join(dir, 'sections'), 0o555);
+      const refused = failure(() => acceptRevisions(dir, PERSON, ids));
+      fs.chmodSync(path.join(dir, 'sections'), 0o755);
+      expect(refused.message).toMatch(/the accept has changed nothing in the paper\.$/);
+      expect(paperFiles(dir)).toEqual(before);
+      stopAccept(dir, ids, 'sources_applied');
+      recoverLeavingAlone(dir, 'may-be-older');
+      // The way out it names.
+      checkRevisionsAgainstDisk(dir);
+      expect(closeAppliedRevision(dir, PERSON, ids[0]!).status).toBe('closed_as_applied');
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
+  it('v12: files on another git branch are no older copy: one cut off here is undone', () => {
+    const { dir, ids } = newPaper();
+    const back = historyNow(dir);
+    // On another branch this computer starts a history file of its own; then back to this one.
+    fs.rmSync(ownFile(dir));
+    createComment(dir, PERSON, { body: 'There.', anchor: { relPath: METHODS, from: 0, to: 9 } });
+    back();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+  });
+
+  it('keeps the two texts once, however often the older copy comes back', async () => {
+    const { dir, ids } = newPaper();
+    const before = read(dir, INTRO);
+    stopAccept(dir, ids, 'sources_applied');
+    const accepted = read(dir, INTRO);
+    const older = copyState(dir);
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = tempDir('palimtex-other-computer-');
+    try {
+      for (let n = 0; n < 2; n += 1) {
+        const { message, keptTexts } = await recoverAccept(dir);
+        // The pictures are no texts: they lie with the record.
+        expect(message).toMatch(
+          /What figures\/ablation-new\.png and figures\/architecture\.png held before the accept, if anything, is in palimtex\/state\/unused-accept-records\//,
+        );
+        expect(keptTexts!.map(({ file, from }) => [file, from])).toEqual([
+          [INTRO, 'before-accept'],
+          [INTRO, 'with-accept'],
+          [RESULTS, 'before-accept'],
+          [RESULTS, 'with-accept'],
+        ]);
+        expect(listKeptTexts(dir)).toHaveLength(4);
+        const [first, second] = keptTexts!.map(({ id }) => readKeptText(dir, id).bytes.toString());
+        expect([first, second]).toEqual([before, accepted]);
+        putStateBack(dir, older);
+      }
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
     }
   });
 });
@@ -1876,7 +1983,8 @@ describe('recovery over any run of accepts, edits and records put back', () => {
     | { do: 'type'; where: number }
     | { do: 'recover' }
     | { do: 'copy' }
-    | { do: 'put back'; which: number; as01: boolean }
+    | { do: 'put back'; which: number; as01: boolean; all?: boolean }
+    | { do: 'type its words'; which: number }
     | { do: 'another paper’s' }
     | { do: 'cut'; at: number }
     | { do: 'check' };
@@ -1899,7 +2007,12 @@ describe('recovery over any run of accepts, edits and records put back', () => {
         do: fc.constant('put back' as const),
         which: fc.nat(9),
         as01: fc.boolean(),
+        all: fc.boolean(),
       }),
+    },
+    {
+      weight: 3,
+      arbitrary: fc.record({ do: fc.constant('type its words' as const), which: fc.nat(5) }),
     },
     { weight: 1, arbitrary: fc.record({ do: fc.constant('another paper’s' as const) }) },
     { weight: 1, arbitrary: fc.record({ do: fc.constant('cut' as const), at: fc.nat(400) }) },
@@ -1923,6 +2036,16 @@ describe('recovery over any run of accepts, edits and records put back', () => {
   const OVER_A_NEWER_ONE: Action[] = [
     ...[{ ...stopped, stop: 'preparing' }, { do: 'copy' }, { do: 'recover' }],
     ...[{ ...stopped, both: false }, { do: 'put back', which: 0, as01: false }, { do: 'recover' }],
+  ] as Action[];
+
+  /** KF-D147: undone, its words typed by hand, and everything PalimTeX keeps put back as it was. */
+  const TYPED_BY_HAND: Action[] = [
+    ...[{ ...stopped, both: false }, { do: 'copy' }, { do: 'recover' }],
+    ...[
+      { do: 'type its words', which: 0 },
+      { do: 'put back', which: 0, as01: false, all: true },
+    ],
+    { do: 'recover' },
   ] as Action[];
 
   it('never takes away what was written after an accept, nor puts in what nobody accepted', async () => {
@@ -1961,8 +2084,10 @@ describe('recovery over any run of accepts, edits and records put back', () => {
           /** Per file, the words the person typed: only ever added, so all must stay. */
           const typed = new Map<string, string[]>(SLOTS.map((rel) => [rel, []]));
           let count = 0;
-          /** What the person tried to accept: nothing else may be in the paper. */
+          /** What the person tried to accept, or typed: nothing else may be in the paper. */
           const tried = new Set<string>();
+          /** The suggestions whose very words they typed by hand: those must stay too. */
+          const byHand = new Set<string>();
 
           const holds = () => {
             const { revisions } = readCurrentState(dir);
@@ -1978,7 +2103,9 @@ describe('recovery over any run of accepts, edits and records put back', () => {
               // One or the other, and what the history says is accepted is there.
               expect([isNew, isOld]).toContain(true);
               expect(isNew && isOld).toBe(false);
-              if (revisions.get(id)!.status === 'accepted') expect(isNew).toBe(true);
+              if (revisions.get(id)!.status === 'accepted' || byHand.has(id)) {
+                expect(isNew).toBe(true);
+              }
               if (isNew) expect(tried).toContain(id);
             }
           };
@@ -2008,12 +2135,24 @@ describe('recovery over any run of accepts, edits and records put back', () => {
               const words = `Words ${(count += 1)} of the person.`;
               typeIn(dir, rel, words);
               typed.get(rel)!.push(words);
+            } else if (step.do === 'type its words') {
+              const { rel, word, id } = suggested[step.which]!;
+              const text = read(dir, rel);
+              const its = new RegExp(`^(.*)(?<!NEW-)\\b${word}\\b`, 'm');
+              if (!its.test(text)) continue;
+              fs.writeFileSync(path.join(dir, rel), text.replace(its, `$1NEW-${word}`));
+              tried.add(id);
+              byHand.add(id);
             } else if (step.do === 'copy') {
               const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-state-any-'));
               copies.push(copy);
-              fs.cpSync(stateDir(dir), copy, { recursive: true });
+              fs.cpSync(path.dirname(stateDir(dir)), copy, { recursive: true });
             } else if (step.do === 'put back' && copies.length > 0) {
-              putStateBack(dir, copies[step.which % copies.length]!);
+              const copy = copies[step.which % copies.length]!;
+              if (step.all) {
+                fs.rmSync(path.dirname(stateDir(dir)), { recursive: true });
+                fs.cpSync(copy, path.dirname(stateDir(dir)), { recursive: true });
+              } else putStateBack(dir, path.join(copy, 'state'));
               try {
                 if (step.as01) asWrittenBy01(dir);
               } catch {
@@ -2034,7 +2173,9 @@ describe('recovery over any run of accepts, edits and records put back', () => {
               if (result.action === 'rolled_back') {
                 undone += 1;
                 // All of it can be accepted again.
-                for (const id of asked) expect(statusOf(dir, id)).toBe('pending');
+                for (const id of asked) {
+                  if (!byHand.has(id)) expect(statusOf(dir, id)).toBe('pending');
+                }
               } else {
                 expect(paperFiles(dir)).toEqual(before);
                 if (result.action === 'set_aside') leftAlone += 1;
@@ -2050,7 +2191,7 @@ describe('recovery over any run of accepts, edits and records put back', () => {
       }),
       {
         numRuns: 60,
-        examples: [[UNDONE], [LEFT_ALONE], [OVER_A_NEWER_ONE]],
+        examples: [[UNDONE], [LEFT_ALONE], [OVER_A_NEWER_ONE], [TYPED_BY_HAND]],
         endOnFailure: true,
       },
     );

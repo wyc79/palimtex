@@ -162,7 +162,7 @@ import {
   listKeptTexts,
   putKeptTextBack,
   readEvents,
-  recoverIncompleteTransaction,
+  recoverAccept,
   recoverRenderFolderMove,
   getPendingRenderFolderMove,
   rejectRevision,
@@ -2619,12 +2619,16 @@ export function createProgram(): Command {
   program
     .command('recover')
     .description(
-      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record is an older copy: “message” says what was found), and finish a committed render folder move',
+      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record may be an older copy or another computer’s: “message” says what was found, “keptTexts” what was kept of the files then), and finish a committed render folder move',
     )
     .action(() =>
-      runAction(() => {
+      runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const transaction = recoverIncompleteTransaction(root);
+        const { keptTexts, ...recovered } = await recoverAccept(root);
+        const transaction = {
+          ...recovered,
+          ...(keptTexts ? { keptTexts: keptTexts.map(asListed) } : {}),
+        };
         try {
           const renderFolderMove = recoverRenderFolderMove(root, {
             kind: 'system',

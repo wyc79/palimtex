@@ -167,13 +167,14 @@ export const ownCodes = (root: string): string[] =>
 /** The names of this computer's files here, before the history is read: to be made whole first. */
 export const ownHistoryFiles = (root: string): string[] => ownCodes(root).map(fileOfCode);
 
+/** Whether a file holds what was left there. */
+const isAsLeft = (left: readonly LeftFile[], entries: readonly PalimtexEvent[]): boolean =>
+  left.every(({ entries: count, hash }) => count === 0 || entries[count - 1]?.hash === hash);
+
 /** Whether a file can be gone on with: it holds what was left there, and time went on since. */
 function goesOn(left: readonly LeftFile[], entries: readonly PalimtexEvent[], now: number) {
-  const isAsLeft = left.every(
-    ({ entries: count, hash }) => count === 0 || entries[count - 1]?.hash === hash,
-  );
   const last = entries.at(-1);
-  return isAsLeft && (!last || now >= Date.parse(last.at) - MAY_BE_BEHIND_MS);
+  return isAsLeft(left, entries) && (!last || now >= Date.parse(last.at) - MAY_BE_BEHIND_MS);
 }
 
 /**
@@ -326,4 +327,16 @@ function changeNote(root: string, change: (note: WriterNote) => void): void {
   }
   change(note);
   for (const file of notePaths(root)) writeNote(file, note);
+}
+
+/**
+ * This computer's files in this folder that are not as far on as it left them: an older copy came
+ * back, or they are another git branch's.
+ */
+export function ownFilesNotAsLeft(root: string, files: readonly HistoryFile[]): string[] {
+  return filesLeft(readNotes(root).filter(isOfFolder(root))).flatMap((left) => {
+    const name = fileOfCode(left[0]!.code);
+    const entries = files.find((file) => file.name === name)?.entries ?? [];
+    return isAsLeft(left, entries) ? [] : [name];
+  });
 }
