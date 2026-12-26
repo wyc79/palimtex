@@ -8,6 +8,7 @@ import {
   applyOps,
   editsAfter,
   isChangingRevision,
+  madeFrom,
   makeOp,
   opsAfter,
   rebaseOp,
@@ -205,10 +206,13 @@ export class Suggesting {
     by = ANA,
     old: readonly Revision[] = [],
   ): Revision {
+    const ids = old.map((rev) => rev.revisionId);
+    const earlier = madeFrom(this.revisions, ids);
     const edits = editsAfter(
       old.flatMap((rev) => writtenEdits(rev)),
       ops,
       by,
+      earlier.flatMap((rev) => writtenEdits(rev)),
     );
     const revision: Revision = {
       revisionId: id,
@@ -216,7 +220,10 @@ export class Suggesting {
       commentIds: [],
       dependsOnRevisionIds: [],
       sourceOps: ops,
-      writtenBy: recordWriters(edits, [...old.flatMap((rev) => writersOf(rev)), by]),
+      writtenBy: recordWriters(edits, [
+        ...[...old, ...earlier].flatMap((rev) => writersOf(rev)),
+        by,
+      ]),
       assetOps: [],
       status: 'pending',
       explanation: '',
@@ -233,11 +240,17 @@ export class Suggesting {
       rev.revisionId === id ? { ...rev, status } : rev,
     );
   }
+  private supersede(id: string, supersededBy: string[]): void {
+    const decision = { outcome: 'superseded' as const, actor: ANA, at: NOW, supersededBy };
+    this.revisions = this.revisions.map((rev) =>
+      rev.revisionId === id ? { ...rev, status: 'superseded', decision } : rev,
+    );
+  }
   /** The view is told what the host has now. */
   private told(reply: { created?: ReadonlySet<string>; refused?: readonly number[] } = {}): this {
     const doc = this.shown.read({ ...this.host(), ...reply }, this.state.doc);
     if (doc) this.state = this.newState(doc);
-    const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.toDraw());
+    const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.marked());
     if (patch) this.state = this.state.apply(patch);
     return this;
   }
@@ -266,9 +279,9 @@ export class Suggesting {
       }
       const replaced = item.action === 'supersede' ? item.oldRevisionIds : [];
       const old = this.revisions.filter((rev) => replaced.includes(rev.revisionId));
-      replaced.forEach((id) => this.settle(id, 'superseded'));
-      for (const sourceOps of placed)
-        created.add(this.store(sourceOps!, undefined, ANA, old).revisionId);
+      const made = placed.map((ops) => this.store(ops!, undefined, ANA, old).revisionId);
+      replaced.forEach((id) => this.supersede(id, made));
+      for (const id of made) created.add(id);
     }
     this.refused += refused.length;
     return this.told({ created, refused });
@@ -332,15 +345,7 @@ export class Suggesting {
       (one) => isChangingRevision(one) && one.sourceOps[0]!.replacement === replacement,
     )!;
     const { revisionId } = this.store([...rev.sourceOps], undefined, ANA, [rev]);
-    this.revisions = this.revisions.map((one) =>
-      one === rev
-        ? {
-            ...one,
-            status: 'superseded',
-            decision: { outcome: 'superseded', actor: ANA, at: NOW, supersededBy: [revisionId] },
-          }
-        : one,
-    );
+    this.supersede(rev.revisionId, [revisionId]);
     return this.told();
   }
   /** Someone else changes the file; core moves the open suggestions to their words. */

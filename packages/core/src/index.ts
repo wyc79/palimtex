@@ -553,6 +553,7 @@ export {
   editsAfter,
   isAllBy,
   isSameWriter,
+  madeFrom,
   recordWriters,
   withWriters,
   writersOf,

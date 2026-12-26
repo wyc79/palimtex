@@ -47,6 +47,7 @@ import {
   editsAfter,
   isAllBy,
   isSameWriter,
+  madeFrom,
   recordWriters,
   writersOf,
   writtenEdits,
@@ -139,6 +140,7 @@ export {
   editsAfter,
   isAllBy,
   isSameWriter,
+  madeFrom,
   recordWriters,
   withWriters,
   writersOf,
@@ -1736,15 +1738,23 @@ function noteWriters(
     return rev ? [{ rev, batch: state.batches.get(rev.batchId) }] : [];
   });
   if (before.length === 0) return;
-  const old = before.flatMap(({ rev, batch: of }): WrittenEdit[] => {
+  const editsOf = (rev: Revision): WrittenEdit[] => {
     const ops = placed(rev.sourceOps);
-    return writtenEdits(rev, of).map((edit, i) => ({ ...edit, op: ops[i]! }));
-  });
-  const writers = [...before.flatMap(({ rev, batch: of }) => writersOf(rev, of)), actor];
+    const written = writtenEdits(rev, state.batches.get(rev.batchId));
+    return written.map((edit, i) => ({ ...edit, op: ops[i]! }));
+  };
+  const earlier = madeFrom(state.revisions.values(), replaces);
+  const writers = [
+    ...[...before.map(({ rev }) => rev), ...earlier].flatMap((rev) =>
+      writersOf(rev, state.batches.get(rev.batchId)),
+    ),
+    actor,
+  ];
   const edits = editsAfter(
-    old,
+    before.flatMap(({ rev }) => editsOf(rev)),
     revisions.flatMap((rev) => placed(rev.sourceOps)),
     { kind: actor.kind, name: actor.name },
+    earlier.flatMap(editsOf),
   );
   let next = 0;
   for (const rev of revisions) {

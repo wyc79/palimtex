@@ -17,6 +17,33 @@ function openBraces(latex: string): number {
   return open;
 }
 
+/**
+ * Halves of pairs whose other half is not there: a brace, an environment's `\\begin` or `\\end`, and
+ * in each paragraph a `$` or a format's brace, which LaTeX does not take over its end.
+ */
+function halves(latex: string): string[] {
+  const found: string[] = [];
+  const open: string[] = [];
+  const token = /\\[\\{}$%]|\\(?:begin|end)\{\w+\}|\\(?:textbf|emph|underline)\{|[{}$]|\n\n/g;
+  for (const [sign] of latex.matchAll(token)) {
+    if (/^\\[\\{}$%]/.test(sign)) continue;
+    const last = open.at(-1) ?? '';
+    if (sign === '\n\n') {
+      while (/^(?:\$|\\(?!begin))/.test(open.at(-1) ?? '')) found.push(open.pop()!);
+    } else if (sign === '$') {
+      if (last === '$') open.pop();
+      else open.push(sign);
+    } else if (sign.startsWith('\\end')) {
+      if (last === sign.replace('end', 'begin')) open.pop();
+      else found.push(sign);
+    } else if (sign === '}') {
+      if (last.endsWith('{')) open.pop();
+      else found.push(sign);
+    } else open.push(sign);
+  }
+  return [...found, ...open];
+}
+
 /** What a document says, formats told in the order of the schema's marks, without empty lines. */
 function read(doc: PMNode): string[] {
   const lines: string[] = [];
@@ -294,6 +321,94 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     );
   });
 
+  it('KF-D144 original: Enter over some words, a format there changed by another, then typing at the start', () => {
+    const view = new Suggesting(FORMATTED)
+      .selectFrom('at noon', 8)
+      .enter()
+      .others(['at noon', 'at dusk']);
+    // The break ends the format, and it begins again in the next paragraph.
+    expect(view.paragraphs.slice(0, 2)).toEqual([
+      'The slow kettle boiled over at',
+      ' dusk, sang very loudly.',
+    ]);
+    view.before('The slow').type('x y').before('x y').type('x y');
+    expect(view.stored().open()).toEqual([' > x yx y', ' > }\n\n\\emph{']);
+    for (const op of view.pending()) expect(halves(applyOps(view.source, [op]))).toEqual([]);
+    check(view);
+  });
+
+  it.each<[string, string, string]>([
+    ['bold', '\\textbf{boiled over}', ' > }\n\n\\textbf{'],
+    ['two formats', '\\emph{\\textbf{boiled over}}', ' > }}\n\n\\emph{\\textbf{'],
+    ['a group', '{\\small boiled over}', ' > \n\n'],
+    ['a formula', '$boiled over$', ' >  '],
+  ])(
+    'KF-D144 v1: Enter in words another then puts in %s is stored so that LaTeX builds',
+    (_name, by, stored) => {
+      const view = new Suggesting('It boiled over at noon.\n').after('boiled').enter();
+      view.others(['boiled over', by]);
+      expect(view.stored().open()).toEqual([stored]);
+      expect(halves(applyOps(view.source, view.pending()))).toEqual([]);
+    },
+  );
+
+  it.each<[string, string[]]>([
+    ['a formula', ['$', 'x', '$']],
+    ['a brace', ['{', 'so', '}']],
+    ['a format', ['\\emph{', 'so', '}']],
+    ['an environment', ['\\begin{center}', 'so', '\\end{center}']],
+  ])('KF-D144 v2: %s typed letter by letter is stored once it is whole', (_name, parts) => {
+    const view = new Suggesting('It boiled over.\n').after('over').type(' so');
+    expect(view.stored().open()).toEqual([' >  so']);
+    let typed = ' so';
+    parts.forEach((part, i) => {
+      view.after(typed).type(part);
+      typed += part;
+      const isWhole = i === parts.length - 1;
+      // Until then it is on the page, and what was stored before it stays stored.
+      expect(view.stored().open()).toEqual([` > ${isWhole ? typed : ' so'}`]);
+      expect(view.shown.isHeld).toBe(!isWhole);
+      expect(view.paragraphs[0]).toBe(`It boiled over${typed}.`);
+      // Drawn anew: what is half is there as it was typed.
+      view.arrives(['It', 'Water']);
+      if (!isWhole) expect(view.paragraphs[0]).toBe(`Water boiled over${typed}.`);
+      view.decide('Water', 'rejected');
+    });
+    expect(view.settled).toEqual([]);
+    parts.forEach(() => view.undo());
+    expect(view.stored().open()).toEqual([' >  so']);
+    expect(view.shown.isHeld).toBe(false);
+  });
+
+  it('KF-D144 v3: a sign alone stays on the page through a pull, and goes with ⌘Z', () => {
+    const view = new Suggesting('It cost five.\n\nThe timer was red.\n')
+      .after('cost')
+      .type(' $5 or');
+    expect(view.stored().open()).toEqual([]);
+    view.others(['red', 'blue']);
+    expect(view.paragraphs).toEqual(['It cost $5 or five.', 'The timer was blue.']);
+    expect(view.stored().open()).toEqual([]);
+    // What else is typed is stored beside it.
+    view.after('timer').type(' there');
+    expect(view.stored().open()).toEqual([' >  there']);
+    expect(view.shown.isHeld).toBe(true);
+    expect(view.undo().undo().undo().undo().stored().shown.isHeld).toBe(false);
+    expect(view.settled.filter((how) => how.startsWith('rejected'))).toEqual([]);
+  });
+
+  it('KF-D144 v4: one end of a format over paragraphs is struck only with the other', () => {
+    const paper = 'One line.\n\n{\\small\n\nTwo lines.\n\n}\n\nThe last.\n';
+    const view = new Suggesting(paper).choose('{\\small').cut();
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+    view.choose('}').cut();
+    expect(view.stored().shown.isHeld).toBe(false);
+    const [together, ...others] = view.revisions.filter((rev) => rev.status === 'pending');
+    expect(others).toEqual([]);
+    expect(together!.sourceOps).toHaveLength(2);
+    expect(halves(applyOps(view.source, together!.sourceOps))).toEqual([]);
+  });
+
   it('stores no half of a format either when others change words and formats meanwhile (property)', () => {
     const pulls: [string, string][] = [
       ['was', 'gets'],
@@ -343,6 +458,82 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
               sourceOps,
               0,
             ]);
+      }),
+      { numRuns: 400 },
+    );
+  });
+
+  it('KF-D144 stores no half of a pair, whatever is typed and struck and others change (property)', () => {
+    const paper = [
+      'The \\textbf{slow} kettle cost $x + 1$ pounds \\emph{at noon}.',
+      '',
+      '{\\small',
+      '',
+      'Two \\underline{lines \\emph{here}} at once.',
+      '',
+      '}',
+      '',
+      '\\begin{itemize}\n  \\item One \\textbf{cup}\n  \\item Two $y$ cups\n\\end{itemize}',
+      '',
+    ].join('\n');
+    const pulls: [string, string][] = [
+      ['kettle', '\\emph{kettle}'],
+      ['$x + 1$', 'five'],
+      ['at noon', 'at dusk'],
+      ['\\underline{lines', 'lines \\underline{all'],
+      ['lines \\emph{here}', 'words'],
+      ['pounds', '$p$ or $q$'],
+      ['\\textbf{cup}', 'cup'],
+      ['{\\small\n\n', ''],
+    ];
+    const acts = fc.record({
+      act: fc.constantFrom(
+        'type',
+        'sign',
+        'cut',
+        'bold',
+        'plain',
+        'enter',
+        'undo',
+        'store',
+        'pull',
+      ),
+      at: fc.nat(),
+      to: fc.nat(12),
+    });
+    const signs = ['$', '{', '}', '\\emph{', '\\begin{center}', '\\end{center}'];
+    fc.assert(
+      fc.property(fc.array(acts, { minLength: 2, maxLength: 7 }), (steps) => {
+        const view = new Suggesting(paper);
+        const isWhole = () => {
+          const lacks = halves(view.source);
+          for (const { status, sourceOps } of view.revisions) {
+            if (status !== 'pending') continue;
+            const left = halves(applyOps(view.source, sourceOps));
+            for (const half of lacks) if (left.includes(half)) left.splice(left.indexOf(half), 1);
+            expect([sourceOps, left]).toEqual([sourceOps, []]);
+          }
+        };
+        for (const { act, at, to } of steps) {
+          const [words, by] = pulls[at % pulls.length]!;
+          if (act === 'undo') view.undo();
+          else if (act === 'store') {
+            view.stored();
+            isWhole();
+          } else if (act === 'pull') {
+            if (view.saved.includes(words)) view.others([words, by]);
+          } else {
+            view.anywhere(at, act === 'plain' ? 0 : to);
+            if (act === 'type') view.type('x y');
+            else if (act === 'sign') view.type(signs[at % signs.length]!);
+            else if (act === 'cut') view.cut();
+            else if (act === 'bold') view.bold();
+            else if (act === 'enter') view.enter();
+            else view.plain().type('q');
+          }
+        }
+        view.stored();
+        isWhole();
       }),
       { numRuns: 400 },
     );

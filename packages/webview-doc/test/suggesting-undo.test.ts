@@ -464,13 +464,19 @@ describe('KF-D133 paragraphs joined, struck across and put in', () => {
       ['⌘Z', (view: Suggesting) => view.after('kettle').type('s').undo()],
       ['⌘Z ⌘Y', (view: Suggesting) => view.undo().redo()],
     ] as const) {
-      const view = new Suggesting(PAPER).arrivesAfter('The', ' big').before('Every').backspace();
-      act(view).stored();
-      expect([name, view.settled]).toEqual([name, []]);
-      expect(view.revisions[0]!.status).toBe('superseded');
-      expect(accepted(view)).toBe(
-        `${FIRST.replace('slow', 'big slow')}${SECOND}\n\nA third line.\n`,
-      );
+      for (const [words, isInIt] of [
+        ['The', false],
+        ['noon.', true],
+      ] as const) {
+        const view = new Suggesting(PAPER).arrivesAfter(words, ' Big').before('Every').backspace();
+        act(view).stored();
+        expect([name, view.settled]).toEqual([name, []]);
+        // Right where the paragraphs were joined; one further from there stays the agent's (D143).
+        expect(view.revisions[0]!.status).toBe(isInIt ? 'superseded' : 'pending');
+        expect(accepted(view)).toBe(
+          `${FIRST.replace(words, `${words} Big`)}${SECOND}\n\nA third line.\n`,
+        );
+      }
     }
   });
 

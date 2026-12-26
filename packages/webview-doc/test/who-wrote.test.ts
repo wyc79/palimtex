@@ -1,9 +1,17 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { CHANGE_COLORS, type Writer, colorsStyle, readColors } from '@palimtex/core/browser';
+import {
+  CHANGE_COLORS,
+  type Writer,
+  colorsStyle,
+  isChangingRevision,
+  readColors,
+  writersOf,
+} from '@palimtex/core/browser';
 import { writerTitle } from '@palimtex/webview-doc';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SRC, Suggesting } from './support/suggesting.js';
+import { CLAUDE, SRC, Suggesting } from './support/suggesting.js';
 
 const BO: Writer = { kind: 'human', name: 'bo' };
 
@@ -140,6 +148,296 @@ describe('the colours of changes a person can choose (KF D132)', () => {
     for (const nothing of [undefined, null, 'x', []]) expect(readColors(nothing)).toEqual({});
     expect(colorsStyle({ agentAdded: '#123abc', todo: '#000001' })).toBe(
       '--ptx-agent-added: #123abc; --ptx-todo: #000001',
+    );
+  });
+});
+
+describe('KF-D143 an agent’s suggestion a person does not touch stays the agent’s, word for word', () => {
+  const PAPER = [
+    '\\section{Boiling the water}',
+    '',
+    'The slow kettle boiled \\emph{over} at noon.',
+    '',
+    'Every station was timed twice by one person.',
+    '',
+    '\\begin{itemize}\n  \\item One small cup\n  \\item Two large pots\n  \\item Three round lids\n\\end{itemize}',
+    '',
+    '\\begin{figure}\n\\includegraphics{kettle}\n\\caption{A red kettle on the stove.}\n\\end{figure}',
+    '',
+    'The lamp stayed cold.',
+    '',
+  ].join('\n');
+  /** The open suggestions, by who has words in them. */
+  const whose = (view: Suggesting) =>
+    view.revisions.filter(isChangingRevision).map((rev) => {
+      const edits = rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`);
+      return `${writersOf(rev)
+        .map((writer) => writer.name)
+        .join('+')}: ${edits.join(' ; ')}`;
+    });
+  type Act = (view: Suggesting) => Suggesting;
+
+  it.each<[string, [string, string], Act, string[]]>([
+    [
+      'a word made bold beside it',
+      ['kettle', 'pot'],
+      (v) => v.select('slow').bold(),
+      ['slow > \\textbf{slow}'],
+    ],
+    [
+      'a word made bold after it',
+      ['kettle', 'pot'],
+      (v) => v.select('noon').bold(),
+      ['noon > \\textbf{noon}'],
+    ],
+    [
+      'words made bold on both sides of it, one right after the other',
+      ['kettle', 'pot'],
+      (v) => v.select('slow').bold().select('noon').bold(),
+      ['slow > \\textbf{slow}', 'noon > \\textbf{noon}'],
+    ],
+    [
+      'the format of a word taken off',
+      ['kettle', 'pot'],
+      (v) => v.select('over').bold(),
+      ['\\emph{over > \\textbf{\\emph{over}'],
+    ],
+    [
+      'its paragraph joined to the next',
+      ['kettle', 'pot'],
+      (v) => v.before('Every').backspace(),
+      ['\n\n > '],
+    ],
+    [
+      'its paragraph joined to the one before',
+      ['timed twice', 'watched'],
+      (v) => v.before('Every').backspace(),
+      ['\n\n > '],
+    ],
+    ['its paragraph cut in two', ['kettle', 'pot'], (v) => v.after('over').enter(), [' > \n\n']],
+    [
+      'its paragraph cut and joined again',
+      ['kettle', 'pot'],
+      (v) => v.after(' at').enter().stored().backspace(),
+      [],
+    ],
+    [
+      'a new paragraph after it',
+      ['kettle', 'pot'],
+      (v) => v.after('noon.').enter().type('New.'),
+      [' > \n\nNew.'],
+    ],
+    [
+      'a new paragraph elsewhere',
+      ['kettle', 'pot'],
+      (v) => v.after('cold.').enter().type('New.'),
+      [' > \n\nNew.'],
+    ],
+    [
+      'Enter and Delete, with nothing changed',
+      ['kettle', 'pot'],
+      (v) => v.after('noon.').enter().joinNext(),
+      [],
+    ],
+    [
+      'a word of its heading made bold',
+      ['water', 'milk'],
+      (v) => v.select('Boiling').bold(),
+      ['Boiling > \\textbf{Boiling}'],
+    ],
+    [
+      'its heading cut in two',
+      ['water', 'milk'],
+      (v) => v.after('Boiling').enter(),
+      [' > }\n\n\\section{'],
+    ],
+    [
+      'a word of its caption made bold',
+      ['red', 'blue'],
+      (v) => v.select('stove').bold(),
+      ['stove > \\textbf{stove}'],
+    ],
+    [
+      'a new item after its own',
+      ['small', 'tiny'],
+      (v) => v.after(' cup').enter().type('New'),
+      [' > New\n  \\item '],
+    ],
+    [
+      'a new item after another',
+      ['small', 'tiny'],
+      (v) => v.after('pots').enter().type('New'),
+      [' > New\n  \\item '],
+    ],
+    [
+      'a word of another item made bold',
+      ['small', 'tiny'],
+      (v) => v.select('large').bold(),
+      ['large > \\textbf{large}'],
+    ],
+    [
+      'two other items joined',
+      ['small', 'tiny'],
+      (v) => v.before('Three').backspace(),
+      ['\n  \\item > '],
+    ],
+    [
+      'a paragraph after its list made a list',
+      ['small', 'tiny'],
+      (v) => v.before('The lamp').list(),
+      ['The lamp stayed cold. > \\begin{itemize}\n  \\item The lamp stayed cold.\n\\end{itemize}'],
+    ],
+  ])('v1: with %s', (_name, change, act, own) => {
+    const agents = `claude: ${change.join(' > ')}`;
+    const view = act(new Suggesting(PAPER).arrives(change)).stored();
+    const now = whose(view);
+    expect(now[0]).toBe(agents);
+    expect([...now.slice(1)].sort()).toEqual(own.map((edit) => `ana: ${edit}`).sort());
+    expect(view.revisions[0]!.status).toBe('pending');
+    // It is there still when the paper is opened again, and once all else is taken back.
+    expect(whose(view.reopened().stored())).toEqual(now);
+    for (let i = 0; i < 20; i++) view.undo();
+    expect(whose(view.stored())).toEqual([agents]);
+    expect(view.settled).not.toContain(`rejected: ${change[1]}`);
+  });
+
+  it.each<[string, Act, string]>([
+    ['typed in', (v) => v.after('copper').type(' old'), 'kettle > copper old pot'],
+    ['typed right after', (v) => v.after('copper pot').type('s'), 'kettle > copper pots'],
+    ['made bold', (v) => v.select('copper').bold(), 'kettle > \\textbf{copper} pot'],
+    ['cut in two', (v) => v.after('copper').enter(), 'kettle > copper\n\n pot'],
+    [
+      'joined to the heading with its paragraph',
+      (v) => v.before('The slow').backspace(),
+      '}\n\nThe slow kettle boiled \\emph{over} at noon. > The slow copper pot boiled \\emph{over} at noon.}',
+    ],
+    [
+      'made a list with its paragraph',
+      (v) => v.before('The slow').list(),
+      'The slow kettle boiled \\emph{over} at noon. > \\begin{itemize}\n  \\item The slow copper pot boiled \\emph{over} at noon.\n\\end{itemize}',
+    ],
+  ])('v2: its words %s: one change, the agent’s part the agent’s', (_name, act, change) => {
+    const view = act(new Suggesting(PAPER).arrives(['kettle', 'copper pot'], ['cold', 'warm']));
+    const words = (from: Suggesting) => whose(from).filter((edit) => !edit.includes('cold'));
+    view.stored();
+    // Both of the agent's changes are one suggestion, and stay one.
+    const [edited] = view.revisions.filter(isChangingRevision);
+    expect(writersOf(edited!).map((writer) => writer.name)).toEqual(['claude', 'ana']);
+    expect(edited!.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`)).toEqual([
+      change,
+      'cold > warm',
+    ]);
+    expect(words(view)).toEqual([]);
+    const { edits } = edited!.writtenBy!;
+    const byAgent = edits[0]!.put.filter(({ by, length }) => by === 0 && length);
+    expect(byAgent.reduce((all, { length = 0 }) => all + length, 0)).toBeGreaterThanOrEqual(
+      'copperpot'.length,
+    );
+    // ⌘Z takes back what the person did, and the agent's is whole and its own again.
+    for (let i = 0; i < 6; i++) view.undo();
+    expect(whose(view.stored())).toEqual(['claude: kettle > copper pot ; cold > warm']);
+  });
+
+  it('v3: one that comes in on words the person is changing waits beside that', () => {
+    const view = new Suggesting(PAPER)
+      .selectFrom('ayed cold', 6)
+      .type('x')
+      .arrives(['cold', 'warm']);
+    expect(whose(view.stored())).toEqual(['claude: cold > warm', 'ana: ayed c > x']);
+  });
+
+  it('v4: two agents’ words in one change of the person are each the agent’s again after ⌘Z', () => {
+    const view = new Suggesting(PAPER).arrives(['slow', 'fast']).arrives(['noon', 'dusk']);
+    view.across('fast', 'dusk').type('X').stored();
+    expect(whose(view)).toEqual(['claude+ana: slow kettle boiled \\emph{over} at noon > X']);
+    expect(whose(view.undo().stored())).toEqual(['claude: slow > fast', 'claude: noon > dusk']);
+  });
+
+  it('whatever the person does elsewhere, and all of it can be taken back (property)', () => {
+    const changes: [string, string][] = [
+      ['water', 'fresh milk'],
+      ['kettle boiled', 'pot sang'],
+      ['noon', 'dusk'],
+      ['timed twice', 'watched'],
+      ['one person', 'nobody at all'],
+      ['small', 'tiny'],
+      ['large pots', 'pans'],
+      ['round', 'flat'],
+      ['red', 'blue'],
+      ['cold', 'warm'],
+    ];
+    /** Suggestions at what is selected, or, when a block is joined to one of another kind, in both. */
+    const touchedBy = (view: Suggesting, act: string): string[] => {
+      const { doc, selection } = view.state;
+      const { $from, $to } = selection;
+      const isParagraph = $from.parent.type.name === 'paragraph' && $from.depth === 1;
+      const isJoin = act === 'back' && $from.parentOffset === 0;
+      const before = isJoin ? doc.resolve($from.before(1)).nodeBefore : null;
+      const isMoved =
+        (isJoin && !(isParagraph && before?.type.name === 'paragraph')) ||
+        (act === 'paste' && !isParagraph);
+      const from = isMoved ? $from.before(1) - 2 : $from.pos - 3;
+      const to = isMoved ? $to.after(1) + 2 : $to.pos + 3;
+      const ids: string[] = [];
+      doc.nodesBetween(Math.max(0, from), Math.min(doc.content.size, to), (node) => {
+        for (const { attrs } of node.marks)
+          if (attrs.revisionId) ids.push(String(attrs.revisionId));
+      });
+      return ids;
+    };
+    const acts = fc.record({
+      act: fc.constantFrom(
+        'type',
+        'cut',
+        'bold',
+        'enter',
+        'back',
+        'paste',
+        'undo',
+        'store',
+        'store',
+      ),
+      at: fc.nat(),
+      to: fc.nat(10),
+    });
+    fc.assert(
+      fc.property(
+        fc.shuffledSubarray(changes, { minLength: 1, maxLength: 4 }),
+        fc.array(acts, { minLength: 1, maxLength: 5 }),
+        (first, steps) => {
+          const view = new Suggesting(PAPER);
+          for (const change of first) view.arrives(change);
+          const agents = view.colored;
+          const touched = new Set<string>();
+          for (const { act, at, to } of steps) {
+            if (act === 'store') view.stored();
+            else if (act === 'undo') view.undo();
+            else {
+              view.anywhere(at, act === 'back' || act === 'enter' ? 0 : to);
+              if (!view.state.selection.$from.parent.isTextblock) continue;
+              for (const id of touchedBy(view, act)) touched.add(id);
+              if (act === 'type') view.type('x y');
+              else if (act === 'cut') view.cut();
+              else if (act === 'bold') view.bold();
+              else if (act === 'enter') view.enter();
+              else if (act === 'paste') view.paste('One', 'two');
+              else view.backspace();
+            }
+          }
+          view.stored();
+          const open = view.revisions.filter(isChangingRevision);
+          for (const rev of view.revisions.slice(0, first.length)) {
+            const isThere = open.includes(rev) || touched.has(rev.revisionId);
+            expect([rev.revisionId, isThere]).toEqual([rev.revisionId, true]);
+          }
+          // One that was touched is in a change that says so.
+          if (!open.some((rev) => rev.revisionId.startsWith('AGENT')))
+            expect(open.flatMap((rev) => writersOf(rev))).toContainEqual(CLAUDE);
+          for (let i = 0; i < 30; i++) view.undo();
+          expect(view.stored().reopened().colored).toBe(agents);
+        },
+      ),
+      { numRuns: 300 },
     );
   });
 });

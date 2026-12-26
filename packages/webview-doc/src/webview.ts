@@ -2762,8 +2762,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const doc = suggested.read(now, view.state.doc);
       currentProj = suggested.proj;
       if (doc) showDoc(doc);
-      const revisions = suggested.toDraw();
-      const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, revisions);
+      const marked = suggested.marked();
+      const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, marked);
       if (patch) view.updateState(view.state.apply(patch));
     });
   };
