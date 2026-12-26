@@ -237,6 +237,60 @@
         },
       );
 
+      scenario(
+        'KF-D132 v32: an agent’s mark and a person’s have their own colours, and words the person put in the agent’s theirs',
+        async () => {
+          const claude = { kind: 'agent', name: 'claude' };
+          const me = { kind: 'human', name: 'ana' };
+          const words = 'The second layout shortened the slowest station.';
+          const mark = (id, page, writers, inserted = words) => ({
+            ...replaced,
+            id,
+            page,
+            rects: [{ x: 72, y: 62, w: 330, h: 14 }],
+            quote: inserted,
+            change: { kind: 'insert', inserted, answers: [], writers },
+          });
+          load('proposed', 'w'.repeat(64), [
+            mark('REV-011', 1, {
+              by: claude,
+              struck: [],
+              put: [
+                { text: 'The second layout ', by: claude },
+                { text: 'shortened', by: me },
+                { text: ' the slowest station.', by: claude },
+              ],
+            }),
+            mark('REV-012', 2, { by: me }),
+            { ...deleted, change: { ...deleted.change, writers: { by: claude } } },
+          ]);
+          await wait(1500);
+          const tint = (el) => getComputedStyle(el).backgroundColor;
+          const seen = (id) => marks(id).filter((el) => !/, 0\)$/.test(tint(el)));
+          const agents = seen('REV-011').filter((el) => el.classList.contains('ptx-by-agent'));
+          const mine = seen('REV-011').filter((el) => el.classList.contains('ptx-by-person'));
+          check(agents.length >= 2 && mine.length === 1, `${agents.length} and ${mine.length}`);
+          const [own] = seen('REV-012');
+          check(tint(mine[0]) === tint(own), 'the person’s word is in another colour than theirs');
+          check(tint(agents[0]) !== tint(own), 'the agent’s are in the person’s colour');
+          const box = mine[0].getBoundingClientRect();
+          check(
+            agents.every((el) => {
+              const other = el.getBoundingClientRect();
+              return other.right <= box.left + 2 || other.left >= box.right - 2;
+            }),
+            'the agent’s tint is under the person’s word',
+          );
+          const orange = tint(marks('REV-002')[0]);
+          load('proposed', 'x'.repeat(64), [deleted]);
+          await wait(1200);
+          check(
+            tint(marks('REV-002')[0]) !== orange,
+            'a deletion of the agent’s in the person’s red',
+          );
+        },
+      );
+
       await finish();
     </script>
   </body>

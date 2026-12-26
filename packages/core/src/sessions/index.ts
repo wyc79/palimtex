@@ -2,9 +2,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { diffLines } from 'diff';
-import { type EventActor, type EventDraft, nextId, transact } from '../events/index.js';
+import {
+  type EventActor,
+  type EventDraft,
+  type ProjectedState,
+  nextId,
+  transact,
+} from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { PROJECT_SKIP_DIRS } from '../project/index.js';
+import { BIB_PDFS_DIR } from '../project/layout.js';
 import { findIncludeGraphics, graphicsTargetMatches } from '../latex/index.js';
 import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import { isCloudSyncedPath } from '../project/scratch.js';
@@ -14,8 +21,12 @@ import {
   type RevisionBatch,
   ReviewError,
   type SessionRecord,
+  assertMayReplace,
+  ownWaitingIn,
   readCurrentState,
   refuseAddedNoteMarkers,
+  refuseSameWords,
+  replacingDrafts,
 } from '../revisions/index.js';
 import {
   assertWholeFilesKept,
@@ -25,6 +36,7 @@ import {
   paperTextTest,
   textChange,
 } from '../revisions/letters.js';
+import { formatApart, formatGroupOf } from '../revisions/format-changes.js';
 import { changedMiddle, diffLinesInTime } from '../source/line-diff.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
@@ -106,6 +118,8 @@ export interface CaptureSessionOptions {
   commentIds?: string[];
   /** Per-file explanation and comment links (project-relative path → note). */
   notes?: Record<string, { explanation?: string; commentIds?: string[] }>;
+  /** Suggestions of its own on the same words that this capture takes the place of (KF D131). */
+  replaces?: string[];
 }
 
 export interface CaptureSessionResult {
@@ -497,7 +511,8 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   }
 
   for (const [rel, prev] of Object.entries(baseline.manifest)) {
-    if (!currentSet.has(rel)) {
+    // Copied into a session by an earlier version, and not looked at now: not deleted.
+    if (!currentSet.has(rel) && !rel.split('/').includes(BIB_PDFS_DIR)) {
       if (prev.binary) deletedBinary.push(rel);
       else deletedText.push(rel);
     }
@@ -747,12 +762,28 @@ export function captureSession(
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
 
+  /** A file as the session was started on it; undefined for a new one. */
+  const textAt = (rel: string) =>
+    baseline.textSnapshots[rel] === undefined ? undefined : textBefore(rel);
+
   assertWordsFit(absRoot, [...opsByFile.values()].flat().map(textChange), {
     nothing: 'Nothing was captured.',
   });
 
   // Notes for the author go on anchored comments, never into the manuscript.
   if (actor.kind === 'agent') refuseAddedNoteMarkers([...opsByFile.values()].flat());
+
+  const replaces = [...new Set(opts.replaces ?? [])];
+  /** Its own suggestions on the same words, but those it replaces and this session's earlier ones. */
+  const refuseWaiting = (state: ProjectedState) => {
+    assertMayReplace(state, actor, replaces);
+    const captured = state.sessions.get(sessionId)?.capturedBatchIds ?? [];
+    const earlier = captured.flatMap((id) => state.batches.get(id)?.revisionIds ?? []);
+    const changes = [...opsByFile.values()].map((sourceOps) => ({ sourceOps }));
+    refuseSameWords(absRoot, state, actor, changes, [...replaces, ...earlier], textAt);
+  };
+  // Before figures are staged, and again below with the history held.
+  refuseWaiting(readCurrentState(absRoot));
 
   const stagedAssetOps: AssetOp[] = [];
   for (const rel of diff.addedBinary) {
@@ -810,6 +841,8 @@ export function captureSession(
       );
     }
 
+    refuseWaiting(state);
+
     const commentIds = [...new Set(opts.commentIds ?? [])];
     const noteCommentIds = Object.values(opts.notes ?? {}).flatMap((note) => note.commentIds ?? []);
     for (const commentId of [...commentIds, ...noteCommentIds]) {
@@ -821,8 +854,9 @@ export function captureSession(
       ...new Set([...commentIds, ...(opts.notes?.[rel]?.commentIds ?? [])]),
     ];
 
-    // Link incremental captures on the same file to the latest prior pending revision from this session.
-    const priorPendingByFile = new Map<string, string>();
+    // A later step is written on the text after every earlier one of this session: it needs all of
+    // those that wait on its file (a file's format and its words are two).
+    const priorPendingByFile = new Map<string, Set<string>>();
     for (const prevBatchId of session.capturedBatchIds) {
       const prevBatch = state.batches.get(prevBatchId);
       if (!prevBatch) continue;
@@ -830,7 +864,8 @@ export function captureSession(
         const prevRev = state.revisions.get(prevRevId);
         if (!prevRev || prevRev.status !== 'pending') continue;
         for (const op of prevRev.sourceOps) {
-          priorPendingByFile.set(op.relPath, prevRev.revisionId);
+          const prior = priorPendingByFile.get(op.relPath) ?? new Set();
+          priorPendingByFile.set(op.relPath, prior.add(prevRev.revisionId));
         }
       }
     }
@@ -842,30 +877,55 @@ export function captureSession(
     // A new figure no .tex change names is probably still needed by one (e.g. through a
     // macro): group it with this capture's .tex revisions so neither is accepted alone (P3).
     const looseNew = unattachedAssets.filter((aop) => aop.kind === 'import_new');
-    const groupId = looseNew.length > 0 && opsByFile.size > 0 ? `GRP-${batchId}` : undefined;
+    // Another format of the paper is one change, apart from what is written in it: a picture its
+    // class or style names goes with it.
+    const apart = formatApart(
+      batchId,
+      opsByFile,
+      textAt,
+      () => Object.keys(baseline.textSnapshots),
+      formatGroupOf(ownWaitingIn(state, actor, roundId, replaces)),
+    );
+    const setting = [...(apart?.files.values() ?? [])];
+    const isOfFormat =
+      apart !== undefined &&
+      (setting.every(({ words }) => words.length === 0) ||
+        looseNew.some((aop) =>
+          setting.some(({ format }) => revisionMentionsAsset(format, aop.targetRelPath)),
+        ));
+    const looseGroup = isOfFormat ? apart.groupId : `GRP-${batchId}`;
+    const groupId = looseNew.length > 0 && opsByFile.size > 0 ? looseGroup : undefined;
+    const wordsGroup = isOfFormat ? undefined : groupId;
 
     const revisions: Revision[] = [];
-    for (const [rel, ops] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const revisionId = nextId(state, 'revision');
+    const instruction = opts.instruction ?? session.instruction;
+    for (const [rel, allOps] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const { format = [], words = allOps } = apart?.files.get(rel) ?? {};
       const attachedAssets = assetsByFile.get(rel) ?? [];
-      const priorDep = priorPendingByFile.get(rel);
-      revisions.push({
-        revisionId,
-        batchId,
-        roundId,
-        ...(groupId ? { groupId } : {}),
-        commentIds: linksFor(rel),
-        dependsOnRevisionIds: priorDep ? [priorDep] : [],
-        sourceOps: ops,
-        assetOps: attachedAssets,
-        status: 'pending',
-        // The batch keeps the instruction; each card says what it changes (P11).
-        explanation: opts.notes?.[rel]?.explanation ?? describeFileChange(rel, ops, attachedAssets),
-        citedHistoryIds: [],
-        verificationFindings: [],
-        createdAt: at,
-        updatedAt: at,
-      });
+      const priorDeps = [...(priorPendingByFile.get(rel) ?? [])];
+      for (const [ops, assetOps, inGroup, why] of [
+        [format, [], apart?.groupId, instruction ?? 'Sets the paper in another format.'],
+        [words, attachedAssets, wordsGroup, describeFileChange(rel, words, attachedAssets)],
+      ] as const) {
+        if (ops.length === 0) continue;
+        revisions.push({
+          revisionId: nextId(state, 'revision'),
+          batchId,
+          roundId,
+          ...(inGroup ? { groupId: inGroup } : {}),
+          commentIds: linksFor(rel),
+          dependsOnRevisionIds: priorDeps,
+          sourceOps: [...ops],
+          assetOps: [...assetOps],
+          status: 'pending',
+          // The batch keeps the instruction; each card says what it changes (P11).
+          explanation: opts.notes?.[rel]?.explanation ?? why,
+          citedHistoryIds: [],
+          verificationFindings: [],
+          createdAt: at,
+          updatedAt: at,
+        });
+      }
     }
 
     if (unattachedAssets.length > 0) {
@@ -910,13 +970,16 @@ export function captureSession(
       revisionIds: revisions.map((r) => r.revisionId),
     };
 
+    const replacing = replacingDrafts(state, actor, replaces, revisions, at);
     const drafts: EventDraft[] = [
+      ...replacing.before,
       { type: 'batch.created', at, payload: { batch } },
       ...revisions.map((revision) => ({
         type: 'revision.proposed',
         at,
         payload: { revision },
       })),
+      ...replacing.after,
       {
         type: 'session.captured',
         at,

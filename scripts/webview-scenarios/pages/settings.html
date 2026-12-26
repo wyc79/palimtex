@@ -12,123 +12,12 @@
   <body>
     <div id="app"></div>
     <script src="scenario-kit.js"></script>
+    <script src="settings-state.js"></script>
     <script src="webview-settings.js"></script>
     <script type="module">
       // PalimTeX Settings page (2026-12-01 requests: a dropdown per .tex file, a cleanup mode
       // selector, one page for all settings). Invented project content only.
-      const baseState = () => ({
-        projectName: 'two-doc-paper',
-        documents: [
-          {
-            path: 'src/article.tex',
-            role: 'main',
-            history: 'archive',
-            bib: ['src/refs.bib'],
-            primary: true,
-          },
-          {
-            path: 'src/backup_old/article_old.tex',
-            role: 'none',
-            history: 'archive',
-            bib: [],
-            primary: false,
-            note: 'backup or archive folder',
-          },
-          {
-            path: 'src/supplement.tex',
-            role: 'supplement',
-            history: 'latest-only',
-            bib: [],
-            primary: false,
-          },
-        ],
-        renderDir: 'rendered_pdfs',
-        archive: {
-          recentBuilds: 10,
-          dailyCanonicalDays: 30,
-          dailyTextVersionDays: 365,
-          cleanup: 'automatic',
-          keptBuilds: 3,
-          keptBytes: 4_300_000,
-          removableBuilds: 0,
-          removableBytes: 0,
-          removableOther: '',
-        },
-        checkpoints: {
-          automaticAfterDays: 7,
-          automaticKept: 3,
-          list: [
-            {
-              checkpointId: 'CKP-003',
-              name: 'Automatic: as left on 2026-11-20 (back after 10 days)',
-              kind: 'automatic',
-              createdAt: '2026-11-30T08:00:00.000Z',
-              documents: [
-                { rootTex: 'src/article.tex', pdf: 'pending' },
-                { rootTex: 'src/supplement.tex', pdf: 'ready' },
-              ],
-            },
-            {
-              checkpointId: 'CKP-001',
-              name: 'Sent to co-authors',
-              note: 'Round one',
-              kind: 'manual',
-              createdAt: '2026-11-12T16:30:00.000Z',
-              documents: [
-                { rootTex: 'src/article.tex', pdf: 'ready' },
-                { rootTex: 'src/supplement.tex', pdf: 'failed' },
-              ],
-            },
-          ],
-        },
-        submission: {
-          recorded: true,
-          profiles: [
-            {
-              name: 'default',
-              singleTex: true,
-              bibliography: 'bbl',
-              figures: {
-                types: ['pdf', 'eps', 'png', 'jpg'],
-                minDpi: 300,
-                color: 'any',
-                naming: 'Figure{n}',
-                placement: 'in-tex',
-              },
-            },
-            {
-              name: 'Journal-C',
-              singleTex: false,
-              bibliography: 'bib',
-              figures: {
-                types: ['tif', 'eps'],
-                minDpi: 600,
-                color: 'cmyk',
-                naming: 'Fig{n}',
-                placement: 'separate',
-              },
-            },
-          ],
-        },
-        fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
-        personal: {
-          authorName: '',
-          authorFallback: 'reviewer',
-          pdfOpenMode: 'builtin',
-          autoRefreshProposedPdf: true,
-          allowShellEscape: false,
-          historyMode: 'per-user',
-        },
-        agent: {
-          launch: 'app',
-          choices: [
-            { id: 'app', name: 'PalimTeX’s agent' },
-            { id: 'terminal', name: 'An agent in the Terminal' },
-          ],
-          command: 'claude',
-          newSession: false,
-        },
-      });
+      const baseState = window.settingsState;
       const show = (state) =>
         window.dispatchEvent(
           new MessageEvent('message', { data: { type: 'settings.state', state } }),
@@ -663,6 +552,97 @@
         },
       );
 
+      // 0.2 plan, "Reference PDFs": the shared folders, and which references have a PDF.
+      const references = window.settingsReferences;
+      const referencePart = () => document.getElementById('ptx-references');
+      const pressed = (name) => button(referencePart(), name).click();
+      const tellReferences = (next) =>
+        window.dispatchEvent(
+          new MessageEvent('message', { data: { type: 'settings.references', references: next } }),
+        );
+
+      scenario(
+        'References v1: the shared folders with where the text goes; in VS Code nothing more',
+        async () => {
+          clearPosted();
+          show({
+            ...baseState(),
+            references: { sharedFolders: ['/Users/ada/Zotero/storage'] },
+          });
+          const text = referencePart().innerText;
+          check(text.includes('/Users/ada/Zotero/storage'), text);
+          check(/goes to the model provider you chose/.test(text), text);
+          check(!text.includes('Look again'), 'a Look again nobody answers');
+          const elsewhere =
+            'Which references have a PDF is shown in the PalimTeX app. Here, ask your agent.';
+          check(text.includes(elsewhere), text);
+          pressed('Add Folder…');
+          pressed('Remove');
+          pressed('Open bib_pdfs');
+          const types = ['addReferenceFolder', 'removeReferenceFolder', 'openBibPdfs'];
+          check(
+            types.every((type) => posted(`settings.${type}`).length === 1),
+            'not all asked',
+          );
+          check(posted('settings.removeReferenceFolder')[0].folder.endsWith('storage'), 'which');
+        },
+      );
+
+      scenario(
+        'References v2: every state in words, an unsure one answered, Look again; the rest of the page stays',
+        async () => {
+          clearPosted();
+          show({ ...baseState(), references });
+          const text = () => referencePart().innerText;
+          for (const words of [
+            '1 of 4 references has a PDF to read.',
+            'is this the PDF of harbour The harbour paper?',
+            "In this paper's folder (1)",
+            'No PDF found (1)',
+            'PDF without readable text (1)',
+            'This folder is not there now.',
+          ]) {
+            check(text().includes(words), `${words} not in ${text()}`);
+          }
+          check(!text().includes('ask your agent'), 'sent elsewhere from where it is shown');
+          pressed('Yes');
+          pressed('No');
+          const said = JSON.stringify(posted('settings.confirmReference'));
+          check(
+            said ===
+              JSON.stringify([
+                {
+                  type: 'settings.confirmReference',
+                  key: 'harbour',
+                  pdf: 'bib_pdfs/scan 14.pdf',
+                },
+                { type: 'settings.confirmReference', key: 'harbour' },
+              ]),
+            said,
+          );
+          pressed('Look again');
+          check(posted('settings.lookForReferences').length === 1, 'not asked to look');
+
+          const missing = () =>
+            [...referencePart().querySelectorAll('details')].find((group) =>
+              group.textContent.startsWith('No PDF found'),
+            );
+          missing().open = true;
+          await new Promise((resolve) => setTimeout(resolve));
+          const command = app.querySelector('#ptx-agent input[type="text"]');
+          command.value = 'half typed';
+          tellReferences({
+            ...references,
+            looking: true,
+            list: { ...references.list, finished: false, read: { pdfs: 120, of: 400 } },
+          });
+          check(text().includes('120 of 400 read'), text());
+          check(button(referencePart(), 'Look again').disabled, 'asked twice');
+          check(missing().open, 'the group closed by itself');
+          check(command.isConnected && command.value === 'half typed', 'typed words lost');
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();
@@ -774,6 +754,31 @@
         },
       );
 
+      scenario(
+        'What cleanups removed is said with the numbers, with Put Back… and Empty Now; without it nothing is',
+        async () => {
+          clearPosted();
+          show(unasked());
+          const heldRow = () => app.querySelector('.ptx-held');
+          check(heldRow().offsetParent === null, 'shown before the numbers were asked for');
+          count({ ...stored, ...removable });
+          check(heldRow().offsetParent === null, 'shown though nothing is held');
+          count({ ...stored, ...removable, held: { pdfs: 12, versions: 40, bytes: 39_845_888 } });
+          check(heldRow().offsetParent !== null, 'not shown');
+          check(
+            heldRow().querySelector('span').textContent ===
+              'Removed, not yet deleted: 12 PDFs and 40 text versions · 38.0 MB. They are deleted for good about a month after a cleanup removed them. Until then they can be put back.',
+            heldRow().textContent,
+          );
+          button(heldRow(), 'Put Back…').click();
+          button(heldRow(), 'Empty Now').click();
+          check(posted('settings.putBack').length === 1, 'Put Back… was not sent');
+          check(posted('settings.emptyHeld').length === 1, 'Empty Now was not sent');
+          count({ ...stored, ...removable });
+          check(heldRow().offsetParent === null, 'still shown once nothing is held');
+        },
+      );
+
       scenario('What is kept for a reason of its own is said after the numbers', async () => {
         show(unasked());
         const keptFor =
@@ -806,6 +811,42 @@
           show(unasked());
           check(!/were lost|Nothing is removed/.test(group()), 'still said');
           check(shownButtons() === ASK, shownButtons());
+        },
+      );
+
+      scenario(
+        'KF-D132 v24: Colours: each one changed by itself, seen at once, and put back with Reset',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const section = () => document.getElementById('ptx-colors');
+          const color = (name) => section().querySelector(`[data-color="${name}"]`);
+          const reset = (name) => section().querySelector(`[data-reset="${name}"]`);
+          const labels = [...section().querySelectorAll('.ptx-color label')].map((l) =>
+            l.innerText.trim(),
+          );
+          check(
+            labels.join() ===
+              'Words a person adds,Words a person deletes,Words an agent adds,Words an agent deletes,Comments,To-dos',
+            labels.join(),
+          );
+          check(color('agentAdded').value === '#00a3d9', color('agentAdded').value);
+          check(reset('agentAdded').disabled, 'Reset is offered for a usual colour');
+          const drawn = () =>
+            getComputedStyle(section().querySelector('.ptx-by-agent ins')).backgroundColor;
+          const usual = drawn();
+          color('agentAdded').value = '#7a00ff';
+          color('agentAdded').dispatchEvent(new Event('input', { bubbles: true }));
+          check(drawn() !== usual, 'not seen while it is chosen');
+          color('agentAdded').dispatchEvent(new Event('change', { bubbles: true }));
+          const sent = () => JSON.stringify(posted('settings.colors').at(-1)?.colors);
+          check(sent() === '{"agentAdded":"#7a00ff"}', sent());
+          show({ ...baseState(), colors: { agentAdded: '#7a00ff', todo: '#123456' } });
+          check(color('agentAdded').value === '#7a00ff', 'the chosen colour is not shown');
+          reset('agentAdded').click();
+          check(sent() === '{"todo":"#123456"}', sent());
+          show(baseState());
+          check(drawn() === usual, 'put back, and drawn in the old colour');
         },
       );
 

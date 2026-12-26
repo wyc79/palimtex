@@ -14,6 +14,7 @@ import {
   captureDocumentVersion,
   checkpointDocuments,
   checkpointFromBuild,
+  openHeld,
   checkpointNameProblem,
   createCheckpoint,
   describeAutomaticCheckpoint,
@@ -258,6 +259,8 @@ export class CheckpointService {
     });
     if (name === undefined) return undefined;
     try {
+      const why = openHeld(root, actor, { buildIds: [buildId] });
+      if (why) throw new Error(why);
       const checkpoint = checkpointFromBuild(root, actor, { buildId, name });
       this.options.onChanged?.(root);
       void vscode.window.showInformationMessage(

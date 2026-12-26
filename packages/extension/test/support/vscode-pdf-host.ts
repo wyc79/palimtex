@@ -170,7 +170,7 @@ export const vscodeModule = (() => {
     initialOptions: unknown = {},
   ) => {
     let handler: ((msg: unknown) => Promise<void>) | undefined;
-    let onDispose: (() => void) | undefined;
+    const onDispose: Array<() => void> = [];
     const viewStateListeners: Array<(event: { webviewPanel: unknown }) => void> = [];
     const posted: PdfHostToWebviewMessage[] = [];
     let options: unknown = initialOptions;
@@ -199,7 +199,7 @@ export const vscodeModule = (() => {
         },
       },
       onDidDispose: (fn: () => void) => {
-        onDispose = fn;
+        onDispose.push(fn);
         return { dispose() {} };
       },
       // A panel being opened is the active editor until another one is.
@@ -225,7 +225,7 @@ export const vscodeModule = (() => {
         if (!found) throw new Error(`No ${type} message posted`);
         return found as never;
       },
-      dispose: () => onDispose?.(),
+      dispose: () => onDispose.forEach((fn) => fn()),
       setActive: (active) => {
         panel.active = active;
         for (const listener of viewStateListeners) listener({ webviewPanel: panel });

@@ -479,6 +479,7 @@ describe('going somewhere else, for the page', () => {
         keydown: nothing,
         contextmenu: nothing,
         focus: nothing,
+        blur: nothing,
         movedOn: () => moves++,
       });
       const { iframe } = frames.create({
@@ -501,6 +502,9 @@ describe('going somewhere else, for the page', () => {
       expect(moves).toBe(0);
       says('focus', { focused: true });
       expect(moves).toBe(1);
+      // Leaving it is one too: ⌘F takes the cursor into the window's box.
+      says('focus', { focused: false });
+      expect(moves).toBe(2);
     } finally {
       vi.unstubAllGlobals();
     }

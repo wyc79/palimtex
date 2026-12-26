@@ -43,6 +43,8 @@ import {
   logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
+import { emptyHeldNow, putBackFromList } from '../held-versions.js';
+import { chosenColors, colorsAttribute, saveColors } from '../change-colors.js';
 import { chooseRenderFolder } from '../render-folder.js';
 import {
   connectBibliography,
@@ -56,10 +58,12 @@ import type {
   PersonalSettingKey,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsReferenceMessage,
   SettingsSection,
   SettingsState,
   SettingsWebviewToHostMessage,
 } from './protocol.js';
+import { ReferencesSection, isReferenceMessage } from './references.js';
 
 export interface SettingsPanelDeps {
   extensionUri: vscode.Uri;
@@ -241,6 +245,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },
     agent: agentSettings(),
+    colors: chosenColors(),
   };
 }
 
@@ -258,7 +263,7 @@ export function settingsPageHtml(
     vscode.Uri.joinPath(extensionUri, 'dist', 'webview-settings.css'),
   );
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${colorsAttribute()}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
@@ -327,6 +332,9 @@ export function openSettingsPanel(
   let saving: SettingsState['saving'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
+  const references = new ReferencesSection(projectRoot, () => {
+    if (!closed) void send({ type: 'settings.references', references: references.state() });
+  });
   /** Asked for before the page had anything to show. */
   let goTo = section;
   goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
@@ -374,6 +382,7 @@ export function openSettingsPanel(
         ...(tex ? { tex } : {}),
         ...(sideTabs ? { sideTabs } : {}),
         ...(saving ? { saving } : {}),
+        references: references.state(),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
@@ -419,6 +428,7 @@ export function openSettingsPanel(
         countedPdfs = storedPdfsOf(log.state);
         const plan = await planPdfArchiveCleanupAsync(projectRoot, {
           log,
+          withHeld: true,
           signal: run.signal,
           stallMs,
           onStored: ({ builds, bytes }) => {
@@ -433,6 +443,7 @@ export function openSettingsPanel(
           removableBytes: plan.eligibleBytes,
           removableOther: describeOtherLeftovers(plan, rules!),
           ...(keptFor.length > 0 ? { keptFor: keptFor.join(' ') } : {}),
+          ...(plan.held ? { held: plan.held } : {}),
         });
         if (!run.signal.aborted) logNotChecked(plan.notChecked);
       } catch (err) {
@@ -441,7 +452,9 @@ export function openSettingsPanel(
     });
   };
 
-  const handle = async (msg: SettingsWebviewToHostMessage): Promise<void> => {
+  const handle = async (
+    msg: Exclude<SettingsWebviewToHostMessage, SettingsReferenceMessage>,
+  ): Promise<void> => {
     switch (msg.type) {
       case 'settings.ready':
         return;
@@ -554,6 +567,16 @@ export function openSettingsPanel(
         }
         return;
       }
+      case 'settings.putBack':
+      case 'settings.emptyHeld': {
+        const act = msg.type === 'settings.putBack' ? putBackFromList : emptyHeldNow;
+        notice = await act(projectRoot, deps.resolveAuthor());
+        if (notice) {
+          archiveChanged();
+          deps.onProjectChanged?.(projectRoot);
+        }
+        return;
+      }
       case 'settings.changeRenderFolder': {
         const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
         if (chosen) {
@@ -585,6 +608,9 @@ export function openSettingsPanel(
           .update(msg.key, msg.value, vscode.ConfigurationTarget.Global);
         return;
       }
+      case 'settings.colors':
+        await saveColors(msg.colors);
+        return;
       case 'settings.sideTabs': {
         // As asked from now on, so the page does not go back to the old ones while it is saved.
         const before = sideTabs ?? [];
@@ -618,6 +644,7 @@ export function openSettingsPanel(
   };
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
+    if (isReferenceMessage(msg)) return references.handle(msg);
     // What an earlier action said goes with the next one.
     const said = error !== undefined || notice !== undefined;
     error = undefined;
@@ -632,6 +659,8 @@ export function openSettingsPanel(
       error = errorMessage(err);
     }
     await show();
+    // Once the page shows something: looking for PDFs is never what it waits for.
+    if (msg.type === 'settings.ready') void references.look();
     if (msg.type === 'settings.ready' && goTo) {
       await send({ type: 'settings.goTo', section: goTo });
       goTo = undefined;
@@ -660,6 +689,8 @@ export function openSettingsPanel(
   });
   panel.onDidChangeViewState(() => {
     if (recount && panel.visible) void countNow();
+    // PDFs may have been dropped in a folder meanwhile.
+    if (panel.visible) void references.look();
   });
   void showSideTabs();
   void showSaving();
@@ -669,6 +700,7 @@ export function openSettingsPanel(
   });
   panel.onDidDispose(() => {
     closed = true;
+    references.close();
     counting?.abort();
     openPanels.delete(projectRoot);
     goTos.delete(projectRoot);

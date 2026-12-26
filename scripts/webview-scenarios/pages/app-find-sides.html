@@ -1,0 +1,596 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module" src="app-find-kit.js"></script>
+    <script type="module">
+      // ⌘F finds in the part of the window last clicked (0.2 plan, "The basic keys"): the left
+      // side's lists and every tab of the right side, and the sign of which part has the keys.
+      const invented = await stationPaper();
+      await appWindow(invented);
+      const doc = await viewPage('palimtex.documentView', '.ProseMirror p');
+      await settled();
+      const rows = () =>
+        [...document.querySelectorAll('.paper-lists .row')].filter((row) => row.checkVisibility());
+      const row = (label) =>
+        rows().find((r) => r.querySelector('.row-label').textContent === label);
+      const tab = (name) => clickOn(document.querySelector(`.side-tab-${name}`));
+      const left = (name) =>
+        clickOn(
+          [...document.querySelectorAll('.sidebar .view-option')].find(
+            (b) => b.textContent === name,
+          ),
+        );
+      /** Low in the part, where there is nothing. */
+      const besideAll = (part) => {
+        const { x, y, width, height } = placeOf(document.querySelector(part));
+        return clickAt(x + width - 12, y + height - 6).then(settled);
+      };
+      const shows = (type) => viewPage(type, '.ptx-sb-card, .ptx-history-row');
+
+      scenario('⌘F v10: in the Paper list, row by row, also those behind "Show more"', async () => {
+        const figures = () => rows().filter((r) => /\.png$/.test(r.textContent)).length;
+        check(figures() === 6, `${figures()} figures listed`);
+        await findsIn({
+          click: () => besideAll('.sidebar'),
+          over: 'sidebar',
+          words: 'station',
+          count: 3,
+          now: () => marked().now,
+          hasKeys: () => document.querySelector('.sidebar').contains(document.activeElement),
+        });
+        check(figures() === 6, 'the list stays long');
+        check(keysAre() === 'left', keysAre());
+      });
+
+      scenario('⌘F v11: a folded section opens for what is in it, then folds again', async () => {
+        const heading = () => document.querySelector('[data-section="contents"] .section-toggle');
+        await clickOn(heading());
+        check(!row('Timing'), 'not folded');
+        await press('f', { mod: true });
+        await pressKey('a', { mod: true });
+        await typeWords('last');
+        await until(() => findBox().says === '1 of 1' && row('The last station'), 'not found');
+        await pressKey('a', { mod: true });
+        await typeWords('chart-2');
+        await until(() => findBox().says === '1 of 1', 'not found');
+        check(!row('Timing'), 'it stays open with nothing in it');
+        await pressKey('a', { mod: true });
+        await typeWords('results');
+        await until(() => findBox().says === '1 of 1', 'not found');
+        await escape();
+        check(row('Results'), 'the row found is folded away again');
+        check(!row('chart-8.png') && figuresFolded(), 'another section stays open');
+      });
+      const figuresFolded = () => Boolean(row('Show 3 more'));
+
+      scenario('⌘F v12: in the Files list, in folders that are folded', async () => {
+        await left('Files');
+        await until(() => row('data'), 'no files');
+        check(!row('station.py'), 'the folder is open');
+        await findsIn({
+          click: () => besideAll('.sidebar'),
+          over: 'sidebar',
+          words: 'station',
+          count: 2,
+          now: () => marked().now,
+          hasKeys: () => document.querySelector('.sidebar').contains(document.activeElement),
+        });
+        // Found last, it stays in sight; the other folder is as before.
+        check(row('station-times.csv'), 'the file found is folded away again');
+        await left('Paper');
+      });
+
+      scenario('⌘F v12b: a section chosen in the list takes the keys to the paper', async () => {
+        await clickOn(row('Results'));
+        await until(() => keysAre() === 'middle', 'the keys stay in the list');
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'editor', 'not in the paper');
+        await escape();
+      });
+
+      scenario('⌘F v13: in Review, the comments: all their words, folded or not', async () => {
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const page = review.document;
+        const lit = () =>
+          window.__asked.filter(([what, type]) => what === 'posted' && type === 'review.lit')
+            .length;
+        const before = lit();
+        check(!page.body.textContent.includes('packing station'), 'an earlier reply is shown');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          // A comment, an earlier reply of another, and one behind Resolved.
+          count: 3,
+          now: () => marked(review).now,
+          hasKeys: () => document.activeElement === review.frameElement,
+        });
+        check(!page.body.textContent.includes('packing station'), 'the card stays unfolded');
+        check(!page.body.textContent.includes('has no name'), 'Resolved stays open');
+        check(lit() === before, 'finding lit something in the paper');
+        check(keysAre() === 'right', keysAre());
+      });
+
+      scenario('⌘F v14: buttons are no words; a card is found by who wrote on it', async () => {
+        const review = await shows('palimtex.reviewSidebar');
+        await besideAll('.side-bodies');
+        await press('f', { mod: true });
+        for (const [words, says] of [
+          ['Resolve', 'No matches'],
+          ['More', 'No matches'],
+          ['painting', '1 of 1'],
+        ]) {
+          await pressKey('a', { mod: true });
+          await typeWords(words);
+          await until(() => findBox().says === says, `"${words}" should say ${says}`);
+        }
+        check(marked(review).now === 'painting', marked(review).now);
+        await escape();
+      });
+
+      scenario('⌘F v15: in the Agent’s conversation, not in what one is writing', async () => {
+        await tab('agent');
+        await until(() => document.querySelector('.agent-says')?.checkVisibility(), 'no session');
+        await clickOn(document.querySelector('.agent-input'));
+        await typeWords('station?');
+        const input = document.querySelector('.agent-input');
+        await findsIn({
+          click: () => clickOn(input),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked().now,
+          hasKeys: () => document.activeElement === input,
+        });
+        check(input.value === 'station?', 'its message changed');
+      });
+
+      scenario('⌘F v16: in To-dos, also those done', async () => {
+        await tab('todos');
+        const todos = await shows('palimtex.todos');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked(todos).now,
+          hasKeys: () => document.activeElement === todos.frameElement,
+        });
+      });
+
+      scenario('⌘F v17: in History', async () => {
+        await tab('history');
+        const history = await shows('palimtex.history');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked(history).now,
+          hasKeys: () => document.activeElement === history.frameElement,
+        });
+      });
+
+      scenario('⌘F v18: in the Terminal, from its end', async () => {
+        await tab('terminal');
+        await until(() => document.querySelector('.xterm-screen'), 'no terminal');
+        await until(
+          () => document.querySelector('.xterm-rows').textContent.includes('station 2'),
+          'nothing in the terminal',
+        );
+        const typed = () => window.__asked.filter(([what]) => what === 'shell').length;
+        const before = typed();
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          first: 2,
+          hasKeys: () => document.activeElement?.className === 'xterm-helper-textarea',
+        });
+        check(typed() === before, 'something was typed in the shell');
+      });
+
+      scenario('⌘F v19: in Threads and in Output', async () => {
+        await window.__palimtexWorkbench.run('palimtex.openReviewThreads');
+        const threads = await shows('palimtex.reviewThreads');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 5,
+          now: () => marked(threads).now,
+          hasKeys: () => document.activeElement === threads.frameElement,
+        });
+        hostTells('output.append', { name: 'PalimTeX', text: 'station 1\nother\nstation 2\n' });
+        hostTells('output.show', { name: 'PalimTeX', preserveFocus: false });
+        await until(() => document.querySelector('.output-text')?.checkVisibility(), 'no Output');
+        await findsIn({
+          click: () => besideAll('.side-bodies'),
+          over: 'auxbar',
+          words: 'station',
+          count: 2,
+          now: () => marked().now,
+          hasKeys: () => document.querySelector('.auxbar').contains(document.activeElement),
+        });
+        // More comes in while one looks.
+        await press('f', { mod: true });
+        await until(() => findBox().says === '2 matches', 'the words looked for last are gone');
+        hostTells('output.append', { name: 'PalimTeX', text: 'station 3\n' });
+        await until(() => findBox().says === '3 matches', 'what came in is not counted');
+        await escape();
+      });
+
+      scenario('⌘F v20: a click anywhere in a part gives it the keys, and that shows', async () => {
+        const lines = () =>
+          Object.fromEntries(
+            ['sidebar', 'center', 'auxbar'].map((part) => [
+              part,
+              getComputedStyle(document.querySelector(`.${part} .column-header`)).borderBottomColor,
+            ]),
+          );
+        const isShown = (part) => {
+          const { [part]: its, ...others } = lines();
+          return !Object.values(others).includes(its) && !/, 0(\.0\d*)?\)$/.test(its);
+        };
+        await tab('review');
+        for (const [click, keys, part, over] of [
+          [() => besideAll('.sidebar'), 'left', 'sidebar', 'sidebar'],
+          [
+            () => clickOn(doc.document.querySelector('.ProseMirror p')),
+            'middle',
+            'center',
+            'editor',
+          ],
+          [() => besideAll('.side-bodies'), 'right', 'auxbar', 'auxbar'],
+          [() => besideAll('.sidebar'), 'left', 'sidebar', 'sidebar'],
+          [() => besideAll('.editor-area'), 'middle', 'center', 'editor'],
+        ]) {
+          await click();
+          check(keysAre() === keys, `${keysAre()} has them, not ${keys}`);
+          await until(() => isShown(part), `${part} does not show it`);
+          await press('f', { mod: true });
+          await until(() => findBox().over === over && findBox().hasCursor, `no box over ${over}`);
+          check(keysAre() === keys, 'the box took them elsewhere');
+          await escape();
+          check(keysAre() === keys, 'they went elsewhere after it');
+        }
+      });
+
+      scenario('⌘F v21: a part hidden gives the keys to the middle, and its box goes', async () => {
+        await besideAll('.sidebar');
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'sidebar', 'no box');
+        await clickOn(document.querySelector('.sidebar .column-header button'));
+        check(!findBox().open, 'the box is still there');
+        check(keysAre() === 'middle', keysAre());
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'editor', 'not in the middle');
+        await escape();
+        await clickOn(document.querySelector('.show-sidebar'));
+        // Another tab: what was looked through is not there any more.
+        await tab('todos');
+        await press('f', { mod: true });
+        await until(() => findBox().over === 'auxbar', 'no box');
+        await tab('agent');
+        check(!findBox().open, 'the box of another tab is still there');
+      });
+
+      scenario('⌘F v27: after a click in it, the keys that scroll a part still do', async () => {
+        /** Made too low for what is in it, clicked `at` its edge or in its text. */
+        const scrolls = async (part, keys, from) => {
+          const el = document.querySelector(part);
+          el.style.cssText = 'flex: none; height: 60px';
+          for (const key of keys) {
+            el.scrollTop = 0;
+            await until(() => el.scrollTop === 0, `${part} is not at its start`);
+            const { x, y, width, height } = placeOf(el);
+            // Beside its rows, and beside the line between two parts.
+            await clickAt(x + (from === 'edge' ? 6 : width / 2), y + height / 2);
+            await settled();
+            await pressKey(key);
+            await until(() => el.scrollTop > 0, `${key} does not scroll ${part}`);
+          }
+          el.style.cssText = '';
+        };
+        await tab('agent');
+        await until(() => document.querySelector('.agent-says')?.checkVisibility(), 'no session');
+        await scrolls('.agent-scroll', ['PageDown', 'ArrowDown', ' ', 'End']);
+        await clickOn(document.querySelector('.agent-session'));
+        await until(() => document.querySelector('.agent-sessions').checkVisibility(), 'no list');
+        await scrolls('.agent-sessions', ['PageDown'], 'edge');
+        const lines = Array.from({ length: 90 }, (_, i) => `line ${i}\n`).join('');
+        hostTells('output.append', { name: 'PalimTeX', text: lines });
+        hostTells('output.show', { name: 'PalimTeX', preserveFocus: false });
+        await until(() => document.querySelector('.output-text')?.checkVisibility(), 'no Output');
+        await scrolls('.side-body.output', ['PageDown', ' ']);
+        await left('Paper');
+        await scrolls('.paper-sections', ['PageDown', 'ArrowDown'], 'edge');
+        await left('Files');
+        await scrolls('.files-tree', ['PageDown'], 'edge');
+        await left('Paper');
+      });
+
+      /** What was being written has the cursor again, where it was. */
+      const goesOnIn = async (page, field) => {
+        await typeWords('halfway');
+        for (let i = 0; i < 3; i += 1) await pressKey('ArrowLeft');
+        await press('f', { mod: true });
+        await until(() => findBox().hasCursor, 'no box');
+        await pressKey('a', { mod: true });
+        await typeWords('station');
+        await until(() => / of /.test(findBox().says), 'nothing found');
+        await pressKey('Enter');
+        await escape();
+        check(field() === page.document.activeElement, 'it does not have the cursor');
+        await typeWords('-');
+        const words = field().value ?? field().textContent;
+        check(words === 'half-way', `written: ${words}`);
+      };
+      const reply = (page, id) => {
+        const card = () => page.document.querySelector(`[data-comment-id="${id}"]`);
+        return {
+          open: async () => {
+            await clickOn(card().querySelector('.ptx-sb-words'));
+            await clickOn(
+              card().querySelector('[data-action="reply"], [data-action="add-comment"]'),
+            );
+          },
+          field: () => card().querySelector('.ptx-sb-inline-editor textarea'),
+        };
+      };
+
+      scenario('⌘F v28: a reply being written in Review has the cursor again', async () => {
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const { open, field } = reply(review, 'C001');
+        await open();
+        await until(() => field() === review.document.activeElement, 'no reply box');
+        await goesOnIn(review, field);
+      });
+
+      scenario('⌘F v29: so has a suggestion’s Edit box, and its explanation', async () => {
+        const review = await shows('palimtex.reviewSidebar');
+        const id = viewId('palimtex.reviewSidebar');
+        const message = { type: 'sidebar.reveal', kind: 'revision', id: 'REV-001', edit: true };
+        const box = (selector) => () => review.document.querySelector(`.ptx-sb-amend ${selector}`);
+        for (const field of [box('.ProseMirror'), box('.ptx-sb-amend-explanation')]) {
+          hostTells('webview.post', { id, message });
+          await until(field, 'no Edit box');
+          await settled();
+          await clickOn(field());
+          await pressKey('a', { mod: true });
+          await goesOnIn(review, field);
+        }
+      });
+
+      scenario('⌘F v30: on the To-dos page, the field for a new one and a reply', async () => {
+        await tab('todos');
+        const todos = await shows('palimtex.todos');
+        const typed = () => todos.document.querySelector('.ptx-todo-add input');
+        await clickOn(typed());
+        await goesOnIn(todos, typed);
+        const { open, field } = reply(todos, 'C003');
+        await open();
+        await until(() => field() === todos.document.activeElement, 'no reply box');
+        await goesOnIn(todos, field);
+      });
+
+      const [{ snapshot }] = invented.views['palimtex.reviewSidebar'].load;
+      const [batch] = snapshot.pendingBatches;
+      const [suggested] = batch.revisions;
+      /** The review with these suggestions waiting, and more of it. */
+      const reviewWith = async (revisions, over = {}) => {
+        await tab('review');
+        const review = await shows('palimtex.reviewSidebar');
+        const message = {
+          type: 'sidebar.snapshot',
+          snapshot: { ...snapshot, ...over, pendingBatches: [{ ...batch, revisions }] },
+        };
+        hostTells('webview.post', { id: viewId('palimtex.reviewSidebar'), message });
+        const last = revisions.at(-1).revisionId;
+        const cardOf = (id) => review.document.querySelector(`[data-revision-id="${id}"]`);
+        await until(() => cardOf(last), 'its card is not there');
+        await besideAll('.side-bodies');
+        return { review, cardOf };
+      };
+      /** Looked for one after the other: how often each is found, and seen where it is. */
+      const lookFor = async (review, places) => {
+        await press('f', { mod: true });
+        for (const [words, count] of places) {
+          await pressKey('a', { mod: true });
+          await typeWords(words);
+          const says = count === 0 ? 'No matches' : `1 of ${count}`;
+          await until(() => findBox().says === says, `"${words}" should say ${says}`);
+          if (count === 0) continue;
+          const [found] = review.CSS.highlights.get('found-now');
+          const at = found.startContainer.parentElement;
+          const box = at.closest('.ptx-sb-card > *').getBoundingClientRect();
+          const { top, bottom } = rectOf(review, found);
+          check(
+            bottom > top && top >= box.top - 1 && bottom <= box.bottom + 1,
+            `"${words}" is cut off`,
+          );
+        }
+      };
+      const rectOf = (page, { startContainer, startOffset, endContainer, endOffset }) => {
+        const range = page.document.createRange();
+        range.setStart(startContainer, startOffset);
+        range.setEnd(endContainer, endOffset);
+        return range.getBoundingClientRect();
+      };
+
+      scenario(
+        '⌘F v33: in the Agent tab, not in the passage a question is being asked about',
+        async () => {
+          const passage = {
+            words: 'the quick layout shortened the slowest station',
+            file: 'sections/timing.tex',
+            line: 3,
+            section: 'Timing',
+          };
+          await window.__palimtexWorkbench.run('palimtex.app.attachPassage', passage);
+          await until(
+            () => document.querySelector('.agent-attached')?.checkVisibility(),
+            'no passage',
+          );
+          const input = document.querySelector('.agent-input');
+          await clickOn(input);
+          await findsIn({
+            click: () => clickOn(input),
+            over: 'auxbar',
+            words: 'station',
+            count: 2,
+            now: () => marked().now,
+            hasKeys: () => document.activeElement === input,
+          });
+          check(document.querySelector('.agent-attached .agent-passage'), 'the passage is gone');
+          await clickOn(document.querySelector('.agent-passage button'));
+        },
+      );
+
+      scenario(
+        '⌘F v34: another format of the paper: its words, and its lines of LaTeX',
+        async () => {
+          const format = {
+            ...suggested,
+            revisionId: 'REV-020',
+            explanation: 'The harbour journal asks for its own class.',
+            changes: [],
+            editableText: undefined,
+            group: ['REV-020', 'REV-021'],
+            format: {
+              what: ['Template: article to harbour', 'Citation style: numbered to author and year'],
+              pages: [{ document: 'main.tex', label: 'Main', now: 12, proposed: 14 }],
+              revisionIds: ['REV-020', 'REV-021'],
+              sources: [
+                {
+                  relPath: 'main.tex',
+                  diff: '-\\documentclass{article}\n+\\documentclass{harbour}',
+                },
+                { relPath: 'harbour.cls', diff: '+\\LoadClass[twocolumn]{article}' },
+              ],
+            },
+          };
+          // Beside it a comment with the agent: the list has two parts.
+          const [asked, ...comments] = snapshot.openComments;
+          const { review, cardOf } = await reviewWith([format], {
+            openComments: [{ ...asked, sendState: 'waiting' }, ...comments],
+          });
+          const lines = () => cardOf('REV-020').querySelectorAll('.ptx-sb-diff').length;
+          check(lines() === 0, 'its lines are shown at rest');
+          await lookFor(review, [
+            ['author and year', 1],
+            ['harbour journal', 1],
+            ['14 in the Proposed', 1],
+            ['twocolumn', 1],
+            ['harbour.cls', 1],
+          ]);
+          check(lines() === 2, 'its lines are not shown for what is in them');
+          await escape();
+          await until(() => lines() === 0, 'they stay unfolded');
+          // In a part that is folded too: it opens, and stays so for the card shown last.
+          const part = cardOf('REV-020').closest('.ptx-sb-part');
+          await clickOn(part.querySelector('.ptx-sb-part-name'));
+          await until(() => !cardOf('REV-020'), 'its part is not folded');
+          await lookFor(review, [['numbered to author', 1]]);
+          await escape();
+          check(cardOf('REV-020'), 'the card found is folded away again');
+        },
+      );
+
+      scenario('⌘F v35: a note on one’s own change, and while one writes it', async () => {
+        const long = 'Four people read it so. '.repeat(12);
+        const noted = {
+          ...suggested,
+          revisionId: 'REV-030',
+          suggestedBy: { name: 'reviewer', agent: false },
+          explanation: `${long}The editor asked for calm.`,
+          note: `${long}The editor asked for calm.`,
+        };
+        const { review, cardOf } = await reviewWith([noted]);
+        await lookFor(review, [['asked for calm', 1]]);
+        await escape();
+        const noteBox = () => cardOf('REV-030').querySelector('.ptx-sb-inline-editor textarea');
+        await clickOn(cardOf('REV-030').querySelector('.ptx-sb-change'));
+        await clickOn(cardOf('REV-030').querySelector('[data-action="note"]'));
+        await until(() => noteBox() === review.document.activeElement, 'no box for the note');
+        await pressKey('a', { mod: true });
+        await goesOnIn(review, noteBox);
+      });
+
+      scenario(
+        '⌘F v36: words of two writers on a card, and the other places it changes',
+        async () => {
+          const [helper, reviewer] = [
+            { kind: 'agent', name: 'helper' },
+            { kind: 'human', name: 'reviewer' },
+          ];
+          const change = {
+            relPath: suggested.relPath,
+            removed: 'quick',
+            inserted: 'second calm',
+            writers: {
+              by: helper,
+              struck: [{ text: 'quick', by: helper }],
+              put: [
+                { text: 'second ', by: helper },
+                { text: 'brisk ', by: helper, takenOutBy: reviewer },
+                { text: 'calm', by: reviewer },
+              ],
+            },
+          };
+          const revisions = [
+            {
+              ...{ ...suggested, revisionId: 'REV-040', changes: [change] },
+              ...{ group: ['REV-040', 'REV-041'], editedBy: [{ name: 'reviewer', agent: false }] },
+            },
+          ];
+          const groupPlaces = [
+            {
+              ...{
+                revisionId: 'REV-041',
+                where: 'Discussion',
+                relPath: 'main.tex',
+                from: 0,
+                to: 9,
+              },
+              ...{ removed: 'in a hurry', inserted: 'without haste' },
+            },
+          ];
+          const { review, cardOf } = await reviewWith(revisions, { groupPlaces });
+          const also = () => cardOf('REV-040').querySelector('.ptx-sb-also').textContent;
+          check(also() === 'Also changes Discussion', also());
+          await lookFor(review, [
+            ['second calm', 1],
+            ['brisk', 1],
+            ['Edited by you', 1],
+            ['Discussion', 1],
+            ['without haste', 1],
+            ['Accept', 0],
+          ]);
+          await pressKey('a', { mod: true });
+          await typeWords('haste');
+          await until(() => findBox().says === '1 of 1', 'not found');
+          await escape();
+          await until(() => also() === 'Also changes Discussion', `it stays open: ${also()}`);
+          hostTells('webview.post', {
+            id: viewId('palimtex.reviewSidebar'),
+            message: { type: 'sidebar.snapshot', snapshot },
+          });
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

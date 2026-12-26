@@ -11,6 +11,7 @@ import {
 } from '../events/index.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import {
+  BIB_PDFS_DIR,
   DEFAULT_RENDER_DIR,
   LEGACY_FILES_DIR,
   isRenderDirInsideStore,
@@ -31,6 +32,7 @@ const RESERVED_DIRS = [
   'palimtex/history',
   'palimtex/snapshots',
   'palimtex/staging',
+  'palimtex/held',
 ];
 export const JOURNAL_SCHEMA_VERSION = 1;
 /** Working folders older versions kept in palimtex/build (removed by tidying). */
@@ -163,7 +165,12 @@ export function normalizeRenderDir(root: string, renderDir: string): string {
   const rel = toPosix(path.relative(absRoot, resolved));
   if (rel === 'palimtex' || RESERVED_DIRS.some((reserved) => isInside(reserved, rel))) {
     throw new Error(
-      `Render folder ${rel} is reserved for PalimTeX; choose a folder not inside palimtex/build, state, history, snapshots, or staging.`,
+      `Render folder ${rel} is reserved for PalimTeX; choose a folder not inside palimtex/build, state, history, snapshots, staging, or held.`,
+    );
+  }
+  if (isInside(BIB_PDFS_DIR, rel)) {
+    throw new Error(
+      `${BIB_PDFS_DIR}/ is for the PDFs of the papers you cite, and nothing else is put there. Choose another folder.`,
     );
   }
   let probe = resolved;

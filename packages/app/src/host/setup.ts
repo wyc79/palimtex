@@ -41,6 +41,7 @@ import { PaperReader, folderReader, listedDocuments } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
 import { isOtherTextKept, keepOtherText } from './other-text.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
+import { registerReferences } from './references.js';
 import { SavingByItself } from './saving-by-itself.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
@@ -119,6 +120,7 @@ export function setUpHost(
   services.commands.registerBuiltin('palimtex.app.texMissing', () =>
     texMissing(process.env, currentPlatform()),
   );
+  registerReferences(services, init);
   // The right side's tabs: the Settings page asks for them, and it and a right click on them set
   // them. They are the person's, never a project's; every open window hears of a change.
   const { configuration } = services;

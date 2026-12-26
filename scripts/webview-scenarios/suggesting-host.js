@@ -4,6 +4,7 @@
  * order or at once), and the text typed, selected and read as a person does. Load
  * suggesting-host-inbox.js before the bundle: it keeps what the view sends.
  */
+import { editsAfter, recordWriters, writersOf, writtenEdits } from '/core/revisions/writers.js';
 import { opsAfter } from '/core/source/edit-history.js';
 import { rebaseOp, validateOp } from '/core/source/ops.js';
 import { sha256Pure } from '/core/util/sha256-pure.js';
@@ -16,7 +17,11 @@ export const NBSP = '\u00a0';
 export const store = new Map();
 let revSeq = 0;
 const isActive = (r) => ['pending', 'draft', 'conflicting'].includes(r.status);
-export const propose = (inputs, batchName) =>
+/** Whoever types in the view, which is told no name, and an agent (KF D132). */
+const PERSON = { kind: 'human', name: '' };
+export const AGENT = { kind: 'agent', name: 'claude' };
+/** Stored as core stores them, with whose their words are: `by` made them of the suggestions `old`. */
+export const propose = (inputs, batchName, by = PERSON, old = []) =>
   inputs.map((input) => {
     revSeq += 1;
     const id = `REV-${String(revSeq).padStart(3, '0')}`;
@@ -26,6 +31,14 @@ export const propose = (inputs, batchName) =>
       commentIds: [],
       dependsOnRevisionIds: [],
       sourceOps: input.sourceOps,
+      writtenBy: recordWriters(
+        editsAfter(
+          old.flatMap((one) => writtenEdits(one)),
+          input.sourceOps,
+          by,
+        ),
+        [...old.flatMap((one) => writersOf(one)), by],
+      ),
       assetOps: [],
       status: 'pending',
       explanation: input.explanation ?? batchName,
@@ -80,10 +93,10 @@ export const applySync = (msg) => {
       why = isOdd ? letters.why : why;
       continue;
     }
-    if (item.action === 'supersede') {
-      for (const id of item.oldRevisionIds) settle(id, 'superseded');
-    }
-    created.push(...propose(revisions, item.batchName));
+    const old = item.action === 'supersede' ? item.oldRevisionIds : [];
+    for (const id of old) settle(id, 'superseded');
+    const replaced = old.flatMap((id) => store.get(id) ?? []);
+    created.push(...propose(revisions, item.batchName, PERSON, replaced));
   }
   return {
     ...{ created, settled },
@@ -170,7 +183,7 @@ export const suggestedByAgent = async (...changes) => {
       contextSuffix: saved.slice(to, to + 40),
     };
   });
-  const [rev] = propose([{ sourceOps }], 'agent');
+  const [rev] = propose([{ sourceOps }], 'agent', AGENT);
   deliver(stateUpdate());
   await wait(300);
   return rev;
@@ -247,6 +260,8 @@ export const select = async (words) => {
 /** The text with what is struck in [-…-], what is put in in {+…+}, and paragraphs apart by /. */
 export const drawn = () => {
   const copy = editor().cloneNode(true);
+  // What one took out of another's words is in neither text (KF D132).
+  for (const el of copy.querySelectorAll('.palimtex-rev-gone')) el.remove();
   for (const el of copy.querySelectorAll('.palimtex-rev-del')) {
     if (el.textContent) el.textContent = `[-${el.textContent}-]`;
   }

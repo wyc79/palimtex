@@ -123,6 +123,10 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       approximate: true,
       quote: 'explicit human approval',
     });
+    // Whose its words are, so the mark has their colours (KF D132).
+    expect(overlays.find((o) => o.id === 'REV-001')?.change?.writers).toEqual({
+      by: { kind: 'agent', name: 'agent' },
+    });
     expect(overlays.find((o) => o.id === 'C002')?.approximate).toBeUndefined();
 
     // Redline mode keeps PDF-only coordinates while never running canonical SyncTeX lookups
@@ -136,7 +140,7 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     expect(redlineOverlays.some((o) => o.id === 'C002')).toBe(true);
 
     // Once settled or resolved they are not drawn, though SyncTeX still places them (KF D10).
-    const drawnWith = async (revisionStatus: string, commentStatus: string) => {
+    const drawnWith = async (revisionStatus: string, commentStatus: string, over = {}) => {
       const revisions = new Map(state.revisions);
       revisions.set('REV-001', {
         ...state.revisions.get('REV-001')!,
@@ -153,12 +157,18 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
           synctexPath: rendered.synctexPath,
           pdfBuildHash: rendered.pdfBuildHash,
           state: { ...state, revisions, comments },
+          ...over,
         })
       ).map((o) => o.id);
     };
     expect(await drawnWith('conflicting', 'reopened')).toEqual(
       expect.arrayContaining(['REV-001', 'C001']),
     );
+    // One that changes only how the paper is set has no marks: they would hide its look.
+    const unmarked = new Set(['REV-001']);
+    const drawn = await drawnWith('pending', 'reopened', { unmarked });
+    expect(drawn).toContain('C001');
+    expect(drawn).not.toContain('REV-001');
     for (const [revisionStatus, commentStatus] of [
       ['accepted', 'resolved'],
       ['rejected', 'superseded'],

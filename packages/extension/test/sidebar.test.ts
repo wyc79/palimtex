@@ -22,6 +22,7 @@ import {
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
 } from '@palimtex/core';
+import { runBulkReview } from '../src/bulk-review.js';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
 
@@ -1061,6 +1062,157 @@ describe("an agent's follow-up comment is named related, not counted as a confli
       .flatMap((b) => b.revisions)
       .find((r) => r.revisionId === answer.revisionId);
     expect(card?.conflictReasons).toBeUndefined();
+  });
+});
+
+describe('KF-D131: a card says that another change is on the same words', () => {
+  it('v9: on both, in plain words and once; not on one beside them', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-same-words-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    const findings = 'src/sections/findings.tex';
+    const text = fs.readFileSync(path.join(dir, findings), 'utf8');
+    const suggest = (kind: 'human' | 'agent', name: string, find: string, replacement: string) => {
+      const at = text.indexOf(find);
+      const op = makeOp(text, findings, at, at + find.length, replacement, 'replace');
+      return proposeRevisions(
+        dir,
+        { kind, name },
+        { revisions: [{ sourceOps: [op], explanation: 'Plainer' }] },
+      ).revisions[0]!.revisionId;
+    };
+    const mine = suggest('human', 'alice', 'the slowest station', 'one station');
+    const theirs = suggest('agent', 'helper', 'slowest station', 'last station');
+    const third = suggest('agent', 'checker', 'slowest', 'longest');
+    const beside = suggest('agent', 'helper', 'Error rates', 'Errors');
+    const cards = new Map(
+      buildSidebarSnapshot(dir, { includeVerify: false })
+        .pendingBatches.flatMap((batch) => batch.revisions)
+        .map((card) => [card.revisionId, card.conflictReasons]),
+    );
+    const said = ['Another change is on these words too, and only one of them can be accepted'];
+    expect([mine, theirs, third].map((id) => cards.get(id))).toEqual([said, said, said]);
+    expect(cards.get(beside)).toBeUndefined();
+  });
+});
+
+describe('another format of the paper is one card (0.2 plan)', () => {
+  const PAPER = `\\documentclass{article}
+\\usepackage[numbers]{natbib}
+\\begin{document}
+Bells ring at noon \\cite{ward2019}, and at dusk \\cite{hale2020}.
+
+They are old \\cite{ward2019}, and loud.
+\\end{document}
+`;
+  const human = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'helper' };
+
+  function suggested() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-format-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'main.tex'), PAPER);
+    initProject(dir);
+    const { commentId } = createComment(dir, human, {
+      body: 'Set it as the harbour journal asks.',
+      anchor: { relPath: 'main.tex', from: 0, to: 23 },
+    });
+    const suggest = (words: string, put: string) => {
+      const from = PAPER.indexOf(words);
+      const op = makeOp(PAPER, 'main.tex', from, from + words.length, put, 'replace');
+      return { sourceOps: [op], explanation: 'As the journal asks.', commentIds: [commentId] };
+    };
+    const [first, words, second] = proposeRevisions(dir, agent, {
+      revisions: [
+        suggest('{article}', '{harbour}'),
+        suggest('loud', 'very loud'),
+        suggest('[numbers]', '[authoryear]'),
+      ],
+    }).revisions.map((rev) => rev.revisionId);
+    const snapshot = () => buildSidebarSnapshot(dir, { includeVerify: false, me: 'alice' });
+    const cards = () => snapshot().pendingBatches.flatMap((batch) => batch.revisions);
+    return { dir, commentId, first: first!, words: words!, second: second!, snapshot, cards };
+  }
+
+  it('with what changes by name and its lines of LaTeX; the words changed with it have their own', () => {
+    const { commentId, first, words, second, snapshot, cards } = suggested();
+    expect(cards().map((card) => card.revisionId)).toEqual([first, words]);
+    const [card] = cards();
+    expect(card).toMatchObject({
+      explanation: 'As the journal asks.',
+      commentIds: [commentId],
+      changes: [],
+      format: {
+        what: [
+          'Template: article to harbour',
+          'Citation style: numbered to author and year',
+          'Options of natbib: numbers to authoryear',
+        ],
+        pages: [{ document: 'main.tex', label: 'Main' }],
+        revisionIds: [first, second],
+      },
+    });
+    expect([...card!.group!].sort()).toEqual([first, second].sort());
+    expect(card!.editableText).toBeUndefined();
+    const lines = card!.format!.sources.map(({ diff }) => diff).join('\n');
+    expect(lines).toContain('+\\documentclass{harbour}');
+    expect(lines).toContain('+\\usepackage[authoryear]{natbib}');
+    expect(lines).not.toMatch(/^(Index:|===|---|\+\+\+|@@)/m);
+    // Nor are its parts named again: under Also changes, or one by one on the comment.
+    expect(snapshot().groupPlaces ?? []).toEqual([]);
+    const [comment] = snapshot().openComments;
+    expect(comment!.commentId).toBe(commentId);
+    expect(comment!.thread!.map((entry) => entry.revisionId)).toEqual([first, words]);
+    expect(comment!.thread![0]).toMatchObject({ canDecide: true, changes: [] });
+    expect(comment!.thread![0]!.text).toContain('Template: article to harbour');
+  });
+
+  it('a comment that only a later part of it answers still has the answer, decided for all of it', () => {
+    const { dir, snapshot, first, second } = suggested();
+    const { commentId } = createComment(dir, human, {
+      body: 'And its margins?',
+      anchor: { relPath: 'main.tex', from: 24, to: 40 },
+    });
+    const from = PAPER.indexOf('\\begin');
+    const margins = makeOp(PAPER, 'main.tex', from, from, '\\geometry{margin=2cm}\n', 'insert');
+    const [later] = proposeRevisions(dir, agent, {
+      revisions: [{ sourceOps: [margins], explanation: 'Its margins.', commentIds: [commentId] }],
+    }).revisions;
+    const comment = () => snapshot().openComments.find((c) => c.commentId === commentId)!;
+    expect(comment().status).toBe('proposed');
+    const [entry, ...others] = comment().thread!;
+    expect(others).toEqual([]);
+    // Its Accept and Reject are the card's: all of the format change.
+    expect(entry).toMatchObject({
+      kind: 'proposed',
+      revisionId: first,
+      canDecide: true,
+      changes: [],
+    });
+    expect(entry!.text).toContain('Settings of \\geometry: none to margin=2cm');
+    const card = snapshot().pendingBatches[0]!.revisions[0]!;
+    expect(card.format!.revisionIds).toEqual([first, second, later!.revisionId]);
+    expect(card.commentIds).toContain(commentId);
+  });
+
+  it('rejecting all rejects its other parts too, also those of another round of suggestions', async () => {
+    const { dir, first, words, second, cards } = suggested();
+    const from = PAPER.indexOf('\\begin');
+    const op = makeOp(PAPER, 'main.tex', from, from, '\\geometry{margin=2cm}\n', 'insert');
+    const [later] = proposeRevisions(dir, agent, {
+      revisions: [{ sourceOps: [op], explanation: 'Its margins.' }],
+    }).revisions;
+    expect(cards()[0]!.format!.revisionIds).toEqual([first, second, later!.revisionId]);
+    const ids = cards().map((card) => card.revisionId);
+    expect(ids).toEqual([first, words]);
+    await runBulkReview(
+      dir,
+      human,
+      { action: 'rejectSuggestions', ids: [first] },
+      async () => true,
+    );
+    expect(cards()).toEqual([]);
   });
 });
 

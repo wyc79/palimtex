@@ -19,11 +19,13 @@ import type {
   TextEditDto,
   UriDto,
 } from '../shared/protocol.js';
+import { PageFind } from '../shared/find-in-page.js';
 import { movePlace, offsetAfter } from '../shared/text-edits.js';
 import { native } from './bridge.js';
 import { h, icon, iconButton } from './dom.js';
 import { baseName, count, dayLabel } from './labels.js';
 import { FilesPanel, panelRow, type RowOptions } from './files-panel.js';
+import type { FindIn } from './find.js';
 import { PictureCache } from './pictures.js';
 import { readList, writeList } from './stored.js';
 
@@ -87,6 +89,8 @@ export function listedVersions(versions: readonly PaperVersionDto[]): PaperVersi
 
 export class PaperPanel {
   readonly element: HTMLDivElement;
+  /** Both lists, one shown: the find box goes over them. */
+  readonly lists: HTMLDivElement;
   private readonly title: HTMLSpanElement;
   private readonly sections: HTMLDivElement;
   private readonly files: FilesPanel;
@@ -104,6 +108,8 @@ export class PaperPanel {
   private unsaved = new Set<string>();
   private readonly folded: Set<string>;
   private readonly unfoldedLists = new Set<string>();
+  /** Whether a text has what ⌘F looks for, while it does. */
+  private isFound: (text: string) => boolean = () => false;
   private readonly thumbnails: PictureCache;
 
   constructor(private readonly deps: PaperPanelDeps) {
@@ -124,7 +130,7 @@ export class PaperPanel {
       this.title,
       icon('chevronDown'),
     );
-    this.sections = h('div', { class: 'paper-sections' });
+    this.sections = h('div', { class: 'paper-sections', tabIndex: -1 });
     this.files = new FilesPanel({
       folder: deps.folder,
       popupMenu: native.popupMenu,
@@ -135,8 +141,8 @@ export class PaperPanel {
       fileMenu: (relPath) =>
         /\.tex$/i.test(relPath) ? this.fileMenu(relPath) : this.revealMenu(relPath),
     });
-    const lists = h('div', { class: 'paper-lists' }, this.sections, this.files.element);
-    lists.addEventListener('keydown', (event) => this.onKey(event));
+    this.lists = h('div', { class: 'paper-lists' }, this.sections, this.files.element);
+    this.lists.addEventListener('keydown', (event) => this.onKey(event));
     const sides = h('div', { class: 'view-switch', role: 'group', 'aria-label': 'Left side' });
     for (const { id, label, title } of SIDES) {
       const button = h(
@@ -170,7 +176,7 @@ export class PaperPanel {
         h('kbd', {}, deps.shortcut('cmdorctrl+p')),
       ),
       this.newFile,
-      lists,
+      this.lists,
     );
     this.render();
     this.show(this.side);
@@ -215,6 +221,40 @@ export class PaperPanel {
 
   focus(): void {
     this.list.querySelector<HTMLElement>('.row.active, .row')?.focus();
+  }
+
+  /** How ⌘F looks through the list shown: row after row, as it stands. */
+  readonly findIn: FindIn = (tell) =>
+    new PageFind(
+      window,
+      {
+        page: this.lists,
+        skip: '.section-head',
+        unfold: (has, at) => this.look(has, at),
+      },
+      tell,
+    );
+
+  /**
+   * What is folded or behind "Show more" is listed while it is found; then as before, but the row
+   * shown last (`at`) stays in sight.
+   */
+  private look(has: ((text: string) => boolean) | undefined, at?: Element): void {
+    this.isFound = has ?? (() => false);
+    const row = at?.closest('.row')?.getAttribute('title');
+    const section = at?.closest<HTMLElement>('.paper-section')?.dataset.section;
+    this.render();
+    if (row && section && !this.isListed(section, row)) {
+      if (this.folded.delete(section)) writeList(FOLDED_KEY, [...this.folded]);
+      this.unfoldedLists.add(section);
+      this.render();
+    }
+    this.files.look(this.isFound, at);
+  }
+
+  private isListed(section: string, title: string): boolean {
+    const rows = this.sections.querySelectorAll<HTMLElement>(`[data-section="${section}"] .row`);
+    return [...rows].some((row) => row.title === title && row.offsetParent !== null);
   }
 
   /** Files changed in these folders: their pictures are drawn again at the next listing. */
@@ -336,7 +376,8 @@ export class PaperPanel {
     rows: (HTMLElement | null)[],
     action?: HTMLElement,
   ): HTMLElement {
-    const folded = this.folded.has(id);
+    const isFound = rows.some((row) => row && this.isFound(row.textContent ?? ''));
+    const folded = this.folded.has(id) && !isFound;
     const list = h('div', { class: folded ? 'rows hidden' : 'rows' }, rows);
     const toggle = h(
       'button',
@@ -373,11 +414,14 @@ export class PaperPanel {
       (document) => document.role !== 'other' || document.path === this.current?.path,
     );
     const others = documents.filter((document) => !listed.includes(document));
-    const all = this.unfoldedLists.has('documents') || listed.length === 0;
+    const all =
+      this.unfoldedLists.has('documents') ||
+      listed.length === 0 ||
+      others.some(({ path }) => this.isFound(documentLabel(path)));
     return this.section('documents', 'Documents', [
       ...(all ? documents : listed).map((document) =>
         this.row({
-          label: baseName(document.path).replace(/\.tex$/i, ''),
+          label: documentLabel(document.path),
           title: document.title ? `${document.title}\n${document.path}` : document.path,
           class: document.path === this.current?.path ? 'chosen' : '',
           detail: { main: 'Main', supplement: 'Supplement', other: '' }[document.role],
@@ -428,7 +472,10 @@ export class PaperPanel {
 
   private figures(document: PaperDocumentDto): HTMLElement {
     const { figures } = document;
-    const all = this.unfoldedLists.has('figures') || figures.length <= FIGURES_LISTED + 1;
+    const all =
+      this.unfoldedLists.has('figures') ||
+      figures.length <= FIGURES_LISTED + 1 ||
+      figures.slice(FIGURES_LISTED).some(({ name }) => this.isFound(name));
     const listed = all ? figures : figures.slice(0, FIGURES_LISTED);
     return this.section('figures', 'Figures', [
       ...listed.map((figure) =>
@@ -476,7 +523,10 @@ export class PaperPanel {
   private notes(files: string[]): HTMLElement {
     const add = iconButton('plus', 'Add a note', () => void this.addNote(add), 'small');
     add.setAttribute('aria-haspopup', 'menu');
-    const all = this.unfoldedLists.has('notes') || files.length <= NOTES_LISTED + 1;
+    const all =
+      this.unfoldedLists.has('notes') ||
+      files.length <= NOTES_LISTED + 1 ||
+      files.slice(NOTES_LISTED).some((file) => this.isFound(baseName(file)));
     const listed = all ? files : files.slice(0, NOTES_LISTED);
     return this.section(
       'notes',
@@ -630,6 +680,8 @@ export class PaperPanel {
   private onKey(event: KeyboardEvent): void {
     if (this.side === 'files') this.files.onKey(event);
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    // Clicked beside its rows, the list is scrolled.
+    if (event.target === this.list) return;
     const rows = [...this.list.querySelectorAll<HTMLElement>('.row, .section-toggle')].filter(
       (row) => row.offsetParent !== null,
     );
@@ -683,6 +735,8 @@ function sectionKey(row: HTMLElement, inFile: readonly HTMLElement[]): string {
   const namesakes = inFile.filter((other) => name(other) === name(row));
   return JSON.stringify([row.dataset.file, name(row), namesakes.indexOf(row)]);
 }
+
+const documentLabel = (path: string) => baseName(path).replace(/\.tex$/i, '');
 
 /** The file a document opens on: its first with a heading (a main file is often only \inputs). */
 export function firstPlace(document: PaperDocumentDto): string {

@@ -1,5 +1,7 @@
+import { listed } from '@palimtex/core/browser';
 import { drawChange, drawCorrection } from '@palimtex/webview-doc';
 import { calmNotice, quoteWords } from './calm-list.js';
+import { drawFormatChange } from './format-card.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
 import { fromArrow, messageTitle, nameFor, timeOf } from './thread-view.js';
 
@@ -146,7 +148,7 @@ function splitButton(action: CardAction, others: NonNullable<CardAction['others'
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = [
   ...['reply', 'add-comment', 'take-back', 'resolve', 'reopen'],
-  ...['accept', 'reject', 'close'],
+  ...['accept', 'reject', 'close', 'note', 'show-proposed'],
 ];
 /** On a card the agent left to the person (KF D71). */
 const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
@@ -158,6 +160,7 @@ const IN_MENU: Array<Record<string, string | undefined>> = [
     edit: undefined,
     'make-todo': 'Make it a to-do',
     supersede: 'Supersede',
+    'source-lines': undefined,
   },
   { doc: 'Show in the document', source: 'Show in the LaTeX source', pdf: 'Show in the PDF' },
   { 'send-to-agent': undefined },
@@ -324,6 +327,8 @@ export interface CalmRevisionParts {
   byAgent: boolean;
   me?: string;
   actions: readonly CardAction[];
+  /** A format change: whether its lines of LaTeX are shown. */
+  sources?: boolean;
   /** Its text being edited. */
   edit?: HTMLElement;
   /** What to do next being written, in place of its buttons (KF D86). */
@@ -332,6 +337,8 @@ export interface CalmRevisionParts {
   also?: HTMLElement;
   /** Where the project's files are loaded from; without it new pictures are only named. */
   projectUri?: string;
+  /** Its words in full, though it is not open: something is looked for in them. */
+  whole?: boolean;
 }
 
 /** A suggestion's new picture beside the one it replaces (KF D81): seen before it is accepted. */
@@ -361,6 +368,25 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
 /** On the card of a table or a text that waits as a whole file (T28). */
 export const WHOLE_FILE =
   'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+
+/** What PalimTeX records for itself of a change typed in a view: no reason to be read. */
+const RECORDED = /^Suggested [a-z_]+ in \S+$/;
+/** Why a change is suggested, where somebody said so. */
+export const reasonOf = ({ explanation }: SidebarRevisionItem): string | undefined =>
+  RECORDED.test(explanation) ? undefined : explanation;
+
+/** Who else changed a suggestion while it waited, by name (KF D132): `Edited by ana and you`. */
+export function editedWords(
+  editedBy: SidebarRevisionItem['editedBy'],
+  me: string | undefined,
+): string | undefined {
+  if (!editedBy?.length) return undefined;
+  const names = editedBy.map(({ name, agent }) => {
+    const said = nameFor(name, agent, me);
+    return said === 'You' ? 'you' : said;
+  });
+  return `Edited by ${listed(names)}`;
+}
 
 /** Fills a suggestion's card, pending or settled: its change in the paper's words, then why. */
 export function drawCalmRevision(
@@ -402,17 +428,20 @@ export function drawCalmRevision(
   (rev.changes ?? []).forEach((change, index) => {
     const words = el('div', 'ptx-sb-change');
     const theirs = yours?.[index];
-    const most = parts.open ? undefined : 240;
+    const most = parts.open || parts.whole ? undefined : 240;
     if (theirs != null) drawCorrection(words, change.removed, theirs, change.inserted, most);
-    else drawChange(words, change.removed, change.inserted, most);
+    else drawChange(words, change, most, parts.me);
     card.append(words);
   });
+  if (rev.format) card.append(drawFormatChange(rev.format, rev, parts.sources === true));
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
     if (file.whole) line('ptx-sb-notice', WHOLE_FILE);
   }
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
+  const edited = corrected ? undefined : editedWords(rev.editedBy, parts.me);
+  if (edited) line('ptx-sb-edited', edited);
   if (corrected) {
     // Where the person's words could not be placed in the agent's, they are said apart.
     for (const was of yours?.some((words) => words != null) ? [] : (check.was ?? [])) {
@@ -423,8 +452,8 @@ export function drawCalmRevision(
       card.append(yours);
     }
     line('ptx-sb-why', `Corrected by the agent: ${check.note ?? rev.explanation}`);
-  } else {
-    line('ptx-sb-why', rev.explanation);
+  } else if (!rev.format) {
+    line('ptx-sb-why', reasonOf(rev));
   }
   if (check?.state === 'right') {
     line('ptx-sb-why ptx-sb-checked', `Checked by the agent: ${check.note ?? 'right as it is.'}`);
@@ -434,7 +463,7 @@ export function drawCalmRevision(
     if (rev.citedHistoryIds.length > 0) {
       line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);
     }
-    line('ptx-sb-where', rev.relPath);
+    if (!rev.format) line('ptx-sb-where', rev.relPath);
   }
   if (parts.instruct) card.append(parts.instruct);
   else if (parts.actions.length > 0) card.append(actionRow(parts.actions, parts.open));

@@ -266,6 +266,68 @@
         },
       );
 
+      scenario(
+        'KF-D132 v30: a suggestion the person edited says so, each word in its writer’s colour',
+        async () => {
+          const claude = { kind: 'agent', name: 'helper' };
+          const me = { kind: 'human', name: 'reviewer' };
+          const written = item('REV-012', {
+            suggestedBy: agent,
+            editedBy: [person, { name: 'Robin Vale', agent: false }],
+            changes: [
+              {
+                relPath: FINDINGS,
+                removed: 'the wait',
+                inserted: 'the longest daily wait',
+                writers: {
+                  by: claude,
+                  struck: [{ text: 'the wait', by: claude }],
+                  put: [
+                    { text: 'the longest ', by: claude },
+                    { text: 'dull ', by: claude, takenOutBy: me },
+                    { text: 'daily ', by: me },
+                    { text: 'wait', by: claude },
+                  ],
+                },
+              },
+            ],
+          });
+          await show({ history: [written, item('REV-011', { suggestedBy: agent })] });
+          check(
+            title('REV-012') === 'The agent’s suggestion, edited by you and Robin Vale, accepted',
+            title('REV-012'),
+          );
+          const words = [...row('REV-012').querySelectorAll('.ptx-sb-change > *')].map(
+            (el) => `${el.tagName.toLowerCase()} ${el.className} ${el.textContent}`,
+          );
+          check(
+            words.join(' / ') ===
+              'span  the / ins ptx-by-agent longest / del ptx-by-person dull / ins ptx-by-person daily / span  wait',
+            words.join(' / '),
+          );
+          const color = (id, selector) => getComputedStyle(row(id).querySelector(selector)).color;
+          const [agents, mine] = [
+            color('REV-012', 'ins.ptx-by-agent'),
+            color('REV-012', 'ins.ptx-by-person'),
+          ];
+          check(agents !== mine, 'both in one colour');
+          check(
+            row('REV-012').querySelector('del').title === 'helper’s words, taken out by you',
+            row('REV-012').querySelector('del').title,
+          );
+          await show();
+        },
+      );
+
+      scenario('notes v4: the note a change had is in its row, under its words', async () => {
+        await show({ history: [item('REV-013', { note: 'As Table 1 has it.' })] });
+        const note = row('REV-013').querySelector('.ptx-history-note');
+        check(note?.innerText === 'As Table 1 has it.', row('REV-013').innerText);
+        const words = row('REV-013').querySelector('.ptx-sb-change').getBoundingClientRect();
+        check(note.getBoundingClientRect().top >= words.bottom - 1, 'not under its words');
+        await show();
+      });
+
       finish();
     </script>
   </body>

@@ -13,7 +13,7 @@ import {
   readTextLook,
   runFileSteps,
 } from '../util/file-steps.js';
-import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
+import { errorMessage, localDateKey } from '../util/format.js';
 import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
@@ -42,7 +42,7 @@ import {
 
 const POINTER_SCHEMA_VERSION = 1;
 /** A day's file, or a second version of the same day that came with a merged folder. */
-const DAY_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.[a-f0-9]{12})?\.json$/;
+export const DAY_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.[a-f0-9]{12})?\.json$/;
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface DailyTextVersion {
@@ -108,6 +108,11 @@ export const secondOfDay = (date: string, snapshotId: string): string =>
 export const lineOfDays = ({ rootTex, mergedFrom }: DailyTextVersion): string =>
   `${rootTex}\0${mergedFrom ?? ''}`;
 
+export const newestDayFirst = (a: DailyTextVersion, b: DailyTextVersion): number =>
+  b.date.localeCompare(a.date) ||
+  a.rootTex.localeCompare(b.rootTex) ||
+  b.savedAt.localeCompare(a.savedAt);
+
 /** A version's record as the next cleanup remembers it. */
 export const seenDay = ({ snapshotId, savedAt, mergedFrom }: DailyTextVersion): SeenDay => ({
   snapshotId,
@@ -116,11 +121,11 @@ export const seenDay = ({ snapshotId, savedAt, mergedFrom }: DailyTextVersion): 
 });
 
 /** The file of a version: the day's, or one of its own beside it. */
-const pointerFile = (root: string, version: DailyTextVersion): string =>
+export const dayFile = (root: string, version: DailyTextVersion): string =>
   pointerPath(root, version.rootTex, dayName(version));
 
 /** A day's record; `date`: the day its file is named after. */
-function parsePointer(text: string, date?: string): DailyTextVersion | null {
+export function parseDayRecord(text: string, date?: string): DailyTextVersion | null {
   try {
     const value = JSON.parse(text) as DailyTextVersion;
     return value.schemaVersion === POINTER_SCHEMA_VERSION &&
@@ -205,7 +210,7 @@ export function* dailyTextVersionSteps(
       .filter((name) => !DAY_FILE.test(name))
       .map((name) => path.join(folderPath, name));
     for (const [index, answer] of (yield* answerLooks(others.map(readTextLook))).entries()) {
-      const copy = 'value' in answer ? parsePointer(answer.value) : null;
+      const copy = 'value' in answer ? parseDayRecord(answer.value) : null;
       if (copy) copies.push(copy);
       else {
         const error = 'error' in answer ? { error: answer.error } : {};
@@ -215,7 +220,7 @@ export function* dailyTextVersionSteps(
     const answers = yield* answerLooks(files.map(({ file }) => readTextLook(file)));
     for (const [index, { file, date }] of files.entries()) {
       const answer = answers[index]!;
-      const pointer = 'value' in answer ? parsePointer(answer.value, date) : null;
+      const pointer = 'value' in answer ? parseDayRecord(answer.value, date) : null;
       if (!pointer) {
         unread.push({
           file,
@@ -226,13 +231,7 @@ export function* dailyTextVersionSteps(
       } else if (wanted === undefined || pointer.rootTex === wanted) versions.push(pointer);
     }
   }
-  versions.sort(
-    (a, b) =>
-      b.date.localeCompare(a.date) ||
-      a.rootTex.localeCompare(b.rootTex) ||
-      b.savedAt.localeCompare(a.savedAt),
-  );
-  return { versions, copies, unread };
+  return { versions: versions.sort(newestDayFirst), copies, unread };
 }
 
 /**
@@ -252,11 +251,6 @@ export function rememberDays(root: string): void {
   }
 }
 
-/** Remove one daily version's pointer (its snapshot goes with the next cleanup if unused). */
-export function removeDailyTextVersion(root: string, version: DailyTextVersion): void {
-  fs.rmSync(pointerFile(root, version), { force: true });
-}
-
 /**
  * The record of a version taken in a merged inner folder (its snapshot is stored here already), as
  * this project keeps it: its file and text, none when that version of the day is here. A day this
@@ -274,9 +268,9 @@ export function adoptedDay(
   if (known.some((item) => item.snapshotId === version.snapshotId)) return undefined;
   const adopted: DailyTextVersion = {
     ...record,
-    ...(fs.existsSync(pointerFile(root, record)) ? { besideAnother: true } : {}),
+    ...(fs.existsSync(dayFile(root, record)) ? { besideAnother: true } : {}),
   };
-  return { file: pointerFile(root, adopted), text: `${JSON.stringify(adopted, null, 2)}\n` };
+  return { file: dayFile(root, adopted), text: `${JSON.stringify(adopted, null, 2)}\n` };
 }
 
 /** A sync client's second copies of days' records ("2026-12-20 (1).json"), by their names. */
@@ -285,7 +279,7 @@ export function listDayCopies(root: string): Array<{ name: string; version: Dail
     fs.readdirSync(dir).flatMap((name) => {
       const date = /^(\d{4}-\d{2}-\d{2}).+\.json$/.exec(name)?.[1];
       if (!date || DAY_FILE.test(name)) return [];
-      const version = parsePointer(fs.readFileSync(path.join(dir, name), 'utf8'), date);
+      const version = parseDayRecord(fs.readFileSync(path.join(dir, name), 'utf8'), date);
       return version ? [{ name, version }] : [];
     }),
   );
@@ -667,20 +661,46 @@ export async function recordDailyTextVersionsAsync(
   return results;
 }
 
-const firstDayKept = (days: number, now: Date) => shiftDateKey(localDateKey(now), -(days - 1));
+const DAY_MS = 24 * 3_600_000;
+/** After a day has begun in UTC, how long it can still go on somewhere. */
+const DAY_ENDS_BY_MS = 36 * 3_600_000;
 
-/** Whether cleanup keeps the version of a day whose record could not be read (the same rule). */
-export function keepsUnreadDailyVersion(
-  { date, newest }: UnreadDailyVersion,
+/** When a version was saved; none for a record whose time is no time. */
+const savedMs = ({ savedAt }: DailyTextVersion) => Date.parse(savedAt);
+
+/**
+ * From when on versions are kept (ms): `days` times 24 hours before the last work on the paper,
+ * which is the latest version of any of its documents. Not one dated later than now, by a clock
+ * that was wrong. So a paper that is left alone loses nothing, and it is the same in every time
+ * zone. Undefined when nothing tells.
+ */
+export function keptFrom(
+  versions: readonly DailyTextVersion[],
   days: number,
   now: Date,
-): boolean {
-  return days > 0 && (newest || date === undefined || date >= firstDayKept(days, now));
+): number | undefined {
+  const times = versions.map(savedMs).filter((time) => time <= now.getTime());
+  return times.length > 0 ? times.reduce((a, b) => Math.max(a, b)) - days * DAY_MS : undefined;
 }
 
 /**
- * Which daily versions cleanup keeps: those of the last `days` local days, and each document's
- * newest (so an untouched document keeps its last version). With `days` 0, none.
+ * Whether cleanup keeps the version of a day whose record could not be read: only the day in its
+ * name is known, and that in some time zone it can lie within what is kept (`from`).
+ */
+export function keepsUnreadDailyVersion(
+  { date, newest }: UnreadDailyVersion,
+  days: number,
+  from: number | undefined,
+): boolean {
+  if (days <= 0) return false;
+  if (newest || date === undefined || from === undefined) return true;
+  return Date.parse(`${date}T00:00:00.000Z`) + DAY_ENDS_BY_MS >= from;
+}
+
+/**
+ * Which daily versions cleanup keeps: those of the last `days` days of work ({@link keptFrom}),
+ * and each document's newest (so an untouched document keeps its last version). One dated later
+ * than now is kept, and is nobody's newest. With `days` 0, none.
  */
 export function partitionDailyTextVersions(
   versions: readonly DailyTextVersion[],
@@ -688,16 +708,18 @@ export function partitionDailyTextVersions(
   now: Date,
 ): { kept: DailyTextVersion[]; expired: DailyTextVersion[] } {
   if (days <= 0) return { kept: [], expired: [...versions] };
-  const firstKeptDay = firstDayKept(days, now);
-  const newest = new Map<string, string>();
-  for (const version of versions) {
+  const from = keptFrom(versions, days, now);
+  const isPast = (version: DailyTextVersion) => savedMs(version) <= now.getTime();
+  const newest = new Map<string, number>();
+  for (const version of versions.filter(isPast)) {
     const line = lineOfDays(version);
-    if ((newest.get(line) ?? '') < version.date) newest.set(line, version.date);
+    newest.set(line, Math.max(newest.get(line) ?? -Infinity, savedMs(version)));
   }
   const kept: DailyTextVersion[] = [];
   const expired: DailyTextVersion[] = [];
   for (const version of versions) {
-    const keep = version.date >= firstKeptDay || newest.get(lineOfDays(version)) === version.date;
+    const saved = savedMs(version);
+    const keep = !isPast(version) || saved >= from! || newest.get(lineOfDays(version)) === saved;
     (keep ? kept : expired).push(version);
   }
   return { kept, expired };

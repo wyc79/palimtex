@@ -66,11 +66,20 @@ export {
   localClock,
   localDateKey,
   localTimeZone,
+  pdfsAndVersions,
   plural,
   shiftDateKey,
   withLocalDates,
   type LocalClock,
 } from './util/format.js';
+export {
+  CHANGE_COLORS,
+  colorsStyle,
+  putColors,
+  readColors,
+  type ChangeColor,
+  type ChosenColors,
+} from './util/change-colors.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
 export {
   NotUtf8Error,
@@ -82,7 +91,7 @@ export {
   type PaperText,
 } from './util/paper-text.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
-export { renameWithWindowsRetrySync } from './util/atomic-file.js';
+export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
   oneLook,
   readTextLook,
@@ -141,6 +150,7 @@ export {
   type PaperNote,
 } from './project/agent-notes.js';
 export {
+  BIB_PDFS_DIR,
   LAYOUT_TIDY_VALUES,
   LEGACY_FILES_DIR,
   OLDER_DEFAULT_RENDER_DIR,
@@ -229,6 +239,7 @@ export {
   offsetToLineCol,
   opsAfter,
   partition,
+  isOnSameWords,
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,
@@ -471,6 +482,7 @@ export {
   todoTypeLabel,
   type SuggestedTodoType,
   promoteHighlightToComment,
+  ownSuggestionsOn,
   proposeRevisions,
   readCurrentState,
   reanchorComment,
@@ -486,6 +498,7 @@ export {
   INVISIBLE_CHARACTERS,
   findAddedInvisibleCharacters,
   listActiveRounds,
+  noteRevision,
   placeProposalOp,
   proposalRound,
   type ActiveRoundSummary,
@@ -516,9 +529,27 @@ export {
   type RevisionBatch,
   type RevisionDecision,
   type RevisionStatus,
+  type RevisionWriters,
   type SessionRecord,
   type SessionStatus,
+  type WordsBy,
+  type Writer,
+  type WrittenEdit,
+  type WrittenWords,
+  batchWriter,
+  editsAfter,
+  isAllBy,
+  isSameWriter,
+  recordWriters,
+  withWriters,
+  writersOf,
+  writtenEdits,
 } from './revisions/index.js';
+export {
+  listFormatChanges,
+  type FormatChange,
+  type FormatChangePages,
+} from './revisions/format-changes.js';
 export {
   buildCommentThreads,
   commentThread,
@@ -781,6 +812,18 @@ export {
   describeNotChecked,
   describeOtherHistory,
   describeStopped,
+  findTextVersion,
+  openHeld,
+  type BroughtBack,
+  type HeldTally,
+  type NotBack,
+  HeldError,
+  emptyHeld,
+  listHeld,
+  putBackHeld,
+  type EmptiedHeld,
+  type HeldItem,
+  type PutBackResult,
   nameNotChecked,
   rememberTold,
   rulesInDoubt,
@@ -924,3 +967,29 @@ export {
   type ParsedCitationCommand,
   type ParsedReferenceCommand,
 } from './latex/index.js';
+export {
+  ReferencePdfError,
+  checkCitedQuote,
+  confirmReference,
+  createCommentQuoting,
+  lookForReferences,
+  makeBibPdfsFolder,
+  readReferencePages,
+  referencesAsLastSeen,
+  searchReference,
+  setSharedReferenceFolders,
+  sharedReferenceFolders,
+  type CitedQuote,
+  type LookForReferencesOptions,
+  type ReferenceMatches,
+  type ReferencePages,
+  type ReferencePdfErrorCode,
+} from './references/index.js';
+export {
+  REFERENCE_STATES,
+  type ReferenceFolder,
+  type ReferenceList,
+  type ReferencePdfName,
+  type ReferenceRow,
+  type ReferenceState,
+} from './references/states.js';

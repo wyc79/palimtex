@@ -91,13 +91,30 @@ export function readBlob(root: string, digest: string): Buffer | null {
     if (!isContained(realSnapshots, realDir) || !isContained(realDir, fs.realpathSync(stored))) {
       return null;
     }
-    const raw = fs.readFileSync(stored);
-    const data = stored.endsWith('.gz') ? gunzipSync(raw) : raw;
-    return sha256(data) === digest ? data : null;
+    return contentOf(stored, digest);
   } catch {
     return null;
   }
 }
+
+/** The original bytes in the stored file `file`; null when they are not those of `digest`. */
+function contentOf(file: string, digest: string): Buffer | null {
+  const raw = fs.readFileSync(file);
+  const data = file.endsWith('.gz') ? gunzipSync(raw) : raw;
+  return sha256(data) === digest ? data : null;
+}
+
+/** Whether a stored file, wherever it lies, is whole: its content is what its name says. */
+export function isWholeBlob(file: string): boolean {
+  try {
+    return contentOf(file, blobDigest(path.basename(file))) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** The hash in a stored file's name; empty for a name that is none. */
+export const blobDigest = (name: string): string => BLOB_NAME.exec(name)?.[1] ?? '';
 
 export interface BlobEntry {
   sha256: string;

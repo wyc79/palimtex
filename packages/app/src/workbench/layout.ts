@@ -9,6 +9,8 @@ import { chordLabel, normalizeChord } from '../shared/keybindings.js';
 import { h, iconButton } from './dom.js';
 
 export type PartName = 'sidebar' | 'auxbar';
+/** The parts of the window a click gives the keys to. */
+export type KeysPart = 'left' | 'middle' | 'right';
 
 export interface LayoutState {
   sidebarWidth: number;
@@ -50,7 +52,7 @@ export class Layout {
     const shortcut = chordLabel(normalizeChord('cmdorctrl+shift+e', platform), platform);
     this.sidebar = h(
       'div',
-      { class: 'part sidebar', dataset: { part: 'sidebar' } },
+      { class: 'part sidebar', tabIndex: -1, dataset: { part: 'sidebar' } },
       h(
         'div',
         { class: 'column-header' },
@@ -64,7 +66,7 @@ export class Layout {
     this.editorArea = h('div', { class: 'editor-area' });
     this.center = h(
       'div',
-      { class: 'part center', dataset: { part: 'editor' } },
+      { class: 'part center', tabIndex: -1, dataset: { part: 'editor' } },
       h(
         'div',
         { class: 'column-header' },
@@ -79,7 +81,11 @@ export class Layout {
       ),
       this.editorArea,
     );
-    this.auxbar = h('div', { class: 'part auxbar', dataset: { part: 'auxbar' } });
+    this.auxbar = h('div', {
+      class: 'part auxbar',
+      tabIndex: -1,
+      dataset: { part: 'auxbar' },
+    });
     this.webviewLayer = h('div', { class: 'webview-layer' });
     this.overlay = h('div', { class: 'overlay-layer' });
     this.root = h(
@@ -112,6 +118,17 @@ export class Layout {
   toggle(part: PartName): boolean {
     this.setVisible(part, !this.state.visible[part]);
     return this.state.visible[part];
+  }
+
+  /** Show which part has the keys. */
+  showKeys(part: KeysPart): void {
+    this.root.dataset.keys = part;
+  }
+
+  /** The cursor in a part, on nothing in it: where it is after a click beside everything. */
+  focusPart(part: KeysPart): void {
+    const parts = { left: this.sidebar, middle: this.center, right: this.auxbar };
+    parts[part].focus({ preventScroll: true });
   }
 
   /** Something moved: webviews follow their placeholders. */

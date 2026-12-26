@@ -14,7 +14,8 @@ import * as path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
-import { agentBundle, esm } from './agent-bundle.mjs';
+import { agentBundle } from './agent-bundle.mjs';
+import { cliBundle, copyPdfjs } from './cli-bundle.mjs';
 import { fixPtyHelper } from './fix-pty-helper.mjs';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -77,13 +78,9 @@ const builds = [
     entryPoints: [path.join(SRC, 'workbench', 'main.ts')],
     outfile: path.join(DIST, 'workbench', 'workbench.js'),
   },
-  {
-    // The palimtex CLI, for agents in the app's terminals (the packaged app puts it on their
-    // PATH and runs it with its own Node). ESM, so the CLI still knows when it is the entry.
-    ...esm,
-    entryPoints: [path.join(APP_DIR, '..', 'cli', 'src', 'index.ts')],
-    outfile: path.join(DIST, 'cli', 'palimtex.mjs'),
-  },
+  // The palimtex CLI, for the built-in agent and for agents in the app's terminals (the packaged
+  // app puts it on their PATH and runs it with its own Node).
+  cliBundle(path.join(DIST, 'cli')),
   agentBundle(path.join(DIST, 'agent')),
   {
     ...browser,
@@ -110,6 +107,7 @@ function copyStatic() {
 }
 
 copyStatic();
+copyPdfjs(path.join(DIST, 'cli'));
 fixPtyHelper();
 if (watch) {
   for (const options of builds) await (await esbuild.context(options)).watch();

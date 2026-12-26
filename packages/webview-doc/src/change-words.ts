@@ -1,10 +1,26 @@
+import type { Writer, WrittenWords } from '@palimtex/core/browser';
+import { writerClass, writerTitle } from './who-wrote.js';
+
 /**
  * A piece of a change as read: words that stay, words taken out, words put in; `was`, the
- * person's own words the agent's correction replaced (KF D118).
+ * person's own words the agent's correction replaced (KF D118); `gone`, words one put in and
+ * another took out again (KF D132).
  */
 export interface ChangePart {
-  kind: 'same' | 'del' | 'was' | 'ins';
+  kind: 'same' | 'del' | 'was' | 'ins' | 'gone';
   text: string;
+  /** Whose words; for those taken out again, by whom. */
+  by?: Writer;
+  takenOutBy?: Writer;
+  /** Letters of the same word as the piece before it. */
+  isSameWord?: true;
+}
+
+/** Whose a change is: all of it `by` one, or its words by who wrote each part. */
+export interface ChangeWriters {
+  by: Writer;
+  struck?: readonly WrittenWords[];
+  put?: readonly WrittenWords[];
 }
 
 const wordsOf = (text: string) => text.split(/\s+/).filter(Boolean);
@@ -77,34 +93,157 @@ export function correctionParts(
   );
 }
 
-/** Pieces drawn in `element`: struck, amber-struck or new; long ones shortened. */
-function drawParts(element: HTMLElement, parts: ChangePart[], maxLength: number): void {
+const LETTER = /[\p{L}\p{N}]/u;
+
+/** The words of a text by whose they are; one that two people wrote is in pieces. */
+function wordPieces(words: readonly WrittenWords[], kind: 'del' | 'ins'): ChangePart[][] {
+  const all: ChangePart[][] = [];
+  let word: ChangePart[] | undefined;
+  for (const { text, by, takenOutBy } of words) {
+    for (const [piece] of text.matchAll(/\s+|\S+/g)) {
+      if (/^\s/.test(piece)) {
+        word = undefined;
+        continue;
+      }
+      const part: ChangePart = {
+        kind: takenOutBy ? 'gone' : kind,
+        text: piece,
+        by,
+        ...(takenOutBy ? { takenOutBy } : {}),
+      };
+      const last = word?.at(-1);
+      // Letters taken out of a word are in it; a word typed in the place of another is apart.
+      const isTypedInItsPlace = last?.takenOutBy?.name === by.name && !takenOutBy;
+      const isLetters = last && LETTER.test(last.text.at(-1)!) && LETTER.test(piece[0]!);
+      const isInText = last && !last.takenOutBy && !takenOutBy;
+      if (word && (isInText || (isLetters && !isTypedInItsPlace))) {
+        word.push({ ...part, isSameWord: true });
+      } else all.push((word = [part]));
+    }
+  }
+  return all;
+}
+
+/**
+ * A change as `changeParts` gives it, each piece with whose it is (KF D132): the words that stay at
+ * each end are nobody's, unless something was taken out among them.
+ */
+export function writtenParts(
+  struck: readonly WrittenWords[],
+  put: readonly WrittenWords[],
+  context = 5,
+): ChangePart[] {
+  const removed = wordPieces(struck, 'del');
+  const inserted = wordPieces(put, 'ins');
+  const textOf = (word: readonly ChangePart[]) =>
+    word.map((part) => (part.kind === 'gone' ? '' : part.text)).join('');
+  const live = inserted.filter((word) => textOf(word) !== '');
+  const shortest = Math.min(removed.length, live.length);
+  let start = 0;
+  while (start < shortest && textOf(removed[start]!) === textOf(live[start]!)) start += 1;
+  let end = 0;
+  while (
+    end < shortest - start &&
+    textOf(removed[removed.length - 1 - end]!) === textOf(live[live.length - 1 - end]!)
+  ) {
+    end += 1;
+  }
+  const pieces: ChangePart[] = [];
+  let isStruck = false;
+  /** The words taken out stand before the first that is not as it was. */
+  const strike = () => {
+    if (!isStruck) pieces.push(...removed.slice(start, removed.length - end).flat());
+    isStruck = true;
+  };
+  let passed = 0;
+  for (const word of inserted) {
+    if (passed >= start) strike();
+    const isLive = textOf(word) !== '';
+    const isKept = isLive && (passed < start || passed >= live.length - end);
+    for (const piece of word) {
+      if (!isKept || piece.kind === 'gone') pieces.push(piece);
+      else pieces.push({ ...piece, kind: 'same', by: undefined });
+    }
+    if (isLive) passed += 1;
+  }
+  strike();
+
+  const parts: ChangePart[] = [];
+  const isSame = (a?: Writer, b?: Writer) => a?.kind === b?.kind && a?.name === b?.name;
+  for (const piece of pieces) {
+    const last = parts.at(-1);
+    if (
+      last?.kind === piece.kind &&
+      isSame(last.by, piece.by) &&
+      isSame(last.takenOutBy, piece.takenOutBy)
+    ) {
+      last.text += (piece.isSameWord ? '' : ' ') + piece.text;
+    } else parts.push({ ...piece });
+  }
+  const [first, last] = [parts[0], parts.at(-1)];
+  if (first?.kind === 'same') {
+    const words = first.text.split(' ');
+    if (words.length > context) first.text = ['…', ...words.slice(-context)].join(' ');
+  }
+  if (last?.kind === 'same' && last !== first) {
+    const words = last.text.split(' ');
+    if (words.length > context) last.text = [...words.slice(0, context), '…'].join(' ');
+  }
+  return parts;
+}
+
+/** Pieces drawn in `element`: struck or new, in the colours of whoever wrote them; long ones shortened. */
+function drawParts(
+  element: HTMLElement,
+  parts: ChangePart[],
+  maxLength: number,
+  me?: string,
+): void {
   element.replaceChildren(
     ...parts.flatMap((part, index) => {
       const tag = part.kind === 'same' ? 'span' : part.kind === 'ins' ? 'ins' : 'del';
       const piece = document.createElement(tag);
+      const { by, takenOutBy } = part;
+      if (by) {
+        piece.className = writerClass(takenOutBy ?? by);
+        piece.title = writerTitle({ by, takenOutBy }, me);
+      }
+      if (part.kind === 'gone') piece.dataset.gone = '';
       if (part.kind === 'was') {
-        piece.className = 'ptx-was';
+        piece.classList.add('ptx-was');
         piece.title = 'Your words, which the agent replaced';
       }
       piece.textContent =
         part.text.length > maxLength ? `${part.text.slice(0, maxLength - 1)}…` : part.text;
-      return index > 0 ? [' ', piece] : [piece];
+      return index > 0 && !part.isSameWord ? [' ', piece] : [piece];
     }),
   );
 }
 
-/** A change drawn in `element`: the old words struck, then the new ones; long ones shortened. */
+/**
+ * A change drawn in `element`: the old words struck, then the new ones, in the colours of whoever
+ * wrote them; long ones shortened. `me`: whoever is looking.
+ */
 export function drawChange(
   element: HTMLElement,
-  removed: string,
-  inserted: string,
+  { removed, inserted, writers }: { removed: string; inserted: string; writers?: ChangeWriters },
   maxLength = Infinity,
+  me?: string,
 ): void {
-  drawParts(element, changeParts(removed, inserted), maxLength);
+  const { by, struck, put } = writers ?? {};
+  const parts =
+    struck && put
+      ? writtenParts(struck, put)
+      : changeParts(removed, inserted).map((part) =>
+          part.kind === 'same' || !by ? part : { ...part, by },
+        );
+  drawParts(element, parts, maxLength, me);
 }
 
-/** The agent's correction drawn in `element` (KF D118): red, then amber, then green. */
+/**
+ * The agent's correction drawn in `element` (KF D118): the paper's words the person struck, the
+ * person's that the agent replaced, then the agent's.
+ */
 export function drawCorrection(
   element: HTMLElement,
   removed: string,
@@ -112,5 +251,12 @@ export function drawCorrection(
   inserted: string,
   maxLength = Infinity,
 ): void {
-  drawParts(element, correctionParts(removed, yours, inserted), maxLength);
+  const person: Writer = { kind: 'human', name: '' };
+  const agent: Writer = { kind: 'agent', name: '' };
+  const writers = { del: person, was: agent, ins: agent, gone: agent, same: undefined };
+  const parts = correctionParts(removed, yours, inserted).map((part) => {
+    const by = writers[part.kind];
+    return by ? { ...part, by } : part;
+  });
+  drawParts(element, parts, maxLength);
 }

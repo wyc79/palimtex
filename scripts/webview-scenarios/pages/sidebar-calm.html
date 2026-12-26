@@ -1319,7 +1319,12 @@
               revisionId: `REV-00${n}`,
               revisionStatus: 'accepted',
               text: `Reason ${n}.`,
-              changes: [{ relPath: FINDINGS, removed: 'a bay', inserted: 'a station' }],
+              changes: [
+                {
+                  ...{ relPath: FINDINGS, removed: 'a bay', inserted: 'a station' },
+                  writers: { by: { kind: 'agent', name: 'claude' } },
+                },
+              ],
               ...over,
             });
           const decide = (n, over = {}) =>
@@ -1358,7 +1363,12 @@
           const entries = own(card, '.ptx-sb-thread-entry');
           const marks = entries.map((el) => [...el.querySelectorAll('.ptx-sb-accepted')]);
           check(marks.map((m) => m.length).join() === '1,1,0,1', marks.map((m) => m.length).join());
-          const green = getComputedStyle(entries[0].querySelector('ins')).color;
+          // The words are the agent's, in its colour (KF D132); the check is green all the same.
+          check(entries[0].querySelector('.ptx-by-agent ins'), 'the words are not the agent’s');
+          const probe = card.appendChild(document.createElement('i'));
+          probe.style.color = 'var(--added)';
+          const green = getComputedStyle(probe).color;
+          probe.remove();
           for (const [n, mark] of marks.flat().entries()) {
             check(mark.getAttribute('aria-label') === 'Accepted', 'not said to a screen reader');
             check(/^You accepted the change, /.test(mark.title), mark.title);
@@ -2572,7 +2582,7 @@
       );
 
       scenario(
-        'KF-D118 v19: the agent’s correction is one change: the paper’s words struck, the person’s struck in amber, then the agent’s',
+        'KF-D118 v19: the agent’s correction is one change: the paper’s words struck, the person’s struck in its orange, then the agent’s',
         async () => {
           await withChanges([], {
             pendingBatches: [
@@ -2613,7 +2623,7 @@
           );
           check(
             pieces.join(' | ') ===
-              'span::the | del::hand-written | del:ptx-was:pre-written | ins::pre-orchestrated | span::plan',
+              'span::the | del:ptx-by-person:hand-written | del:ptx-by-agent ptx-was:pre-written | ins:ptx-by-agent:pre-orchestrated | span::plan',
             pieces.join(' | '),
           );
           check(!card.querySelector('.ptx-sb-was'), 'the person’s words said apart too');
@@ -2703,6 +2713,247 @@
         [...body.querySelectorAll('.ptx-sb-send-group-head')].map((head) =>
           head.innerText.replace(/\s+/g, ' ').trim(),
         );
+      // Asked (owner, 2026-12-24): after a switch to another LaTeX template or citation format,
+      // nothing shows that the format changed.
+      const inFormat = (over = {}) =>
+        revision('REV-020', {
+          relPath: 'src/article.tex',
+          explanation: 'The harbour journal asks for its own class.',
+          diffPreview: '',
+          changes: [],
+          editableText: undefined,
+          suggestedBy: { name: 'claude', agent: true },
+          group: ['REV-020', 'REV-021', 'REV-022'],
+          format: {
+            what: [
+              'Template: article to harbour',
+              'Citation style: numbered to author and year',
+              '148 citations rewritten to match',
+            ],
+            pages: [{ document: MAIN, label: 'Main', now: 12, proposed: 14 }],
+            revisionIds: ['REV-020', 'REV-021', 'REV-022'],
+            sources: [
+              {
+                relPath: 'src/article.tex',
+                diff: '--- canonical\n+++ proposed\n-\\documentclass{article}\n+\\documentclass{harbour}',
+              },
+              { relPath: 'src/harbour.cls', diff: '+\\LoadClass{article}' },
+            ],
+          },
+          ...over,
+        });
+      const withFormat = (over) =>
+        snapshot({
+          openComments: [],
+          pendingBatches: [
+            {
+              ...base.pendingBatches[0],
+              revisions: [inFormat(over), revision('REV-023')],
+            },
+          ],
+          sections: [{ ids: ['REV-023'] }],
+        });
+
+      scenario(
+        'format v1: another format of the paper is one card in plain words, with its reason and the pages before and after',
+        async () => {
+          await atRest();
+          await withFormat();
+          check(body.querySelectorAll('.ptx-sb-card').length === 2, 'more than its card');
+          const card = revisionCard('REV-020');
+          const lines = [...card.querySelectorAll('.ptx-sb-format > *')].map((el) => el.innerText);
+          check(
+            lines.join(' | ') ===
+              [
+                'Template: article to harbour',
+                'Citation style: numbered to author and year',
+                '148 citations rewritten to match',
+                'The harbour journal asks for its own class.',
+                'Pages: 12 in the Original PDF, 14 in the Proposed PDF',
+              ].join(' | '),
+            lines.join(' | '),
+          );
+          check(!/documentclass|Also changes|REV-02[12]/.test(card.innerText), card.innerText);
+          check(!unexplained(card.innerText), unexplained(card.innerText));
+
+          // One Accept and one Reject for all of it.
+          clearPosted();
+          button(card, 'Accept').click();
+          await wait(20);
+          const [accepted] = posted('revision.accept');
+          check(
+            accepted.revisionIds.join() === 'REV-020,REV-021,REV-022',
+            JSON.stringify(accepted),
+          );
+          await send({ type: 'sidebar.done', requestId: accepted.requestId });
+          button(revisionCard('REV-020'), 'Reject').click();
+          await wait(20);
+          const rejected = posted('revision.reject').map((msg) => msg.revisionId);
+          check(rejected.join() === 'REV-020,REV-021,REV-022', rejected.join());
+        },
+      );
+
+      scenario(
+        'format v2: a button opens the Proposed PDF; the source lines are under More',
+        async () => {
+          await withFormat();
+          clearPosted();
+          button(revisionCard('REV-020'), 'Open the Proposed PDF').click();
+          await wait(20);
+          check(posted('pdf.showProposed')[0]?.document === MAIN, 'not opened');
+          await open(revisionCard('REV-020'));
+          check(posted('reveal.doc').length === 0, 'the click went somewhere in the text');
+          const lit = posted('review.lit').at(-1);
+          check(!lit?.places.length, `lit: ${JSON.stringify(lit)}`);
+          check(!button(revisionCard('REV-020'), 'Edit'), 'its words can be edited');
+          button(revisionCard('REV-020'), 'More').click();
+          check(menuItems().join() === 'Show the source lines', menuItems().join());
+          await choose('Show the source lines');
+          const text = revisionCard('REV-020').innerText;
+          for (const words of ['\\documentclass{harbour}', 'src/harbour.cls']) {
+            check(text.includes(words), `not ${words}: ${text}`);
+          }
+          button(revisionCard('REV-020'), 'More').click();
+          await choose('Hide the source lines');
+          check(!revisionCard('REV-020').innerText.includes('documentclass'), 'still shown');
+          await atRest();
+        },
+      );
+
+      scenario(
+        'format v3: a mark of any of its parts shows its card; the Proposed PDF not made yet is said',
+        async () => {
+          await withFormat();
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-022' });
+          check(revisionCard('REV-020').classList.contains('active'), 'its card did not open');
+          const { format } = inFormat();
+          const pages = [
+            { document: MAIN, label: 'Main', now: 12 },
+            { document: SUPP, label: 'Supplement', now: 3, proposed: 3 },
+          ];
+          await withFormat({ format: { ...format, pages } });
+          const said = [...revisionCard('REV-020').querySelectorAll('.ptx-sb-format-pages')].map(
+            (el) => el.innerText,
+          );
+          check(
+            said.join(' | ') ===
+              'Pages of Main: 12 in the Original PDF. The Proposed PDF does not show this change yet | Pages of Supplement: 3 in the Original and in the Proposed PDF',
+            said.join(' | '),
+          );
+          check(
+            button(revisionCard('REV-020'), 'Open the Proposed PDF of Supplement'),
+            'not one for each document',
+          );
+          await atRest();
+          await snapshot();
+        },
+      );
+
+      const mine = { suggestedBy: { name: 'reviewer', agent: false } };
+      scenario(
+        'notes v1: Add a note on one’s own change says what it is for, and it is under the change',
+        async () => {
+          await atRest();
+          await withChanges([
+            typed('REV-005', { state: 'toSend' }, mine),
+            typed('REV-006', { state: 'sent' }, mine),
+          ]);
+          const card = () => revisionCard('REV-005');
+          const box = () => card().querySelector('.ptx-sb-inline-editor textarea');
+          // Not a word of what PalimTeX records for itself, where a note would be.
+          check(!card().innerText.includes('Suggested insert'), card().innerText);
+          check(!button(card(), 'Add a note'), 'on a card at rest');
+          await open(revisionCard('REV-006'));
+          check(!button(revisionCard('REV-006'), 'Add a note'), 'while the agent checks it');
+          await open(card());
+          button(card(), 'Add a note').click();
+          await wait(20);
+          check(document.activeElement === box(), 'not ready to type in');
+          check(box().placeholder === 'What is this change for?', box().placeholder);
+          await typeKeys('For Bo');
+          await pressKey('a', { mod: true });
+          await typeKeys('For Robin');
+          for (let i = 0; i < 12 && box().value !== 'For Bo'; i++) {
+            await pressKey('z', { mod: true });
+          }
+          check(box().value === 'For Bo', `after ⌘Z: ${box().value}`);
+          clearPosted();
+          button(card(), 'Save note').click();
+          await wait(20);
+          const [asked] = posted('revision.note');
+          check(asked?.revisionId === 'REV-005' && asked.note === 'For Bo', JSON.stringify(asked));
+
+          // Refused, the words are still in the box; stored, the box closes.
+          await send({
+            type: 'sidebar.error',
+            message: 'It was accepted meanwhile.',
+            requestId: asked.requestId,
+          });
+          await send({ type: 'sidebar.done', requestId: asked.requestId });
+          check(box()?.value === 'For Bo', 'the words are lost');
+          check(card().innerText.includes('The note is not saved.'), card().innerText);
+          button(card(), 'Save note').click();
+          await wait(20);
+          await send({ type: 'sidebar.done', requestId: posted('revision.note')[1].requestId });
+          await withChanges([
+            typed(
+              'REV-007',
+              { state: 'toSend' },
+              { ...mine, explanation: 'For Bo', note: 'For Bo' },
+            ),
+          ]);
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-007' });
+          const noted = revisionCard('REV-007');
+          check(noted.classList.contains('active'), 'its card is not the open one');
+          const words = noted.querySelector('.ptx-sb-change').getBoundingClientRect();
+          const note = noted.querySelector('.ptx-sb-why');
+          check(note.innerText === 'For Bo', noted.innerText);
+          check(note.getBoundingClientRect().top >= words.bottom - 1, 'not under the change');
+        },
+      );
+
+      scenario('notes v2: Edit note changes it, and an empty one takes it away', async () => {
+        const card = revisionCard('REV-007');
+        button(card, 'Edit note').click();
+        await wait(20);
+        const box = () => revisionCard('REV-007').querySelector('.ptx-sb-inline-editor textarea');
+        check(box().value === 'For Bo', `in the box: ${box().value}`);
+        await pressKey('a', { mod: true });
+        await pressKey('Backspace');
+        clearPosted();
+        button(revisionCard('REV-007'), 'Save note').click();
+        await wait(20);
+        const [asked] = posted('revision.note');
+        check(asked?.note === '', JSON.stringify(asked));
+        await send({ type: 'sidebar.done', requestId: asked.requestId });
+        await atRest();
+      });
+
+      scenario(
+        'notes v3: it goes with its change in Send to Agent’s list; an agent’s change takes none',
+        async () => {
+          await withChanges([
+            typed(
+              'REV-007',
+              { state: 'toSend' },
+              { ...mine, explanation: 'For Bo', note: 'For Bo' },
+            ),
+          ]);
+          await open(revisionCard('REV-002'));
+          check(!button(revisionCard('REV-002'), 'Add a note'), 'offered on the agent’s');
+          window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
+          await wait(40);
+          const row = body.querySelector('.ptx-sb-send-checks .ptx-sb-send-item');
+          const about = row?.querySelector('.ptx-sb-send-about');
+          check(about?.innerText === 'For Bo', body.querySelector('.ptx-sb-send').innerText);
+          check(shown(about), 'not shown');
+          button(body.querySelector('.ptx-sb-send'), 'Cancel').click();
+          await wait(20);
+          await atRest();
+          await snapshot();
+        },
+      );
+
       scenario(
         'KF-D117 v1: Send to Agent lists the person’s changes first, then the comments, each with All and None',
         async () => {
@@ -2922,6 +3173,66 @@
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());
       });
+
+      scenario(
+        'KF-D132 v31: an agent’s suggestion the person edited is still the agent’s, says who edited it, and is in both colours',
+        async () => {
+          const claude = { kind: 'agent', name: 'helper' };
+          const me = { kind: 'human', name: 'reviewer' };
+          const edited = revision('REV-041', {
+            batchId: 'BATCH-004',
+            suggestedBy: { name: 'helper', agent: true },
+            editedBy: [{ name: 'reviewer', agent: false }],
+            changes: [
+              {
+                relPath: FINDINGS,
+                removed: 'by some',
+                inserted: 'by nearly a third',
+                writers: {
+                  by: claude,
+                  struck: [{ text: 'by some', by: claude }],
+                  put: [
+                    { text: 'by ', by: claude },
+                    { text: 'nearly ', by: me },
+                    { text: 'a third', by: claude },
+                  ],
+                },
+              },
+            ],
+          });
+          const others = revision('REV-042', {
+            batchId: 'BATCH-004',
+            suggestedBy: { name: 'Robin Vale', agent: false },
+          });
+          await snapshot({
+            pendingBatches: [
+              {
+                ...agents,
+                batchId: 'BATCH-004',
+                provenance: { author: 'reviewer', agentName: 'helper', createdAt: '' },
+                revisions: [edited, others],
+              },
+            ],
+            sections: [{ ids: ['REV-041', 'REV-042'] }],
+          });
+          const card = revisionCard('REV-041');
+          const head = (one) =>
+            one.querySelector('.ptx-sb-card-head').innerText.replace(/\s+/g, ' ').trim();
+          check(head(card).startsWith('helper suggests'), head(card));
+          check(
+            card.querySelector('.ptx-sb-edited')?.textContent === 'Edited by you',
+            card.innerText,
+          );
+          const color = (selector) => getComputedStyle(card.querySelector(selector)).color;
+          check(
+            color('ins.ptx-by-agent') !== color('ins.ptx-by-person'),
+            'the two are in one colour',
+          );
+          check(card.querySelector('ins.ptx-by-person').textContent === 'nearly', card.innerText);
+          check(head(revisionCard('REV-042')).startsWith('Robin Vale suggests'), 'whose it is');
+          await snapshot();
+        },
+      );
 
       finish();
     </script>

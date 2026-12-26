@@ -9,6 +9,7 @@
 import type { MenuItemDto } from '../shared/protocol.js';
 import { SIDE_TABS, sideTabs, type SideTab, type SideTabChoice } from '../shared/side-tabs.js';
 import { h, iconButton } from './dom.js';
+import type { FindIn } from './find.js';
 
 /** What the right panel shows: whether it is shown, and on which tab. */
 export interface SideState {
@@ -86,6 +87,12 @@ export function afterMenu(
   return rest;
 }
 
+/** What ⌘F looks through in a tab, and how. */
+export interface ToFind {
+  key: string;
+  findIn: FindIn;
+}
+
 /** One tab's page. */
 export interface SidePage {
   readonly body: HTMLElement;
@@ -93,6 +100,8 @@ export interface SidePage {
   toolbar(): HTMLElement[];
   /** The tab became shown (the panel visible on it), or stopped being shown. */
   setShown(shown: boolean, focus: boolean): void;
+  /** What ⌘F looks through there; nothing while the page is not here. */
+  find(): ToFind | undefined;
 }
 
 export interface SidePanelDeps {
@@ -104,6 +113,8 @@ export interface SidePanelDeps {
   popupMenu(items: MenuItemDto[], x: number, y: number): Promise<string | undefined>;
   /** Keep the person's choice of tabs, for every paper. */
   saveTabs(tabs: SideTabChoice[]): void;
+  /** Another tab is shown, or none. */
+  shownChanged?(): void;
 }
 
 export class SidePanel {
@@ -118,7 +129,8 @@ export class SidePanel {
   private readonly titleButtons = new Map<SideTab, HTMLButtonElement>();
   private readonly toolbarElement: HTMLDivElement;
   private readonly strip: HTMLDivElement;
-  private readonly bodies: HTMLDivElement;
+  /** The pages, one shown: the find box goes over them. */
+  readonly bodies: HTMLDivElement;
 
   constructor(
     parent: HTMLElement,
@@ -176,6 +188,11 @@ export class SidePanel {
 
   get active(): SideTab {
     return this.current;
+  }
+
+  /** What ⌘F looks through: the page shown. */
+  find(): ToFind | undefined {
+    return this.shownTab && this.pages.get(this.shownTab)?.find();
   }
 
   state(): SideState {
@@ -291,6 +308,7 @@ export class SidePanel {
       if (this.shownTab) this.pages.get(this.shownTab)?.setShown(false, false);
       this.shownTab = want;
       if (want) this.pages.get(want)?.setShown(true, focus);
+      this.deps.shownChanged?.();
     } else if (want && focus) {
       this.pages.get(want)?.setShown(true, true);
     }

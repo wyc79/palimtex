@@ -32,7 +32,7 @@ async function pageCount(file: string): Promise<number> {
 }
 
 /** Each page's text through `pdftotext` (poppler), which ends every page with a form feed. */
-function extractPages(
+export function pdftotextPages(
   bin: string,
   file: string,
   signal?: AbortSignal,
@@ -88,8 +88,8 @@ export async function comparePdfText(
 ): Promise<PdfTextComparison> {
   const pages = { original: await pageCount(originalPdf), copy: await pageCount(copyPdf) };
   const bin = opts.pdftotextBin ?? 'pdftotext';
-  const original = await extractPages(bin, originalPdf, opts.signal);
-  const copy = 'pages' in original ? await extractPages(bin, copyPdf, opts.signal) : original;
+  const original = await pdftotextPages(bin, originalPdf, opts.signal);
+  const copy = 'pages' in original ? await pdftotextPages(bin, copyPdf, opts.signal) : original;
   const pagesDiffer = pages.original !== pages.copy;
   if (!('pages' in original) || !('pages' in copy)) {
     const failed = 'pages' in original ? copy : original;

@@ -18,6 +18,7 @@ import {
   getSourceSnapshot,
   initProject,
   listDailyTextVersions,
+  partitionDailyTextVersions,
   listPdfBuilds,
   listTextVersions,
   planPdfArchiveCleanup,
@@ -40,6 +41,7 @@ import {
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 import { blobListSteps, blobsDir } from '../src/snapshots/blobs.js';
+import { keepsUnreadDailyVersion, keptFrom } from '../src/snapshots/daily.js';
 
 /** Every file read whole, so a test can tell whether a check read a file again. */
 const reads = vi.hoisted(() => [] as string[]);
@@ -288,6 +290,92 @@ describe('cleanup keeps daily text versions and removes unused blobs (decisions 
     for (const version of listDailyTextVersions(dir)) {
       expect(getSourceSnapshot(dir, version.snapshotId)).not.toBeNull();
     }
+  });
+
+  describe('counted from the last day of work on the paper', () => {
+    const worked = (dir: string, days: readonly number[], first = new Date(2026, 0, 1, 12)) => {
+      const approach = path.join(dir, 'src', 'sections', 'approach.tex');
+      for (const day of days) {
+        fs.appendFileSync(approach, `\nEdited on day ${day}.\n`);
+        recordDailyTextVersions(dir, {
+          rootTex: MAIN,
+          now: new Date(first.getTime() + day * 24 * 3_600_000),
+        });
+      }
+    };
+    const daysOf = (dir: string) => listDailyTextVersions(dir, MAIN).map((version) => version.date);
+    const cleanUpOn = (dir: string, day: Date) =>
+      cleanupPdfArchive(dir, ACTOR, { now: day.toISOString() });
+
+    it('a paper left alone for a year loses no day', () => {
+      const dir = twoDocProject();
+      worked(dir, [0, 100, 200, 300]);
+      const days = daysOf(dir);
+      expect(days).toHaveLength(4);
+      const result = cleanUpOn(dir, new Date(2027, 11, 24));
+      expect(result.removedDailyVersions).toEqual([]);
+      expect(daysOf(dir)).toEqual(days);
+      // Worked on again, the days more than a year before that go.
+      worked(dir, [500]);
+      cleanUpOn(dir, new Date(2027, 11, 24));
+      expect(daysOf(dir)).toEqual([daysOf(dir)[0], days[0], days[1]]);
+    });
+
+    it('one version dated 2036 is kept, and is not the last day of work', () => {
+      const dir = twoDocProject();
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 10 });
+      worked(dir, [0, 15, 20]);
+      const [last, before] = daysOf(dir);
+      worked(dir, [0], new Date(2036, 5, 1, 12));
+      const wrong = daysOf(dir)[0];
+      expect(wrong).toBe('2036-06-01');
+      const result = cleanUpOn(dir, new Date(2026, 0, 22));
+      expect(result.removedDailyVersions).toEqual([{ rootTex: MAIN, date: '2026-01-01' }]);
+      expect(daysOf(dir)).toEqual([wrong, last, before]);
+    });
+
+    it('a clock a year ahead for one render: the days that went by it come back', () => {
+      const dir = twoDocProject();
+      updatePdfArchiveSettings(dir, { dailyTextVersionDays: 30 });
+      worked(dir, [0, 10, 20]);
+      const days = daysOf(dir);
+      worked(dir, [21 + 365]);
+      cleanUpOn(dir, new Date(2027, 0, 23));
+      expect(daysOf(dir)).toHaveLength(1);
+      const { cameBack } = cleanUpOn(dir, new Date(2026, 0, 23));
+      expect(cameBack!.dailyVersions).toHaveLength(3);
+      expect(daysOf(dir).slice(1)).toEqual(days);
+    });
+
+    it('to the hour, the same in every time zone; a record that cannot be read by its day’s name', () => {
+      const version = (savedAt: string, date = savedAt.slice(0, 10)) => ({
+        schemaVersion: 1,
+        rootTex: MAIN,
+        compileRootRelPath: 'src',
+        date,
+        snapshotId: `SRC-${'a'.repeat(64)}`,
+        savedAt,
+      });
+      const all = [
+        version('2026-11-20T12:00:00.000Z'),
+        version('2026-11-17T12:00:00.000Z'),
+        // The same time, on another day where it was saved.
+        version('2026-11-17T11:59:59.000Z', '2026-11-18'),
+      ];
+      const now = new Date('2026-11-25T00:00:00.000Z');
+      expect(partitionDailyTextVersions(all, 3, now)).toEqual({
+        kept: all.slice(0, 2),
+        expired: all.slice(2),
+      });
+      expect(partitionDailyTextVersions(all, 0, now).kept).toEqual([]);
+      const from = keptFrom(all, 3, now);
+      const isKept = (date: string) =>
+        keepsUnreadDailyVersion({ file: '', date, newest: false }, 3, from);
+      expect(['2026-11-15', '2026-11-16', '2026-11-17'].map(isKept)).toEqual([false, true, true]);
+      expect(keepsUnreadDailyVersion({ file: '', date: '2026-01-01', newest: true }, 3, from)).toBe(
+        true,
+      );
+    });
   });
 
   it('removes blobs no manifest uses (after an hour), never one a kept version uses', () => {

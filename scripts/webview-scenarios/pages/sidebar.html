@@ -302,6 +302,106 @@
         },
       );
 
+      scenario('notes v5: in VS Code too, a change of one’s own takes a note', async () => {
+        const change = (id, name, agent) => ({
+          revisionId: id,
+          batchId: 'BATCH-002',
+          status: 'pending',
+          explanation: 'Suggested replace in src/article.tex',
+          commentIds: [],
+          citedHistoryIds: [],
+          verificationFindings: [],
+          diffPreview: '',
+          changes: [{ relPath: 'src/article.tex', removed: 'slow', inserted: 'old' }],
+          suggestedBy: { name, agent },
+          updatedAt: '2026-12-01T00:00:00Z',
+          documents: ['src/article.tex'],
+        });
+        const batch = {
+          batchId: 'BATCH-002',
+          name: 'Typed',
+          origin: 'manual_suggesting',
+          provenance: { author: 'ana', createdAt: '2026-12-01T00:00:00Z' },
+          status: 'open',
+          revisions: [change('REV-002', 'ana', false), change('REV-003', 'bo', false)],
+        };
+        const pendingBatches = [batch];
+        const me = { snapshot: { ...snapshot, me: 'ana', pendingBatches } };
+        window.postMessage({ type: 'sidebar.snapshot', ...me }, '*');
+        await wait(50);
+        const card = (id) => body.querySelector(`[data-revision-id="${id}"]`);
+        check(!button(card('REV-003'), 'Add a note'), 'on a co-author’s');
+        button(card('REV-002'), 'Add a note').click();
+        await wait(20);
+        const box = () => card('REV-002').querySelector('.ptx-sb-inline-editor textarea');
+        check(document.activeElement === box(), 'not ready to type in');
+        await typeKeys('For Bo');
+        clearPosted();
+        button(card('REV-002'), 'Save note').click();
+        await wait(20);
+        const [asked] = posted('revision.note');
+        check(asked?.revisionId === 'REV-002' && asked.note === 'For Bo', JSON.stringify(asked));
+      });
+
+      scenario('format v4: in VS Code too, another format of the paper is one card', async () => {
+        const rev = {
+          revisionId: 'REV-020',
+          batchId: 'BATCH-003',
+          status: 'pending',
+          explanation: 'The harbour journal asks for its own class.',
+          commentIds: [],
+          citedHistoryIds: [],
+          verificationFindings: [],
+          relPath: 'src/article.tex',
+          diffPreview: '',
+          changes: [],
+          group: ['REV-020', 'REV-021'],
+          format: {
+            what: ['Template: article to harbour', '7 citations rewritten to match'],
+            pages: [{ document: 'src/article.tex', label: 'Main', now: 12, proposed: 14 }],
+            revisionIds: ['REV-020', 'REV-021'],
+            sources: [{ relPath: 'src/article.tex', diff: '+\\documentclass{harbour}' }],
+          },
+          suggestedBy: { name: 'claude', agent: true },
+          updatedAt: '2026-12-01T00:00:00Z',
+          documents: ['src/article.tex'],
+        };
+        const batch = {
+          batchId: 'BATCH-003',
+          name: 'Format',
+          origin: 'agent_structured',
+          provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+          status: 'open',
+          revisions: [rev],
+        };
+        window.postMessage(
+          { type: 'sidebar.snapshot', snapshot: { ...snapshot, pendingBatches: [batch] } },
+          '*',
+        );
+        await wait(50);
+        const card = () => body.querySelector('[data-revision-id="REV-020"]');
+        check(
+          card()
+            .querySelector('.ptx-sb-format')
+            .innerText.split('\n')
+            .filter(Boolean)
+            .join(' | ') ===
+            'Template: article to harbour | 7 citations rewritten to match | The harbour journal asks for its own class. | Pages: 12 in the Original PDF, 14 in the Proposed PDF',
+          card().innerText,
+        );
+        clearPosted();
+        button(card(), 'Open the Proposed PDF').click();
+        check(posted('pdf.showProposed')[0]?.document === 'src/article.tex', 'not opened');
+        check(!card().innerText.includes('documentclass'), 'the source lines at once');
+        button(card(), 'Show the source lines').click();
+        check(card().innerText.includes('\\documentclass{harbour}'), 'no source lines');
+        button(card(), 'Accept').click();
+        check(
+          posted('revision.accept')[0]?.revisionIds.join() === 'REV-020,REV-021',
+          'not all of it',
+        );
+      });
+
       await finish();
     </script>
   </body>

@@ -12,6 +12,7 @@ import {
   type EventActor,
   type HistoryMode,
   type ProjectedState,
+  type ProposeRevisionsInput,
   acceptRevisions,
   answerAgentRequest,
   answerCheck,
@@ -36,6 +37,8 @@ import {
   listTextVersions,
   makeOp,
   makeTodo,
+  nextId,
+  ownSuggestionsOn,
   proposeRevisions,
   publishPdfBuild,
   readCommentThreads,
@@ -57,6 +60,8 @@ import {
   startSession,
   supersedeRevisions,
   takeBackFromAgent,
+  transact,
+  validateProposalInputs,
   writePaperInstructions,
 } from '@palimtex/core';
 
@@ -183,25 +188,58 @@ const addComment = (p: Seeded, body = say(p, 'comment')) => {
   return createComment(p.root, who(p), { body, anchor: { relPath, from, to } });
 };
 
+/**
+ * An agent's second suggestion on the same words, as 0.1 recorded it: it is refused now (KF D131),
+ * but histories with such suggestions are merged too.
+ */
+function recordAs01(root: string, input: ProposeRevisionsInput): string {
+  const [draft] = validateProposalInputs(root, person(HELPER.name), input).revisions;
+  const { roundId } = draft!;
+  let revisionId = '';
+  transact(root, HELPER, (state) => {
+    const at = new Date().toISOString();
+    const batchId = nextId(state, 'batch');
+    revisionId = nextId(state, 'revision');
+    const batch = {
+      ...{ batchId, name: input.batchName, roundId, origin: 'agent_structured', status: 'open' },
+      provenance: { author: HELPER.name, agentName: input.agentName, createdAt: at },
+      revisionIds: [revisionId],
+    };
+    const sourceOps = input.revisions[0]!.sourceOps;
+    const revision = { ...draft, revisionId, batchId, sourceOps, createdAt: at, updatedAt: at };
+    return [
+      { type: 'batch.created', at, payload: { batch } },
+      { type: 'revision.proposed', at, payload: { revision } },
+    ];
+  });
+  return revisionId;
+}
+
 const propose = (
   p: Seeded,
   input: { commentIds?: string[]; groupId?: string; dependsOn?: string[]; by?: EventActor } = {},
 ) => {
   const explanation = say(p, 'suggestion');
   const { relPath, from, to, text } = place(p);
-  return proposeRevisions(p.root, input.by ?? HELPER, {
+  const op = makeOp(text, relPath, from, to, `${p.label} words ${p.n}`, 'replace');
+  const proposal: ProposeRevisionsInput = {
     batchName: `${explanation} batch`,
     agentName: 'reviewer',
     revisions: [
       {
         explanation,
-        sourceOps: [makeOp(text, relPath, from, to, `${p.label} words ${p.n}`, 'replace')],
+        sourceOps: [op],
         ...(input.commentIds ? { commentIds: input.commentIds } : {}),
         ...(input.groupId ? { groupId: input.groupId } : {}),
         ...(input.dependsOn ? { dependsOnRevisionIds: input.dependsOn } : {}),
       },
     ],
-  }).revisions[0]!.revisionId;
+  };
+  const state = readCurrentState(p.root);
+  if (!input.by && ownSuggestionsOn(p.root, state, HELPER, [op]).length > 0) {
+    return recordAs01(p.root, proposal);
+  }
+  return proposeRevisions(p.root, input.by ?? HELPER, proposal).revisions[0]!.revisionId;
 };
 
 /** Everything PalimTeX records, one step each. A step with nothing to work on does nothing. */

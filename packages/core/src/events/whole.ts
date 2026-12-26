@@ -16,6 +16,13 @@ export interface HistoryCheck {
   /** Why something it says may be missing; empty when it is all there. */
   problems: Array<{ path: string; why: string }>;
   /**
+   * What is missing: the hashes of entries that others follow, and the numbers of PDFs and
+   * checkpoints whose first entry is in no file.
+   */
+  missing: string[];
+  /** The hashes of the entries that are damaged. */
+  damaged: string[];
+  /**
    * Entries off the main line: the other side of a merge, a conflict copy, entries written while
    * the clock was behind. Another entry may hide what they say, so what they name is kept.
    */
@@ -97,7 +104,7 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
  */
 export function checkHistory(
   root: string,
-  { files, truncatedTail }: EventLogRead,
+  { events, files, truncatedTail }: EventLogRead,
   { isPerPerson = false, verified = new Set() }: { isPerPerson?: boolean; verified?: Set<string> },
 ): HistoryCheck {
   const { problems, more } = besides(root, files, isPerPerson);
@@ -107,7 +114,8 @@ export function checkHistory(
   for (const entry of [...files.flatMap((file) => file.entries), ...more]) {
     entries.set(entry.hash, entry);
   }
-  const made = new Set<unknown>();
+  const missing = new Set<string>();
+  const damaged: string[] = [];
   /** Where more than one entry follows the same one, by stream: not one line. */
   const followed = new Set<string>();
   let isOneLine = true;
@@ -115,23 +123,25 @@ export function checkHistory(
     const { hash, ...rest } = entry;
     if (!verified.has(hash)) {
       if (computeEventHash(rest) === hash) verified.add(hash);
-      else problems.push({ path: '', why: 'an entry is damaged' });
+      else damaged.push(hash);
     }
-    if (entry.prevHash && !entries.has(entry.prevHash)) {
-      problems.push({ path: '', why: MISSING });
-    }
+    if (entry.prevHash && !entries.has(entry.prevHash)) missing.add(entry.prevHash);
     const after = `${entry.streamId ?? ''}\0${entry.prevHash}`;
     if (followed.has(after)) isOneLine = false;
     followed.add(after);
-    const id = madeBy(entry);
-    if (id) made.add(id);
   }
-  if ([...entries.values()].flatMap(subjectsOf).some((id) => id && !made.has(id))) {
-    problems.push({ path: '', why: MISSING });
+  // By the numbers as they are read: where two things had one, an entry can name either by another
+  // number than the one it was made with (`twice.ts`).
+  const read = [...events, ...more];
+  const made = new Set(read.map(madeBy));
+  for (const id of read.flatMap(subjectsOf)) {
+    if (typeof id === 'string' && !made.has(id)) missing.add(id);
   }
+  if (damaged.length > 0) problems.push({ path: '', why: 'an entry is damaged' });
+  if (missing.size > 0) problems.push({ path: '', why: MISSING });
   const once = new Map(problems.map((problem) => [`${problem.path}\0${problem.why}`, problem]));
-  const found = [...once.values()];
-  if (isOneLine) return { problems: found, aside: [] };
+  const found = { problems: [...once.values()], missing: [...missing], damaged };
+  if (isOneLine) return { ...found, aside: [] };
 
   // The main line of each stream is the one that ends in its last entry, not in a copy's.
   const last = new Map<string | undefined, PalimtexEvent>();
@@ -154,7 +164,7 @@ export function checkHistory(
     .filter((entry) => onMain.has(entry.hash))
     .sort((a, b) => a.seq - b.seq);
   return {
-    problems: found,
+    ...found,
     aside: [...entries.values()].filter((entry) => !onMain.has(entry.hash)),
     main: inOrder(byFile(main)),
   };

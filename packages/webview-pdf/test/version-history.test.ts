@@ -93,6 +93,18 @@ describe('PDF version history model (Task 5)', () => {
     });
   });
 
+  it('one that a cleanup removed can be opened, and compared with, while it is not deleted yet', () => {
+    const [group] = groupPdfBuildHistory(
+      [build({ buildId: 'BLD-0001', availability: 'removed', isHeld: true })],
+      '2026-11-30T13:00:00.000Z',
+    );
+    expect(group!.rows[0]).toMatchObject({
+      badges: ['Archived', 'Removed, can still be opened'],
+      openable: true,
+      redlineAgainst: 'BLD-0001',
+    });
+  });
+
   it('shows exactly one banner by priority: unavailable, archived, outdated, then current', () => {
     const missingArchived = describePdfVersionStatus(
       status({

@@ -11,7 +11,7 @@ import {
 } from '../events/index.js';
 import { putAsideFromHistory } from '../events/history-files.js';
 import {
-  type PdfArchiveCleanupPlan,
+  type PdfArchiveCleanupResult,
   cleanupPdfArchive,
   keepFailedBuildLog,
   keepUnrecordedBuildOutput,
@@ -24,7 +24,15 @@ import {
   forgetTold,
   hasCleanupNotes,
   isNews,
+  saidNotChecked,
 } from '../pdf/cleanup-checks.js';
+import {
+  type BroughtBack,
+  type HeldTally,
+  countLook,
+  openHeld,
+  tendHeld,
+} from '../pdf/give-back.js';
 import {
   activeProposalRevisions,
   applyRevisionOps,
@@ -376,16 +384,32 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
   isRedline?: boolean;
   /** Redline skipped: no pending changes, so it would match the Original. */
   noRedlineChanges?: boolean;
-  /** Archived PDFs removed after this render (automatic cleanup mode), when any were. */
+  /**
+   * What the cleanup after this render did (automatic cleanup mode), and what became of what was
+   * removed earlier, when anything.
+   */
   archiveCleanup?: {
     removedBuildIds: string[];
     removedBytes: number;
+    /**
+     * More than five PDFs or daily text versions went at once: a person is told, each time; and
+     * how many days those were.
+     */
+    removedMuch?: true;
+    removedDailyVersions?: number;
+    /** Removed earlier and needed after all: it is back, or could not be put back. */
+    cameBack?: BroughtBack['cameBack'];
+    notBack?: BroughtBack['notBack'];
+    /** Removed a month ago, and deleted for good now. */
+    deletedForGood?: HeldTally;
     /** Leftover scratch folders of builds that stopped, when any were removed. */
     removedWorkFolders?: string[];
     removedWorkBytes?: number;
     /** What could not be read, when anything: what it may name was kept. */
     notChecked?: CleanupNotChecked[];
-    /** `notChecked` in sentences, or that nothing was cleaned up. */
+    /** What was to go and could not be set aside, when anything: it stays where it is. */
+    notRemoved?: PdfArchiveCleanupResult['notRemoved'];
+    /** `notChecked` and `notRemoved` in sentences, or that nothing was cleaned up. */
     note?: string;
     /** A person is to be told `note`, and has not been yet (`rememberTold` once they are). */
     noteIsNew?: true;
@@ -1646,6 +1670,7 @@ function checkStoredVersion(
   mode: RenderPdfMode,
   rootTex: string,
   absRootTex: string,
+  actor: EventActor,
 ): void {
   if (mode !== 'canonical') {
     throw new TextVersionError(
@@ -1653,7 +1678,7 @@ function checkStoredVersion(
       'A stored version is rebuilt as the Original (canonical) PDF only.',
     );
   }
-  checkVersionDocument(projectRoot, snapshotId, rootTex, absRootTex);
+  checkVersionDocument(projectRoot, snapshotId, rootTex, absRootTex, actor);
 }
 
 /** A Redline compares the Original text with an earlier text of the same document. */
@@ -1663,6 +1688,7 @@ function checkRedlineAgainst(
   mode: RenderPdfMode,
   rootTex: string,
   absRootTex: string,
+  actor: EventActor,
 ): void {
   if (mode !== 'redline' || opts.fromVersion) {
     throw new TextVersionError(
@@ -1671,18 +1697,24 @@ function checkRedlineAgainst(
     );
   }
   if (opts.against?.snapshotId) {
-    checkVersionDocument(projectRoot, opts.against.snapshotId, rootTex, absRootTex);
+    checkVersionDocument(projectRoot, opts.against.snapshotId, rootTex, absRootTex, actor);
   }
 }
 
-/** The stored version `snapshotId` exists and is of the document `absRootTex`. */
+/**
+ * The stored version `snapshotId` exists and is of the document `absRootTex`. One that a cleanup
+ * set aside is put back.
+ */
 function checkVersionDocument(
   projectRoot: string,
   snapshotId: string,
   rootTex: string,
   absRootTex: string,
+  actor: EventActor,
 ): void {
   const document = toPosix(path.relative(projectRoot, absRootTex));
+  const why = openHeld(projectRoot, actor, { snapshotIds: [snapshotId] });
+  if (why) throw new TextVersionError('VERSION_NOT_HERE', why);
   const manifest = getSourceSnapshot(projectRoot, snapshotId);
   if (!manifest) {
     throw new TextVersionError('VERSION_NOT_FOUND', `Stored version not found: ${snapshotId}`);
@@ -1788,9 +1820,16 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
     !opts.outputPdfPath &&
     (!latestOnly || Boolean(opts.fromVersion) || Boolean(opts.against));
   if (opts.fromVersion) {
-    checkStoredVersion(absProjectRoot, opts.fromVersion.snapshotId, mode, rootTex, absRootTex);
+    checkStoredVersion(
+      absProjectRoot,
+      opts.fromVersion.snapshotId,
+      mode,
+      rootTex,
+      absRootTex,
+      actor,
+    );
   }
-  if (opts.against) checkRedlineAgainst(absProjectRoot, opts, mode, rootTex, absRootTex);
+  if (opts.against) checkRedlineAgainst(absProjectRoot, opts, mode, rootTex, absRootTex, actor);
 
   const plan: RenderPlan = {
     projectRoot: absProjectRoot,
@@ -2860,23 +2899,58 @@ export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
-  if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
-  let done: NonNullable<RenderPdfResult['archiveCleanup']>;
+  const { cleanup } = ensureProjectIdentity(projectRoot).retention!;
+  let done: CleanupAfterRender;
   try {
-    done = cleanUpWhatCanGo(projectRoot, actor);
+    done = (cleanup === 'automatic' ? cleanUpWhatCanGo : lookAfterRender)(projectRoot, actor);
   } catch (error) {
     done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
   }
   if (!done.note) forgetTold(projectRoot);
-  const isEmpty = done.removedBuildIds.length === 0 && !done.removedWorkFolders && !done.note;
-  if (isEmpty) return undefined;
+  if (saysNothing(done)) return undefined;
   return { ...done, ...(isNews(projectRoot, done) ? { noteIsNew: true } : {}) };
 }
 
-function cleanUpWhatCanGo(
-  projectRoot: string,
-  actor: EventActor,
-): NonNullable<RenderPdfResult['archiveCleanup']> {
+type CleanupAfterRender = NonNullable<RenderPdfResult['archiveCleanup']>;
+
+const saysNothing = (done: CleanupAfterRender) =>
+  done.removedBuildIds.length === 0 &&
+  !done.removedWorkFolders &&
+  !done.removedMuch &&
+  !done.cameBack &&
+  !done.notBack &&
+  !done.deletedForGood &&
+  !done.note;
+
+/**
+ * In manual cleanup mode nothing is removed after a render. What a person removed a month ago is
+ * deleted for good, and what is needed after all comes back.
+ */
+function lookAfterRender(projectRoot: string, actor: EventActor): CleanupAfterRender {
+  const nothing = { removedBuildIds: [], removedBytes: 0 };
+  try {
+    const { heldBack, cameBack, notBack, deletedForGood } = tendHeld(projectRoot, actor);
+    return {
+      ...nothing,
+      ...only({ cameBack, notBack, deletedForGood }),
+      ...saidNotChecked(heldBack),
+    };
+  } catch (error) {
+    // The next look goes on with it.
+    return { ...nothing, problem: describeStopped(projectRoot, error).problem };
+  }
+}
+
+/** The fields that have a value. */
+const only = <T extends object>(fields: T): Partial<T> =>
+  Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
+
+/** A cleanup nobody asked for that removes more PDFs or days than this at once says so. */
+const MUCH = 5;
+
+function cleanUpWhatCanGo(projectRoot: string, actor: EventActor): CleanupAfterRender {
   const plan = planPdfArchiveCleanup(projectRoot);
   if (
     plan.eligibleBuilds.length === 0 &&
@@ -2884,16 +2958,25 @@ function cleanUpWhatCanGo(
     !plan.unusedSnapshots &&
     !plan.expiredDailyVersions &&
     !plan.unusedBlobs &&
+    !plan.comesBack &&
+    !plan.forGood &&
     !plan.firstTime &&
     // The first look notes what there is, and the rules it is kept by.
     hasCleanupNotes(projectRoot)
   ) {
+    countLook(projectRoot, new Date().toISOString());
     return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
   }
   const result = cleanupPdfArchive(projectRoot, actor);
+  const { cameBack, notBack, deletedForGood, removedDailyVersions } = result;
+  const isMuch = Math.max(result.removedBuildIds.length, removedDailyVersions.length) > MUCH;
   return {
     removedBuildIds: result.removedBuildIds,
     removedBytes: result.removedBytes,
+    ...only({ cameBack, notBack, deletedForGood }),
+    ...(isMuch
+      ? { removedMuch: true as const, removedDailyVersions: removedDailyVersions.length }
+      : {}),
     ...(result.removedWorkFolders.length > 0
       ? { removedWorkFolders: result.removedWorkFolders, removedWorkBytes: result.removedWorkBytes }
       : {}),
@@ -2903,9 +2986,11 @@ function cleanUpWhatCanGo(
 
 const saidOf = ({
   notChecked: items,
+  notRemoved,
   note,
-}: Pick<PdfArchiveCleanupPlan, 'notChecked' | 'note'>) => ({
+}: Pick<PdfArchiveCleanupResult, 'notChecked' | 'notRemoved' | 'note'>) => ({
   ...(items ? { notChecked: items } : {}),
+  ...(notRemoved ? { notRemoved } : {}),
   ...(note ? { note } : {}),
 });
 

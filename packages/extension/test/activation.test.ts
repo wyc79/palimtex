@@ -30,6 +30,7 @@ import {
   startSession,
   updateCheckpointSettings,
   resolveComment,
+  type RenderPdfResult,
 } from '@palimtex/core';
 import type { PdfOverlayPin } from '@palimtex/webview-pdf';
 
@@ -129,6 +130,7 @@ vi.mock('vscode', () => {
       return disposable();
     },
     onDidCloseTextDocument: () => disposable(),
+    onDidChangeConfiguration: () => disposable(),
     openTextDocument: async (uri?: { fsPath: string }) =>
       uri ? vscodeState.openableDocuments.get(uri.fsPath) : undefined,
   };
@@ -1723,6 +1725,69 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
     await render(false);
     expect(told()).toHaveLength(1);
     expect(logged()).toHaveLength(11);
+  });
+
+  it('a cleanup after a render that removed much says so each time; what came back is for the log', async () => {
+    const { root, main } = renderProject();
+    const render = async (archiveCleanup: RenderPdfResult['archiveCleanup']) => {
+      vi.mocked(renderPdfAsync).mockImplementationOnce(async () => ({
+        ok: true,
+        hasWarnings: false,
+        compileRoot: root,
+        rootTex: 'main.tex',
+        mode: 'proposed',
+        engine: 'pdflatex',
+        outputDir: root,
+        outDir: root,
+        exitCode: 0,
+        durationMs: 5,
+        logTail: '',
+        archiveCleanup,
+      }));
+      await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+    };
+    const told = () => vscodeState.infos.filter((info) => info.includes('after this render'));
+    const removedBuildIds = Array.from({ length: 9 }, (_, i) => `BLD-00000${i + 1}`);
+    const much = { removedBuildIds, removedBytes: 42_991_616, removedMuch: true as const };
+    await render({ ...much, removedDailyVersions: 0 });
+    await render({ ...much, removedDailyVersions: 7 });
+    await render({ removedBuildIds: ['BLD-000010'], removedBytes: 1024 });
+    expect(told()).toEqual([
+      'PalimTeX: The cleanup after this render removed 9 PDFs (41.0 MB). They can be put back for about a month, in Settings.',
+      'PalimTeX: The cleanup after this render removed 9 PDFs (41.0 MB) and 7 daily text versions. They can be put back for about a month, in Settings.',
+    ]);
+
+    const shown = vscodeState.infos.length;
+    await render({
+      removedBuildIds: [],
+      removedBytes: 0,
+      cameBack: {
+        buildIds: ['BLD-000001', 'BLD-000002', 'BLD-000003'],
+        snapshotIds: [],
+        dailyVersions: [],
+        versions: 12,
+        files: 4,
+      },
+      notBack: [{ what: 'pdf', path: 'palimtex/build/archive/x/BLD-000004', why: 'damaged' }],
+      deletedForGood: { pdfs: 2, versions: 1, bytes: 2_097_152 },
+    });
+    expect(vscodeState.infos.slice(shown).join()).not.toMatch(/needed after all|for good/);
+    expect(vscodeState.outputLines).toEqual(
+      expect.arrayContaining([
+        '3 PDFs and 12 text versions that were removed earlier are needed after all, and are back.',
+        'Needed again and could not be put back: palimtex/build/archive/x/BLD-000004 (damaged)',
+        'Deleted for good, a month after it was removed: 2 PDFs and 1 text version. 2.0 MB are free now.',
+      ]),
+    );
+  });
+
+  it('Put Back Removed Versions… puts back what the person chooses from the list', async () => {
+    const { root } = renderProject();
+    await vscodeState.commands.get('palimtex.putBackRemoved')!();
+    expect(vscodeState.infos.at(-1)).toBe(
+      'PalimTeX: There is nothing to put back: no cleanup removed anything lately.',
+    );
+    expect(fs.existsSync(path.join(root, 'palimtex', 'held'))).toBe(false);
   });
 
   it('says why a render stopped before TeX ran, naming the file whose copy stalled', async () => {
