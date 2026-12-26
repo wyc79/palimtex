@@ -132,6 +132,9 @@ export class Suggesting {
     const $from = TextSelection.near(doc.resolve(at % (doc.content.size + 1))).$from;
     return this.put($from.pos, Math.min($from.pos + length, $from.end()));
   }
+  at(pos: number): this {
+    return this.put(pos);
+  }
   all(): this {
     const { doc, tr } = this.state;
     this.state = this.state.apply(tr.setSelection(new AllSelection(doc)));
@@ -333,13 +336,13 @@ export class Suggesting {
     );
     return this.told();
   }
-  /** An agent suggests words after others. */
-  arrivesAfter(words: string, put: string): this {
+  /** An agent, or `writer`, suggests words after others. */
+  arrivesAfter(words: string, put: string, writer = CLAUDE): this {
     const at = this.saved.indexOf(words) + words.length;
     this.store(
       [makeOp(this.saved, FILE, at, at, put, 'insert')],
-      `AGENT-${this.revisions.length + 1}`,
-      CLAUDE,
+      `${writer.kind === 'agent' ? 'AGENT' : 'OTHER'}-${this.revisions.length + 1}`,
+      writer,
     );
     return this.told();
   }

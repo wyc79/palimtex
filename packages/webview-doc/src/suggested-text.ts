@@ -15,6 +15,7 @@ import {
   editsAfter,
   isChangingRevision,
   isProposedRevision,
+  isSameWriter,
   madeFrom,
   makeOp,
   opsAfter,
@@ -110,6 +111,9 @@ export function readRedline(
   return new RegExp(`[${STRUCK}-${ANOTHER}]`).test(source) ? undefined : { source, edits };
 }
 
+const PARAGRAPH_ENDS = /\n[ \t]*\r?\n/;
+const WORDS = /[\p{L}\p{N}]+/gu;
+
 /** Whether two edits of one text are made on the same words, or one inside the other's. */
 const clash = (a: SuggestedEdit, b: SuggestedEdit): boolean => {
   if (a.from === a.to) return b.from < a.from && a.from < b.to;
@@ -123,6 +127,33 @@ const keyOf = ({ from, to, replacement }: SuggestedEdit): string => `${from} ${t
 function isMovedTo(struck: SourceOp, put: SourceOp): boolean {
   const words = (latex: string) => withoutFormats(latex).replace(/\\item\b|\s+/g, '');
   return put.replacement !== '' && words(put.replacement) === words(struck.expectedOriginal);
+}
+
+/** Whether the words an edit adds to the paper's are still among `words`: more than by chance. */
+function hasWordsOf(words: string, { expectedOriginal, replacement }: SourceOp): boolean {
+  const all = new Set(words.match(WORDS));
+  const added = textChanges(expectedOriginal, replacement).flatMap(
+    ({ inserted }) => inserted.match(WORDS) ?? [],
+  );
+  const left = added.filter((word) => all.has(word)).length;
+  return left > 0 && (left === added.length || (left > 1 && left * 3 >= added.length));
+}
+
+/** The text from `from` to `to` with `edits` made in it; undefined when one is over another. */
+function redoneIn(
+  source: string,
+  from: number,
+  to: number,
+  edits: readonly SuggestedEdit[],
+): string | undefined {
+  let text = '';
+  let at = from;
+  for (const op of [...edits].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    if (op.from < at) return undefined;
+    text += source.slice(at, op.from) + op.replacement;
+    at = op.to;
+  }
+  return text + source.slice(at, to);
 }
 
 /** Those that can stand together, the first ones first, in the text's order. */
@@ -195,6 +226,12 @@ export class SuggestedText {
 
   private open(): Revision[] {
     return this.stored().filter((rev) => !this.dropped.has(rev.revisionId));
+  }
+
+  /** Of two on the same words, the person's own is the one that counts. */
+  private openOwnFirst(): Revision[] {
+    const isOwn = (rev: Revision) => Number(this.own.has(rev.revisionId));
+    return this.open().sort((a, b) => isOwn(b) - isOwn(a));
   }
 
   private isIn(rev: Revision, edits: readonly SuggestedEdit[]): boolean {
@@ -280,7 +317,58 @@ export class SuggestedText {
       group.push(one);
     }
     read();
+    for (const one of runs) one.ops = one.ops.flatMap(this.asSuggested);
+    this.joinWithGone(runs);
+    for (const one of runs) one.ops = one.ops.flatMap(this.asSuggested);
     return runs;
+  }
+
+  /**
+   * A change with the words of a paragraph someone else suggested beside it: the two were joined.
+   * It goes on in that suggestion, over the paragraph's end between them, so its words stay theirs
+   * (KF D143), with what else was changed there. By where that was suggested first, or the change
+   * would be read in another way once it is stored, and ⌘Z lose its step.
+   */
+  private joinWithGone(runs: readonly ReadRun[]): void {
+    for (const own of this.goneFrom(runs.flatMap(({ ops }) => ops))) {
+      const ops = runs.flatMap((run) => run.ops);
+      const isBeside = (op: SourceOp) => {
+        const [first, second] = op.from < own.from ? [op, own] : [own, op];
+        return (
+          this.source.slice(first.to, Math.max(first.to, second.from)).split(PARAGRAPH_ENDS)
+            .length === 2
+        );
+      };
+      const joined = ops.find((op) => isBeside(op) && hasWordsOf(op.replacement, own));
+      if (!joined) continue;
+      let [from, to] = [Math.min(own.from, joined.from), Math.max(own.to, joined.to)];
+      const within = ops.filter((op) => from <= op.to && op.from <= to);
+      from = Math.min(from, ...within.map((op) => op.from));
+      to = Math.max(to, ...within.map((op) => op.to));
+      const all = redoneIn(this.source, from, to, within);
+      if (all === undefined) continue;
+      const both = makeOp(this.source, this.relPath, from, to, all, 'replace');
+      for (const run of runs)
+        run.ops = run.ops.flatMap((op) =>
+          op === joined ? [both] : within.includes(op) ? [] : [op],
+        );
+    }
+  }
+
+  /** Paragraphs others suggested that no change on the page is, also before they were stored anew. */
+  private goneFrom(ops: readonly SourceOp[]): SourceOp[] {
+    const old = this.stored();
+    if (old.every((rev) => this.isIn(rev, ops))) return [];
+    return [...old, ...this.earlierThan(old)]
+      .flatMap((rev) => writtenEdits(rev))
+      .filter(
+        ({ op, put }) =>
+          op.relPath === this.relPath &&
+          PARAGRAPH_ENDS.test(op.replacement) &&
+          put.some(({ by, takenOutBy }) => !takenOutBy && !isSameWriter(by, this.me)) &&
+          !ops.some((other) => isSameEdit(other, op)),
+      )
+      .map(({ op }) => op);
   }
 
   private editsIn(doc: PMNode): SourceOp[] {
@@ -375,17 +463,8 @@ export class SuggestedText {
     const to = Math.max(...all.map((op) => op.to));
     const [first, last] = this.blocksOf({ from, to }).map((i) => this.proj.entries[i]);
     if (!first || !last) return false;
-    const after = (ops: readonly SourceOp[]) => {
-      let text = '';
-      let at = Math.min(from, first.contentFrom);
-      for (const op of [...ops].sort((a, b) => a.from - b.from || a.to - b.to)) {
-        if (op.from < at) return undefined;
-        text += this.source.slice(at, op.from) + op.replacement;
-        at = op.to;
-      }
-      return text + this.source.slice(at, Math.max(to, last.contentTo));
-    };
-    const [one, other] = [after(some), after(others)];
+    const [start, end] = [Math.min(from, first.contentFrom), Math.max(to, last.contentTo)];
+    const [one, other] = [some, others].map((ops) => redoneIn(this.source, start, end, ops));
     return one !== undefined && other !== undefined && sameWords(one, other);
   }
 
@@ -412,7 +491,7 @@ export class SuggestedText {
 
   /** The redline of `doc` with what is drawn over it. */
   private redline(doc: PMNode): string {
-    const over = this.open().filter((rev) => !this.inText.has(rev.revisionId));
+    const over = this.openOwnFirst().filter((rev) => !this.inText.has(rev.revisionId));
     return redlineOf(this.source, together(this.withBeside(doc, [...this.drafts, ...over])));
   }
 
@@ -779,9 +858,7 @@ export class SuggestedText {
         this.dropped.set(rev.revisionId, this.undoneSince ? 'undone' : 'edited');
 
     // One's own stays in the text when another's on the same words comes in, or it is stored.
-    const isOwn = (rev: Revision) => this.own.has(rev.revisionId);
-    const open = [...this.open()].sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)));
-    const edits = together([...mine, ...this.editsOf(open)]);
+    const edits = together([...mine, ...this.editsOf(this.openOwnFirst())]);
     const same = isNewText ? undefined : doc;
     const drawn = this.shows(edits, same) ? undefined : this.draw(edits, same);
     const redline = this.redline(drawn ?? doc!);
@@ -972,6 +1049,14 @@ export class SuggestedText {
           .flatMap((rev) => this.opsOf(rev))
           .filter((op) => !runs.some((run) => isSameEdit(run.op, op))),
         dropped: this.dropped,
+        earlier: new Map(
+          this.stored()
+            .filter((rev) => this.dropped.has(rev.revisionId))
+            .map((rev) => [
+              rev.revisionId,
+              this.earlierThan([rev]).flatMap((was) => this.opsOf(was)),
+            ]),
+        ),
         own: this.own,
       },
     );

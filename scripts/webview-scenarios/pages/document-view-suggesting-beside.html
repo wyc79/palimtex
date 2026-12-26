@@ -22,13 +22,16 @@
         backspace,
         beside,
         caretIn,
+        drawn,
         enter,
         isStored,
         loadDoc,
+        paragraphText,
         press,
         settleHost,
         suggestedByAgent,
         type,
+        visible,
       } from './suggesting-host.js';
 
       // What a person does in Suggesting beside an agent's suggestion and in its words: whose each
@@ -115,6 +118,38 @@
             await press('z');
             await settleHost();
             isStored(relPath, ['agent: layout>large old plan'], 'after ⌘Z');
+          }
+        },
+      );
+
+      scenario(
+        'KF-D143 v23: an agent’s new paragraph joined to the next one, with Backspace and with Delete: its words stay the agent’s, nothing of it is rejected, and ⌘Z gives the agent its own back',
+        async () => {
+          for (const [i, words, at, key] of [
+            [0, 'Each station', 0, 'Backspace'],
+            [1, 'Nobody saw why.', 'Nobody saw why.'.length, 'Delete'],
+          ]) {
+            const relPath = `d143-v23-${i}.tex`;
+            await loadDoc(relPath, PAPER);
+            const agents = await suggestedByAgent(['half.', 'half.\n\nNobody saw why.']);
+            await settleHost();
+            const before = drawn();
+            await caretIn(words, at);
+            await pressKey(key);
+            await wait(60);
+            const joined = 'Nobody saw why.Each station was timed over one week.';
+            check(paragraphText('Nobody') === joined, `the page has ${paragraphText('Nobody')}`);
+            await settleHost();
+            check(
+              paragraphText('Nobody') === joined,
+              `it has ${paragraphText('Nobody')} once stored`,
+            );
+            isStored(relPath, ['agent+me: half.\n\n>half.\n\nNobody saw why.'], key);
+            check(agents.status === 'superseded', `the agent’s was ${agents.status}`);
+            await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}, not ${visible(before)}`);
+            await settleHost();
+            isStored(relPath, ['agent: half.>half.\n\nNobody saw why.'], 'after ⌘Z');
           }
         },
       );

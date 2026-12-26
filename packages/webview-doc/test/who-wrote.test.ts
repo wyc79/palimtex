@@ -7,6 +7,7 @@ import {
   isChangingRevision,
   readColors,
   writersOf,
+  writtenEdits,
 } from '@palimtex/core/browser';
 import { writerTitle } from '@palimtex/webview-doc';
 import * as fs from 'node:fs';
@@ -398,6 +399,206 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
     expect(whose(view.undo().stored())).toEqual(['claude: slow > fast', 'claude: noon > dusk']);
   });
 
+  const joins: [string, Act][] = [
+    ['Backspace at the start of the next', (v) => v.before('Every').backspace()],
+    ['Delete at its end', (v) => v.after('Nobody saw it.').joinNext()],
+    [
+      'the next one, with a word of it changed first',
+      (v) => v.select('twice').type('once').before('Every').backspace(),
+    ],
+    [
+      'the next one, with a word of it changed after',
+      (v) => v.before('Every').backspace().select('twice').type('once'),
+    ],
+    [
+      'the next one, with both stored one by one',
+      (v) => v.before('Every').backspace().stored().after('Every').type(' old').stored(),
+    ],
+    [
+      'the next one, typed on where they meet',
+      (v) => v.before('Every').backspace().type(' Not one.').stored().type(' No.'),
+    ],
+    [
+      'the next one, with a word typed into it before',
+      (v) => v.after('Nobody').type(' ever').before('Every').backspace(),
+    ],
+    ['the one before it', (v) => v.before('Nobody').backspace()],
+    [
+      'the next one, and then the one before',
+      (v) => v.before('Every').backspace().stored().before('Nobody').backspace(),
+    ],
+    [
+      'the one before it, and then the next',
+      (v) => v.before('Nobody').backspace().stored().before('Every').backspace(),
+    ],
+  ];
+  const paragraphs: [string, string, string][] = [
+    ['after a paragraph', 'noon.', '\n\nNobody saw it.'],
+    ['before the next one', 'noon.\n\n', 'Nobody saw it.\n\n'],
+    ['the last of two', 'noon.', '\n\nThe tap ran.\n\nNobody saw it.'],
+  ];
+  it.each(paragraphs.flatMap((put) => joins.map((join) => [...put, ...join] as const)))(
+    'v22: a new paragraph of the agent’s %s (%j, %j) joined is its own still: %s',
+    (_where, words, put, _how, act) => {
+      for (const writer of [CLAUDE, BO]) {
+        const view = new Suggesting(PAPER).arrivesAfter(words, put, writer);
+        const before = view.colored;
+        act(view).stored();
+        const page = view.paragraphs;
+        expect(page.join('|')).toMatch(/\.Nobody saw|saw it\.( Not one\. No\.)?Every/);
+        const all = view.revisions.filter(isChangingRevision);
+        const theirs = all.filter((rev) => writersOf(rev).some(({ name }) => name === writer.name));
+        expect(theirs).toHaveLength(1);
+        const [edit] = writtenEdits(theirs[0]!);
+        const theirWords = edit!.put.filter(
+          ({ by, takenOutBy }) => by.name === writer.name && !takenOutBy,
+        );
+        expect(theirWords.map(({ text }) => text).join('')).toMatch(/Nobody saw it\.\s*$/);
+        expect(view.settled).toEqual([]);
+        // In the text, where it can be typed on, also when the paper is opened again.
+        expect(view.over).toBe('');
+        expect(view.reopened().stored().paragraphs).toEqual(page);
+        expect(view.revisions.filter(isChangingRevision)).toHaveLength(all.length);
+        for (let i = 0; i < 20; i++) view.undo();
+        expect(whose(view.stored())).toEqual([`${writer.name}:  > ${put}`]);
+        expect(view.colored).toBe(before);
+        expect(view.settled.filter((one) => one.startsWith('rejected'))).toEqual([]);
+      }
+    },
+  );
+
+  /** Suggestions at what is selected, or, when a block is joined to one of another kind, in both. */
+  const touchedBy = (view: Suggesting, act: string): string[] => {
+    const { doc, selection } = view.state;
+    const { $from, $to } = selection;
+    const isParagraph = $from.parent.type.name === 'paragraph' && $from.depth === 1;
+    const isJoin = act === 'back' && $from.parentOffset === 0;
+    const before = isJoin ? doc.resolve($from.before(1)).nodeBefore : null;
+    const isMoved = isJoin && !(isParagraph && before?.type.name === 'paragraph');
+    const from = isMoved ? $from.before(1) - 2 : $from.pos - 3;
+    const to = isMoved ? $to.after(1) + 2 : $to.pos + 3;
+    const ids: string[] = [];
+    doc.nodesBetween(Math.max(0, from), Math.min(doc.content.size, to), (node) => {
+      for (const { attrs } of node.marks) if (attrs.revisionId) ids.push(String(attrs.revisionId));
+    });
+    return ids;
+  };
+
+  /**
+   * Whether two blocks of different kinds are joined with a suggestion in them, or a heading is cut:
+   * that can still put an agent's words in the person's name, or be left by ⌘Z (as before 0.2).
+   */
+  const isOfTwoKinds = (view: Suggesting, act: string): boolean => {
+    const { doc, selection } = view.state;
+    const { $from } = selection;
+    const isFirst = $from.parentOffset === 0 && ($from.depth === 1 || $from.index(1) === 0);
+    const block = $from.node(1);
+    const before = act === 'back' && isFirst ? doc.maybeChild($from.index(0) - 1) : null;
+    const areTwo = before && [block, before].some(({ type }) => type.name !== 'paragraph');
+    if (act === 'enter' && block.type.name === 'heading') return true;
+    if (!areTwo) return false;
+    let isSuggested = false;
+    for (const one of [block, before])
+      one.descendants((node) => {
+        isSuggested ||= node.marks.some(({ type }) => type.name.startsWith('pending'));
+      });
+    return isSuggested;
+  };
+
+  it('whole paragraphs, items and sentences of agents, whatever the person does (property)', () => {
+    /** By place, what may come there: a name of its own each, or words taken out. */
+    const suggestions: [string, string][][][] = [
+      [
+        [['noon.', 'noon.\n\nZuri sang to the pot all day.']],
+        [['noon.', 'noon. Yusuf wrote it down in a red book.']],
+        [[' boiled \\emph{over} at noon', '']],
+        [
+          ['slow', 'Greta'],
+          ['noon.', 'noon.\n\nOscar counted every drop of it.\n\nPia did not look up at all.'],
+          ['stayed cold', 'burned'],
+        ],
+      ],
+      [
+        [['Every station', 'Omar slept beside the warm stove.\n\nEvery station']],
+        [['Every station', 'Lena agreed to that at once. Every station']],
+        [['Every station was timed twice by one person.', 'Hana took the time of each run.']],
+        [['person.', 'person.\n\nPavel knew this before we did.']],
+        [['\n\nEvery station was timed twice by one person.', '']],
+      ],
+      [
+        [['small cup', 'small cup\n  \\item Nadia ran to the well twice']],
+        [['Three round', 'Tomas hid the best spoon\n  \\item Three round']],
+        [['\n  \\item Two large pots', '']],
+        [['\\end{itemize}', '\\end{itemize}\n\nIngrid left before the end.']],
+      ],
+      [
+        [['cold.', 'cold.\n\nRaul came back with more wood.']],
+        [['The lamp', 'Vera sat in the dark for an hour.\n\nThe lamp']],
+      ],
+    ];
+    const names =
+      /\b(Zuri|Yusuf|Greta|Oscar|Pia|Omar|Lena|Hana|Pavel|Nadia|Tomas|Ingrid|Raul|Vera)\b/;
+    const acts = fc.record({
+      act: fc.constantFrom('type', 'cut', 'bold', 'enter', 'back', 'back', 'undo', 'store'),
+      at: fc.nat(),
+      to: fc.nat(10),
+      isAtEdge: fc.boolean(),
+    });
+    fc.assert(
+      fc.property(
+        fc.tuple(...suggestions.map((there) => fc.option(fc.constantFrom(...there)))),
+        fc.array(acts, { minLength: 1, maxLength: 5 }),
+        (first, steps) => {
+          const view = new Suggesting(PAPER);
+          for (const changes of first) if (changes) view.arrives(...changes);
+          /** Each change, whose it is; one that agents made together with others may be told apart. */
+          const changes = () =>
+            whose(view).flatMap((all) => {
+              const [writers, edits] = all.split(/: (.*)/s);
+              return edits!.split(' ; ').map((edit) => `${writers}: ${edit}`);
+            });
+          const shown = () => [view.colored, changes().sort()];
+          const agents = shown();
+          let isMoved = false;
+          for (const { act, at, to, isAtEdge } of steps) {
+            if (act === 'store') view.stored();
+            else if (act === 'undo') view.undo();
+            else {
+              view.anywhere(at, act === 'back' || act === 'enter' ? 0 : to);
+              const { $from } = view.state.selection;
+              if (!$from.parent.isTextblock) continue;
+              if (isAtEdge && act === 'back') view.at($from.start());
+              if (isOfTwoKinds(view, act)) continue;
+              // One paragraph joined or cut; two of them beside the agents' can still go wrong.
+              const isAtStart = view.state.selection.$from.parentOffset === 0;
+              if (act === 'enter' || (act === 'back' && isAtStart)) {
+                if (isMoved) continue;
+                isMoved = true;
+              }
+              if (act === 'type') view.type('x y');
+              else if (act === 'cut') view.cut();
+              else if (act === 'bold') view.bold();
+              else if (act === 'enter') view.enter();
+              else view.backspace();
+            }
+          }
+          view.stored();
+          // Wherever words of theirs stand now, it says that they are the agents' too.
+          for (const rev of view.revisions.filter(isChangingRevision))
+            if (rev.sourceOps.some((op) => names.test(op.replacement)))
+              expect([rev.sourceOps, writersOf(rev)]).toEqual([
+                rev.sourceOps,
+                expect.arrayContaining([CLAUDE]),
+              ]);
+          for (let i = 0; i < 30; i++) view.undo();
+          view.stored().reopened();
+          expect(shown()).toEqual(agents);
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+
   it('whatever the person does elsewhere, and all of it can be taken back (property)', () => {
     const changes: [string, string][] = [
       ['water', 'fresh milk'],
@@ -411,23 +612,6 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
       ['red', 'blue'],
       ['cold', 'warm'],
     ];
-    /** Suggestions at what is selected, or, when a block is joined to one of another kind, in both. */
-    const touchedBy = (view: Suggesting, act: string): string[] => {
-      const { doc, selection } = view.state;
-      const { $from, $to } = selection;
-      const isParagraph = $from.parent.type.name === 'paragraph' && $from.depth === 1;
-      const isJoin = act === 'back' && $from.parentOffset === 0;
-      const before = isJoin ? doc.resolve($from.before(1)).nodeBefore : null;
-      const isMoved = isJoin && !(isParagraph && before?.type.name === 'paragraph');
-      const from = isMoved ? $from.before(1) - 2 : $from.pos - 3;
-      const to = isMoved ? $to.after(1) + 2 : $to.pos + 3;
-      const ids: string[] = [];
-      doc.nodesBetween(Math.max(0, from), Math.min(doc.content.size, to), (node) => {
-        for (const { attrs } of node.marks)
-          if (attrs.revisionId) ids.push(String(attrs.revisionId));
-      });
-      return ids;
-    };
     const acts = fc.record({
       act: fc.constantFrom(
         'type',

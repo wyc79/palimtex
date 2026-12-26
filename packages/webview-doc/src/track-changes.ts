@@ -1606,6 +1606,8 @@ export function planSuggestingSync(
   beside: {
     suggested?: readonly SourceOp[];
     dropped?: ReadonlyMap<string, SettledHow>;
+    /** What those not wanted any more took the place of: there again, it is as it was, whose it was. */
+    earlier?: ReadonlyMap<string, readonly SourceOp[]>;
     /** Those this view had stored; when it is not said, all are. */
     own?: ReadonlySet<string>;
     runs?: readonly ExtractedTrackedRun[];
@@ -1664,6 +1666,7 @@ export function planSuggestingSync(
 
   /** Whether an edit takes the place of a suggestion, or of one of its changes. */
   const replaces = (run: ExtractedTrackedRun, { revisionId, sourceOps }: Revision): boolean => {
+    if (beside.earlier?.get(revisionId)?.some((op) => isSameEdit(op, run.op))) return true;
     if (run.touchedRevisionIds.includes(revisionId)) {
       // Of several with its words, the one that is made where it is: whose they are goes on there.
       const isWhereItIs = ({ op: { from, to } }: ExtractedTrackedRun) =>
@@ -1672,12 +1675,23 @@ export function planSuggestingSync(
         );
       return isWhereItIs(run) || !extractedRuns.some(isWhereItIs);
     }
-    if (takenBy.has(revisionId)) return takenBy.get(revisionId) === run.op;
+    // Of one that makes several changes, each goes on where it is.
+    if (takenBy.has(revisionId))
+      return (
+        takenBy.get(revisionId) === run.op ||
+        (sourceOps.length > 1 &&
+          sourceOps.some(
+            (op) =>
+              op.relPath === relPath &&
+              rangesTouchOrOverlap(op.from, op.to, run.op.from, run.op.to),
+          ))
+      );
     // One only drawn over the text stays with a word typed at it, or in it. It is replaced by an
     // edit that changes all of it; another's only when that has its words too.
     const isReplaced = ({ from, to, replacement }: SourceOp) => {
       const isBesideText = beside.suggested?.includes(run.op) ?? false;
-      if (ownedIds.has(revisionId) && (isOwn(revisionId) || !isBesideText))
+      const isChanged = beside.dropped?.has(revisionId) ?? false;
+      if (ownedIds.has(revisionId) && (isOwn(revisionId) || isChanged || !isBesideText))
         return rangesTouchOrOverlap(from, to, run.op.from, run.op.to);
       if (from === to || from < run.op.from || run.op.to < to) return false;
       if (!isOwn(revisionId)) return run.op.replacement.includes(replacement.trim());
