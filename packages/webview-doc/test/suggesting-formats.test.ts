@@ -59,6 +59,16 @@ const FORMATTED = [
   '',
 ].join('\n');
 
+describe('KF-D137 a heading cut in two, its text on the next line', () => {
+  it('Enter in the middle of a heading stores the break alone, and it is drawn as that again', () => {
+    const view = new Suggesting('\\section{Boiling water}\nIt sang.\n').after('Boil').enter();
+    const shown = view.text;
+    check(view);
+    expect(view.open()).toEqual([' > }\n\n\\section{']);
+    expect(view.reopened().text).toBe(shown);
+  });
+});
+
 describe('KF-D133 suggestions at the edges of formatted words', () => {
   it.each<[string, (view: Suggesting) => Suggesting, string]>([
     ['Enter after a bold word', (v) => v.after('kettle').enter(), ' > \n\n'],

@@ -1260,9 +1260,12 @@ export function diffProjectedBlocksToSourceOps(
           .slice(nextIdx, splitEnd)
           .map((n, half) => serializeBlockNode(half > 0 ? withoutTail(n) : n))
           .join('\n\n');
-        // A paragraph on the next line, as under a heading, would take the last part's words in.
+        // The text on the next line, as under a heading, would take a new paragraph's words in; the
+        // second half of a heading stays apart from it as the whole was.
         const { after = '' } =
-          missingBreaks(originalSource, prevResult.blocks, prevEntry.contentTo) ?? {};
+          (nextNodes[splitEnd - 1]!.type.name === 'paragraph' &&
+            missingBreaks(originalSource, prevResult.blocks, prevEntry.contentTo)) ||
+          {};
         ops.push(
           makeOp(
             originalSource,

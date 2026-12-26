@@ -165,6 +165,11 @@ describe('KF-D137: what a person writes stays where it is when the text is drawn
   });
 });
 
+it('KF-D137: Enter in the middle of a heading adds no line under it', () => {
+  const page = new Page('\\section{Boiling water}\nIt sang.\n').at('Boil').enter();
+  expect(page.text).toBe('\\section{Boil}\n\n\\section{ing water}\nIt sang.\n');
+});
+
 describe('KF-D137: what is written right after a figure or a table', () => {
   const figure =
     '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}\n';
