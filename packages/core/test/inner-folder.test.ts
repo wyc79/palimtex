@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fc from 'fast-check';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
   type ConsolidateResult,
@@ -151,6 +151,31 @@ function expectAll(before: Seen, root: string): void {
   const after = seen(root);
   expect(lost(before, after)).toEqual({});
   expect(lost(after, before)).toEqual({});
+}
+
+/**
+ * The clock of the tests that clean up: noon of an invented day, here. Whole days are counted from
+ * it and two hours later is still that day, at whatever hour and in whatever time zone they run.
+ */
+function startAtNoon(): void {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 10, 20, 12));
+}
+
+/**
+ * A cleanup on that clock, a minute after what was stored last (what is stored while it runs is
+ * left alone), by default as if two hours later, when stored files are past their first hour.
+ */
+function cleanUp(root: string, hoursLater = 2): ReturnType<typeof cleanupPdfArchive> {
+  const stored = new Date();
+  // It goes by when the files were written, and the system wrote its own time.
+  const blobs = path.join(root, 'palimtex', 'snapshots', 'blobs');
+  for (const name of fs.readdirSync(blobs)) fs.utimesSync(path.join(blobs, name), stored, stored);
+  const now = stored.getTime() + 60_000;
+  vi.setSystemTime(now);
+  return cleanupPdfArchive(root, person('mira'), {
+    now: new Date(now + hoursLater * 3_600_000).toISOString(),
+  });
 }
 
 /** Where the one folder that was merged is now, project-relative. */
@@ -453,6 +478,8 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
 });
 
 describe('what is kept after merging an inner PalimTeX folder', () => {
+  beforeEach(startAtNoon);
+
   it('no cleanup removes what it would have kept in its own folder', () => {
     const { outer, inner } = twoFolders({ samePaper: true });
     const rules = { dailyCanonicalDays: 0 };
@@ -466,9 +493,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       }
     }
     // What each folder's own rules let go today, goes there first: the rest must stay.
-    for (const project of [outer, inner]) {
-      cleanupPdfArchive(project.root, person('mira'));
-    }
+    for (const project of [outer, inner]) cleanUp(project.root, 0);
     const before = expected({ outer, inner });
     expect(before.pdfs.filter((pdf) => pdf.includes('"kept":"retained"'))).toHaveLength(6);
 
@@ -479,9 +504,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       'A text version of each day is kept for 30 days, as in papers/harbour/ (it was 5).',
     ]);
     expect(planPdfArchiveCleanup(outer.root).eligibleBuilds).toEqual([]);
-    cleanupPdfArchive(outer.root, person('mira'), {
-      now: new Date(Date.now() + 2 * 3_600_000).toISOString(),
-    });
+    cleanUp(outer.root);
     expectAll(before, outer.root);
   });
 
@@ -496,7 +519,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
     const before = expected({ outer, inner });
     expect(before.versions).toHaveLength(2);
     merged(consolidateNestedPalimtex(outer.root));
-    cleanupPdfArchive(outer.root, person('mira'));
+    cleanUp(outer.root, 0);
     expectAll(before, outer.root);
   });
 
@@ -561,10 +584,7 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
 });
 
 describe('a cleanup after merging an inner PalimTeX folder', () => {
-  const cleanUp = (root: string) =>
-    cleanupPdfArchive(root, person('mira'), {
-      now: new Date(Date.now() + 2 * 3_600_000).toISOString(),
-    });
+  beforeEach(startAtNoon);
   const dayFiles = (root: string, doc: string) =>
     path.join(root, 'palimtex/snapshots/daily', rootStorageKey(doc));
 
@@ -1203,7 +1223,7 @@ describe('stored files that cannot be read when an inner PalimTeX folder is merg
 
   it('a PDF that was gone before is listed as before, and said', () => {
     const { outer, inner } = twoFolders();
-    const buildId = publish(inner, 'canonical', '2026-11-20T12:00:00.000Z');
+    const buildId = publish(inner, 'canonical', new Date(2026, 10, 20, 12).toISOString());
     const pdf = readCurrentState(inner.root).pdfBuilds.get(buildId)!.artifacts.pdfRelPath!;
     fs.rmSync(path.join(inner.root, pdf));
     const before = expected({ outer, inner });

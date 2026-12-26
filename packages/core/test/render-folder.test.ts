@@ -441,6 +441,9 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
 });
 
 describe('tidying a project into the one shape (layout check and apply)', () => {
+  /** When the loose files below were written, which gives those with no day in their name one. */
+  const WRITTEN = new Date(2026, 11, 1, 12);
+
   function olderProject() {
     const root = makeProject((c) => {
       delete c.renderDir;
@@ -459,6 +462,7 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
     };
     for (const [name, body] of Object.entries(loose)) {
       fs.writeFileSync(path.join(renderRoot, name), body);
+      fs.utimesSync(path.join(renderRoot, name), WRITTEN, WRITTEN);
     }
     for (const stale of ['canonical', 'proposed', 'redline', 'shadow-canonical']) {
       fs.mkdirSync(path.join(root, 'palimtex', 'build', stale, 'sections'), { recursive: true });
@@ -502,14 +506,13 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
     expect(config(root).renderDir).toBe('rendered_pdfs');
     // Only the file PalimTeX did not write stays in the older folder.
     expect(listFiles(renderRoot)).toEqual(['notes.txt']);
-    const mtimeDay = local(new Date().toISOString()).date;
     expect(listFiles(path.join(root, 'palimtex', 'build', 'legacy'))).toEqual(
       [
         '2026-11-29/main_redline_20261129-171502.pdf',
         '2026-11-30/main_20261130-080902.pdf',
         '2026-11-30/main_20261130-080902.synctex.gz',
-        `${mtimeDay}/main.pdf`,
-        `${mtimeDay}/main.synctex.gz`,
+        '2026-12-01/main.pdf',
+        '2026-12-01/main.synctex.gz',
       ].sort(),
     );
     for (const stale of ['canonical', 'proposed', 'redline', 'shadow-canonical']) {
@@ -806,14 +809,13 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
       const { root, recorded } = olderProject();
       const before = contents(root);
       const { report } = applyProjectLayout(root, ACTOR);
-      const mtimeDay = local(new Date().toISOString()).date;
       const older = (name: string) => `palimtex/rendered/${name}`;
       const aside = (rel: string) => `palimtex/build/legacy/${rel}`;
       expect(report!.moved.map(({ from, to, what }) => [from, to, what]).sort()).toEqual(
         [
           [recorded.artifacts.pdfRelPath, archived(recorded), 'stored-pdf'],
-          [older('main.pdf'), aside(`${mtimeDay}/main.pdf`), 'set-aside'],
-          [older('main.synctex.gz'), aside(`${mtimeDay}/main.synctex.gz`), 'set-aside'],
+          [older('main.pdf'), aside('2026-12-01/main.pdf'), 'set-aside'],
+          [older('main.synctex.gz'), aside('2026-12-01/main.synctex.gz'), 'set-aside'],
           [
             older('main_20261130-080902.pdf'),
             aside('2026-11-30/main_20261130-080902.pdf'),
