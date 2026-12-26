@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isNotThere } from '../util/file-steps.js';
+import { putAsideFromHistory } from './history-files.js';
 import {
   type EventLogRead,
   type HistoryFile,
@@ -100,7 +101,10 @@ export function checkHistory(
   { isPerPerson = false, verified = new Set() }: { isPerPerson?: boolean; verified?: Set<string> },
 ): HistoryCheck {
   const { problems, more } = besides(root, files, isPerPerson);
-  if (truncatedTail) problems.push({ path: '', why: 'its end is missing' });
+  // Cut short, or it was, and the next write put the unfinished entry aside.
+  if (truncatedTail || putAsideFromHistory(root)) {
+    problems.push({ path: '', why: 'its end is missing' });
+  }
 
   const entries = new Map<string, PalimtexEvent>();
   for (const entry of [...files.flatMap((file) => file.entries), ...more]) {

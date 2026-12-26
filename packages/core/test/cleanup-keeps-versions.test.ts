@@ -642,6 +642,27 @@ describe('a cleanup removes nothing the history might name while the history is 
     expect(after).not.toHaveProperty('notChecked');
   });
 
+  it('cut short, and written to since: what was put aside is missing until a person removes it', () => {
+    const { dir, builds } = withHistory();
+    asMadeEarlier(dir);
+    // Its last entry, half of which is there, says that the first PDF is kept for good.
+    HISTORY['cut short in its last line']!.damage(dir);
+    addCheckpoint(dir, PERSON, { name: 'Written since' });
+    const now = later();
+    const force = { now, forceBuildIds: [builds[0]!.buildId] };
+    expect(planPdfArchiveCleanup(dir, { now }).notChecked).toEqual([
+      { what: 'history', path: 'palimtex/history', why: 'its end is missing' },
+    ]);
+    expect(cleanupPdfArchive(dir, SYSTEM, force)).toMatchObject({
+      removedBuildIds: [],
+      refused: [{ buildId: builds[0]!.buildId }],
+    });
+    fs.rmSync(storeFile(dir, 'state', 'unfinished-history'), { recursive: true });
+    const after = cleanupPdfArchive(dir, SYSTEM, force);
+    expect(after).not.toHaveProperty('notChecked');
+    expect(after.removedBuildIds).toEqual([builds[0]!.buildId]);
+  }, 30_000);
+
   it('an entry after the archive’s last PDF missing (another git branch), said once by the PDF', () => {
     const { dir, snapshotIds } = withHistory();
     // An older PalimTeX remembered nothing; on this branch the next PDF has a number taken.

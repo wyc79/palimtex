@@ -414,8 +414,8 @@ export function describeStopped(
   root: string,
   error: unknown,
 ): { notChecked?: CleanupNotChecked[]; note?: string; problem: string } {
-  const problem = errorMessage(error);
-  const { path: file } = error as NodeJS.ErrnoException;
+  const { path: file, lockFile } = error as NodeJS.ErrnoException & { lockFile?: string };
+  const problem = `${errorMessage(error)}${lockFile ? ` (${lockFile})` : ''}`;
   if (file) {
     const what = isContained(historyDir(root), file) ? 'history' : 'folder';
     return { ...saidNotChecked([notChecked(root, what, { file, error })]), problem };

@@ -148,7 +148,11 @@ export class LockError extends Error {
   readonly code = 'LOCK_TIMEOUT';
   readonly exitCode: ExitCode = EXIT_CODES.LOCK;
 
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** The lock that was waited for: for a log, not for people. */
+    readonly lockFile?: string,
+  ) {
     super(message);
     this.name = 'LockError';
   }
@@ -188,6 +192,11 @@ export interface TransactOptions extends LockOptions {
    * write by throwing.
    */
   ownFile?: { id: string; check?: (events: PalimtexEvent[]) => void };
+  /**
+   * Give the history as it lies, for one who has to know whether it is all there (a cleanup): a
+   * file cut short is made whole only when there is an entry to write.
+   */
+  asItLies?: boolean;
 }
 
 export interface RoundRecord {
@@ -426,6 +435,7 @@ export function withLockFile<T>(
       if (remaining <= 0) {
         throw new LockError(
           `Another program is working on ${opts.what ?? 'this paper'}, or was cut off while it did. Try again in a minute.`,
+          lockPath,
         );
       }
       const waitMs = Math.min(backoffMs, remaining);
@@ -1510,6 +1520,7 @@ export function transact(
           opts.ownFile.check?.(inOrder([...events, ...created]));
           writeFileAtomicSync(filePath, chunk);
         } else {
+          if (opts.asItLies) mendHistoryFile(root, filePath);
           fs.mkdirSync(path.dirname(filePath), { recursive: true });
           const fd = fs.openSync(filePath, 'a');
           try {
@@ -1537,7 +1548,7 @@ export function transact(
       lockOpts,
     );
   const mendThenRun = () => {
-    mendHistoryFile(root, historyFileOf(root, streamId));
+    if (!opts.asItLies) mendHistoryFile(root, historyFileOf(root, streamId));
     return runTransaction();
   };
   if (!streamId) return withEventLock(root, mendThenRun, lockOpts);

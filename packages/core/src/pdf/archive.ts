@@ -2232,6 +2232,9 @@ function rememberCleanup(
   markMemory(root);
 }
 
+/** A history cut short is not made whole first: whether it is all there decides what may go. */
+const AS_IT_LIES = { asItLies: true } as const;
+
 export function cleanupPdfArchive(
   root: string,
   actor: EventActor,
@@ -2274,55 +2277,62 @@ export function cleanupPdfArchive(
       }> = [];
 
       const leftovers = listLeftoverBuildFolders(absRoot);
-      transact(absRoot, actor, (state) => {
-        const basis = runFileSteps(cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }));
-        const bytes = runFileSteps(artifactByteSteps(absRoot, [...state.pdfBuilds.values()]));
-        const leases = readViewerLeases(absRoot);
-        ({ plan } = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, leftovers, bytes)));
-        isHeld = basis.held.length > 0;
-        const planById = new Map(plan.builds.map((item) => [item.buildId, item]));
-        const drafts: Array<{
-          type: 'pdf.build_artifacts_removed';
-          payload: Record<string, unknown>;
-          at: string;
-        }> = [];
+      transact(
+        absRoot,
+        actor,
+        (state) => {
+          const basis = runFileSteps(
+            cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }),
+          );
+          const bytes = runFileSteps(artifactByteSteps(absRoot, [...state.pdfBuilds.values()]));
+          const leases = readViewerLeases(absRoot);
+          ({ plan } = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, leftovers, bytes)));
+          isHeld = basis.held.length > 0;
+          const planById = new Map(plan.builds.map((item) => [item.buildId, item]));
+          const drafts: Array<{
+            type: 'pdf.build_artifacts_removed';
+            payload: Record<string, unknown>;
+            at: string;
+          }> = [];
 
-        for (const buildId of initialCandidates) {
-          const item = planById.get(buildId);
-          const build = state.pdfBuilds.get(buildId);
-          if (!item || !build || build.artifactLifecycle !== 'retained') continue;
-          // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted, and
-          // only the whole history says which PDFs are a checkpoint's.
-          const isKeptFor = (reason: PdfBuildProtectionReason['kind']) =>
-            item.reasons.some(({ kind }) => kind === reason);
-          const isCheckpoints = isKeptFor('checkpoint');
-          const mayGo = !isHeld && !isCheckpoints && !isKeptFor('other_history');
-          if (!item.eligible && (!force.has(buildId) || !mayGo)) {
-            skippedBuilds.push(item);
-            // One of a checkpoint in the list of checkpoints says so in its reasons.
-            if (force.has(buildId) && !isCheckpoints)
-              refused.push({ buildId, why: whyKept(isHeld) });
-            continue;
+          for (const buildId of initialCandidates) {
+            const item = planById.get(buildId);
+            const build = state.pdfBuilds.get(buildId);
+            if (!item || !build || build.artifactLifecycle !== 'retained') continue;
+            // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted, and
+            // only the whole history says which PDFs are a checkpoint's.
+            const isKeptFor = (reason: PdfBuildProtectionReason['kind']) =>
+              item.reasons.some(({ kind }) => kind === reason);
+            const isCheckpoints = isKeptFor('checkpoint');
+            const mayGo = !isHeld && !isCheckpoints && !isKeptFor('other_history');
+            if (!item.eligible && (!force.has(buildId) || !mayGo)) {
+              skippedBuilds.push(item);
+              // One of a checkpoint in the list of checkpoints says so in its reasons.
+              if (force.has(buildId) && !isCheckpoints)
+                refused.push({ buildId, why: whyKept(isHeld) });
+              continue;
+            }
+            if (!item.eligible) forcedImpact.push(item);
+            const archiveDir = managedArchiveDir(absRoot, build);
+            if (!archiveDir) {
+              throw new Error(`Refusing to remove unmanaged archive path for ${buildId}`);
+            }
+            const renderedPdf = managedRenderedPdf(absRoot, build, archiveDir);
+            if (renderedPdf === null) {
+              throw new Error(`Refusing to remove unmanaged PDF path for ${buildId}`);
+            }
+            const bytes = artifactBytes(absRoot, build);
+            removals.push({ buildId, archiveDir, ...(renderedPdf ? { renderedPdf } : {}), bytes });
+            drafts.push({
+              type: 'pdf.build_artifacts_removed',
+              payload: { buildId, bytes: item.bytes, forced: !item.eligible },
+              at: now,
+            });
           }
-          if (!item.eligible) forcedImpact.push(item);
-          const archiveDir = managedArchiveDir(absRoot, build);
-          if (!archiveDir) {
-            throw new Error(`Refusing to remove unmanaged archive path for ${buildId}`);
-          }
-          const renderedPdf = managedRenderedPdf(absRoot, build, archiveDir);
-          if (renderedPdf === null) {
-            throw new Error(`Refusing to remove unmanaged PDF path for ${buildId}`);
-          }
-          const bytes = artifactBytes(absRoot, build);
-          removals.push({ buildId, archiveDir, ...(renderedPdf ? { renderedPdf } : {}), bytes });
-          drafts.push({
-            type: 'pdf.build_artifacts_removed',
-            payload: { buildId, bytes: item.bytes, forced: !item.eligible },
-            at: now,
-          });
-        }
-        return drafts;
-      });
+          return drafts;
+        },
+        AS_IT_LIES,
+      );
 
       for (const removal of removals) {
         if (removal.renderedPdf) {
@@ -2352,14 +2362,21 @@ export function cleanupPdfArchive(
       let snapshotCleanup!: SnapshotCleanup;
       let unchecked: CleanupNotChecked[] = [];
       let isFirst = false;
-      transact(absRoot, actor, () => {
-        const basis = runFileSteps(cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }));
-        const leases = readViewerLeases(absRoot);
-        const kept = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, [], new Map()));
-        const cleaned = cleanOrphanedSnapshots(absRoot, basis, kept, now);
-        ({ notChecked: unchecked, isFirst, ...snapshotCleanup } = cleaned);
-        return [];
-      });
+      transact(
+        absRoot,
+        actor,
+        () => {
+          const basis = runFileSteps(
+            cleanupBasis(absRoot, Date.parse(now), { verified, startedAt }),
+          );
+          const leases = readViewerLeases(absRoot);
+          const kept = runFileSteps(buildPlanSteps(absRoot, now, basis, leases, [], new Map()));
+          const cleaned = cleanOrphanedSnapshots(absRoot, basis, kept, now);
+          ({ notChecked: unchecked, isFirst, ...snapshotCleanup } = cleaned);
+          return [];
+        },
+        AS_IT_LIES,
+      );
       // Scratch folders builds left behind; checked again here, so a build started meanwhile
       // keeps its folder.
       const removedWork = removeLeftoverBuildFolders(absRoot);

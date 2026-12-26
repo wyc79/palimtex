@@ -914,7 +914,11 @@ export function createProgram(): Command {
         }
         // Today's text version of each document, when it changed (no event is written).
         const dailyTextVersions = recordDailyTextVersions(root);
-        const { events, truncatedTail } = readEvents(root);
+        const settingsProblem = settingsNotMadeAgain(root);
+        // It says that the history cannot be read, too: nothing of it is told then.
+        const { events, truncatedTail } = settingsProblem
+          ? { events: [], truncatedTail: false }
+          : readEvents(root);
         const chain = verifyChain(events);
         const state = projectState(events);
         const txJournalPending = fs.existsSync(
@@ -949,7 +953,6 @@ export function createProgram(): Command {
           // Keep the recorded root when discovery cannot decide.
         }
 
-        const settingsProblem = settingsNotMadeAgain(root);
         const historyProblem = putAsideFromHistory(root);
 
         return {
