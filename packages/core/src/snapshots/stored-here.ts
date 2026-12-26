@@ -19,15 +19,18 @@ import { machineDataDir } from '../util/this-computer.js';
 /** Of each version, the files written here (`manifest.json`, `again.json`, `day-….json`): when. */
 export type StoredHere = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
-function notesPath(root: string): string {
+/** Where this computer keeps its own notes of one kind on a project, by the project's folder. */
+export function ownNotesPath(root: string, folder: string, ending: string): string {
   let real = path.resolve(root);
   try {
     real = fs.realpathSync(real);
   } catch {
     // As named.
   }
-  return path.join(machineDataDir(), 'stored-versions', `${sha256(real).slice(0, 24)}.jsonl`);
+  return path.join(machineDataDir(), folder, `${sha256(real).slice(0, 24)}${ending}`);
 }
+
+const notesPath = (root: string) => ownNotesPath(root, 'stored-versions', '.jsonl');
 
 /** Note a file of a version just written here, with the time it holds. Never throws. */
 export function noteStoredHere(root: string, snapshotId: string, file: string, at: string): void {

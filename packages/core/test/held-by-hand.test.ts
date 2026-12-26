@@ -1,0 +1,408 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  addCheckpoint,
+  cleanupPdfArchive,
+  emptyHeld,
+  getPdfBuildStatus,
+  listCheckpoints,
+  listDailyTextVersions,
+  listHeld,
+  localDateKey,
+  openHeld,
+  planPdfArchiveCleanup,
+  putBackHeld,
+  readCurrentState,
+  recordDailyTextVersions,
+  setPdfBuildPinned,
+  updatePdfArchiveSettings,
+  type EventActor,
+  type PdfBuildRecord,
+} from '@palimtex/core';
+import { readHeld, saidSteps, sizeOnDisk } from '../src/snapshots/held.js';
+import { runFileSteps } from '../src/util/file-steps.js';
+import { rootStorageKey } from '../src/util/paths.js';
+import { asMadeEarlier } from './support/damage.js';
+import {
+  MAIN,
+  PERSON,
+  SYSTEM,
+  daysAgo,
+  expectRestorable,
+  later,
+  paper,
+  publish,
+  removeTempDirs,
+  storeFile,
+  write,
+} from './support/stored-paper.js';
+
+/** What people and agents do with what cleanups removed, and a person's "go by what is here". */
+
+const AGENT: EventActor = { kind: 'agent', name: 'helper' };
+const said = (dir: string) => runFileSteps(saidSteps(dir));
+
+afterEach(removeTempDirs);
+
+/** An older PDF with its text, a day of its own and a text replaced the same day: all set aside. */
+function withHeld() {
+  const dir = paper();
+  updatePdfArchiveSettings(dir, {
+    recentBuilds: 1,
+    dailyCanonicalDays: 0,
+    dailyTextVersionDays: 2,
+  });
+  write(dir, 'Of the older PDF.');
+  const old = publish(dir);
+  write(dir, 'Text of days ago.');
+  recordDailyTextVersions(dir, { now: daysAgo(5) });
+  const [day] = listDailyTextVersions(dir, MAIN);
+  write(dir, 'In the morning.');
+  recordDailyTextVersions(dir);
+  const [morning] = listDailyTextVersions(dir, MAIN);
+  write(dir, 'In the evening.');
+  recordDailyTextVersions(dir);
+  publish(dir);
+  cleanupPdfArchive(dir, PERSON, { now: later() });
+  return { dir, old, day: day!, morning: morning! };
+}
+
+describe('what cleanups removed, listed', () => {
+  it('each with its document, its day, why and when it was removed, by whom, and the days left', () => {
+    const { dir, old, day, morning } = withHeld();
+    const items = listHeld(dir);
+    const common = { rootTex: MAIN, removedBy: 'reviewer', daysLeft: 30 };
+    const today = localDateKey(new Date());
+    expect(items).toHaveLength(3);
+    expect(items).toEqual(
+      expect.arrayContaining([
+        {
+          ...common,
+          what: 'pdf',
+          id: old.buildId,
+          buildType: 'canonical',
+          day: today,
+          snapshotId: old.sourceSnapshotId,
+          why: 'rules',
+          removedAt: expect.any(String),
+        },
+        expect.objectContaining({
+          ...common,
+          what: 'text',
+          id: day.date,
+          day: day.date,
+          snapshotId: day.snapshotId,
+          why: 'rules',
+        }),
+        expect.objectContaining({
+          ...common,
+          what: 'text',
+          id: morning.snapshotId,
+          day: today,
+          why: 'unused',
+        }),
+      ]),
+    );
+    expect(planPdfArchiveCleanup(dir, { withHeld: true }).held).toMatchObject({
+      pdfs: 1,
+      versions: 2,
+    });
+    // Looking at it changes nothing, and is not asked for by a plan that nobody wants it of.
+    expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('held');
+  });
+
+  it('its size is the size on disk', () => {
+    const { dir } = withHeld();
+    const { bytes } = planPdfArchiveCleanup(dir, { withHeld: true }).held!;
+    const bundles = readHeld(dir).bundles.map((bundle) => sizeOnDisk(bundle.dir));
+    expect(bytes).toBe(bundles.reduce((sum, size) => sum + size, 0));
+  });
+
+  it('nothing held: an empty list', () => {
+    const dir = paper();
+    publish(dir);
+    expect(listHeld(dir)).toEqual([]);
+    expect(putBackHeld(dir, PERSON, 'all')).toMatchObject({ putBack: [], notHeld: [] });
+  });
+});
+
+describe('put back by hand', () => {
+  it('a PDF is pinned, a text version becomes a checkpoint; the next cleanup leaves both', () => {
+    const { dir, old, day, morning } = withHeld();
+    const ids = [old.buildId, day.date, morning.snapshotId, 'BLD-009999'];
+    const result = putBackHeld(dir, AGENT, { ids, rootTex: MAIN });
+    expect(result).toMatchObject({ putBack: ids.slice(0, 3), notHeld: ['BLD-009999'] });
+    expect(result).not.toHaveProperty('note');
+    expect(getPdfBuildStatus(dir, old.buildId)).toMatchObject({
+      artifactAvailability: 'available',
+      build: { pinned: true },
+    });
+    expect(
+      listCheckpoints(dir).map(({ name, documents }) => [name, documents[0]!.snapshotId]),
+    ).toEqual(
+      expect.arrayContaining([
+        [`Text of ${day.date}, put back`, day.snapshotId],
+        [`Text of ${localDateKey(new Date())}, put back`, morning.snapshotId],
+      ]),
+    );
+    const next = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    expect(next).toMatchObject({ removedBuildIds: [], removedSnapshotIds: [] });
+    expectRestorable(dir, old.sourceSnapshotId, 'Of the older PDF.');
+    expectRestorable(dir, day.snapshotId, 'Text of days ago.');
+    expectRestorable(dir, morning.snapshotId, 'In the morning.');
+    expect(listHeld(dir)).toEqual([]);
+  });
+
+  it('all of it: nothing is pinned, it says so, and the next cleanup removes it again', () => {
+    const { dir, old } = withHeld();
+    const result = putBackHeld(dir, PERSON, 'all');
+    expect(result.putBack).toHaveLength(3);
+    expect(result.note).toBe(
+      'Nothing was pinned or made a checkpoint: what the rules do not keep is removed again by the next cleanup.',
+    );
+    expect(listHeld(dir)).toEqual([]);
+    expect(listCheckpoints(dir)).toEqual([]);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).toMatchObject({
+      removedBuildIds: [old.buildId],
+      removedDailyVersions: [{ rootTex: MAIN }],
+    });
+    expect(listHeld(dir)).toHaveLength(3);
+  });
+
+  it('a day is named with its document, where two have one', () => {
+    const { dir } = withHeld();
+    expect(
+      putBackHeld(dir, PERSON, {
+        ids: [listDailyTextVersions(dir, MAIN)[0]!.date],
+        rootTex: 'x.tex',
+      }),
+    ).toMatchObject({ putBack: [], notHeld: [expect.any(String)] });
+  });
+});
+
+describe('emptied by hand', () => {
+  it('only a person can; it says first what would go, and frees the space it says', () => {
+    const { dir, old } = withHeld();
+    const plan = emptyHeld(dir, AGENT, { isPlan: true });
+    expect(plan.deletedForGood).toMatchObject({ pdfs: 1, versions: 2 });
+    expect(plan.from! <= plan.to!).toBe(true);
+    expect(() => emptyHeld(dir, AGENT)).toThrow('Only a person may');
+    expect(listHeld(dir)).toHaveLength(3);
+    expect(said(dir)).toEqual([]);
+
+    const before = sizeOnDisk(storeFile(dir));
+    const names = readHeld(dir).bundles.map(({ name }) => name);
+    const done = emptyHeld(dir, PERSON);
+    expect(done.deletedForGood).toEqual(plan.deletedForGood);
+    const [note] = said(dir);
+    expect(note).toMatchObject({
+      said: 'empty',
+      by: { kind: 'human', name: 'reviewer' },
+      bundles: expect.arrayContaining(names),
+      pdfs: 1,
+      versions: 2,
+    });
+    const own = sizeOnDisk(storeFile(dir, 'held', 'said'));
+    expect(before - sizeOnDisk(storeFile(dir)) + own).toBe(done.deletedForGood.bytes);
+    expect(listHeld(dir)).toEqual([]);
+    expect(openHeld(dir, PERSON, { buildIds: [old.buildId] })).toBeUndefined();
+    expect(getPdfBuildStatus(dir, old.buildId).artifactAvailability).toBe('removed');
+    // And the paper goes on.
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).not.toHaveProperty('notChecked');
+  });
+
+  it('what is needed after all comes back first', () => {
+    const { dir, old } = withHeld();
+    setPdfBuildPinned(dir, PERSON, old.buildId, true);
+    expect(emptyHeld(dir, PERSON, { isPlan: true }).deletedForGood).toMatchObject({ pdfs: 0 });
+    const done = emptyHeld(dir, PERSON);
+    expect(done.cameBack).toMatchObject({ buildIds: [old.buildId] });
+    expect(done.deletedForGood).toMatchObject({ pdfs: 0, versions: 2 });
+    expect(getPdfBuildStatus(dir, old.buildId).artifactAvailability).toBe('available');
+  });
+
+  it('something could not be checked: it says so, and still does what the person asked', () => {
+    const { dir } = withHeld();
+    const events = storeFile(dir, 'history', 'events.jsonl');
+    const lines = fs.readFileSync(events, 'utf8').trimEnd().split('\n');
+    fs.writeFileSync(events, `${lines.filter((_, at) => at !== 2).join('\n')}\n`);
+    const plan = emptyHeld(dir, PERSON, { isPlan: true });
+    expect(plan.notChecked).toMatchObject([{ what: 'history' }]);
+    expect(emptyHeld(dir, PERSON).deletedForGood.pdfs).toBe(1);
+    expect(listHeld(dir)).toEqual([]);
+  });
+});
+
+describe('go by what is here', () => {
+  const eventsFile = (dir: string) => storeFile(dir, 'history', 'events.jsonl');
+  const linesOf = (dir: string) => fs.readFileSync(eventsFile(dir), 'utf8').trimEnd().split('\n');
+  const without = (dir: string, isGone: (line: string) => boolean) =>
+    fs.writeFileSync(
+      eventsFile(dir),
+      `${linesOf(dir)
+        .filter((line) => !isGone(line))
+        .join('\n')}\n`,
+    );
+  const asItIs = (dir: string, actor = PERSON) =>
+    cleanupPdfArchive(dir, actor, { now: later(), asItIs: true });
+  const kept = (dir: string, build: PdfBuildRecord) =>
+    fs.existsSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')));
+
+  /** Two PDFs, the older one past the rules, and a checkpoint's entry in between lost for good. */
+  function withGap() {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    write(dir, 'Older text.');
+    const old = publish(dir);
+    addCheckpoint(dir, PERSON, { name: 'Sent out' });
+    write(dir, 'Newest text.');
+    publish(dir);
+    asMadeEarlier(dir);
+    without(dir, (line) => line.includes('"checkpoint.created"'));
+    return { dir, old };
+  }
+
+  it('an entry of the history is missing: cleanups work again, and the person’s name is noted', () => {
+    const { dir, old } = withGap();
+    const held = cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    expect(held).toMatchObject({ removedBuildIds: [], notChecked: [{ what: 'history' }] });
+    expect(planPdfArchiveCleanup(dir)).toMatchObject({ mayGoAsItIs: true });
+
+    const result = asItIs(dir);
+    expect(result).not.toHaveProperty('notChecked');
+    expect(result.removedBuildIds).toEqual([old.buildId]);
+    expect(said(dir)).toMatchObject([
+      {
+        said: 'as_it_is',
+        by: { name: 'reviewer' },
+        gaps: [expect.stringMatching(/^[0-9a-f]{64}$/)],
+      },
+    ]);
+    expect(readHeld(dir).bundles[0]!.list!.things[0]).toMatchObject({ why: 'as_it_is' });
+    expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('notChecked');
+    // Nothing goes in or out for the gap that is settled.
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).not.toHaveProperty('cameBack');
+    // For a reason that can be read it comes back.
+    setPdfBuildPinned(dir, PERSON, old.buildId, true);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).cameBack).toMatchObject({
+      buildIds: [old.buildId],
+    });
+  });
+
+  it('a gap that appears later holds cleanups again', () => {
+    const { dir } = withGap();
+    asItIs(dir);
+    write(dir, 'Newer than that.');
+    publish(dir);
+    const checkpoint = addCheckpoint(dir, PERSON, { name: 'Sent again' });
+    write(dir, 'The very newest.');
+    publish(dir);
+    asMadeEarlier(dir);
+    without(
+      dir,
+      (line) => line.includes(`"${checkpoint.checkpointId}"`) && line.includes('created'),
+    );
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).toMatchObject({
+      removedBuildIds: [],
+      notChecked: [{ what: 'history', why: 'entries are missing' }],
+    });
+  });
+
+  it('only a person can say so, and nothing is noted when an agent tries', () => {
+    const { dir, old } = withGap();
+    expect(() => asItIs(dir, AGENT)).toThrow('Only a person may say to go by what is here.');
+    expect(said(dir)).toEqual([]);
+    expect(kept(dir, old)).toBe(true);
+  });
+
+  it('its end was cut off: what is there of it is all there is', () => {
+    const { dir } = withGap();
+    asItIs(dir);
+    addCheckpoint(dir, PERSON, { name: 'The last entry' });
+    const whole = fs.readFileSync(eventsFile(dir));
+    fs.writeFileSync(eventsFile(dir), whole.subarray(0, whole.length - 20));
+    const longAgo = daysAgo(1);
+    fs.utimesSync(eventsFile(dir), longAgo, longAgo);
+    asMadeEarlier(dir);
+    expect(planPdfArchiveCleanup(dir)).toMatchObject({ mayGoAsItIs: true });
+    expect(asItIs(dir)).not.toHaveProperty('notChecked');
+    expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('notChecked');
+  }, 30_000);
+
+  it('PDFs that no entry names stay where they are, and no longer hold back the rest', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    write(dir, 'Older text.');
+    const old = publish(dir);
+    write(dir, 'Newer text.');
+    publish(dir);
+    write(dir, 'Newest text.');
+    const last = publish(dir);
+    asMadeEarlier(dir);
+    // The entries of the last PDF never arrive.
+    without(dir, (line) => line.includes(`"${last.buildId}"`));
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).toMatchObject({
+      removedBuildIds: [],
+      notChecked: [{ what: 'history', why: 'entries are missing' }],
+    });
+    expect(asItIs(dir)).toMatchObject({ removedBuildIds: [old.buildId] });
+    expect(kept(dir, last)).toBe(true);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() })).not.toHaveProperty('notChecked');
+    expect(kept(dir, last)).toBe(true);
+  });
+
+  it.each(['gone', 'damaged'])('a day’s record is %s', (how) => {
+    const dir = paper();
+    write(dir, 'Text of days ago.');
+    recordDailyTextVersions(dir, { now: daysAgo(3) });
+    const [day] = listDailyTextVersions(dir, MAIN);
+    write(dir, 'Newest text.');
+    recordDailyTextVersions(dir);
+    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    const record = storeFile(dir, 'snapshots', 'daily', rootStorageKey(MAIN), `${day!.date}.json`);
+    if (how === 'gone') fs.rmSync(record);
+    else fs.writeFileSync(record, 'not a record');
+    const plan = planPdfArchiveCleanup(dir, { now: later() });
+    expect(plan).toMatchObject({ mayGoAsItIs: true, notChecked: [{ what: 'daily_version' }] });
+    expect(asItIs(dir).removedSnapshotIds).toEqual([day!.snapshotId]);
+    expect(planPdfArchiveCleanup(dir, { now: later() })).not.toHaveProperty('notChecked');
+    // The text can be put back for as long as it is held.
+    expect(putBackHeld(dir, PERSON, { ids: [day!.snapshotId] }).putBack).toHaveLength(1);
+    expectRestorable(dir, day!.snapshotId, 'Text of days ago.');
+  });
+
+  it('what only another git branch keeps is let go too, and comes back when that is opened', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    write(dir, 'Older text.');
+    const old = publish(dir);
+    const common = fs.readFileSync(eventsFile(dir), 'utf8');
+    setPdfBuildPinned(dir, PERSON, old.buildId, true);
+    const theirs = fs.readFileSync(eventsFile(dir), 'utf8');
+    fs.writeFileSync(eventsFile(dir), common);
+    write(dir, 'Newest text.');
+    publish(dir);
+    const plan = planPdfArchiveCleanup(dir, { now: later() });
+    expect(plan).toMatchObject({ eligibleBuilds: [], otherHistory: { pdfs: 1 } });
+    // Nothing is missing, so nobody is asked; the command line has it.
+    expect(plan).not.toHaveProperty('mayGoAsItIs');
+    expect(asItIs(dir).removedBuildIds).toEqual([old.buildId]);
+    fs.writeFileSync(eventsFile(dir), theirs);
+    expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).cameBack).toMatchObject({
+      snapshotIds: [old.sourceSnapshotId],
+    });
+    expect(kept(dir, old)).toBe(true);
+  });
+
+  it('a history that only cannot be opened now, or is gone altogether, is not settled so', () => {
+    const { dir, old } = withGap();
+    const away = `${eventsFile(dir)}.away`;
+    fs.renameSync(eventsFile(dir), away);
+    expect(planPdfArchiveCleanup(dir)).not.toHaveProperty('mayGoAsItIs');
+    expect(() => asItIs(dir)).toThrow(/could not be opened just now, or all of it is gone/);
+    fs.renameSync(away, eventsFile(dir));
+    expect(kept(dir, old)).toBe(true);
+    expect(readCurrentState(dir).pdfBuilds.size).toBe(2);
+  });
+});

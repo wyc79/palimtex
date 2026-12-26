@@ -16,6 +16,7 @@ import {
   planPdfArchiveCleanupAsync,
   proposeRevisions,
   publishPdfBuild,
+  readCurrentState,
   recordDailyTextVersions,
   renewViewerLease,
   setPdfBuildPinned,
@@ -32,8 +33,10 @@ import { FILE_DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/da
  * Random papers, each record they have damaged in every way or put back as an older copy, alone and
  * in pairs, with the notes a cleanup goes by and as an earlier PalimTeX made them; and papers in a
  * synced folder where only some files of a co-author's work have arrived. Nothing that a cleanup
- * keeps in the undamaged, complete copy may be removed: not by the cleanup then, and not by the
- * next one, once everything is back.
+ * keeps in the undamaged, complete copy may be removed by the cleanup then, but where nothing can
+ * tell of it yet; and once everything is back, one cleanup makes the paper what it would be if
+ * nothing had ever been removed: the same PDFs, versions, days and stored files, no more and no
+ * less, and the history calls the PDFs kept.
  *
  * A larger run than the suite's:
  * `PALIMTEX_SWEEP=<papers>,<single cases>,<pairs>,<first> npx vitest run …/cleanup-sweep.test.ts`
@@ -252,9 +255,10 @@ function entriesIn(dir: string, ...rel: string[]): string[] {
 }
 
 /** Every version, stored file, day's record and PDF (not the notes kept beside a version). */
-const stored = (dir: string) =>
+const stored = (dir: string): string[] =>
   [...entriesIn(dir, 'snapshots'), ...entriesIn(dir, 'build', 'archive')].filter((file) => {
-    const isNote = /^(\.|again|day-)/.test(path.basename(file));
+    // Nor what a note written through a dead link makes.
+    const isNote = /^(\.|again|day-|nowhere$)/.test(path.basename(file));
     return !isNote && fs.statSync(path.join(dir, file)).isFile();
   });
 
@@ -382,8 +386,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
   ] as const;
   type Row = (typeof ROWS)[number];
   const counts = Object.fromEntries(
-    ROWS.map((row) => [row, { cases: 0, lost: 0, apart: 0 }]),
-  ) as Record<Row, { cases: number; lost: number; apart: number }>;
+    ROWS.map((row) => [row, { cases: 0, lost: 0, cameBack: 0 }]),
+  ) as Record<Row, { cases: number; lost: number; cameBack: number }>;
   const seeds = Array.from({ length: PROJECTS! }, (_, i) => i + FIRST);
 
   /** Clean `copy` up as given, both ways of planning compared; what it could not check. */
@@ -404,28 +408,47 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
   }
   /** With one of these in doubt every PDF stays (with `current_pdf`, those of its document). */
   const HOLDS_PDFS = ['history', 'rules', 'last_time', 'open_pdf'];
-  const NEXT = ' (by the next cleanup)';
   /**
    * The first cleanup of a paper made earlier removes the PDFs the rules let go, and has no notes
    * to tell that a viewer's record is gone, or that the settings are an older copy. So decided: it
-   * is counted apart. It is no excuse for a version, a stored file or a day, nor for a PDF that
-   * went although the cleanup saw that something was not all there.
+   * may set them aside, and they come back. It is no excuse for a version, a stored file or a day,
+   * nor for a PDF that went although the cleanup saw that something was not all there.
    */
   const isByTheRules = (gone: readonly string[]) =>
     gone.length > 0 &&
-    gone.every(
-      (file) => file.startsWith(path.join('palimtex', 'build', 'archive')) && !file.endsWith(NEXT),
-    );
-  /** What of `keep` is gone; then again after one more cleanup, of the whole paper. */
-  function lostOf(copy: string, keep: readonly string[]): string[] {
-    const gone = () => {
-      const left = new Set(stored(copy));
-      return keep.filter((file) => !left.has(file));
+    gone.every((file) => file.startsWith(path.join('palimtex', 'build', 'archive')));
+  /** What of `keep` is not in its place. */
+  const goneFrom = (dir: string, keep: readonly string[]): string[] => {
+    const left = new Set(stored(dir));
+    return keep.filter((file) => !left.has(file));
+  };
+  /** What differs from `keep` after one more cleanup, of the whole paper, and after another. */
+  function differsAfter(dir: string, keep: readonly string[], isEarlier: boolean): string[] {
+    cleanupPdfArchive(dir, SYSTEM);
+    const after = stored(dir);
+    const state = readCurrentState(dir);
+    const isKept = (file: string) => {
+      const [id] = /BLD-(?:[a-z]+-)?\d+/.exec(file) ?? [];
+      const build = id && state.pdfBuilds.get(id);
+      return !build || build.artifactLifecycle === 'retained';
     };
-    const then = gone();
-    if (then.length > 0) return then;
-    cleanupPdfArchive(copy, SYSTEM);
-    return gone().map((file) => `${file}${NEXT}`);
+    const wrong = [
+      ...keep.filter((file) => !after.includes(file)).map((file) => `${file} (did not come back)`),
+      ...after.filter((file) => !isKept(file)).map((file) => `${file} (not called kept)`),
+    ];
+    // A paper made earlier has its versions cleaned up from its second cleanup on. And where an
+    // entry was written while the history was damaged, putting that right took the entry away:
+    // what it named is kept for that other copy of the history.
+    if (isEarlier || planPdfArchiveCleanup(dir).otherHistory) return wrong;
+    const second = cleanupPdfArchive(dir, SYSTEM);
+    const moved = second.cameBack ? [JSON.stringify(second.cameBack)] : [];
+    return [
+      ...wrong,
+      ...after.filter((file) => !keep.includes(file)).map((file) => `${file} (still there)`),
+      ...[...moved, ...second.removedBuildIds, ...second.removedSnapshotIds].map(
+        (what) => `${what} (moved by a second cleanup)`,
+      ),
+    ];
   }
 
   it.each(seeds)(
@@ -444,13 +467,17 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         return stored(project);
       };
       const lost: string[] = [];
-      /** `apart`: known to happen, for a reason nothing here can tell (see below), and counted. */
-      const found = (row: Row, name: string, gone: string[], apart: boolean) => {
+      /** `gone` right after; `isKnown`: for a reason nothing here can tell yet (see below). */
+      const found = (row: Row, name: string, gone: string[], isKnown: boolean, keep: string[]) => {
         counts[row].cases += 1;
-        if (apart) counts[row].apart += 1;
-        if (apart || gone.length === 0) return;
+        if (isKnown) counts[row].cameBack += 1;
+        const wrong = [
+          ...(isKnown ? [] : gone),
+          ...differsAfter(project, keep, row.startsWith('made earlier')),
+        ];
+        if (wrong.length === 0) return;
         counts[row].lost += 1;
-        lost.push(`${row}: ${name}: ${gone.join(', ')}`);
+        lost.push(`${row}: ${name}: ${wrong.join(', ')}`);
       };
 
       const keep = keptIn(asItWas);
@@ -463,6 +490,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         [earlier, ROWS[2], ROWS[3]],
       ] as const) {
         putBack(project, paper);
+        // Set aside before: it stays there while something is in doubt.
+        const wasAway = new Set(goneFrom(project, keep));
         const all = casesOf(project, copies);
         // Always the records that say which text or PDF is in use, as they were before.
         const inUse = all.filter(({ name }) => /(daily|viewers).*: older copy/.test(name));
@@ -487,8 +516,8 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
           );
           for (const back of undo.reverse()) back();
           const row = chosen.length === 1 ? single : pair;
-          const gone = lostOf(project, keep);
-          found(row, name, gone, paper === earlier && !held && isByTheRules(gone));
+          const gone = goneFrom(project, keep).filter((file) => !wasAway.has(file));
+          found(row, name, gone, paper === earlier && !held && isByTheRules(gone), keep);
         }
       }
 
@@ -580,8 +609,10 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         await cleanUp(project, name, below(2) === 0);
         // The rest arrives; the other computer's notes and settings come over what is here.
         bring(late, project);
-        const gone = lostOf(project, keepAll);
-        found(ROWS[4], name, gone, isNotToldYet(gone, late));
+        const gone = goneFrom(project, keepAll).filter(
+          (file) => mine.has(file) || coming.includes(file),
+        );
+        found(ROWS[4], name, gone, isNotToldYet(gone, late), keepAll);
       }
 
       expect(lost).toEqual([]);

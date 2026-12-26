@@ -33,6 +33,22 @@ export {
   type ViewerLeaseOptions,
 } from './archive.js';
 export {
+  findTextVersion,
+  openHeld,
+  type BroughtBack,
+  type HeldTally,
+  type NotBack,
+} from './give-back.js';
+export { HeldError } from './held-error.js';
+export {
+  emptyHeld,
+  listHeld,
+  putBackHeld,
+  type EmptiedHeld,
+  type HeldItem,
+  type PutBackResult,
+} from './held-by-hand.js';
+export {
   type CleanupNotChecked,
   describeNotChecked,
   describeOtherHistory,

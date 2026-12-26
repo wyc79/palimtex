@@ -1,10 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { projectState, readEvents } from '../events/index.js';
+import { type EventActor, projectState, readEvents } from '../events/index.js';
 import type { RedlineAgainst } from '../pdf/builds.js';
+import { findTextVersion, openHeld } from '../pdf/give-back.js';
 import type { LatexEngine } from './index.js';
 import { getSourceSnapshot } from '../snapshots/index.js';
-import { TextVersionError, resolveTextVersion } from '../snapshots/versions.js';
+import { TextVersionError } from '../snapshots/versions.js';
 import { isContained, toPosix } from '../util/paths.js';
 
 export type { RedlineAgainst } from '../pdf/builds.js';
@@ -54,7 +55,12 @@ export function locateAgainstRoot(
   );
 }
 
-function againstBuild(root: string, rootTex: string, buildId: string): RedlineAgainst {
+function againstBuild(
+  root: string,
+  rootTex: string,
+  buildId: string,
+  actor: EventActor,
+): RedlineAgainst {
   const build = projectState(readEvents(root).events).pdfBuilds.get(buildId);
   if (!build)
     throw new TextVersionError('VERSION_NOT_FOUND', `No build ${buildId} in this project.`);
@@ -71,6 +77,8 @@ function againstBuild(root: string, rootTex: string, buildId: string): RedlineAg
       `${buildId} is a Redline, itself a comparison: choose an Original (or Proposed) build of ${rootTex}.`,
     );
   }
+  const why = openHeld(root, actor, { snapshotIds: [build.sourceSnapshotId] });
+  if (why) throw new TextVersionError('VERSION_NOT_HERE', why);
   if (!getSourceSnapshot(root, build.sourceSnapshotId)) {
     throw new TextVersionError('VERSION_NOT_FOUND', `The text of ${buildId} is no longer stored.`);
   }
@@ -102,14 +110,16 @@ function againstPath(rootTex: string, target: string): RedlineAgainst {
  * The earlier text to compare `rootTex` (project-relative) with in a Redline against an earlier
  * version: `git:<ref>`, a build ID (`BLD-…`), a stored version (anything `resolveTextVersion`
  * finds: a day, a checkpoint's ID or name, a snapshot ID), else a folder or `.tex` file (relative to `cwd`, default the
- * project). Git refs are read only when the Redline is built.
+ * project). Git refs are read only when the Redline is built. A version that a cleanup set aside
+ * is put back, in the name of `actor`.
  */
 export function resolveRedlineAgainst(
   root: string,
   rootTex: string,
   spec: string,
-  options: { cwd?: string } = {},
+  options: { cwd?: string; actor?: EventActor } = {},
 ): RedlineAgainst {
+  const actor = options.actor ?? { kind: 'system', name: 'palimtex-render' };
   const absRoot = path.resolve(root);
   const document = toPosix(path.normalize(rootTex)).replace(/^\.\//, '');
   const value = spec.trim();
@@ -123,9 +133,9 @@ export function resolveRedlineAgainst(
     }
     return { kind: 'git', label: redlineAgainstLabel(`git-${ref}`), ref };
   }
-  if (/^BLD-/.test(value)) return againstBuild(absRoot, document, value);
+  if (/^BLD-/.test(value)) return againstBuild(absRoot, document, value, actor);
   try {
-    const version = resolveTextVersion(absRoot, document, value);
+    const version = findTextVersion(absRoot, actor, document, value);
     // Named after its checkpoint or day, else the start of its snapshot ID.
     const named =
       version.checkpoint?.name ??

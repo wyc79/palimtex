@@ -34,7 +34,10 @@ export interface LayoutEntry {
   holds: string;
   /** Who changes it: the person (and suggestions they accept), or PalimTeX. */
   writer: 'person' | 'palimtex';
-  /** Whether `palimtex/.gitignore` keeps it out of git under the default git policy. */
+  /**
+   * Whether git leaves it out under the default git policy: by `palimtex/.gitignore`, or by one of
+   * its own (`held/`, which projects set up before it have too).
+   */
   gitIgnored: boolean;
 }
 
@@ -107,6 +110,12 @@ export function projectLayout(renderDir: string = DEFAULT_RENDER_DIR): LayoutEnt
     {
       path: 'palimtex/snapshots/',
       holds: "stored text versions (daily, checkpoints, each build's text)",
+      writer: 'palimtex',
+      gitIgnored: true,
+    },
+    {
+      path: 'palimtex/held/',
+      holds: 'what a cleanup removed, for about a month, then deleted for good',
       writer: 'palimtex',
       gitIgnored: true,
     },

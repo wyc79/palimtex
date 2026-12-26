@@ -1,7 +1,5 @@
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -20,7 +18,6 @@ import {
   planPdfArchiveCleanup,
   planPdfArchiveCleanupAsync,
   proposeRevisions,
-  publishPdfBuild,
   readCurrentState,
   readPdfBuildPointer,
   readSnapshotFile,
@@ -38,98 +35,39 @@ import {
   updatePdfArchiveSettings,
   type EventActor,
   type PdfBuildRecord,
-  type PdfBuildType,
 } from '@palimtex/core';
 import { type CleanupMemory, cleanupMemoryPath } from '../src/events/memory.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
 import { FILE_DAMAGE as DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
+import {
+  DAY,
+  HOUR,
+  MAIN,
+  PERSON,
+  SECTION,
+  SYSTEM,
+  daysAgo,
+  expectRestorable,
+  later,
+  manifestOf,
+  paper,
+  publish,
+  removeTempDirs,
+  storeFile,
+  tempDir,
+  write,
+} from './support/stored-paper.js';
 
 /**
  * A cleanup removes a stored file only when it has made sure that nothing kept names it. A record
  * it cannot read at that moment (a file of a synced or mounted folder) may name anything.
  */
 
-const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
-const SYSTEM: EventActor = { kind: 'system', name: 'cleanup-test' };
-const PERSON: EventActor = { kind: 'human', name: 'reviewer' };
-const MAIN = 'src/article.tex';
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-const tempDirs: string[] = [];
-
-/** Past the hour a stored file is left alone after it was written. */
-const later = () => new Date(Date.now() + 2 * HOUR).toISOString();
-const daysAgo = (days: number) => new Date(Date.now() - days * DAY);
-
-function tempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cleanup-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function paper(): string {
-  const dir = tempDir();
-  fs.cpSync(FIXTURE, dir, { recursive: true });
-  initProject(dir, { rootTex: MAIN });
-  setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
-  return dir;
-}
-
-const SECTION = path.join('sections', 'approach.tex');
-/** The paper's section on the approach (which shows a figure), ending with `text`. */
-const sectionWith = (text: string) =>
-  `${fs.readFileSync(path.join(FIXTURE, 'src', SECTION), 'utf8')}\n${text}\n`;
-const write = (dir: string, text: string) =>
-  fs.writeFileSync(path.join(dir, 'src', SECTION), sectionWith(text));
-
-let published = 0;
-/** A recorded build of the files as they are now (a stand-in PDF; no TeX run). */
-function publish(
-  dir: string,
-  rootTex = MAIN,
-  buildType: PdfBuildType = 'canonical',
-): PdfBuildRecord {
-  published += 1;
-  const compileRoot = path.join(dir, path.dirname(rootTex));
-  const snapshot = captureSourceSnapshot(dir, { compileRoot, rootTex: path.basename(rootTex) });
-  const pdfPath = path.join(dir, 'compiled', `build-${published}.pdf`);
-  fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
-  fs.writeFileSync(pdfPath, `%PDF-1.4\n% build ${published}\ntrailer\n<<>>\n%%EOF\n`);
-  return publishPdfBuild(dir, SYSTEM, {
-    rootTex: path.basename(rootTex),
-    buildType,
-    compiledAt: new Date().toISOString(),
-    publishedAt: new Date().toISOString(),
-    sourceSnapshotId: snapshot.manifest.snapshotId,
-    sourceStateHash: snapshot.inventory.sourceStateHash,
-    compileRootRelPath: path.dirname(rootTex),
-    sourceInventoryRootTex: snapshot.inventory.rootTex,
-    sourceInputs: snapshot.inventory.inputs,
-    pdfPath,
-  });
-}
-
 type Damage = keyof typeof DAMAGE;
 const DAMAGES = Object.keys(DAMAGE) as Damage[];
 
-const storeFile = (dir: string, ...rel: string[]) => path.join(dir, 'palimtex', ...rel);
-const manifestOf = (dir: string, snapshotId: string) =>
-  storeFile(dir, 'snapshots', snapshotId, 'manifest.json');
-
-/** The version opens, and every file it holds can be put back. */
-function expectRestorable(dir: string, snapshotId: string, text: string): void {
-  expect(getSourceSnapshot(dir, snapshotId)).not.toBeNull();
-  const target = tempDir();
-  const { restored, unreadable } = restoreSnapshotFiles(dir, snapshotId, target);
-  expect(unreadable).toEqual([]);
-  expect(restored).toContain('figures/main/diagram.png');
-  expect(fs.readFileSync(path.join(target, SECTION), 'utf8')).toBe(sectionWith(text));
-}
+afterEach(removeTempDirs);
 
 describe('a cleanup never removes the text of a version it keeps', () => {
   const OLD = 'Text that only the kept version has.';
@@ -181,7 +119,7 @@ describe('a cleanup never removes the text of a version it keeps', () => {
     const dir = paper();
     const kept = Buffer.from('\uFEFFAnother program’s words, é.\r\n');
     write(dir, 'Text of a day that ends.');
-    recordDailyTextVersions(dir, { now: daysAgo(4) });
+    recordDailyTextVersions(dir, { now: daysAgo(40) });
     const { documents, keptFile } = (await keepFileText(dir, SYSTEM, {
       file: path.join(dir, 'src', SECTION),
       data: kept,
@@ -382,11 +320,18 @@ describe('a cleanup never removes the text of a version it keeps', () => {
   });
 
   it('a day past its window that cannot be read holds nothing back', () => {
-    const { dir, snapshotId } = keptVersion('daily text version');
+    const dir = paper();
+    write(dir, OLD);
+    // Only the day in its name is known: past the window in every time zone.
+    recordDailyTextVersions(dir, { now: daysAgo(9) });
+    const { snapshotId } = listDailyTextVersions(dir, MAIN)[0]!;
+    write(dir, 'Newer text.');
+    recordDailyTextVersions(dir, { now: daysAgo(1) });
+    publish(dir);
     updatePdfArchiveSettings(dir, { dailyTextVersionDays: 2 });
     const [folder] = fs.readdirSync(storeFile(dir, 'snapshots', 'daily'));
     const undo = DAMAGE['cut short'](
-      storeFile(dir, 'snapshots', 'daily', folder!, `${localDateKey(daysAgo(3))}.json`),
+      storeFile(dir, 'snapshots', 'daily', folder!, `${localDateKey(daysAgo(9))}.json`),
     );
     const result = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     undo();
@@ -1684,7 +1629,8 @@ describe('the notes a cleanup goes by', () => {
     expectRestorable(dir, evening!.snapshotId, 'In the evening.');
   });
 
-  it('a cleanup stopped at any step is finished by the next', () => {
+  /** Stopped before each single change to the disk: `cleanup-holds-stopped.test.ts`. */
+  it('a cleanup whose notes are written and whose files go one by one, as a sync brings it, is finished by the next', () => {
     const dir = paper();
     updatePdfArchiveSettings(dir, { dailyTextVersionDays: 2 });
     write(dir, 'Long ago.');
@@ -1703,22 +1649,22 @@ describe('the notes a cleanup goes by', () => {
         .filter((name) => name !== '.cleanup-memory')
         .sort();
 
-    // Stopped with its notes written and nothing removed yet.
-    const versions = files(dir).filter((name) => /^SRC-[a-f0-9]+$/.test(name));
-    const each = (mode: number) =>
-      versions.forEach((name) => fs.chmodSync(storeFile(dir, 'snapshots', name), mode));
     const all = files(dir);
-    each(0o555);
-    expect(() => cleanupPdfArchive(dir, SYSTEM, { now: later() })).toThrow(/EACCES/);
-    each(0o755);
-    expect(files(dir)).toEqual(all);
     const started = tempDir();
     fs.cpSync(dir, started, { recursive: true, preserveTimestamps: true });
 
-    cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    const { removedSnapshotIds } = cleanupPdfArchive(dir, SYSTEM, { now: later() });
     const left = files(dir);
     const removed = all.filter((name) => !left.includes(name));
     expect(removed).toContain(path.join(morning!.snapshotId, 'again.json'));
+    // Its notes as they were before the first of them went.
+    const notes = JSON.parse(fs.readFileSync(notesFile(dir), 'utf8')) as CleanupMemory;
+    const at = new Date().toISOString();
+    notes.leaving = Object.fromEntries(removedSnapshotIds.map((id) => [id, at]));
+    notes.loose = removed
+      .filter((name) => name.startsWith('blobs'))
+      .map((name) => path.basename(name, '.gz'));
+    fs.writeFileSync(notesFile(started), JSON.stringify(notes));
     const [ofVersions, days, blobs] = ['SRC-', 'daily', 'blobs'].map((start) =>
       removed.filter((name) => name.startsWith(start)),
     );
@@ -1741,9 +1687,9 @@ describe('the notes a cleanup goes by', () => {
           fs.rmSync(storeFile(stopped, 'snapshots', name), { recursive: true });
         }
         const next = cleanupPdfArchive(stopped, SYSTEM, { now: later() });
-        const at = `stopped after ${done} of ${steps.length}: ${steps[done - 1] ?? 'its notes'}`;
-        expect(next.note, at).toBeUndefined();
-        expect(files(stopped), at).toEqual(left);
+        const where = `stopped after ${done} of ${steps.length}: ${steps[done - 1] ?? 'its notes'}`;
+        expect(next.note, where).toBeUndefined();
+        expect(files(stopped), where).toEqual(left);
         expectRestorable(stopped, evening!.snapshotId, 'In the evening.');
       }
     }
@@ -2047,11 +1993,13 @@ describe('any project, all of its records readable (property)', () => {
       );
     });
     const versions = listDailyTextVersions(dir);
-    const firstDay = localDateKey(new Date(Date.parse(now) - (days - 1) * DAY));
+    // From the last day of work on the paper, by when each was saved.
+    const saved = versions.map((version) => Date.parse(version.savedAt));
+    const from = Math.max(...saved) - days * DAY;
     const keptDays = versions.filter(
       (version) =>
         days > 0 &&
-        (version.date >= firstDay ||
+        (Date.parse(version.savedAt) >= from ||
           version === versions.find((other) => other.rootTex === version.rootTex)),
     );
     const snapshotIds = new Set([

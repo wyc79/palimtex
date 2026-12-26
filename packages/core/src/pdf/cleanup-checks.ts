@@ -1,8 +1,10 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
+  computeEventHash,
   historyDir,
   isProcessAlive,
   projectState,
@@ -27,11 +29,13 @@ import {
   ensureProjectIdentity,
 } from '../project/index.js';
 import { whyUnread } from '../snapshots/daily.js';
+import { saidSteps } from '../snapshots/held.js';
 import { type StoredHere, storedHereSteps } from '../snapshots/stored-here.js';
 import {
   type FileSteps,
   type UnreadFile,
   answerLooks,
+  isNotThere,
   oneLook,
   readDirIfThereLook,
   readTextLook,
@@ -39,6 +43,7 @@ import {
   tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, listed, plural } from '../util/format.js';
+import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
 /**
@@ -124,6 +129,21 @@ export function describeOtherHistory(
     : '';
 }
 
+/** What was to go and could not be set aside, as a sentence; empty when there is nothing. */
+function describeNotRemoved(items: ReadonlyArray<{ what: string; why: string }>): string {
+  if (items.length === 0) return '';
+  const count = (what: string) => items.filter((item) => item.what === what).length;
+  const parts = [
+    count('pdf') > 0 ? plural(count('pdf'), 'PDF') : '',
+    count('version') + count('day') > 0
+      ? plural(Math.max(count('version'), count('day')), 'text version')
+      : '',
+    count('file') > 0 ? plural(count('file'), 'stored file') : '',
+  ].filter(Boolean);
+  const why = [...new Set(items.map((item) => item.why))].join(', ');
+  return `${listed(parts)} could not be removed (${why}), and ${items.length === 1 ? 'stays' : 'stay'} where ${items.length === 1 ? 'it is' : 'they are'}.`;
+}
+
 const FIRST_TIME =
   'Old text versions are cleaned up from the next time on: this first time PalimTeX only noted which there are.';
 
@@ -132,11 +152,13 @@ export function saidNotChecked(
   items: readonly CleanupNotChecked[],
   isFirst = false,
   refused: ReadonlyArray<{ buildId: string; why: string }> = [],
+  notRemoved: ReadonlyArray<{ what: string; why: string }> = [],
 ): { notChecked?: CleanupNotChecked[]; note?: string } {
   const note = [
     describeNotChecked(items),
     isFirst ? FIRST_TIME : '',
     ...refused.map(({ buildId, why }) => `${buildId} was not removed: ${why}.`),
+    describeNotRemoved(notRemoved),
   ].filter(Boolean);
   return {
     ...(items.length > 0 ? { notChecked: [...items] } : {}),
@@ -172,6 +194,14 @@ export interface CleanupBasis {
   storedHere: StoredHere;
   /** When an entry last named each version for keeping it (a PDF's, a checkpoint's). */
   lastNamed: () => Map<string, string>;
+  /**
+   * What is missing or damaged of the history now, each part by a name of its own, when a person
+   * can say to go on without it (`as-it-is.ts`). Undefined when some of it could not be opened, or
+   * when there is no history at all; empty when nothing is missing.
+   */
+  gaps?: string[];
+  /** The PDFs' folders in the archive, unless the history is in doubt (absolute). */
+  inArchive: ReadonlySet<string>;
   /** Because of these nothing can be judged: every PDF and every version is kept. */
   held: CleanupNotChecked[];
 }
@@ -187,6 +217,8 @@ export function* cleanupBasis(
     state?: ProjectedState;
     verified?: Set<string>;
     startedAt?: string;
+    /** Gaps a person is just saying to go on without, besides those noted. */
+    accepted?: ReadonlySet<string>;
   } = {},
 ): FileSteps<CleanupBasis> {
   const startedAt = options.startedAt ?? new Date().toISOString();
@@ -195,13 +227,29 @@ export function* cleanupBasis(
   const state = options.state ?? projectState(log.events);
   const isPerPerson = config.historyMode === 'per-user';
   const check = checkHistory(root, log, { isPerPerson, verified: options.verified });
-  const held: CleanupNotChecked[] = check.problems.map((problem) => ({
-    what: 'history',
-    path: ['palimtex/history', problem.path].filter(Boolean).join('/'),
-    why: problem.why,
-  }));
+  const said = yield* saidSteps(root);
+  const accepted = new Set([
+    ...(options.accepted ?? []),
+    ...said.flatMap((item) => (item.said === 'as_it_is' ? item.gaps : [])),
+  ]);
+  /** Leaves out what a person said to go on without; `names`: undefined for what cannot be. */
+  const gaps: Array<string[] | undefined> = [];
+  const isAccepted = (names: string[] | undefined) => {
+    const left = names?.filter((name) => !accepted.has(name));
+    if (left?.length !== 0) gaps.push(left);
+    return left?.length === 0;
+  };
+  const nameGaps = gapNamer(root, log);
+  const held: CleanupNotChecked[] = check.problems
+    .filter((problem) => !isAccepted(nameGaps(problem)))
+    .map((problem) => ({
+      what: 'history',
+      path: ['palimtex/history', problem.path].filter(Boolean).join('/'),
+      why: problem.why,
+    }));
   // It was cut short, and the next write put the unfinished entry aside.
-  if (!log.truncatedTail && (yield* putAsideSteps(root))) {
+  const putAside = log.truncatedTail ? undefined : yield* putAsideSteps(root);
+  if (putAside && !isAccepted(putAside.match(/unfinished-history\/[^\s,]+\.jsonl/g) ?? undefined)) {
     held.push({ what: 'history', path: 'palimtex/history', why: 'its end is missing' });
   }
   const recalled = yield* recallCleanup(root);
@@ -213,9 +261,13 @@ export function* cleanupBasis(
   const otherCopies = splitHistories(memory?.histories ?? [], log.files).others;
   const others = new Set(otherCopies.flatMap(({ keeps }) => keeps));
   const mainState = check.main && projectState(check.main);
+  const inArchive = new Set<string>();
   if (held.every((item) => item.what !== 'history')) {
     const states = [state, ...(mainState ? [mainState] : [])];
-    held.push(...(yield* unnamedPdf(root, states, new Set([...aside, ...others]))));
+    const known = new Set([...aside, ...others, ...accepted]);
+    const { problems, unnamed } = yield* unnamedPdfs(root, states, known, inArchive);
+    held.push(...problems);
+    if (problems.length > 0) gaps.push(unnamed.length > 0 ? unnamed : undefined);
   }
   return {
     config,
@@ -230,6 +282,10 @@ export function* cleanupBasis(
     lastNamed: once(() =>
       lastNamedBy([...log.files.flatMap((file) => file.entries), ...check.aside]),
     ),
+    inArchive,
+    ...(log.events.length > 0 && gaps.every((names) => names !== undefined)
+      ? { gaps: gaps.flat() }
+      : {}),
     held,
     ...(mainState ? { mainState } : {}),
     ...(memory ? { memory } : {}),
@@ -306,14 +362,68 @@ function missedMemory(
 }
 
 /**
- * A PDF in the archive that no history names: a part of the history that is not here made it (an
- * older copy, another git branch), and may keep PDFs and versions this one shows as unused.
+ * Names for each part of the history that a problem says is missing or damaged, so that a person
+ * who goes on without it does so without this part, and not without what goes missing later: the
+ * entry that others follow, the entry that is damaged, the PDF or checkpoint whose first entry is
+ * gone, the file. Undefined when a file only could not be opened now, or all of them are gone.
  */
-function* unnamedPdf(
+function gapNamer(root: string, { files }: EventLogRead) {
+  const entries = files.flatMap((file) => file.entries);
+  const hashes = new Set(entries.map(({ hash }) => hash));
+  const made = new Set(
+    entries.flatMap(({ type, payload }) => {
+      const { checkpointId, buildId } = (payload.checkpoint ?? payload.build ?? {}) as {
+        checkpointId?: unknown;
+        buildId?: unknown;
+      };
+      if (type === 'checkpoint.created') return [checkpointId];
+      return type === 'pdf.build_published' ? [buildId] : [];
+    }),
+  );
+  const subjectsOf = ({ type, payload }: PalimtexEvent): unknown[] => {
+    if (type.startsWith('checkpoint.')) return [payload.checkpointId];
+    if (/^pdf\.build_(pin_changed|artifacts_)/.test(type)) return [payload.buildId];
+    return type === 'pdf.artifacts_relocated' && Array.isArray(payload.builds)
+      ? payload.builds.map((build: { buildId?: unknown } | undefined) => build?.buildId)
+      : [];
+  };
+  return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
+    if (file) {
+      const absolute = path.join(historyDir(root), ...file.split('/'));
+      try {
+        // One that opens is damaged, or cut short.
+        return [`${file} ${sha256(fs.readFileSync(absolute))}`];
+      } catch (error) {
+        return isNotThere(error) && file !== 'users' ? [file] : undefined;
+      }
+    }
+    const missing = entries
+      .filter(({ prevHash }) => prevHash && !hashes.has(prevHash))
+      .map(({ prevHash }) => prevHash);
+    const unmade = entries
+      .flatMap(subjectsOf)
+      .filter((id): id is string => typeof id === 'string' && !made.has(id));
+    const damaged = entries
+      .filter(({ hash, ...rest }) => computeEventHash(rest) !== hash)
+      .map(({ hash }) => hash);
+    if (/entries/.test(why)) return [...new Set([...missing, ...unmade])];
+    if (/damaged/.test(why)) return damaged;
+    // An end that was cut off: it gets a name when it is put aside. All of it gone: it has none.
+    return /its end/.test(why) ? ['its end'] : undefined;
+  };
+}
+
+/**
+ * PDFs in the archive that no history names: a part of the history that is not here made them (an
+ * older copy, another git branch), and may keep PDFs and versions this one shows as unused. One
+ * problem is said for all. `inArchive` gets the folder of each PDF there.
+ */
+function* unnamedPdfs(
   root: string,
   states: readonly ProjectedState[],
   elsewhere: ReadonlySet<string>,
-): FileSteps<CleanupNotChecked[]> {
+  inArchive: Set<string>,
+): FileSteps<{ problems: CleanupNotChecked[]; unnamed: string[] }> {
   const archive = path.join(root, 'palimtex', 'build', 'archive');
   const recorded = new Set(
     states.flatMap((state) =>
@@ -325,17 +435,27 @@ function* unnamedPdf(
   const days = (yield* oneLook(readDirIfThereLook(archive)))
     .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(entry.name))
     .map((entry) => path.join(archive, entry.name));
+  const unnamed: string[] = [];
   for (const [index, answer] of (yield* answerLooks(days.map(readDirIfThereLook))).entries()) {
     const day = days[index]!;
-    if ('error' in answer) return [notChecked(root, 'history', { file: day, error: answer.error })];
+    if ('error' in answer) {
+      const problem = notChecked(root, 'history', { file: day, error: answer.error });
+      return { problems: [problem], unnamed: [] };
+    }
     for (const { name } of answer.value) {
       const dir = path.join(day, name);
+      inArchive.add(dir);
       if (!BUILD_FOLDER.test(name) || recorded.has(dir) || elsewhere.has(name)) continue;
       if (yield* isBeingPublished(root, states[0]!, name)) continue;
-      return [{ what: 'history', path: relativeTo(root, dir), why: 'entries are missing' }];
+      unnamed.push(dir);
     }
   }
-  return [];
+  const problems = unnamed.slice(0, 1).map((dir) => ({
+    what: 'history' as const,
+    path: relativeTo(root, dir),
+    why: 'entries are missing',
+  }));
+  return { problems, unnamed: unnamed.map((dir) => path.basename(dir)) };
 }
 
 /** Whether another process is publishing the build right now: its entry comes last. */
@@ -357,12 +477,23 @@ function* isBeingPublished(
   }
 }
 
-type SaidAfterRender = { notChecked?: readonly CleanupNotChecked[]; note?: string };
+type SaidAfterRender = {
+  notChecked?: readonly CleanupNotChecked[];
+  notRemoved?: ReadonlyArray<{ why: string }>;
+  note?: string;
+};
 
 /** What a note is about, without numbers: the same kind of thing is not told again. */
-const aboutOf = ({ notChecked: items, note }: SaidAfterRender): string =>
-  items
-    ? [...new Set(items.map(({ what, why }) => `${what}: ${why}`))].sort().join('; ')
+const aboutOf = ({ notChecked: items, notRemoved, note }: SaidAfterRender): string =>
+  items || notRemoved
+    ? [
+        ...new Set([
+          ...(items ?? []).map(({ what, why }) => `${what}: ${why}`),
+          ...(notRemoved ?? []).map(({ why }) => `not removed: ${why}`),
+        ]),
+      ]
+        .sort()
+        .join('; ')
     : (note ?? '');
 
 /**
@@ -373,7 +504,8 @@ const aboutOf = ({ notChecked: items, note }: SaidAfterRender): string =>
 export function isNews(root: string, said: SaidAfterRender): boolean {
   const isOfOthers = ({ what, why }: CleanupNotChecked) =>
     what === 'stored_version' && why === whyUnread({ file: '', error: { code: 'ENOENT' } });
-  if (!said.note || (said.notChecked?.every(isOfOthers) ?? false)) return false;
+  const isOnlyOfOthers = !said.notRemoved && (said.notChecked?.every(isOfOthers) ?? false);
+  if (!said.note || isOnlyOfOthers) return false;
   const recalled = runFileSteps(recallCleanup(root));
   return !('memory' in recalled) || recalled.memory.said !== aboutOf(said);
 }
