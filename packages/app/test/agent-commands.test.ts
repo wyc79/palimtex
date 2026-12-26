@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   acceptRevisions,
   buildDiffSourceOps,
   createComment,
@@ -278,6 +279,27 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
     expect(suggestion('REV-001')!.status).toBe('superseded');
     expect(suggestion('REV-002')!.status).toBe('pending');
     expect(answered()).toContain('figures/results.png (REV-002, instead of REV-001)');
+  });
+
+  it('a new picture is in Review beside the one its agent on another computer suggested', async () => {
+    await runOnce('cp figures/architecture.png figures/results.png');
+    const status = () => ['REV-001', 'REV-002', 'REV-003'].map((id) => suggestion(id)?.status);
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = path.join(temp, 'another computer');
+    try {
+      const drawn = await runOnce("printf 'a third picture' > figures/results.png");
+      expect(drawn).toMatchObject({ state: 'done', result: expect.stringContaining('In Review') });
+      expect(status()).toEqual(['pending', 'pending', undefined]);
+      expect(answered()).toContain('figures/results.png (REV-002)');
+      // Of its own on this computer it takes the place.
+      await runOnce("printf 'a fourth picture' > figures/results.png");
+      expect(status()).toEqual(['pending', 'superseded', 'pending']);
+      // The very picture that waits already is not suggested a second time, whoever made it.
+      await runOnce('cp figures/architecture.png figures/results.png');
+      expect(readCurrentState(paper).revisions.size).toBe(3);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
   });
 
   it('leaves the same picture alone, whatever time is written in it', () => {
