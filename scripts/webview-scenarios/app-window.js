@@ -4,7 +4,7 @@
  * pages in its frames, each with the app's own first script and stylesheet. Loaded after
  * scenario-kit.js and before /app/workbench.js.
  *
- * A page gives the paper (`appWindow({ paper, files, texts, views })`), then clicks (`clickOn`) and
+ * A page gives the paper (`appWindow({ paper, files, texts, views, keptTexts })`), then clicks (`clickOn`) and
  * presses keys (`press`) as a person does: the page with the focus has a key first, and on a Mac
  * the menu what a view leaves.
  */
@@ -186,6 +186,8 @@ function hostOn(port) {
       unsaved.set(key, file);
       return true;
     },
+    // A text kept of a file, by its checkpoint (`setUp.keptTexts`).
+    'keptText.read': ({ id }) => given.keptTexts[id],
     'agent.call': ({ call }) =>
       ({ state: given.agent, conversations: [given.agent.conversation] })[call],
   };
@@ -280,7 +282,7 @@ window.placeOf = (at) => {
   return { x: frame.left + left, y: frame.top + top, width, height };
 };
 
-/** All that the window and its views have written to each other so far is read, and answered. */
+/** All that the window and its views have written to each other so far is read, answered and drawn. */
 window.settled = async () => {
   const echo = (page) =>
     new Promise((resolve) => {
@@ -299,6 +301,8 @@ window.settled = async () => {
     await Promise.all(frames.map((frame) => echo(frame.contentWindow)));
     await echo(window);
   }
+  // And drawn: a view shown before is over the new one until then, and would get the click.
+  await new Promise((resolve) => requestAnimationFrame(resolve));
 };
 
 /** Scroll to it, as one does before pointing at it. */

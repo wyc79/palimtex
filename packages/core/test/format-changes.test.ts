@@ -255,6 +255,8 @@ describe('what counts as how the paper is set', () => {
     ['\\begin{document}', '\\sisetup{round-precision=1}\n\\begin{document}'],
     // A comment says nothing in the paper, and sets nothing either.
     ['% ask the harbour master', '% asked'],
+    // Nor is it one once its percent sign is to be printed.
+    ['% ask the harbour master', '\\% ask the harbour master'],
   ])('not %j to %j', (words, put) => {
     expect(told(words, put)).toBeUndefined();
   });
@@ -426,6 +428,26 @@ describe('no part of a format change is accepted alone', () => {
       expect(texts(root)[0]).toContain('{harbour}');
       expect(texts(root)[1]).toBe(INTRO.replaceAll('\\cite', '\\citep'));
     }
+  });
+
+  it('nor suggested beside text that is typed and not saved, which is what they are judged in', () => {
+    const root = withIntro();
+    const typed = `Typed above, not saved.\n\n${INTRO}`;
+    const citations = ['ward2019', 'hale2020'].map((key) =>
+      op(typed, `\\cite{${key}}`, `\\citep{${key}}`, 'intro.tex'),
+    );
+    const made = [[inMain(root, '[11pt]{article}', '{harbour}')], citations].map(
+      (sourceOps) =>
+        proposeRevisions(root, claude, {
+          batchName: 'Format',
+          revisions: [{ sourceOps, explanation: 'Asked.' }],
+          unsavedTexts: { 'intro.tex': typed },
+        }).revisions[0]!,
+    );
+    expect(made[1]!.groupId).toBe(made[0]!.groupId);
+    expect(formats(root).map(({ revisionIds }) => revisionIds)).toEqual([
+      made.map((rev) => rev.revisionId),
+    ]);
   });
 
   it('nor a few citations corrected on their own, which tie nothing to each other', () => {

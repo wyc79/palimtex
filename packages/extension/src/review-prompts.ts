@@ -3,11 +3,13 @@ import * as vscode from 'vscode';
 import {
   type EventActor,
   ReviewError,
+  type UnsavedTexts,
   acceptAndSettle,
   acceptBatch,
   acceptRevisions,
   assertUtf8Files,
   batchPendingRevisions,
+  errorMessage,
   finishAnsweredComments,
   readCurrentState,
   revisionsToAccept,
@@ -37,6 +39,31 @@ export async function startDictation(): Promise<void> {
 /** Modal confirmation for bulk review actions. */
 export const confirmBulkReview: BulkReviewConfirm = async (message, detail, button) =>
   (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button;
+
+/** Said when an edit comes too late: its words are other ones now. */
+export const EDITED_MEANWHILE =
+  'The words this changes were edited meanwhile. Nothing was changed.';
+
+/** What went wrong, for the person: core names records by their numbers where a change does not fit. */
+export function inPlainWords(error: unknown): string {
+  const code = error instanceof ReviewError ? error.code : undefined;
+  if (code === 'INVALID_SOURCE_OP') return EDITED_MEANWHILE;
+  if (code === 'INVALID_REVISION_STATE')
+    return 'This suggestion was decided or replaced meanwhile. Nothing was changed.';
+  return errorMessage(error);
+}
+
+/** The text of the project's files open with unsaved changes, by project-relative path. */
+export function unsavedTextsOf(projectRoot: string): UnsavedTexts {
+  return Object.fromEntries(
+    vscode.workspace.textDocuments.flatMap((document) => {
+      if (document.uri.scheme !== 'file' || !document.isDirty) return [];
+      const relPath = path.relative(projectRoot, document.uri.fsPath);
+      if (relPath.startsWith('..') || path.isAbsolute(relPath)) return [];
+      return [[toPosix(relPath), document.getText()]];
+    }),
+  );
+}
 
 /**
  * Save the open editors with unsaved changes to these project files (acceptance refuses them).

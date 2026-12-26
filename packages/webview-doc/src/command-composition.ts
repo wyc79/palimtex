@@ -319,6 +319,8 @@ export function createCommandCompositionPlugin(
             opts.onKeyCommand('type', text);
             return true;
           }
+          // `\%`, as LaTeX has the sign: it is written so when typed alone, and is no command.
+          if (text === '%') opts.onKeyCommand('escape');
           return false;
         }
         // Only trigger on single native LaTeX backslash `\`, never forward slash `/`.

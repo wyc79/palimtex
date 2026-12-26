@@ -23,6 +23,7 @@ import type { RpcEndpoint } from '../shared/rpc.js';
 import type { ContextValue } from '../shared/when.js';
 import type { ContextKeys } from './commands.js';
 import { h } from './dom.js';
+import type { KeptTextView } from './kept-text.js';
 import type { MarkdownDeps } from './markdown-editor.js';
 import { TextEditorView, uriKey } from './text-editor.js';
 import { FilesBeingSaved } from './saving.js';
@@ -42,6 +43,8 @@ export interface OpenView {
   shownAt: number;
   pane: HTMLDivElement;
   text?: TextEditorView;
+  /** A text kept of a file, which `text` shows. */
+  kept?: KeptTextView;
 }
 
 export interface EditorAreaDeps {
@@ -245,6 +248,30 @@ export class EditorArea {
     }
   }
 
+  /** A text kept of a file, to be read: the one open, else the one `make` gives. */
+  async openKeptText(id: string, make: () => Promise<KeptTextView>): Promise<void> {
+    let view = this.view(id);
+    if (!view) {
+      const kept = await make();
+      view = this.view(id);
+      if (!view) {
+        view = this.add({ id, kind: 'keptText', label: kept.name, uri: kept.uri });
+        Object.assign(view, { kept, text: kept.text });
+        view.pane.append(kept.text.element);
+      }
+    }
+    this.show(view, 'active', false);
+  }
+
+  /**
+   * Files changed, or the one given: a text kept of it is compared again while it is shown. One
+   * behind another view is when it is shown again.
+   */
+  refreshKeptText(changed?: string): void {
+    const kept = this.shown?.kept;
+    if (kept && (changed === undefined || kept.file === changed)) void kept.refresh();
+  }
+
   private add(spec: Pick<OpenView, 'id' | 'kind' | 'label' | 'uri' | 'viewType'>): OpenView {
     const key = spec.uri && spec.kind !== 'webviewPanel' ? uriKey(spec.uri) : undefined;
     const view: OpenView = {
@@ -275,6 +302,7 @@ export class EditorArea {
       this.shown = view;
       view.pane.classList.add('active');
       this.deps.movedOn?.();
+      void view.kept?.refresh();
     }
     view.unseen = false;
     view.shownAt = ++this.clock;

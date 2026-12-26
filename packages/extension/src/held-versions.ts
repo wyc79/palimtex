@@ -185,12 +185,15 @@ interface HeldPick extends vscode.QuickPickItem {
 }
 
 function pickOf(item: HeldItem): HeldPick {
-  const { what, buildType, rootTex, day, removedAt, removedBy, daysLeft, isOnItsWay } = item;
+  const { what, buildType, rootTex, day, keptText } = item;
+  const { removedAt, removedBy, daysLeft, isOnItsWay } = item;
   const kind = what === 'pdf' ? BUILD_NAMES[buildType ?? 'canonical'] : 'Text version';
   return {
     item,
-    label: rootTex ? path.posix.basename(rootTex) : 'A document that is not known any more',
-    description: `${kind} of ${day}`,
+    label:
+      keptText?.name ??
+      (rootTex ? path.posix.basename(rootTex) : 'A document that is not known any more'),
+    description: keptText ? 'Kept text of one file' : `${kind} of ${day}`,
     detail: [
       `Removed on ${dayInWords(removedAt)}${removedBy ? ` (${removedBy})` : ''}`,
       isOnItsWay
@@ -227,13 +230,15 @@ export async function putBackFromList(
     done.putBack.includes(item.what === 'pdf' ? item.id : item.snapshotId);
   const back = chosen.filter(isBack);
   const pdfs = back.filter(({ item }) => item.what === 'pdf').length;
-  const texts = back.length - pdfs;
+  const kept = back.filter(({ item }) => item.keptText).length;
+  const texts = back.length - pdfs - kept;
   const left = chosen.length - back.length;
   const parts = [
     pdfs > 0 ? `${plural(pdfs, 'PDF')}, pinned now` : '',
     texts > 0
       ? `${plural(texts, 'text version')}, ${texts === 1 ? 'a checkpoint' : 'checkpoints'} now`
       : '',
+    kept > 0 ? `${plural(kept, 'kept text')}, listed with the earlier versions again` : '',
   ].filter(Boolean);
   return [
     parts.length > 0 ? `Put back: ${parts.join('; ')}.` : '',

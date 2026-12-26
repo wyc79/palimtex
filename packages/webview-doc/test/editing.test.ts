@@ -1,11 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TextSelection } from 'prosemirror-state';
+import { type EditorState, TextSelection, type Transaction } from 'prosemirror-state';
+import type { EditorView } from 'prosemirror-view';
 import { describe, expect, it } from 'vitest';
 import {
   NativeEditingController,
   createNativeEditingPlugins,
+  percentInWords,
+  projectLatexToDoc,
   safeBackspace,
   safeDelete,
   safeEnterCommand,
@@ -432,5 +435,98 @@ describe('spaces typed in the browser are stored as spaces (D9)', () => {
     const ctrl = new NativeEditingController({ relPath: 'a.tex', source });
     typeAfter(ctrl, `Width${NBSP}of `, '~');
     expect(ctrl.getSource()).toBe(`Width${NBSP}of ~3 cm.\n`);
+  });
+});
+
+describe('KF-D137 v17: a percent sign typed or pasted among words is the sign', () => {
+  const PAPER = [
+    '\\section{Boiling}',
+    '',
+    'It \\textbf{sang} by $t^2$.',
+    '',
+    '\\begin{itemize}',
+    '  \\item Cups',
+    '\\end{itemize}',
+    '',
+    '\\begin{figure}',
+    '\\includegraphics{kettle}',
+    '\\caption{A kettle.}',
+    '\\end{figure}',
+    '',
+    'It cooled. % later',
+    'And rested.',
+    '',
+  ].join('\n');
+  const at = (words: string, source = PAPER) => {
+    const controller = new NativeEditingController({ relPath: 'main.tex', source });
+    const { doc, tr } = controller.getState();
+    const place = findTextCursor(controller, words);
+    controller.dispatch(tr.setSelection(TextSelection.create(doc, place)));
+    return controller;
+  };
+  const kinds = (source: string) =>
+    projectLatexToDoc(source).doc.children.map((node) => node.type.name);
+
+  it.each(['Boiling', 'It ', 'sang', 'Cups', 'A kettle.'])('after “%s”', (words) => {
+    const controller = at(words);
+    controller.typeText(' 5% of');
+    expect(controller.getSource()).toBe(PAPER.replace(words, `${words} 5\\% of`));
+    expect(kinds(controller.getSource())).toEqual(kinds(PAPER));
+  });
+
+  it.each([
+    ['1% and 2%', '1\\% and 2\\%'],
+    ['5\\% as LaTeX has it', '5\\% as LaTeX has it'],
+    ['a line\\\\% broken', 'a line\\\\\\% broken'],
+    ['100%%', '100\\%\\%'],
+  ])('pasted “%s” is “%s” in the file', (pasted, written) => {
+    const controller = at('Cups');
+    controller.typeText(` ${pasted}`);
+    expect(controller.getSource()).toBe(PAPER.replace('Cups', `Cups ${written}`));
+    expect(percentInWords(pasted)).toBe(written);
+  });
+
+  it('a note already in the file stays one', () => {
+    const controller = at('Boiling');
+    controller.typeText(' 5%');
+    expect(controller.getSource()).toContain('It cooled. % later\nAnd rested.');
+  });
+
+  it('one ⌘Z takes it back, one Backspace or Delete takes it out', () => {
+    const controller = at('Cups');
+    controller.typeText('%');
+    controller.undo();
+    expect(controller.getSource()).toBe(PAPER);
+    controller.typeText('%');
+    controller.execCommand(safeBackspace);
+    expect(controller.getSource()).toBe(PAPER);
+    controller.typeText('%');
+    const { doc, selection, tr } = controller.getState();
+    controller.dispatch(tr.setSelection(TextSelection.create(doc, selection.head - 1)));
+    controller.execCommand(safeDelete);
+    expect(controller.getSource()).toBe(PAPER);
+  });
+
+  it('math typed with one in it keeps it, and the words before it', () => {
+    let { state } = { state: at('Cups').getState() };
+    const type = (text: string) => {
+      const dispatch = (tr: Transaction) => (state = state.apply(tr));
+      const view = { state, dispatch, composing: false } as unknown as EditorView;
+      const { from, to } = state.selection;
+      const taken = state.plugins.some((plugin) =>
+        plugin.props.handleTextInput?.call(plugin, view, from, to, text, () => state.tr),
+      );
+      if (!taken) dispatch(state.tr.insertText(text));
+    };
+    for (const key of ' at $5%$.') type(key);
+    const words = (doc: EditorState['doc']) => {
+      let found = '';
+      doc.descendants((node) => {
+        if (node.isTextblock && node.textContent.startsWith('Cups'))
+          found = node.textBetween(0, node.content.size, '', (leaf) => `<${leaf.attrs.raw}>`);
+      });
+      return found;
+    };
+    expect(words(state.doc)).toBe('Cups at <$5\\%$>.');
   });
 });

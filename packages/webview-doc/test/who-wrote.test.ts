@@ -91,6 +91,32 @@ describe('KF-D132 changes typed inside an agent’s suggestion keep whose they a
     ]);
   });
 
+  it('v37: a percent sign in an agent’s suggestion is one sign: typed beside, taken out, and one typed into it', () => {
+    const is = (edit: (view: Suggesting) => Suggesting, now: string, colored: string) => {
+      const view = edit(new Suggesting().arrives(['at noon', 'at noon, 50\\% more']));
+      const shown = first(view);
+      expect(shown).toBe(`The slow kettle boiled over [-@at noon-]${colored}`);
+      view.stored();
+      expect(view.open()).toEqual([`at noon > ${now}`]);
+      expect(first(view.reopened())).toBe(shown);
+    };
+    is(
+      (view) => view.after(' more').type(' of it'),
+      'at noon, 50\\% more of it',
+      '{+@at noon, 50\\% more+}{+ of it+}',
+    );
+    is(
+      (view) => view.before(' more').backspace(),
+      'at noon, 50 more',
+      '{+@at noon, 50+}(-\\%-){+@ more+}',
+    );
+    is(
+      (view) => view.after(' more').type(', 5%'),
+      'at noon, 50\\% more, 5\\%',
+      '{+@at noon, 50\\% more+}{+, 5\\%+}',
+    );
+  });
+
   it('v15: typing one’s own changes nothing of how it is drawn', () => {
     const view = new Suggesting().after('slow').type(' and old').stored();
     expect(first(view)).toBe('The slow{+ and old+} kettle boiled over at noon');

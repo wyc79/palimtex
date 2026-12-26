@@ -501,6 +501,195 @@
         },
       );
 
+      const FILE = 'sections/timing.tex';
+      const commentOn = (text, words, id = 'C050') => {
+        const from = text.indexOf(words);
+        const at = { relPath: FILE, from, to: from + words.length, quote: words };
+        return {
+          commentId: id,
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: at,
+            current: { ...at, status: 'valid', confidence: 1 },
+          },
+          body: 'Which one?',
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        };
+      };
+      const ALGORITHM = [
+        '\\section{Timing}',
+        '',
+        'Up 50\\% in one week, and 50 more.',
+        '',
+        '\\begin{algorithm}',
+        '\\caption{Balance}\\label{alg:balance}',
+        '\\begin{algorithmic}',
+        '\\State Move one task from the slowest station to the quickest station.',
+        '\\end{algorithmic}',
+        '\\end{algorithm}',
+        '',
+      ].join('\n');
+      /** A table whose caption has a note, drawn as a preview that leaves its LaTeX out. */
+      const TABLE = [
+        ALGORITHM,
+        '\\begin{table}',
+        '  \\caption{Minutes, % rounded',
+        '    per station.}',
+        '  \\begin{tabular}{ll}',
+        '    \\hline',
+        '    Press & forty \\\\',
+        '    Paint & fifty \\\\',
+        '  \\end{tabular}',
+        '\\end{table}',
+        '',
+      ].join('\n');
+      /** The document with another text, and what is on it. */
+      const showsText = async (text, more = {}) => {
+        await view('Document');
+        await until(
+          () => doc.frameElement.closest('.webview-host:not(.hidden)'),
+          'no Document View',
+        );
+        const [load] = invented.views[DOC].load;
+        const message = { ...load, text, comments: [], revisions: [], ...more };
+        hostTells('webview.post', { id: viewId(DOC), message });
+        await settled();
+      };
+      /** What the words shown now are in, in as many pieces as they are drawn. */
+      const piecesFound = () =>
+        [...(doc.CSS.highlights.get('found-now') ?? [])].map((r) => r.startContainer.parentElement);
+      const nowFound = () => piecesFound()[0];
+      const isInMark = () =>
+        piecesFound().some((piece) => piece.closest('.palimtex-comment-highlight'));
+
+      scenario('⌘F v41: words with a percent sign, as they are read', async () => {
+        await showsText(ALGORITHM);
+        await clickInPaper('one week');
+        await press('f', { mod: true });
+        for (const [words, says] of [
+          ['50% in', '1 of 1'],
+          ['50%', '1 of 1'],
+          ['50', '1 of 2'],
+        ]) {
+          await pressKey('a', { mod: true });
+          await typeWords(words);
+          await until(() => findBox().says === says, `"${words}" should say ${says}`);
+        }
+        await escape();
+      });
+
+      scenario(
+        '⌘F v42: found in an algorithm, and then a comment comes on the words: both are marked, and the count is right',
+        async () => {
+          await showsText(ALGORITHM);
+          await clickInPaper('one week');
+          await press('f', { mod: true });
+          await pressKey('a', { mod: true });
+          await typeWords('station');
+          await until(() => findBox().says === '1 of 2', 'not found in the algorithm');
+          const comments = (...on) => {
+            const message = {
+              ...{ type: 'state.update', revisions: [], imageUris: {}, pendingImageUris: {} },
+              comments: on.map((words, i) => commentOn(ALGORITHM, words, `C05${i}`)),
+            };
+            hostTells('webview.post', { id: viewId(DOC), message });
+          };
+          const marks = () =>
+            [...doc.document.querySelectorAll('.palimtex-comment-highlight')]
+              .filter((el) => el.checkVisibility())
+              .map((el) => el.textContent)
+              .join('|');
+          for (const [on, expected] of [
+            [['slowest station to'], 'slowest station to'],
+            [['tation to the'], 'tation to the'],
+            [['quickest', 'one task'], 'one task|quickest'],
+            [[], ''],
+          ]) {
+            comments(...on);
+            await until(() => marks() === expected, `marked "${marks()}", not "${expected}"`);
+            // Looked through again shortly after the page has changed.
+            await wait(200);
+            const { all, now } = marked(doc);
+            check([...all, now].join('').replaceAll('station', '') === '', `found ${all}, ${now}`);
+            check(now === 'station' && findBox().says === '1 of 2', findBox().says);
+            check(on.length !== 1 || isInMark(), 'found beside the mark');
+          }
+          comments('slowest station to');
+          await wait(200);
+          await press('g', { mod: true });
+          await until(() => findBox().says === '2 of 2', 'not at the other one');
+          check(!isInMark(), 'the wrong one is shown');
+          await escape();
+        },
+      );
+
+      scenario(
+        '⌘F v43: a comment’s mark, a ring, whose words a change has and what is found are each seen',
+        async () => {
+          const from = ALGORITHM.indexOf('one week');
+          const [base] = invented.views[DOC].load[0].revisions;
+          const suggested = {
+            ...base,
+            sourceOps: [
+              {
+                ...base.sourceOps[0],
+                ...{ from, to: from + 8, expectedOriginal: 'one week', replacement: 'two weeks' },
+              },
+            ],
+            writtenBy: {
+              writers: [{ kind: 'agent', name: 'helper' }],
+              edits: [{ struck: [{ by: 0, length: 8 }], put: [{ by: 0, length: 9 }] }],
+            },
+          };
+          await showsText(TABLE, {
+            comments: [
+              commentOn(TABLE, 'in one week, and', 'C051'),
+              commentOn(TABLE, '\\hline', 'C052'),
+            ],
+            revisions: [suggested],
+          });
+          const styled = (el) => doc.getComputedStyle(el);
+          const isSeen = (color) => !/^(transparent|rgba\(.*, 0\))$/.test(color);
+          await clickInPaper('Up ');
+          await press('f', { mod: true });
+          await pressKey('a', { mod: true });
+          await typeWords('two weeks');
+          await until(() => findBox().says === '1 of 1', 'the new words are not found');
+          const at = nowFound();
+          const words = at.closest('.ptx-by-agent') ?? at.querySelector('.ptx-by-agent');
+          check(words, 'the words do not say whose they are');
+          const usual = styled(doc.document.querySelector('.ProseMirror')).color;
+          check(styled(words).color !== usual, 'the agent’s words have no colour of their own');
+          const mark =
+            at.closest('.palimtex-comment-highlight') ??
+            at.querySelector('.palimtex-comment-highlight');
+          check(mark?.dataset.commentId === 'C051', 'the comment has no mark on them');
+          const line = styled(mark);
+          check(
+            line.borderBottomStyle === 'solid' && isSeen(line.borderBottomColor),
+            `its line: ${line.borderBottomStyle} ${line.borderBottomColor}`,
+          );
+          await pressKey('a', { mod: true });
+          await typeWords('Paint');
+          await until(() => findBox().says === '1 of 1', 'not found in the table');
+          const ring = nowFound().closest('.palimtex-part-commented');
+          check(ring?.dataset.commentId === 'C052', 'no ring for the comment on its LaTeX');
+          check(
+            styled(ring).outlineStyle === 'solid' && isSeen(styled(ring).outlineColor),
+            `the ring: ${styled(ring).outline}`,
+          );
+          await escape();
+          hostTells('webview.post', { id: viewId(DOC), message: invented.views[DOC].load[0] });
+        },
+      );
+
       finish();
     </script>
   </body>

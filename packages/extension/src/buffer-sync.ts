@@ -73,6 +73,11 @@ export class EditorBufferRegistry {
     this.flush();
   }
 
+  /** Whether it is noted here as not saved. */
+  isDirty(relOrAbsPath: string): boolean {
+    return this.buffers.get(this.normalizeRel(relOrAbsPath))?.isDirty === true;
+  }
+
   remove(relOrAbsPath: string): void {
     const rel = this.normalizeRel(relOrAbsPath);
     if (this.buffers.delete(rel)) {

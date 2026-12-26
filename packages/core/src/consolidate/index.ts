@@ -26,6 +26,7 @@ import {
   findNestedPalimtexDirs,
   initProject,
   isPalimtexRootDir,
+  noteOffByMerge,
   readProjectConfig,
 } from '../project/index.js';
 import { MERGED_FOLDERS_DIR } from '../project/layout.js';
@@ -333,6 +334,7 @@ function mergeOne(
   const sessions: SessionRecord[] = [];
 
   let settings: string[] = [];
+  let takeBackNote = () => {};
   /** The numbers and places given, once they are worked out. */
   const drafted: { ctx?: RemapContext } = {};
   let importedEvents = 0;
@@ -353,6 +355,7 @@ function mergeOne(
     if (canonicalJson(merged.config) !== canonicalJson(outerConfig)) {
       writeFileAtomicSync(configFile, `${JSON.stringify(merged.config, null, 2)}\n`);
     }
+    if (merged.turnedOffUnasked) takeBackNote = noteOffByMerge(outerRoot);
     step('settings');
     const draftInput = {
       earlier,
@@ -421,6 +424,7 @@ function mergeOne(
       else if (fs.readFileSync(configFile, 'utf8') !== configBefore) {
         writeFileAtomicSync(configFile, configBefore);
       }
+      takeBackNote();
       throw error;
     }
     stopped = error;

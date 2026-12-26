@@ -5608,3 +5608,67 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     expect(readEvents(dir).events).toHaveLength(events);
   });
 });
+
+describe('KF-D135, KF-D136 "a comment made beside unsaved text is stored on the wrong words" (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  const FINDINGS = 'src/sections/findings.tex';
+
+  it('v20: an agent looks while something is not saved: a comment and a suggestion on a phrase the file has once already stay on the new one', () => {
+    const PHRASE = 'the slowest station';
+    for (const typed of [
+      (text: string) => `${text}\nLater ${PHRASE} was rebuilt.\n`,
+      (text: string) => `${text}\n${text}`,
+    ]) {
+      const dir = project({ init: true });
+      const file = path.join(dir, FINDINGS);
+      const saved = fs.readFileSync(file, 'utf8');
+      const shown = typed(saved);
+      const from = shown.lastIndexOf(PHRASE);
+      expect(saved.indexOf(PHRASE)).toBeGreaterThan(-1);
+      const to = from + PHRASE.length;
+      // As the extension does for what is typed and not saved, with the note editors keep of it.
+      const note = path.join(dir, 'palimtex', 'state', 'editor-buffers.json');
+      const buffers = { [FINDINGS]: { isDirty: true, sha256: '', updatedAt: '' } };
+      fs.writeFileSync(note, JSON.stringify({ buffers }));
+      const unsavedTexts = { [FINDINGS]: shown };
+      const { commentId } = createComment(dir, person, {
+        body: 'Which one?',
+        anchor: { relPath: FINDINGS, from, to },
+        unsavedTexts,
+      });
+      const op = makeOp(shown, FINDINGS, from, to, 'station nine', 'replace');
+      const { revisionId } = proposeRevisions(dir, person, {
+        revisions: [{ sourceOps: [op], explanation: 'Name it' }],
+        unsavedTexts,
+      }).revisions[0]!;
+
+      const events = readEvents(dir).events.length;
+      data(cli(dir, 'status'));
+      const { revisions } = data<{ revisions: { revisionId: string; status: string }[] }>(
+        cli(dir, 'revisions', 'list'),
+      );
+      expect(revisions).toMatchObject([{ revisionId, status: 'pending' }]);
+      const accept = ['revisions', 'accept', revisionId, '--human-confirm', '--author', 'author'];
+      const refused = cli(dir, ...accept);
+      expect(refused.json.error).toMatchObject({
+        code: 'BLOCKED_UNSAVED_BUFFER',
+        message: expect.stringMatching(/not saved yet.*Nothing was changed/) as string,
+      });
+      expect(fs.readFileSync(file, 'utf8')).toBe(saved);
+      expect(readEvents(dir).events).toHaveLength(events);
+
+      // Saved: the next look has them on the new words, and accepting changes those.
+      fs.writeFileSync(file, shown);
+      fs.rmSync(note);
+      data(cli(dir, 'status'));
+      const { location } = data<{ location: { source: { from: number; quote: string } } }>(
+        cli(dir, 'comments', 'get', commentId),
+      );
+      expect(location.source).toMatchObject({ from, quote: PHRASE });
+      data(cli(dir, ...accept));
+      expect(fs.readFileSync(file, 'utf8')).toBe(
+        `${shown.slice(0, from)}station nine${shown.slice(to)}`,
+      );
+    }
+  });
+});

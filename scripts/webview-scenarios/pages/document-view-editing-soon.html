@@ -1,0 +1,194 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        both,
+        box,
+        editor,
+        host,
+        isFile,
+        isShown,
+        open,
+        others,
+        pause,
+        popover,
+        press,
+        saveComment,
+        save as saveFile,
+        select,
+        settled,
+        shownText,
+        type,
+        visible,
+        write,
+      } from './editing-host.js';
+
+      // A comment or a to-do on words selected right after typing in Editing, before the host has
+      // answered and before anything is saved (KF D135, D137). Real keys. Invented content.
+      await wait(300);
+      const PAPER = [
+        'The slow kettle boiled over at noon.',
+        '',
+        'The timer was red, the timer was old, and the timer stayed cold.',
+        '',
+        'Nobody wrote the time down.',
+        '',
+      ].join('\n');
+      const second = (text) => text.indexOf('timer', text.indexOf('timer') + 1);
+      const selectSecond = async () => {
+        await select('timer was old');
+        for (let i = 0; i < ' was old'.length; i++)
+          getSelection().modify('extend', 'backward', 'character');
+        await wait(100);
+        check(getSelection().toString() === 'timer', `selected ${getSelection()}`);
+        check(isShown(), 'no comment box');
+      };
+
+      both(
+        'KF-D135 v22: a comment and a to-do made right after typing, before the host has answered, are on the words selected',
+        async () => {
+          for (const isTodo of [false, true]) {
+            await open(PAPER);
+            host.delay = 500;
+            await select('The ', { after: true });
+            await type('so ');
+            await selectSecond();
+            if (isTodo) popover().querySelector('.palimtex-todo-switch').click();
+            write('Which one?');
+            check(host.text === PAPER, 'the host has answered already');
+            host.delay = 5;
+            const made = await saveComment();
+            check(
+              made.words === 'timer' && made.from === second(made.text),
+              `on ${visible(made.words)} at ${made.from} of ${visible(made.text)}`,
+            );
+            check(made.isTodo === isTodo, 'to-do or not');
+            await isFile(PAPER.replace('The slow', 'The so slow'), 'typed');
+          }
+        },
+      );
+
+      both(
+        'KF-D137 v24: with a comment being written, typing not answered yet and a change from outside: all of it stays',
+        async () => {
+          await open(PAPER);
+          host.delay = 300;
+          await select('slow', { after: true });
+          await type(' too');
+          await selectSecond();
+          write('Which one?');
+          await others((text) => `A line of theirs.\n\n${text}`);
+          await pause(500);
+          check(isShown() && box().value === 'Which one?', `the box has ${visible(box().value)}`);
+          const typed = `A line of theirs.\n\n${PAPER.replace('slow', 'slow too')}`;
+          await isFile(typed, 'both changes');
+          const made = await saveComment();
+          check(
+            made.words === 'timer' && made.from === second(made.text),
+            `on ${visible(made.words)} at ${made.from}`,
+          );
+          await select('time down', { after: true });
+          await type(', ever');
+          await press('z');
+          await press('y');
+          await isFile(typed.replace('time down', 'time down, ever'), 'typed on');
+          const words = shownText().split('A line of theirs.').length - 1;
+          check(words === 1, `their line is there ${words} times`);
+        },
+      );
+
+      both(
+        'KF-D135 v23: the box opened on words selected right after typing stays there when the host answers and the file is saved, empty as it is',
+        async () => {
+          await open(PAPER);
+          host.delay = 300;
+          await select('The ', { after: true });
+          await type('so ');
+          await selectSecond();
+          popover().querySelector('.palimtex-todo-switch').click();
+          box().focus();
+          for (const when of ['answered', 'saved']) {
+            await (when === 'answered' ? settled() : saveFile());
+            check(isShown(), `${when}: the box is gone`);
+            check(document.activeElement === box(), `${when}: the cursor left the box`);
+          }
+          write('Which one?');
+          const made = await saveComment();
+          check(
+            made.words === 'timer' && made.from === second(made.text) && made.isTodo,
+            `on ${visible(made.words)} at ${made.from}, a to-do: ${made.isTodo}`,
+          );
+          // Its words taken away by others: an empty box is about nothing then.
+          await select('stayed cold');
+          check(isShown(), 'no comment box');
+          await others((text) => text.replace(', and the timer stayed cold', ''));
+          await pause();
+          check(!isShown(), 'the box is still there without its words');
+        },
+      );
+
+      both(
+        'KF-D135 v24: words typed just now and selected before the host has answered: a comment is on them, alone or with older ones',
+        async () => {
+          for (const words of ['quite old', 'and quite', 'quite old kettle']) {
+            await open(PAPER);
+            host.delay = 500;
+            await select('slow', { after: true });
+            await type(' and quite old');
+            await select(words);
+            await wait(100);
+            check(isShown(), `${words}: no comment box`);
+            check(getSelection().toString() === words, `selected ${getSelection()}`);
+            write('Which one?');
+            check(host.text === PAPER, 'the host has answered already');
+            host.delay = 5;
+            const made = await saveComment();
+            check(made.words === words, `on ${visible(made.words)}, not ${visible(words)}`);
+            await isFile(PAPER.replace('slow', 'slow and quite old'), 'typed');
+          }
+        },
+      );
+
+      both(
+        'KF-D137 v26: from Editing to Suggesting before the host has answered, what was typed is there',
+        async () => {
+          await open(PAPER);
+          host.delay = 300;
+          await select('slow', { after: true });
+          await type(' too');
+          const modes = document.querySelector('[data-action="mode"]');
+          modes.value = 'suggesting';
+          modes.dispatchEvent(new Event('change', { bubbles: true }));
+          await settled();
+          await wait(100);
+          check(modes.value === 'suggesting', `the mode is ${modes.value}`);
+          const typed = PAPER.replace('slow', 'slow too');
+          await isFile(typed, 'typed in Editing');
+          check(shownText().startsWith('The slow too kettle'), visible(shownText()));
+          check(!editor().querySelector('.palimtex-rev-ins'), 'it is drawn as a suggestion');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -343,6 +343,31 @@
       );
 
       scenario(
+        'KF-D137 v23: a percent sign typed in an Edit box is the sign, and LaTeX’s in Raw LaTeX',
+        async () => {
+          button(revisionCard('REV-002'), 'Edit').click();
+          await wait(30);
+          const box = amendIn(revisionCard('REV-002'));
+          const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
+          rich.focus();
+          getSelection().selectAllChildren(rich.querySelector('p'));
+          getSelection().collapseToEnd();
+          await wait(60);
+          await typeKeys(' of 5%');
+          check(rich.textContent.endsWith('of 5%'), `it shows ${rich.textContent}`);
+          button(box, 'Raw LaTeX').click();
+          const raw = box.querySelector('textarea.ptx-doc-snippet-raw');
+          check(raw.value === 'a $t^2$ term of 5\\%', `in the rich box: ${raw.value}`);
+          raw.focus();
+          raw.setSelectionRange(raw.value.length, raw.value.length);
+          await typeKeys(' % note');
+          check(raw.value.endsWith(' % note'), `in Raw LaTeX: ${raw.value}`);
+          button(revisionCard('REV-002'), 'Close Edit').click();
+          await wait(30);
+        },
+      );
+
+      scenario(
         'D6 v8: an Edit box keeps its unsaved text and focus through a state update; Escape closes it, and so does the suggestion being settled',
         async () => {
           clearPosted();

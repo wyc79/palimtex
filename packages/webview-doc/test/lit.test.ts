@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
 import type { Node as PMNode } from 'prosemirror-model';
 import { describe, expect, it } from 'vitest';
-import { blankCommentsInText } from '@palimtex/core/browser';
+import type { Comment, Revision } from '@palimtex/core';
+import { blankCommentsInText, makeOp } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
+  buildSuggestionDecorations,
   litDecorations,
   projectLatexToDoc,
   resolveSelectionToSourceRange,
@@ -171,6 +173,107 @@ describe('KF-D127 v29: what is lit for any span of a paper', () => {
         expect(lights, `${name}: ${words}`).toEqual([[from, to]]);
       }),
       { numRuns: 6000 },
+    );
+  });
+});
+
+/** What is drawn on the page for something on a span, each with whose it is. */
+const marksOf = (paper: Paper, revisions: Revision[], comments: Comment[]) =>
+  buildSuggestionDecorations(
+    paper.proj.doc,
+    revisions,
+    'redline',
+    paper.proj,
+    paper.name,
+    comments,
+  ).decorationSet.find() as unknown as Array<{ from: number; to: number; inline: boolean }>;
+
+const spanArb = fc
+  .tuple(fc.nat(PAPERS.length - 1), fc.nat(), lengthArb)
+  .map(([which, start, length]) => {
+    const paper = PAPERS[which]!;
+    const from = start % paper.source.length;
+    return { paper, from, to: Math.min(paper.source.length, from + length) };
+  })
+  .filter(({ paper, from, to }) => paper.source.slice(from, to).trim() !== '');
+const isMath = ({ node }: DrawnBlock) => node.attrs.previewKind === 'math';
+
+describe('KF-D138 v10: an open comment, or a suggestion, on any span of a paper', () => {
+  it('a comment has a mark in every block that draws some of its words, and in no other', () => {
+    fc.assert(
+      fc.property(spanArb, ({ paper, from, to }) => {
+        const at = { relPath: paper.name, from, to };
+        const comment = {
+          commentId: 'C001',
+          anchor: {
+            anchorId: 'A1',
+            kind: 'source_range',
+            historical: at,
+            current: { ...at, status: 'valid', confidence: 1 },
+          },
+          body: 'Why?',
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+        } as unknown as Comment;
+        const marks = marksOf(paper, [], [comment]);
+        const drawing = new Set(paper.drawnBy.slice(from, to).filter((block) => block));
+        let some = false;
+        for (const block of paper.blocks) {
+          const marked = marks.some(
+            (m) => m.from < block.pos + block.node.nodeSize && m.to > block.pos,
+          );
+          // The view marks equations, and the cells of a table, itself.
+          const onCells = block.cells.some((cell) => cell.to > from && cell.from < to);
+          const byView = isMath(block) || onCells;
+          const touched = block.to > from && block.from < to;
+          some ||= marked || (byView && touched);
+          // A block of which nothing is drawn (a label on its own line) may have one too.
+          if (byView || (touched && !drawing.has(block))) continue;
+          expect(marked, `a ${block.node.type.name} for ${say(paper, from, to)}`).toBe(
+            drawing.has(block),
+          );
+        }
+        expect(some, `nothing is marked for ${say(paper, from, to)}`).toBe(true);
+      }),
+      { numRuns: 4000 },
+    );
+  });
+
+  it('words chosen in one run of words are marked exactly', () => {
+    fc.assert(
+      fc.property(fc.nat(RUNS.length - 1), fc.nat(), lengthArb, (which, start, length) => {
+        const { paper, ...run } = RUNS[which]!;
+        const from = run.start + (start % (run.end - run.start));
+        const to = Math.min(run.end, from + length);
+        const { proj, source, name } = paper;
+        const on = resolveSelectionToSourceRange(proj, source, name, from, to, proj.doc)!;
+        const at = { relPath: name, from: on.from, to: on.to };
+        const comment = {
+          commentId: 'C001',
+          anchor: { kind: 'source_range', historical: at, current: { ...at, status: 'valid' } },
+          body: 'Why?',
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+        } as unknown as Comment;
+        expect(marksOf(paper, [], [comment]).map((m) => [m.from, m.to])).toEqual([[from, to]]);
+      }),
+      { numRuns: 2000 },
+    );
+  });
+
+  it('a suggestion always has a mark, on its words or on the block it is in', () => {
+    fc.assert(
+      fc.property(spanArb, ({ paper, from, to }) => {
+        const op = makeOp(paper.source, paper.name, from, to, 'other words', 'replace');
+        const revision = {
+          revisionId: 'REV-001',
+          sourceOps: [op],
+          status: 'pending',
+          explanation: '',
+        } as unknown as Revision;
+        expect(marksOf(paper, [revision], []).length, say(paper, from, to)).toBeGreaterThan(0);
+      }),
+      { numRuns: 2000 },
     );
   });
 });

@@ -43,6 +43,7 @@ import {
   isProposedRevision,
   NotUtf8Error,
   type OtherEncoding,
+  getCheckpoint,
   joinInsertions,
   notUtf8Notice,
   offsetToLineCol,
@@ -65,6 +66,7 @@ import {
   scanRootCandidates,
   verifyProject,
   toPosix,
+  type UnsavedTexts,
   validateOp,
   withWriters,
 } from '@palimtex/core';
@@ -89,7 +91,12 @@ import {
   rootTexForFile,
   setDocumentPdfHistory,
 } from './root-documents.js';
-import { startDictation } from './review-prompts.js';
+import {
+  EDITED_MEANWHILE,
+  inPlainWords,
+  startDictation,
+  unsavedTextsOf,
+} from './review-prompts.js';
 import { syncArchiveSettings, tellAfterRender } from './archive-settings.js';
 import { putBackFromList } from './held-versions.js';
 import {
@@ -129,8 +136,9 @@ import {
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
-import { launchAgentForRequest } from './agent-launch.js';
+import { inApp, launchAgentForRequest } from './agent-launch.js';
 import {
+  type ShownWords,
   ViewTexts,
   reconcileExternalTextChange,
   sourceOpsToLineColEdits,
@@ -353,8 +361,27 @@ const isAboutLetters = (error: unknown): boolean =>
     String((error as { code?: unknown } | undefined)?.code),
   );
 
-/** Said when an edit comes too late: its words are other ones now. */
-const EDITED_MEANWHILE = 'The words this changes were edited meanwhile. Nothing was changed.';
+/** The desktop app's own command: open a text kept of one file (given a document that lists it). */
+const APP_KEPT_TEXT = 'palimtex.app.openKeptText';
+
+/** Said when a comment comes too late for the words it was made on; its own stay in the box. */
+const WORDS_CHANGED =
+  'The words you selected were changed meanwhile, so the comment is not saved. What you wrote is kept: select the words it is about, and save it again.';
+
+/** Said when an edit takes away what a suggestion changes. */
+const A_SUGGESTION_CHANGED =
+  'The words a suggestion changes were edited, so it does not fit the text any more. Review shows which one.';
+const SUGGESTIONS_CHANGED =
+  'The words some suggestions change were edited, so they do not fit the text any more. Review shows which ones.';
+
+/** A file as it is saved; undefined when there is none. */
+function savedText(file: string): string | undefined {
+  try {
+    return readPaperText(file);
+  } catch {
+    return undefined;
+  }
+}
 
 /** One open Document View. */
 interface DocumentViewEntry {
@@ -597,6 +624,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       }),
     );
     entry.images = await this.figureImageUris(entry, revisions);
+    entry.texts.showsAlso(Object.values(read.inputContents).map((input) => input.text));
 
     return {
       type: 'document.load',
@@ -723,6 +751,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     /** The edit being applied for the view, and those after it: one at a time, in order. */
     let applying: number | undefined;
     let editing: Promise<void> = Promise.resolve();
+    /** How many of them are not in the text yet: what is selected may be in what they make. */
+    let toApply = 0;
     const applyEdits = async (ops: SourceOp[], editId?: number): Promise<void> => {
       applying = editId;
       let isRefused = true;
@@ -758,28 +788,52 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     };
 
     /**
-     * What the view suggests, in the file as it is saved, which core reads: others may have
-     * changed it since the text the view has, and that text may not be saved. Undefined when the
-     * words it changes are not there.
+     * What the view suggests, on its file as it is now: others may have changed that since the text
+     * the view has. With what is typed there and not saved, core is given that text too (KF D136).
+     * Undefined when the words it changes are not there.
      */
-    const inSavedFile = (
+    const inFileNow = (
       revisions: ProposeRevisionItemInput[],
-    ): ProposeRevisionItemInput[] | undefined => {
-      let saved: string;
-      try {
-        saved = readPaperText(document.uri.fsPath);
-      } catch {
-        return revisions; // Not a file yet: core says what can be suggested in it.
-      }
+    ): { revisions: ProposeRevisionItemInput[]; unsavedTexts?: UnsavedTexts } | undefined => {
+      const live = document.isDirty ? document.getText() : savedText(document.uri.fsPath);
+      if (live === undefined) return { revisions }; // Not a file yet: core says what can be suggested in it.
       const placed: ProposeRevisionItemInput[] = [];
       for (const revision of revisions) {
         const { sourceOps = [] } = revision;
         const isHere = sourceOps.every((op) => op.relPath === relPath);
-        const ops = isHere ? record.texts.placed(sourceOps, saved) : sourceOps;
-        if (!ops || (isHere && ops.some((op) => !validateOp(saved, op).ok))) return undefined;
+        const ops = isHere ? record.texts.placed(sourceOps, live) : sourceOps;
+        if (!ops || (isHere && ops.some((op) => !validateOp(live, op).ok))) return undefined;
         placed.push({ ...revision, sourceOps: ops });
       }
-      return placed;
+      return {
+        revisions: placed,
+        ...(document.isDirty ? { unsavedTexts: { [relPath]: live } } : {}),
+      };
+    };
+
+    /**
+     * Words selected in the view, in their file as it is now: as an editor has it, with what is
+     * typed and not saved (given to core with them, KF D135), or, changed there, as it is saved.
+     * Undefined when they are in neither.
+     */
+    const wordsNow = (
+      words: ShownWords,
+    ): { anchor: ShownWords; text?: string; unsavedTexts?: UnsavedTexts } | undefined => {
+      const isHere = words.relPath === relPath;
+      const unsaved =
+        isHere && document.isDirty
+          ? document.getText()
+          : unsavedTextsOf(projectRoot)[words.relPath];
+      const typed = unsaved === undefined ? undefined : record.texts.wordsIn(words, unsaved);
+      if (typed) {
+        return { anchor: typed, text: unsaved!, unsavedTexts: { [words.relPath]: unsaved! } };
+      }
+      const saved = words.baseSha256
+        ? savedText(fromProjectRel(projectRoot, words.relPath))
+        : undefined;
+      if (saved === undefined) return { anchor: words }; // Core reads the file, or says it is gone.
+      const anchor = record.texts.wordsIn(words, saved);
+      return anchor && { anchor, text: saved };
     };
 
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
@@ -801,7 +855,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             void webviewPanel.webview.postMessage({
               type: 'external.conflict',
               relPath,
-              message: 'External or raw .tex edit overlapped pending suggestions.',
+              message:
+                conflictingRevisionIds.length === 1 ? A_SUGGESTION_CHANGED : SUGGESTIONS_CHANGED,
               conflictingRevisionIds,
             });
           }
@@ -855,30 +910,34 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
+            toApply += 1;
             const applied = editing.then(() => applyEdits(msg.ops, msg.editId));
-            editing = applied.catch(() => undefined);
+            editing = applied.catch(() => undefined).then(() => void (toApply -= 1));
             await applied;
             break;
           }
           case 'suggest.propose': {
-            const revisions = inSavedFile(msg.revisions);
-            if (!revisions) throw new Error(EDITED_MEANWHILE);
+            const now = inFileNow(msg.revisions);
+            if (!now) throw new Error(EDITED_MEANWHILE);
             proposeRevisions(projectRoot, actor, {
               batchName: msg.batchName,
               origin: 'manual_suggesting',
-              revisions,
+              ...now,
             });
             await this.requestUpdate(projectRoot);
             break;
           }
-          case 'suggest.supersede':
+          case 'suggest.supersede': {
+            const now = inFileNow(msg.revisions);
+            if (!now) throw new Error(EDITED_MEANWHILE);
             supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
               batchName: msg.batchName,
               origin: 'manual_suggesting',
-              revisions: msg.revisions,
+              ...now,
             });
             await this.requestUpdate(projectRoot);
             break;
+          }
           case 'suggest.sync': {
             // What this sync did, for its reply: Document View plans its next sync on it (D9).
             const reply: Extract<HostToWebviewMessage, { type: 'suggest.synced' }> = {
@@ -893,9 +952,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             try {
               for (const [i, item] of msg.ops.entries()) {
                 next = i;
-                const revisions = item.action === 'reject' ? [] : inSavedFile(item.revisions);
+                const now =
+                  item.action === 'reject' ? { revisions: [] } : inFileNow(item.revisions);
                 // The view sends it again once it has the text as it is now.
-                if (!revisions) {
+                if (!now) {
                   (reply.refused ??= []).push(i);
                   continue;
                 }
@@ -904,7 +964,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                     const proposed = proposeRevisions(projectRoot, actor, {
                       batchName: item.batchName,
                       origin: 'manual_suggesting',
-                      revisions,
+                      ...now,
                     });
                     reply.created.push(...madeOf(proposed));
                   } else if (item.action === 'supersede') {
@@ -920,7 +980,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                         {
                           batchName: item.batchName,
                           origin: 'manual_suggesting',
-                          revisions,
+                          ...now,
                         },
                         item.reason,
                       );
@@ -932,7 +992,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                       const proposed = proposeRevisions(projectRoot, actor, {
                         batchName: item.batchName,
                         origin: 'manual_suggesting',
-                        revisions,
+                        ...now,
                       });
                       reply.created.push(...madeOf(proposed));
                     }
@@ -970,6 +1030,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'comment.create': {
+            if (toApply > 0) await editing;
             const saved = (error?: string): void =>
               void webviewPanel.webview.postMessage({
                 type: 'comment.saved',
@@ -982,10 +1043,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               break;
             }
             try {
+              const now = wordsNow(msg);
+              if (!now) throw new Error(WORDS_CHANGED);
               createComment(projectRoot, actor, {
                 body: msg.body,
                 ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
-                anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
+                anchor: now.anchor,
+                unsavedTexts: now.unsavedTexts,
               });
             } catch (error) {
               saved(errorMessage(error));
@@ -999,16 +1063,14 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           }
           case 'agent.ask': {
             await editing; // the text the words were selected in
-            const here = msg.relPath === relPath;
+            const now = wordsNow({ ...msg, to: msg.from + msg.quote.length });
             await askAgentAbout(projectRoot, {
               words: msg.words,
               quote: msg.quote,
               suggested: msg.suggested,
-              place: {
-                relPath: msg.relPath,
-                from: msg.from,
-                ...(here ? { text: document.getText() } : {}),
-              },
+              ...(now
+                ? { place: { relPath: msg.relPath, from: now.anchor.from, text: now.text } }
+                : {}),
               question: msg.question,
             });
             break;
@@ -1048,6 +1110,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               sourceOps: msg.sourceOps,
               explanation: msg.explanation,
               reason: msg.reason,
+              unsavedTexts: unsavedTextsOf(projectRoot),
             });
             await this.requestUpdate(projectRoot);
             break;
@@ -1149,6 +1212,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               label: msg.label,
               width: msg.width,
               placement: msg.placement,
+              unsavedTexts: unsavedTextsOf(projectRoot),
             });
             await syncDocument();
             await this.requestUpdate(projectRoot);
@@ -1170,6 +1234,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               label: msg.label,
               width: msg.width,
               placement: msg.placement,
+              unsavedTexts: unsavedTextsOf(projectRoot),
             });
             await syncDocument();
             await this.requestUpdate(projectRoot);
@@ -1190,6 +1255,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 batchName: `Update figure in ${msg.relPath}`,
                 origin: 'manual_suggesting',
                 revisions: [{ sourceOps: [op], explanation: 'Update figure card properties' }],
+                unsavedTexts: unsavedTextsOf(projectRoot),
               });
               await this.requestUpdate(projectRoot);
             }
@@ -1234,7 +1300,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(err)}`);
+        void vscode.window.showErrorMessage(`PalimTeX: ${inPlainWords(err)}`);
       }
     };
 
@@ -1387,18 +1453,6 @@ function correctionsFor(state: ProjectedState): {
       [...words].map(([id, ops]) => [id, Object.fromEntries(ops)] as const),
     ),
   };
-}
-
-/** The text of the project's files open with unsaved changes, by project-relative path. */
-function unsavedTextsOf(projectRoot: string): Record<string, string> {
-  return Object.fromEntries(
-    vscode.workspace.textDocuments
-      .filter((document) => document.uri.scheme === 'file' && document.isDirty)
-      .map((document) => [
-        toPosix(path.relative(projectRoot, document.uri.fsPath)),
-        document.getText(),
-      ]),
-  );
 }
 
 /**
@@ -1846,10 +1900,16 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     versionScheduler,
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
+      if (e.document.uri.scheme !== 'file') return;
       const root = resolveProjectRootForUri(e.document.uri);
-      if (!hasProjectConfig(root)) return;
-      resolveBufferRegistry(root).markDirty(e.document.uri.fsPath, e.document.getText());
+      const { fsPath } = e.document.uri;
+      const registry = resolveBufferRegistry(root);
+      if (e.document.isDirty) {
+        if (hasProjectConfig(root)) registry.markDirty(fsPath, e.document.getText());
+      } else if (registry.isDirty(fsPath)) {
+        // Changed back, not saved: what waits for a save (`filesNotSaved`) waits no longer.
+        registry.markClean(fsPath, e.document.getText());
+      }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;
@@ -2199,7 +2259,14 @@ export function activate(context: vscode.ExtensionContext): void {
           void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
           return;
         }
-        if (chosen) await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
+        if (!chosen) return;
+        // Chosen from the list in the app, a text kept of one file opens as text.
+        if (inApp() && !against && getCheckpoint(targetRoot, chosen.against)?.keptFile) {
+          const document = vscode.Uri.file(path.join(chosen.compileRoot, chosen.rootTex));
+          await vscode.commands.executeCommand(APP_KEPT_TEXT, document, chosen.against);
+          return;
+        }
+        await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
       },
     ),
     // A venue-ready copy of one document: the document of `target` (a file of it; the project

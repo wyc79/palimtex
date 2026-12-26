@@ -424,7 +424,7 @@ describe("an agent's decision when the paper's settings cannot be read as they s
       const refused = cli(dir, ...command, ...AS_AGENT);
       expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_UNKNOWN');
       expect(refused.json.error?.message).toContain(
-        'To let agents decide again, a person opens palimtex/config.json and writes "review": { "delegatedDecisions": "allowed" } there.',
+        'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.',
       );
     }
     expect(paperFiles(dir)).toEqual(now);

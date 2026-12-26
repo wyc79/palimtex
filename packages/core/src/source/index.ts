@@ -24,6 +24,7 @@ export {
   invertOp,
   locateTextAnchor,
   makeOp,
+  mapThroughOps,
   offsetToLineCol,
   isOnSameWords,
   rangesOverlap,

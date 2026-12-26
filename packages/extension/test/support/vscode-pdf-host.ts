@@ -142,6 +142,7 @@ export function resetVscodeState(): void {
   vscodeState.terminals.length = 0;
   vscodeState.clipboard.length = 0;
   vscodeState.extensions.clear();
+  (vscodeModule.workspace.textDocuments as unknown[]).length = 0;
 }
 
 export const dictationModule = {
