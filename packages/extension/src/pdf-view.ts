@@ -128,7 +128,13 @@ import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
-import { askForName, mustAskForName } from './author-name.js';
+import {
+  askForName,
+  mustAskForName,
+  nameTaken,
+  offerAnotherName,
+  whyNotWritten,
+} from './author-name.js';
 import { asShown } from './shown.js';
 
 export interface PdfViewHostCallbacks {
@@ -2172,7 +2178,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                 },
               });
             } catch (error) {
-              this.commentSaved(entry, msg.requestId, errorMessage(error));
+              this.commentSaved(entry, msg.requestId, whyNotWritten(error));
               throw error;
             }
             this.commentRecorded(entry, msg.requestId);
@@ -2320,9 +2326,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          asShown(entry.projectRoot, `PalimTeX PDF View: ${errorMessage(err)}`),
-        );
+        const why = asShown(entry.projectRoot, `PalimTeX PDF View: ${whyNotWritten(err)}`);
+        // The comment box stays open with its words.
+        if (nameTaken(err) && msg.type !== 'pdf.createComment') {
+          void offerAnotherName(entry.projectRoot, why, () => this.handleMessage(entry, msg));
+        } else void vscode.window.showErrorMessage(why);
       }
     }
   }
@@ -2361,7 +2369,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       );
     } catch (err) {
       void vscode.window.showErrorMessage(
-        asShown(entry.projectRoot, `PalimTeX PDF View: ${errorMessage(err)}`),
+        asShown(entry.projectRoot, `PalimTeX PDF View: ${whyNotWritten(err)}`),
       );
     } finally {
       await this.postVersionState(entry);

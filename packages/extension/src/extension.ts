@@ -139,8 +139,11 @@ import {
   askForName,
   authorIn,
   mustAskForName,
+  nameTaken,
+  offerAnotherName,
   takeOverAuthorName,
   tellOfSameName,
+  whyNotWritten,
 } from './author-name.js';
 import { asShown } from './shown.js';
 
@@ -933,10 +936,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                     }
                   }
                 } catch (error) {
-                  if (!isAboutLetters(error)) throw error;
+                  const taken = nameTaken(error);
+                  if (!taken && !isAboutLetters(error)) throw error;
                   // The rest is stored; the view has the reason, and its words stay on the page.
                   (reply.refused ??= []).push(i);
-                  reply.why = errorMessage(error);
+                  reply.why = taken
+                    ? `The last change is not stored yet: ${taken} What you typed is on this page, and is stored by itself once you have.`
+                    : errorMessage(error);
                 }
               }
             } catch (error) {
@@ -946,7 +952,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               palimtexOutputChannel().appendLine(`Not stored: ${errorMessage(error)}`);
             }
             // Once, not each time the view sends them again.
-            if (reply.why && reply.why !== record.toldWhy) {
+            // A taken name was just asked about.
+            if (reply.why && reply.why !== record.toldWhy && !mustAskForName(projectRoot)) {
               void vscode.window.showErrorMessage(`PalimTeX: ${reply.why}`);
             }
             record.toldWhy = reply.why;
@@ -975,7 +982,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
               });
             } catch (error) {
-              saved(errorMessage(error));
+              saved(whyNotWritten(error));
               throw error;
             }
             // Recorded: its draft goes, also if the view closes before it hears back (KF D21).
@@ -1218,7 +1225,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(asShown(projectRoot, `PalimTeX: ${errorMessage(err)}`));
+        const why = asShown(projectRoot, `PalimTeX: ${whyNotWritten(err)}`);
+        // The comment box stays open with its words; what is typed is on the page (`suggest.sync`).
+        if (nameTaken(err) && msg.type !== 'comment.create') {
+          void offerAnotherName(projectRoot, why, () => handle(msg));
+        } else void vscode.window.showErrorMessage(why);
       }
     };
 

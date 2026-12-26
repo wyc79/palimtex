@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import {
   type EventActor,
+  NameError,
   chooseNameHere,
   describeNameProblem,
   displayName,
@@ -98,6 +99,33 @@ export async function askForName(projectRoot: string): Promise<void> {
     asking.set(projectRoot, question);
   }
   await question;
+}
+
+/** What to do about a name that is another computer's; undefined for any other failure. */
+export const nameTaken = (error: unknown): string | undefined =>
+  error instanceof NameError && error.problem
+    ? `“${error.problem.name}” is already used in this paper from another computer. Choose another name, such as “${error.problem.free}”, under Display name in PalimTeX Settings.`
+    : undefined;
+
+/** Why something was not recorded, for whoever asked for it in a view. */
+export const whyNotWritten = (error: unknown): string => {
+  const taken = nameTaken(error);
+  return taken ? `${taken} Nothing was written.` : errorMessage(error);
+};
+
+/**
+ * Says why words from a box that has closed were not written, with a way to choose another name:
+ * they are written once there is one. A box that stays open keeps them itself.
+ */
+export async function offerAnotherName(
+  projectRoot: string,
+  why: string,
+  write: () => Promise<void>,
+): Promise<void> {
+  while ((await vscode.window.showErrorMessage(why, CHOOSE)) === CHOOSE) {
+    await askForName(projectRoot);
+    if (!mustAskForName(projectRoot)) return write();
+  }
 }
 
 /** When both computers have the name already, as their entries met: work goes on meanwhile. */

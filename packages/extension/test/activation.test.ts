@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   acceptRevisions,
   addNativePdfNote,
+  chooseNameHere,
   checkUnsavedBuffers,
   createComment,
   initProject,
@@ -26,11 +28,13 @@ import {
   setSubmissionProfiles,
   sha256,
   type SubmissionReport,
+  setDisplayName,
   setProjectRoots,
   startSession,
   updateCheckpointSettings,
   resolveComment,
 } from '@palimtex/core';
+import type { SuggestSyncReply } from '@palimtex/webview-doc';
 import type { PdfOverlayPin } from '@palimtex/webview-pdf';
 
 const vscodeState = vi.hoisted(() => ({
@@ -64,6 +68,8 @@ const vscodeState = vi.hoisted(() => ({
   dictations: 0,
   /** Answers to input boxes, in order (none queued: Escape). */
   inputAnswers: [] as Array<string | undefined>,
+  warnings: [] as string[],
+  errorChoices: [] as string[],
   /** Each quick pick's items, and the labels to choose in order (none left: dismissed). */
   quickPicks: [] as Array<Array<{ label: string; description?: string }>>,
   quickPickChoices: [] as string[],
@@ -147,10 +153,13 @@ vi.mock('vscode', () => {
       vscodeState.infos.push(message);
       return vscodeState.prompts.shift();
     },
-    showWarningMessage: async () => undefined,
+    showWarningMessage: async (message: string) => {
+      vscodeState.warnings.push(message);
+      return undefined;
+    },
     showErrorMessage: async (message: string) => {
       vscodeState.errors.push(message);
-      return undefined;
+      return vscodeState.errorChoices.shift();
     },
     showInputBox: async () => vscodeState.inputAnswers.shift(),
     showQuickPick: async (items: Array<{ label: string; description?: string }>) => {
@@ -435,6 +444,8 @@ beforeEach(() => {
   vscodeState.outputLines.length = 0;
   vscodeState.dictations = 0;
   vscodeState.inputAnswers.length = 0;
+  vscodeState.warnings.length = 0;
+  vscodeState.errorChoices.length = 0;
   vscodeState.quickPicks.length = 0;
   vscodeState.quickPickChoices.length = 0;
 });
@@ -1608,6 +1619,107 @@ describe("Document View's suggestion syncs get their own reply (KF D9)", () => {
     expect(
       [...readCurrentState(root).revisions.values()].filter((rev) => rev.status === 'pending'),
     ).toEqual([]);
+  });
+});
+
+describe('a name that another computer has in the paper', () => {
+  const computer = process.env[MACHINE_DIR_ENV];
+  afterEach(() => {
+    process.env[MACHINE_DIR_ENV] = computer;
+  });
+  const TEXT =
+    '\\documentclass{article}\n\\begin{document}\nThe first layout cut the wait.\n\\end{document}\n';
+  const at = TEXT.indexOf('cut');
+  /** From here on it is another computer, whose person is called Ann too. */
+  const onAnotherComputer = () => {
+    process.env[MACHINE_DIR_ENV] = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-computer-'));
+    tempDirs.push(process.env[MACHINE_DIR_ENV]!);
+    setDisplayName('Ann');
+  };
+  const comment = (root: string, body: string) =>
+    createComment(
+      root,
+      { kind: 'human', name: 'Ann' },
+      { body, anchor: { relPath: 'main.tex', from: at, to: at + 3 } },
+    );
+  /** A paper in which another Ann has written a comment. */
+  function annsPaper(): string {
+    const root = makeWorkspace();
+    fs.writeFileSync(path.join(root, 'main.tex'), TEXT);
+    initProject(root, { rootTex: 'main.tex' });
+    vscodeState.workspaceRoot = root;
+    onAnotherComputer();
+    comment(root, 'At the desk.');
+    onAnotherComputer();
+    return root;
+  }
+
+  it('typed in Suggesting and no other name chosen: Document View says why, and stores it once there is one', async () => {
+    const root = annsPaper();
+    const views = await openViews(root, textDocument(path.join(root, 'main.tex')));
+    views.doc.posted.length = 0;
+    const type = (syncId: string) =>
+      views.doc.send({
+        type: 'suggest.sync',
+        syncId,
+        ops: [
+          {
+            action: 'propose',
+            batchName: 'Suggesting edit #1',
+            revisions: [
+              {
+                sourceOps: [makeOp(TEXT, 'main.tex', at, at, 'soon ', 'insert')],
+                explanation: 'Suggested insert in main.tex',
+              },
+            ],
+          },
+        ],
+      });
+    const replies = () =>
+      views.doc.posted.filter(
+        (msg) => msg.type === 'suggest.synced',
+      ) as unknown as Array<SuggestSyncReply>;
+    // Escape on the question.
+    vscodeState.inputAnswers.push(undefined);
+    await type('sync-1');
+    expect(replies()[0]).toMatchObject({ created: [], refused: [0] });
+    expect(replies()[0]).not.toHaveProperty('isFailed');
+    expect(replies()[0]!.why).toBe(
+      'The last change is not stored yet: “Ann” is already used in this paper from another computer. Choose another name, such as “Ann 2”, under Display name in PalimTeX Settings. What you typed is on this page, and is stored by itself once you have.',
+    );
+    expect(readCurrentState(root).revisions.size).toBe(0);
+    // Sent again as it is while nothing changes, and not asked about again.
+    await type('sync-2');
+    expect(replies()[1]!.why).toBe(replies()[0]!.why);
+    expect(vscodeState.errors).toEqual([]);
+    chooseNameHere(root, 'Ann 2');
+    await type('sync-3');
+    expect(replies()[2]!.created).toHaveLength(1);
+    expect(replies()[2]).not.toHaveProperty('why');
+  });
+
+  it('a box of Document View that closes as it is sent: its words are written once a name is chosen after all', async () => {
+    const root = annsPaper();
+    const views = await openViews(root, textDocument(path.join(root, 'main.tex')));
+    // Escape on the question; then the button of what is said about it, and a name.
+    vscodeState.inputAnswers.push(undefined, 'Ann 2');
+    vscodeState.errorChoices.push('Choose Another Name…');
+    await views.doc.send({
+      type: 'suggest.propose',
+      batchName: 'Equation in main.tex',
+      revisions: [
+        {
+          sourceOps: [makeOp(TEXT, 'main.tex', at, at + 3, 'shortened', 'replace')],
+          explanation: 'Equation',
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(readCurrentState(root).revisions.size).toBe(1));
+    expect(vscodeState.errors).toEqual([expect.stringContaining('Nothing was written.')]);
+    const state = readCurrentState(root);
+    expect([...state.batches.values()].map(({ provenance }) => provenance.author)).toEqual([
+      'Ann 2',
+    ]);
   });
 });
 

@@ -66,7 +66,7 @@ import type {
   SidebarPdfNoteMessage,
   SidebarWebviewToHostMessage,
 } from './sidebar/protocol.js';
-import { askForName, mustAskForName } from './author-name.js';
+import { askForName, mustAskForName, whyNotWritten } from './author-name.js';
 import { asShown } from './shown.js';
 
 export interface SidebarHostCallbacks {
@@ -966,7 +966,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
-      fail(errorMessage(err), root);
+      fail(whyNotWritten(err), root);
     }
   }
 
