@@ -54,12 +54,21 @@ export const propose = (inputs, batchName, by = PERSON, old = []) =>
 let saved = '';
 /** The texts Document View had: a suggestion says by its hash which one it was made on. */
 const texts = new Map();
-/** What a sync suggests, in the file as it is saved; undefined when its words are other ones. */
+/** The text an editor holds, typed and not saved; undefined while the file has all of it. */
+let unsaved;
+/**
+ * What a sync suggests, in the file as it is saved, or, where that does not have its words or they
+ * do not lead back, in the text not saved yet; undefined when its words are other ones.
+ */
 const placed = (revisions) => {
   const inFile = revisions.map((rev) => {
-    const made = texts.get(rev.sourceOps[0].baseSha256) ?? saved;
-    const sourceOps = opsAfter(rev.sourceOps, made, saved);
-    return sourceOps?.every((op) => validateOp(saved, op).ok) && { ...rev, sourceOps };
+    const now = unsaved ?? saved;
+    const made = texts.get(rev.sourceOps[0].baseSha256) ?? now;
+    const sourceOps = opsAfter(rev.sourceOps, made, now);
+    if (!sourceOps?.every((op) => validateOp(now, op).ok)) return undefined;
+    const inSaved = opsAfter(sourceOps, now, saved);
+    const leadsBack = inSaved?.every((op, i) => rebaseOp(now, op).op?.from === sourceOps[i].from);
+    return { ...rev, sourceOps: leadsBack ? inSaved : sourceOps };
   });
   return inFile.every(Boolean) ? inFile : undefined;
 };
@@ -115,7 +124,7 @@ let shown = { relPath: '', text: '' };
 const loadMessage = () => ({
   type: 'document.load',
   ...shown,
-  baseSha256: 'x',
+  baseSha256: sha256Pure(shown.text),
   mode: 'suggesting',
   viewMode: 'redline',
   outline: [],
@@ -136,12 +145,23 @@ export const changeSaved = (change) => {
   saved = change(saved);
   move((op) => rebaseOp(saved, op).op);
 };
-/** Document View is told the text as it is saved. */
-export const reload = async () => {
+/** Document View is told the text as it is saved: what was typed and not saved with `typed` is. */
+export const reload = async (typed) => {
+  saved = typed ?? saved;
+  unsaved = undefined;
   shown = { ...shown, text: saved };
   texts.set(sha256Pure(saved), saved);
   deliver(loadMessage());
   await wait(200);
+};
+/** The text is changed in an editor and not saved: Document View is told, the file stays as it is. */
+export const typedElsewhere = async (change) => {
+  unsaved = change(shown.text);
+  shown = { ...shown, text: unsaved };
+  texts.set(sha256Pure(unsaved), unsaved);
+  deliver(loadMessage());
+  await wait(200);
+  return { text: unsaved };
 };
 export const changeText = async (change) => {
   changeSaved(change);
@@ -238,14 +258,15 @@ export const recordSent = () => {
 
 export const editor = () => document.querySelector('.ProseMirror');
 /** A fresh document (the earlier scenarios' suggestions rejected, as a person would). */
-export const loadDoc = async (relPath, text, revisions = []) => {
+export const loadDoc = async (relPath, text, revisions = [], more = {}) => {
   for (const rev of store.values()) if (isActive(rev)) rev.status = 'rejected';
   for (const rev of revisions) store.set(rev.revisionId, rev);
   recordSent();
   clearPosted();
   window.__hostInbox.length = 0;
-  shown = { relPath, text };
+  shown = { relPath, text, ...more };
   saved = text;
+  unsaved = undefined;
   texts.set(sha256Pure(text), text);
   deliver(loadMessage());
   await wait(400);

@@ -90,6 +90,7 @@ export {
   readPaperText,
   type PaperText,
 } from './util/paper-text.js';
+export { comparableLetters } from './util/encoding.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
 export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
@@ -534,6 +535,7 @@ export {
   type CreateCommentInput,
   type ProposeRevisionItemInput,
   type ProposeRevisionsInput,
+  type UnsavedTexts,
   type ReanchorCommentInput,
   type Restores,
   type Revision,

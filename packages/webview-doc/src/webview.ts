@@ -56,6 +56,7 @@ import {
   parseDrafts,
   parseSourceAnchor,
   putDraft,
+  carrySourceAnchor,
   relocateSourceAnchor,
   sameSourceAnchor,
   settleSaving,
@@ -1511,35 +1512,66 @@ export function mountDocumentWebview(container: HTMLElement): void {
   function openDocDraft(anchor: SourceDraftAnchor): void {
     if (anchor.relPath !== currentRelPath || !viewReady) return;
     const mapped = resolveSourceRangeToPmRange(currentProj, anchor.from, anchor.to, view.state.doc);
-    if (!mapped || mapped.to <= mapped.from) return;
+    if (!mapped || (mapped.to <= mapped.from && anchor.from !== anchor.to)) return;
     reopening = anchor;
     try {
-      view.dispatch(
-        view.state.tr
-          .setSelection(TextSelection.create(view.state.doc, mapped.from, mapped.to))
-          .scrollIntoView(),
-      );
+      if (mapped.to <= mapped.from) selectWordAt(mapped.from);
+      else
+        view.dispatch(
+          view.state.tr
+            .setSelection(TextSelection.create(view.state.doc, mapped.from, mapped.to))
+            .scrollIntoView(),
+        );
     } finally {
       reopening = null;
     }
     if (docBoxShown()) popCommentBox.focus();
   }
 
+  /**
+   * This file's text is another now: what the box is about and this file's drafts go with their
+   * words, each with its own copy of them where the same words are there twice (KF D135).
+   */
+  function setSource(next: string): void {
+    if (next !== currentSource && (docDrafts.length > 0 || currentSelection)) {
+      const changes = textChanges(currentSource, next);
+      const carried = <A extends SourceDraftAnchor>(anchor: A): A =>
+        anchor.relPath === currentRelPath
+          ? { ...anchor, ...carrySourceAnchor(anchor, changes, next) }
+          : anchor;
+      const before = docDrafts;
+      docDrafts = docDrafts.map((draft) => {
+        const anchor = carried(draft.anchor);
+        const isSame =
+          sameSourceAnchor(anchor, draft.anchor) && anchor.exactText === draft.anchor.exactText;
+        return isSame ? draft : { ...draft, anchor };
+      });
+      docBoxAnchor &&= carried(docBoxAnchor);
+      currentSelection &&= carried(currentSelection);
+      if (docDrafts.some((draft, i) => draft !== before[i])) storeDocDrafts();
+    }
+    currentSource = next;
+  }
+
   /** The text (re)loaded: drafts follow their words; a box open before opens again. */
-  function placeDocDrafts(openBefore: SourceDraftAnchor | null): void {
+  function placeDocDrafts(openBefore: SourceDraftAnchor | null, areInPlace = false): void {
     let reopen = openBefore ?? reopenDraft;
     reopenDraft = null;
     let moved = false;
     docDrafts = docDrafts.map((draft) => {
-      if (draft.anchor.relPath !== currentRelPath) return draft;
-      const anchor = relocateSourceAnchor(draft.anchor, currentSource);
-      if (!anchor || anchor === draft.anchor) return draft;
+      if (areInPlace || draft.anchor.relPath !== currentRelPath) return draft;
+      // Its words are gone: it is about none, not about those that stand there now.
+      const { from, to } = draft.anchor;
+      const gone = from === to ? draft.anchor : { ...draft.anchor, to: from };
+      const anchor = relocateSourceAnchor(draft.anchor, currentSource) ?? gone;
+      if (anchor === draft.anchor) return draft;
       moved = true;
       if (reopen && sameSourceAnchor(reopen, draft.anchor)) reopen = anchor;
       return { ...draft, anchor };
     });
     if (moved) storeDocDrafts();
-    if (reopen && findDraft(docDrafts, reopen, sameSourceAnchor)) openDocDraft(reopen);
+    if (reopen && reopen.to > reopen.from && findDraft(docDrafts, reopen, sameSourceAnchor))
+      openDocDraft(reopen);
   }
 
   /** A closed draft's mark in the text: a click opens its box again. */
@@ -1549,7 +1581,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
     pin.className = 'palimtex-draft-pin';
     pin.contentEditable = 'false';
     pin.textContent = '✎ Draft';
-    pin.title = `Unsent comment (click to go on): ${draftPreview(draft.body)}`;
+    pin.title =
+      draft.anchor.from === draft.anchor.to
+        ? `Unsent comment, whose words are gone (click to go on with it here): ${draftPreview(draft.body)}`
+        : `Unsent comment (click to go on): ${draftPreview(draft.body)}`;
     pin.addEventListener('mousedown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1571,9 +1606,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
         continue;
       }
       const mapped = resolveSourceRangeToPmRange(currentProj, from, to, doc);
-      if (!mapped || mapped.to <= mapped.from) continue;
+      const isGone = from === to; // its words were taken out: the pin is where they were
+      if (!mapped || (mapped.to <= mapped.from && !isGone)) continue;
       decorations.push(
-        Decoration.inline(mapped.from, mapped.to, { class: 'palimtex-draft-mark' }),
+        ...(isGone
+          ? []
+          : [Decoration.inline(mapped.from, mapped.to, { class: 'palimtex-draft-mark' })]),
         Decoration.widget(mapped.from, () => draftPinElement(draft), {
           side: -1,
           key: `draft-${from}-${to}-${draft.updatedAt}`,
@@ -1658,7 +1696,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     } catch (error) {
       // Not to be left on the page as if it were in the file.
       showErrorBanner(error);
-      currentSource = sentText ?? currentSource;
+      setSource(sentText ?? currentSource);
+      currentBaseSha256 = sha256Pure(currentSource);
       rebuildEditorView();
     }
   };
@@ -1666,7 +1705,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   /** Show the text as the edits sent leave it, before it is back from the host. */
   const drawSentText = (changes: readonly TextChange[]) => {
     if (sentText === null) return;
-    currentSource = sentText;
+    setSource(sentText);
     currentBaseSha256 = sha256Pure(currentSource);
     rebuildEditorView(endOfChanges(changes));
     view.dispatch(view.state.tr.scrollIntoView());
@@ -3180,6 +3219,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   });
 
+  /** The text the places of what is selected are in, for the host: this file's or a table's. */
+  const baseOf = (relPath: string): { baseSha256?: string } => {
+    if (relPath === currentRelPath) return { baseSha256: currentBaseSha256 };
+    const shown = Object.values(currentInputContents).find((input) => input.relPath === relPath);
+    return shown ? { baseSha256: sha256Pure(shown.text) } : {};
+  };
+
   // Popover actions
   popCommentBtn.addEventListener('click', () => {
     if (!currentSelection || savingComment) return;
@@ -3200,7 +3246,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
     sentDocSaves.add(requestId);
     storeDocDrafts();
     setCommentSaving({ requestId });
-    vscode?.postMessage({ ...action.message, requestId });
+    vscode?.postMessage({
+      ...action.message,
+      ...baseOf(currentSelection.relPath),
+      requestId,
+    });
   });
 
   popAskBtn.addEventListener('click', () => {
@@ -3210,6 +3260,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       type: 'agent.ask',
       relPath: currentSelection.relPath,
       from: currentSelection.from,
+      ...baseOf(currentSelection.relPath),
       quote: currentSelection.exactText,
       words: currentWords,
       ...(currentSuggested ? { suggested: true } : {}),
@@ -3227,11 +3278,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     lastContextPoint = { left: e.clientX, top: e.clientY };
   });
 
-  /** Select the word at a screen point (Add To-do on a spot rather than a selection). */
-  const selectWordAt = (point: { left: number; top: number }): boolean => {
-    const hit = view.posAtCoords(point);
-    if (!hit) return false;
-    const $pos = view.state.doc.resolve(hit.pos);
+  /** Select the word at a place (Add To-do on a spot rather than a selection). */
+  const selectWordAt = (pos: number): boolean => {
+    const $pos = view.state.doc.resolve(pos);
     const parent = $pos.parent;
     if (!parent.isTextblock) return false;
     // One character per inline leaf (math, cite) keeps offsets aligned with positions.
@@ -3252,7 +3301,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   /** Add To-do: the comment box on the selection (or the word right-clicked), switch on. */
   const composeTodo = (todoType?: string) => {
     const hasSelection = currentSelection !== null && popover.style.display !== 'none';
-    if (!hasSelection && !(lastContextPoint && selectWordAt(lastContextPoint))) return;
+    const spot = lastContextPoint && view.posAtCoords(lastContextPoint);
+    if (!hasSelection && !(spot && selectWordAt(spot.pos))) return;
     popTodo.set(true, todoType);
     if (todoType !== 'custom') requestAnimationFrame(() => popCommentBox.focus());
   };
@@ -3582,9 +3632,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
         if (!sameFile) editHistory = new EditHistory();
         else if (theirs.length > 0) editHistory = editHistory.follow(theirs);
         sentText = null;
+        const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
+        if (sameFile) setSource(msg.text);
         const openBefore =
           keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
-        const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         const wasSuggesting = currentMode === 'suggesting';
         currentRelPath = msg.relPath;
         currentSource = msg.text;
@@ -3635,7 +3686,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           drawSentText(typedAfter);
         }
         hidePopover();
-        placeDocDrafts(openBefore);
+        placeDocDrafts(openBefore, sameFile);
       } else if (msg.type === 'drafts.load') {
         // Drafts sent with saves the host has recorded go, also those this view kept in its
         // state from before a reload (KF D21).
@@ -3714,7 +3765,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'asset.picked') {
         figCustomPath.value = msg.assetOp.targetRelPath;
       } else if (msg.type === 'external.conflict') {
-        conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.join(', ')})`;
+        conflictBannerMsg.textContent = msg.message;
         conflictBanner.style.display = 'flex';
       } else if (msg.type === 'pdf.rendered') {
         renderPdfBtn.disabled = false;

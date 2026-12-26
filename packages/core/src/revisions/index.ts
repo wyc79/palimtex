@@ -9,6 +9,7 @@ import {
   createPdfAnchor,
   createPdfOnlyAnchor,
   createSourceAnchor,
+  createUnsavedAnchor,
   type Anchor,
   type AnchorHistoricalPdf,
 } from '../anchors/index.js';
@@ -72,6 +73,7 @@ import {
   type SourceOp,
   type SourceOpKind,
 } from '../source/ops.js';
+import { opsAfter } from '../source/edit-history.js';
 import { linePatch } from '../source/line-diff.js';
 import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
@@ -79,6 +81,7 @@ import { listed } from '../util/format.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
+import { filesNotSaved } from '../util/unsaved-buffers.js';
 import { assertLettersKept } from './letters.js';
 import type {
   AssetOp,
@@ -361,6 +364,8 @@ export interface CreateCommentInput {
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   historyMode?: 'single' | 'per-user';
+  /** As in `ProposeRevisionsInput`: the words of an anchor with a source range are in that text. */
+  unsavedTexts?: UnsavedTexts;
 }
 
 /** A to-do type as stored, or a ReviewError naming what is wrong with it. */
@@ -409,10 +414,13 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
     input.anchor.kind === 'pdf_region'
   ) {
     const absFile = resolveInsideRoot(root, input.anchor.relPath);
-    if (!fs.existsSync(absFile)) {
+    // Moved or deleted while an editor holds it: its text is there still.
+    preloadedText = fs.existsSync(absFile)
+      ? readPaperText(absFile)
+      : input.unsavedTexts?.[toPosix(input.anchor.relPath)];
+    if (preloadedText === undefined) {
       throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.anchor.relPath}`);
     }
-    preloadedText = readPaperText(absFile);
   }
 
   let createdComment: Comment | undefined;
@@ -465,18 +473,18 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       } else if (input.anchor.kind === 'document') {
         anchor = createDocumentAnchor(anchorId, input.anchor.relPath);
       } else {
-        anchor = createSourceAnchor(
-          anchorId,
-          input.anchor.relPath,
-          preloadedText!,
-          input.anchor.from,
-          input.anchor.to,
-          {
-            kind: input.anchor.kind ?? 'source_range',
-            sectionId: input.anchor.sectionId,
-            fileId: input.anchor.fileId,
-          },
-        );
+        const { relPath, from, to } = input.anchor;
+        const saved = preloadedText!;
+        const shown = input.unsavedTexts?.[toPosix(relPath)] ?? saved;
+        const how = {
+          kind: input.anchor.kind ?? 'source_range',
+          sectionId: input.anchor.sectionId,
+          fileId: input.anchor.fileId,
+        };
+        anchor =
+          shown === saved
+            ? createSourceAnchor(anchorId, relPath, saved, from, to, how)
+            : createUnsavedAnchor(anchorId, relPath, { shown, saved }, from, to, how);
       }
 
       createdComment = {
@@ -896,7 +904,14 @@ export interface ProposeRevisionsInput {
   sessionId?: string;
   instruction?: string;
   revisions: ProposeRevisionItemInput[];
+  unsavedTexts?: UnsavedTexts;
 }
+
+/**
+ * The text of files open in an editor with unsaved changes, by project-relative path: what a
+ * person selects or types over there is on that text, which the saved file does not have yet.
+ */
+export type UnsavedTexts = Readonly<Record<string, string>>;
 
 /**
  * A source op as an agent writes it in a proposal file. Required: `relPath`, `expectedOriginal`
@@ -1072,6 +1087,40 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
   }
 }
 
+/**
+ * Source ops as they are recorded, once they are known to fit (KF D136). Ops on a file with unsaved
+ * text are on that text: recorded in the saved file, which renders and the CLI read, when their
+ * words are there and lead back to these; else as they were made, right once the file is saved.
+ */
+function opsToRecord(root: string, ops: SourceOp[], unsavedTexts: UnsavedTexts = {}): SourceOp[] {
+  const recorded = new Map(ops.map((op) => [op, op]));
+  const onDisk = new Set(ops);
+  for (const relPath of new Set(ops.map((op) => op.relPath))) {
+    const shown = unsavedTexts[toPosix(relPath)];
+    if (shown === undefined) continue;
+    const abs = resolveInsideRoot(root, relPath);
+    const saved = fs.existsSync(abs) ? readPaperText(abs) : undefined;
+    const inFile = ops.filter((op) => op.relPath === relPath);
+    const fit = fitRevisionOps(inFile, () => shown);
+    const isInPlace = inFile.every((op) => validateOp(shown, op).ok);
+    const here = isInPlace ? inFile : 'ops' in fit ? fit.ops : undefined;
+    // Its words are other ones in the editor, or the editor has the file as it is saved.
+    if (!here || shown === saved) continue;
+    const inSaved = saved === undefined ? undefined : opsAfter(here, shown, saved);
+    const back = inSaved && fitRevisionOps(inSaved, () => shown);
+    const isBack = back && 'ops' in back && back.ops.every((op, i) => op.from === here[i]!.from);
+    inFile.forEach((op, i) => {
+      recorded.set(op, (isBack ? inSaved : here)[i]!);
+      if (!isBack) onDisk.delete(op);
+    });
+  }
+  validateSourceOpsAgainstDisk(
+    root,
+    [...onDisk].map((op) => recorded.get(op)!),
+  );
+  return ops.map((op) => recorded.get(op)!);
+}
+
 /** An op that creates its file (made against empty text). */
 function createsFile(op: SourceOp): boolean {
   return (
@@ -1229,6 +1278,7 @@ export interface RevisionDiskCheckOptions {
    * the file on disk. A suggestion that no longer fits it is marked conflicting; one whose text
    * only moved keeps its ops, which stay relative to the saved file that renders and acceptance
    * read, until the file is checked after saving. A text equal to the saved file is the file.
+   * Nothing on a file that an editor notes as unsaved (`filesNotSaved`) is judged without its text.
    */
   unsavedTexts?: Readonly<Record<string, string>>;
   /**
@@ -1270,6 +1320,11 @@ function planDiskCheck(
     const live = unsaved.get(toPosix(relPath));
     return live !== undefined && live !== savedText(relPath);
   };
+  // An editor holds another text of it, not given here: what is on it waits for the save. Looked
+  // for in the saved file, words typed since could be taken for the same ones elsewhere, for good.
+  let notSaved: ReadonlySet<string> | undefined;
+  const isUnknown = (relPath: string) =>
+    !unsaved.has(toPosix(relPath)) && (notSaved ??= filesNotSaved(absRoot)).has(toPosix(relPath));
   const drafts: EventDraft[] = [];
   const result = noDiskChanges();
   for (const rev of state.revisions.values()) {
@@ -1280,6 +1335,7 @@ function planDiskCheck(
     const wasConflicting = rev.status === 'conflicting';
     if (!isProposedRevision(rev) && !wasApplied && !wasConflicting) continue;
     if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosix(op.relPath)))) continue;
+    if (rev.sourceOps.some((op) => isUnknown(op.relPath))) continue;
     // Ops of a revision that builds on another active one are written against the text after
     // it, not the file on disk; they are checked once what they depend on is accepted (or is
     // already in the file).
@@ -1332,7 +1388,7 @@ function planDiskCheck(
   }
   const open = [...state.comments.values()].filter((comment) => {
     const { relPath } = comment.anchor.current;
-    if (!relPath || !isOpenComment(comment)) return false;
+    if (!relPath || !isOpenComment(comment) || isUnknown(relPath)) return false;
     return (!wanted || wanted.has(toPosix(relPath))) && !isUnsaved(relPath);
   });
   const followed = placeComments(absRoot, open, opts).flatMap((placed, i) =>
@@ -1479,7 +1535,7 @@ function buildProposedDrafts(
       }
     }
 
-    const sourceOps = (item.sourceOps ?? []).map(withoutMarkInOp);
+    const given = (item.sourceOps ?? []).map(withoutMarkInOp);
     const assetOps = item.assetOps ?? [];
     const retainedBuildIds = [...new Set(item.retainedBuildIds ?? [])];
     for (const buildId of retainedBuildIds) {
@@ -1487,7 +1543,7 @@ function buildProposedDrafts(
         throw new ReviewError('PDF_BUILD_NOT_FOUND', `Retained PDF build not found: ${buildId}`);
       }
     }
-    validateSourceOpsAgainstDisk(root, sourceOps);
+    const sourceOps = opsToRecord(root, given, input.unsavedTexts);
 
     const revisionId = nextId(state, 'revision');
     revisions.push({
@@ -2085,6 +2141,7 @@ export function amendPendingRevision(
     reason?: string;
     /** Whether `explanation` is a note in the person's own words; as it was when not given. */
     isNote?: boolean;
+    unsavedTexts?: UnsavedTexts;
   },
 ): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
   let result:
@@ -2115,6 +2172,7 @@ export function amendPendingRevision(
         agentName: oldBatch?.provenance.agentName,
         sessionId: oldBatch?.provenance.sessionId,
         instruction: oldBatch?.provenance.instruction,
+        unsavedTexts: input.unsavedTexts,
         revisions: [
           {
             commentIds: [...oldRev.commentIds],

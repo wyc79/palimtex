@@ -6,8 +6,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  type Comment,
+  acceptRevisions,
   anchorSpan,
   applyOps,
+  checkRevisionsAgainstDisk,
   createComment,
   keepFileText,
   keptTextName,
@@ -16,8 +19,10 @@ import {
   readCurrentState,
   readUnsentAgentItems,
   requestAgent,
+  sha256,
 } from '@palimtex/core';
 import type { TidiedState } from '../../extension/src/settings/protocol.js';
+import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
 import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
@@ -88,6 +93,13 @@ afterAll(() => {
   disposeExtension(context, extension, services);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+/** Words put in a file at a place, as an edit of its document. */
+function insertAt(uri: Uri, at: Position, words: string): WorkspaceEdit {
+  const edit = new WorkspaceEdit();
+  edit.insert(uri, at, words);
+  return edit;
+}
 
 /** What the window's host sets the agent up with. */
 const host = { ...services, savingByItself };
@@ -267,6 +279,7 @@ describe('the extension on the app layer', () => {
     const { id, uri, send } = await openView(name);
     let editId = 0;
     return {
+      id,
       uri,
       send,
       doc: await services.documents.open(uri),
@@ -1136,10 +1149,13 @@ describe('the extension on the app layer', () => {
     expect(doc.getText()).toBe(pulled);
     const unsaved = await edit(pulled, ['kettle', 'very old kettle']);
     const second = await sync(suggest(unsaved, 'green', 'yellow'), suggest(unsaved, 'very', 'not'));
-    expect(storedAs(second.created)).toEqual([['green', 'yellow']]);
-    expect(second).toMatchObject({ refused: [1] });
+    expect(second).not.toHaveProperty('refused');
     expect(errors()).toHaveLength(before);
-    await services.documents.revert(doc);
+    await services.documents.save(doc);
+    expect(storedAs(second.created)).toEqual([
+      ['green', 'yellow'],
+      ['very', 'not'],
+    ]);
   }, 60_000);
 
   it('KF-D133 v92: when nothing can be written beside the paper the view is told what is not stored', async () => {
@@ -1189,6 +1205,376 @@ describe('the extension on the app layer', () => {
     expect(revisions.has(undone!)).toBe(false);
     expect(revisions.get(deleted!)?.status).toBe('rejected');
   }, 60_000);
+
+  describe('on text typed and not saved (KF-D135, KF-D136)', () => {
+    afterEach(() => savingByItself.set({ on: false, minutes: 1 }));
+
+    const START = [
+      'The slow kettle boiled over at noon.',
+      '',
+      'The timer was red, and the lamp beside the timer stayed cold.',
+      '',
+      'Nobody wrote the time down.',
+      '',
+    ].join('\n');
+    const read = (name: string) => fs.readFileSync(path.join(folder, name), 'utf8');
+    const said = () => messages.length + dialogs.length;
+    const last = (text: string, words: string) => text.lastIndexOf(words);
+    let sent = 0;
+
+    /** A paper in Document View with something typed in Editing and not saved. */
+    async function typedIn(name: string, ...typed: [string, string][]) {
+      if (name.includes('elsewhere')) {
+        await (await editingView(`other-${name}`, START)).edit(START, ...typed.splice(0));
+      }
+      const view = await editingView(name, START);
+      const shown = typed.length > 0 ? await view.edit(START, ...typed) : START;
+      const posts = (type: string) =>
+        notes
+          .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === view.id)
+          .map((n) => n.params.message as { type: string } & Record<string, unknown>)
+          .filter((message) => message.type === type);
+      return {
+        ...view,
+        shown,
+        posts,
+        /** Words selected in what the view shows, and a comment on them saved in its box. */
+        async comment(from: number, words: string, more: object = {}) {
+          const requestId = `typed-${++sent}`;
+          const body = `About ${requestId}`;
+          view.send({
+            type: 'comment.create',
+            requestId,
+            relPath: name,
+            from,
+            to: from + words.length,
+            baseSha256: sha256(shown),
+            body,
+            ...more,
+          });
+          await vi.waitFor(
+            () => expect(posts('comment.saved').some((m) => m.requestId === requestId)).toBe(true),
+            10_000,
+          );
+          const stored = [...readCurrentState(folder).comments.values()];
+          return {
+            answer: posts('comment.saved').find((m) => m.requestId === requestId)!,
+            id: stored.find((comment) => comment.body === body)?.commentId,
+          };
+        },
+        /** The words a comment is on as the view is told, and as the review keeps them. */
+        async shownOn(id: string) {
+          const find = () =>
+            (posts('state.update').at(-1)?.comments as Comment[] | undefined)?.find(
+              (comment) => comment.commentId === id,
+            );
+          await vi.waitFor(() => expect(find()).toBeDefined(), 10_000);
+          const { from, to } = find()!.anchor.current;
+          return [from, view.doc.getText().slice(from, to)];
+        },
+        keptOn(id: string) {
+          const { from, to } = readCurrentState(folder).comments.get(id)!.anchor.current;
+          return [from, read(name).slice(from, to)];
+        },
+        suggest(from: number, words: string, now: string) {
+          const op = makeOp(shown, name, from, from + words.length, now, 'replace');
+          return { action: 'propose', revisions: [{ sourceOps: [op], explanation: 'Suggested' }] };
+        },
+        status: (id: string) => readCurrentState(folder).revisions.get(id)!.status,
+      };
+    }
+
+    /** What is typed where, and the words chosen; `elsewhere`: in another file of the paper. */
+    const PLACES: [where: string, typed: [string, string], words: string][] = [
+      ['elsewhere', ['The', 'Of all, the'], 'timer'],
+      ['before', ['slow', 'extraordinarily slow'], 'timer'],
+      ['copied', ['Nobody', 'The timer was red, and nobody'], 'timer'],
+      ['after', ['Nobody', 'Nobody at all'], 'timer'],
+      ['beside', ['cold', 'very cold'], 'cold'],
+      ['itself', ['cold', 'cold as a stone in winter'], 'as a stone'],
+    ];
+
+    it('KF-D135 v5: a comment and a to-do are on the words selected, saving by itself off and on', async () => {
+      for (const on of [false, true]) {
+        for (const [where, typed, words] of PLACES) {
+          const name = `${where}-${on ? 'on' : 'off'}.tex`;
+          const { doc, shown, comment, shownOn, keptOn } = await typedIn(name, typed);
+          savingByItself.set({ on, minutes: 1 });
+          const before = said();
+          const from = last(shown, words);
+          const ids: string[] = [];
+          for (const more of [{}, { todo: { type: 'verify' } }]) {
+            const { id, answer } = await comment(from, words, more);
+            expect([name, answer.error]).toEqual([name, undefined]);
+            expect([name, ...(await shownOn(id!))]).toEqual([name, from, words]);
+            ids.push(id!);
+          }
+          // The paper's file is as the person saved it: no comment writes in it.
+          if (!on) expect(read(name)).toBe(START);
+          checkRevisionsAgainstDisk(folder); // as an agent's look at the paper meanwhile
+          await services.documents.save(doc);
+          for (const id of ids) expect([name, ...keptOn(id)]).toEqual([name, from, words]);
+          expect(said()).toBe(before);
+          savingByItself.set({ on: false, minutes: 1 });
+        }
+      }
+    }, 120_000);
+
+    it('KF-D135 v6: made while another program changed the file too, nothing is asked and nothing written', async () => {
+      const name = 'both-changed.tex';
+      const { doc, shown, comment, shownOn } = await typedIn(name, [
+        'slow',
+        'extraordinarily slow',
+      ]);
+      const theirs = `% Theirs.\n${START}`;
+      fs.writeFileSync(path.join(folder, name), theirs);
+      const before = said();
+      const from = last(shown, 'timer');
+      const { id } = await comment(from, 'timer');
+      expect(await shownOn(id!)).toEqual([from, 'timer']);
+      expect([said(), read(name), doc.getText()]).toEqual([before, theirs, shown]);
+      await services.documents.revert(doc);
+    }, 60_000);
+
+    it('KF-D135 v7: selected before the last letters typed were in the text, it is still on its words', async () => {
+      const name = 'late.tex';
+      const { send, doc, shown, comment, shownOn } = await typedIn(name, ['slow', 'very slow']);
+      const op = makeOp(shown, name, 4, 4, 'other ', 'insert');
+      send({ type: 'edit.applyOps', ops: [op], editId: 2 });
+      const { id } = await comment(last(shown, 'timer'), 'timer');
+      expect(doc.getText()).toBe(applyOps(shown, [op]));
+      expect(await shownOn(id!)).toEqual([last(doc.getText(), 'timer'), 'timer']);
+      await services.documents.revert(doc);
+    }, 60_000);
+
+    it('KF-D135 v8: words that are other ones by then: said in words, no comment, and the box keeps its text', async () => {
+      const name = 'gone.tex';
+      const { doc, shown, comment, edit } = await typedIn(name);
+      await edit(shown, ['The timer was red', 'It was blue']);
+      await services.documents.save(doc);
+      const { id, answer } = await comment(shown.indexOf('timer was'), 'timer was');
+      expect(id).toBeUndefined();
+      const words =
+        'The words you selected were changed meanwhile, so the comment is not saved. What you wrote is kept: select the words it is about, and save it again.';
+      expect(answer.error).toBe(words);
+      expect(messages.at(-1)!.message).toBe(`PalimTeX: ${words}`);
+    }, 60_000);
+
+    it('KF-D135 v9: a comment on a table of another file, which was saved with other text since', async () => {
+      const table = (rows: string) => `\\begin{tabular}{ll}\n${rows}\\end{tabular}\n`;
+      const was = table('Timer & red \\\\\nLamp & cold \\\\\n');
+      const now = table('Kettle & slow and old \\\\\nTimer & red \\\\\nLamp & cold \\\\\n');
+      const file = path.join(folder, 'rows.tex');
+      fs.writeFileSync(file, was);
+      const { comment, edit, doc } = await typedIn('with-table.tex');
+      await edit(START, ['Nobody', '\\input{rows}\n\nNobody']);
+      const on = (id: string, text: string) => {
+        const { from, to } = readCurrentState(folder).comments.get(id)!.anchor.current;
+        return [from, text.slice(from, to)];
+      };
+      const at = { relPath: 'rows.tex', baseSha256: sha256(was) };
+      const cold = was.indexOf('cold');
+      const first = await comment(cold, 'cold', at);
+      expect(on(first.id!, was)).toEqual([cold, 'cold']);
+      // Saved in its own view: this one still shows the table as it was.
+      fs.writeFileSync(file, now);
+      const second = await comment(cold, 'cold', at);
+      expect(on(second.id!, now)).toEqual([now.indexOf('cold'), 'cold']);
+      // Typed there and not saved.
+      const rows = await services.documents.open(Uri.file(file));
+      await services.documents.reloadIfChanged(rows);
+      const typed = now.replace('Kettle', 'The kettle');
+      await services.documents.applyEdit(
+        insertAt(rows.uri, rows.positionAt(now.indexOf('K')), 'The '),
+      );
+      const third = await comment(cold, 'cold', at);
+      fs.writeFileSync(file, now);
+      expect(on(third.id!, now)).toEqual([now.indexOf('cold'), 'cold']);
+      expect(typed.length).toBe(rows.getText().length);
+      await services.documents.revert(rows);
+      await services.documents.revert(doc);
+    }, 60_000);
+
+    it('KF-D136 v7: a suggestion over or beside unsaved words is stored at once and stays, saving by itself off and on', async () => {
+      for (const on of [false, true]) {
+        for (const [where, typed, words] of PLACES) {
+          const name = `suggested-${where}-${on ? 'on' : 'off'}.tex`;
+          const view = await typedIn(name, typed);
+          const { doc, shown, sync, suggest, edit, status, posts } = view;
+          savingByItself.set({ on, minutes: 1 });
+          const before = said();
+          const from = last(shown, words);
+          const reply = await sync(suggest(from, words, 'blue'));
+          expect([name, reply.refused, reply.created.length]).toEqual([name, undefined, 1]);
+          const { revisionId } = reply.created[0]!;
+          if (!on) expect(read(name)).toBe(START);
+          // More is typed somewhere else, and then saved.
+          const more = await edit(shown, ['noon', 'midday']);
+          checkRevisionsAgainstDisk(folder);
+          expect([name, status(revisionId)]).toEqual([name, 'pending']);
+          await services.documents.save(doc);
+          expect([name, status(revisionId)]).toEqual([name, 'pending']);
+          expect(posts('external.conflict')).toEqual([]);
+          expect(said()).toBe(before);
+          acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [revisionId]);
+          const at = last(more, words);
+          expect(read(name)).toBe(`${more.slice(0, at)}blue${more.slice(at + words.length)}`);
+          savingByItself.set({ on: false, minutes: 1 });
+        }
+      }
+    }, 120_000);
+
+    it('KF-D136 v15: typed and changed back without a save, the file is not noted as unsaved any more', async () => {
+      const name = 'changed-back.tex';
+      fs.writeFileSync(path.join(folder, name), START);
+      // Open as text only: no Document View of it says so.
+      const doc = await services.documents.open(Uri.file(path.join(folder, name)));
+      const isNoted = () =>
+        (
+          JSON.parse(
+            fs.readFileSync(path.join(folder, 'palimtex', 'state', 'editor-buffers.json'), 'utf8'),
+          ) as { buffers: Record<string, { isDirty: boolean }> }
+        ).buffers[name]?.isDirty;
+      await services.documents.applyEdit(insertAt(doc.uri, new Position(0, 0), 'New. '));
+      expect([doc.isDirty, isNoted()]).toEqual([true, true]);
+      const back = new WorkspaceEdit();
+      back.delete(doc.uri, new Range(new Position(0, 0), new Position(0, 'New. '.length)));
+      await services.documents.applyEdit(back);
+      expect([doc.isDirty, isNoted()]).toEqual([false, false]);
+    }, 60_000);
+
+    it('KF-D136 v8: accepted from its card with its words not saved yet, they are saved first', async () => {
+      const name = 'accepted.tex';
+      const { shown, sync, suggest, status } = await typedIn(name, ['cold', 'very cold']);
+      const { created } = await sync(suggest(last(shown, 'very'), 'very', 'rather'));
+      const id = await workbench.request<string>(HostMethods.resolveView, {
+        viewId: 'palimtex.reviewSidebar',
+      });
+      const revisionIds = [created[0]!.revisionId];
+      workbench.notify(HostMethods.webviewMessage, {
+        id,
+        message: { type: 'revision.accept', revisionIds },
+      });
+      await vi.waitFor(() => expect(status(revisionIds[0]!)).toBe('accepted'), 10_000);
+      expect(read(name)).toBe(START.replace('cold', 'rather cold'));
+    }, 60_000);
+
+    it('KF-D136 v9: a figure suggested while something is not saved is where it was asked for', async () => {
+      const name = 'figure.tex';
+      const { shown, send, doc, status } = await typedIn(name, ['slow', 'extraordinarily slow']);
+      send({ type: 'mode.changed', mode: 'suggesting' });
+      const before = new Set(readCurrentState(folder).revisions.keys());
+      const words = 'stayed cold.';
+      send({
+        type: 'figure.insertExisting',
+        relPath: name,
+        insertOffset: shown.indexOf(words) + words.length,
+        existingRelPath: 'figures/results.png',
+        caption: 'An invented drawing.',
+      });
+      const made = () =>
+        [...readCurrentState(folder).revisions.values()].find((r) => !before.has(r.revisionId));
+      await vi.waitFor(() => expect(made()).toBeDefined(), 10_000);
+      await services.documents.save(doc);
+      const { revisionId, sourceOps } = made()!;
+      expect(status(revisionId)).toBe('pending');
+      expect(read(name).slice(0, sourceOps[0]!.from).trimEnd().endsWith(words)).toBe(true);
+    }, 60_000);
+
+    it('KF-D136 v10: a suggestion reworded while something is not saved keeps its place; one that cannot be is told in words', async () => {
+      const name = 'reworded.tex';
+      const { shown, sync, suggest, send, doc, edit } = await typedIn(name, ['cold', 'very cold']);
+      const { created } = await sync(suggest(last(shown, 'very'), 'very', 'rather'));
+      const stored = (id: string) => readCurrentState(folder).revisions.get(id)!;
+      const [op] = stored(created[0]!.revisionId).sourceOps;
+      const more = await edit(shown, ['noon', 'midday or so']);
+      const amend = (revisionId: string, replacement: string) =>
+        send({ type: 'revision.amend', revisionId, sourceOps: [{ ...op, replacement }] });
+      amend(created[0]!.revisionId, 'quite');
+      const next = () =>
+        [...readCurrentState(folder).revisions.values()].find(
+          (rev) => rev.sourceOps[0]?.relPath === name && rev.sourceOps[0].replacement === 'quite',
+        );
+      await vi.waitFor(() => expect(next()).toBeDefined(), 10_000);
+      await edit(more, ['very cold', 'warm']);
+      for (const [id, words] of [
+        [next()!.revisionId, 'The words this changes were edited meanwhile. Nothing was changed.'],
+        [
+          created[0]!.revisionId,
+          'This suggestion was decided or replaced meanwhile. Nothing was changed.',
+        ],
+      ] as const) {
+        const before = messages.length;
+        amend(id, 'fairly');
+        await vi.waitFor(() => expect(messages.length).toBeGreaterThan(before), 10_000);
+        expect(messages.at(-1)!.message).toBe(`PalimTeX: ${words}`);
+      }
+      await services.documents.revert(doc);
+    }, 60_000);
+
+    it('KF-D136 v11: when typing takes away what a suggestion changes, that is said without its number', async () => {
+      const name = 'taken-away.tex';
+      const { shown, sync, suggest, edit, posts, doc } = await typedIn(name);
+      await sync(suggest(last(shown, 'cold'), 'cold', 'blue'));
+      await edit(shown, ['timer stayed cold', 'timer was gone']);
+      expect(posts('external.conflict').map(({ message }) => message)).toEqual([
+        'The words a suggestion changes were edited, so it does not fit the text any more. Review shows which one.',
+      ]);
+      await services.documents.revert(doc);
+    }, 60_000);
+
+    it('KF-D135 v10: the review list has the comment on its words, not as one whose words are gone', async () => {
+      const name = 'listed.tex';
+      const { shown, comment, doc } = await typedIn(name, ['cold', 'cold as a stone']);
+      const id = await workbench.request<string>(HostMethods.resolveView, {
+        viewId: 'palimtex.reviewSidebar',
+      });
+      workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'sidebar.ready' } });
+      const { id: commentId } = await comment(shown.indexOf('as a stone'), 'as a stone');
+      const card = () => {
+        const shownNow = notes
+          .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+          .map((n) => n.params.message as { snapshot?: SidebarSnapshot })
+          .filter((message) => message.snapshot)
+          .at(-1)?.snapshot;
+        return shownNow?.openComments.find((c) => c.commentId === commentId);
+      };
+      await vi.waitFor(() => expect(card()).toBeDefined(), 10_000);
+      expect(card()).toMatchObject({ anchorStatus: 'valid', quote: 'as a stone' });
+      expect(card()!.origin).toContain('line 3');
+      await services.documents.revert(doc);
+    }, 60_000);
+
+    it('KF-D135 v11: Ask names the line the words are on, whatever was typed since they were selected', async () => {
+      const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent-late') });
+      const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, host, pi.engine)!;
+      const name = 'asked-late.tex';
+      const { send, shown, doc } = await typedIn(name);
+      const attached = () =>
+        notes
+          .filter((n) => n.params.id === 'palimtex.app.attachPassage')
+          .map((n) => (n.params.args as [AgentPassage])[0]);
+      const before = attached().length;
+      const op = makeOp(shown, name, 0, 0, `${'So '.repeat(20)}on.\n\n`, 'insert');
+      send({ type: 'edit.applyOps', ops: [op], editId: 2 });
+      send({
+        type: 'agent.ask',
+        relPath: name,
+        from: shown.indexOf('lamp'),
+        baseSha256: sha256(shown),
+        quote: 'lamp',
+        words: 'lamp',
+      });
+      try {
+        await vi.waitFor(() => expect(attached().length).toBe(before + 1), 10_000);
+        const passage = { words: 'lamp', quote: 'lamp', file: name, line: 5 };
+        expect(attached().at(-1)).toMatchObject(passage);
+      } finally {
+        agent.dispose();
+        await services.documents.revert(doc);
+      }
+    }, 60_000);
+  });
 
   describe('saving by itself (0.2)', () => {
     afterEach(() => savingByItself.set({ on: false, minutes: 1 }));
@@ -1260,11 +1646,15 @@ describe('the extension on the app layer', () => {
           action: 'propose',
           revisions: [{ sourceOps: [op], explanation: 'S' }],
         };
-        // Its words are in no file yet; they are right after, and the view sends it again.
-        expect(await sync(suggestion)).toMatchObject({ created: [], refused: [0] });
+        // Stored at once, though its words are in no file yet; they are right after.
+        const { created } = await sync(suggestion);
+        expect(created).toHaveLength(1);
         await vi.waitFor(() => expect(doc.isDirty).toBe(false), 10_000);
         expect(fs.readFileSync(file, 'utf8')).toBe(typed);
-        expect((await sync(suggestion)).created).toHaveLength(1);
+        const { status, sourceOps } = readCurrentState(folder).revisions.get(
+          created[0]!.revisionId,
+        )!;
+        expect([status, sourceOps[0]!.from]).toEqual(['pending', at]);
       } finally {
         savingByItself.later = later;
       }

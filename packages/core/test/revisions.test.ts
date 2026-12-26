@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type CommentStatus,
@@ -9,7 +10,9 @@ import {
   type SourceOp,
   ReviewError,
   acceptRevisions,
+  amendPendingRevision,
   anchorFromLineRange,
+  applyOps,
   buildTexGraph,
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
@@ -32,6 +35,7 @@ import {
   isSettledRevision,
   makeOp,
   noteRevision,
+  placeComments,
   placeProposalOp,
   proposeRevisions,
   readCurrentState,
@@ -663,6 +667,316 @@ describe('a conflicting suggestion whose words are back in its file is pending a
     ]);
     staysSo();
   });
+});
+
+describe('made on text an editor holds and has not saved (KF-D135, KF-D136)', () => {
+  const person = { kind: 'human' as const, name: 'alice' };
+  const looking = { kind: 'system' as const, name: 'vscode-extension' };
+  const rel = 'typed.tex';
+  const SAVED = [
+    'The slow kettle boiled over at noon.',
+    '',
+    'The timer was red, and the lamp beside the timer stayed cold.',
+    '',
+    'Nobody wrote the time down.',
+    '',
+  ].join('\n');
+
+  /** A paper whose file has `saved`, and `shown` in an editor. */
+  function paper(saved: string, shown: string) {
+    const dir = copyBasicPaper();
+    const file = path.join(dir, rel);
+    fs.writeFileSync(file, saved);
+    const unsaved = (text = shown) => ({ unsavedTexts: { [rel]: text } });
+    const note = path.join(dir, 'palimtex', 'state', 'editor-buffers.json');
+    return {
+      dir,
+      /** The comment on `from..to` of the text shown, as it is recorded. */
+      comment(from: number, to: number) {
+        const anchor = { relPath: rel, from, to };
+        const { commentId } = createComment(dir, person, { body: 'Why?', anchor, ...unsaved() });
+        return commentId;
+      },
+      /** The words it is on, for whoever reads the file as `text`. */
+      onIn(commentId: string, text: string) {
+        const recorded = readCurrentState(dir).comments.get(commentId)!;
+        const [placed] = placeComments(dir, [recorded], unsaved(text));
+        const { from, to } = placed!.anchor.current;
+        return [from, text.slice(from, to)];
+      },
+      /** Where the history has it. */
+      recorded: (commentId: string) =>
+        readCurrentState(dir).comments.get(commentId)!.anchor.current,
+      suggest(from: number, to: number, by: string) {
+        const op = makeOp(shown, rel, from, to, by, 'replace');
+        const revisions = [{ sourceOps: [op], explanation: 'Reword' }];
+        return proposeRevisions(dir, person, { batchName: 'Reword', revisions, ...unsaved() })
+          .revisions[0]!.revisionId;
+      },
+      revision: (id: string) => readCurrentState(dir).revisions.get(id)!,
+      /** As the editor looks after every change of its text. */
+      typed: (text: string) =>
+        checkRevisionsAgainstDisk(dir, { relPaths: [rel], actor: looking, ...unsaved(text) }),
+      /** As a command of the CLI looks, which knows the saved file only. */
+      seenByCli: () => checkRevisionsAgainstDisk(dir),
+      /** As every editor notes it while the file is not saved. */
+      noteUnsaved() {
+        const buffers = { [rel]: { isDirty: true, sha256: sha256(shown), updatedAt: '' } };
+        fs.mkdirSync(path.dirname(note), { recursive: true });
+        fs.writeFileSync(note, JSON.stringify({ buffers }));
+      },
+      save(text = shown) {
+        fs.writeFileSync(file, text);
+        fs.rmSync(note, { force: true });
+        return checkRevisionsAgainstDisk(dir, { relPaths: [rel], actor: looking });
+      },
+      onDisk: () => fs.readFileSync(file, 'utf8'),
+    };
+  }
+
+  const cases: [where: string, shown: string, words: string, nth?: number][] = [
+    ['before it', SAVED.replace('slow', 'extraordinarily slow'), 'lamp'],
+    ['after it', SAVED.replace('Nobody', 'Nobody at all'), 'lamp'],
+    ['right beside it', SAVED.replace('The timer', 'The very old timer'), 'timer'],
+    ['on both sides of it', SAVED.replace('timer was', 'small timer there was'), 'timer'],
+    ['taken out before it', SAVED.replace('The slow kettle boiled over at noon.\n\n', ''), 'lamp'],
+    ['the words themselves', SAVED.replace('The timer', 'The very old timer'), 'very old'],
+    ['some of the words', SAVED.replace('The timer', 'The very old timer'), 'old timer was red'],
+    ['before one of two', SAVED.replace('slow', 'very, very slow'), 'timer', 1],
+    ['a copy of words there', SAVED.replace('was red', 'was red, a timer was red'), 'timer', 1],
+    ['typed over one of two', SAVED.replace('The timer', 'The clock'), 'clock'],
+    [
+      'the same phrase again',
+      SAVED.replace('Nobody', 'Later the slow kettle was cleaned. Nobody'),
+      'slow kettle',
+      1,
+    ],
+    ['a copy of a paragraph', `${SAVED}\nThe slow kettle boiled over at noon.\n`, 'kettle', 1],
+  ];
+  const placeOf = (text: string, words: string, nth = 0) => {
+    let at = text.indexOf(words);
+    for (let i = 0; i < nth; i++) at = text.indexOf(words, at + 1);
+    return at;
+  };
+
+  it('KF-D135 v1: a comment is on the words selected, with unsaved typing before, after, beside or in them', () => {
+    for (const looksBefore of [false, true]) {
+      for (const [where, shown, words, nth] of cases) {
+        const { dir, comment, onIn, recorded, noteUnsaved, seenByCli, save, onDisk } = paper(
+          SAVED,
+          shown,
+        );
+        noteUnsaved();
+        const from = placeOf(shown, words, nth);
+        const id = comment(from, from + words.length);
+        const events = readEvents(dir).events.length;
+        // An agent's `palimtex status` meanwhile sees the saved file only, and moves nothing.
+        if (looksBefore) seenByCli();
+        expect(readEvents(dir).events).toHaveLength(events);
+        expect([where, ...onIn(id, shown)]).toEqual([where, from, words]);
+        expect(onDisk()).toBe(SAVED);
+        save();
+        expect([where, recorded(id)]).toMatchObject([where, { from, quote: words }]);
+        expect(recorded(id).status).not.toBe('orphaned');
+      }
+    }
+  });
+
+  it('KF-D135 v2: words the saved file has are recorded where they are in it, for the CLI and co-authors', () => {
+    const shown = SAVED.replace('slow', 'extraordinarily slow');
+    const { dir, comment, recorded } = paper(SAVED, shown);
+    const from = shown.indexOf('lamp');
+    const id = comment(from, from + 'lamp'.length);
+    const at = SAVED.indexOf('lamp');
+    expect(recorded(id)).toMatchObject({ from: at, to: at + 4, status: 'valid', quote: 'lamp' });
+    expect(readCurrentState(dir).comments.get(id)!.anchor.historical).toMatchObject({
+      baseSha256: sha256(SAVED),
+      from: at,
+    });
+  });
+
+  it('KF-D135 v3: words not saved yet are found once they are, also when the CLI looked before, or more was typed', () => {
+    const shown = SAVED.replace('The timer', 'The very old timer');
+    const more = shown.replace('noon', 'midday or so');
+    for (const looksBefore of [false, true]) {
+      const { comment, onIn, recorded, seenByCli, save } = paper(SAVED, shown);
+      const from = shown.indexOf('very old');
+      const id = comment(from, from + 'very old'.length);
+      if (looksBefore) seenByCli();
+      expect(onIn(id, more)).toEqual([more.indexOf('very old'), 'very old']);
+      save(more);
+      expect(recorded(id)).toMatchObject({ from: more.indexOf('very old'), quote: 'very old' });
+    }
+  });
+
+  it('KF-D135 v4: whatever was typed and whatever is selected, a comment is on it, before and after saving', () => {
+    const word = fc.constantFrom('timer', 'the', 'a', 'red', 'lamp.', '\n\n', '\\emph{dial}');
+    const text = fc.array(word, { minLength: 3, maxLength: 25 }).map((words) => words.join(' '));
+    const { dir, onIn, recorded, noteUnsaved, save } = paper('', '');
+    const file = path.join(dir, rel);
+    fc.assert(
+      fc.property(text, text, fc.nat(), fc.nat(), fc.nat(), (saved, typed, cut, a, b) => {
+        const at = cut % saved.length;
+        const shown = `${saved.slice(0, at)}${typed}${saved.slice(at + (cut % 7))}`;
+        const [from, to] = [a % shown.length, b % shown.length].sort((x, y) => x - y) as [
+          number,
+          number,
+        ];
+        fc.pre(to > from);
+        fs.writeFileSync(file, saved);
+        const { commentId } = createComment(dir, person, {
+          body: 'Why?',
+          anchor: { relPath: rel, from, to },
+          unsavedTexts: { [rel]: shown },
+        });
+        const words = shown.slice(from, to);
+        expect(onIn(commentId, shown)).toEqual([from, words]);
+        noteUnsaved();
+        checkRevisionsAgainstDisk(dir);
+        save(shown);
+        checkRevisionsAgainstDisk(dir, { relPaths: [rel], actor: looking });
+        expect(recorded(commentId)).toMatchObject({ from, to, quote: words });
+        deleteComment(dir, person, commentId);
+      }),
+      { numRuns: 60 },
+    );
+  }, 60_000);
+
+  it('KF-D135 v19: with its file moved or deleted, what the editor still holds can be commented and suggested on', () => {
+    const { dir, comment, onIn, suggest, revision, save } = paper(SAVED, SAVED);
+    fs.rmSync(path.join(dir, rel));
+    const from = SAVED.indexOf('lamp');
+    expect(onIn(comment(from, from + 4), SAVED)).toEqual([from, 'lamp']);
+    const id = suggest(from, from + 4, 'light');
+    save();
+    expect(revision(id).status).toBe('pending');
+  });
+
+  it('KF-D136 v1: a suggestion is on the words typed over, stays while more is typed, and is accepted as seen', () => {
+    for (const looksBefore of [false, true]) {
+      for (const [where, shown, words, nth] of cases) {
+        const { dir, suggest, revision, noteUnsaved, seenByCli, typed, save, onDisk } = paper(
+          SAVED,
+          shown,
+        );
+        noteUnsaved();
+        const from = placeOf(shown, words, nth);
+        const id = suggest(from, from + words.length, 'dial');
+        expect(onDisk()).toBe(SAVED);
+        const more = shown.replace('slow', 'old and slow').replace('time down', 'hour down');
+        for (const text of [shown, more]) {
+          typed(text);
+          if (looksBefore) seenByCli();
+          expect([where, revision(id).status]).toEqual([where, 'pending']);
+        }
+        // Not accepted while the file is not saved: said, and nothing is written or decided.
+        const events = readEvents(dir).events.length;
+        expect(() => acceptRevisions(dir, person, [id])).toThrow(
+          /not saved yet.*Nothing was changed/,
+        );
+        expect([onDisk(), readEvents(dir).events.length]).toEqual([SAVED, events]);
+        save(more);
+        expect([where, revision(id).status]).toEqual([where, 'pending']);
+        acceptRevisions(dir, person, [id]);
+        const at = placeOf(more, words, nth);
+        expect([where, onDisk()]).toEqual([
+          where,
+          `${more.slice(0, at)}dial${more.slice(at + words.length)}`,
+        ]);
+      }
+    }
+  });
+
+  it('KF-D136 v2: words the saved file has are suggested on in it, as it is read by the CLI and renders', () => {
+    const shown = SAVED.replace('slow', 'extraordinarily slow');
+    const { suggest, revision, seenByCli } = paper(SAVED, shown);
+    const from = shown.indexOf('lamp');
+    const id = suggest(from, from + 'lamp'.length, 'light');
+    const [op] = revision(id).sourceOps;
+    expect(op).toMatchObject({ from: SAVED.indexOf('lamp'), baseSha256: sha256(SAVED) });
+    expect(seenByCli().conflicted).toEqual([]);
+  });
+
+  it('KF-D136 v3: one on words not saved yet waits as before once they are, also when the CLI looked before', () => {
+    const shown = SAVED.replace('The timer', 'The very old timer');
+    const { suggest, revision, seenByCli, save } = paper(SAVED, shown);
+    const from = shown.indexOf('very old');
+    const id = suggest(from, from + 'very old'.length, 'new');
+    seenByCli();
+    const more = shown.replace('noon', 'midday or so');
+    save(more);
+    expect(revision(id)).toMatchObject({
+      status: 'pending',
+      sourceOps: [{ from: more.indexOf('very old'), expectedOriginal: 'very old' }],
+    });
+  });
+
+  it('KF-D136 v4: never saved, its words stay in the review as a suggestion that does not fit', () => {
+    const shown = SAVED.replace('The timer', 'The very old timer');
+    const { suggest, revision, seenByCli } = paper(SAVED, shown);
+    const from = shown.indexOf('very old');
+    const id = suggest(from, from + 'very old'.length, 'new');
+    seenByCli();
+    expect(revision(id)).toMatchObject({
+      status: 'conflicting',
+      sourceOps: [{ expectedOriginal: 'very old', replacement: 'new' }],
+    });
+  });
+
+  it('KF-D136 v5: changed while its file is not saved, it is still on its words, however much was typed since', () => {
+    const shown = SAVED.replace('The timer', 'The very old timer');
+    const more = shown.replace('noon', 'midday or so');
+    for (const words of ['very old', 'lamp']) {
+      const { dir, suggest, revision, save, onDisk } = paper(SAVED, shown);
+      const from = shown.indexOf(words);
+      const id = suggest(from, from + words.length, 'new');
+      const [op] = revision(id).sourceOps;
+      const { revision: next } = amendPendingRevision(dir, person, id, {
+        sourceOps: [{ ...op!, replacement: 'newer' }],
+        unsavedTexts: { [rel]: more },
+      });
+      save(more);
+      acceptRevisions(dir, person, [next.revisionId]);
+      expect(onDisk()).toBe(more.replace(words, 'newer'));
+    }
+  });
+
+  it('KF-D136 v6: whatever was typed and suggested on it, accepted after saving it is as it was seen', () => {
+    const word = fc.constantFrom('timer', 'the', 'a', 'red', 'lamp.', '\n\n', '\\emph{dial}');
+    const text = fc.array(word, { minLength: 3, maxLength: 25 }).map((words) => words.join(' '));
+    const { dir, noteUnsaved, save } = paper('', '');
+    const file = path.join(dir, rel);
+    const look = (more = {}) =>
+      checkRevisionsAgainstDisk(dir, { relPaths: [rel], actor: looking, ...more });
+    fc.assert(
+      fc.property(text, text, fc.nat(), fc.nat(), fc.nat(9), (saved, typed, cut, a, length) => {
+        const at = cut % saved.length;
+        const shown = `${saved.slice(0, at)}${typed}${saved.slice(at + (cut % 7))}`;
+        const from = a % shown.length;
+        const op = makeOp(
+          shown,
+          rel,
+          from,
+          Math.min(shown.length, from + length),
+          'Zeta',
+          'replace',
+        );
+        const unsavedTexts = { [rel]: shown };
+        fs.writeFileSync(file, saved);
+        const [revision] = proposeRevisions(dir, person, {
+          revisions: [{ sourceOps: [op], explanation: 'Reword' }],
+          unsavedTexts,
+        }).revisions;
+        look({ unsavedTexts });
+        noteUnsaved();
+        look();
+        save(shown);
+        acceptRevisions(dir, person, [revision!.revisionId]);
+        expect(fs.readFileSync(file, 'utf8')).toBe(applyOps(shown, [op]));
+      }),
+      { numRuns: 60 },
+    );
+  }, 60_000);
 });
 
 describe('one definition of which statuses are active, proposed and closed (merged duplicate)', () => {

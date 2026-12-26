@@ -781,8 +781,10 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
         ],
       },
     );
-    // Its text changes on disk (so it becomes conflicting) while the file is open with edits.
+    // Its text changes on disk (so it becomes conflicting), and then it is typed in, not saved:
+    // nothing on it is judged until it is.
     fs.writeFileSync(abs, text.replace(find, 'lossless concatenation'));
+    expect(runCli(['--project', dir, 'status']).status).toBe(0);
     fs.writeFileSync(
       path.join(dir, 'palimtex', 'state', 'editor-buffers.json'),
       JSON.stringify({ buffers: { [rel]: { isDirty: true } } }),

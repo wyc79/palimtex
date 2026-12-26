@@ -176,6 +176,7 @@ export {
   parseSourceAnchor,
   putDraft,
   relocateSourceAnchor,
+  carrySourceAnchor,
   sameSourceAnchor,
   settleSaving,
   type CommentDraft,
