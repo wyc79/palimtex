@@ -39,6 +39,8 @@ export interface WebviewEvents {
     info: { x: number; y: number; hasSelection: boolean; editable: boolean },
   ): void;
   focus(frame: WebviewFrame): void;
+  /** The person clicked in it, came to it or left it. */
+  movedOn(): void;
 }
 
 interface FromFrame {
@@ -274,6 +276,7 @@ export class WebviewFrames {
       }
       case 'focus':
         if (data.focused) this.events.focus(frame);
+        this.events.movedOn();
         break;
       case 'findResult': {
         const resolve = this.finds.get(frame.id);

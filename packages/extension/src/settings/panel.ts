@@ -111,6 +111,25 @@ async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
   }
 }
 
+/**
+ * Saving by itself in the desktop app: the command that says how the person has it, which VS Code
+ * does not have, the one that sets it, and the setting it is kept in.
+ */
+const APP_SAVING = 'palimtex.app.saving';
+const APP_SET_SAVING = 'palimtex.app.setSaving';
+const SAVING_SETTING = 'palimtex.app.saving';
+/** The most minutes the app takes. */
+const MOST_MINUTES = 60;
+
+async function savingInApp(): Promise<SettingsState['saving']> {
+  try {
+    const saving = await vscode.commands.executeCommand<SettingsState['saving']>(APP_SAVING);
+    return typeof saving?.on === 'boolean' ? saving : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const openPanels = new Map<string, vscode.WebviewPanel>();
 /** Brings a section of an open Settings page into view. */
 const goTos = new Map<string, (section: SettingsSection) => void>();
@@ -305,6 +324,7 @@ export function openSettingsPanel(
   let notice: string | undefined;
   let tex: SettingsState['tex'];
   let sideTabs: SettingsState['sideTabs'];
+  let saving: SettingsState['saving'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
   /** Asked for before the page had anything to show. */
@@ -353,6 +373,7 @@ export function openSettingsPanel(
         archive: { ...archive, ...counts },
         ...(tex ? { tex } : {}),
         ...(sideTabs ? { sideTabs } : {}),
+        ...(saving ? { saving } : {}),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
@@ -577,6 +598,16 @@ export function openSettingsPanel(
         }
         return;
       }
+      case 'settings.saving': {
+        const { on, minutes } = msg.saving;
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > MOST_MINUTES) {
+          error = `The minutes must be a whole number from 1 to ${MOST_MINUTES}.`;
+          return;
+        }
+        await vscode.commands.executeCommand(APP_SET_SAVING, { on, minutes });
+        saving = await savingInApp();
+        return;
+      }
       case 'settings.openVsCodeSettings':
         await vscode.commands.executeCommand('workbench.action.openSettings', 'palimtex');
         return;
@@ -610,10 +641,15 @@ export function openSettingsPanel(
     sideTabs = await sideTabsInApp();
     if (sideTabs) await show();
   };
+  const showSaving = async () => {
+    saving = await savingInApp();
+    if (saving) await show();
+  };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('palimtex')) void show();
     // Also changed by a right click on the tabs.
     if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
+    if (event.affectsConfiguration(SAVING_SETTING)) void showSaving();
   });
   refreshers.set(projectRoot, () => {
     archiveChanged();
@@ -626,6 +662,7 @@ export function openSettingsPanel(
     if (recount && panel.visible) void countNow();
   });
   void showSideTabs();
+  void showSaving();
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();

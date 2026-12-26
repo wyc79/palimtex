@@ -1173,7 +1173,10 @@ export interface RevisionDiskCheck {
   conflicted: Array<{ revisionId: string; reason: string }>;
   /** Revisions whose change is already in their files, now `already_applied`, and why. */
   alreadyApplied: Array<{ revisionId: string; reason: string }>;
-  /** Already applied revisions whose change was taken out of the file again: pending again. */
+  /**
+   * Pending again: already applied revisions whose change was taken out of the file, and
+   * conflicting ones whose words are back in it.
+   */
   reactivatedRevisionIds: string[];
   /** Open comments now on their words again, or whose words are gone; absent when none (KF D120). */
   followedCommentIds?: string[];
@@ -1240,7 +1243,8 @@ function planDiskCheck(
   const result = noDiskChanges();
   for (const rev of state.revisions.values()) {
     // Already applied ones are checked again: taken out of the file, they are pending again.
-    // Conflicting ones only for their change being in the file (typed in by hand, KF D25).
+    // Conflicting ones too: their change may be in the file by now (typed in by hand, KF D25), or
+    // their words back (a paragraph cut, saved and pasted), but for those an accept made conflict.
     const wasApplied = isAlreadyApplied(rev);
     const wasConflicting = rev.status === 'conflicting';
     if (!isProposedRevision(rev) && !wasApplied && !wasConflicting) continue;
@@ -1268,7 +1272,7 @@ function planDiskCheck(
         payload: { revisionId: rev.revisionId, reason: fit.applied },
       });
       result.alreadyApplied.push({ revisionId: rev.revisionId, reason: fit.applied });
-    } else if (wasConflicting) {
+    } else if (wasConflicting && ('reason' in fit || !rev.conflictsWithFile)) {
       continue;
     } else if ('reason' in fit) {
       drafts.push({
@@ -1276,7 +1280,7 @@ function planDiskCheck(
         payload: { revisionId: rev.revisionId, reason: fit.reason },
       });
       result.conflicted.push({ revisionId: rev.revisionId, reason: fit.reason });
-    } else if (wasApplied) {
+    } else if (wasApplied || wasConflicting) {
       // Only from saved files, whose offsets renders and acceptance read.
       if (rev.sourceOps.some((op) => isUnsaved(op.relPath))) continue;
       drafts.push({
@@ -1383,7 +1387,7 @@ const SYSTEM_ACTOR: EventActor = { kind: 'system', name: 'palimtex' };
  * place or left looking `pending` after its text changed: one whose text only moved follows it
  * (`revision.rebased`); one whose change is already there is `already_applied`, and pending again
  * once it is taken out (`revision.reactivated`); one that no longer fits is marked `conflicting`
- * with the reason. Open comments on them follow their words too (`comment.reanchored`, KF D120).
+ * with the reason, and pending again too once its words are back in the saved file. Open comments on them follow their words too (`comment.reanchored`, KF D120).
  * Used on opening, before accepting and on live editor edits (with `unsavedTexts`). Writes nothing
  * when every suggestion still fits and every comment is on its words. `relPaths` limits the check
  * to those files.

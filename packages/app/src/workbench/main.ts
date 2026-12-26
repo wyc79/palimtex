@@ -36,6 +36,7 @@ import {
 import type { AgentItem, AgentPassage, AgentStateDto } from '../shared/agent.js';
 import type { SideTabChoice } from '../shared/side-tabs.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { savingChoice, type Saving } from '../shared/saving.js';
 import { whenHolds, type ContextValue } from '../shared/when.js';
 import { AgentView } from './agent-view.js';
 import { connectHost, native } from './bridge.js';
@@ -53,7 +54,7 @@ import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
 import { PictureCache } from './pictures.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
-import { FilesBeingSaved, HeldWindow, askCloseAnyway, askWhoseText } from './saving.js';
+import { FilesBeingSaved, HeldWindow, askCloseAnyway, askWhoseText, onMovedOn } from './saving.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
 import { HISTORY_TAB, PageTab, THREADS_TAB, TODOS_TAB } from './page-tab.js';
@@ -146,6 +147,21 @@ async function start(): Promise<void> {
   let host: RpcEndpoint | undefined = undefined;
   let contributions: Contributions | undefined = undefined;
   let focus: TabsStateDto['focus'] = 'none';
+  let saving = savingChoice(info.saving);
+  /** The page is loaded again, which is no closing. */
+  let reloading = false;
+  const reload = () => {
+    reloading = true;
+    location.reload();
+  };
+
+  /** What was typed is saved by itself, where that is on. */
+  const movedOn = () => host?.notify(HostMethods.movedOn);
+  const saveByItself = async (uri: UriDto): Promise<boolean> =>
+    saving.on && host
+      ? host.request<boolean>(HostMethods.docSaveByItself, { uri }).catch(() => false)
+      : false;
+  onMovedOn(window, movedOn);
 
   // ---------------------------------------------------------------------------------------------
   // Parts
@@ -154,6 +170,7 @@ async function start(): Promise<void> {
     keydown: (_frame, press) => keybindings.dispatchFromView(press),
     contextmenu: (frame, where) => void webviewMenu(frame, where),
     focus: (frame) => frameFocused(frame),
+    movedOn: () => movedOn(),
   });
   const viewsRoot = h('div', { class: 'views' });
   const startPage = folder
@@ -198,6 +215,8 @@ async function start(): Promise<void> {
         notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
       focusState: () => focus,
       changed: () => updateChrome(),
+      movedOn: () => movedOn(),
+      saveByItself,
     },
     new FilesBeingSaved((name) => notifications.busy(`Saving ${name}…`)),
   );
@@ -608,9 +627,15 @@ async function start(): Promise<void> {
     editors.beingSaved,
     (names) => askCloseAnyway(names, native.messageBox),
     () => window.close(),
+    (unsaved) => {
+      if (!saving.on || !host || reloading) return undefined;
+      const uris = editors.dirtyUris().filter((uri) => unsaved.includes(uriKey(uri)));
+      return Promise.all(uris.map(saveByItself));
+    },
   );
   window.addEventListener('beforeunload', (event) => {
     const next = held.closing(editors.dirtyUris().map(uriKey));
+    reloading = false;
     // Nothing to ask about yet: once the file is saved, the window closes, or asks then.
     if (next === 'waits') closingAfterSave = false;
     else if (next === 'closes' || closingAfterSave) return;
@@ -870,9 +895,10 @@ async function start(): Promise<void> {
     'workbench.action.reloadWindow': async () => {
       // Not for ever: it is also what starts a host that hangs again.
       const enough = new Promise((resolve) => setTimeout(resolve, 5000));
-      await Promise.race([editors.beingSaved.done(), enough]);
+      const saved = Promise.all(editors.dirtyUris().map(saveByItself));
+      await Promise.race([saved.then(() => editors.beingSaved.done()), enough]);
       editors.beingSaved.clear();
-      location.reload();
+      reload();
     },
     'workbench.view.explorer': () => {
       layout.setVisible('sidebar', true);
@@ -977,7 +1003,7 @@ async function start(): Promise<void> {
         modal: false,
       })
       .then((choice) => {
-        if (choice === 0) location.reload();
+        if (choice === 0) reload();
       });
   });
 
@@ -1025,6 +1051,9 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) =>
       editors.beingSaved.mark(uriKey(p.uri), p.saving),
     );
+    rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
+      if (!p.dirty) notifications.saved(p.uri.path);
+    });
     rpc.on(WorkbenchMethods.docReadOnly, (p: { uri: UriDto; why?: string }) =>
       editors.markReadOnly(p.uri, p.why),
     );
@@ -1078,6 +1107,7 @@ async function start(): Promise<void> {
       context.set(p.key, p.value),
     );
     rpc.on(WorkbenchMethods.sideTabs, (tabs: SideTabChoice[]) => side.setTabs(tabs));
+    rpc.on(WorkbenchMethods.saving, (choice: Saving) => (saving = choice));
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
     rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
       agent.setItem(p.conversation, p.item),

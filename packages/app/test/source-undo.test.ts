@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
 import { ChangeSet, EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import fc from 'fast-check';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acceptRevisions, initProject, makeOp, proposeRevisions } from '@palimtex/core';
 import { Uri, uriToDto } from '../src/host/vscode/types.js';
 import { HostMethods, WorkbenchMethods, type DocUpdatesParams } from '../src/shared/protocol.js';
@@ -84,6 +84,7 @@ async function source(name: string, text = PAPER) {
   };
   const self = {
     marks,
+    uri: uriToDto(uri),
     text: () => state.doc.toString(),
     selected: () => state.sliceDoc(state.selection.main.from, state.selection.main.to),
     onDisk: () => fs.readFileSync(file, 'utf8'),
@@ -249,6 +250,35 @@ describe.each(['main.tex', 'notes.md'])('KF-D133 undo in %s', (name) => {
     expect([paper.onDisk(), paper.isDirty()]).toEqual([first, false]);
     paper.press('Mod-y');
     expect(paper.text()).toBe(second);
+  });
+
+  it('⌘Z takes back what was saved by itself, and that is saved by itself too (0.2, Saving by itself)', async () => {
+    const paper = await source(name);
+    /** The person clicks somewhere else, and the time for what they typed to arrive has passed. */
+    const clickElsewhere = async () => {
+      await paper.reachHost();
+      const saves: (() => void)[] = [];
+      host.savingByItself.later = (ms, act) => (ms < 1000 && saves.push(act), () => undefined);
+      rpc.notify(HostMethods.movedOn);
+      await rpc.request(HostMethods.docAttach, { uri: paper.uri });
+      for (const save of saves) save();
+      await vi.waitFor(() => expect(paper.onDisk()).toBe(paper.text()), 10_000);
+      expect(paper.isDirty()).toBe(false);
+    };
+    const first = PAPER.replace('slow', 'old');
+    paper.type('slow', 'old');
+    await clickElsewhere();
+    paper.type('cold', 'still warm');
+    await clickElsewhere();
+    expect(paper.onDisk()).toBe(first.replace('cold', 'still warm'));
+    for (const text of [first, PAPER]) {
+      paper.press('Mod-z');
+      expect(paper.text()).toBe(text);
+      await clickElsewhere();
+      expect(paper.onDisk()).toBe(text);
+    }
+    paper.press('Mod-y');
+    expect(paper.text()).toBe(first);
   });
 
   it('v73: a word typed over another is one step, also when they share a letter', async () => {

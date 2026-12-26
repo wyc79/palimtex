@@ -58,6 +58,10 @@ export interface EditorAreaDeps {
   picture(uri: UriDto): Promise<string | undefined>;
   focusState(): TabsStateDto['focus'];
   changed(): void;
+  /** The person went to another view, or another place of one. */
+  movedOn?(): void;
+  /** Save a file by itself, where that is on; whether it was. */
+  saveByItself?(uri: UriDto): Promise<boolean>;
 }
 
 export class EditorArea {
@@ -76,6 +80,7 @@ export class EditorArea {
       this.deps.changed();
     },
     save: () => void this.save(),
+    jumped: () => this.deps.movedOn?.(),
   };
 
   constructor(
@@ -269,6 +274,7 @@ export class EditorArea {
       this.shown?.pane.classList.remove('active');
       this.shown = view;
       view.pane.classList.add('active');
+      this.deps.movedOn?.();
     }
     view.unseen = false;
     view.shownAt = ++this.clock;
@@ -311,6 +317,7 @@ export class EditorArea {
       return !this.view(view.id) || this.close(view);
     }
     if (view.dirty && view.uri && this.isLastOf(view)) {
+      if (await this.deps.saveByItself?.(view.uri)) return this.close(view);
       const choice = await this.deps.confirmClose(view.label);
       if (choice === 'cancel') return false;
       if (choice === 'save') {

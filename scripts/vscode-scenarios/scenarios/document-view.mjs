@@ -120,10 +120,13 @@ scenario(
       );
       check(status(second) === 'pending', `${second} became ${status(second)}`);
     } finally {
-      // Leave the project's lists as they were for later scenarios: a suggestion left pending
-      // would make their Send to Agent ask first (KF D45).
+      // Leave the project's lists as they were for later scenarios: a suggestion left pending, or
+      // pending again once the file has its words back, would make their Send to Agent ask first
+      // (KF D45).
       for (const id of [first, second]) {
-        if (status(id) === 'pending') rejectRevision(root, { kind: 'human', name: AUTHOR }, id);
+        if (['pending', 'conflicting'].includes(status(id))) {
+          rejectRevision(root, { kind: 'human', name: AUTHOR }, id);
+        }
       }
     }
   },

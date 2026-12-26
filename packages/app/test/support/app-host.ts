@@ -106,7 +106,9 @@ export const hostEnds = { workbench: workbenchForHost, main: new RpcEndpoint(hos
 const setup = setUpHost(init, hostEnds.workbench, hostEnds.main);
 registerWorkbenchHandlers(workbenchForHost, setup.services);
 
-export const { services, api, manifest } = setup;
+export const { services, api, manifest, savingByItself } = setup;
+// What is typed stays unsaved unless a test turns this on, whatever the time.
+savingByItself.set({ on: false, minutes: 1 });
 
 /** Wait until a recorded notification matches. */
 export async function waitForNote(

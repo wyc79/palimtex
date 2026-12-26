@@ -7,6 +7,7 @@ import type {
   PdfHistoryChoice,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsSaving,
   SettingsSideTab,
   SettingsState,
   SettingsWebviewToHostMessage,
@@ -752,6 +753,42 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  /** Saving: whether what is typed is saved by itself, and how often (the app only). */
+  const savingSection = (saving: SettingsSaving): HTMLElement => {
+    const on = el('input', { type: 'checkbox', checked: saving.on });
+    const minutes = el('input', {
+      type: 'number',
+      min: '1',
+      max: '60',
+      step: '1',
+      value: String(saving.minutes),
+      disabled: !saving.on,
+    });
+    const save = () =>
+      send({
+        type: 'settings.saving',
+        saving: { on: on.checked, minutes: Number(minutes.value) },
+      });
+    on.addEventListener('change', save);
+    minutes.addEventListener('change', save);
+    return el(
+      'section',
+      {},
+      el('h2', { textContent: 'Saving' }),
+      el('p', { className: 'ptx-hint', textContent: 'The same for every paper you open.' }),
+      toggle(
+        'Save by itself',
+        on,
+        'What you type is saved when you click somewhere else or go to another view or window. Undo still takes it back. Off: it is saved only when you save it. Comments, suggestions and what you accept or reject are always saved at once.',
+      ),
+      field(
+        'While you go on typing, save every (minutes)',
+        minutes,
+        'A whole number from 1 to 60.',
+      ),
+    );
+  };
+
   /** TeX is missing, so PDFs cannot be rendered, with where to get it (the app only, KF D119). */
   const texNotice = (tex: NonNullable<SettingsState['tex']>): HTMLElement => {
     const download = el('button', { type: 'button', textContent: `Download ${tex.name}` });
@@ -797,6 +834,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       ),
       agentSection(state),
       userSection(state),
+      ...(state.saving ? [savingSection(state.saving)] : []),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
     if (moving) {
