@@ -1,0 +1,322 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        clickBlock,
+        compose,
+        editor,
+        enter,
+        isFile,
+        open,
+        others,
+        pause,
+        press,
+        save,
+        select,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // Editing mode when the text comes back from the host while a person writes (KF D137): what is
+      // typed next lands where the cursor was, in the paragraph they made. Real keys and clicks, a
+      // host that answers late. Invented content only.
+      await wait(300);
+      const [FIRST, , SECOND] = START.split('\n');
+      const shows = (words) => blocks().some((block) => block.includes(words));
+
+      both('KF-D137 original: Enter at a paragraph’s end, a pause, then typing', async () => {
+        await open();
+        await select('noon.', { after: true });
+        await enter(600);
+        check(blocks().length === 3 && blocks()[1] === '', `the page has ${visible(blocks())}`);
+        await type('Then it sang.', 5);
+        const after = `${FIRST}\n\nThen it sang.\n\n${SECOND}\n`;
+        await isFile(after, 'typed');
+        check(blocks()[1] === 'Then it sang.', `the page has ${visible(blocks())}`);
+        const steps = [`${FIRST}\n\n\n\n${SECOND}\n`, START];
+        for (const text of steps) {
+          await press('z');
+          await isFile(text, '⌘Z');
+        }
+        check(blocks().length === 2, `after ⌘Z the page has ${visible(blocks())}`);
+        await press('y');
+        await isFile(steps[0], '⌘Y');
+        check(blocks().length === 3, `after ⌘Y the page has ${visible(blocks())}`);
+        await press('y');
+        await isFile(after, '⌘Y again');
+        await type(' Loud.');
+        await isFile(after.replace('sang.', 'sang. Loud.'), 'typed on');
+      });
+
+      both(
+        'KF-D137 v1: ⌘Z after Enter and a pause, then typing where Enter was pressed',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          await enter();
+          await press('z');
+          await isFile(START, '⌘Z');
+          await type(' Twice.');
+          await isFile(START.replace('noon.', 'noon. Twice.'), 'typed');
+          await open();
+          await select('noon.', { after: true });
+          await enter();
+          await press('z');
+          await press('y');
+          await type('Then.');
+          await isFile(START.replace('noon.', 'noon.\n\nThen.'), 'typed after ⌘Z and ⌘Y');
+        },
+      );
+
+      scenario('KF-D137 v2: a pause and a save after every key', async () => {
+        await open();
+        await select('noon.', { after: true });
+        for (const key of ['Enter', ...'Then a ']) {
+          await pressKey(key);
+          await save();
+        }
+        await type('cup.');
+        await isFile(`${FIRST}\n\nThen a cup.\n\n${SECOND}\n`, 'typed');
+      });
+
+      scenario(
+        'KF-D137 v3: under a heading, before an equation and at the end of the file',
+        async () => {
+          const text = [
+            '\\section{Boiling}',
+            'It sang.',
+            '\\begin{equation}',
+            't = 4',
+            '\\end{equation}',
+            'And rested.',
+            '',
+          ].join('\n');
+          for (const [at, before, after] of [
+            ['Boiling', '\\section{Boiling}\n', '\\section{Boiling}\n\nNew.\n\n'],
+            ['sang.', 'It sang.\n', 'It sang.\n\nNew.\n'],
+            ['rested.', 'And rested.\n', 'And rested.\n\nNew.\n'],
+          ])
+            for (const isSlow of [false, true]) {
+              await open(text);
+              await select(at, { after: true });
+              await (isSlow ? enter() : pressKey('Enter'));
+              await type('New.');
+              const when = `after “${at}”, ${isSlow ? 'with' : 'without'} a pause`;
+              await isFile(text.replace(before, after), when);
+            }
+        },
+      );
+
+      scenario('KF-D137 v4: two new paragraphs, the second written first', async () => {
+        await open();
+        await select('noon.', { after: true });
+        await enter();
+        await enter();
+        check(blocks().length === 4, `the page has ${visible(blocks())}`);
+        await type('Second.');
+        await pause();
+        await clickBlock(1);
+        await type('First.');
+        await isFile(`${FIRST}\n\nFirst.\n\nSecond.\n\n${SECOND}\n`, 'typed');
+      });
+
+      scenario(
+        'KF-D137 v5: Backspace in a new paragraph, and every word of one struck out',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          await enter();
+          await pressKey('Backspace');
+          await pause();
+          await isFile(START, 'Backspace');
+          await type(' Twice.');
+          await isFile(START.replace('noon.', 'noon. Twice.'), 'typed');
+          const text = `${START}\nIt rested.\n`;
+          await open(text);
+          await select('Every station was timed');
+          getSelection().extend(editor().children[1], editor().children[1].childNodes.length);
+          await wait(60);
+          await pressKey('Backspace');
+          await pause();
+          await type('Nobody timed it.');
+          await isFile(text.replace(SECOND, 'Nobody timed it.'), 'written anew');
+        },
+      );
+
+      scenario(
+        'KF-D137 v6: a list: a new item, a space at an item’s end, and out of it',
+        async () => {
+          const list = [
+            '\\begin{itemize}',
+            '  \\item Cups',
+            '  \\item Pans',
+            '\\end{itemize}',
+            '',
+            'After.',
+            '',
+          ].join('\n');
+          await open(list);
+          await select('Cups', { after: true });
+          await enter();
+          await type('Lids');
+          await isFile(list.replace('Cups\n', 'Cups\n  \\item Lids\n'), 'a new item');
+          for (const item of ['Cups', 'Pans']) {
+            await open(list);
+            await select(item, { after: true });
+            await type(' ');
+            await pause();
+            await type('too');
+            await isFile(list.replace(item, `${item} too`), `a space after ${item}`);
+          }
+          await open(list);
+          await select('Pans', { after: true });
+          await enter();
+          await enter();
+          await type('Out of it.');
+          await isFile(list.replace('After.', 'Out of it.\n\nAfter.'), 'Enter twice');
+        },
+      );
+
+      scenario('KF-D137 v7: Windows line endings', async () => {
+        const windows = START.replace(/\n/g, '\r\n');
+        await open(windows);
+        await select('noon.', { after: true });
+        await enter();
+        await type('Then.');
+        await isFile(windows.replace('noon.', 'noon.\r\n\r\nThen.'), 'typed');
+        await press('z');
+        await press('z');
+        await isFile(windows, '⌘Z twice');
+      });
+
+      scenario('KF-D137 v8: others change the text while the new paragraph is blank', async () => {
+        for (const change of [
+          (text) => `Written by a co-author.\n\n${text}`,
+          (text) => text.replace('The slow', 'One slow'),
+          (text) => text.replace('person.', 'people.'),
+          (text) => text.replace('The slow', 'One slow').replace('person.', 'people.\n\nMore.'),
+        ]) {
+          await open();
+          await select('noon.', { after: true });
+          await enter();
+          await others(change);
+          await type('Then.');
+          await isFile(change(START).replace('noon.', 'noon.\n\nThen.'), 'typed');
+        }
+        // A pull that has no blank line there: the paragraph stays for the cursor in it.
+        await open();
+        await select('noon.', { after: true });
+        await enter();
+        await others(() => START.replace('The slow', 'One slow'));
+        await type('Then.');
+        await isFile(
+          START.replace('The slow', 'One slow').replace('noon.', 'noon.\n\nThen.'),
+          'typed after the blank line was gone',
+        );
+      });
+
+      scenario('KF-D137 v9: LaTeX half written, with a pause after every key', async () => {
+        const rest = ['', 'It cooled.', ''].join('\n');
+        for (const [text, at, words] of [
+          [START, 'noon.', ' About 5% of it'],
+          [START, 'noon.', ' It cost $5'],
+          [START, 'noon.', ' {a'],
+          ['\\begin{itemize}\n  \\item Cups\n\\end{itemize}\n' + rest, 'Cups', ' 5% off'],
+        ]) {
+          await open(text);
+          await select(at, { after: true });
+          for (const key of words) {
+            await pressKey(key);
+            await pause();
+          }
+          await isFile(text.replace(at, at + words), words);
+          check(shows(at + words), `“${words}”: the page has ${visible(blocks())}`);
+        }
+      });
+      scenario('KF-D137 v14: a brace typed in a heading takes nothing after it along', async () => {
+        const text = ['\\section{Boiling}', '', 'It sang.', '', 'It cooled.', ''].join('\n');
+        await open(text);
+        await select('Boiling', { after: true });
+        for (const key of ' {5%') {
+          await pressKey(key);
+          await pause();
+        }
+        await isFile(text.replace('Boiling', 'Boiling {5%'), 'typed');
+        check(shows('It sang.') && shows('It cooled.'), `the page has ${visible(blocks())}`);
+        await select('It sang.', { after: true });
+        await type(' Loud.');
+        await pause();
+        await isFile(
+          text.replace('Boiling', 'Boiling {5%').replace('sang.', 'sang. Loud.'),
+          'typed after it',
+        );
+      });
+
+      scenario(
+        'KF-D137 v15: a word from an input method in a new paragraph, after a pause',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          await enter();
+          const composing = compose([['shuben', '\u4e66\u672c']], 40);
+          await wait(100);
+          await others((text) => text.replace('The slow', 'One slow'));
+          await composing;
+          await pause();
+          await type('.');
+          await isFile(
+            START.replace('The slow', 'One slow').replace('noon.', 'noon.\n\n\u4e66\u672c.'),
+            'composed',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D137 v16: a new paragraph above a heading that comes after a figure',
+        async () => {
+          const text = [
+            '\\begin{figure}',
+            '\\includegraphics{kettle}',
+            '\\caption{A kettle.}',
+            '\\end{figure}',
+            '',
+            '\\section{Cooling}',
+            '',
+          ].join('\n');
+          await open(text);
+          await select('Cooling');
+          getSelection().collapseToStart();
+          await wait(60);
+          await enter();
+          await clickBlock(2);
+          await type('It sang.');
+          await isFile(text.replace('\\section', 'It sang.\n\n\\section'), 'typed');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import { isFile, both, open, others, select, type } from './editing-host.js';
+
+      // Editing mode when others change the file (git, a sync client, an agent's accept) above the
+      // cursor (KF D137): what is typed next lands where the cursor was. Invented content only.
+      await wait(300);
+      // The same few words in every paragraph, as in prose: none tells one from another.
+      const LONG = [
+        'Tea is made in the first kettle.',
+        'Tea is made in the second kettle.',
+        'Tea is made in the third kettle.',
+        'Tea is made in the fourth kettle.',
+      ];
+      const PROSE = `${LONG.join('\n\n')}\n`;
+      const CHANGES = {
+        'a paragraph put in at the top': (text) => `Tea is made here.\n\n${text}`,
+        'one like the others put in above': (text) =>
+          text.replace(LONG[1], `Tea is made in the spare kettle.\n\n${LONG[1]}`),
+        'one put in right above, twice there': (text) =>
+          text.replace(LONG[1], `${LONG[1]}\n\n${LONG[1]}`),
+        'one put in on either side': (text) =>
+          text.replace(LONG[2], `The kettle is made.\n\n${LONG[2]}\n\nThe tea is in the kettle.`),
+        'the first taken out': (text) => text.replace(`${LONG[0]}\n\n`, ''),
+        'all above written anew': (text) =>
+          text.replace(
+            `${LONG[0]}\n\n${LONG[1]}`,
+            'The kettle is in the tea.\n\nIn the kettle is made tea.',
+          ),
+        'the two above in another order': (text) =>
+          text.replace(`${LONG[0]}\n\n${LONG[1]}`, `${LONG[1]}\n\n${LONG[0]}`),
+        'words above, in it and below': (text) =>
+          text
+            .replace('first', 'oldest')
+            .replace('the third', 'our third')
+            .replace('fourth', 'newest'),
+      };
+      both('KF-D137 v20: a change from outside above the cursor', async () => {
+        for (const [name, change] of Object.entries(CHANGES))
+          for (const [words, isEnd] of [
+            ['third kettle.', true],
+            ['third kettle.', false],
+            ['kettle.', false],
+          ]) {
+            await open(PROSE);
+            await select(words === 'kettle.' ? 'third kettle.' : words, { after: isEnd });
+            if (!isEnd) getSelection().collapseToStart();
+            if (words === 'kettle.') getSelection().modify('move', 'backward', 'lineboundary');
+            await wait(60);
+            await others(change);
+            await type('X');
+            const now = change(PROSE);
+            const third = now.split('\n').find((line) => line.includes('third'));
+            const typed = isEnd
+              ? `${third}X`
+              : words === 'kettle.'
+                ? `X${third}`
+                : third.replace('third', 'Xthird');
+            await isFile(now.replace(third, typed), `${name}, the cursor in “${typed}”`);
+          }
+      });
+      finish();
+    </script>
+  </body>
+</html>

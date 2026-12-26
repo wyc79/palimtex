@@ -29,6 +29,19 @@ export interface ProjectedBlockEntry {
   exact: boolean;
   /** A caption's whole `\caption{…}` in the source; its content is the words in it. */
   command?: { from: number; to: number };
+  /** Shown as a person wrote it, not as the file reads (`KeptBlock`). */
+  isKept?: true;
+}
+
+/**
+ * A block of the page kept as a person wrote it where the file, read anew, would not show it so: a
+ * paragraph with no words yet, or words that are LaTeX only half written (KF-D137).
+ */
+export interface KeptBlock {
+  /** Its place in the source, which has its words there; all of a blank one's, or none. */
+  at: number;
+  to: number;
+  node: PMNode;
 }
 
 /** The caption block drawn under a figure or table, when its words can be (no comment in them). */
@@ -774,23 +787,135 @@ export function serializeBlockNode(node: PMNode): string {
   }
 }
 
+/** Whether a paragraph has no words, only spaces at most. */
+export const isBlankParagraph = (node: PMNode): boolean =>
+  node.type.name === 'paragraph' && /^\s*$/.test(node.textBetween(0, node.content.size, '', '*'));
+
+const lineBreaks = (text: string): number => text.match(/\n/g)?.length ?? 0;
+
 /**
- * Losslessly project a `.tex` source string into a ProseMirror `doc` backed by `@palimtex/core`'s `partition`.
+ * The line breaks missing before and after a place between two blocks for words put there to be a
+ * paragraph of their own; undefined inside a block.
  */
-export function projectLatexToDoc(source: string): ProjectionResult {
-  const blocks = partition(source);
+export function missingBreaks(
+  source: string,
+  blocks: readonly Block[],
+  at: number,
+): { before: string; after: string } | undefined {
+  const words = blocks.filter((block) => block.kind !== 'blank');
+  const previous = words.filter((block) => block.from < at).at(-1);
+  const next = words.find((block) => block.from >= at);
+  const end = previous ? previous.from + trimTrailingEol(previous.raw).content.length : 0;
+  if (previous && at < end) return undefined;
+  // Only another paragraph would take the words in as its own.
+  const missing = (beside: Block | undefined, there: string) => {
+    if (!beside) return '';
+    return '\n'.repeat(Math.max(0, (beside.kind === 'paragraph' ? 2 : 1) - lineBreaks(there)));
+  };
+  return {
+    before: missing(previous, source.slice(end, at)),
+    after: missing(next, source.slice(at, next?.from)),
+  };
+}
+
+/** A kept block as an entry of the projection, with the ID it has there. */
+function keptEntry(
+  source: string,
+  { at, to, node }: KeptBlock,
+  block: Block,
+  blockId: string,
+): { node: PMNode; entry: ProjectedBlockEntry } {
+  const offsetMap: number[] = [];
+  const attrs = { ...node.attrs, blockId, sourceFrom: at, sourceTo: to };
+  const placed = node.type.create(attrs, node.content);
+  const initialSerialized = serializeBlockNode(node);
+  for (let i = at; offsetMap.length < initialSerialized.length; i++) {
+    offsetMap.push(i);
+    // One line break is one character of the words, also where the file writes it as two.
+    const isKept = initialSerialized.startsWith('\r\n', offsetMap.length - 1);
+    if (!isKept && source.startsWith('\r\n', i)) i += 1;
+  }
+  const entry: ProjectedBlockEntry = {
+    blockId,
+    block,
+    contentFrom: at,
+    contentTo: to,
+    trailingEol: block.raw.slice(to - at),
+    initialJson: JSON.stringify(placed.toJSON()),
+    initialSerialized,
+    offsetMap,
+    exact: true,
+    isKept: true,
+  };
+  return { node: placed, entry };
+}
+
+/**
+ * A source to be read with some of its blocks kept as text: what is half written in one (a brace, a
+ * comment sign, `\begin`) is blanked with letters, so that it ends there and takes in nothing
+ * after it.
+ */
+export function readAround(source: string, kept: readonly KeptBlock[]): string {
+  let read = source;
+  for (const { at, to, node } of kept) {
+    const words = 'x'.repeat(to - at);
+    const isAlone = node.type.name === 'heading' || node.type.name.endsWith('_list');
+    const blanked = isAlone ? `\\part{${words.slice('\\part{}'.length)}}` : words;
+    read = read.slice(0, at) + blanked + read.slice(to);
+  }
+  return read;
+}
+
+/**
+ * Losslessly project a `.tex` source string into a ProseMirror `doc` backed by `@palimtex/core`'s
+ * `partition`. `kept`, in the order of their places, are shown as they are.
+ */
+export function projectLatexToDoc(
+  source: string,
+  kept: readonly KeptBlock[] = [],
+): ProjectionResult {
+  const written = kept.filter(({ node }) => !isBlankParagraph(node));
+  const read = readAround(source, written);
+  const blocks = partition(read).map((block) =>
+    written.length === 0 ? block : { ...block, raw: source.slice(block.from, block.to) },
+  );
   const nodes: PMNode[] = [];
   const entries: ProjectedBlockEntry[] = [];
   const entryById = new Map<string, ProjectedBlockEntry>();
+  const show = (block: KeptBlock, inFile: Block, blockId: string): ProjectedBlockEntry => {
+    const { node, entry } = keptEntry(source, block, inFile, blockId);
+    nodes.push(node);
+    entries.push(entry);
+    entryById.set(blockId, entry);
+    return entry;
+  };
+
+  const blank = kept.filter(
+    ({ at, node }) => isBlankParagraph(node) && missingBreaks(source, blocks, at),
+  );
+  let shown = 0;
+  const showBlankUpTo = (offset: number) => {
+    for (; shown < blank.length && blank[shown]!.at <= offset; shown += 1) {
+      const { at: from, to } = blank[shown]!;
+      const line: Block = { kind: 'blank', from, to, raw: source.slice(from, to), meta: {} };
+      show(blank[shown]!, line, `blank-${shown + 1}`);
+    }
+  };
 
   let blockCounter = 0;
   for (const block of blocks) {
     if (block.kind === 'blank') {
       continue;
     }
+    showBlankUpTo(block.from);
 
     blockCounter += 1;
     const blockId = `blk-${blockCounter}`;
+    const asWritten = written.find(({ at }) => at === block.from);
+    if (asWritten) {
+      show(asWritten, block, blockId);
+      continue;
+    }
     const { content, eol } = trimTrailingEol(block.raw);
     const contentFrom = block.from;
     const contentTo = block.from + content.length;
@@ -857,10 +982,17 @@ export function projectLatexToDoc(source: string): ProjectionResult {
       (node.type.name === 'raw_latex_block' &&
         (node.attrs.previewKind === 'table' || node.attrs.previewKind === 'figure'));
     if (hasCaptionParent) {
-      const capSpan = extractBalancedCommandArgSpan(content, 'caption');
+      const capSpan = extractBalancedCommandArgSpan(read.slice(contentFrom, contentTo), 'caption');
       if (capSpan) {
         const capAbsFrom = contentFrom + capSpan.innerFrom;
         const capAbsTo = contentFrom + capSpan.innerTo;
+        const command = { from: contentFrom + capSpan.start, to: contentFrom + capSpan.end };
+        const captionWritten = written.find(({ at }) => at === capAbsFrom);
+        if (captionWritten) {
+          const words = { ...block, from: capAbsFrom, to: capAbsTo };
+          show(captionWritten, words, captionBlockId(blockId)).command = command;
+          continue;
+        }
         const capInner = content.slice(capSpan.innerFrom, capSpan.innerTo);
         const capWords = projectWords(capInner, capAbsFrom);
         if (capWords) {
@@ -896,7 +1028,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
             initialSerialized: serializeBlockNode(capNode),
             offsetMap: capWords.offsetMap,
             exact: capWords.exact,
-            command: { from: contentFrom + capSpan.start, to: contentFrom + capSpan.end },
+            command,
           };
           nodes.push(capNode);
           entries.push(capEntry);
@@ -905,6 +1037,8 @@ export function projectLatexToDoc(source: string): ProjectionResult {
       }
     }
   }
+
+  showBlankUpTo(source.length);
 
   let isEmptyPlaceholder = false;
   if (nodes.length === 0) {
@@ -928,9 +1062,21 @@ export function projectLatexToDoc(source: string): ProjectionResult {
   };
 }
 
+/** What is written for `words` in the place of a blank paragraph, apart from what is around it. */
+function asOwnParagraph(
+  source: string,
+  blocks: readonly Block[],
+  entry: ProjectedBlockEntry,
+  words: string,
+): string {
+  const missing = missingBreaks(source, blocks, entry.contentFrom);
+  return missing ? missing.before + words + missing.after : words;
+}
+
 function buildMinimalBlockOp(
   originalSource: string,
   relPath: string,
+  blocks: readonly Block[],
   entry: ProjectedBlockEntry,
   nextNode: PMNode,
   kind: SourceOpKind = 'replace',
@@ -938,6 +1084,19 @@ function buildMinimalBlockOp(
   const prevSer = entry.initialSerialized;
   const nextSer = serializeBlockNode(nextNode);
   if (prevSer === nextSer) return null;
+  if (entry.block.kind === 'blank') {
+    const words = asOwnParagraph(originalSource, blocks, entry, nextSer);
+    const { contentFrom, contentTo } = entry;
+    const isInsert = contentFrom === contentTo;
+    return makeOp(
+      originalSource,
+      relPath,
+      contentFrom,
+      contentTo,
+      words,
+      isInsert ? 'insert' : 'replace',
+    );
+  }
 
   let prefixLen = 0;
   const minLen = Math.min(prevSer.length, nextSer.length);
@@ -1010,6 +1169,9 @@ function withoutTail(node: PMNode): PMNode {
   return node.attrs.tail ? node.type.create({ ...node.attrs, tail: '' }, node.content) : node;
 }
 
+/** The kinds of block that Backspace and Delete make one of: paragraphs, blank ones too. */
+const JOINED_KINDS: ReadonlySet<Block['kind']> = new Set(['paragraph', 'blank']);
+
 /**
  * Diff a previous projection against a new ProseMirror `doc` into minimal validated `SourceOp`s.
  * Unchanged blocks emit 0 ops.
@@ -1044,6 +1206,17 @@ export function diffProjectedBlocksToSourceOps(
   }
 
   const ops: SourceOp[] = [];
+  /** A blank paragraph the file has no line for: gone from the page, there is nothing to take out. */
+  const isOnPageOnly = ({ block, contentFrom }: ProjectedBlockEntry) => {
+    if (block.kind !== 'blank') return false;
+    const missing = missingBreaks(originalSource, prevResult.blocks, contentFrom);
+    return Boolean(missing?.before || missing?.after);
+  };
+  /** Where a block ends, for what comes after it: a caption's figure or table goes on after it. */
+  const endInFile = (entry: ProjectedBlockEntry) =>
+    entry.command
+      ? prevResult.entryById.get(entry.blockId.slice(0, -captionBlockId('').length))!.contentTo
+      : entry.contentTo;
   const deletedRanges: Array<[number, number]> = [];
   const coveredByDeletedRange = (from: number, to: number) =>
     deletedRanges.some(([df, dt]) => from >= df && to <= dt);
@@ -1061,6 +1234,8 @@ export function diffProjectedBlocksToSourceOps(
       const afterNext = nextNodes[nextIdx + 1];
       if (
         nextIdAttr === prevEntry.blockId &&
+        // A paragraph after a caption is after its figure, not a part of the words in it.
+        !prevEntry.command &&
         afterNext &&
         afterNext.type.name !== 'figure_block' &&
         (String(afterNext.attrs.blockId ?? '') === prevEntry.blockId ||
@@ -1085,13 +1260,18 @@ export function diffProjectedBlocksToSourceOps(
           .slice(nextIdx, splitEnd)
           .map((n, half) => serializeBlockNode(half > 0 ? withoutTail(n) : n))
           .join('\n\n');
+        // A paragraph on the next line, as under a heading, would take the last part's words in.
+        const { after = '' } =
+          missingBreaks(originalSource, prevResult.blocks, prevEntry.contentTo) ?? {};
         ops.push(
           makeOp(
             originalSource,
             relPath,
             prevEntry.contentFrom,
             prevEntry.contentTo,
-            combined,
+            prevEntry.block.kind === 'blank'
+              ? asOwnParagraph(originalSource, prevResult.blocks, prevEntry, combined)
+              : combined + after,
             'paragraph_split',
           ),
         );
@@ -1106,20 +1286,27 @@ export function diffProjectedBlocksToSourceOps(
       if (
         nextIdAttr === prevEntry.blockId &&
         prevNext &&
-        prevEntry.block.kind === 'paragraph' &&
-        prevNext.block.kind === 'paragraph' &&
+        JOINED_KINDS.has(prevEntry.block.kind) &&
+        JOINED_KINDS.has(prevNext.block.kind) &&
         !prevEntry.blockId.endsWith('-cap') &&
         !prevNext.blockId.endsWith('-cap') &&
         (!afterMerged || String(afterMerged.attrs.blockId ?? '') !== prevNext.blockId)
       ) {
-        const serialized = serializeBlockNode(nextNode);
+        const words = serializeBlockNode(nextNode);
+        // A blank one the file has no line for leaves its neighbours apart as they were.
+        const breaksAt = (entry: ProjectedBlockEntry, at: number) =>
+          entry.block.kind === 'blank'
+            ? missingBreaks(originalSource, prevResult.blocks, at)
+            : undefined;
+        const before = breaksAt(prevEntry, prevEntry.contentFrom)?.before ?? '';
+        const after = breaksAt(prevNext, prevNext.contentTo)?.after ?? '';
         ops.push(
           makeOp(
             originalSource,
             relPath,
             prevEntry.contentFrom,
             prevNext.contentTo,
-            serialized,
+            before + words + after,
             'paragraph_merge',
           ),
         );
@@ -1131,7 +1318,13 @@ export function diffProjectedBlocksToSourceOps(
       // 1-to-1 aligned block
       if (nextIdAttr === prevEntry.blockId) {
         if (JSON.stringify(nextNode.toJSON()) !== prevEntry.initialJson) {
-          const op = buildMinimalBlockOp(originalSource, relPath, prevEntry, nextNode);
+          const op = buildMinimalBlockOp(
+            originalSource,
+            relPath,
+            prevResult.blocks,
+            prevEntry,
+            nextNode,
+          );
           if (op) ops.push(op);
         }
         prevIdx += 1;
@@ -1155,8 +1348,9 @@ export function diffProjectedBlocksToSourceOps(
 
       // Deletion of prevEntry
       if (
-        prevEntry.blockId.endsWith('-cap') &&
-        coveredByDeletedRange(prevEntry.contentFrom, prevEntry.contentTo)
+        isOnPageOnly(prevEntry) ||
+        (prevEntry.blockId.endsWith('-cap') &&
+          coveredByDeletedRange(prevEntry.contentFrom, prevEntry.contentTo))
       ) {
         prevIdx += 1;
         continue;
@@ -1172,7 +1366,7 @@ export function diffProjectedBlocksToSourceOps(
     if (!prevEntry && nextNode) {
       // Trailing insertion
       const lastPrev = prevResult.entries[prevResult.entries.length - 1];
-      const insertPos = lastPrev ? lastPrev.contentTo : originalSource.length;
+      const insertPos = lastPrev ? endInFile(lastPrev) : originalSource.length;
       const prefixSep = insertPos > 0 ? '\n\n' : '';
       const kind: SourceOpKind = nextNode.type.name === 'figure_block' ? 'figure_insert' : 'insert';
       ops.push(
@@ -1191,14 +1385,15 @@ export function diffProjectedBlocksToSourceOps(
 
     if (prevEntry && !nextNode) {
       if (
-        prevEntry.blockId.endsWith('-cap') &&
-        coveredByDeletedRange(prevEntry.contentFrom, prevEntry.contentTo)
+        isOnPageOnly(prevEntry) ||
+        (prevEntry.blockId.endsWith('-cap') &&
+          coveredByDeletedRange(prevEntry.contentFrom, prevEntry.contentTo))
       ) {
         prevIdx += 1;
         continue;
       }
       const prevBefore = prevResult.entries[prevIdx - 1];
-      const delFrom = prevBefore ? prevBefore.contentTo : prevEntry.contentFrom;
+      const delFrom = prevBefore ? endInFile(prevBefore) : prevEntry.contentFrom;
       deletedRanges.push([delFrom, prevEntry.contentTo]);
       ops.push(makeOp(originalSource, relPath, delFrom, prevEntry.contentTo, '', 'delete'));
       prevIdx += 1;

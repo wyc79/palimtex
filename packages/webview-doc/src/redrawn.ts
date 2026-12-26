@@ -1,0 +1,352 @@
+/**
+ * What stays as it is when the text is drawn anew while a person writes in it, because the host
+ * sent it back or others changed it (KF-D137): the cursor's place, told block by block, the
+ * paragraphs that have no words yet, and words that are LaTeX only half written.
+ */
+import type { Node as PMNode } from 'prosemirror-model';
+import { Transform } from 'prosemirror-transform';
+import {
+  type Block,
+  type TextChange,
+  applyOps,
+  joinInsertions,
+  partition,
+  placeAfter,
+  textChanges,
+  typedChange,
+} from '@palimtex/core/browser';
+import { resolveSourceRangeToPmRange } from './popover.js';
+import {
+  type KeptBlock,
+  type ProjectionResult,
+  diffProjectedBlocksToSourceOps,
+  inlineRuns,
+  isBlankParagraph,
+  missingBreaks,
+  placesOf,
+  projectLatexToDoc,
+  readAround,
+  serializeBlockNode,
+} from './projection.js';
+import { palimtexSchema } from './schema.js';
+
+/** Stands in the text a page says where a block's words begin and end, to find that; in no paper. */
+const HERE = '\ue0ff';
+
+/** What stands around the words of a block, for each run of them: an item's command, and spaces. */
+const aroundWords = (node: PMNode): string[] =>
+  inlineRuns(node).map(({ node: run, at }) => {
+    const lead = node.isTextblock ? '' : String(node.resolve(at - 1).node(1).attrs.lead);
+    const [, before, after] = /^(\s*)(?:.*?)(\s*)$/s.exec(placesOf(run))!;
+    return `${lead}|${before}|${after}`;
+  });
+
+/** Whether the words of a block, read from a file, would be shown as they are, each in its place. */
+function readsAsItself(node: PMNode): boolean {
+  if (node.type.name === 'caption_block') {
+    // A caption is shown without the spaces at its ends.
+    const words = palimtexSchema.nodes.paragraph.create(null, node.content);
+    return readsAsItself(words) && placesOf(node).trim() === placesOf(node);
+  }
+  const { doc } = projectLatexToDoc(serializeBlockNode(node));
+  const read = doc.firstChild!;
+  if (doc.childCount !== 1 || read.type !== node.type) return false;
+  return aroundWords(read).join('\n') === aroundWords(node).join('\n');
+}
+
+/** A place once `changes` are made: before, and after, what is put in right there. */
+function placesOnceMade(at: number, changes: readonly TextChange[]): number[] {
+  const others = changes.filter(({ from, removed }) => from !== at || removed.length > 0);
+  return [placeAfter(at, others), placeAfter(at, changes)];
+}
+
+/** Line breaks as the file has them: the editor makes its own, whatever the file's are. */
+export const asInFile = (source: string, latex: string): string =>
+  source.includes('\r\n') ? latex.replace(/\r?\n/g, '\r\n') : latex;
+
+/** The file's text as a page has it: the text it was drawn from, with what was done to it since. */
+export function textOfPage(proj: ProjectionResult, doc: PMNode): string {
+  const { source } = proj;
+  const ops = joinInsertions(diffProjectedBlocksToSourceOps(source, 'main.tex', proj, doc));
+  return applyOps(
+    source,
+    ops.map((op) => ({ ...op, replacement: asInFile(source, op.replacement) })),
+  );
+}
+
+/**
+ * What makes the text `before` into `after`, for undo: `typed` is what was typed, when it was
+ * typing, `isAtEnd` whether the cursor was at the end of its paragraph.
+ */
+export function changesMade(
+  before: string,
+  after: string,
+  typed?: string,
+  isAtEnd = false,
+): TextChange[] {
+  if (typed === undefined) return textChanges(before, after);
+  const change = typedChange(before, after, typed);
+  // Enter at the end of a paragraph puts lines in right there, and not before the next one, which
+  // makes the same text: ⌘Z then puts the cursor back where it was.
+  const isLines = change.every(({ removed, inserted }) => /^[\r\n]+$/.test(removed + inserted));
+  return isAtEnd && isLines ? textChanges(before, after) : change;
+}
+
+/** A block of the page, and where the cursor is, counted from the block's start, when in it. */
+interface KeptHere extends KeptBlock {
+  cursor?: number | undefined;
+}
+
+/** A page a person writes in: what it was drawn from, as it is now, and where the cursor is. */
+export interface WrittenPage {
+  proj: ProjectionResult;
+  doc: PMNode;
+  cursor: number;
+}
+
+/**
+ * The blocks of a page that reading `next` anew would lose. A blank paragraph stays while the file
+ * has a line for it, or the cursor is in it (`isCursorStaying`); a block whose words are LaTeX only
+ * half written, while the cursor is in it or it would take in the blocks after it.
+ */
+function keptBlocks(
+  { proj, doc, cursor }: WrittenPage,
+  next: string,
+  isCursorStaying: boolean,
+): KeptHere[] {
+  const asDrawn = new Set(proj.doc.children);
+  const found: Array<{ node: PMNode; pos: number; cursor?: number | undefined }> = [];
+  doc.forEach((node, pos) => {
+    if (inlineRuns(node).length === 0) return;
+    const isKept = proj.entryById.get(String(node.attrs.blockId))?.isKept;
+    if (asDrawn.has(node) && !isKept) return;
+    if (!isBlankParagraph(node) && readsAsItself(node)) return;
+    const here = cursor > pos && cursor < pos + node.nodeSize ? cursor - pos : undefined;
+    found.push({ node, pos, cursor: here });
+  });
+  if (found.length === 0) return [];
+
+  const marked = new Transform(doc);
+  for (const { node, pos } of [...found].reverse()) {
+    const [first, last] = [inlineRuns(node)[0]!, inlineRuns(node).at(-1)!];
+    marked.insert(pos + last.at + last.node.content.size, palimtexSchema.text(HERE));
+    marked.insert(pos + first.at, palimtexSchema.text(HERE));
+  }
+  const parts = textOfPage(proj, marked.doc).split(HERE);
+  if (parts.length !== 2 * found.length + 1) return [];
+  const changes = textChanges(parts.join(''), next);
+  const kept = new Map<number, KeptHere>();
+  let length = 0;
+  const marks = parts.slice(1).map((_part, i) => (length += parts[i]!.length));
+  const places = found.map(({ node }, i) => {
+    const runs = inlineRuns(node);
+    const after = serializeBlockNode(node).length - runs.at(-1)!.serTo;
+    return { from: marks[2 * i]! - runs[0]!.serFrom, to: marks[2 * i + 1]! + after };
+  });
+  const written = found.flatMap(({ node, cursor: here }, i): KeptHere[] => {
+    if (isBlankParagraph(node)) return [];
+    const at = placesOnceMade(places[i]!.from, changes)[1]!;
+    const to = placesOnceMade(places[i]!.to, changes)[0]!;
+    const words = asWritten(node, next.slice(at, to));
+    return words ? [{ at, to, node: words, cursor: here }] : [];
+  });
+  for (const block of written)
+    if (block.cursor !== undefined || takesInMore(next, written, block)) kept.set(block.at, block);
+  const blocks = partition(readAround(next, [...kept.values()]));
+  for (const [i, { node, cursor: here }] of found.entries()) {
+    if (!isBlankParagraph(node)) continue;
+    const between = placesOnceMade(places[i]!.from, changes).filter((at) =>
+      missingBreaks(next, blocks, at),
+    );
+    const at =
+      between.find((place) => hasLine(next, blocks, place)) ??
+      (here !== undefined && isCursorStaying ? between[0] : undefined);
+    if (at === undefined || kept.get(at)?.cursor !== undefined) continue;
+    // Its spaces go with the line when others took that out.
+    const isThere = next.startsWith(node.textContent, at);
+    const blank = isThere ? node : node.type.create(node.attrs);
+    kept.set(at, { at, to: at + blank.textContent.length, node: blank, cursor: here });
+  }
+  return [...kept.values()].sort((a, b) => a.at - b.at);
+}
+
+/** `node` with `latex` for its own, as text where that is another; undefined when it cannot be. */
+function asWritten(node: PMNode, latex: string): PMNode | undefined {
+  const inOneLine = (text: string) => text.replace(/\r\n|\n|\r/g, ' ');
+  const isIt = (made: PMNode) => inOneLine(serializeBlockNode(made)) === inOneLine(latex);
+  if (isIt(node)) return node;
+  const [run] = inlineRuns(node);
+  if (!latex || !run || node.type.name.endsWith('_list')) return undefined;
+  const after = serializeBlockNode(node).length - run.serTo;
+  const words = inOneLine(latex.slice(run.serFrom, latex.length - after));
+  const made = node.type.create(node.attrs, words ? palimtexSchema.text(words) : undefined);
+  return isIt(made) ? made : undefined;
+}
+
+/** Whether one of the blocks half written makes other blocks of what follows it. */
+function takesInMore(source: string, written: readonly KeptBlock[], one: KeptBlock): boolean {
+  const others = written.filter((block) => block !== one);
+  const [without, withIt] = [written, others].map((kept) => partition(readAround(source, kept)));
+  return without!.length !== withIt!.length || without!.some(({ to }, i) => to !== withIt![i]!.to);
+}
+
+/** Whether words put in at `at` would be a paragraph of their own as the file is. */
+function hasLine(source: string, blocks: readonly Block[], at: number): boolean {
+  const missing = missingBreaks(source, blocks, at);
+  return missing !== undefined && !missing.before && !missing.after;
+}
+
+/**
+ * `kept`, when a change is taken or brought back and the cursor goes to its end, `cursor`: with a
+ * blank paragraph where that, or lines it put in, leaves a line for one.
+ */
+function withBlanks(
+  kept: readonly KeptHere[],
+  changes: readonly TextChange[],
+  cursor: number,
+  source: string,
+): KeptHere[] {
+  const blocks = partition(readAround(source, kept));
+  const lines = changes.filter(({ inserted }) => /^[\r\n]+$/.test(inserted));
+  const places = [cursor, ...lines.map(({ from }) => from)].filter(
+    (at) => hasLine(source, blocks, at) && !kept.some((block) => block.at === at),
+  );
+  const node = palimtexSchema.nodes.paragraph.create();
+  return [...kept, ...[...new Set(places)].map((at) => ({ at, to: at, node }))]
+    .map((block) => ({ ...block, cursor: block.at === cursor ? 1 : undefined }))
+    .sort((a, b) => a.at - b.at);
+}
+
+/** Where a page drawn with `kept` has the blank paragraph of it that the cursor is in. */
+function cursorInBlank(
+  { doc, entryById }: ProjectionResult,
+  kept: readonly KeptHere[],
+): number | undefined {
+  const here = kept.find(({ node, cursor }) => cursor !== undefined && isBlankParagraph(node));
+  let place: number | undefined;
+  doc.forEach((node, pos) => {
+    const entry = entryById.get(String(node.attrs.blockId));
+    if (here && entry?.block.kind === 'blank' && entry.contentFrom === here.at)
+      place = pos + Math.min(here.cursor!, node.nodeSize - 1);
+  });
+  return place;
+}
+
+/** A change taken or brought back: what it made of the text, and the cursor's place in that. */
+export interface CursorMoved {
+  changes: readonly TextChange[];
+  to: number;
+}
+
+/**
+ * The page anew, as the file is now, with what a person is writing on it kept. `cursor` is where
+ * the cursor is on it, when it was `moved` or is in a blank paragraph.
+ */
+export function drawnAnew(
+  page: WrittenPage,
+  source: string,
+  moved?: CursorMoved,
+): { proj: ProjectionResult; cursor?: number } {
+  let kept = keptBlocks(page, source, !moved);
+  if (moved) kept = withBlanks(kept, moved.changes, moved.to, source);
+  const proj = projectLatexToDoc(source, kept);
+  const cursor = cursorInBlank(proj, kept) ?? (moved && placeOf(proj, moved.to));
+  return cursor === undefined ? { proj } : { proj, cursor };
+}
+
+/** Where a place in the file is on the page; after a space the page leaves out, at its word. */
+function placeOf(proj: ProjectionResult, at: number): number | undefined {
+  const [here, atWord] = [at, proj.source.slice(0, at).replace(/[ \t]+$/, '').length].map(
+    (place) => resolveSourceRangeToPmRange(proj, place, place)?.from,
+  );
+  if (here === undefined || atWord === undefined) return here;
+  return proj.doc.resolve(here).sameParent(proj.doc.resolve(atWord)) ? here : atWord;
+}
+
+/** What a block shows. */
+const shownIn = (node: PMNode): string =>
+  node.isLeaf ? String(node.attrs.rawLatex ?? '') : placesOf(node);
+
+/** More than this many pairs of blocks are not compared one by one. */
+const MOST_PAIRS = 1_000_000;
+
+/** For each of `before`, the same one in `after`: the most of them that are in one order in both. */
+function samePairs(before: readonly string[], after: readonly string[]): Array<number | undefined> {
+  const same: Array<number | undefined> = before.map(() => undefined);
+  const shorter = Math.min(before.length, after.length);
+  let start = 0;
+  for (; start < shorter && before[start] === after[start]; start++) same[start] = start;
+  let end = 1;
+  for (; end <= shorter - start && before.at(-end) === after.at(-end); end++)
+    same[before.length - end] = after.length - end;
+  const rows = before.length - end + 1 - start;
+  const columns = after.length - end + 1 - start;
+  if (rows * columns > MOST_PAIRS) return same;
+  const isSame = (i: number, j: number) => before[start + i] === after[start + j];
+  // How many from i and from j on can be the same.
+  const most = Array.from({ length: rows + 1 }, () => new Uint32Array(columns + 1));
+  for (let i = rows - 1; i >= 0; i--)
+    for (let j = columns - 1; j >= 0; j--)
+      most[i]![j] = isSame(i, j)
+        ? most[i + 1]![j + 1]! + 1
+        : Math.max(most[i + 1]![j]!, most[i]![j + 1]!);
+  for (let i = 0, j = 0; i < rows && j < columns;) {
+    if (isSame(i, j)) {
+      same[start + i] = start + j;
+      i += 1;
+      j += 1;
+    } else if (most[i + 1]![j]! >= most[i]![j + 1]!) i += 1;
+    else j += 1;
+  }
+  return same;
+}
+
+/**
+ * Which block of the page `next` a block of the page `shown` is: the same one, else of those
+ * between its neighbours the one that has the most of it. Undefined when none has any.
+ */
+export function blocksAfter(shown: PMNode, next: PMNode): (index: number) => number | undefined {
+  const before = shown.children.map(shownIn);
+  const after = next.children.map(shownIn);
+  const same = samePairs(before, after);
+  return (index) => {
+    if (same[index] !== undefined) return same[index];
+    const from =
+      (same
+        .slice(0, index)
+        .filter((at) => at !== undefined)
+        .at(-1) ?? -1) + 1;
+    const to = same.slice(index).find((at) => at !== undefined) ?? after.length;
+    let best: number | undefined;
+    let most = 0;
+    for (let at = from; at < to; at++) {
+      if (shown.child(index).type !== next.child(at).type) continue;
+      const changes = textChanges(before[index]!, after[at]!);
+      const kept = changes.reduce(
+        (left, { removed }) => left - removed.length,
+        before[index]!.length,
+      );
+      if (kept > most) [best, most] = [at, kept];
+    }
+    return best;
+  };
+}
+
+const startOf = (doc: PMNode, index: number): number =>
+  doc.children.slice(0, index).reduce((at, node) => at + node.nodeSize, 0);
+
+/** Where places of the page `shown` are on the page `next`: in the same block, by its words. */
+export function placesAfter(shown: PMNode, next: PMNode): (at: number) => number {
+  const blockOf = blocksAfter(shown, next);
+  return (at) => {
+    const index = shown.resolve(at).index(0);
+    const there = index < shown.childCount ? blockOf(index) : undefined;
+    if (there === undefined) return placeAfter(at, textChanges(placesOf(shown), placesOf(next)));
+    const [block, now] = [shown.child(index), next.child(there)];
+    const offset = at - startOf(shown, index);
+    if (block.isLeaf || offset === 0) return startOf(next, there) + offset;
+    const changes = textChanges(placesOf(block), placesOf(now));
+    // After what it was after: what others put in right there comes behind it.
+    return startOf(next, there) + 1 + placesOnceMade(offset - 1, changes)[0]!;
+  };
+}

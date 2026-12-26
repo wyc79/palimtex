@@ -19,7 +19,6 @@ import {
   EditHistory,
   type TextChange,
   anchorSpan,
-  applyOps,
   applyTextChanges,
   changesAfter,
   errorMessage,
@@ -101,12 +100,7 @@ import {
   isFoldedBlock,
   tableInBlock,
 } from './preview.js';
-import {
-  type ProjectionResult,
-  diffProjectedBlocksToSourceOps,
-  placesOf,
-  projectLatexToDoc,
-} from './projection.js';
+import { type ProjectionResult, projectLatexToDoc } from './projection.js';
 import type {
   EditorCommandName,
   EditorMode,
@@ -116,6 +110,14 @@ import type {
   ViewMode,
   WebviewToHostMessage,
 } from './protocol.js';
+import {
+  asInFile,
+  blocksAfter,
+  changesMade,
+  drawnAnew,
+  placesAfter,
+  textOfPage,
+} from './redrawn.js';
 import { palimtexSchema } from './schema.js';
 import {
   type PreviewCommentRange,
@@ -230,6 +232,10 @@ interface RawBlockExtras {
   getEditFlushMs: () => number;
   onHidePopover: () => void;
   onEditRawBlock: (from: number, to: number, newRaw: string, explanation: string) => void;
+  /** Whether a block of the new text goes on in this one's drawing: a person is typing in it. */
+  goesOnHere: (next: PMNode) => boolean;
+  /** What sends the LaTeX typed in an equation's box, for as long as the box is there. */
+  unsentLatex: Set<() => void>;
 }
 
 function hasProjectedInlineCaption(rawBlock: string): boolean {
@@ -285,18 +291,20 @@ function lookupInputEntry(
 }
 
 function createRawBlockNodeView(
-  node: PMNode,
+  drawn: PMNode,
   onJumpToSource: (offset: number) => void,
   onOpenInclude: (targetRelPath: string) => void,
   getImageUri: (rawPath: string) => string | undefined,
   onSubSelection: (range: SubSelectionRange) => void,
   extras: RawBlockExtras,
 ): NodeView {
+  // An equation being typed in goes on in this drawing: it is another node then (KF D137).
+  let node = drawn;
   const blockKind = String(node.attrs.blockKind ?? 'raw');
   const envName = node.attrs.envName ? String(node.attrs.envName) : '';
   const latexCmd = node.attrs.latexCmd ? String(node.attrs.latexCmd) : '';
-  const rawLatex = String(node.attrs.rawLatex ?? '');
-  const sourceFrom = Math.max(0, Number(node.attrs.sourceFrom ?? 0));
+  let rawLatex = String(node.attrs.rawLatex ?? '');
+  let sourceFrom = Math.max(0, Number(node.attrs.sourceFrom ?? 0));
 
   const dom = document.createElement('div');
   dom.contentEditable = 'false';
@@ -451,6 +459,8 @@ function createRawBlockNodeView(
   let hasVisualPreview = false;
   let mathRawEditor: HTMLTextAreaElement | null = null;
   let flushMathRaw: (() => void) | null = null;
+  let goOnAs: ((next: PMNode) => boolean) | undefined;
+  let stopTyping: (() => void) | undefined;
 
   const appendUnprojectedCaptionFallback = (captionText: string) => {
     if (!captionText || hasProjectedInlineCaption(rawLatex)) return;
@@ -463,14 +473,15 @@ function createRawBlockNodeView(
   if (previewKind === 'math') {
     dom.classList.add('palimtex-math-block');
     dom.dataset.relPath = extras.getCurrentRelPath();
-    dom.dataset.srcFrom = String(sourceFrom);
-    dom.dataset.srcTo = String(sourceFrom + rawLatex.length);
-
-    const { html, labels } = renderKatexPrepared(rawLatex, true);
-    badge.textContent =
-      labels.length > 0
-        ? `${envName || 'equation'} · # ${labels.join(', ')}`
-        : envName || 'equation';
+    const drawEquation = (): string => {
+      dom.dataset.srcFrom = String(sourceFrom);
+      dom.dataset.srcTo = String(sourceFrom + rawLatex.length);
+      const env = String(node.attrs.envName || 'equation');
+      const { html, labels } = renderKatexPrepared(rawLatex, true);
+      badge.textContent = labels.length > 0 ? `${env} · # ${labels.join(', ')}` : env;
+      return html;
+    };
+    const html = drawEquation();
     if (html) {
       hasVisualPreview = true;
       renderedWrap.className = 'palimtex-math-body';
@@ -545,6 +556,38 @@ function createRawBlockNodeView(
       ta.addEventListener('blur', doFlush);
       ta.addEventListener('mouseup', emitMathSelection);
       ta.addEventListener('keyup', emitMathSelection);
+      extras.unsentLatex.add(doFlush);
+
+      /** The box shows `latex`, its cursor staying with the words it was at. */
+      const showInBox = (latex: string) => {
+        const changes = textChanges(ta.value, latex);
+        const [start, end] = [ta.selectionStart, ta.selectionEnd];
+        ta.value = latex;
+        ta.setSelectionRange(placeAfter(start, changes), placeAfter(end, changes));
+        if (ta.offsetHeight > 0) autoResizeTextarea(ta);
+      };
+      goOnAs = (next) => {
+        const latex = String(next.attrs.rawLatex ?? '');
+        if (latex !== rawLatex && latex !== ta.value && !extras.goesOnHere(next)) return false;
+        const theirs = textChanges(rawLatex, latex);
+        const typed = textChanges(lastFlushed, ta.value);
+        node = next;
+        rawLatex = latex;
+        sourceFrom = Math.max(0, Number(next.attrs.sourceFrom ?? 0));
+        renderedWrap.innerHTML = drawEquation();
+        ta.readOnly = !extras.canEdit();
+        if (theirs.length > 0) {
+          // What others wrote in it is there too, with what was typed and is not sent yet.
+          lastFlushed = latex;
+          if (latex !== ta.value)
+            showInBox(applyTextChanges(latex, changesAfter(typed, theirs) ?? []));
+        }
+        return true;
+      };
+      stopTyping = () => {
+        if (mathTimer) clearTimeout(mathTimer);
+        extras.unsentLatex.delete(doFlush);
+      };
 
       mathRawEditor = ta;
     }
@@ -809,6 +852,9 @@ function createRawBlockNodeView(
   return {
     dom,
     stopEvent: () => true,
+    ...(goOnAs
+      ? { update: (next: PMNode) => next.sameMarkup(node) || goOnAs!(next), destroy: stopTyping }
+      : {}),
   };
 }
 
@@ -819,7 +865,7 @@ function autoResizeTextarea(ta: HTMLTextAreaElement): void {
 }
 
 function createFigureCardNodeView(
-  node: PMNode,
+  drawn: PMNode,
   getImageUri: (rawPath: string) => string | undefined,
   onUpdateFigure: (
     blockFrom: number,
@@ -837,11 +883,12 @@ function createFigureCardNodeView(
     hasProjectedCaption: boolean;
     onHidePopover: () => void;
     /** Comment on the whole figure (button or right-click on the image, #1). */
-    onCommentFigure: (rect: DOMRect) => void;
+    onCommentFigure: (rect: DOMRect, figure: PMNode) => void;
     /** The image a pending suggestion proposes for this figure, if any (P1). */
     getProposedImageUri: (rawPath: string) => string | undefined;
   },
 ): NodeView {
+  let node = drawn;
   const dom = document.createElement('div');
   dom.className = 'palimtex-figure-card';
   dom.contentEditable = 'false';
@@ -866,7 +913,9 @@ function createFigureCardNodeView(
   commentBtn.type = 'button';
   commentBtn.textContent = 'Comment';
   commentBtn.title = 'Comment on this figure (or right-click the image)';
-  commentBtn.addEventListener('click', () => extras.onCommentFigure(dom.getBoundingClientRect()));
+  commentBtn.addEventListener('click', () =>
+    extras.onCommentFigure(dom.getBoundingClientRect(), node),
+  );
   header.append(title, commentBtn, jumpBtn);
   dom.appendChild(header);
 
@@ -898,7 +947,7 @@ function createFigureCardNodeView(
     img.title = 'Right-click to comment on this figure';
     img.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
-      extras.onCommentFigure(img.getBoundingClientRect());
+      extras.onCommentFigure(img.getBoundingClientRect(), node);
     });
     previewBox.appendChild(img);
     previewBox.appendChild(compare);
@@ -997,6 +1046,14 @@ function createFigureCardNodeView(
   return {
     dom,
     stopEvent: () => true,
+    // Only its place is another: what is typed in the card stays, with its cursor (KF D137).
+    update: (next) => {
+      const { blockId, sourceFrom, sourceTo } = next.attrs;
+      const moved = node.type.create({ ...node.attrs, blockId, sourceFrom, sourceTo });
+      if (!next.sameMarkup(moved)) return false;
+      node = next;
+      return true;
+    },
     destroy: () => window.removeEventListener('palimtex:pending-images', renderProposed),
   };
 }
@@ -1624,18 +1681,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     vscode?.postMessage({ type: 'edit.applyOps', ops, editId: lastEditId });
   };
 
-  /** Line breaks as the file has them: the editor makes its own, whatever the file's are. */
-  const asInFile = (latex: string): string =>
-    currentSource.includes('\r\n') ? latex.replace(/\r?\n/g, '\r\n') : latex;
-
   /** What was typed (or formatted, pasted, cut) in the text since the last edit was sent. */
-  const unsentChanges = (typed?: string): TextChange[] => {
-    const ops = joinInsertions(
-      diffProjectedBlocksToSourceOps(currentSource, currentRelPath, currentProj, view.state.doc),
-    ).map((op) => ({ ...op, replacement: asInFile(op.replacement) }));
-    const [before, after] = [sentText ?? currentSource, applyOps(currentSource, ops)];
-    return typed === undefined ? textChanges(before, after) : typedChange(before, after, typed);
-  };
+  const unsentChanges = (typed?: string, isAtEnd = false): TextChange[] =>
+    changesMade(sentText ?? currentSource, textOfPage(currentProj, view.state.doc), typed, isAtEnd);
 
   const makeEdit = (changes: readonly TextChange[], typing: boolean) => {
     if (changes.length === 0) return;
@@ -1644,40 +1692,59 @@ export function mountDocumentWebview(container: HTMLElement): void {
     sendEdit(changes);
   };
 
-  /** `typed`: what was typed, when it was typing. */
-  const sendTypedEdits = (typed?: string) => {
+  /** `typed`: what was typed, when it was typing; `isAtEnd`: at the end of a paragraph. */
+  const sendTypedEdits = (typed?: string, isAtEnd = false) => {
     try {
-      makeEdit(unsentChanges(typed), typed !== undefined);
+      makeEdit(unsentChanges(typed, isAtEnd), typed !== undefined);
     } catch (error) {
       // Not to be left on the page as if it were in the file.
       showErrorBanner(error);
       currentSource = sentText ?? currentSource;
+      editedHere = null;
       rebuildEditorView();
     }
   };
 
-  /** Show the text as the edits sent leave it, before it is back from the host. */
-  const drawSentText = (changes: readonly TextChange[]) => {
+  /** The LaTeX typed in equations' boxes that waits for a pause to be sent. */
+  const unsentLatex = new Set<() => void>();
+  let isSendingLatex = false;
+  /** Send it now; whether there was any. */
+  const sendLatexTyped = (): boolean => {
+    const before = lastEditId;
+    isSendingLatex = true;
+    unsentLatex.forEach((send) => send());
+    isSendingLatex = false;
+    return lastEditId > before;
+  };
+
+  /**
+   * Show the text as the edits sent leave it, before it is back from the host: the cursor goes to
+   * the end of `changes`, or stays where it is in the text (`isInField`).
+   */
+  const drawSentText = (changes: readonly TextChange[], isInField = false) => {
     if (sentText === null) return;
     currentSource = sentText;
     currentBaseSha256 = sha256Pure(currentSource);
-    rebuildEditorView(endOfChanges(changes));
-    view.dispatch(view.state.tr.scrollIntoView());
+    rebuildEditorView(isInField ? undefined : endOfChanges(changes), changes);
+    if (!isInField) view.dispatch(view.state.tr.scrollIntoView());
   };
 
-  /** An edit made beside the text (a citation picked, an equation's LaTeX, a figure's card). */
-  const applySourceEdit = (op: SourceOp) => {
+  /**
+   * An edit made beside the text: a citation picked, or in a field of its own (`isInField`: an
+   * equation's LaTeX, a figure's card).
+   */
+  const applySourceEdit = (op: SourceOp, isInField = false) => {
     const placed = rebaseOp(sentText ?? currentSource, op).op;
     if (!placed) {
       showErrorBanner('The words this changes were edited meanwhile. Nothing was changed.');
       return;
     }
     const { from, expectedOriginal: removed } = placed;
-    const inserted = asInFile(placed.replacement);
+    const inserted = asInFile(currentSource, placed.replacement);
     if (removed === inserted) return;
     const changes = [{ from, removed, inserted }];
     makeEdit(changes, false);
-    drawSentText(changes);
+    drawSentText(changes, isInField);
   };
 
   /** ⌘Z and ⌘Y in the text: one change taken back, or brought back. */
@@ -2436,16 +2503,46 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }),
   ];
 
+  /** Which block of the text has the field a person is typing in: an equation's LaTeX, a card's. */
+  const blockTypedIn = (): number | undefined => {
+    const field = document.activeElement;
+    const isField = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement;
+    if (!isField || !view.dom.contains(field)) return undefined;
+    let block: number | undefined;
+    view.state.doc.forEach((_node, pos, index) => {
+      if (view.nodeDOM(pos)?.contains(field)) block = index;
+    });
+    return block;
+  };
+  /** The block of the new text that goes on in the drawing with that field (KF D137). */
+  let goesOnAs: PMNode | undefined;
+
+  /**
+   * Draw `doc` around the field a person is typing in, which stays in the page and so keeps its
+   * cursor: first what is above its block, with the block and what is below it as they were. The
+   * editor keeps the end of a text that is the same.
+   */
+  const drawAbove = (doc: PMNode, block: number, next: number) => {
+    const { doc: shown } = view.state;
+    const above = doc.children.slice(0, next);
+    if (above.length === block && above.every((node, i) => node.eq(shown.child(i)))) return;
+    for (const blocks of [shown.children, [...above, ...shown.children.slice(block)]])
+      view.updateState(EditorState.create({ doc: doc.type.create(doc.attrs, blocks) }));
+  };
+
   /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
   const showDoc = (doc: PMNode, cursor?: number) => {
     const prevScrollTop = editorPane.scrollTop;
     const hadFocus = view.hasFocus();
-    const { selection } = view.state;
-    const changes = textChanges(placesOf(view.state.doc), placesOf(doc));
-    const place = (at: number) => {
-      const now = cursor ?? placeAfter(at, changes);
-      return doc.resolve(Math.max(0, Math.min(now, doc.content.size)));
-    };
+    const { selection, doc: shown } = view.state;
+    const placeOf = cursor === undefined ? placesAfter(shown, doc) : () => cursor;
+    const place = (at: number) => doc.resolve(Math.max(0, Math.min(placeOf(at), doc.content.size)));
+    const typedIn = blockTypedIn();
+    const next = typedIn === undefined ? undefined : blocksAfter(shown, doc)(typedIn);
+    if (typedIn !== undefined && next !== undefined) {
+      drawAbove(doc, typedIn, next);
+      goesOnAs = doc.child(next);
+    }
     const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
     view.updateState(
       plain.apply(
@@ -2454,24 +2551,42 @@ export function mountDocumentWebview(container: HTMLElement): void {
         ),
       ),
     );
+    goesOnAs = undefined;
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
-    if (hadFocus) view.focus();
+    // With no text left for the cursor, what is typed next would replace a whole block.
+    if (hadFocus && !(view.state.selection instanceof TextSelection)) view.dom.blur();
+    else if (hadFocus) view.focus();
   };
 
-  /** Draw the file's text anew, with its suggestions in Suggesting; the cursor at `offset`. */
-  const rebuildEditorView = (offset?: number) => {
+  /** The file whose text is on the page to be written in: what it keeps stays through a redraw. */
+  let editedHere: string | null = null;
+
+  /**
+   * Draw the file's text anew, with its suggestions in Suggesting; the cursor at `offset`, the end
+   * of `changes` when these were made to it here.
+   */
+  const rebuildEditorView = (offset?: number, changes: readonly TextChange[] = []) => {
     let doc: PMNode;
+    let cursor: number | undefined;
     if (currentMode === 'suggesting') {
       doc = suggested.read(hostText())!;
       currentProj = suggested.proj;
     } else {
-      currentProj = projectLatexToDoc(currentSource);
+      const isEdited = currentMode === 'editing' && editedHere === currentRelPath;
+      const page = { proj: currentProj, doc: view.state.doc, cursor: view.state.selection.head };
+      const moved = offset === undefined ? undefined : { changes, to: offset };
+      const next = isEdited
+        ? drawnAnew(page, currentSource, moved)
+        : { proj: projectLatexToDoc(currentSource) };
+      currentProj = next.proj;
+      cursor = next.cursor;
       ({ doc } = currentProj);
     }
-    const at =
-      offset === undefined ? null : resolveSourceRangeToPmRange(currentProj, offset, offset, doc);
-    showDoc(doc, at?.from);
+    editedHere = currentMode === 'editing' ? currentRelPath : null;
+    if (offset !== undefined)
+      cursor ??= resolveSourceRangeToPmRange(currentProj, offset, offset, doc)?.from;
+    showDoc(doc, cursor);
   };
 
   const suggested = new SuggestedText();
@@ -2933,9 +3048,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
         },
       }),
       figure_block: (n) => {
-        const sf = Math.max(0, Number(n.attrs.sourceFrom ?? 0));
-        const st = Math.max(sf, Number(n.attrs.sourceTo ?? sf));
-        const rawBlock = currentSource.slice(sf, st) || String(n.attrs.rawLatex ?? '');
         return createFigureCardNodeView(
           n,
           (rawPath) => currentImageUris[rawPath],
@@ -2948,7 +3060,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
                 blockTo,
                 spec,
               );
-              if (op) applySourceEdit(op);
+              if (op) applySourceEdit(op, true);
               return;
             }
             vscode?.postMessage({
@@ -2963,17 +3075,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
             vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
           },
           {
-            hasProjectedCaption: hasProjectedInlineCaption(rawBlock),
+            hasProjectedCaption: hasProjectedInlineCaption(String(n.attrs.rawLatex)),
             onHidePopover: hidePopover,
-            onCommentFigure: (rect) =>
+            onCommentFigure: (rect, { attrs }) =>
               openSubSelectionPopover({
-                from: sf,
-                to: st,
-                exactText: rawBlock,
-                blockId: String(n.attrs.blockId ?? `figure-${sf}`),
+                from: Number(attrs.sourceFrom),
+                to: Number(attrs.sourceTo),
+                exactText: String(attrs.rawLatex),
+                blockId: String(attrs.blockId),
                 rect,
-                previewLabel: `Figure: ${String(n.attrs.imageRelPath ?? '') || 'figure'}`,
-                words: `Figure: ${String(n.attrs.imageRelPath ?? '') || 'figure'}`,
+                previewLabel: `Figure: ${String(attrs.imageRelPath ?? '') || 'figure'}`,
+                words: `Figure: ${String(attrs.imageRelPath ?? '') || 'figure'}`,
               }),
             getProposedImageUri: (rawPath) => currentPendingImageUris[rawPath],
           },
@@ -3003,8 +3115,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
                 const kind = newRaw === '' ? 'delete' : from === to ? 'insert' : 'replace';
                 const op = makeOp(currentSource, currentRelPath, from, to, newRaw, kind);
                 if (currentMode === 'editing') {
+                  // Only what was typed, so that others can change the rest of it meanwhile.
+                  const typed = typedChange(op.expectedOriginal, newRaw).map((change) => {
+                    const at = from + change.from;
+                    const end = at + change.removed.length;
+                    const kind = !change.removed
+                      ? 'insert'
+                      : !change.inserted
+                        ? 'delete'
+                        : 'replace';
+                    return makeOp(currentSource, currentRelPath, at, end, change.inserted, kind);
+                  });
+                  const edit = () => typed.forEach((change) => applySourceEdit(change, true));
                   // The block is drawn anew: once what called this has finished with it.
-                  queueMicrotask(() => applySourceEdit(op));
+                  if (isSendingLatex) edit();
+                  else queueMicrotask(edit);
                 } else if (currentMode === 'suggesting') {
                   vscode?.postMessage({
                     type: 'suggest.propose',
@@ -3016,6 +3141,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
                 showErrorBanner(err);
               }
             },
+            goesOnHere: (next) => next === goesOnAs,
+            unsentLatex,
           },
         ),
     },
@@ -3050,13 +3177,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
           ? rewriteSuggestingTransaction(view.state, tr)
           : tr;
 
-      const nextState = view.state.apply(effectiveTr);
+      const before = view.state;
+      const nextState = before.apply(effectiveTr);
       view.updateState(nextState);
 
       if (effectiveTr.docChanged && !composing) {
         if (currentMode === 'editing') {
           // What came while a word was composed is read first: this is sent after it.
-          if (heldWhileComposing.length === 0) sendTypedEdits(typedIn(effectiveTr));
+          const { $from } = before.selection;
+          const isAtEnd = $from.parentOffset === $from.parent.content.size;
+          if (heldWhileComposing.length === 0) sendTypedEdits(typedIn(effectiveTr), isAtEnd);
         } else if (currentMode === 'suggesting') {
           readable(() => suggested.edited(nextState.doc, { typing: isTyping(tr), at: Date.now() }));
           suggestSoon();
@@ -3511,6 +3641,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         // A text from before the last edit sent from here: the one after it is on its way.
         if (sameFile && (msg.editId ?? 0) < lastEditId) return;
         const theirs = sameFile ? textChanges(sentText ?? currentSource, msg.text) : [];
+        // LaTeX typed in an equation's box is sent as it was typed: the text with both comes back.
+        if (theirs.length > 0 && currentMode === 'editing' && sendLatexTyped()) return;
         // A word that was being composed when the text changed: in its place in the new one.
         const typed = sameFile && currentMode === 'editing' ? unsentChanges() : [];
         const typedAfter = changesAfter(typed, theirs);

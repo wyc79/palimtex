@@ -1,0 +1,169 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        both,
+        clickBlock,
+        editor,
+        isFile,
+        open,
+        others,
+        pause,
+        press,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // Editing mode when the text comes back from the host, or is changed by others, while a person
+      // writes in a field of its own among the words: an equation's LaTeX, a figure's card (KF D137).
+      // Real keys and clicks. Invented content only.
+      await wait(300);
+      const EQUATION = [
+        'Before.',
+        '',
+        '\\begin{equation}',
+        't = 4',
+        '\\end{equation}',
+        '',
+        'After.',
+        '',
+      ].join('\n');
+      /** The first equation's box; it stays the one written in, whatever comes above it. */
+      let box;
+      /** Show the equation's LaTeX, the cursor after `words`. */
+      const writeAfter = async (words) => {
+        box = editor().querySelector('.palimtex-math-raw-editor');
+        if (box.offsetHeight === 0) button(editor(), 'Show Raw').click();
+        const at = box.value.indexOf(words) + words.length;
+        box.focus();
+        box.setSelectionRange(at, at);
+      };
+      const inBox = (when) => {
+        check(document.activeElement === box, `${when}: the box lost the cursor`);
+        check(box.offsetHeight > 0, `${when}: the box is not shown`);
+      };
+
+      both('KF-D137 v10: an equation’s LaTeX typed with pauses', async () => {
+        await open(EQUATION);
+        await writeAfter('4');
+        for (const [words, all] of [
+          ['2', 't = 42'],
+          [' + s', 't = 42 + s'],
+          ['^2', 't = 42 + s^2'],
+        ]) {
+          await type(words);
+          await wait(650);
+          await pause();
+          await isFile(EQUATION.replace('t = 4', all), `“${all}”`);
+          inBox(all);
+          check(box.value.includes(all), visible(box.value));
+        }
+        check(
+          editor().querySelector('.palimtex-math-body').textContent.includes('s^2'),
+          'the equation drawn is another',
+        );
+        // ⌘Z in the box takes back what was typed in it, also before the pauses.
+        for (let i = 0; i < 9 && !box.value.includes('= 42\n'); i++) await press('z');
+        await wait(650);
+        await pause();
+        inBox('⌘Z');
+        await isFile(EQUATION.replace('t = 4', 't = 42'), '⌘Z in the box');
+      });
+
+      scenario(
+        'KF-D137 v11: others change the text while an equation’s LaTeX is typed',
+        async () => {
+          const text = `${EQUATION}\n\\begin{equation}\nt = 9\n\\end{equation}\n`;
+          for (const [name, change] of [
+            ['a paragraph above', (now) => `Written by a co-author.\n\n${now}`],
+            [
+              'another equation above',
+              (now) => `\\begin{equation}\nx = 1\n\\end{equation}\n\n${now}`,
+            ],
+            ['the paragraph above gone', (now) => now.replace('Before.\n\n', '')],
+            ['words below', (now) => now.replace('After.', 'Afterwards.')],
+            ['the same equation', (now) => now.replace('t = ', 'T = ')],
+          ])
+            for (const isSent of [false, true]) {
+              await open(text);
+              await writeAfter('4');
+              await type('2');
+              if (isSent) await wait(700);
+              await others(change);
+              await type('0');
+              inBox(name);
+              await wait(650);
+              await isFile(change(text).replace('= 4', '= 420'), name);
+              check(box.value.includes('= 420'), visible(box.value));
+            }
+        },
+      );
+
+      scenario('KF-D137 v12: from the equation’s box into the text, at once', async () => {
+        for (const [n, words] of [
+          [0, 'Before.'],
+          [2, 'After.'],
+        ]) {
+          await open(EQUATION);
+          await writeAfter('4');
+          await type('2');
+          await clickBlock(n);
+          await type('Now: ');
+          await isFile(
+            EQUATION.replace('t = 4', 't = 42').replace(words, `Now: ${words}`),
+            `typed before ${words}`,
+          );
+        }
+      });
+
+      scenario(
+        'KF-D137 v13: others change the text while a figure’s card is filled in',
+        async () => {
+          const figure = [
+            'Before.',
+            '',
+            '\\begin{figure}[t]',
+            '\\centering',
+            '\\includegraphics[width=\\linewidth]{kettle}',
+            '\\caption{A kettle.}',
+            '\\label{fig:kettle}',
+            '\\end{figure}',
+            '',
+          ].join('\n');
+          await open(figure);
+          const label = () =>
+            [...editor().querySelectorAll('input')].find((i) => i.value.startsWith('fig:kettle'));
+          label().focus();
+          label().setSelectionRange(10, 10);
+          await type('-o');
+          const change = (text) => `Written by a co-author.\n\n${text}`;
+          await others(change);
+          await type('ld');
+          check(document.activeElement === label(), 'the card lost the cursor');
+          button(editor(), 'Apply Figure').click();
+          await isFile(change(figure).replace('fig:kettle', 'fig:kettle-old'), 'applied');
+        },
+      );
+      finish();
+    </script>
+  </body>
+</html>

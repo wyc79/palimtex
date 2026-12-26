@@ -4,7 +4,8 @@
  * later (`host.delay`), saves, and has the file changed by others, as the extension does. Typing,
  * keys and words from an input method are real ones (scenario-kit.js). Load after the kit.
  */
-import { rebaseOp } from '/core/source/ops.js';
+import { opsAfter } from '/core/source/edit-history.js';
+import { applyOps, makeOp } from '/core/source/ops.js';
 
 const { check, clearPosted, composeWord, posted, pressKey, typeKeys, wait } = window;
 
@@ -17,7 +18,12 @@ export const START = [
 ].join('\n');
 export const host = { text: '', delay: 20, refuse: false, refused: 0, editId: undefined };
 
+/** The texts the view had, and those its edits made, by their hash: an edit says which it is on. */
+const texts = new Map();
+const keep = (text) => texts.set(makeOp(text, FILE, 0, 0, '', 'insert').baseSha256, text);
+
 export const load = () => {
+  keep(host.text);
   window.postMessage(
     {
       type: 'document.load',
@@ -58,15 +64,17 @@ export const load = () => {
 };
 let read = 0;
 let queue = Promise.resolve();
-/** The host reads each edit in turn; one that does not fit its text is refused. */
+/** The host reads each edit in turn, around what others did; one whose words they changed is refused. */
 const serve = () => {
   const edits = posted('edit.applyOps');
   for (; read < edits.length; read += 1) {
     const { ops, editId } = edits[read];
     queue = queue.then(async () => {
       await wait(host.delay);
-      const now = host.refuse ? [undefined] : ops.map((op) => rebaseOp(host.text, op).op);
-      if (now.every(Boolean)) {
+      const made = texts.get(ops[0].baseSha256) ?? host.text;
+      keep(applyOps(made, ops));
+      const now = host.refuse ? undefined : opsAfter(ops, made, host.text);
+      if (now) {
         // A file has one kind of line ending: what is put in gets it too.
         const eol = host.text.includes('\r\n') ? '\r\n' : '\n';
         for (const op of now.sort((a, b) => b.from - a.from))
@@ -138,6 +146,18 @@ export const press = async (key, shift = false) => {
   await wait(20);
   return taken;
 };
+/** Click with the mouse at a place of the window, as the runner does it. */
+const click = async (x, y) => {
+  for (const type of ['mousePressed', 'mouseReleased'])
+    window.__devtools(
+      JSON.stringify({
+        id: 0,
+        method: 'Input.dispatchMouseEvent',
+        params: { type, x, y, button: 'left', clickCount: 1 },
+      }),
+    );
+  await wait(60);
+};
 /** Words from an input method, one after the other at speed: `[letters, word]` each. */
 export const compose = async (words, gap = 0) => {
   for (const [letters, word] of words) await composeWord(letters, word, gap);
@@ -158,4 +178,48 @@ export const isText = async (expected, when) => {
   const words = expected.split('\n')[0].replace(/\\(textbf|emph|underline)\{|\}/g, '');
   check(shownText().startsWith(words), `${when}: the page shows ${visible(shownText())}`);
   check(host.refused === 0, `${when}: ${host.refused} edits refused`);
+};
+
+// --- For the pages about where typed words land (KF D137).
+
+/** In the app the file is saved by itself too, which sends the text once more. */
+let isApp = false;
+/** The host has answered. */
+export const pause = async (ms = 0) => {
+  await settled();
+  if (isApp) await save();
+  await wait(ms);
+};
+/** A scenario in VS Code's page, and in the app's with its stylesheet and saving by itself. */
+export const both = (name, fn) => {
+  const look = document.getElementById('app-look');
+  for (const where of ['VS Code', 'the app, which saves by itself'])
+    window.scenario(`${name} (${where})`, async () => {
+      isApp = where !== 'VS Code';
+      look.disabled = !isApp;
+      try {
+        await fn();
+      } finally {
+        isApp = false;
+        look.disabled = true;
+      }
+    });
+};
+/** Press Enter where the cursor is, and wait for the host. */
+export const enter = async (ms) => {
+  await pressKey('Enter');
+  await pause(ms);
+};
+/** The file is `expected`, once the host has answered. */
+export const isFile = async (expected, when) => {
+  await settled();
+  check(host.text === expected, `${when}: the file has ${visible(host.text)}`);
+  check(host.refused === 0, `${when}: ${host.refused} edits refused`);
+};
+/** The blocks on the page, by their words. */
+export const blocks = () => [...editor().children].map((block) => block.textContent);
+/** Click with the mouse in a block of the page, at its start. */
+export const clickBlock = async (n) => {
+  const box = editor().children[n].getBoundingClientRect();
+  await click(box.left + 1, box.top + box.height / 2);
 };
