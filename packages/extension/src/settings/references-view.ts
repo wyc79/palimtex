@@ -55,7 +55,9 @@ export function referencesSection(
       button('Add Folder…', { type: 'settings.addReferenceFolder' }),
     ),
     hint('PDF text the agent reads goes to the model provider you chose.'),
-    ...(looks ? paperReferences(references, button, hint) : []),
+    ...(looks
+      ? paperReferences(references, button, hint)
+      : [hint('Which references have a PDF is shown in the PalimTeX app. Here, ask your agent.')]),
   );
 }
 

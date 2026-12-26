@@ -677,6 +677,9 @@
           check(text.includes('/Users/ada/Zotero/storage'), text);
           check(/goes to the model provider you chose/.test(text), text);
           check(!text.includes('Look again'), 'a Look again nobody answers');
+          const elsewhere =
+            'Which references have a PDF is shown in the PalimTeX app. Here, ask your agent.';
+          check(text.includes(elsewhere), text);
           pressed('Add Folder…');
           pressed('Remove');
           pressed('Open bib_pdfs');
@@ -705,6 +708,7 @@
           ]) {
             check(text().includes(words), `${words} not in ${text()}`);
           }
+          check(!text().includes('ask your agent'), 'sent elsewhere from where it is shown');
           pressed('Yes');
           pressed('No');
           const said = JSON.stringify(posted('settings.confirmReference'));
