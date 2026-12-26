@@ -33,6 +33,7 @@ import {
 } from '@palimtex/core';
 import { historyFiles } from '../src/events/history-files.js';
 import { idNamePartOf } from '../src/events/ids.js';
+import { authorOf } from '../src/revisions/status.js';
 import { MINUTE, START, asMadeBy01, person, readAs01 } from './support/history.js';
 
 /** The user of each computer, whoever runs the tests. */
@@ -574,7 +575,31 @@ describe('two computers in one paper', () => {
     expect(changesToCheck(readCurrentState(there), 'Ann Berg')).toEqual([theirs]);
   });
 
-  it('every entry of both is there after either changes its name, and back again', () => {
+  /**
+   * By its number, whose each comment, reply, suggestion and decision is: the computer it is of,
+   * what its person is called, and whether they are the one looking.
+   */
+  function whose(
+    root: string,
+  ): Record<string, [computer?: string, name?: string, isMine?: boolean]> {
+    const state = readCurrentState(root);
+    const of = (id: string, by: EventActor | undefined) => [
+      id,
+      [by?.fromComputer, by?.name, by && isPersonHere(state, by, nameHere(root))],
+    ];
+    return Object.fromEntries([
+      ...[...state.comments.values()].flatMap(({ commentId, author, replies }) => [
+        of(commentId, author),
+        ...replies.map(({ replyId, actor }) => of(`${commentId} ${replyId}`, actor)),
+      ]),
+      ...[...state.revisions.values()].flatMap(({ revisionId, batchId, decision }) => [
+        of(revisionId, authorOf(state.batches.get(batchId)!)),
+        ...(decision ? [of(`${revisionId} ${decision.outcome}`, decision.actor)] : []),
+      ]),
+    ]) as never;
+  }
+
+  it('every entry of both is there after either changes its name, and back again; each is still whose it was', () => {
     const root = paper();
     const there = copyOf(root);
     on('desk', 'Ann');
@@ -584,10 +609,33 @@ describe('two computers in one paper', () => {
     on('laptop', 'Ann');
     chooseNameHere(there, 'Ann 2');
     replyComment(there, me(there), asked, 'The red ones.');
-    comment(there, 'And the nets?');
+    const theirs = comment(there, 'And the nets?');
     rejectRevision(there, me(there), change, 'It is later than that.');
-    suggest(there, 'dusk', 'nightfall');
+    const later = suggest(there, 'dusk', 'nightfall');
     exchange(root, there);
+    const [reply] = readCurrentState(root).comments.get(asked)!.replies;
+    const madeOn = {
+      desk: [asked, change],
+      laptop: [`${asked} ${reply!.replyId}`, `${change} rejected`, theirs, later],
+    };
+    const code = (id: string) => idNamePartOf(id);
+    const [desk, laptop] = [code(asked), code(theirs)];
+    /** Everything is still of the computer it was made on, also as either of the two sees it. */
+    const checkWhose = (names: { desk: string; laptop: string }) => {
+      for (const [folder, computer] of [
+        [root, 'desk'],
+        [there, 'laptop'],
+      ] as const) {
+        on(computer);
+        expect(whose(folder)).toEqual(
+          Object.fromEntries([
+            ...madeOn.desk.map((id) => [id, [desk, names.desk, computer === 'desk']]),
+            ...madeOn.laptop.map((id) => [id, [laptop, names.laptop, computer === 'laptop']]),
+          ]),
+        );
+      }
+    };
+    checkWhose({ desk: 'Ann', laptop: 'Ann 2' });
 
     const entries = (folder: string) =>
       readEvents(folder).files.flatMap(({ entries: all }) =>
@@ -616,6 +664,7 @@ describe('two computers in one paper', () => {
       ],
     });
     let before = written(root);
+    const names = { desk: 'Ann', laptop: 'Ann 2' };
     for (const [computer, folder, name] of [
       ['desk', root, 'Ann Berg'],
       ['laptop', there, 'Ann'],
@@ -627,6 +676,8 @@ describe('two computers in one paper', () => {
       on(computer);
       changeDisplayName(folder, name);
       exchange(root, there);
+      names[computer] = name;
+      checkWhose(names);
       for (const each of [root, there]) expect(counted(each)).toEqual(all);
       // Every byte that was there still is.
       const after = written(root);
@@ -636,6 +687,22 @@ describe('two computers in one paper', () => {
       before = after;
     }
     expect(authors(root)).toEqual({ 'Which boats?': 'Ann', 'And the nets?': 'Ann 2' });
+
+    // From a clash: both take one name before they see each other's, then one takes another.
+    for (const [computer, folder] of [
+      ['desk', root],
+      ['laptop', there],
+    ] as const) {
+      on(computer);
+      changeDisplayName(folder, 'Rowan');
+    }
+    exchange(root, there);
+    checkWhose({ desk: `Rowan (${desk})`, laptop: `Rowan (${laptop})` });
+    on('laptop');
+    chooseNameHere(there, 'Rowan 2');
+    exchange(root, there);
+    checkWhose({ desk: 'Rowan', laptop: 'Rowan 2' });
+    for (const each of [root, there]) expect(counted(each)).toEqual(all);
   });
 });
 
