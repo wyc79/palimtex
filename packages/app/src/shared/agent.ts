@@ -273,7 +273,6 @@ export interface AgentCalls {
   signOut(provider: string): Promise<void>;
   setModel(model: string): Promise<void>;
   setHelper(helper: string): Promise<void>;
-  setRounds(rounds: 'continue' | 'new'): Promise<void>;
   setSendTo(sendTo: 'chat' | 'terminal'): Promise<void>;
   /** Show a comment or suggestion in the paper; false when there is none of that id. */
   showItem(id: string): Promise<boolean>;
@@ -343,7 +342,6 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'signOut',
   'setModel',
   'setHelper',
-  'setRounds',
   'setSendTo',
   'showItem',
   'memory',
@@ -383,8 +381,12 @@ export const REVIEW_IDS = {
   batch: /BATCH-(?:[a-z0-9]{1,12}-)?\d{3,}/,
 } as const;
 
-/** The whole of a value is one id of this shape. */
-export const wholeId = (shape: RegExp): RegExp => new RegExp(`^(?:${shape.source})$`);
+/**
+ * The whole of a value is one id of this shape. After another paper was merged into this one it can
+ * have a folder before it, as palimtex asks for it: `.:C004` this paper's own, `papers/a:C004`.
+ */
+export const wholeId = (shape: RegExp): RegExp =>
+  new RegExp(`^(?:(?!-)[^\\n]+:)?(?:${shape.source})$`);
 
 /** Ids of these shapes among words, each a word of its own. */
 export const idsAmong = (...shapes: RegExp[]): RegExp =>

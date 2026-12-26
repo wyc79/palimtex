@@ -15,6 +15,8 @@ export interface QuitSteps {
 export class Quitting<Win> {
   private going = false;
   private readonly saving = new Set<Win>();
+  /** Files of closed windows still being saved. */
+  private readonly finishing = new Set<Promise<void>>();
 
   constructor(private readonly steps: QuitSteps) {}
 
@@ -39,6 +41,20 @@ export class Quitting<Win> {
     const saved = this.saving.delete(win);
     if (!this.going) this.steps.rememberOpen();
     else if (saved && this.saving.size === 0) this.steps.quit();
+  }
+
+  /** A closed window's files are still being saved. */
+  finishes(work: Promise<void>): void {
+    const over = () => void this.finishing.delete(work);
+    this.finishing.add(work);
+    work.then(over, over);
+  }
+
+  /** The app is about to end: not while a file is being saved, and it is asked again after that. */
+  mayEnd(): boolean {
+    if (this.finishing.size === 0) return true;
+    void Promise.allSettled(this.finishing).then(() => this.steps.quit());
+    return false;
   }
 
   private stop(): void {

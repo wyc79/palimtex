@@ -2102,6 +2102,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       row.textContent = `Answers ${answer}`;
       changeCard.append(row);
     }
+    if (pin.change?.alsoOthers) {
+      const row = document.createElement('div');
+      row.className = 'ptx-pdf-change-answer';
+      row.textContent = 'Also changes other places, listed on its card in Review';
+      changeCard.append(row);
+    }
     const actions = document.createElement('div');
     actions.className = 'ptx-pdf-change-actions';
     for (const [label, action] of [

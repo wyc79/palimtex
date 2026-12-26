@@ -1,18 +1,30 @@
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   type AcceptBeforeSending,
+  type AcceptRevisionsResult,
   type EventActor,
+  type ProjectFileReader,
   type RenderPdfResult,
+  type Revision,
   ReviewError,
+  FileNotReadYet,
+  NotUtf8Error,
   acceptRevisions,
+  assertLettersKept,
+  checkMakeOriginal,
   commentsAnsweredBy,
+  errorMessage,
   finishAnsweredComments,
-  makeProposedPdfOriginal,
+  isContained,
   planAcceptBeforeSending,
   plural,
   readCurrentState,
+  recordProposedAsOriginal,
 } from '@palimtex/core';
+import { tellAfterRender } from './archive-settings.js';
 import { projectFiles } from './project-updates.js';
+import { palimtexOutputChannel } from './render-progress.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
 
 export const ACCEPT_AND_SEND = 'Accept and Send';
@@ -68,6 +80,21 @@ export async function acceptBeforeSending(
     planAcceptBeforeSending(projectRoot, request, { readFile, readText: files.text }),
   );
   if (plan.length === 0) return true;
+  const refusal = await files.run((readFile) =>
+    whyNotAcceptable(
+      projectRoot,
+      plan.flatMap((doc) => doc.suggestions),
+      readFile,
+    ),
+  );
+  if (refusal) {
+    const answer = await vscode.window.showWarningMessage(
+      'The suggestions waiting on this paper cannot be accepted before sending. Send without deciding them?',
+      { modal: true, detail: refusal },
+      SEND_ONLY,
+    );
+    return answer === SEND_ONLY;
+  }
   const suggestions = [...new Set(plan.flatMap((doc) => doc.suggestions.map((r) => r.revisionId)))];
   const count = suggestions.length;
   const sending = new Set(request.items.map((item) => item.commentId));
@@ -89,53 +116,116 @@ export async function acceptBeforeSending(
   );
   if (answer === SEND_ONLY) return true;
   if (answer !== ACCEPT_AND_SEND) return false;
-  for (const doc of plan) await makeDocumentOriginal(projectRoot, actor, doc, views);
-  if (request.resolve) {
-    const { revisions } = readCurrentState(projectRoot);
-    const accepted = suggestions.filter((id) => revisions.get(id)?.status === 'accepted');
-    finishAnsweredComments(projectRoot, actor, accepted, sending);
+  await saveFilesOfSuggestions(projectRoot, suggestions);
+  await files.revalidate();
+  const usable = await files.run((readFile) =>
+    plan.map((doc) => stillUsable(projectRoot, doc, readFile)),
+  );
+  // Every document's are accepted or none: one acceptance, whatever is shown or compiled after.
+  // Also those that no longer can be, as when the save changed their words: it refuses them all.
+  const { revisions } = readCurrentState(projectRoot);
+  const waiting = suggestions.filter((id) => !IN_THE_PAPER.has(revisions.get(id)!.status));
+  if (waiting.length > 0) {
+    const accepted = acceptAll(projectRoot, actor, waiting);
+    if (request.resolve) {
+      const now = new Set(accepted.acceptedRevisionIds);
+      const theirs = waiting.filter((id) => now.has(id));
+      finishAnsweredComments(projectRoot, actor, theirs, sending);
+    }
   }
+  const originals = plan.map((doc, i) => originalOf(projectRoot, actor, doc, usable[i]!, views));
+  for (const showOrCompile of originals) await showOrCompile();
   return true;
 }
 
+/** Accepted while the question was open, or their change is in the file: nothing left to do. */
+const IN_THE_PAPER: ReadonlySet<Revision['status']> = new Set([
+  'accepted',
+  'already_applied',
+  'closed_as_applied',
+]);
+
+/** Accept them, or say why not: in core's words, or in ours where the computer refused a file. */
+function acceptAll(
+  projectRoot: string,
+  actor: EventActor,
+  revisionIds: string[],
+): AcceptRevisionsResult {
+  try {
+    return acceptRevisions(projectRoot, actor, revisionIds, { reason: REASON });
+  } catch (error) {
+    const { syscall, code, path: file = '' } = error as NodeJS.ErrnoException;
+    if (syscall === undefined) throw error;
+    const inHistory = isContained(path.join(projectRoot, 'palimtex'), file);
+    throw new Error(
+      `The suggestions could not be accepted: ${inHistory ? 'the history of the paper, in its palimtex folder,' : 'a file of the paper, or the folder it is in,'} cannot be written (${code}). Nothing was sent to the agent. Make it writable, then accept again.`,
+      { cause: error },
+    );
+  }
+}
+
+/** Why these suggestions cannot be accepted whatever is saved or answered, in words. */
+function whyNotAcceptable(
+  projectRoot: string,
+  suggestions: readonly Revision[],
+  readFile: ProjectFileReader,
+): string | undefined {
+  try {
+    assertLettersKept(projectRoot, suggestions, readFile);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    // A file that does not download is looked at again when its suggestions are accepted.
+    if (error instanceof NotUtf8Error || error instanceof ReviewError) return errorMessage(error);
+  }
+  return undefined;
+}
+
 /**
- * One document's suggestions made its Original: its Proposed PDF as it is when the plan found it
- * usable and it still is, else the suggestions still pending accepted (one in a file another
- * document read may be accepted already) and the Original compiled.
+ * What makes a document's Original of its suggestions, now accepted: its Proposed PDF as it is
+ * when that was `usable` just before, else, or when the files are not what it was built from, a
+ * compile.
  */
-async function makeDocumentOriginal(
+function originalOf(
   projectRoot: string,
   actor: EventActor,
   doc: AcceptBeforeSending,
+  usable: boolean,
   views: OriginalViews | undefined,
-): Promise<void> {
-  const state = readCurrentState(projectRoot);
-  const pending = doc.suggestions
-    .map((revision) => revision.revisionId)
-    .filter((id) => state.revisions.get(id)?.status === 'pending');
-  await saveFilesOfSuggestions(projectRoot, pending);
-  if (doc.proposedBuildId && pending.length === doc.suggestions.length) {
+): () => Promise<void> | undefined {
+  if (usable) {
     try {
-      const result = await projectFiles(projectRoot).run((readFile) =>
-        makeProposedPdfOriginal(projectRoot, actor, doc.proposedBuildId!, {
-          readFile,
-          reason: REASON,
-        }),
-      );
-      if (result.render) {
-        await views?.showOriginal(projectRoot, doc.document, result.render);
-      } else {
-        await views?.compileOriginal(projectRoot, doc.document);
+      const { proposedBuildId, suggestions } = doc;
+      const count = suggestions.length;
+      const { render } = recordProposedAsOriginal(projectRoot, actor, proposedBuildId!, count);
+      if (render) {
+        return () => {
+          tellAfterRender(projectRoot, render);
+          return views?.showOriginal(projectRoot, doc.document, render);
+        };
       }
-      return;
     } catch (error) {
-      // Changed since it was checked (refused, nothing accepted): accepted and compiled instead.
-      if (!(error instanceof ReviewError)) throw error;
+      // The suggestions are accepted: whatever is wrong with the PDF, a compile shows them.
+      palimtexOutputChannel().appendLine(
+        `The Proposed PDF of ${doc.document} could not be made its Original, so it is compiled: ${errorMessage(error)}`,
+      );
     }
   }
-  const still = pending.filter(
-    (id) => readCurrentState(projectRoot).revisions.get(id)?.status === 'pending',
-  );
-  if (still.length > 0) acceptRevisions(projectRoot, actor, still, { reason: REASON });
-  await views?.compileOriginal(projectRoot, doc.document);
+  return () => views?.compileOriginal(projectRoot, doc.document);
+}
+
+/** Whether a document's Proposed PDF still shows exactly its suggestions and the files as saved. */
+function stillUsable(
+  projectRoot: string,
+  doc: AcceptBeforeSending,
+  readFile: ProjectFileReader,
+): boolean {
+  if (!doc.proposedBuildId) return false;
+  try {
+    const shown = checkMakeOriginal(projectRoot, doc.proposedBuildId, { readFile });
+    const ids = (list: readonly Revision[]) => list.map((revision) => revision.revisionId).join();
+    return ids(shown) === ids(doc.suggestions);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    return false; // Changed since it was planned: the Original is compiled.
+  }
 }

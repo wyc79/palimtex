@@ -10,7 +10,6 @@ import * as path from 'node:path';
 import {
   PROJECT_SKIP_DIRS,
   isBackupLikeDir,
-  scanRootCandidates,
   toPosix,
   type AsyncProjectFileReader,
 } from '@palimtex/core';
@@ -28,26 +27,38 @@ import {
   type PaperDto,
   type QuickInputEvent,
   type SelectionDto,
+  type Severity,
   type TabsStateDto,
   type UriDto,
   type WebviewViewStateParams,
+  type WhoseText,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { SIDE_TABS_SETTING, sideTabRows, sideTabs } from '../shared/side-tabs.js';
 import { movePlace } from '../shared/text-edits.js';
-import { PaperReader, folderReader } from './paper.js';
+import { PaperReader, folderReader, listedDocuments } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
+import { isOtherTextKept, keepOtherText } from './other-text.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
-import { DocumentRegistry } from './vscode/documents.js';
+import { DocumentRegistry, NotSavedError } from './vscode/documents.js';
 import { EditorService } from './vscode/editors.js';
 import { createVscodeApi, registerBuiltinCommands, type ApiServices } from './vscode/index.js';
 import { FileMemento } from './vscode/memento.js';
-import { cancelProgress } from './vscode/notifications.js';
+import { cancelProgress, showMessage } from './vscode/notifications.js';
 import { routeQuickInputEvent } from './vscode/quick-input.js';
 import { setRuntime } from './vscode/runtime.js';
 import { TerminalService } from './vscode/terminals.js';
-import { ExtensionMode, Uri, ViewColumn, uriFromDto, uriToDto } from './vscode/types.js';
+import { withoutMark } from './vscode/text-file.js';
+import {
+  ConfigurationTarget,
+  ExtensionMode,
+  Uri,
+  ViewColumn,
+  uriFromDto,
+  uriToDto,
+} from './vscode/types.js';
 import { WebviewService } from './vscode/webviews.js';
 
 export interface HostSetup {
@@ -89,6 +100,15 @@ export function setUpHost(
     updates: (params) => workbench.notify(WorkbenchMethods.docUpdates, params),
     dirty: (uri, dirty) =>
       workbench.notify(WorkbenchMethods.docDirty, { uri: uriToDto(uri), dirty }),
+    saving: (uri, saving) =>
+      workbench.notify(WorkbenchMethods.docSaving, { uri: uriToDto(uri), saving }),
+    keepsText: (uri) => isOtherTextKept(uri.fsPath, folder),
+    whoseText: (uri, kept) =>
+      workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, { uri: uriToDto(uri), kept }),
+    keepText: (uri, bytes, whose) => keepOtherText(uri.fsPath, folder, bytes, whose),
+    readOnly: (uri, why) =>
+      workbench.notify(WorkbenchMethods.docReadOnly, { uri: uriToDto(uri), why }),
+    tell: (_uri, words) => tellOnce('warning', words),
   };
   const api = createVscodeApi(services);
   registerBuiltinCommands(services);
@@ -96,7 +116,29 @@ export function setUpHost(
   services.commands.registerBuiltin('palimtex.app.texMissing', () =>
     texMissing(process.env, currentPlatform()),
   );
+  // The right side's tabs: the Settings page asks for them, and it and a right click on them set
+  // them. They are the person's, never a project's; every open window hears of a change.
+  const { configuration } = services;
+  const savedTabs = () => configuration.inspect(SIDE_TABS_SETTING).globalValue;
+  services.commands.registerBuiltin('palimtex.app.sideTabs', () => sideTabRows(savedTabs()));
+  services.commands.registerBuiltin('palimtex.app.setSideTabs', (tabs) =>
+    configuration.update(SIDE_TABS_SETTING, sideTabs(tabs), ConfigurationTarget.Global),
+  );
+  configuration.onDidChange.event((event) => {
+    if (event.affectsConfiguration(SIDE_TABS_SETTING))
+      workbench.notify(WorkbenchMethods.sideTabs, sideTabs(savedTabs()));
+  });
   return { services, api, contributions, manifest };
+}
+
+const toldNow = new Set<string>();
+
+/** Tell the person something about a file; not again while it is still there to be read. */
+function tellOnce(severity: Severity, words: string): void {
+  if (toldNow.has(words)) return;
+  toldNow.add(words);
+  const over = () => void toldNow.delete(words);
+  showMessage(severity, words, []).then(over, over);
 }
 
 /** Make `require('vscode')` return the layer, as VS Code's extension host does. */
@@ -208,6 +250,7 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
       eol: doc.eolString,
       dirty: doc.isDirty,
       languageId: doc.languageId,
+      whyReadOnly: doc.whyReadOnly,
     };
     return result;
   });
@@ -216,7 +259,15 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   );
   workbench.handle(HostMethods.docSave, async (p: { uri: UriDto }) => {
     const doc = s.documents.get(uri(p.uri));
-    return doc ? doc.save() : false;
+    if (!doc) return false;
+    try {
+      if (await doc.save()) return true;
+    } catch (error) {
+      if (!(error instanceof NotSavedError)) throw error;
+      tellOnce('error', error.message);
+    }
+    // Told why just now, or left as it is by the person: no more is said about it.
+    return doc.isClosed ? false : undefined;
   });
   workbench.handle(HostMethods.docRevert, async (p: { uri: UriDto }) => {
     const doc = s.documents.get(uri(p.uri));
@@ -269,7 +320,10 @@ export function withUnsaved(
     const relPath = toPosix(path.relative(folder, doc.fileName));
     const inFile = places.filter((place) => place.file === relPath);
     // Read before the last save, or changed on disk under the unsaved text: as they are there.
-    if (inFile.length === 0 || doc.normalize(files.text(doc.fileName)) !== doc.savedContent)
+    if (
+      inFile.length === 0 ||
+      doc.normalize(withoutMark(files.text(doc.fileName))) !== doc.savedContent
+    )
       continue;
     for (const place of inFile) movePlace(place, doc.unsavedEdits);
   }
@@ -289,10 +343,7 @@ export async function projectDocuments(
   const rank = { main: 0, supplement: 1, other: 2 } as const;
   const { files: all } = await findFiles(root);
   const tex = all.filter((file) => file.endsWith('.tex'));
-  await files.prefetch(tex.map((file) => path.join(root, file)));
-  const candidates = await files.runText((readText) => scanRootCandidates(root, readText));
-  const documents = candidates
-    .filter((c) => c.suggestedRole !== 'ignore' || c.reason === 'other document')
+  const documents = (await listedDocuments(root, tex, files))
     .map((c) => ({
       path: c.path,
       role: c.suggestedRole === 'ignore' ? ('other' as const) : c.suggestedRole,

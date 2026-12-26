@@ -1,3 +1,4 @@
+import type { BatchConflict } from '@palimtex/core';
 import type {
   SidebarCommentItem,
   SidebarCommentSurface,
@@ -7,6 +8,7 @@ import type {
   SidebarSnapshot,
   SidebarThreadEntry,
 } from './protocol.js';
+import { excerpt } from './send-panel.js';
 
 /**
  * What the calm list shows (the desktop app, KF D58): what goes with the next send, then what
@@ -78,6 +80,84 @@ export function turnOf(c: SidebarCommentItem): CalmTurn {
 function changeTurn(revision: SidebarRevisionItem): CalmTurn {
   if (!revision.check) return 'person';
   return revision.check.state === 'sent' ? 'agent' : 'mine';
+}
+
+/** Whether the agent has said something on a comment or suggested a change for it. */
+export function agentAnswered(c: Pick<SidebarCommentItem, 'thread'>): boolean {
+  return (c.thread ?? []).some((entry) => entry.byAgent && MESSAGES.has(entry.kind));
+}
+
+/** Conflicts between comments; the others are between suggestions. */
+const BETWEEN_COMMENTS: ReadonlySet<BatchConflict['kind']> = new Set([
+  'contradictory_comments',
+  'duplicate_comments',
+  'related_comments',
+]);
+
+/**
+ * What the app's Review lists: to-dos have a tab of their own (the To-dos page), but one the
+ * agent has answered waits for the person here too. A conflict with a to-do left out is said on
+ * its card there (`clashWords`), not here, where only one of the two is.
+ */
+export function reviewList<
+  S extends Pick<SidebarSnapshot, 'openComments' | 'historicalComments' | 'conflicts'>,
+>(s: S): S {
+  const here = (c: SidebarCommentItem) => !c.isTodo || agentAnswered(c);
+  const elsewhere = new Set(s.openComments.filter((c) => !here(c)).map((c) => c.commentId));
+  return {
+    ...s,
+    openComments: s.openComments.filter(here),
+    historicalComments: s.historicalComments.filter(here),
+    conflicts: s.conflicts.filter(
+      ({ kind, commentIds }) =>
+        !BETWEEN_COMMENTS.has(kind) || !commentIds.some((id) => elsewhere.has(id)),
+    ),
+  };
+}
+
+/** What a to-do's card on the To-dos page says of other comments on its words. */
+export function clashWords(
+  c: SidebarCommentItem,
+  s: Pick<SidebarSnapshot, 'openComments' | 'conflicts'>,
+): string | undefined {
+  // An agent's follow-up (`related_comments`) is no conflict (KF D28).
+  const clashes = s.conflicts.filter(
+    ({ kind, commentIds }) =>
+      (kind === 'contradictory_comments' || kind === 'duplicate_comments') &&
+      commentIds.includes(c.commentId),
+  );
+  const [clash] = clashes;
+  if (!clash) return undefined;
+  if (clashes.length > 1) return `${clashes.length} others are on these words too`;
+  const other = s.openComments.find(
+    ({ commentId }) => commentId !== c.commentId && clash.commentIds.includes(commentId),
+  );
+  const what = other?.isTodo ? 'Another to-do' : 'Another comment';
+  if (clash.kind === 'duplicate_comments') return `${what} on these words says the same`;
+  const words = other?.body.replace(/\s+/g, ' ').trim();
+  return `${what} is on these words too${words ? `: “${excerpt(words, 60)}”` : ''}`;
+}
+
+/** On no words or page: a to-do typed on the To-dos page, about the paper as a whole. */
+export function isAboutThePaper(c: SidebarCommentItem): boolean {
+  return c.relPath !== undefined && c.from === undefined && c.page === undefined;
+}
+
+/**
+ * The To-dos page's list: the open to-dos, each with the pending suggestions that answer it. Those
+ * about the paper as a whole first, the one just typed on top, then the others in its order.
+ */
+export function openTodos(
+  s: Pick<SidebarSnapshot, 'openComments' | 'pendingBatches' | 'sections'>,
+): Array<Extract<CalmItem, { comment: unknown }>> {
+  const items = calmItems(
+    paperOrder(s.sections ?? []),
+    s.openComments.filter((c) => c.isTodo),
+    s.pendingBatches.flatMap((batch) => batch.revisions),
+  ).flatMap((item) => ('comment' in item ? [item] : []));
+  const whole = items.filter((item) => isAboutThePaper(item.comment));
+  const placed = items.filter((item) => !isAboutThePaper(item.comment));
+  return [...whole.sort(newestFirst), ...placed];
 }
 
 /** When the person last wrote on a comment. */
@@ -163,7 +243,7 @@ const SURFACE_FILTERS: Array<[SidebarCommentSurface, string]> = [
 
 /** The filters that would list something (and the one in use), with how much: the top row. */
 export function calmFilters(
-  s: Pick<SidebarSnapshot, 'openComments' | 'highlights' | 'pendingBatches' | 'todoCounts'>,
+  s: Pick<SidebarSnapshot, 'openComments' | 'highlights' | 'pendingBatches'>,
   current: ListFilter = 'all',
 ): Array<{ filter: ListFilter; label: string; count: number }> {
   const suggestions = s.pendingBatches.reduce((n, batch) => n + batch.revisions.length, 0);
@@ -176,7 +256,6 @@ export function calmFilters(
   const severalPlaces = surfaces.filter((choice) => choice.count > 0).length > 1;
   const choices: Array<{ filter: ListFilter; label: string; count: number }> = [
     { filter: 'suggestions', label: 'Suggested changes', count: suggestions },
-    { filter: 'todos', label: 'To-dos', count: s.todoCounts.open + s.todoCounts.done },
     // Where they were made tells them apart only when there are several such places.
     ...surfaces.filter((choice) => severalPlaces || choice.filter === current),
     {
@@ -225,6 +304,7 @@ export function calmNotice(
 
 /** Where an opened comment is: `main.tex, line 57`; the document too when there are several. */
 export function placeWords(c: SidebarCommentItem, severalDocuments: boolean): string {
+  if (isAboutThePaper(c)) return 'The whole paper';
   const parts = c.origin.split(' · ').map((part) => part.replace(/^p\.(?=\d)/, 'page '));
   if (!severalDocuments && parts.length > 2) parts.shift();
   return parts.join(', ');

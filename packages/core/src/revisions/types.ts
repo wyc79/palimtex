@@ -1,5 +1,5 @@
 import type { Anchor } from '../anchors/index.js';
-import type { EventActor } from '../events/index.js';
+import type { EventActor, MergedFrom } from '../events/index.js';
 import type { SourceOp } from '../source/ops.js';
 
 export type CommentStatus =
@@ -41,6 +41,8 @@ export interface ExternalPdfAnnotationProvenance {
 
 export interface Comment {
   commentId: string;
+  /** Made in an inner PalimTeX folder merged since, and its number there. */
+  mergedFrom?: MergedFrom;
   roundId?: string;
   annotationKind?: CommentAnnotationKind;
   /** A to-do's type: `verify`, `evidence`, `write`, or the author's own words. */
@@ -76,6 +78,7 @@ export interface AgentRequestItem {
 /** A Send to Agent request (`agent.requested`), and the agent's answer once it has one. */
 export interface AgentRequestRecord {
   requestId: string;
+  mergedFrom?: MergedFrom;
   /** Without what the person took back (`agent.request_taken_back`); none once that was all of it. */
   items: AgentRequestItem[];
   /** The person's message to the agent. */
@@ -138,10 +141,13 @@ export interface RevisionDecision {
   actor: EventActor;
   reason?: string;
   at: string;
+  /** Superseded: the suggestions that took its place. */
+  supersededBy?: string[];
 }
 
 export interface Revision {
   revisionId: string;
+  mergedFrom?: MergedFrom;
   batchId: string;
   roundId?: string;
   groupId?: string;
@@ -189,6 +195,7 @@ export interface BatchProvenance {
 
 export interface RevisionBatch {
   batchId: string;
+  mergedFrom?: MergedFrom;
   name: string;
   roundId?: string;
   origin: BatchOrigin;
@@ -201,6 +208,7 @@ export type SessionStatus = 'active' | 'captured' | 'discarded';
 
 export interface SessionRecord {
   sessionId: string;
+  mergedFrom?: MergedFrom;
   name: string;
   instruction?: string;
   stagingRelDir: string;

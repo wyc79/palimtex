@@ -131,7 +131,7 @@ function changeNotes<T>(root: string, change: (notes: PaperNote[]) => T): T {
       }
       return result;
     },
-    { label: 'agent notes lock' },
+    { what: 'the agent’s notes of this paper' },
   );
 }
 
@@ -212,6 +212,29 @@ export function importPaperNotes(
     root,
     others.map(({ text, savedBy }) => ({ text, savedBy, from: fromName })),
   );
+}
+
+/**
+ * The notes of an inner folder merged into this paper, as they were saved (by whom, and when).
+ * Those this paper already has are skipped; none is left out for being one too many.
+ */
+export function takeInPaperNotes(root: string, notes: readonly PaperNote[], folder: string): void {
+  changeNotes(root, (mine) => {
+    const known = new Set(mine.map((note) => note.id));
+    for (const note of notes) {
+      if (known.has(note.id) || mine.some((item) => isSameNote(item.text, note.text))) continue;
+      mine.push({ ...note, from: note.from ?? folder });
+    }
+  });
+}
+
+/** The instructions of an inner folder merged into this paper, after its own, saying whose. */
+export function takeInPaperInstructions(root: string, text: string, folder: string): void {
+  const mine = readPaperInstructions(root);
+  if (!text || mine.includes(text)) return;
+  fs.mkdirSync(path.dirname(instructionsFile(root)), { recursive: true });
+  const theirs = `For ${folder}/:\n${text}`;
+  writeFileAtomicSync(instructionsFile(root), `${mine ? `${mine}\n\n` : ''}${theirs}\n`);
 }
 
 /** Instructions as they are kept, wherever that is; every message carries them, so not too long. */

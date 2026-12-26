@@ -22,7 +22,12 @@ import {
   uncheckedChanges,
   isEngineOption,
   LockError,
+  NotUtf8Error,
   OpError,
+  assertUtf8Files,
+  decodePaperText,
+  notUtf8Notice,
+  readPaperText,
   ProjectError,
   type ProposalOpInput,
   type ProposalPreview,
@@ -60,6 +65,12 @@ import {
   untrackedPdfRecordDir,
   untrackedPdfRecordOf,
   consolidateNestedPalimtex,
+  describeInnerFolder,
+  describeMergedFolder,
+  describeMergedMeanwhile,
+  describeNotMerged,
+  changedNumbers,
+  planInnerFolders,
   applyProjectLayout,
   formatProjectLayout,
   planProjectLayout,
@@ -67,9 +78,13 @@ import {
   pruneStaleRenderedCopies,
   summarizeLayoutPlan,
   describeAnchorLocation,
+  listNotUtf8Files,
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
+  putAsideFromHistory,
+  putAsideJustNow,
+  settingsNotMadeAgain,
   updateProjectRoot,
   discoverRootTex,
   createComment,
@@ -164,6 +179,7 @@ import {
   textChangedSince,
   updateCheckpointSettings,
 } from '@palimtex/core';
+import { GivenNumbers } from './given-numbers.js';
 
 class CliError extends Error {
   readonly code: string;
@@ -258,7 +274,9 @@ Who decides:
               --instruction "<what they asked, quoted exactly>"
               Recorded as the agent on behalf of the person, with the quote. Refused
               without both, and when the project's palimtex/config.json has
-              "review": {"delegatedDecisions": "off"}.
+              "review": {"delegatedDecisions": "off"} or cannot be read as it stands. To
+              let agents decide again, a person opens that file and writes
+              "review": { "delegatedDecisions": "allowed" } there.
 `;
 
 interface DecisionCommandOptions {
@@ -348,7 +366,7 @@ function normalizeProjectPath(root: string, value: string): string {
 /** A project file's text, or undefined when it does not exist. */
 function readProjectText(root: string, relPath: string): string | undefined {
   const abs = path.resolve(root, relPath);
-  return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
+  return fs.existsSync(abs) ? readPaperText(abs) : undefined;
 }
 
 /** A comment as listed: with its location and, when an agent suggested one, its to-do type. */
@@ -372,6 +390,8 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
   const quote = source?.quote ?? pdf?.quote;
   return {
     id: c.commentId,
+    // Its number in a folder merged into this project, when it had another one there.
+    ...(c.mergedFrom && c.mergedFrom.id !== c.commentId ? { mergedFrom: c.mergedFrom } : {}),
     status: c.status,
     author: c.author.name,
     ...(source ? { file: source.relPath } : {}),
@@ -514,6 +534,7 @@ function layoutStatus(root: string): Record<string, unknown> {
       ...(plan.outsidePdfBackups.length > 0
         ? { outsidePdfBackups: plan.outsidePdfBackups.length }
         : {}),
+      ...(plan.innerFoldersLeft.length > 0 ? { innerFoldersLeft: plan.innerFoldersLeft } : {}),
       ...(plan.matches
         ? {}
         : {
@@ -522,6 +543,16 @@ function layoutStatus(root: string): Record<string, unknown> {
     };
   } catch (error) {
     return { error: errorMessage(error) };
+  }
+}
+
+/** The paper's files that can be read and not changed, and why, for `status`; nothing when none. */
+function notUtf8Status(root: string): { notUtf8?: { files: string[]; message: string } } {
+  try {
+    const files = listNotUtf8Files(root, { styles: true });
+    return files.length > 0 ? { notUtf8: { files, message: notUtf8Notice(files) } } : {};
+  } catch {
+    return {}; // no document to look at; status says so elsewhere
   }
 }
 
@@ -577,6 +608,7 @@ function normalizeProposalFile(
   root: string,
   filePath: string,
   cliOpts: { batchName?: string; roundId?: string; author?: string; agent?: string },
+  numbers: GivenNumbers,
 ): ProposeRevisionsInput & { agentName: string } {
   const absFile = path.resolve(filePath);
   if (!fs.existsSync(absFile)) {
@@ -593,29 +625,39 @@ function normalizeProposalFile(
     throw new CliError('INVALID_PROPOSAL', 'Proposal JSON must contain a revisions[] array.');
   }
 
+  // First, or an op would be refused as not found in a file whose letters cannot be read.
+  assertUtf8Files(
+    root,
+    parsed.revisions.flatMap((item) => (item.sourceOps ?? []).map((op) => op.relPath)),
+  );
   const revisions: ProposeRevisionItemInput[] = parsed.revisions.map((item) => {
     const sourceOps = (item.sourceOps ?? []).map((rawOp) => {
-      const absTarget = path.resolve(root, rawOp.relPath);
-      const text = fs.existsSync(absTarget) ? fs.readFileSync(absTarget, 'utf8') : undefined;
-      return placeProposalOp(text, rawOp);
+      const abs = path.resolve(root, rawOp.relPath);
+      if (!fs.existsSync(abs)) return placeProposalOp(undefined, rawOp);
+      const { text, marked } = decodePaperText(fs.readFileSync(abs));
+      return placeProposalOp(text, rawOp, { marked });
     });
 
     return {
-      commentIds: item.commentIds,
+      // The file may be from before a PalimTeX folder was merged into this project.
+      commentIds: numbers.all(item.commentIds),
       groupId: item.groupId,
-      dependsOnRevisionIds: item.dependsOnRevisionIds,
+      dependsOnRevisionIds: numbers.all(item.dependsOnRevisionIds),
       sourceOps,
       assetOps: item.assetOps,
       explanation: item.explanation,
-      citedHistoryIds: item.citedHistoryIds,
+      citedHistoryIds: numbers.all(item.citedHistoryIds),
       verificationFindings: item.verificationFindings,
-      retainedBuildIds: item.retainedBuildIds,
+      retainedBuildIds: numbers.all(item.retainedBuildIds),
     };
   });
 
+  const roundId = cliOpts.roundId ?? numbers.all(parsed.roundId);
+  numbers.settle();
+
   return {
     batchName: cliOpts.batchName ?? parsed.batchName,
-    roundId: cliOpts.roundId ?? parsed.roundId,
+    roundId,
     origin: 'agent_structured',
     // Who it is recorded as (KF D29): a flag beats the file, as --batch-name and --round do.
     agentName:
@@ -635,6 +677,7 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof TransactionError ||
     err instanceof SessionError ||
     err instanceof OpError ||
+    err instanceof NotUtf8Error ||
     err instanceof LockError ||
     err instanceof EventLogError ||
     err instanceof BuildCopyError ||
@@ -669,27 +712,44 @@ export function createProgram(): Command {
     console.log(JSON.stringify(payload, null, pretty ? 2 : 0));
   };
 
+  /** What the numbers this command was given mean, and why it must not run because of one. */
+  let numbers: GivenNumbers | undefined;
+  let refused: { error: unknown } | undefined;
+  const numbersFor = (root: string) => (numbers ??= new GivenNumbers(root));
+
+  // What a number was taken for is part of the answer: whoever reads it reads no other output.
+  const withNotes = <T extends object>(envelope: T): T & { numberNotes?: string[] } =>
+    numbers && numbers.notes.length > 0 ? { ...envelope, numberNotes: numbers.notes } : envelope;
   // Stored times stay UTC; each object with one also gets its local day (`localDates`).
+  const printData = (data: unknown): void => {
+    const historyProblem = putAsideJustNow();
+    const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
+    const answer = historyProblem && isRecord ? { ...data, historyProblem } : data;
+    printEnvelope(
+      isRecord ? ok(withLocalDates(withNotes(answer!))) : withNotes(ok(withLocalDates(answer))),
+    );
+  };
+
   const runAction = <T>(fn: () => T): void => {
     try {
-      const data = fn();
-      printEnvelope(ok(withLocalDates(data)));
+      if (refused) throw refused.error;
+      printData(fn());
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
-      printEnvelope(fail(mapped.code, mapped.message, mapped.exitCode));
+      printEnvelope(withNotes(fail(mapped.code, mapped.message, mapped.exitCode)));
       process.exitCode = mapped.exitCode;
     }
   };
 
   const runAsyncAction = async <T>(fn: () => Promise<T>): Promise<void> => {
     try {
-      const data = await fn();
-      printEnvelope(ok(withLocalDates(data)));
+      if (refused) throw refused.error;
+      printData(await fn());
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
-      printEnvelope(fail(mapped.code, mapped.message, mapped.exitCode));
+      printEnvelope(withNotes(fail(mapped.code, mapped.message, mapped.exitCode)));
       process.exitCode = mapped.exitCode;
     }
   };
@@ -697,10 +757,16 @@ export function createProgram(): Command {
   // Back after days away: before the command changes anything, the text as the author left it
   // is saved as an automatic checkpoint (only in a set-up project). Said on stderr, so stdout
   // stays one JSON envelope; its PDF is built by the next render, never here.
-  program.hook('preAction', () => {
+  program.hook('preAction', (_program, command) => {
     const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
     const root = findProjectRoot(start);
     if (!root || !hasProjectConfig(root)) return;
+    try {
+      numbersFor(root).replaceIn(command);
+    } catch (error) {
+      refused = { error };
+      return;
+    }
     try {
       const taken = takeAutomaticCheckpoint(root);
       if (!taken) return;
@@ -848,7 +914,11 @@ export function createProgram(): Command {
         }
         // Today's text version of each document, when it changed (no event is written).
         const dailyTextVersions = recordDailyTextVersions(root);
-        const { events, truncatedTail } = readEvents(root);
+        const settingsProblem = settingsNotMadeAgain(root);
+        // It says that the history cannot be read, too: nothing of it is told then.
+        const { events, truncatedTail } = settingsProblem
+          ? { events: [], truncatedTail: false }
+          : readEvents(root);
         const chain = verifyChain(events);
         const state = projectState(events);
         const txJournalPending = fs.existsSync(
@@ -883,8 +953,12 @@ export function createProgram(): Command {
           // Keep the recorded root when discovery cannot decide.
         }
 
+        const historyProblem = putAsideFromHistory(root);
+
         return {
           rootDir: root,
+          ...(settingsProblem ? { settingsProblem } : {}),
+          ...(historyProblem ? { historyProblem } : {}),
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
           layout: layoutStatus(root),
@@ -897,6 +971,17 @@ export function createProgram(): Command {
           })(),
           activeRoundId: state.activeRoundId ?? null,
           activeRounds: listActiveRounds(state),
+          // PalimTeX folders merged into this one, and how many of their numbers changed.
+          ...(state.mergedFolders.length > 0
+            ? {
+                mergedFolders: state.mergedFolders.map(({ numbers, ...folder }) => ({
+                  ...folder,
+                  numbersChanged: changedNumbers(Object.entries(numbers)).length,
+                })),
+                oldNumbers:
+                  'palimtex consolidate --numbers lists them; <folder>:<old number> names a thing in any command, .:<number> this project’s own.',
+              }
+            : {}),
           chainValid: chain.ok,
           truncatedTail,
           txJournalPending,
@@ -920,6 +1005,7 @@ export function createProgram(): Command {
             unsavedBuffers,
           },
           revisionWarnings,
+          ...notUtf8Status(root),
           dailyTextVersions,
         };
       }),
@@ -1269,7 +1355,7 @@ export function createProgram(): Command {
           if (!fs.existsSync(absFile)) {
             throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
           }
-          const text = fs.readFileSync(absFile, 'utf8');
+          const text = readPaperText(absFile);
           const supersedesCommentIds = opts.supersedes
             ? opts.supersedes
                 .split(',')
@@ -1604,12 +1690,11 @@ export function createProgram(): Command {
         `A draft renders as its Proposed or Redline PDF: --mode proposed or redline, not ${mode}.`,
       );
     }
-    const input = normalizeProposalFile(root, opts.file, {
-      batchName: opts.batchName,
-      roundId: opts.round,
-      author: opts.author,
-      agent: opts.agent,
-    });
+    const cliOpts = {
+      ...{ batchName: opts.batchName, roundId: opts.round },
+      ...{ author: opts.author, agent: opts.agent },
+    };
+    const input = normalizeProposalFile(root, opts.file, cliOpts, numbersFor(root));
     const preview = validateProposalInputs(
       root,
       { kind: 'agent', name: input.agentName },
@@ -1701,12 +1786,11 @@ export function createProgram(): Command {
           '--compile and --render go with --dry-run; after proposing, run verify --batch <id> --compile and render --mode proposed --batch <id>.',
         );
       }
-      const input = normalizeProposalFile(root, opts.file, {
-        batchName: opts.batchName,
-        roundId: opts.round,
-        author: opts.author,
-        agent: opts.agent,
-      });
+      const cliOpts = {
+        ...{ batchName: opts.batchName, roundId: opts.round },
+        ...{ author: opts.author, agent: opts.agent },
+      };
+      const input = normalizeProposalFile(root, opts.file, cliOpts, numbersFor(root));
       const actor: EventActor = { kind: 'agent', name: input.agentName };
       const replaces = listedIds(opts.replaces);
       if (replaces.length === 0) return proposeRevisions(root, actor, input);
@@ -1941,6 +2025,11 @@ export function createProgram(): Command {
                 { explanation?: string; commentIds?: string[] }
               >)
             : undefined;
+          const numbers = numbersFor(root);
+          for (const note of Object.values(notes ?? {})) {
+            note.commentIds = numbers.all(note.commentIds);
+          }
+          numbers.settle();
           return captureSession(root, { kind: 'agent', name: opts.agent }, id, {
             incremental: opts.incremental,
             batchName: opts.batchName,
@@ -2174,22 +2263,35 @@ export function createProgram(): Command {
   program
     .command('recover')
     .description(
-      'Recover or roll back any incomplete WAL transaction and finish a committed render folder move',
+      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record is an older copy: “message” says what was found), and finish a committed render folder move',
     )
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const transaction = recoverIncompleteTransaction(root);
-        const renderFolderMove = recoverRenderFolderMove(root, {
-          kind: 'system',
-          name: 'palimtex-recover',
-        });
-        const pendingRenderFolderMove = getPendingRenderFolderMove(root);
-        return {
-          ...transaction,
-          ...(renderFolderMove ? { renderFolderMove } : {}),
-          ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
-        };
+        try {
+          const renderFolderMove = recoverRenderFolderMove(root, {
+            kind: 'system',
+            name: 'palimtex-recover',
+          });
+          const pendingRenderFolderMove = getPendingRenderFolderMove(root);
+          return {
+            ...transaction,
+            ...(renderFolderMove ? { renderFolderMove } : {}),
+            ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
+          };
+        } catch (error) {
+          if (!transaction.action) throw error;
+          // What was done about the accept is told all the same.
+          const why =
+            error instanceof LockError
+              ? 'a PDF is being built'
+              : errorMessage(error).replace(/\.$/, '');
+          return {
+            ...transaction,
+            message: `${transaction.message} Whether a move of the PDF folder was left unfinished could not be looked at (${why}): run “palimtex recover” again later for that.`,
+          };
+        }
       }),
     );
 
@@ -2908,7 +3010,7 @@ export function createProgram(): Command {
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const plan = planProjectLayout(root);
+        const plan = planProjectLayout(root, { openInnerFiles: true });
         return { ...plan, summary: summarizeLayoutPlan(plan) };
       }),
     );
@@ -2930,14 +3032,41 @@ export function createProgram(): Command {
   program
     .command('consolidate')
     .description(
-      'Consolidate nested palimtex/ directories into one overarching root store (per-user streams); `layout apply` does this and the rest of tidying',
+      'Merge PalimTeX folders further down into the one of this folder; nothing is lost or deleted, and one that cannot be merged so is left alone, with the reason (`layout apply` does this and the rest of tidying). Agents: only when the person asks',
     )
-    .action(() =>
+    .option('--check', 'Say what would be merged and which numbers would change; changes nothing')
+    .option('--numbers', 'List the numbers earlier merges changed, old and new')
+    .action((opts: { check?: boolean; numbers?: boolean }) =>
       runAction(() => {
         const targetDir = path.resolve(
           (program.opts().project as string | undefined) ?? process.cwd(),
         );
-        return consolidateNestedPalimtex(targetDir);
+        if (opts.numbers) {
+          const { mergedFolders } = readCurrentState(targetDir);
+          return {
+            folders: mergedFolders.map(({ numbers, ...folder }) => ({
+              ...folder,
+              numbers: changedNumbers(Object.entries(numbers)),
+            })),
+          };
+        }
+        if (opts.check) {
+          const folders = planInnerFolders(targetDir);
+          return { folders, summary: folders.flatMap(describeInnerFolder) };
+        }
+        const result = consolidateNestedPalimtex(targetDir);
+        const summary = [
+          ...result.merged.flatMap(describeMergedFolder),
+          ...result.refused.map(({ folder, reason }) => describeNotMerged(folder, reason)),
+          ...result.mergedMeanwhile.map(describeMergedMeanwhile),
+        ];
+        if (result.merged.some((folder) => folder.unfinished)) {
+          throw new CliError('MERGE_NOT_FINISHED', summary.join(' '));
+        }
+        if (result.refused.length > 0 && result.merged.length === 0) {
+          throw new CliError('INNER_FOLDER_NOT_MERGED', summary.join(' '));
+        }
+        return { ...result, summary };
       }),
     );
 

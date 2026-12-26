@@ -4,9 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AsyncProjectFileReader,
   type Comment,
   type HistoryMode,
   type ProjectedState,
+  type ProposeRevisionItemInput,
   type RenderPdfResult,
   type Revision,
   type SourceOp,
@@ -15,21 +17,39 @@ import {
   buildManuscriptOutline,
   completeRound,
   consolidateNestedPalimtex,
+  describeCopy,
+  describeInnerFolder,
+  describeMergedFolder,
+  describeMergedMeanwhile,
+  describeNotMerged,
+  describeNumber,
   correctedWords,
   createComment,
   createInitialState,
   errorMessage,
   FileNotReadYet,
   findNestedPalimtexDirs,
+  listed,
+  planInnerFolders,
+  summarizeInnerFolder,
   findProjectRoot,
   findRootTexForFile,
   hasProjectConfig,
+  assertLettersBelong,
   isActiveRevision,
+  isAscii,
   isProposedRevision,
+  NotUtf8Error,
+  type OtherEncoding,
+  joinInsertions,
+  notUtf8Notice,
   offsetToLineCol,
+  otherEncodingOf,
   placeComments,
   proposeRevisions,
+  putAsideJustNow,
   readCurrentState,
+  readPaperText,
   checkRevisionsAgainstDisk,
   reanchorComment,
   referenceExistingAsset,
@@ -43,6 +63,7 @@ import {
   scanRootCandidates,
   verifyProject,
   toPosix,
+  validateOp,
 } from '@palimtex/core';
 import {
   type DocDraftsToWebviewMessage as DocDraftsMessage,
@@ -65,8 +86,14 @@ import {
   setDocumentPdfHistory,
 } from './root-documents.js';
 import { startDictation } from './review-prompts.js';
-import { syncArchiveSettings } from './archive-settings.js';
-import { openSettingsPanel, recountSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
+import { syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import {
+  type SettingsPanelDeps,
+  openSettingsPanel,
+  recountSettingsPanel,
+  refreshSettingsPanel,
+} from './settings/panel.js';
+import type { SettingsSection } from './settings/protocol.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
@@ -97,7 +124,11 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { launchAgentForRequest } from './agent-launch.js';
-import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
+import {
+  ViewTexts,
+  reconcileExternalTextChange,
+  sourceOpsToLineColEdits,
+} from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
@@ -252,6 +283,7 @@ async function renderPdfForUri(
   if (result.warningsSummary) {
     outChannel.appendLine(`Warnings / BibTeX notes:\n${result.warningsSummary}`);
   }
+  tellAfterRender(projectRoot, result);
   if (!result.ok && result.logTail) {
     outChannel.appendLine(result.logTail);
   }
@@ -308,6 +340,15 @@ async function renderPdfForUri(
   }
 }
 
+/** Whether core refused a change for its letters, or those of the file it is in (not UTF-8). */
+const isAboutLetters = (error: unknown): boolean =>
+  ['FILE_NOT_UTF8', 'LETTERS_NEED_UTF8', 'LETTER_NOT_READABLE'].includes(
+    String((error as { code?: unknown } | undefined)?.code),
+  );
+
+/** Said when an edit comes too late: its words are other ones now. */
+const EDITED_MEANWHILE = 'The words this changes were edited meanwhile. Nothing was changed.';
+
 /** One open Document View. */
 interface DocumentViewEntry {
   panel: vscode.WebviewPanel;
@@ -322,6 +363,47 @@ interface DocumentViewEntry {
   posting: Promise<void>;
   /** The webview said ready and its text was sent: it can act on a reveal. */
   loaded?: boolean;
+  /** Why its file can only be read and commented on (not UTF-8), as of the last load. */
+  readOnly?: string;
+  /** Why accented letters do not belong in its file, which has none yet, as of the last load. */
+  otherEncoding?: OtherEncoding;
+  /** The view's last `edit.applyOps` that the text was changed by, or that was refused. */
+  editId?: number;
+  /** What its edits are made on. */
+  texts: ViewTexts;
+  /** Why letters it suggested cannot be stored, as last told: it sends them again and again. */
+  toldWhy?: string;
+}
+
+/**
+ * Why a file can be read and commented on and not changed, or undefined for one that can be. A
+ * file that does not download now is not judged; accepting looks at it again.
+ */
+async function whyReadOnly(
+  files: AsyncProjectFileReader,
+  absFile: string,
+  relPath: string,
+): Promise<string | undefined> {
+  try {
+    return (await files.run(() => files.isUtf8(absFile))) ? undefined : notUtf8Notice([relPath]);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why accented letters do not belong in a file that has none yet (core's `otherEncodingOf`). */
+async function whyAsciiOnly(
+  files: AsyncProjectFileReader,
+  projectRoot: string,
+  relPath: string,
+): Promise<OtherEncoding | undefined> {
+  try {
+    return await files.runText((readText) =>
+      otherEncodingOf(projectRoot, relPath, { isUtf8: files.isUtf8, readText }),
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
@@ -455,9 +537,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     entry: DocumentViewEntry,
     knownState?: ProjectedState,
   ): Promise<HostToWebviewMessage> {
-    const { projectRoot, document, mode, viewMode } = entry;
+    const { projectRoot, document, mode, viewMode, editId } = entry;
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
+    entry.texts.add(text);
     let state: ProjectedState;
     try {
       state = knownState ?? readCurrentState(projectRoot);
@@ -468,6 +551,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const revisions = [...state.revisions.values()];
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
+    entry.readOnly = await whyReadOnly(files, document.uri.fsPath, relPath);
+    entry.otherEncoding = isAscii(text)
+      ? await whyAsciiOnly(files, projectRoot, relPath)
+      : undefined;
     const read = await files.runText((readText) =>
       timeStep('Document View load', () => {
         let outline: ReturnType<typeof buildManuscriptOutline> = [];
@@ -507,6 +594,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       type: 'document.load',
       relPath,
       text,
+      ...(editId === undefined ? {} : { editId }),
       baseSha256: sha256(text),
       mode,
       viewMode,
@@ -517,6 +605,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
       renderOutputDir: resolveProjectRenderFolder(projectRoot),
+      ...(entry.readOnly ? { readOnly: entry.readOnly } : {}),
       ...(read.latexIndex ? { latexIndex: read.latexIndex } : {}),
     };
   }
@@ -595,6 +684,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       mode,
       viewMode,
       posting: Promise.resolve(),
+      texts: new ViewTexts(),
     };
     this.webviews.add(record);
 
@@ -603,9 +693,90 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       return this.post(record, () => this.buildLoadMessage(record));
     };
 
+    /**
+     * Save the document before its file is changed at `place`, an offset of the text the view shows.
+     * False when it was not saved, or saving gave it another text up to there (a file changed by
+     * another program, whose text the person chose): the place would be another one, so nothing is
+     * changed, the view gets the text there is, and `what` is said not to have been done.
+     */
+    const savedUpTo = async (place: number, what: string): Promise<boolean> => {
+      if (!document.isDirty) return true;
+      const shown = document.getText().slice(0, place);
+      const saved = await document.save();
+      if (saved && document.getText().slice(0, place) === shown) return true;
+      await syncDocument();
+      void vscode.window.showWarningMessage(
+        `PalimTeX: ${what}, because ${path.basename(relPath)} ${saved ? 'has another text now' : 'could not be saved first'}. Try again where you want it.`,
+      );
+      return false;
+    };
+
+    /** The edit being applied for the view, and those after it: one at a time, in order. */
+    let applying: number | undefined;
+    let editing: Promise<void> = Promise.resolve();
+    const applyEdits = async (ops: SourceOp[], editId?: number): Promise<void> => {
+      applying = editId;
+      let isRefused = true;
+      try {
+        const wsEdit = new vscode.WorkspaceEdit();
+        const live = document.getText();
+        const placed = record.texts.placed(ops, live);
+        record.texts.edited(ops);
+        if (record.readOnly) throw new NotUtf8Error([relPath]);
+        if (record.otherEncoding && isAscii(live)) {
+          for (const op of ops) {
+            assertLettersBelong(record.otherEncoding, { relPath, after: op.replacement });
+          }
+        }
+        if (!placed) throw new Error(EDITED_MEANWHILE);
+        for (const edit of sourceOpsToLineColEdits(live, joinInsertions(placed))) {
+          wsEdit.replace(
+            document.uri,
+            new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
+            edit.newText,
+          );
+        }
+        await vscode.workspace.applyEdit(wsEdit);
+        isRefused = false;
+      } finally {
+        applying = undefined;
+        // Refused: the view shows it already and is told what the text is (KF D133).
+        if (editId === undefined ? isRefused : record.editId !== editId) {
+          if (editId !== undefined) record.editId = editId;
+          await syncDocument();
+        }
+      }
+    };
+
+    /**
+     * What the view suggests, in the file as it is saved, which core reads: others may have
+     * changed it since the text the view has, and that text may not be saved. Undefined when the
+     * words it changes are not there.
+     */
+    const inSavedFile = (
+      revisions: ProposeRevisionItemInput[],
+    ): ProposeRevisionItemInput[] | undefined => {
+      let saved: string;
+      try {
+        saved = readPaperText(document.uri.fsPath);
+      } catch {
+        return revisions; // Not a file yet: core says what can be suggested in it.
+      }
+      const placed: ProposeRevisionItemInput[] = [];
+      for (const revision of revisions) {
+        const { sourceOps = [] } = revision;
+        const isHere = sourceOps.every((op) => op.relPath === relPath);
+        const ops = isHere ? record.texts.placed(sourceOps, saved) : sourceOps;
+        if (!ops || (isHere && ops.some((op) => !validateOp(saved, op).ok))) return undefined;
+        placed.push({ ...revision, sourceOps: ops });
+      }
+      return placed;
+    };
+
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
+        if (applying !== undefined && nextText !== lastKnownText) record.editId = applying;
         if (e.document.isDirty) {
           bufferRegistry.markDirty(relPath, nextText);
         } else {
@@ -635,11 +806,17 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       timeHandler(`Document View ${msg.type}`, () => handle(msg)),
     );
     const draftScope = `docview:${document.uri.fsPath}`;
+    /** Refuse a change to a file whose letters it would damage, and show the text as it is. */
+    const refuseChange = async (): Promise<never> => {
+      await syncDocument();
+      throw new NotUtf8Error([relPath]);
+    };
     const handle = async (msg: WebviewToHostMessage): Promise<void> => {
       const actor = { kind: 'human' as const, name: resolveAuthorName() };
       try {
         switch (msg.type) {
           case 'ready': {
+            record.editId = undefined;
             const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
             const saved = this.commentDrafts.saved();
             void webviewPanel.webview.postMessage({
@@ -669,26 +846,22 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
-            const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
-            const wsEdit = new vscode.WorkspaceEdit();
-            for (const edit of edits) {
-              wsEdit.replace(
-                document.uri,
-                new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
-                edit.newText,
-              );
-            }
-            await vscode.workspace.applyEdit(wsEdit);
+            const applied = editing.then(() => applyEdits(msg.ops, msg.editId));
+            editing = applied.catch(() => undefined);
+            await applied;
             break;
           }
-          case 'suggest.propose':
+          case 'suggest.propose': {
+            const revisions = inSavedFile(msg.revisions);
+            if (!revisions) throw new Error(EDITED_MEANWHILE);
             proposeRevisions(projectRoot, actor, {
               batchName: msg.batchName,
               origin: 'manual_suggesting',
-              revisions: msg.revisions,
+              revisions,
             });
             await this.requestUpdate(projectRoot);
             break;
+          }
           case 'suggest.supersede':
             supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
               batchName: msg.batchName,
@@ -705,58 +878,84 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               created: [],
               settled: [],
             };
+            let next = 0;
             try {
-              for (const item of msg.ops) {
-                if (item.action === 'propose') {
-                  const proposed = proposeRevisions(projectRoot, actor, {
-                    batchName: item.batchName,
-                    origin: 'manual_suggesting',
-                    revisions: item.revisions,
-                  });
-                  reply.created.push(...proposed.revisions);
-                } else if (item.action === 'supersede') {
-                  const state = readCurrentState(projectRoot);
-                  const activeOldIds = item.oldRevisionIds.filter((id) =>
-                    isActiveRevision(state.revisions.get(id)),
-                  );
-                  if (activeOldIds.length > 0) {
-                    const replaced = supersedeRevisions(
-                      projectRoot,
-                      actor,
-                      activeOldIds,
-                      {
-                        batchName: item.batchName,
-                        origin: 'manual_suggesting',
-                        revisions: item.revisions,
-                      },
-                      item.reason,
-                    );
-                    reply.created.push(...replaced.revisions);
-                    for (const revisionId of replaced.supersededRevisionIds) {
-                      reply.settled.push({ revisionId, status: 'superseded' });
-                    }
-                  } else {
+              for (const [i, item] of msg.ops.entries()) {
+                next = i;
+                const revisions = item.action === 'reject' ? [] : inSavedFile(item.revisions);
+                // The view sends it again once it has the text as it is now.
+                if (!revisions) {
+                  (reply.refused ??= []).push(i);
+                  continue;
+                }
+                try {
+                  if (item.action === 'propose') {
                     const proposed = proposeRevisions(projectRoot, actor, {
                       batchName: item.batchName,
                       origin: 'manual_suggesting',
-                      revisions: item.revisions,
+                      revisions,
                     });
                     reply.created.push(...proposed.revisions);
+                  } else if (item.action === 'supersede') {
+                    const state = readCurrentState(projectRoot);
+                    const activeOldIds = item.oldRevisionIds.filter((id) =>
+                      isActiveRevision(state.revisions.get(id)),
+                    );
+                    if (activeOldIds.length > 0) {
+                      const replaced = supersedeRevisions(
+                        projectRoot,
+                        actor,
+                        activeOldIds,
+                        {
+                          batchName: item.batchName,
+                          origin: 'manual_suggesting',
+                          revisions,
+                        },
+                        item.reason,
+                      );
+                      reply.created.push(...replaced.revisions);
+                      for (const revisionId of replaced.supersededRevisionIds) {
+                        reply.settled.push({ revisionId, status: 'superseded' });
+                      }
+                    } else {
+                      const proposed = proposeRevisions(projectRoot, actor, {
+                        batchName: item.batchName,
+                        origin: 'manual_suggesting',
+                        revisions,
+                      });
+                      reply.created.push(...proposed.revisions);
+                    }
+                  } else if (item.action === 'reject') {
+                    const state = readCurrentState(projectRoot);
+                    if (isActiveRevision(state.revisions.get(item.revisionId))) {
+                      rejectRevision(projectRoot, actor, item.revisionId, item.reason, {
+                        takenBack: item.takenBack,
+                      });
+                      reply.settled.push({ revisionId: item.revisionId, status: 'rejected' });
+                    }
                   }
-                } else if (item.action === 'reject') {
-                  const state = readCurrentState(projectRoot);
-                  if (isActiveRevision(state.revisions.get(item.revisionId))) {
-                    rejectRevision(projectRoot, actor, item.revisionId, item.reason);
-                    reply.settled.push({ revisionId: item.revisionId, status: 'rejected' });
-                  }
+                } catch (error) {
+                  if (!isAboutLetters(error)) throw error;
+                  // The rest is stored; the view has the reason, and its words stay on the page.
+                  (reply.refused ??= []).push(i);
+                  reply.why = errorMessage(error);
                 }
               }
-            } finally {
-              // After its views' update (one per change, coalesced with others: KF D8), also
-              // after a failure, so Document View does not wait for it forever.
-              await this.requestUpdate(projectRoot);
-              void webviewPanel.webview.postMessage(reply);
+            } catch (error) {
+              // Said in Document View in plain words; it sends them again until they are stored.
+              reply.isFailed = true;
+              for (let i = next; i < msg.ops.length; i++) (reply.refused ??= []).push(i);
+              palimtexOutputChannel().appendLine(`Not stored: ${errorMessage(error)}`);
             }
+            // Once, not each time the view sends them again.
+            if (reply.why && reply.why !== record.toldWhy) {
+              void vscode.window.showErrorMessage(`PalimTeX: ${reply.why}`);
+            }
+            record.toldWhy = reply.why;
+            // After its views' update (one per change, coalesced with others: KF D8), also after a
+            // failure, so Document View does not wait for it forever.
+            await this.requestUpdate(projectRoot);
+            void webviewPanel.webview.postMessage(reply);
             break;
           }
           case 'comment.create': {
@@ -792,7 +991,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               document.isDirty &&
               toPosix(path.relative(projectRoot, document.uri.fsPath)) === msg.relPath
             ) {
-              await document.save();
+              // Typed in another editor: how that text is to be saved is the person's to say.
+              if (record.readOnly) {
+                throw new Error(
+                  `${relPath} has changes that are not saved, and it is not saved as UTF-8, so PalimTeX does not save it for you. Save it, then move the comment again.`,
+                );
+              }
+              if (!(await savedUpTo(msg.to, 'the comment was not moved'))) break;
             }
             reanchorComment(projectRoot, actor, msg.commentId, {
               relPath: msg.relPath,
@@ -902,7 +1107,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.insertExisting': {
-            if (mode === 'editing' && document.isDirty) await document.save();
+            if (record.readOnly) await refuseChange();
+            if (
+              mode === 'editing' &&
+              !(await savedUpTo(msg.insertOffset, 'the figure was not inserted'))
+            ) {
+              break;
+            }
             insertFigureTransaction(projectRoot, mode, actor, {
               relPath: msg.relPath,
               insertOffset: msg.insertOffset,
@@ -917,7 +1128,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.dropImage': {
-            if (mode === 'editing' && document.isDirty) await document.save();
+            if (record.readOnly) await refuseChange();
+            if (
+              mode === 'editing' &&
+              !(await savedUpTo(msg.insertOffset, 'the figure was not inserted'))
+            ) {
+              break;
+            }
             insertFigureTransaction(projectRoot, mode, actor, {
               relPath: msg.relPath,
               insertOffset: msg.insertOffset,
@@ -932,6 +1149,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.updateCard': {
+            if (record.readOnly) await refuseChange();
             const op = makeUpdateFigureOp(
               document.getText(),
               msg.relPath,
@@ -939,21 +1157,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               msg.blockTo,
               msg.spec,
             );
-            if (!op) {
-              break;
-            }
-            if (mode === 'editing') {
-              const edits = sourceOpsToLineColEdits(document.getText(), [op]);
-              const wsEdit = new vscode.WorkspaceEdit();
-              for (const edit of edits) {
-                wsEdit.replace(
-                  document.uri,
-                  new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
-                  edit.newText,
-                );
-              }
-              await vscode.workspace.applyEdit(wsEdit);
-            } else if (mode === 'suggesting') {
+            // In Editing the view makes the change itself, as an edit of the text.
+            if (op && mode === 'suggesting') {
               proposeRevisions(projectRoot, actor, {
                 batchName: `Update figure in ${msg.relPath}`,
                 origin: 'manual_suggesting',
@@ -1196,7 +1401,9 @@ export function activate(context: vscode.ExtensionContext): void {
     const key = rootKey(resolved);
     let registry = bufferRegistries.get(key);
     if (!registry) {
-      registry = new EditorBufferRegistry(resolved);
+      // VS Code keeps unsaved text when it is quit; the desktop app does not.
+      const endsWithProgram = vscode.env.uriScheme === 'palimtex';
+      registry = new EditorBufferRegistry(resolved, { endsWithProgram });
       bufferRegistries.set(key, registry);
     }
     return registry;
@@ -1248,6 +1455,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const { followedCommentIds } = await files.runText((readText) =>
         checkRevisionsAgainstDisk(root, {
           readText,
+          isUtf8: files.isUtf8,
           unsavedTexts: unsavedTextsOf(root),
           actor: { kind: 'system', name: 'vscode-extension' },
         }),
@@ -1312,6 +1520,9 @@ export function activate(context: vscode.ExtensionContext): void {
           );
         }
       }
+      // What the person just wrote came after an entry that was cut off.
+      const putAside = putAsideJustNow();
+      if (putAside) void vscode.window.showWarningMessage(`PalimTeX: ${putAside}`);
     },
   });
   const provider = new PalimtexDocumentEditorProvider(
@@ -1422,8 +1633,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await pdfManager.runReaderNoteAction(readerMessageFor(msg));
     },
-    revealSuggestionInFront: async (root, revisionId) =>
-      frontView(root) === 'pdf' && pdfManager.revealInFront(root, { revisionId }),
+    revealSuggestionInFront: async (root, revisionId, from) =>
+      frontView(root) === 'pdf' && pdfManager.revealInFront(root, { revisionId, from }),
     // Clicking a card shows the comment in the view in front (KF D30): PDF View at its pin there,
     // Document View or the text editor at its words; else where it was made.
     locateComment: async (root, commentId) => {
@@ -1452,9 +1663,12 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   /** The Settings page for a project (the palette, the sidebar gear, both views' menus). */
-  async function openSettingsForRoot(targetRoot: string | null): Promise<void> {
+  async function openSettingsForRoot(
+    targetRoot: string | null,
+    section?: SettingsSection,
+  ): Promise<void> {
     if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
-    openSettingsPanel(targetRoot, {
+    const deps: SettingsPanelDeps = {
       extensionUri: context.extensionUri,
       resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
       authorFallback: fallbackAuthorName,
@@ -1462,32 +1676,104 @@ export function activate(context: vscode.ExtensionContext): void {
         sidebarProvider.refresh(root);
         if (renderFolder) provider.notifyOutputDirChanged(renderFolder);
       },
-    });
+    };
+    openSettingsPanel(targetRoot, deps, section);
   }
 
   const runConsolidate = async (targetRoot: string) => {
     const nested = findNestedPalimtexDirs(targetRoot);
     if (nested.length === 0) {
       void vscode.window.showInformationMessage(
-        'PalimTeX: No nested palimtex/ folders found under workspace root.',
+        'PalimTeX: there is no other PalimTeX folder in this project.',
       );
       return;
     }
-    if (!(await ensureInitialized(targetRoot))) return;
-    const res = consolidateNestedPalimtex(targetRoot);
-    provider.refreshAllForRoot(res.rootDir);
-    void vscode.window.showInformationMessage(
-      `PalimTeX consolidated ${res.consolidatedDirs.length} folder(s) (${res.importedEvents} event(s)) into ${path.join(res.rootDir, 'palimtex', 'history', 'users')}.`,
+    const plans = planInnerFolders(targetRoot);
+    const possible = plans.filter((plan) => !plan.refused);
+    const left = plans.filter((plan) => plan.refused && plan.copy?.added !== 0);
+    // Set up around one that cannot be merged, this project would hide its comments.
+    const settingUp = !hasProjectConfig(targetRoot);
+    if (possible.length === 0 || (settingUp && left.length > 0)) {
+      for (const plan of possible.length === 0 ? plans : left) {
+        void vscode.window.showErrorMessage(`PalimTeX: ${summarizeInnerFolder(plan)}`);
+      }
+      return;
+    }
+    const answer = await vscode.window.showInformationMessage(
+      possible.length === 1
+        ? `Merge the PalimTeX folder of ${possible[0]!.folder}/ into this project’s?`
+        : `Merge ${possible.length} PalimTeX folders into this project’s?`,
+      { modal: true, detail: plans.flatMap(describeInnerFolder).join('\n') },
+      'Merge',
     );
+    if (answer !== 'Merge' || !(await ensureInitialized(targetRoot))) return;
+    const res = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'PalimTeX: merging, and checking that everything came over…',
+      },
+      async () => {
+        // The notice first: the merge reads and compares every stored file.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return consolidateNestedPalimtex(targetRoot, {
+          actor: { kind: 'human', name: resolveAuthorName() },
+        });
+      },
+    );
+    provider.refreshAllForRoot(res.rootDir);
+    const out = palimtexOutputChannel();
+    const refused = res.refused.map(({ folder, reason }) => describeNotMerged(folder, reason));
+    const lines = [
+      ...res.merged.flatMap(describeMergedFolder),
+      ...refused,
+      ...res.mergedMeanwhile.map(describeMergedMeanwhile),
+    ];
+    lines.forEach((line) => out.appendLine(line));
+    for (const { folder, reason } of res.refused) {
+      if (plans.some((plan) => plan.folder === folder && plan.staysThere)) continue;
+      void vscode.window.showErrorMessage(`PalimTeX: ${describeNotMerged(folder, reason)}`);
+    }
+    for (const folder of res.merged) {
+      const said = describeMergedFolder(folder);
+      const show = folder.unfinished
+        ? vscode.window.showWarningMessage
+        : vscode.window.showInformationMessage;
+      const numbers = folder.numbers.length > 0 ? ['Show New Numbers'] : [];
+      void show(`PalimTeX: ${said[0]} ${said.at(-1)}`, ...numbers).then((pick) => {
+        if (pick !== 'Show New Numbers') return;
+        out.appendLine(`New numbers of ${folder.folder}/:`);
+        folder.numbers.forEach((change) => out.appendLine(`  ${describeNumber(change)}`));
+        out.show(true);
+      });
+    }
+    if (settingUp && res.merged.length > 0) {
+      const pick = await vscode.window.showInformationMessage(
+        'PalimTeX: papers that are open still use the old folder. Reload the window so that they use this project’s.',
+        'Reload Window',
+      );
+      if (pick === 'Reload Window') {
+        await vscode.commands.executeCommand('workbench.action.reloadWindow');
+      }
+    }
   };
 
   if (workspaceFolder) {
-    const nested = findNestedPalimtexDirs(workspaceFolder);
-    if (nested.length > 0) {
-      const relList = nested.map((d) => toPosix(path.relative(workspaceFolder, d))).join(', ');
+    // By their records only: nothing is opened that a synced folder would download first.
+    const inner = planInnerFolders(workspaceFolder, { openFiles: false }).filter(
+      (plan) => !plan.staysThere,
+    );
+    // Not to be merged, but nothing else shows what was added in them.
+    for (const { folder, copy } of inner) {
+      if (!copy) continue;
+      void vscode.window.showInformationMessage(
+        `PalimTeX: ${folder}/ ${describeCopy(folder, copy)}.`,
+      );
+    }
+    const names = inner.filter((plan) => !plan.copy).map((plan) => `${plan.folder}/`);
+    if (names.length > 0) {
       void vscode.window
         .showInformationMessage(
-          `PalimTeX found nested palimtex/ store(s) in: ${relList}. Merge into one overarching workspace root store?`,
+          `PalimTeX: ${listed(names)} ${names.length === 1 ? 'has a PalimTeX folder of its own' : 'have PalimTeX folders of their own'}, whose comments do not show in this project. They can be merged into it; you see what changes first.`,
           'Consolidate Now',
         )
         .then((pick) => {
@@ -1617,8 +1903,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
     }),
-    vscode.commands.registerCommand('palimtex.openSettings', async () => {
-      await openSettingsForRoot(resolveActiveProjectRoot());
+    // `section`: the desktop app's Agent tab opens its own; a title bar's button passes others.
+    vscode.commands.registerCommand('palimtex.openSettings', async (section?: unknown) => {
+      await openSettingsForRoot(
+        resolveActiveProjectRoot(),
+        section === 'agent' ? section : undefined,
+      );
     }),
     // Right-click PalimTeX Settings… in Document View and PDF View: the view's own project.
     vscode.commands.registerCommand('palimtex.openSettingsHere', async () => {
@@ -1666,6 +1956,12 @@ export function activate(context: vscode.ExtensionContext): void {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openHistoryPage(targetRoot);
+    }),
+    // The desktop app's To-dos tab: registered, not contributed, as History is.
+    vscode.commands.registerCommand('palimtex.openTodos', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await sidebarProvider.openTodosPage(targetRoot);
     }),
     vscode.commands.registerCommand('palimtex.makeProposedOriginal', async () => {
       const targetRoot = resolveActiveProjectRoot();

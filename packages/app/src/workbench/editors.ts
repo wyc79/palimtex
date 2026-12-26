@@ -25,6 +25,7 @@ import type { ContextKeys } from './commands.js';
 import { h } from './dom.js';
 import type { MarkdownDeps } from './markdown-editor.js';
 import { TextEditorView, uriKey } from './text-editor.js';
+import { FilesBeingSaved } from './saving.js';
 import { paperViewOf, staysBehind, viewsToClose } from './views.js';
 import type { WebviewFrames } from './webviews.js';
 
@@ -74,12 +75,13 @@ export class EditorArea {
       });
       this.deps.changed();
     },
-    save: (editor: TextEditorView) => void this.save(editor.uri),
+    save: () => void this.save(),
   };
 
   constructor(
     private readonly root: HTMLElement,
     private readonly deps: EditorAreaDeps,
+    readonly beingSaved = new FilesBeingSaved(),
   ) {}
 
   get active(): OpenView | undefined {
@@ -302,6 +304,12 @@ export class EditorArea {
 
   /** Close a view; false when the person kept it (unsaved changes, Cancel). */
   async close(view: OpenView): Promise<boolean> {
+    // Undone while it is written, a text is unsaved again once it is in the file.
+    const key = view.uri && uriKey(view.uri);
+    if (key && this.beingSaved.has(key)) {
+      await this.beingSaved.done(key);
+      return !this.view(view.id) || this.close(view);
+    }
     if (view.dirty && view.uri && this.isLastOf(view)) {
       const choice = await this.deps.confirmClose(view.label);
       if (choice === 'cancel') return false;
@@ -356,6 +364,12 @@ export class EditorArea {
     for (const { text } of this.views) if (text?.key === key) text.receive(params);
   }
 
+  /** A document can only be read now, for the reason given; none: it can be changed again. */
+  markReadOnly(uri: UriDto, why?: string): void {
+    const key = uriKey(uri);
+    for (const { text } of this.views) if (text?.key === key) text.setReadOnly(why);
+  }
+
   /** A document's unsaved state changed: every view of it follows. */
   markDirty(uri: UriDto, dirty: boolean): void {
     const key = uriKey(uri);
@@ -379,8 +393,12 @@ export class EditorArea {
     this.activate(this.views[(index + step + this.views.length) % this.views.length]!, true);
   }
 
-  /** Save a file, saying so when it could not be; whether it was. */
+  /**
+   * The file given; else (⌘S) all unsaved text, whichever view is shown, or the file shown. Says
+   * so when a file could not be saved; whether all were.
+   */
   async save(uri?: UriDto): Promise<boolean> {
+    if (!uri && this.dirtyUris().length > 0) return this.saveAll();
     const target = uri ?? this.shown?.uri;
     if (!target) return false;
     const key = uriKey(target);
@@ -395,8 +413,10 @@ export class EditorArea {
     return saved === true;
   }
 
-  async saveAll(): Promise<void> {
-    for (const uri of this.dirtyUris()) await this.save(uri);
+  async saveAll(): Promise<boolean> {
+    let all = true;
+    for (const uri of this.dirtyUris()) all = (await this.save(uri)) && all;
+    return all;
   }
 
   // -------------------------------------------------------------------------------------------

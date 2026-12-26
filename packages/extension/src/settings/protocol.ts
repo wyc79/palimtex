@@ -1,5 +1,6 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
 import type { SubmissionProfile } from '@palimtex/core';
+import type { AgentLaunchMode } from '../agent-launch.js';
 
 export type { SubmissionProfile };
 
@@ -29,7 +30,7 @@ export interface SettingsCheckpointRow {
   /** ISO 8601. */
   createdAt: string;
   /** Each document it holds, and whether its Original PDF is kept yet. */
-  documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' }>;
+  documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' | 'none' }>;
 }
 
 /**
@@ -52,6 +53,17 @@ export interface SettingsArchiveCounts {
    * uses), in words; empty when nothing.
    */
   removableOther?: string;
+  /** What is kept for a reason of its own (could not be checked, another git branch), in words. */
+  keptFor?: string;
+}
+
+/** A tab of the desktop app's right side. */
+export interface SettingsSideTab {
+  id: string;
+  label: string;
+  on: boolean;
+  /** Cannot be turned off (Review). */
+  always?: true;
 }
 
 export interface SettingsState {
@@ -59,6 +71,8 @@ export interface SettingsState {
   documents: SettingsDocumentRow[];
   /** Project-relative render folder. */
   renderDir: string;
+  /** Where new notes go, '' for none; only in the desktop app, which makes them (KF D134). */
+  notesFolder?: string;
   archive: {
     recentBuilds: number;
     /** One Original PDF per day, for PDFs built before daily text versions (CLI only now). */
@@ -66,6 +80,11 @@ export interface SettingsState {
     /** Days each document keeps its daily text versions. */
     dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
+    /**
+     * The rules were lost and these are the usual ones, or they are lower than the ones last set
+     * here: nothing is removed until a person says.
+     */
+    rulesInDoubt?: 'lost' | 'lower';
   } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {
@@ -89,11 +108,23 @@ export interface SettingsState {
     /** History storage for projects set up from now on. */
     historyMode: 'per-user' | 'single';
   };
+  /** Where Send to Agent goes, for the person on this computer (KF D128). */
+  agent: {
+    launch: AgentLaunchMode;
+    /** Where it can go here, by name. */
+    choices: Array<{ id: AgentLaunchMode; name: string }>;
+    /** What starts the agent in the Terminal. */
+    command: string;
+    /** Each send starts a new session; asked only in the desktop app, which has one to go on with. */
+    newSession?: boolean;
+  };
   /**
    * TeX is not installed, so PDFs cannot be rendered: what to install and where to get it. Only
    * the desktop app says (KF D119); VS Code's page never has it.
    */
   tex?: { name: string; url: string };
+  /** The tabs of the right side, in order (the Layout section). Only the desktop app has them. */
+  sideTabs?: SettingsSideTab[];
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -103,13 +134,24 @@ export interface SettingsState {
 export type SettingsHostToWebviewMessage =
   | { type: 'settings.state'; state: SettingsState }
   /** What was counted so far; everything else on the page stays as it is. */
-  | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts };
+  | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts }
+  /** Bring a section into view: the Agent tab points to its own. */
+  | { type: 'settings.goTo'; section: SettingsSection };
+
+export type SettingsSection = 'agent';
 
 export type ArchiveSettingKey =
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';
 export type CheckpointSettingKey = 'automaticAfterDays' | 'automaticKept';
 export type PersonalSettingKey =
-  'authorName' | 'pdfOpenMode' | 'autoRefreshProposedPdf' | 'allowShellEscape' | 'historyMode';
+  | 'authorName'
+  | 'pdfOpenMode'
+  | 'autoRefreshProposedPdf'
+  | 'allowShellEscape'
+  | 'historyMode'
+  | 'agentLaunch'
+  | 'agentCommand'
+  | 'app.agentRounds';
 
 export type SettingsWebviewToHostMessage =
   | { type: 'settings.ready' }
@@ -130,7 +172,10 @@ export type SettingsWebviewToHostMessage =
   /** Export Submission Copy… for this project with that profile. */
   | { type: 'settings.exportSubmission'; profile: string }
   | { type: 'settings.changeRenderFolder' }
+  | { type: 'settings.notesFolder'; folder: string }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
+  /** Which tabs the desktop app's right side has: all of them, in order. */
+  | { type: 'settings.sideTabs'; tabs: Array<Pick<SettingsSideTab, 'id' | 'on'>> }
   | { type: 'settings.openVsCodeSettings' }
   /** Open the page where TeX is downloaded (`tex.url`). */
   | { type: 'settings.openTexDownload' };

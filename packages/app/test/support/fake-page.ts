@@ -1,5 +1,6 @@
 /**
- * Enough of a page to run the left side (`PaperPanel`) without a browser: elements, the few
+ * Enough of a page to run the left side (`PaperPanel`), the quick input's boxes and the right side's
+ * tabs (`SidePanel`) without a browser: elements, the few
  * selectors it asks for (any other throws), and how its two lists scroll, as Chrome does it: a
  * hidden list reads 0, ignores what is written and keeps its place; a list grown shorter than its
  * place is scrolled back, and stays there when it grows again.
@@ -17,7 +18,9 @@ export class FakeElement {
   readonly dataset: Record<string, string> = {};
   readonly style: Record<string, string> = {};
   private readonly attributes = new Map<string, string>();
-  private readonly listeners = new Map<string, (() => void)[]>();
+  private readonly listeners = new Map<string, ((event?: unknown) => void)[]>();
+  /** What is typed in a box. */
+  value = '';
   private kept = 0;
 
   constructor(readonly tagName: string) {}
@@ -47,12 +50,24 @@ export class FakeElement {
     return this.attributes.get(name) ?? null;
   }
 
-  addEventListener(type: string, listener: () => void): void {
+  addEventListener(type: string, listener: (event?: unknown) => void): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
 
+  /** What happened here, told to its listeners. */
+  dispatch(type: string, more: Record<string, unknown> = {}): void {
+    const event = { preventDefault: () => {}, stopPropagation: () => {}, ...more };
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+
   click(): void {
-    for (const listener of this.listeners.get('click') ?? []) listener();
+    this.dispatch('click');
+  }
+
+  /** A right click on `target`, in this or this itself, as this hears of it. */
+  rightClick(target: FakeElement = this): void {
+    const event = { target, clientX: 10, clientY: 20, preventDefault: () => undefined };
+    for (const listener of this.listeners.get('contextmenu') ?? []) listener(event);
   }
 
   append(...children: (FakeElement | string)[]): void {

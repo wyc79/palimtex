@@ -31,20 +31,18 @@ export {
   type ProjectionResult,
 } from './projection.js';
 export {
-  applyPendingInsertRange,
   extractTrackedRuns,
   findAdjacentRevisionId,
-  hasStaleTrackChangesInDoc,
   hydrateInlineRevisionsIntoDoc,
   isHydratableInlineRevision,
   patchRevisionIdsOnMarks,
   planSuggestingSync,
   rewriteSuggestingTransaction,
   trackChangesMetaKey,
-  trackChangesPatchMetaKey,
   type ExtractedTrackedRun,
   type SuggestingSyncPlan,
 } from './track-changes.js';
+export { SuggestedText, readRedline, redlineOf, type HostText } from './suggested-text.js';
 export {
   buildSuggestionDecorations,
   isDisplayEquationLatex,

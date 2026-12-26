@@ -11,6 +11,7 @@ import {
   PROJECT_SKIP_DIRS,
   ReviewError,
   acceptRevisions,
+  assertUtf8Files,
   buildTexGraph,
   findIncludeGraphics,
   findRootTexForFile,
@@ -19,6 +20,7 @@ import {
   listProjectRoots,
   parseGraphicsPaths,
   proposeRevisions,
+  readPaperText,
   referenceExistingAsset,
   stageAsset,
   stripCommentsFromText,
@@ -144,7 +146,8 @@ export function insertFigureTransaction(
   if (!fs.existsSync(absTex)) {
     throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.relPath}`);
   }
-  const sourceText = fs.readFileSync(absTex, 'utf8');
+  assertUtf8Files(absRoot, [opts.relPath]);
+  const sourceText = readPaperText(absTex);
   const graphicsPaths = getGraphicsPaths(absRoot, absTex);
 
   let assetOp: AssetOp;
@@ -311,7 +314,7 @@ export function resolveDocumentTableInputs(
   projectRoot: string,
   documentFsPath: string,
   text: string,
-  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+  readText: (absFile: string) => string = readPaperText,
 ): Record<string, { relPath: string; text: string }> {
   const uncommented = stripCommentsFromText(text);
 

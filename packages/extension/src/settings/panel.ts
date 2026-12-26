@@ -10,29 +10,36 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
+  describeStopped,
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
   newSubmissionProfile,
+  nameNotChecked,
   planPdfArchiveCleanupAsync,
   projectRenderDir,
   projectState,
   readEvents,
   resolveHistoryMode,
+  rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
   setSubmissionProfiles,
   submissionProfiles,
   renameCheckpoint,
   updateCheckpointSettings,
+  updateNotesDir,
   updatePdfArchiveSettings,
   updateProjectRoot,
 } from '@palimtex/core';
+import { agentSettings, inApp } from '../agent-launch.js';
 import {
   ARCHIVE_VSCODE_KEYS,
   type ArchiveVsCodeRule,
   cleanUpArchiveNow,
+  describeKept,
   describeOtherLeftovers,
+  logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -48,6 +55,7 @@ import type {
   PersonalSettingKey,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsSection,
   SettingsState,
   SettingsWebviewToHostMessage,
 } from './protocol.js';
@@ -66,6 +74,7 @@ export interface SettingsPanelDeps {
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
   pdfOpenMode: ['builtin', 'external'],
   historyMode: ['per-user', 'single'],
+  'app.agentRounds': ['continue', 'new'],
 };
 
 /** The desktop app's answer to whether TeX is missing (KF D119); VS Code has no such command. */
@@ -84,7 +93,26 @@ async function texMissingInApp(): Promise<SettingsState['tex']> {
   }
 }
 
+/**
+ * The desktop app's right side: the command that lists its tabs, which VS Code does not have, the
+ * one that sets them, and the setting they are kept in.
+ */
+const APP_SIDE_TABS = 'palimtex.app.sideTabs';
+const APP_SET_SIDE_TABS = 'palimtex.app.setSideTabs';
+const SIDE_TABS_SETTING = 'palimtex.app.sideTabs';
+
+async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
+  try {
+    const tabs = await vscode.commands.executeCommand<SettingsState['sideTabs']>(APP_SIDE_TABS);
+    return Array.isArray(tabs) ? tabs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const openPanels = new Map<string, vscode.WebviewPanel>();
+/** Brings a section of an open Settings page into view. */
+const goTos = new Map<string, (section: SettingsSection) => void>();
 /** Shows an open Settings page's state again (e.g. a checkpoint's PDF was built meanwhile). */
 const refreshers = new Map<string, () => void>();
 /** Counts an open Settings page's stored PDFs again, if the person asked for them on it. */
@@ -112,10 +140,21 @@ function storedPdfsOf(state: ProjectedState): string {
 }
 
 /** The archive rules that decide which PDFs and stored versions can be removed. */
-const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+const KEEP_RULES = [
+  'recentBuilds',
+  'dailyCanonicalDays',
+  'dailyTextVersionDays',
+  'madeAnew',
+] as const;
 
 /** Why counting stopped, in the page's words; a file that did not download is named in the log. */
-function countProblem(err: unknown, stallMs: number): string {
+function countProblem(projectRoot: string, err: unknown, stallMs: number): string {
+  if ((err as NodeJS.ErrnoException).path !== undefined) {
+    // The system's own words, with the whole path in them, are for the log.
+    const { notChecked = [], problem } = describeStopped(projectRoot, err);
+    palimtexOutputChannel().appendLine(`Settings page counting stored PDFs: ${problem}`);
+    return nameNotChecked(notChecked);
+  }
   if (!(err instanceof ProjectFileUnavailableError)) return errorMessage(err);
   palimtexOutputChannel().appendLine(`Settings page counting stored PDFs: ${err.message}`);
   const what = err.file.includes(`${path.sep}snapshots${path.sep}`)
@@ -134,6 +173,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
   const retention = syncArchiveSettings(projectRoot);
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
+  const doubt = rulesInDoubt(projectRoot);
   return {
     projectName: path.basename(projectRoot),
     documents: [...choices].map(([rel, choice]) => ({
@@ -145,11 +185,13 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       ...(choice.role === 'none' && choice.note ? { note: choice.note } : {}),
     })),
     renderDir: projectRenderDir(projectRoot),
+    ...(inApp() ? { notesFolder: config.notesDir ?? '' } : {}),
     archive: {
       recentBuilds: retention.recentBuilds,
       dailyCanonicalDays: retention.dailyCanonicalDays,
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
+      ...(doubt ? { rulesInDoubt: doubt } : {}),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -176,6 +218,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       allowShellEscape: cfg.get<boolean>('allowShellEscape', false),
       historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },
+    agent: agentSettings(),
   };
 }
 
@@ -224,12 +267,17 @@ async function followExplicitArchiveSetting(key: ArchiveSettingKey, value: unkno
  * PalimTeX: Settings. One page for the project's settings (its documents, render folder, PDF
  * archive, text versions with its checkpoints and submission profiles, saved in
  * palimtex/config.json and the event log)
- * and your own VS Code settings. Changes save at once.
+ * and your own VS Code settings. Changes save at once. `section`: the one to bring into view.
  */
-export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps): void {
+export function openSettingsPanel(
+  projectRoot: string,
+  deps: SettingsPanelDeps,
+  section?: SettingsSection,
+): void {
   const existing = openPanels.get(projectRoot);
   if (existing) {
     existing.reveal();
+    if (section) goTos.get(projectRoot)?.(section);
     return;
   }
   const panel = vscode.window.createWebviewPanel(
@@ -248,8 +296,12 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   let error: string | undefined;
   let notice: string | undefined;
   let tex: SettingsState['tex'];
+  let sideTabs: SettingsState['sideTabs'];
   let closed = false;
   const send = (msg: SettingsHostToWebviewMessage) => panel.webview.postMessage(msg);
+  /** Asked for before the page had anything to show. */
+  let goTo = section;
+  goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
 
   // What the archive holds is counted only when the person asks (KF D124), and again after a
   // change to it or to what is kept; nothing stored is looked at before.
@@ -292,6 +344,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         ...state,
         archive: { ...archive, ...counts },
         ...(tex ? { tex } : {}),
+        ...(sideTabs ? { sideTabs } : {}),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
       },
@@ -332,8 +385,8 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     await timeHandler('Settings page counting stored PDFs', async () => {
       let stored: SettingsArchiveCounts = {};
       try {
-        const { events } = readEvents(projectRoot);
-        const log = { events, state: projectState(events) };
+        const read = readEvents(projectRoot);
+        const log = { ...read, state: projectState(read.events) };
         countedPdfs = storedPdfsOf(log.state);
         const plan = await planPdfArchiveCleanupAsync(projectRoot, {
           log,
@@ -344,14 +397,17 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
             void put({ ...stored, counting: true });
           },
         });
+        const keptFor = [plan.note, describeKept(plan)].filter(Boolean);
         await put({
           ...stored,
           removableBuilds: plan.eligibleBuilds.length,
           removableBytes: plan.eligibleBytes,
           removableOther: describeOtherLeftovers(plan, rules!),
+          ...(keptFor.length > 0 ? { keptFor: keptFor.join(' ') } : {}),
         });
+        if (!run.signal.aborted) logNotChecked(plan.notChecked);
       } catch (err) {
-        await put({ ...stored, countError: countProblem(err, stallMs) });
+        await put({ ...stored, countError: countProblem(projectRoot, err, stallMs) });
       }
     });
   };
@@ -477,8 +533,14 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         }
         return;
       }
+      case 'settings.notesFolder':
+        updateNotesDir(projectRoot, msg.folder);
+        return;
       case 'settings.personal': {
-        const allowed = PERSONAL_CHOICES[msg.key];
+        const allowed =
+          msg.key === 'agentLaunch'
+            ? agentSettings().choices.map(({ id }) => id)
+            : PERSONAL_CHOICES[msg.key];
         const isFlag = msg.key === 'autoRefreshProposedPdf' || msg.key === 'allowShellEscape';
         if (isFlag ? typeof msg.value !== 'boolean' : typeof msg.value !== 'string') {
           throw new Error(`Invalid value for ${msg.key}.`);
@@ -489,6 +551,19 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         await vscode.workspace
           .getConfiguration('palimtex')
           .update(msg.key, msg.value, vscode.ConfigurationTarget.Global);
+        return;
+      }
+      case 'settings.sideTabs': {
+        // As asked from now on, so the page does not go back to the old ones while it is saved.
+        const before = sideTabs ?? [];
+        sideTabs = msg.tabs.flatMap(({ id, on }) =>
+          before.filter((tab) => tab.id === id).map((tab) => ({ ...tab, on })),
+        );
+        try {
+          await vscode.commands.executeCommand(APP_SET_SIDE_TABS, msg.tabs);
+        } finally {
+          sideTabs = await sideTabsInApp();
+        }
         return;
       }
       case 'settings.openVsCodeSettings':
@@ -515,9 +590,19 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
       error = errorMessage(err);
     }
     await show();
+    if (msg.type === 'settings.ready' && goTo) {
+      await send({ type: 'settings.goTo', section: goTo });
+      goTo = undefined;
+    }
   });
+  const showSideTabs = async () => {
+    sideTabs = await sideTabsInApp();
+    if (sideTabs) await show();
+  };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('palimtex')) void show();
+    // Also changed by a right click on the tabs.
+    if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
   });
   refreshers.set(projectRoot, () => {
     archiveChanged();
@@ -529,6 +614,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   panel.onDidChangeViewState(() => {
     if (recount && panel.visible) void countNow();
   });
+  void showSideTabs();
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();
@@ -537,6 +623,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     closed = true;
     counting?.abort();
     openPanels.delete(projectRoot);
+    goTos.delete(projectRoot);
     refreshers.delete(projectRoot);
     recounters.delete(projectRoot);
     configSub.dispose();

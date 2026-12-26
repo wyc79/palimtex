@@ -16,9 +16,11 @@ import {
   findProjectRoot,
   initProject,
   readCurrentState,
+  readProjectConfig,
   sha256,
   stripComments,
   stripCommentsFromText,
+  updateNotesDir,
 } from '@palimtex/core';
 import { findTexIncludes } from '../src/project/index.js';
 
@@ -37,6 +39,48 @@ afterEach(() => {
     const d = tempDirs.pop()!;
     fs.rmSync(d, { recursive: true, force: true });
   }
+});
+
+describe('the folder for new notes (KF D134)', () => {
+  function project(): string {
+    const dir = makeTempDir('palimtex-notes-dir-');
+    fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}');
+    initProject(dir);
+    return dir;
+  }
+  const kept = (dir: string) => readProjectConfig(dir)?.notesDir;
+
+  it('is kept as a path inside the paper, whether it is there yet or not; empty for none', () => {
+    const dir = project();
+    expect(kept(dir)).toBeUndefined();
+    for (const [typed, folder] of [
+      ['notes', 'notes'],
+      [' ./writing\\ideas/ ', 'writing/ideas'],
+      [path.join(dir, 'Notes', 'new'), 'Notes/new'],
+      ['.', '.'],
+    ] as const) {
+      expect(updateNotesDir(dir, typed)).toBe(folder);
+      expect(kept(dir)).toBe(folder);
+    }
+    expect(updateNotesDir(dir, '  ')).toBeUndefined();
+    expect(readProjectConfig(dir)).not.toHaveProperty('notesDir');
+  });
+
+  it('refuses a place outside the paper, also through a link, and PalimTeX’s own records', () => {
+    const dir = project();
+    updateNotesDir(dir, 'notes');
+    const outside = makeTempDir('palimtex-elsewhere-');
+    fs.symlinkSync(outside, path.join(dir, 'linked'));
+    for (const typed of ['../notes', outside, 'linked/notes']) {
+      expect(() => updateNotesDir(dir, typed)).toThrow(
+        'Choose a folder inside the paper for new notes, such as notes.',
+      );
+    }
+    expect(() => updateNotesDir(dir, 'palimtex/notes')).toThrow(
+      'The palimtex folder holds PalimTeX’s records. Choose another folder for new notes.',
+    );
+    expect(kept(dir)).toBe('notes');
+  });
 });
 
 describe('project discovery and .tex graph', () => {

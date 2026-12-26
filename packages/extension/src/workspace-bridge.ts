@@ -1,8 +1,11 @@
 import {
   OpError,
   type SourceOp,
+  applyOps,
   checkRevisionsAgainstDisk,
   offsetToLineCol,
+  opsAfter,
+  sha256,
   validateOp,
 } from '@palimtex/core';
 
@@ -45,6 +48,34 @@ export function sourceOpsToLineColEdits(text: string, ops: SourceOp[]): LineColE
       newText: op.replacement,
     };
   });
+}
+
+/** As many as can be on their way at once: each text sent and each edit made adds one. */
+const TEXTS_KEPT = 20;
+
+/**
+ * The texts a view had lately. An edit says which one it was made on; others may have changed the
+ * file since (a suggestion accepted, a pull), and it is placed around what they did (KF D133).
+ */
+export class ViewTexts {
+  private readonly byHash = new Map<string, string>();
+
+  add(text: string): void {
+    this.byHash.set(sha256(text), text);
+    if (this.byHash.size > TEXTS_KEPT) this.byHash.delete(this.byHash.keys().next().value!);
+  }
+
+  /** `ops` in the text as it is now; undefined when the words they change were edited meanwhile. */
+  placed(ops: SourceOp[], live: string): SourceOp[] | undefined {
+    const made = this.byHash.get(ops[0]?.baseSha256 ?? '') ?? live;
+    return opsAfter(ops, made, live);
+  }
+
+  /** The view has made `ops`: its next edits are on what they leave. */
+  edited(ops: SourceOp[]): void {
+    const made = this.byHash.get(ops[0]?.baseSha256 ?? '');
+    if (made !== undefined) this.add(applyOps(made, ops));
+  }
 }
 
 /**

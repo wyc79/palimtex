@@ -18,9 +18,17 @@ import {
   resolveComment,
   restoreOf,
 } from '../revisions/index.js';
+import { paperTextTest } from '../revisions/letters.js';
 import { readCommentThreads } from '../revisions/thread.js';
 import type { Comment, Restores, Revision } from '../revisions/types.js';
-import { type SourceOp, type SourceOpKind, makeOp, rebaseOp } from '../source/ops.js';
+import {
+  type SourceOp,
+  type SourceOpKind,
+  makeOp,
+  rebaseOp,
+  withoutMarkInOp,
+} from '../source/ops.js';
+import { assertUtf8Files } from '../util/paper-text.js';
 import { readFileInsideRoot } from '../util/paths.js';
 import { type AcceptRevisionsResult, acceptRevisions } from './index.js';
 
@@ -273,6 +281,11 @@ export function restoreChange(
       `${revisionId} is being ${doing} already: ${now.revisionId ?? now.commentId}.`,
     );
   }
+  // Neither PalimTeX nor an agent asked to could change it.
+  assertUtf8Files(root, [
+    ...rev.sourceOps.map((op) => op.relPath),
+    ...rev.assetOps.map((op) => op.targetRelPath).filter(paperTextTest(root)),
+  ]);
   const restores: Restores = { revisionId, kind };
   const ops = rev.assetOps.length === 0 ? opsPuttingBack(root, rev, kind) : undefined;
   if (ops) {
@@ -344,7 +357,7 @@ function opsPuttingBack(
 ): SourceOp[] | undefined {
   if (rev.sourceOps.length === 0) return undefined;
   const ops: SourceOp[] = [];
-  for (const op of rev.sourceOps) {
+  for (const op of rev.sourceOps.map(withoutMarkInOp)) {
     const read = readFileInsideRoot(root, op.relPath);
     if (!('text' in read)) return undefined;
     const [there, back] = changeSides(op, kind);

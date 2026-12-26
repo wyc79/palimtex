@@ -180,6 +180,10 @@
       const entriesOf = (id) =>
         [...cardOf(id).querySelectorAll('.ptx-sb-thread-entry')].map((e) => e.dataset.entryId);
       const sendBox = () => body.querySelector('.ptx-sb-send');
+      const destinations = [
+        { id: 'claudeCode', name: 'Claude Code, in a new chat' },
+        { id: 'terminal', name: 'An agent in the Terminal (claude)', chat: 'current' },
+      ];
       const ticks = () =>
         [...sendBox().querySelectorAll('input[type=checkbox]')].map((c) => [
           c.dataset.key,
@@ -279,12 +283,57 @@
       );
 
       scenario(
+        'KF-D126 v5: decided from its comment’s thread, a suggestion says there what it also changes, and takes it along',
+        async () => {
+          const group = ['REV-002', 'REV-005'];
+          const at = { relPath: SUPP, from: 40, to: 50 };
+          await showSnapshot({
+            ...snapshot,
+            pendingBatches: [
+              {
+                batchId: 'BATCH-002',
+                name: 'Shifts',
+                origin: 'agent_structured',
+                provenance: { author: 'review-agent', createdAt: '2026-12-08' },
+                status: 'open',
+                revisions: group.map((revisionId) => ({
+                  ...{ revisionId, batchId: 'BATCH-002', status: 'pending', group, documents: [] },
+                  ...{ explanation: '', commentIds: ['C002'], citedHistoryIds: [], changes: [] },
+                  ...{ verificationFindings: [], diffPreview: '', updatedAt: '2026-12-08' },
+                })),
+              },
+            ],
+            groupPlaces: [
+              { revisionId: 'REV-005', where: 'Shifts (Supplement)', ...at, inserted: 'day' },
+            ],
+          });
+          clearPosted();
+          const proposed = cardOf('C002').querySelector(
+            '.ptx-sb-thread-entry[data-kind="proposed"]',
+          );
+          const also = proposed.querySelector('.ptx-sb-also');
+          check(/Also changes\s+Shifts \(Supplement\) day/.test(also?.innerText), also?.innerText);
+          button(proposed, 'Accept').click();
+          button(proposed, 'Reject').click();
+          also.querySelector('button').click();
+          check(
+            posted('revision.accept')[0]?.revisionIds.join() === 'REV-002,REV-005',
+            JSON.stringify(posted('revision.accept')),
+          );
+          const rejected = posted('revision.reject').map((m) => m.revisionId);
+          check(rejected.join() === 'REV-002,REV-005', rejected.join());
+          check(posted('reveal.doc')[0]?.from === 40, JSON.stringify(posted('reveal.doc')));
+          await showSnapshot(snapshot);
+        },
+      );
+
+      scenario(
         'D31 v6: Send to Agent… asks the host; its list opens with the whole project, the document in front first, every item ticked',
         async () => {
           clearPosted();
           button(document, 'Send to Agent…').click();
           check(posted('agent.openSend').length === 1, 'not asked');
-          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: SUPP }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: SUPP, destinations }, '*');
           await wait(30);
           check(sendBox(), 'no list');
           const scope = sendBox().querySelector('.ptx-sb-send-scope');
@@ -357,7 +406,7 @@
         'D31 v8: narrowed to one document, only its items are listed and sent with it; a refused send keeps the list and note',
         async () => {
           clearPosted();
-          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN, destinations }, '*');
           await wait(30);
           const scope = sendBox().querySelector('.ptx-sb-send-scope');
           scope.value = MAIN;
@@ -387,7 +436,7 @@
         'D45: cancelled at the question whether to accept first, the list stays open with its note, and sends again',
         async () => {
           clearPosted();
-          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN, destinations }, '*');
           await wait(30);
           const note = sendBox().querySelector('textarea');
           note.value = 'Second round.';

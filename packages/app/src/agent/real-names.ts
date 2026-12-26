@@ -10,9 +10,9 @@ import {
   fromProjectRel,
   listProjectRoots,
   readCurrentState,
+  readPaperText,
   toPosix,
 } from '@palimtex/core';
-import { readFileSync } from 'node:fs';
 import { idsAmong, listed, REVIEW_IDS } from '../shared/agent.js';
 import { ModelSlip } from './tool-parts.js';
 
@@ -163,7 +163,7 @@ function writtenWords(root: string, state: ReviewState): string {
   }
   for (const file of files) {
     try {
-      parts.push(readFileSync(fromProjectRel(root, file), 'utf8'));
+      parts.push(readPaperText(fromProjectRel(root, file)));
     } catch {
       // gone meanwhile
     }

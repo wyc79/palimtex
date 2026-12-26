@@ -11,9 +11,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  decodePaperText,
   fromProjectRel,
   hasProjectConfig,
   isContained,
+  meaningsOf,
   plural,
   readCommentThreads,
   readCurrentState,
@@ -84,7 +86,8 @@ export interface PaperToolsOptions {
 }
 
 type CliAnswer =
-  { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } };
+  | { ok: true; data: unknown }
+  | { ok: false; error: { code: string; message: string }; numberNotes?: string[] };
 
 class TooLarge extends ToolProblem {}
 
@@ -113,7 +116,19 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
   const answer = (result: CliAnswer, done: string): ToolResult =>
     result.ok
       ? { text: clip(hidePaths(JSON.stringify(result.data))), done }
-      : { text: hidePaths(result.error.message), done, failed: true };
+      : {
+          text: hidePaths([result.error.message, ...(result.numberNotes ?? [])].join(' ')),
+          done,
+          failed: true,
+        };
+
+  /** An id as the model gave it, for palimtex, and the one its thing has now (`.:C004` is C004). */
+  const numberOf = (args: Record<string, unknown>, name: string, shape: RegExp) => {
+    const given = idOf(args, name, wholeId(shape));
+    return { given, id: numberNow(given) };
+  };
+  const numberNow = (given: string) =>
+    given.includes(':') ? (meaningsOf(readCurrentState(root), given)?.[0]?.id ?? given) : given;
 
   let askingToSetUp: Promise<boolean> | undefined;
   /** The person is asked once, for all sessions; Stop does not wait for the answer. */
@@ -237,7 +252,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       doing: (args) => `Looking at ${baseName(args.file)}`,
       async run(args) {
         const suggestion = args.suggestion
-          ? idOf(args, 'suggestion', wholeId(REVIEW_IDS.suggestion))
+          ? numberOf(args, 'suggestion', REVIEW_IDS.suggestion).id
           : undefined;
         const { relPath, absFile } = suggestion
           ? suggestedPicture(root, requiredText(args, 'file'), suggestion)
@@ -295,8 +310,8 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       parameters: object({ request_id: text('SEND-…') }, ['request_id']),
       doing: (args) => `Reading ${short(args.request_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'request_id', wholeId(REVIEW_IDS.request));
-        return answer(await palimtex(['requests', 'show', id], signal), `Read ${id}`);
+        const { given, id } = numberOf(args, 'request_id', REVIEW_IDS.request);
+        return answer(await palimtex(['requests', 'show', given], signal), `Read ${id}`);
       },
     },
     {
@@ -307,10 +322,10 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       parameters: object({ comment_id: text('C…') }, ['comment_id']),
       doing: (args) => `Reading ${short(args.comment_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'comment_id', wholeId(REVIEW_IDS.comment));
+        const { given, id } = numberOf(args, 'comment_id', REVIEW_IDS.comment);
         const [thread, context] = await Promise.all([
-          palimtex(['comments', 'thread', id], signal),
-          palimtex(['context', `--comment=${id}`], signal),
+          palimtex(['comments', 'thread', given], signal),
+          palimtex(['context', `--comment=${given}`], signal),
         ]);
         if (!thread.ok) return answer(thread, `Read ${id}`);
         return answer(
@@ -340,13 +355,13 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ),
       doing: (args) => `Replying to ${short(args.comment_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'comment_id', wholeId(REVIEW_IDS.comment));
+        const { given, id } = numberOf(args, 'comment_id', REVIEW_IDS.comment);
         const reply = requiredText(args, 'reply');
         const result = await record(
           [
             'comments',
             'reply',
-            id,
+            given,
             `--body=${reply}`,
             ...(typeof args.if_approved === 'string' && args.if_approved.trim()
               ? [`--if-approved=${args.if_approved}`]
@@ -477,15 +492,15 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ),
       doing: (args) => `Checking ${short(args.suggestion)}`,
       async run(args, signal) {
-        const id = idOf(args, 'request_id', wholeId(REVIEW_IDS.request));
-        const suggestion = idOf(args, 'suggestion', wholeId(REVIEW_IDS.suggestion));
+        const request = numberOf(args, 'request_id', REVIEW_IDS.request);
+        const { given, id: suggestion } = numberOf(args, 'suggestion', REVIEW_IDS.suggestion);
         const note = typeof args.note === 'string' ? args.note.trim() : '';
         const result = await record(
           [
             'requests',
             'checked',
-            id,
-            suggestion,
+            request.given,
+            given,
             ...(note ? [`--note=${note}`] : []),
             `--author=${AGENT_NAME}`,
           ],
@@ -511,7 +526,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       doing: (args) => (args.compile ? 'Compiling the paper to check it' : 'Checking the paper'),
       async run(args, signal) {
         const batch = args.batch_id
-          ? [`--batch=${idOf(args, 'batch_id', wholeId(REVIEW_IDS.batch))}`]
+          ? [`--batch=${numberOf(args, 'batch_id', REVIEW_IDS.batch).given}`]
           : [];
         const compile = args.compile === true;
         return answer(
@@ -552,7 +567,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ),
       doing: (args) => `Finishing ${short(args.request_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'request_id', wholeId(REVIEW_IDS.request));
+        const { given, id } = numberOf(args, 'request_id', REVIEW_IDS.request);
         const summary = requiredText(args, 'summary');
         const { state, threads } = readCommentThreads(root);
         const unanswered = unansweredComments(state, threads, id);
@@ -570,7 +585,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
           );
         }
         const result = await record(
-          ['requests', 'done', id, `--note=${summary}`, ...asAgent()],
+          ['requests', 'done', given, `--note=${summary}`, ...asAgent()],
           signal,
         );
         return result.ok
@@ -735,6 +750,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         warnings?: unknown;
       };
       const ids = revisions.map((revision) => revision.revisionId);
+      const replaced = replaces.map(numberNow).join(', ');
       return {
         text: hidePaths(
           JSON.stringify({
@@ -745,7 +761,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             warnings,
           }),
         ),
-        done: `Suggested ${what}: ${ids.join(', ')}${replaces.length > 0 ? ` instead of ${replaces.join(', ')}` : ''}`,
+        done: `Suggested ${what}: ${ids.join(', ')}${replaced ? ` instead of ${replaced}` : ''}`,
       };
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
@@ -874,7 +890,7 @@ function readTextFile(root: string, file: string): string {
   if (size > MAX_FILE_BYTES) throw new TooLarge(`${relPath} is too large to read.`);
   const content = fs.readFileSync(absFile);
   if (content.includes(0)) throw new ToolProblem(`${relPath} is not a text file.`);
-  return content.toString('utf8');
+  return decodePaperText(content).text;
 }
 
 /** Text files for the overview: each by name, but a folder full of data in one line. */

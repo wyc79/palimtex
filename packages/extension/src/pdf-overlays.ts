@@ -20,12 +20,14 @@ import {
   picturesNamedIn,
   picturesOnPdfPage,
   placeOnSamePicture,
+  readPaperText,
   resolveSourceOffsetsToPdfBoxesAsync,
   suggestedTodoTypeOf,
   todoTypeLabel,
 } from '@palimtex/core';
 import type { LitPlace } from '@palimtex/webview-doc';
 import type { PdfChangeMark, PdfOverlayPin } from '@palimtex/webview-pdf';
+import { decidedTogether } from './sidebar/model.js';
 
 /** What was said on a comment, and which of it is by `me` (KF D98). */
 export function pinWords(
@@ -438,6 +440,7 @@ async function suggestionChanges(
         author: comment.author.name,
         body: comment.body,
       }));
+  const together = decidedTogether(opts.state);
   const kindOf = (inserted: string, deleted: string): PdfChangeMark['kind'] =>
     !inserted ? 'delete' : !deleted ? 'insert' : 'replace';
   const byId = new Map(revisions.map((revision) => [revision.revisionId, revision]));
@@ -455,6 +458,7 @@ async function suggestionChanges(
         ...(span.inserted ? { inserted: span.inserted } : {}),
         ...(span.deleted ? { deleted: span.deleted } : {}),
         answers: answers(revision),
+        ...(together.has(revision.revisionId) ? { alsoOthers: true } : {}),
       };
       out.push(
         changeOn(revision, op, mark, { relPath: span.relPath, from: span.from, to: span.to, text }),
@@ -475,6 +479,7 @@ async function suggestionChanges(
         ...(op.replacement ? { inserted: op.replacement } : {}),
         ...(op.expectedOriginal ? { deleted: op.expectedOriginal } : {}),
         answers: answers(revision),
+        ...(together.has(revision.revisionId) ? { alsoOthers: true } : {}),
       };
       out.push(
         changeOn(revision, op, mark, {
@@ -680,7 +685,7 @@ const sourceTextOf = (opts: ResolveOverlaysOptions, relPath: string): Promise<st
 function readSource(projectRoot: string, relPath: string): string | undefined {
   const abs = path.resolve(projectRoot, relPath);
   try {
-    return fs.readFileSync(abs, 'utf8');
+    return readPaperText(abs);
   } catch {
     return undefined;
   }

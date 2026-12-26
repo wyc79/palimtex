@@ -17,7 +17,7 @@ import {
   startSession,
   transact,
 } from '@palimtex/core';
-import { EditorBufferRegistry } from '../src/buffer-sync.js';
+import { type EditorBuffersFile, EditorBufferRegistry } from '../src/buffer-sync.js';
 import { buildOsDictationCommand } from '../src/dictation.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
@@ -44,7 +44,7 @@ afterEach(() => {
 describe('extension host pure core helpers (T2.1)', () => {
   it('syncs dirty TextDocument buffers into editor-buffers.json compatible with checkUnsavedBuffers', () => {
     const dir = copyBasicPaper();
-    const registry = new EditorBufferRegistry(dir);
+    const registry = new EditorBufferRegistry(dir, { endsWithProgram: true });
     const introRel = 'sections/introduction.tex';
 
     registry.markDirty(introRel, 'unsaved edits');
@@ -52,6 +52,19 @@ describe('extension host pure core helpers (T2.1)', () => {
       blocked: true,
       dirtyPaths: [introRel],
     });
+
+    // Left by a program that has ended (it crashed), the note says nothing any more.
+    const note = path.join(dir, 'palimtex', 'state', 'editor-buffers.json');
+    const written = JSON.parse(fs.readFileSync(note, 'utf8')) as EditorBuffersFile;
+    expect(written.writtenBy).toMatchObject({ pid: process.pid });
+    const left = { ...written, writtenBy: { ...written.writtenBy, pid: 999_999 } };
+    fs.writeFileSync(note, JSON.stringify(left));
+    expect(checkUnsavedBuffers(dir, [introRel])).toEqual({ blocked: false, dirtyPaths: [] });
+
+    // VS Code keeps the text when it is quit, so there the note is nobody's in particular.
+    new EditorBufferRegistry(dir).markDirty(introRel, 'unsaved edits');
+    expect(JSON.parse(fs.readFileSync(note, 'utf8'))).not.toHaveProperty('writtenBy');
+    expect(checkUnsavedBuffers(dir, [introRel]).blocked).toBe(true);
 
     registry.markClean(introRel, 'saved content');
     expect(checkUnsavedBuffers(dir, [introRel])).toEqual({

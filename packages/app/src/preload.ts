@@ -43,6 +43,10 @@ contextBridge.exposeInMainWorld('palimtex', {
     ipcRenderer.on(channel, wrapped);
     return () => ipcRenderer.removeListener(channel, wrapped);
   },
+  /** Answered before the page goes on: the main process hears next that the window is held. */
+  closeWaits(): void {
+    ipcRenderer.sendSync(IpcChannels.closeWaits);
+  },
   connectHost(): void {
     ipcRenderer.send(IpcChannels.connectHost);
   },

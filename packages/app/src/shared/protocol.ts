@@ -113,6 +113,8 @@ export interface DocAttachResult {
   eol: '\n' | '\r\n';
   dirty: boolean;
   languageId: string;
+  /** Why it can only be read, in words for the person. */
+  whyReadOnly?: string;
 }
 
 /** One `@codemirror/collab` update: its client and the `ChangeSet` as JSON. */
@@ -143,7 +145,18 @@ export interface DocUpdatesParams {
   edits: TextEditDto[][];
   /** The text was the saved one again after one of them: undone, given up or reloaded. */
   saved: boolean;
+  /** Another program gave the file other line endings; the text counts them from here on. */
+  eol?: DocAttachResult['eol'];
 }
+
+/** Which text a file gets that another program changed under unsaved text here. */
+export type WhoseText =
+  /** The one here, written over the file. */
+  | 'mine'
+  /** The file's; what was typed here is dropped. */
+  | 'theirs'
+  /** Not said: both stay as they are. */
+  | 'later';
 
 // ---------------------------------------------------------------------------------------------
 // Messages, quick input, progress, output, terminals.
@@ -188,6 +201,8 @@ export interface QuickInputState {
   busy?: boolean;
   enabled?: boolean;
   ignoreFocusOut?: boolean;
+  /** A second box under an input's own, filled in; only the page's own inputs have one. */
+  second?: { label: string; value: string; placeholder?: string };
 }
 
 export type QuickInputEvent =
@@ -294,6 +309,8 @@ export interface PaperVersionDto {
   against: string;
   name: string;
   savedAt: string;
+  /** It keeps a text the person did not choose for a file (`palimtex` made it, not they). */
+  isKeptText?: boolean;
 }
 
 export interface PaperDocumentDto {
@@ -377,6 +394,8 @@ export const WorkbenchMethods = {
   showMessage: 'ui.message',
   openText: 'editor.openText',
   executeCommand: 'workbench.execute',
+  /** Answered with a `WhoseText`; `kept`: the text not chosen is kept (`{ uri, kept }`). */
+  docWhoseText: 'doc.whoseText',
   // host → workbench notifications
   ready: 'host.ready',
   webviewCreate: 'webview.create',
@@ -390,6 +409,10 @@ export const WorkbenchMethods = {
   editorReveal: 'editor.reveal',
   docUpdates: 'doc.updates',
   docDirty: 'doc.dirty',
+  /** A document can only be read, and `why`; without, it can be changed again (`{ uri, why }`). */
+  docReadOnly: 'doc.readOnly',
+  /** A file began to be saved, or that is over (`{ uri, saving }`). */
+  docSaving: 'doc.saving',
   quickInputShow: 'quickInput.show',
   quickInputHide: 'quickInput.hide',
   progressStart: 'progress.start',
@@ -404,11 +427,19 @@ export const WorkbenchMethods = {
   terminalExit: 'terminal.exit',
   terminalDispose: 'terminal.dispose',
   contextSet: 'context.set',
+  /** Which tabs the right side has (`SideTabChoice[]`), when the person changed that. */
+  sideTabs: 'side.tabs',
   filesChanged: 'files.changed',
   agentState: 'agent.state',
   agentItem: 'agent.item',
   agentMemory: 'agent.memory',
   hostLog: 'host.log',
+} as const;
+
+/** Main → host requests. */
+export const HostControlMethods = {
+  /** The window is closed: answered once every file being saved is whole. */
+  finish: 'host.finish',
 } as const;
 
 /** Host → main requests (native things only the main process can do). */
@@ -453,6 +484,8 @@ export const IpcChannels = {
   setDocumentEdited: 'window:edited',
   messageBox: 'window:messageBox',
   closeNotSaved: 'window:closeNotSaved',
+  // workbench → main (send, answered at once)
+  closeWaits: 'window:closeWaits',
   // workbench → main (send)
   connectHost: 'host:connect',
   // main → workbench (events)
@@ -468,6 +501,8 @@ export interface MessageBoxParams {
   detail?: string;
   buttons: string[];
   cancelId: number;
+  /** The button Return presses; the first one otherwise. */
+  defaultId?: number;
 }
 
 export interface AppInfo {
@@ -478,6 +513,8 @@ export interface AppInfo {
   home: string;
   /** Where a new paper's folder is made unless another is chosen. */
   newPapersIn: string;
+  /** The person's choice of the right side's tabs, as saved (`sideTabs` reads it). */
+  sideTabs?: unknown;
 }
 
 /**

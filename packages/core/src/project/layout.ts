@@ -14,6 +14,9 @@ export const OLDER_DEFAULT_RENDER_DIR = 'palimtex/rendered';
 /** Where tidying puts files PalimTeX wrote that no build record keeps (never deleted). */
 export const LEGACY_FILES_DIR = 'palimtex/build/legacy';
 
+/** Where merging an inner PalimTeX folder puts it afterwards, as it was (never deleted). */
+export const MERGED_FOLDERS_DIR = 'palimtex/merged-folders';
+
 /** Where a project keeps the one backup of a PDF in it from before each save of notes. */
 export const NOTES_BACKUPS_DIR = 'palimtex/state/pdf-backups';
 
@@ -92,6 +95,12 @@ export function projectLayout(renderDir: string = DEFAULT_RENDER_DIR): LayoutEnt
     {
       path: 'palimtex/agent/',
       holds: "what the paper's agents are told: the person's instructions, notes to remember",
+      writer: 'palimtex',
+      gitIgnored: false,
+    },
+    {
+      path: `${MERGED_FOLDERS_DIR}/`,
+      holds: 'PalimTeX folders from further down that were merged into this one, as they were',
       writer: 'palimtex',
       gitIgnored: false,
     },

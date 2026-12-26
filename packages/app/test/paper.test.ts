@@ -14,6 +14,7 @@ import {
   connectTexFile,
   createComment,
   initProject,
+  keepFileText,
   makeOp,
   proposeRevisions,
   resolveComment,
@@ -23,6 +24,7 @@ import { PaperReader, paperContents } from '../src/host/paper.js';
 import { projectDocuments } from '../src/host/setup.js';
 import { AppStateStore } from '../src/main/app-state.js';
 import { baseName, count, dayLabel } from '../src/workbench/labels.js';
+import { listedVersions } from '../src/workbench/paper-panel.js';
 import { viewName } from '../src/workbench/views.js';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
@@ -90,6 +92,12 @@ describe('the paper on the left side', () => {
       anchor: at(folder, 'sections/results.tex', '\\section'),
     });
     resolveComment(folder, HUMAN, done.commentId);
+    // A to-do about the paper as a whole is in none of its sections.
+    createComment(folder, HUMAN, {
+      body: 'Ask for the raw timings.',
+      annotationKind: 'todo',
+      anchor: { kind: 'document', relPath: 'main.tex' },
+    });
     const source = fs.readFileSync(path.join(folder, 'sections', 'introduction.tex'), 'utf8');
     const word = source.indexOf('Collaborative');
     proposeRevisions(folder, HUMAN, {
@@ -120,6 +128,25 @@ describe('the paper on the left side', () => {
     expect(main!.versions.map((version) => [version.kind, version.name])).toEqual([
       ['checkpoint', 'First draft'],
     ]);
+  });
+
+  it('lists at once two texts kept as another program changed a file, and leaves room for the rest', async () => {
+    const folder = fixture('two-doc-paper', 'kept');
+    initProject(folder, { rootTex: 'src/article.tex' });
+    addCheckpoint(folder, HUMAN, { name: 'First draft', now: new Date(2026, 10, 1) });
+    for (const day of [2, 3, 4, 5])
+      await keepFileText(folder, HUMAN, {
+        file: path.join(folder, 'src', 'article.tex'),
+        data: Buffer.from(`Invented, day ${day}.`),
+        name: `Kept ${day}`,
+        now: new Date(2026, 10, day),
+      });
+    const { versions } = (await read(folder)).documents[0]!;
+    const names = (some: typeof versions) => some.map(({ name }) => name);
+    expect(names(versions)).toEqual(['Kept 5', 'Kept 4', 'Kept 3', 'Kept 2', 'First draft']);
+    expect(names(listedVersions(versions))).toEqual(['Kept 5', 'Kept 4', 'First draft']);
+    const own = versions.at(-1)!;
+    expect(names(listedVersions([own, own, own, own, own]))).toHaveLength(4);
   });
 
   it("counts a mark in the entry it falls in, also at a file's very end; levels start at the outermost", () => {

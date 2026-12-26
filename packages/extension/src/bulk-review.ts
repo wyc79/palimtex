@@ -2,6 +2,7 @@ import {
   type EventActor,
   type Revision,
   acceptRevisions,
+  assertLettersKept,
   checkRevisionsAgainstDisk,
   commentsAnsweredBy,
   deleteComment,
@@ -96,6 +97,11 @@ export async function runBulkReview(
     const fresh = readCurrentState(projectRoot);
     const targets = ids.filter((id) => fresh.revisions.get(id)?.status === 'pending');
     if (targets.length === 0) return 0;
+    // Before the question: all of them or none, and these cannot be.
+    assertLettersKept(
+      projectRoot,
+      targets.map((id) => fresh.revisions.get(id)!),
+    );
     const skipped = ids.filter((id) => fresh.revisions.get(id)?.status === 'conflicting').length;
     // Already in the file (KF D25): nothing to write; closed on their cards instead.
     const applied = ids.filter((id) => isAlreadyApplied(fresh.revisions.get(id))).length;

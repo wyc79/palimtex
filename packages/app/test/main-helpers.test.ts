@@ -1,9 +1,11 @@
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
+import { hostEnvironment } from '../src/main/host-environment.js';
 import { appDataFolder, withPathEntries } from '../src/platform/index.js';
 import { parseEnvOutput } from '../src/platform/posix.js';
 
@@ -11,6 +13,40 @@ vi.mock('electron', () => ({ protocol: {} }));
 
 const { pictureToLookAt, pictureToShow, thumbnailSize } = await import('../src/main/thumbnails.js');
 const { injectIntoHead, isInsideRoot, mimeType } = await import('../src/main/protocols.js');
+
+describe('the extension host', () => {
+  it('reads a file while fifteen others, on a drive that does not answer, are still being read', async () => {
+    if (process.platform === 'win32') return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-threads-'));
+    const silent = Array.from({ length: 15 }, (_, i) => path.join(dir, `silent-${i}`));
+    // Nobody writes to them, so a read of one never ends.
+    execFileSync('mkfifo', silent);
+    const healthy = path.join(dir, 'main.tex');
+    fs.writeFileSync(healthy, 'Invented words.');
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const fs = require('node:fs'); const [healthy, ...silent] = process.argv.slice(1);
+        for (const file of silent) fs.readFile(file, () => {});
+        fs.readFile(healthy, 'utf8', (_error, text) => console.log(text));
+        setTimeout(() => console.log('not read'), 5000);`,
+        healthy,
+        ...silent,
+      ],
+      { env: hostEnvironment(process.env), stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    try {
+      const said = await new Promise<string>((resolve) =>
+        child.stdout.once('data', (data: Buffer) => resolve(data.toString().trim())),
+      );
+      expect(said).toBe('Invented words.');
+    } finally {
+      child.kill('SIGKILL');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('webview files', () => {
   it('serves only files inside a resource root', () => {

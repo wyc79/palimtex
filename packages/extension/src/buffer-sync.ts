@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sha256, toPosix } from '@palimtex/core';
+import { type ProgramMark, sha256, thisProgram, toPosix } from '@palimtex/core';
 
 export interface EditorBufferEntry {
   isDirty: boolean;
@@ -10,6 +10,8 @@ export interface EditorBufferEntry {
 }
 
 export interface EditorBuffersFile {
+  /** Who keeps the note, only where no editor holds the text any more once that program ended. */
+  writtenBy?: ProgramMark;
   buffers: Record<string, EditorBufferEntry>;
 }
 
@@ -21,7 +23,11 @@ export class EditorBufferRegistry {
   private readonly filePath: string;
   private buffers = new Map<string, EditorBufferEntry>();
 
-  constructor(private readonly projectRoot: string) {
+  /** `endsWithProgram`: unsaved text is gone when this program ends, as in the desktop app. */
+  constructor(
+    private readonly projectRoot: string,
+    private readonly opts: { endsWithProgram?: boolean } = {},
+  ) {
     this.filePath = path.join(projectRoot, 'palimtex', 'state', 'editor-buffers.json');
   }
 
@@ -35,6 +41,7 @@ export class EditorBufferRegistry {
   private flush(): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const data: EditorBuffersFile = {
+      ...(this.opts.endsWithProgram ? { writtenBy: thisProgram() } : {}),
       buffers: Object.fromEntries(this.buffers.entries()),
     };
     const tmp = `${this.filePath}.tmp-${process.pid}-${randomUUID().slice(0, 6)}`;

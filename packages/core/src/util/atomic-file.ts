@@ -39,22 +39,56 @@ export function renameWithWindowsRetrySync(
   }
 }
 
-/** Write `data` to a sibling temp file, fsync it, then rename it over `targetPath`. */
-export function writeFileAtomicSync(targetPath: string, data: string | Uint8Array): void {
+/** A name for a copy of `target` until it is whole, saying which process makes it. */
+export const temporaryName = (target: string): string =>
+  `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+
+/** The process that was making a file or folder with a {@link temporaryName}. */
+export function writerOfTemporary(name: string): number | undefined {
+  const pid = /\.tmp-(\d+)-[a-f0-9]{8}$/.exec(name)?.[1];
+  return pid === undefined ? undefined : Number(pid);
+}
+
+/**
+ * Write `data` to a sibling temp file, fsync it, then rename it over `targetPath`. `beforeRename`
+ * has the last look at what is there, and leaves it by throwing.
+ */
+export function writeFileAtomicSync(
+  targetPath: string,
+  data: string | Uint8Array,
+  beforeRename?: () => void,
+): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const fd = fs.openSync(tempPath, 'wx');
+  const tempPath = temporaryName(targetPath);
   try {
-    if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
-    else fs.writeSync(fd, data);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
+    const fd = fs.openSync(tempPath, 'wx');
+    try {
+      if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
+      else fs.writeSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    beforeRename?.();
     renameWithWindowsRetrySync(tempPath, targetPath);
   } catch (error) {
     fs.rmSync(tempPath, { force: true });
     throw error;
   }
+}
+
+const WHY_NOT_WRITTEN: Record<string, string> = {
+  EACCES: 'permission denied',
+  EPERM: 'permission denied',
+  EROFS: 'its disk can only be read',
+  ENOSPC: 'the disk is full',
+  EDQUOT: 'the space allowed on the disk is used up',
+  ENOENT: 'its folder is gone',
+};
+
+/** Why a file could not be written or removed, for people: without the path tried, or a temp name. */
+export function whyNotWritten(error: unknown): string {
+  const { code, message } = (error ?? {}) as Partial<NodeJS.ErrnoException>;
+  if (code === undefined) return (message ?? String(error)).replace(/\.$/, '');
+  return WHY_NOT_WRITTEN[code] ?? `the system says ${code}`;
 }

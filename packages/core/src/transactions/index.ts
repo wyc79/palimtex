@@ -4,8 +4,14 @@ import * as path from 'node:path';
 import {
   type EventActor,
   type EventDraft,
+  type PalimtexEvent,
   type ProjectedState,
+  readEvents,
+  HistoryArrivingError,
+  LockError,
   transact,
+  withEventLock,
+  withHistoryHeld,
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
@@ -23,12 +29,23 @@ import {
   readCurrentState,
   revisionsToAccept,
 } from '../revisions/index.js';
+import { assertLettersKept } from '../revisions/letters.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
 import { type SourceOp, transformOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
+import { hasEnded } from '../util/program.js';
+// Called only at run time, so this import cycle with recover.ts is safe.
+import { recoverIncompleteTransaction } from './recover.js';
+import {
+  NotUtf8Error,
+  type PaperText,
+  decodePaperText,
+  encodePaperText,
+  readPaperText,
+} from '../util/paper-text.js';
 
 const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new TransactionError('PATH_OUTSIDE_ROOT', message));
@@ -80,13 +97,19 @@ export interface UnsavedBufferCheckResult {
   dirtyPaths: string[];
 }
 
-export interface TxSourceTarget {
+/** What a file held before the accept and holds after it (absent in records by 0.1). */
+interface TxContents {
+  beforeSha256?: string;
+  afterSha256?: string;
+}
+
+export interface TxSourceTarget extends TxContents {
   relPath: string;
   existedBefore: boolean;
   backupRelPath?: string;
 }
 
-export interface TxAssetTarget {
+export interface TxAssetTarget extends TxContents {
   kind: 'import_new' | 'replace_asset';
   stagedRelPath: string;
   targetRelPath: string;
@@ -101,6 +124,31 @@ export interface TxJournal {
   sourceTargets: TxSourceTarget[];
   assetTargets: TxAssetTarget[];
   startedAt: string;
+  /** The hash of the history's last entry when the accept began: which paper, and when in it. */
+  historyEnd?: string;
+  /** The process accepting. */
+  pid?: number;
+  /** Files it has begun to write: what is in the others is not its doing (0.1 does not say). */
+  begun?: string[];
+  /** How far undoing it has got, once it began. */
+  undo?: TxUndo;
+}
+
+/**
+ * Undoing an accept, as far as it is done: what is written into a file of the paper after the file
+ * is as before the accept again is the person's, whatever it says.
+ */
+export interface TxUndo {
+  /** The processes that worked on it: one that was stopped leaves unfinished files, as an accept does. */
+  by: number[];
+  /** Files that were as before the accept when undoing it began. */
+  asBefore: string[];
+  /** Files put back since. */
+  putBack: string[];
+  /** The one being put back, and what the file was like before that (`stampOf`). */
+  putting?: { relPath: string; stamp: string };
+  /** Every file is as before the accept; only the suggestions and this record were left to do. */
+  done?: true;
 }
 
 export interface AcceptRevisionsOptions {
@@ -122,19 +170,45 @@ export interface AcceptRevisionsResult {
   placedCommentIds?: string[];
   /** Such comments whose words are now in more than one place: the person chooses (KF D27). */
   ambiguousCommentIds?: string[];
+  /** All is accepted, but the accept's record could not be cleared away: what the person can do. */
+  recordLeft?: string;
 }
 
-export interface RecoveryResult {
-  recovered: boolean;
-  action?: 'rolled_back' | 'finalized_cleanup';
-  txId?: string;
-}
-
-function journalPath(root: string): string {
+export function journalPath(root: string): string {
   return path.join(root, 'palimtex', 'state', 'tx-journal.json');
 }
 
-function writeJournal(root: string, journal: TxJournal): void {
+/** The copies of the files an accept changes, from before it (one accept's, or all). */
+export function acceptBackupsPath(root: string, txId = ''): string {
+  return path.join(root, 'palimtex', 'state', 'tx-backups', txId);
+}
+
+/**
+ * The history has the accept: clear up after it. Nothing that fails here takes the accept back; when
+ * its record stays, which is in the way of the next accept, that is returned for the person.
+ */
+function clearUp(root: string, journal: TxJournal): string | undefined {
+  try {
+    writeJournal(root, { ...journal, state: 'committed' });
+  } catch {
+    // Only for a program killed before the record is gone: the history says it as well.
+  }
+  try {
+    removeStagedCopies(root, journal.assetTargets);
+    // First, as without it the copies mean nothing.
+    fs.rmSync(journalPath(root), { force: true });
+  } catch (error) {
+    return `Everything was accepted. Only the record of the accept could not be cleared away (${whyNotWritten(error)}): once that is put right, run “palimtex recover” in a terminal, before you accept anything else.`;
+  }
+  try {
+    fs.rmSync(acceptBackupsPath(root, journal.txId), { recursive: true, force: true });
+  } catch {
+    // In nobody's way.
+  }
+  return undefined;
+}
+
+export function writeJournal(root: string, journal: TxJournal): void {
   writeFileAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
 }
 
@@ -201,7 +275,9 @@ export function referenceExistingAsset(root: string, targetRelPath: string): Ass
 }
 
 /**
- * Check `palimtex/state/editor-buffers.json` for unsaved dirty VS Code buffers.
+ * Check `palimtex/state/editor-buffers.json` for text in open editors that is not saved. A note
+ * signed by a program that has ended says nothing: only the desktop app signs its own, which holds
+ * no text any more then. VS Code keeps unsaved text when it is quit, and brings it back.
  */
 export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBufferCheckResult {
   const buffersFile = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
@@ -209,14 +285,13 @@ export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBu
     return { blocked: false, dirtyPaths: [] };
   }
 
-  let parsed: { buffers?: Record<string, { isDirty?: boolean }> };
+  let parsed: { buffers?: Record<string, { isDirty?: boolean }>; writtenBy?: unknown };
   try {
-    parsed = JSON.parse(fs.readFileSync(buffersFile, 'utf8')) as {
-      buffers?: Record<string, { isDirty?: boolean }>;
-    };
+    parsed = JSON.parse(fs.readFileSync(buffersFile, 'utf8')) as typeof parsed;
   } catch {
     return { blocked: false, dirtyPaths: [] };
   }
+  if (hasEnded(parsed.writtenBy)) return { blocked: false, dirtyPaths: [] };
 
   const normalizedSet = new Set(relPaths.map((p) => toPosix(p)));
   const dirtyPaths: string[] = [];
@@ -232,6 +307,10 @@ export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBu
   };
 }
 
+/** What truly clears a note of unsaved text whose editor is gone, for whoever it stops. */
+export const noteLeftBehind = (it: 'it' | 'them'): string =>
+  `If no editor has ${it} open, the note of that was left behind by a program that was stopped: it goes when you type in any file of this paper in PalimTeX, or save one.`;
+
 /** Ops applied to one file together, and the file's text after them. */
 type PatchStep = AppliedRevisionOps['steps'][number];
 
@@ -240,10 +319,12 @@ function computePatchedSources(
   revisions: Revision[],
 ): {
   patchedByFile: Map<string, string>;
+  /** The files that begin with a byte-order mark, which goes back before the new text. */
+  markedFiles: Set<string>;
   existedBeforeByFile: Map<string, boolean>;
   stepsByFile: Map<string, PatchStep[]>;
 } {
-  const diskByFile = new Map<string, string>();
+  const diskByFile = new Map<string, PaperText>();
   const existedBeforeByFile = new Map<string, boolean>();
 
   for (const rev of revisions) {
@@ -253,15 +334,21 @@ function computePatchedSources(
         const abs = resolveInsideRoot(root, rel);
         const exists = fs.existsSync(abs);
         existedBeforeByFile.set(rel, exists);
-        diskByFile.set(rel, exists ? fs.readFileSync(abs, 'utf8') : '');
+        diskByFile.set(rel, decodePaperText(exists ? fs.readFileSync(abs) : Buffer.alloc(0)));
       }
     }
   }
 
+  // Read again after the check that refused such files: one may have been saved since.
+  const unreadable = [...diskByFile].filter(([, { exact }]) => !exact).map(([rel]) => rel);
+  if (unreadable.length > 0) throw new NotUtf8Error(unreadable);
+
   const patchedByFile = new Map<string, string>();
+  const markedFiles = new Set<string>();
   const stepsByFile = new Map<string, PatchStep[]>();
 
-  for (const [rel, diskText] of diskByFile) {
+  for (const [rel, { text: diskText, marked }] of diskByFile) {
+    if (marked) markedFiles.add(rel);
     // Dependent revisions on one file apply in order, each on the text after the last.
     const patched = applyRevisionOps(
       diskText,
@@ -280,7 +367,7 @@ function computePatchedSources(
     stepsByFile.set(rel, patched.steps);
   }
 
-  return { patchedByFile, existedBeforeByFile, stepsByFile };
+  return { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile };
 }
 
 /**
@@ -301,7 +388,7 @@ function carryOtherRevisions(
     const rel = toPosix(relPath);
     if (patchedByFile.has(rel)) return patchedByFile.get(rel);
     const abs = resolveInsideRoot(root, rel);
-    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
+    return fs.existsSync(abs) ? readPaperText(abs) : undefined;
   };
   const acceptedOn = (rel: string) =>
     accepted
@@ -367,11 +454,8 @@ function carryOtherRevisions(
   return drafts;
 }
 
-function cleanupCommittedStagedAssets(
-  root: string,
-  txId: string,
-  assetTargets: TxAssetTarget[],
-): void {
+/** Remove the staged copies of pictures now in the paper, but for those another suggestion needs. */
+export function removeStagedCopies(root: string, assetTargets: TxAssetTarget[]): void {
   const state = readCurrentState(root);
   const stillNeededStaged = new Set<string>();
   for (const rev of state.revisions.values()) {
@@ -394,16 +478,50 @@ function cleanupCommittedStagedAssets(
       }
     }
   }
+}
 
-  const backupDir = path.join(root, 'palimtex', 'state', 'tx-backups', txId);
-  fs.rmSync(backupDir, { recursive: true, force: true });
-  fs.rmSync(journalPath(root), { force: true });
+/** One accept, or the undoing of one, in a paper at a time: neither works on the other's files. */
+export function withAcceptLock<T>(root: string, fn: () => T): T {
+  return withEventLock(root, fn, { lockName: 'accept.lock' });
+}
+
+const BUSY =
+  'Another program is accepting suggestions or writing to the history of this paper, or was cut off while it did. Nothing was changed. Try again in a minute.';
+
+/** `withAcceptLock` for an accept: what keeps it from beginning, in words. */
+function acceptAlone<T>(root: string, accept: () => T): T {
+  try {
+    return withAcceptLock(root, accept);
+  } catch (error) {
+    if (error instanceof HistoryArrivingError) throw error;
+    if (error instanceof LockError) throw new LockError(BUSY);
+    const { syscall, path: at } = (error ?? {}) as NodeJS.ErrnoException;
+    // Every failure after the first file was changed has its own words by now.
+    if (syscall === undefined) throw error;
+    const relPath = toPosix(path.relative(root, at ?? root));
+    const what =
+      relPath === '' || /^(\.\.|palimtex)(\/|$)/.test(relPath)
+        ? 'What PalimTeX keeps with the paper (the folder palimtex)'
+        : relPath;
+    throw new TransactionError(
+      'ACCEPT_NOT_BEGUN',
+      `${what} could not be read or written: ${whyNotWritten(error)}. Nothing was accepted or changed. Try again once that is put right.`,
+    );
+  }
+}
+
+/** How far an accept has got, told to who called it as it goes. */
+interface AcceptProgress {
+  /** Its record, once that is written down: nothing is changed before. */
+  journal?: TxJournal;
+  /** The files of the paper it has changed. */
+  written: Set<string>;
 }
 
 /**
- * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
- * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
- * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
+ * Accept pending suggestions and what they depend on (`acceptHoldingLocks`). Nothing is changed
+ * before every lock the accept needs is held; and when it fails after it began to change files,
+ * what it changed is put back, so that the paper is never left half accepted while this runs.
  */
 export function acceptRevisions(
   root: string,
@@ -412,17 +530,186 @@ export function acceptRevisions(
   opts: AcceptRevisionsOptions = {},
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
+  return acceptAlone(root, () => {
+    const progress: AcceptProgress = { written: new Set() };
+    try {
+      return withHistoryHeld(root, actor, () =>
+        acceptHoldingLocks(root, actor, revisionIds, opts, progress),
+      );
+    } catch (error) {
+      // A crash is simulated as one: nobody is there to put anything back.
+      if (error instanceof SimulatedCrashError || !progress.journal) throw error;
+      return putBackAfter(root, error, progress.journal, progress.written);
+    }
+  });
+}
+
+/** The contents of a file, by their hash; null when there is none. */
+export type Contents = string | null;
+
+export function contentsOf(file: string): Contents {
+  try {
+    return sha256(fs.readFileSync(file));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/**
+ * Whether a file holds `expected`, as the last thing before it is replaced or removed: nothing but
+ * one look at its size and times lies between the answer and what is done then.
+ */
+function stillHolds(file: string, expected: Contents): boolean {
+  const seen = stampOf(file);
+  return contentsOf(file) === expected && stampOf(file) === seen;
+}
+
+/** What a file is known by without reading it: another one, or another text in it, has another. */
+export function stampOf(file: string): string {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}` : '';
+}
+
+/**
+ * Change a file of the paper that holds `expected`: new contents, or none. Refuses when another
+ * program has changed it meanwhile, or when it cannot be written, naming the file.
+ */
+export function changePaperFile(
+  root: string,
+  relPath: string,
+  data: string | Uint8Array | null,
+  expected: Contents,
+): void {
+  const file = resolveInsideRoot(root, relPath);
+  const assertUnchanged = () => {
+    if (stillHolds(file, expected)) return;
+    throw new TransactionError(
+      'FILE_CHANGED_MEANWHILE',
+      `${relPath} was changed by another program meanwhile.`,
+    );
+  };
+  try {
+    assertUnchanged();
+    if (data === null) fs.rmSync(file, { force: true });
+    else writeFileAtomicSync(file, data, assertUnchanged);
+  } catch (error) {
+    if (error instanceof TransactionError) throw error;
+    throw new TransactionError(
+      'FILE_NOT_WRITTEN',
+      `${relPath} could not be written: ${whyNotWritten(error)}.`,
+    );
+  }
+}
+
+/**
+ * An accept failed after it began to change files (one of them cannot be written, or was changed by
+ * another program): undo it as `recover` does, but for the files it had not `written`, which are not
+ * its own. Or finish it, when the history has it already.
+ */
+function putBackAfter(
+  root: string,
+  error: unknown,
+  journal: TxJournal,
+  written: ReadonlySet<string>,
+): AcceptRevisionsResult {
+  if (isInHistory(root, journal)) return acceptedAll(journal, [], clearUp(root, journal));
+  const [code, why, exitCode] =
+    error instanceof TransactionError || error instanceof LockError
+      ? [error.code, error.message, error.exitCode]
+      : [
+          'ACCEPT_NOT_FINISHED',
+          `The accept could not be written to the history of the paper: ${whyNotWritten(error)}.`,
+        ];
+  const files = [
+    ...journal.sourceTargets.map((target) => target.relPath),
+    ...journal.assetTargets.map((target) => target.targetRelPath),
+  ];
+  let done;
+  try {
+    const asBefore = files.filter((relPath) => !written.has(relPath));
+    writeJournal(root, { ...journal, undo: { by: [], asBefore, putBack: [] } });
+    done = recoverIncompleteTransaction(root);
+  } catch (second) {
+    const next = second instanceof TransactionError ? second.message : `${whyNotWritten(second)}.`;
+    throw new TransactionError(
+      code,
+      `${why} What the accept had changed before could not be put back by itself. ${next} Nothing can be accepted until “palimtex recover” was run in a terminal.`,
+      exitCode,
+    );
+  }
+  throw new TransactionError(
+    code,
+    done.action === 'rolled_back'
+      ? `${why} Nothing was accepted, and the accept has changed nothing in the paper.`
+      : `${why} ${done.message}`,
+    exitCode,
+  );
+}
+
+/** Whether the history has the whole accept: what failed then came after it. */
+function isInHistory(root: string, { txId, revisionIds }: TxJournal): boolean {
+  let events: PalimtexEvent[];
+  try {
+    ({ events } = readEvents(root));
+  } catch {
+    return false; // It cannot be told just now: nothing is said, and `recover` says why.
+  }
+  const recorded = new Set(
+    events
+      .filter(({ type, payload }) => type === 'revision.accepted' && payload.txId === txId)
+      .map(({ payload }) => payload.revisionId),
+  );
+  return revisionIds.every((id) => recorded.has(id));
+}
+
+/** The answer of an accept the history has. */
+function acceptedAll(
+  journal: TxJournal,
+  alreadyAppliedRevisionIds: string[],
+  recordLeft: string | undefined,
+): AcceptRevisionsResult {
+  return {
+    txId: journal.txId,
+    acceptedRevisionIds: journal.revisionIds,
+    alreadyAppliedRevisionIds,
+    modifiedFiles: journal.sourceTargets.map((target) => target.relPath),
+    copiedAssets: journal.assetTargets.map((target) => target.targetRelPath),
+    ...(recordLeft ? { recordLeft } : {}),
+  };
+}
+
+/** An acceptance worked out and found possible: what it takes, and what each file becomes. */
+interface AcceptancePlan extends ReturnType<typeof computePatchedSources> {
+  expandedRevisions: Revision[];
+  alreadyApplied: Revision[];
+  /** What each text file held when it was planned: compared right before it is replaced. */
+  planned: Map<string, Contents>;
+  assetOpsToCopy: Array<{
+    kind: 'import_new' | 'replace_asset';
+    stagedRelPath: string;
+    targetRelPath: string;
+    stagedAbs: string;
+    targetAbs: string;
+    existedBefore: boolean;
+  }>;
+}
+
+function planAcceptance(root: string, actor: EventActor, revisionIds: string[]): AcceptancePlan {
+  assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {
     throw new TransactionError('EMPTY_ACCEPT_LIST', 'At least one revisionId is required.');
   }
   if (fs.existsSync(journalPath(root))) {
     throw new TransactionError(
       'INCOMPLETE_TRANSACTION',
-      'An earlier accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal (it puts the files that accept was changing back as they were before it), then accept again.',
+      'An earlier accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal (it puts the files that accept was changing back as they were before it, unless they were changed since), then accept again.',
     );
   }
 
   const expand = () => revisionsToAccept(readCurrentState(root), revisionIds);
+  // Before anything is recorded or written, and for all of them: never half a decision.
+  assertLettersKept(root, expand().filter(isChangingRevision));
   // Check the suggestions against the files as they are now: one whose text moved follows it;
   // one whose text, or the text around an insertion, changed is marked conflicting instead of
   // being applied to the wrong place.
@@ -459,27 +746,24 @@ export function acceptRevisions(
     for (const aop of rev.assetOps) touchedFiles.add(toPosix(aop.targetRelPath));
   }
 
+  // Taken before the plan reads them: what a file is compared with before it is written.
+  const planned = new Map<string, Contents>(
+    expandedRevisions
+      .flatMap((rev) => rev.sourceOps.map((op) => toPosix(op.relPath)))
+      .map((relPath) => [relPath, contentsOf(resolveInsideRoot(root, relPath))]),
+  );
+
   const bufferCheck = checkUnsavedBuffers(root, [...touchedFiles]);
   if (bufferCheck.blocked) {
     throw new TransactionError(
       'BLOCKED_UNSAVED_BUFFER',
-      `${bufferCheck.dirtyPaths.join(', ')} ${bufferCheck.dirtyPaths.length === 1 ? 'has' : 'have'} changes that are not saved yet. Nothing was changed; save, then accept again.`,
+      `${bufferCheck.dirtyPaths.join(', ')} ${bufferCheck.dirtyPaths.length === 1 ? 'has' : 'have'} changes that are not saved yet. Nothing was changed; save, then accept again. ${noteLeftBehind(bufferCheck.dirtyPaths.length === 1 ? 'it' : 'them')}`,
     );
   }
 
-  const { patchedByFile, existedBeforeByFile, stepsByFile } = computePatchedSources(
-    root,
-    expandedRevisions,
-  );
+  const patched = computePatchedSources(root, expandedRevisions);
 
-  const assetOpsToCopy: Array<{
-    kind: 'import_new' | 'replace_asset';
-    stagedRelPath: string;
-    targetRelPath: string;
-    stagedAbs: string;
-    targetAbs: string;
-    existedBefore: boolean;
-  }> = [];
+  const assetOpsToCopy: AcceptancePlan['assetOpsToCopy'] = [];
   const plannedTargetAssets = new Set<string>();
 
   for (const rev of expandedRevisions) {
@@ -536,31 +820,60 @@ export function acceptRevisions(
     }
   }
 
+  return { ...patched, expandedRevisions, alreadyApplied, planned, assetOpsToCopy };
+}
+
+/**
+ * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
+ * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
+ * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
+ */
+function acceptHoldingLocks(
+  root: string,
+  actor: EventActor,
+  revisionIds: string[],
+  opts: AcceptRevisionsOptions,
+  progress: AcceptProgress,
+): AcceptRevisionsResult {
+  const plan = planAcceptance(root, actor, revisionIds);
+  const { expandedRevisions, alreadyApplied, planned, assetOpsToCopy } = plan;
+  const { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile } = plan;
+
   const txId = `TX-${randomUUID().slice(0, 8)}`;
-  const backupRoot = path.join(root, 'palimtex', 'state', 'tx-backups', txId);
+  const backupRoot = acceptBackupsPath(root, txId);
   fs.mkdirSync(backupRoot, { recursive: true });
 
   const sourceTargets: TxSourceTarget[] = [];
-  for (const relPath of patchedByFile.keys()) {
+  for (const [relPath, nextText] of patchedByFile) {
     const existedBefore = existedBeforeByFile.get(relPath) ?? false;
     let backupRelPath: string | undefined;
+    let beforeSha256: string | undefined;
     if (existedBefore) {
       const backupAbs = path.join(backupRoot, 'src', relPath);
       fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
       fs.copyFileSync(resolveInsideRoot(root, relPath), backupAbs);
       backupRelPath = toPosix(path.relative(root, backupAbs));
+      beforeSha256 = sha256(fs.readFileSync(backupAbs));
     }
-    sourceTargets.push({ relPath, existedBefore, backupRelPath });
+    sourceTargets.push({
+      relPath,
+      existedBefore,
+      backupRelPath,
+      beforeSha256,
+      afterSha256: sha256(encodePaperText(nextText, markedFiles.has(relPath))),
+    });
   }
 
   const assetTargets: TxAssetTarget[] = [];
   for (const item of assetOpsToCopy) {
     let backupRelPath: string | undefined;
+    let beforeSha256: string | undefined;
     if (item.existedBefore) {
       const backupAbs = path.join(backupRoot, 'assets', item.targetRelPath);
       fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
       fs.copyFileSync(item.targetAbs, backupAbs);
       backupRelPath = toPosix(path.relative(root, backupAbs));
+      beforeSha256 = sha256(fs.readFileSync(backupAbs));
     }
     assetTargets.push({
       kind: item.kind,
@@ -568,6 +881,8 @@ export function acceptRevisions(
       targetRelPath: item.targetRelPath,
       existedBefore: item.existedBefore,
       backupRelPath,
+      beforeSha256,
+      afterSha256: sha256(fs.readFileSync(item.stagedAbs)),
     });
   }
 
@@ -579,18 +894,28 @@ export function acceptRevisions(
     sourceTargets,
     assetTargets,
     startedAt: new Date().toISOString(),
+    historyEnd: readEvents(root).events.at(-1)?.hash,
+    pid: process.pid,
+    begun: [],
+  };
+  const begin = (relPath: string) => {
+    journal.begun!.push(relPath);
+    writeJournal(root, journal);
   };
 
   // Step 1: preparing
   writeJournal(root, journal);
+  progress.journal = journal;
   if (opts.failAfterStep === 'preparing') {
     throw new SimulatedCrashError('preparing');
   }
 
   // Step 2: copy staged assets to canonical targets
-  for (const item of assetOpsToCopy) {
+  for (const [n, item] of assetOpsToCopy.entries()) {
     const bytes = fs.readFileSync(item.stagedAbs);
-    writeFileAtomicSync(item.targetAbs, bytes);
+    begin(item.targetRelPath);
+    changePaperFile(root, item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
+    progress.written.add(item.targetRelPath);
   }
   journal.state = 'assets_copied';
   writeJournal(root, journal);
@@ -599,13 +924,14 @@ export function acceptRevisions(
   }
 
   // Step 3: apply patched .tex / .bib files
-  const modifiedFiles: string[] = [];
   const textBefore = new Map<string, string>();
   for (const [relPath, nextText] of patchedByFile.entries()) {
     const target = resolveInsideRoot(root, relPath);
-    textBefore.set(relPath, fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '');
-    writeFileAtomicSync(target, nextText);
-    modifiedFiles.push(relPath);
+    textBefore.set(relPath, fs.existsSync(target) ? readPaperText(target) : '');
+    begin(relPath);
+    const bytes = encodePaperText(nextText, markedFiles.has(relPath));
+    changePaperFile(root, relPath, bytes, planned.get(relPath) ?? null);
+    progress.written.add(relPath);
   }
   journal.state = 'sources_applied';
   writeJournal(root, journal);
@@ -645,11 +971,8 @@ export function acceptRevisions(
     return [...accepted, ...[...carried, ...comments].map((draft) => ({ ...draft, at }))];
   });
 
-  journal.state = 'committed';
-  writeJournal(root, journal);
-
   // Step 5: cleanup staged copies, backups, and journal
-  cleanupCommittedStagedAssets(root, txId, assetTargets);
+  const recordLeft = clearUp(root, journal);
 
   // Comments made on a Proposed PDF on the words just accepted go on them (KF D45). The
   // acceptance stands whatever happens here: a comment not placed stays as it was.
@@ -661,11 +984,11 @@ export function acceptRevisions(
   }
 
   return {
-    txId,
-    acceptedRevisionIds: expandedIds,
-    alreadyAppliedRevisionIds: alreadyApplied.map((rev) => rev.revisionId),
-    modifiedFiles,
-    copiedAssets: assetTargets.map((a) => a.targetRelPath),
+    ...acceptedAll(
+      journal,
+      alreadyApplied.map((rev) => rev.revisionId),
+      recordLeft,
+    ),
     ...(placed.placedCommentIds.length > 0 ? { placedCommentIds: placed.placedCommentIds } : {}),
     ...(placed.ambiguousCommentIds.length > 0
       ? { ambiguousCommentIds: placed.ambiguousCommentIds }
@@ -695,84 +1018,30 @@ export function acceptBatch(
   opts: AcceptRevisionsOptions = {},
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
-  const state = readCurrentState(root);
-  const pending = batchPendingRevisions(state, batchId);
-  const applied = state.batches
-    .get(batchId)!
-    .revisionIds.filter((id) => isAlreadyApplied(state.revisions.get(id)));
-  if (pending.length === 0) {
-    throw new ReviewError(
-      'NO_PENDING_REVISIONS',
-      applied.length === 0
-        ? `Batch ${batchId} has no pending revisions.`
-        : `Batch ${batchId} has no pending revisions; ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'}.`,
+  // Its list is made once no other accept, or the undoing of one, is at work on it.
+  return acceptAlone(root, () => {
+    const state = readCurrentState(root);
+    const pending = batchPendingRevisions(state, batchId);
+    const applied = state.batches
+      .get(batchId)!
+      .revisionIds.filter((id) => isAlreadyApplied(state.revisions.get(id)));
+    if (pending.length === 0) {
+      throw new ReviewError(
+        'NO_PENDING_REVISIONS',
+        applied.length === 0
+          ? `Batch ${batchId} has no pending revisions.`
+          : `Batch ${batchId} has no pending revisions; ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'}.`,
+      );
+    }
+    const result = acceptRevisions(
+      root,
+      actor,
+      pending.map((revision) => revision.revisionId),
+      opts,
     );
-  }
-  const result = acceptRevisions(
-    root,
-    actor,
-    pending.map((revision) => revision.revisionId),
-    opts,
-  );
-  return {
-    ...result,
-    alreadyAppliedRevisionIds: [...new Set([...applied, ...result.alreadyAppliedRevisionIds])],
-  };
-}
-
-/**
- * Detect and roll back (or finalize cleanup for) an incomplete `tx-journal.json` on startup.
- */
-export function recoverIncompleteTransaction(root: string): RecoveryResult {
-  const jPath = journalPath(root);
-  if (!fs.existsSync(jPath)) {
-    return { recovered: false };
-  }
-
-  const journal = JSON.parse(fs.readFileSync(jPath, 'utf8')) as TxJournal;
-
-  if (journal.state === 'committed') {
-    cleanupCommittedStagedAssets(root, journal.txId, journal.assetTargets);
     return {
-      recovered: true,
-      action: 'finalized_cleanup',
-      txId: journal.txId,
+      ...result,
+      alreadyAppliedRevisionIds: [...new Set([...applied, ...result.alreadyAppliedRevisionIds])],
     };
-  }
-
-  // Roll back any modified/created source files
-  for (const src of journal.sourceTargets) {
-    const targetAbs = resolveInsideRoot(root, src.relPath);
-    if (src.existedBefore && src.backupRelPath) {
-      const backupAbs = resolveInsideRoot(root, src.backupRelPath);
-      if (fs.existsSync(backupAbs)) {
-        writeFileAtomicSync(targetAbs, fs.readFileSync(backupAbs));
-      }
-    } else if (!src.existedBefore && fs.existsSync(targetAbs)) {
-      fs.rmSync(targetAbs, { force: true });
-    }
-  }
-
-  // Roll back any copied target assets (leaving staged assets and reference_existing intact)
-  for (const asset of journal.assetTargets) {
-    const targetAbs = resolveInsideRoot(root, asset.targetRelPath);
-    if (asset.existedBefore && asset.backupRelPath) {
-      const backupAbs = resolveInsideRoot(root, asset.backupRelPath);
-      if (fs.existsSync(backupAbs)) {
-        writeFileAtomicSync(targetAbs, fs.readFileSync(backupAbs));
-      }
-    } else if (!asset.existedBefore && fs.existsSync(targetAbs)) {
-      fs.rmSync(targetAbs, { force: true });
-    }
-  }
-
-  const backupDir = path.join(root, 'palimtex', 'state', 'tx-backups', journal.txId);
-  fs.rmSync(backupDir, { recursive: true, force: true });
-  fs.rmSync(jPath, { force: true });
-
-  return {
-    recovered: true,
-    action: 'rolled_back',
-    txId: journal.txId,
-  };
+  });
 }

@@ -6,6 +6,7 @@ import {
   acceptAndSettle,
   acceptBatch,
   acceptRevisions,
+  assertUtf8Files,
   batchPendingRevisions,
   finishAnsweredComments,
   readCurrentState,
@@ -37,8 +38,12 @@ export async function startDictation(): Promise<void> {
 export const confirmBulkReview: BulkReviewConfirm = async (message, detail, button) =>
   (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button;
 
-/** Save the open editors with unsaved changes to these project files (acceptance refuses them). */
+/**
+ * Save the open editors with unsaved changes to these project files (acceptance refuses them).
+ * None is saved when one is not UTF-8: that file cannot be changed, and saving would damage it.
+ */
 async function saveUnsavedFiles(projectRoot: string, files: ReadonlySet<string>): Promise<void> {
+  assertUtf8Files(projectRoot, files);
   for (const document of vscode.workspace.textDocuments) {
     if (document.uri.scheme !== 'file' || !document.isDirty) continue;
     if (files.has(toPosix(path.relative(projectRoot, document.uri.fsPath)))) {

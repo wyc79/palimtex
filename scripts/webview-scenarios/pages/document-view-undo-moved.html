@@ -1,0 +1,186 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        activeOn,
+        backspace,
+        caretIn,
+        changeText,
+        deliver,
+        editor,
+        loadDoc,
+        press,
+        propose,
+        settleHost,
+        stateUpdate,
+        store,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Suggesting with words moved to another block, an agent's words in one's own edit, and a
+      // strike over two paragraphs (KF D133): each stored once, and none lost. Real keys. Invented
+      // content only.
+      await wait(300);
+      const LIST = [
+        'Before it.',
+        '',
+        '\\begin{itemize}',
+        '  \\item One pot',
+        '  \\item Two pans',
+        '\\end{itemize}',
+        '',
+        'The end came late.',
+        '',
+      ].join('\n');
+      const PLAIN = [
+        'The slow kettle boiled over at noon.',
+        '',
+        'Every station was timed twice by one person.',
+        '',
+        'A third line.',
+        '',
+      ].join('\n');
+      const modes = document.querySelector('[data-action="mode"]');
+      const choose = async (mode) => {
+        modes.value = mode;
+        modes.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(100);
+      };
+      /** An agent's edit of the file: `words` from their place on are to be `put`. */
+      const agents = async (relPath, text, from, words, put) => {
+        const [rev] = propose(
+          [
+            {
+              sourceOps: [
+                {
+                  opId: `OP-${relPath}`,
+                  kind: words ? 'delete' : 'insert',
+                  relPath,
+                  from,
+                  to: from + words.length,
+                  expectedOriginal: words,
+                  replacement: put,
+                  baseSha256: 'x',
+                  contextPrefix: text.slice(Math.max(0, from - 40), from),
+                  contextSuffix: text.slice(from + words.length, from + words.length + 40),
+                },
+              ],
+            },
+          ],
+          'agent',
+        );
+        deliver(stateUpdate());
+        await wait(300);
+        return rev;
+      };
+      const stored = (relPath) =>
+        activeOn(relPath).flatMap((rev) =>
+          rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`),
+        );
+      const isStored = (relPath, expected, when) =>
+        check(
+          visible(stored(relPath).sort()) === visible([...expected].sort()),
+          `${when}, stored: ${visible(stored(relPath))}, not ${visible(expected)}`,
+        );
+
+      scenario(
+        'KF-D133 v96: an item taken out of its list is stored once, however the page is drawn anew',
+        async () => {
+          for (const [name, drawAnew] of [
+            [
+              'mode',
+              async () => {
+                await choose('reviewing');
+                await choose('suggesting');
+              },
+            ],
+            [
+              'undo',
+              async () => {
+                await press('z');
+                await press('y');
+              },
+            ],
+            ['pull', () => changeText((text) => text.replace('late', 'soon'))],
+          ]) {
+            const relPath = `d133-v96-${name}.tex`;
+            await loadDoc(relPath, LIST);
+            await caretIn('One pot', 0);
+            await backspace();
+            await settleHost();
+            await drawAnew();
+            await caretIn('Two', 'Two'.length);
+            await type(' x');
+            await settleHost();
+            isStored(relPath, [' > One pot\n\n', 'One pot\n  \\item  > ', ' >  x'], name);
+            while (activeOn(relPath).length > 0) await accept(activeOn(relPath)[0]);
+            const words = editor().textContent.split('One pot').length - 1;
+            check(words === 1, `${name}, everything accepted: “One pot” ${words} times`);
+          }
+        },
+      );
+
+      scenario('KF-D133 v97: ⌘Z never rejects an agent’s suggestion', async () => {
+        const relPath = 'd133-v97.tex';
+        await loadDoc(relPath, PLAIN);
+        const agent = await agents(relPath, PLAIN, 'The'.length, '', ' big');
+        await caretIn('Every', 0);
+        await backspace();
+        // A change of its own, before the join is stored.
+        await wait(550);
+        await caretIn('kettle', 'kettle'.length);
+        await type('s');
+        await press('z');
+        await settleHost();
+        check(agent.status === 'superseded', `the agent’s is ${agent.status}`);
+        const [own, ...more] = activeOn(relPath);
+        check(more.length === 0, `stored: ${visible(stored(relPath))}`);
+        check(own.sourceOps[0].replacement.startsWith('big slow'), visible(stored(relPath)));
+        check(
+          [...store.values()].every(
+            (rev) => rev.status !== 'rejected' || rev.sourceOps[0].relPath !== relPath,
+          ),
+          'a Reject is in the record',
+        );
+      });
+
+      scenario(
+        'KF-D133 v98: a strike over two paragraphs stays when a word is typed at it',
+        async () => {
+          const relPath = 'd133-v98.tex';
+          const struck = 'at noon.\n\nEvery station';
+          await loadDoc(relPath, PLAIN);
+          await agents(relPath, PLAIN, PLAIN.indexOf(struck), struck, '');
+          await caretIn('over at', 'over '.length);
+          await type('X ');
+          await settleHost();
+          isStored(relPath, [`${struck} > `, ' > X '], 'right before it');
+          await caretIn('station was', 'station'.length);
+          await type(' Y');
+          await settleHost();
+          isStored(relPath, [`${struck} > `, ' > X ', ' >  Y'], 'right after it');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

@@ -1,9 +1,9 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   type AnchorCandidate,
   type AnchorCurrent,
   type Comment,
+  type ContentsEntry,
   type PalimtexEvent,
   type PdfRect,
   type ProjectRootConfig,
@@ -22,6 +22,7 @@ import {
   correctedWords,
   checkUnsavedBuffers,
   describeAnchorLocation,
+  describeFormerNumber,
   documentContents,
   findRootTexForFile,
   followsRejected,
@@ -33,10 +34,12 @@ import {
   listCommentAnchorCandidates,
   listProjectRoots,
   needsAnchorChoice,
+  notUtf8Notice,
   offsetToLineCol,
   placeComments,
   projectState,
   readEvents,
+  readPaperText,
   restoreOf,
   revisionChanges,
   suggestedTodoTypeOf,
@@ -67,10 +70,10 @@ import type {
   SidebarCheck,
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarGroupPlace,
   SidebarHistoryItem,
   SidebarPdfNotes,
   SidebarRevisionItem,
-  SidebarSection,
   SidebarSnapshot,
 } from './protocol.js';
 import {
@@ -86,6 +89,7 @@ type ReadText = (absFile: string) => string;
 
 /** The pictures a webview can draw; a figure that is a PDF is named instead. */
 const DRAWN_PICTURE = /\.(png|jpe?g|gif|svg|webp)$/i;
+const PICTURE = /\.(png|jpe?g|gif|svg|webp|pdf|e?ps|tiff?|bmp|ico)$/i;
 
 function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
   if (comment.externalPdfProvenance) return 'external_pdf';
@@ -139,7 +143,7 @@ function originLabeller(
     if (!texts.has(relPath)) {
       try {
         const file = fromProjectRel(projectRoot, relPath);
-        texts.set(relPath, readText ? readText(file) : fs.readFileSync(file, 'utf8'));
+        texts.set(relPath, (readText ?? readPaperText)(file));
       } catch (error) {
         if (error instanceof FileNotReadYet) throw error;
         texts.set(relPath, undefined);
@@ -255,15 +259,18 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
   const surface = classifyCommentSurface(c);
   const suggestedTodoType = suggestedTodoTypeOf(c);
   const anchorCandidates = placement.candidatesOf?.(c) ?? [];
+  const formerly = describeFormerNumber(c.commentId, c.mergedFrom);
   return {
     commentId: c.commentId,
+    ...(formerly ? { formerly } : {}),
     roundId: c.roundId,
     surface,
     status: c.status,
     anchorStatus: c.anchor.current.status,
     confidence: c.anchor.current.confidence,
     candidateCount: c.anchor.current.candidateCount,
-    ...anchorBadge(c.anchor.current),
+    // One about the paper as a whole is on no words.
+    ...(from === undefined && page === undefined ? {} : anchorBadge(c.anchor.current)),
     ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
     author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
@@ -353,8 +360,10 @@ function toSidebarRevision(
         ]
       : [],
   );
+  const formerly = describeFormerNumber(rev.revisionId, rev.mergedFrom);
   return {
     revisionId: rev.revisionId,
+    ...(formerly ? { formerly } : {}),
     batchId: rev.batchId,
     roundId: rev.roundId,
     ...(rev.groupId ? { groupId: rev.groupId } : {}),
@@ -368,7 +377,15 @@ function toSidebarRevision(
     diffPreview,
     changes: revisionChanges(rev),
     ...(rev.assetOps.length > 0
-      ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
+      ? {
+          assetFiles: rev.assetOps.map((aop) => ({
+            relPath: aop.targetRelPath,
+            kind: aop.kind,
+            ...(waits && aop.kind === 'replace_asset' && !PICTURE.test(aop.targetRelPath)
+              ? { whole: true as const }
+              : {}),
+          })),
+        }
       : {}),
     ...(newPictures.length > 0 ? { newPictures } : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
@@ -488,34 +505,113 @@ function filesReadBy(projectRoot: string, document: string, readText: ReadText |
   }
 }
 
-/**
- * The sections with something in them, in reading order, each item once (a shared file's in the
- * first document reading it). What is in no document's text (a point on a PDF page, a `.bib`
- * entry) is in none: the list puts it after them.
- */
-function sectionsWith(
+/** Each document's contents, read when first asked for; none for one that cannot be read. */
+function contentsReader(
   projectRoot: string,
-  roots: readonly ProjectRootConfig[],
-  places: ReadonlyArray<{ id: string; relPath: string; at: number }>,
   readText: ReadText | undefined,
-): SidebarSection[] {
-  let left = places;
-  return roots.flatMap((root) => {
-    if (left.length === 0) return [];
-    let entries: ReturnType<typeof documentContents>;
-    try {
-      entries = documentContents(projectRoot, root.path, readText);
-    } catch (error) {
-      if (error instanceof FileNotReadYet) throw error;
-      return []; // A document that cannot be read has no sections.
+): (document: string) => ContentsEntry[] {
+  const read = new Map<string, ContentsEntry[]>();
+  return (document) => {
+    let entries = read.get(document);
+    if (!entries) {
+      try {
+        entries = documentContents(projectRoot, document, readText);
+      } catch (error) {
+        if (error instanceof FileNotReadYet) throw error;
+        entries = [];
+      }
+      read.set(document, entries);
     }
-    const groups = groupByContents(entries, left);
+    return entries;
+  };
+}
+
+/**
+ * Places by the contents entry they are in, as the documents are read, each once (a shared
+ * file's in the first document reading it), and those in no document's text (`rest`).
+ */
+function placesByContents<Place extends { relPath: string; at: number }>(
+  roots: readonly ProjectRootConfig[],
+  places: readonly Place[],
+  contentsOf: (document: string) => ContentsEntry[],
+): { found: Array<{ document: string; entry: ContentsEntry; places: Place[] }>; rest: Place[] } {
+  let rest = [...places];
+  const found = roots.flatMap(({ path: document }) => {
+    if (rest.length === 0) return [];
+    const entries = contentsOf(document);
+    const groups = groupByContents(entries, rest);
     const placed = new Set(groups.flat());
-    left = left.filter((place) => !placed.has(place));
-    return groups
-      .filter((inEntry) => inEntry.length > 0)
-      .map((inEntry) => ({ ids: inEntry.map((place) => place.id) }));
+    rest = rest.filter((place) => !placed.has(place));
+    return groups.flatMap((inEntry, index) =>
+      inEntry.length > 0 ? [{ document, entry: entries[index]!, places: inEntry }] : [],
+    );
   });
+  return { found, rest };
+}
+
+/**
+ * Every place of suggestions decided together, as the paper is read (KF D126): each with its
+ * section, named with its document when that is not the main one; then what is in no section by
+ * its file, and pictures and other files by their names.
+ */
+function placesOfGroups(
+  revisions: readonly Revision[],
+  roots: readonly ProjectRootConfig[],
+  labelOf: (document: string) => string | undefined,
+  contentsOf: (document: string) => ContentsEntry[],
+): SidebarGroupPlace[] {
+  const places = revisions.flatMap((rev) =>
+    rev.sourceOps.map((op) => ({
+      revisionId: rev.revisionId,
+      relPath: op.relPath,
+      at: op.from,
+      to: op.to,
+      removed: op.expectedOriginal,
+      inserted: op.replacement,
+    })),
+  );
+  const { found, rest } = placesByContents(roots, places, contentsOf);
+  const item = ({ at, ...place }: (typeof places)[number], where: string) => ({
+    ...place,
+    where,
+    from: at,
+  });
+  const sectionOf = (document: string, entry: ContentsEntry) => {
+    // As the app's left side names them.
+    const section = entry.kind === 'front' ? 'Front matter' : entry.title || 'Untitled section';
+    return document === roots[0]?.path ? section : `${section} (${labelOf(document) ?? document})`;
+  };
+  return [
+    ...found.flatMap(({ document, entry, places: inEntry }) =>
+      inEntry.map((place) => item(place, sectionOf(document, entry))),
+    ),
+    ...rest.map((place) => item(place, place.relPath)),
+    ...revisions.flatMap((rev) =>
+      rev.assetOps.flatMap(({ kind, targetRelPath }) =>
+        kind === 'reference_existing'
+          ? []
+          : [
+              {
+                revisionId: rev.revisionId,
+                where: targetRelPath,
+                file: kind === 'import_new' ? ('new' as const) : ('replaced' as const),
+              },
+            ],
+      ),
+    ),
+  ];
+}
+
+/** The suggestions decided together with each pending one, itself among them, when there are any. */
+export function decidedTogether(
+  state: Pick<ProjectedState, 'revisions' | 'batches'>,
+): Map<string, string[]> {
+  const cards = buildRevisionCards([...state.revisions.values()], [...state.batches.values()], []);
+  return new Map(
+    cards
+      .filter((card) => card.revisionIds.length > 1)
+      .flatMap((card) => card.revisionIds.map((id) => [id, card.revisionIds] as const)),
+  );
 }
 
 /** A reader-mode PDF's own notes as cards: where each is in that PDF, in no document. */
@@ -638,6 +734,8 @@ export function buildSidebarSnapshot(
     me?: string;
     /** What the paper took and turned down (the History page, KF D118): reads the files. */
     history?: boolean;
+    /** The paper's files that are not UTF-8 (core's `listNotUtf8Files`): read, never changed. */
+    notUtf8Files?: readonly string[];
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -730,6 +828,9 @@ export function buildSidebarSnapshot(
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
+  const contentsOf = contentsReader(projectRoot, opts.readText);
+  const together = allRevs.filter((r) => (cardOf.get(r.revisionId)?.revisionIds.length ?? 0) > 1);
+
   const documentsOf = documentsByRevision(projectRoot, roots, opts.readText);
   const checks = checksOf(state, opts.me);
   const pendingBatches: SidebarBatchItem[] = [];
@@ -798,8 +899,14 @@ export function buildSidebarSnapshot(
     openComments,
     highlights,
     pendingBatches,
+    ...(together.length > 0
+      ? { groupPlaces: placesOfGroups(together, roots, labelOf, contentsOf) }
+      : {}),
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,
+    ...(opts.notUtf8Files?.length
+      ? { notUtf8: { files: [...opts.notUtf8Files], why: notUtf8Notice(opts.notUtf8Files) } }
+      : {}),
     verifyReport,
     historicalComments,
     historicalRevisions,
@@ -817,8 +924,9 @@ export function buildSidebarSnapshot(
     })),
     ...(opts.sections
       ? {
-          sections: sectionsWith(
-            projectRoot,
+          // What is in no document's text (a point on a PDF page, a `.bib` entry) is in none: the
+          // list puts it after them.
+          sections: placesByContents(
             roots,
             [
               ...liveComments.flatMap((c) => {
@@ -831,8 +939,8 @@ export function buildSidebarSnapshot(
                 return op ? [{ id: r.revisionId, relPath: op.relPath, at: op.from }] : [];
               }),
             ],
-            opts.readText,
-          ),
+            contentsOf,
+          ).found.map(({ places }) => ({ ids: places.map((place) => place.id) })),
         }
       : {}),
     ...(opts.pdfNotes ? { pdfNotes: toPdfNotes(opts.pdfNotes) } : {}),

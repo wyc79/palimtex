@@ -33,6 +33,15 @@ export {
   type ViewerLeaseOptions,
 } from './archive.js';
 export {
+  type CleanupNotChecked,
+  describeNotChecked,
+  describeOtherHistory,
+  describeStopped,
+  nameNotChecked,
+  rememberTold,
+  rulesInDoubt,
+} from './cleanup-checks.js';
+export {
   chooseCommentAnchorCandidate,
   listCommentAnchorCandidates,
   needsAnchorChoice,

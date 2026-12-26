@@ -1,6 +1,6 @@
 /**
  * The window's layout: the paper on the left, one view in the middle, the right panel (Review,
- * Threads, Terminal, Output in tabs, KF D55). Each column has its own header row, which is also
+ * To-dos, Terminal and others in tabs, KF D55). Each column has its own header row, which is also
  * where the window is dragged; there is no title bar, tab bar or status bar, and nothing opens
  * below the document. Sizes are kept in localStorage; both sides are shown at every start, and
  * a hidden side has a button in the middle's header that brings it back (KF D54).

@@ -5,13 +5,27 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createComment, readCurrentState, requestAgent } from '@palimtex/core';
+import {
+  anchorSpan,
+  applyOps,
+  createComment,
+  makeOp,
+  readCurrentState,
+  requestAgent,
+} from '@palimtex/core';
 import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
-import { Position, Uri, WorkspaceEdit } from '../src/host/vscode/types.js';
+import { Position, Range, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import { savedSetting } from '../src/main/new-paper.js';
+import {
+  SIDE_TABS_SETTING,
+  sideTabRows,
+  sideTabs,
+  type SideTabRow,
+} from '../src/shared/side-tabs.js';
 import {
   HostMethods,
   MainMethods,
@@ -164,6 +178,157 @@ describe('the extension on the app layer', () => {
     expect(await modeOf('sections/results.tex')).toBe('suggesting');
   });
 
+  it('KF-D133 v20: edits typed in Editing are applied in turn, and the text sent back says which it has', async () => {
+    fs.writeFileSync(path.join(folder, 'typed.tex'), 'The slow kettle boiled.\n');
+    const uri = Uri.file(path.join(folder, 'typed.tex'));
+    await workbench.request(HostMethods.openEditor, { uri: uriToDto(uri) });
+    const { id } = (await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) =>
+        (p.placement as { customEditorUri?: { path: string } }).customEditorUri?.path === uri.path,
+    )) as { id: string };
+    const send = (message: unknown) =>
+      workbench.notify(HostMethods.webviewMessage, { id, message });
+    type Load = { type: string; text: string; editId?: number };
+    const loads = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => n.params.message as Load)
+        .filter((message) => message.type === 'document.load');
+    const edited = async (editId: number) => {
+      await vi.waitFor(() => expect(loads().at(-1)?.editId).toBe(editId), 10_000);
+      return loads().at(-1)!.text;
+    };
+    send({ type: 'ready' });
+    await vi.waitFor(() => expect(loads()).toHaveLength(1), 10_000);
+    send({ type: 'mode.changed', mode: 'editing' });
+
+    // Three letters, each on the text the one before leaves, sent without waiting.
+    let text = 'The slow kettle boiled.\n';
+    for (const [i, letter] of [...'red'].entries()) {
+      const at = 'The slow '.length + i;
+      const op = makeOp(text, 'typed.tex', at, at, letter, 'insert');
+      send({ type: 'edit.applyOps', ops: [op], editId: i + 1 });
+      text = applyOps(text, [op]);
+    }
+    expect(await edited(3)).toBe('The slow redkettle boiled.\n');
+    expect(messages.filter(({ severity }) => severity === 'error')).toEqual([]);
+
+    // One that does not fit is refused aloud, and the view gets the text as it is.
+    const lost = makeOp('Another text altogether.\n', 'typed.tex', 0, 7, 'One', 'replace');
+    send({ type: 'edit.applyOps', ops: [lost], editId: 4 });
+    expect(await edited(4)).toBe('The slow redkettle boiled.\n');
+    expect(messages.at(-1)).toMatchObject({ severity: 'error' });
+  }, 60_000);
+
+  /** A paper open in Document View, Editing, and what its view sends for a change. */
+  async function editingView(name: string, start: string) {
+    const at = path.join(folder, name);
+    fs.writeFileSync(at, start);
+    const uri = Uri.file(at);
+    await workbench.request(HostMethods.openEditor, { uri: uriToDto(uri) });
+    const { id } = (await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) =>
+        (p.placement as { customEditorUri?: { path: string } }).customEditorUri?.path === uri.path,
+    )) as { id: string };
+    const send = (message: unknown) =>
+      workbench.notify(HostMethods.webviewMessage, { id, message });
+    send({ type: 'ready' });
+    await waitForNote(WorkbenchMethods.webviewPost, (p) => p.id === id);
+    let editId = 0;
+    return {
+      uri,
+      doc: await services.documents.open(uri),
+      /** Send `changes` made on `text` and wait for the answer; the text as the view has it then. */
+      async edit(text: string, ...changes: [string, string][]) {
+        editId += 1;
+        const ops = changes.map(([words, now]) => {
+          const from = text.indexOf(words);
+          return makeOp(text, name, from, from + words.length, now, 'replace');
+        });
+        send({ type: 'edit.applyOps', ops, editId });
+        await waitForNote(WorkbenchMethods.webviewPost, (p) => {
+          const message = p.message as { type: string; editId?: number };
+          return p.id === id && message.type === 'document.load' && message.editId === editId;
+        });
+        return applyOps(text, ops);
+      },
+      /** Send what is suggested, as the view does, and wait for the answer. */
+      async sync(...ops: object[]) {
+        editId += 1;
+        const syncId = `sync-${editId}`;
+        send({ type: 'suggest.sync', syncId, ops });
+        type Reply = { type: string; syncId?: string; refused?: number[] } & Record<
+          'created' | 'settled',
+          { revisionId: string }[]
+        >;
+        const reply = await waitForNote(WorkbenchMethods.webviewPost, (p) => {
+          const message = p.message as Reply;
+          return p.id === id && message.type === 'suggest.synced' && message.syncId === syncId;
+        });
+        return reply.message as Reply;
+      },
+    };
+  }
+
+  it('KF-D133 v46: an edit made before a change by others was heard of lands around that change', async () => {
+    const start = 'The slow kettle boiled.\r\n\r\nThe timer was red.\r\n';
+    const { uri, doc, edit } = await editingView('shared.tex', start);
+    const byOthers = async (words: string, now: string) => {
+      const from = doc.getText().indexOf(words);
+      const change = new WorkspaceEdit();
+      change.replace(
+        uri,
+        new Range(doc.positionAt(from), doc.positionAt(from + words.length)),
+        now,
+      );
+      await services.documents.applyEdit(change);
+    };
+
+    // The words right beside it, and a paragraph before it, are other ones by the time it comes.
+    let shown = await edit(start, ['kettle', 'pot']);
+    expect(doc.getText()).toBe(shown);
+    await byOthers('slow', 'very slow');
+    await byOthers('The', 'New.\r\n\r\nThe');
+    shown = await edit(shown, ['pot', 'kettle'], ['red', 'green']);
+    expect(doc.getText()).toBe(
+      'New.\r\n\r\nThe very slow kettle boiled.\r\n\r\nThe timer was green.\r\n',
+    );
+    // And the next, made on what the view shows, which is no text the file ever had.
+    shown = await edit(shown, ['boiled', 'sang']);
+    expect(doc.getText()).toContain('The very slow kettle sang.');
+    // The same words changed by both: refused, and the file is as the others left it.
+    await byOthers('sang', 'rang');
+    const before = doc.getText();
+    await edit(shown, ['sang', 'hummed']);
+    expect(doc.getText()).toBe(before);
+    expect(messages.at(-1)).toMatchObject({ severity: 'error' });
+  }, 60_000);
+
+  it('KF-D133 v55: the unsaved mark while ⌘Z and ⌘Y in Editing go through saves', async () => {
+    const start = 'The slow kettle boiled.\n';
+    const { doc, edit } = await editingView('saved.tex', start);
+    const once = await edit(start, ['slow', 'old']);
+    await services.documents.save(doc);
+    const twice = await edit(once, ['boiled', 'sang']);
+    expect(doc.isDirty).toBe(true);
+    await services.documents.save(doc);
+    expect(doc.isDirty).toBe(false);
+    // As the view sends them for ⌘Z, ⌘Z, ⌘Y and ⌘Y.
+    const steps: [string, string, boolean][] = [
+      ['sang', 'boiled', true],
+      ['old', 'slow', true],
+      ['slow', 'old', true],
+      ['boiled', 'sang', false],
+    ];
+    let shown = twice;
+    for (const [words, now, unsaved] of steps) {
+      shown = await edit(shown, [words, now]);
+      expect([doc.getText(), doc.isDirty]).toEqual([shown, unsaved]);
+    }
+  }, 60_000);
+
   it('opens the source as a text editor on the same document', async () => {
     const main = Uri.file(path.join(folder, 'main.tex'));
     await workbench.request(HostMethods.executeCommand, {
@@ -191,6 +356,12 @@ describe('the extension on the app layer', () => {
     const edit = new WorkspaceEdit();
     edit.insert(doc.uri, new Position(0, 0), words);
     await services.documents.applyEdit(edit);
+    // The app holds no unsaved text once it has ended, so it signs its note of it.
+    const note = path.join(folder, 'palimtex', 'state', 'editor-buffers.json');
+    expect(JSON.parse(fs.readFileSync(note, 'utf8'))).toMatchObject({
+      writtenBy: { pid: process.pid },
+      buffers: { [file]: { isDirty: true } },
+    });
     // Told with the change itself, for the list as it is; and when the paper is read again.
     const told = await waitForNote(
       WorkbenchMethods.docUpdates,
@@ -326,11 +497,19 @@ describe('the extension on the app layer', () => {
       expect(await call('showItem', revision!.revisionId)).toBe(true);
       expect(await call('showItem', 'REV-999')).toBe(false);
       // What the person chooses is kept with their settings; nothing else can be called.
-      await call('setRounds', 'new');
+      await call('setSendTo', 'terminal');
       const settings = path.join(init.userDataPath, 'settings.json');
       expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toMatchObject({
-        'palimtex.app.agentRounds': 'new',
+        'palimtex.agentLaunch': 'terminal',
       });
+      // Changed on the Settings page, the tab hears of it (KF-D128 v10).
+      const said = () =>
+        notes.filter((n) => n.method === WorkbenchMethods.agentState).at(-1)?.params;
+      await expect.poll(() => said()?.sendTo).toBe('terminal');
+      const own = services.configuration.section('palimtex');
+      await own.update('app.agentRounds', 'new', true);
+      await own.update('agentLaunch', 'app', true);
+      await expect.poll(() => [said()?.sendTo, said()?.rounds]).toEqual(['chat', 'new']);
       await expect(call('dispose' as never)).rejects.toThrow('The agent has no dispose');
       // Another project than this window's paper is not this agent's: the terminal takes it.
       const elsewhere = { projectRoot: root, requestId: 'SEND-009', itemCount: 1 };
@@ -472,6 +651,109 @@ describe('the extension on the app layer', () => {
     }
   });
 
+  it('the To-dos tab’s page takes a to-do typed there, and a to-do’s mark in the paper brings it up', async () => {
+    // The Review list as the app draws it says it lists by the paper's sections.
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id: review } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    const ready = { type: 'sidebar.ready', sections: true };
+    workbench.notify(HostMethods.webviewMessage, { id: review, message: ready });
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === review && (p.message as { type: string }).type === 'sidebar.snapshot',
+    );
+    await services.commands.execute('palimtex.openTodos');
+    const page = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.todos',
+    );
+    const id = page.id as string;
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'todo.add', body: 'Ask for the raw timings.', requestId: 'ui-1' },
+    });
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === id && (p.message as { type: string }).type === 'sidebar.done',
+    );
+    const todo = [...readCurrentState(folder).comments.values()].find(
+      (comment) => comment.body === 'Ask for the raw timings.',
+    )!;
+    expect(todo).toMatchObject({ annotationKind: 'todo', status: 'open' });
+
+    // Clicked in Document View: the page comes up, and the paper keeps the focus.
+    const view = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.documentView',
+    );
+    workbench.notify(HostMethods.webviewMessage, {
+      id: view.id,
+      message: { type: 'sidebar.revealCard', kind: 'comment', id: todo.commentId },
+    });
+    const revealed = await waitForNote(WorkbenchMethods.webviewReveal, (p) => p.id === id);
+    expect(revealed.preserveFocus).toBe(true);
+    await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) =>
+        p.id === id &&
+        (p.message as { type: string; id?: string }).type === 'sidebar.reveal' &&
+        (p.message as { id?: string }).id === todo.commentId,
+    );
+  }, 30_000);
+
+  it('the right side’s tabs are chosen on the Settings page, kept with the person’s settings and told to the window', async () => {
+    await services.commands.execute('palimtex.openSettings');
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.settings',
+    );
+    const id = created.id as string;
+    const listed = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => (n.params.message as { state?: { sideTabs?: SideTabRow[] } }).state?.sideTabs)
+        .filter((tabs) => tabs !== undefined)
+        .at(-1);
+    const told = () => notes.filter((n) => n.method === WorkbenchMethods.sideTabs);
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'settings.ready' } });
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
+
+    const chosen = sideTabs([
+      { id: 'todos', on: true },
+      { id: 'review', on: true },
+      { id: 'terminal', on: false },
+    ]);
+    workbench.notify(HostMethods.webviewMessage, {
+      id,
+      message: { type: 'settings.sideTabs', tabs: chosen },
+    });
+    await vi.waitFor(() => expect(told().at(-1)?.params).toEqual(chosen));
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(chosen)));
+    const file = path.join(init.userDataPath, 'settings.json');
+    expect(sideTabs(savedSetting(file, SIDE_TABS_SETTING))).toEqual(chosen);
+
+    // A right click on the tabs: the open Settings page follows. A paper has no say in it.
+    const project = path.join(folder, '.vscode', 'settings.json');
+    fs.mkdirSync(path.dirname(project), { recursive: true });
+    fs.writeFileSync(
+      project,
+      JSON.stringify({ [SIDE_TABS_SETTING]: [{ id: 'agent', on: false }] }),
+    );
+    const inPaper = () => services.configuration.inspect(SIDE_TABS_SETTING).workspaceValue;
+    // Read once the system says the file changed, which a busy computer says late.
+    await vi.waitFor(() => expect(inPaper()).toBeDefined(), 10_000);
+    await workbench.request(HostMethods.executeCommand, {
+      id: 'palimtex.app.setSideTabs',
+      args: [sideTabs(undefined)],
+    });
+    await vi.waitFor(() => expect(listed()).toEqual(sideTabRows(undefined)));
+    expect(told().at(-1)?.params).toEqual(sideTabs(undefined));
+    fs.rmSync(project);
+    await vi.waitFor(() => expect(inPaper()).toBeUndefined(), 10_000);
+  }, 30_000);
+
   it('KF-D124 v16: Settings in the app counts the stored PDFs only when asked, too', async () => {
     await services.commands.execute('palimtex.openSettings');
     const created = await waitForNote(
@@ -502,4 +784,222 @@ describe('the extension on the app layer', () => {
       ]),
     );
   });
+
+  it('moves a comment to the words it was put on, or nowhere when saving first gave another text', async () => {
+    const relPath = 'sections/methods.tex';
+    const file = path.join(folder, relPath);
+    const start = fs.readFileSync(file, 'utf8');
+    const words = 'Our formulation';
+    const { commentId } = createComment(
+      folder,
+      { kind: 'human', name: 'A. Writer' },
+      {
+        body: 'Invented note.',
+        anchor: { relPath, from: start.indexOf(words), to: start.indexOf(words) + words.length },
+      },
+    );
+    const at = () => {
+      const { from, to } = anchorSpan(readCurrentState(folder).comments.get(commentId)!.anchor);
+      return fs.readFileSync(file, 'utf8').slice(from, to);
+    };
+    const doc = await services.documents.open(Uri.file(file));
+    const { id } = notes
+      .filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          (n.params.placement as { customEditorUri?: { path: string } }).customEditorUri?.path ===
+            doc.uri.path,
+      )
+      .at(-1)!.params;
+    const place = 'Invented and new. ';
+    const moveThere = async () => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, doc.positionAt(0), place);
+      await services.documents.applyEdit(edit);
+      return () =>
+        workbench.notify(HostMethods.webviewMessage, {
+          id,
+          message: { type: 'comment.reanchor', commentId, relPath, from: 0, to: place.length },
+        });
+    };
+    let answer = 'theirs';
+    workbench.handle(WorkbenchMethods.docWhoseText, () => answer);
+    for (const [chosen, added, why] of [
+      ['theirs', '% Theirs, first.\n', 'has another text now'],
+      ['later', '% Theirs, second.\n', 'could not be saved first'],
+    ] as const) {
+      const move = await moveThere();
+      fs.writeFileSync(file, added + start);
+      answer = chosen;
+      const before = messages.length;
+      move();
+      await expect.poll(() => messages.length, { timeout: 10_000 }).toBeGreaterThan(before);
+      expect(messages.at(-1)!.message).toBe(
+        `PalimTeX: the comment was not moved, because methods.tex ${why}. Try again where you want it.`,
+      );
+      expect(at()).not.toContain('Theirs');
+    }
+    await services.documents.revert(doc);
+    const move = await moveThere();
+    move();
+    await expect.poll(at, { timeout: 10_000 }).toBe(place);
+    fs.writeFileSync(file, start);
+    await services.documents.reloadIfChanged(doc);
+  });
+
+  it('puts a figure in the place it was asked for, or nowhere when saving first gave another text', async () => {
+    const file = path.join(folder, 'sections', 'methods.tex');
+    const start = fs.readFileSync(file, 'utf8');
+    const doc = await services.documents.open(Uri.file(file));
+    const { id } = notes
+      .filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          (n.params.placement as { customEditorUri?: { path: string } }).customEditorUri?.path ===
+            doc.uri.path,
+      )
+      .at(-1)!.params;
+    const place = '\nAfter these words.';
+    const insert = async () => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, doc.positionAt(doc.getText().length), place);
+      await services.documents.applyEdit(edit);
+      return doc.getText();
+    };
+    const send = (typed: string) =>
+      workbench.notify(HostMethods.webviewMessage, {
+        id,
+        message: {
+          type: 'figure.insertExisting',
+          relPath: 'sections/methods.tex',
+          insertOffset: typed.length,
+          existingRelPath: 'figures/results.png',
+          caption: 'An invented drawing.',
+        },
+      });
+    // Another program has made the file much shorter, and the person takes its text.
+    let answer = 'theirs';
+    workbench.handle(WorkbenchMethods.docWhoseText, () => answer);
+    for (const [chosen, text, why] of [
+      ['theirs', 'Short.\n', 'has another text now'],
+      ['later', 'Shorter.\n', 'could not be saved first'],
+    ] as const) {
+      const typed = await insert();
+      fs.writeFileSync(file, text);
+      answer = chosen;
+      const before = messages.length;
+      send(typed);
+      await expect.poll(() => messages.length, { timeout: 10_000 }).toBeGreaterThan(before);
+      expect(messages.at(-1)!.message).toBe(
+        `PalimTeX: the figure was not inserted, because methods.tex ${why}. Try again where you want it.`,
+      );
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    }
+    await services.documents.revert(doc);
+    // Nothing else having changed, it is where it was asked for.
+    const typed = await insert();
+    send(typed);
+    await expect
+      .poll(() => fs.readFileSync(file, 'utf8'), { timeout: 10_000 })
+      .toContain('An invented drawing.');
+    const now = fs.readFileSync(file, 'utf8');
+    expect(now.startsWith(typed)).toBe(true);
+    fs.writeFileSync(file, start);
+    await services.documents.reloadIfChanged(doc);
+  });
+
+  it('KF-D133 v82: what is suggested on a text that changed meanwhile, or is not saved, is stored at its words', async () => {
+    const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+    const { edit, sync } = await editingView('sent.tex', start);
+    const file = path.join(folder, 'sent.tex');
+    const suggest = (text: string, words: string, now: string) => {
+      const from = text.indexOf(words);
+      const op = makeOp(text, 'sent.tex', from, from + words.length, now, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Suggested' }];
+      return { action: 'propose', batchName: 'Suggesting edit', revisions };
+    };
+    const errors = () => messages.filter(({ severity }) => severity === 'error');
+    const before = errors().length;
+    const storedAs = (ids: { revisionId: string }[]) =>
+      ids.map(({ revisionId }) => {
+        const [op] = readCurrentState(folder).revisions.get(revisionId)!.sourceOps;
+        const saved = fs.readFileSync(file, 'utf8');
+        return [saved.slice(op!.from, op!.to), op!.replacement];
+      });
+
+    // Pulled, and the view has not heard of it yet: another word right before the one it changes.
+    const pulled = start.replace('The slow', 'One').replace('red', 'green');
+    fs.writeFileSync(file, pulled);
+    const first = await sync(
+      suggest(start, 'boiled', 'sang'),
+      suggest(start, 'red', 'blue'),
+      suggest(start, 'timer', 'clock'),
+    );
+    expect(storedAs(first.created)).toEqual([
+      ['boiled', 'sang'],
+      ['timer', 'clock'],
+    ]);
+    // The one whose word is another now is not: the view sends it again with the text it gets.
+    expect(first).toMatchObject({ refused: [1] });
+    expect(errors()).toHaveLength(before);
+
+    // On text the person has typed and not saved.
+    const doc = await services.documents.open(Uri.file(file));
+    await services.documents.reloadIfChanged(doc);
+    expect(doc.getText()).toBe(pulled);
+    const unsaved = await edit(pulled, ['kettle', 'very old kettle']);
+    const second = await sync(suggest(unsaved, 'green', 'yellow'), suggest(unsaved, 'very', 'not'));
+    expect(storedAs(second.created)).toEqual([['green', 'yellow']]);
+    expect(second).toMatchObject({ refused: [1] });
+    expect(errors()).toHaveLength(before);
+    await services.documents.revert(doc);
+  }, 60_000);
+
+  it('KF-D133 v92: when nothing can be written beside the paper the view is told what is not stored', async () => {
+    const start = 'The slow kettle boiled.\n';
+    const { sync } = await editingView('kept.tex', start);
+    const suggest = (words: string, now: string) => {
+      const from = start.indexOf(words);
+      const op = makeOp(start, 'kept.tex', from, from + words.length, now, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Suggested' }];
+      return { action: 'propose', batchName: 'Suggesting edit', revisions };
+    };
+    const errors = () => messages.filter(({ severity }) => severity === 'error').length;
+    const before = errors();
+    const records = path.join(folder, 'palimtex');
+    const folders = [records, path.join(records, 'state'), path.join(records, 'history')];
+    folders.forEach((one) => fs.chmodSync(one, 0o555));
+    try {
+      const reply = await sync(suggest('slow', 'old'), suggest('boiled', 'sang'));
+      expect(reply).toMatchObject({ created: [], settled: [], refused: [0, 1], isFailed: true });
+    } finally {
+      folders.forEach((one) => fs.chmodSync(one, 0o755));
+    }
+    // The view says it in plain words (v91): no error with a path in it.
+    expect(errors()).toBe(before);
+    const { created, ...rest } = await sync(suggest('slow', 'old'), suggest('boiled', 'sang'));
+    expect(created).toHaveLength(2);
+    expect(rest).not.toHaveProperty('isFailed');
+  }, 60_000);
+
+  it('KF-D133 v67: a suggestion ⌘Z took back is as if never made; one rejected is in the record', async () => {
+    const start = 'The slow kettle boiled.\n';
+    const { sync } = await editingView('suggested.tex', start);
+    const suggest = (words: string, now: string) => {
+      const from = start.indexOf(words);
+      const op = makeOp(start, 'suggested.tex', from, from + words.length, now, 'replace');
+      const revisions = [{ sourceOps: [op], explanation: 'Suggested' }];
+      return { action: 'propose', batchName: 'Suggesting edit', revisions };
+    };
+    const { created } = await sync(suggest('slow', 'old'), suggest('boiled', 'sang'));
+    const [undone, deleted] = created.map(({ revisionId }) => revisionId);
+    const { settled } = await sync(
+      { action: 'reject', revisionId: undone, reason: 'Reverted', takenBack: true },
+      { action: 'reject', revisionId: deleted, reason: 'Reverted' },
+    );
+    expect(settled.map(({ revisionId }) => revisionId)).toEqual([undone, deleted]);
+    const { revisions } = readCurrentState(folder);
+    expect(revisions.has(undone!)).toBe(false);
+    expect(revisions.get(deleted!)?.status).toBe('rejected');
+  }, 60_000);
 });

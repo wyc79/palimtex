@@ -4,14 +4,9 @@
  * pick) with the pieces in this folder. Without a folder it shows the papers opened before.
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
+import { takeEditKey, type EditStep } from '../shared/edit-keys.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
-import {
-  isMarkdown,
-  isPicture,
-  newFileHint,
-  newFilePath,
-  noteFileName,
-} from '../shared/open-with.js';
+import { isMarkdown, isPicture } from '../shared/open-with.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
@@ -39,6 +34,7 @@ import {
   type WebviewOptionsDto,
 } from '../shared/protocol.js';
 import type { AgentItem, AgentStateDto } from '../shared/agent.js';
+import type { SideTabChoice } from '../shared/side-tabs.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { whenHolds, type ContextValue } from '../shared/when.js';
 import { AgentView } from './agent-view.js';
@@ -50,19 +46,28 @@ import { FindBar } from './find.js';
 import { baseName } from './labels.js';
 import { Layout, type PartName } from './layout.js';
 import { connectLeftSide, markWhere, placeIn } from './left-side.js';
+import { newFiles, whereNoteIs } from './new-files.js';
 import { Notifications } from './notifications.js';
 import { OutputView } from './output.js';
 import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
 import { PictureCache } from './pictures.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
+import { FilesBeingSaved, HeldWindow, askCloseAnyway, askWhoseText } from './saving.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
-import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
+import { HISTORY_TAB, PageTab, THREADS_TAB, TODOS_TAB } from './page-tab.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
-import { paperViewOf, viewName, waitingView, savedView, type LastView } from './views.js';
+import {
+  paperViewOf,
+  savedView,
+  unsavedElsewhere,
+  viewName,
+  waitingView,
+  type LastView,
+} from './views.js';
 import { papersHome, paperStart } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
@@ -111,6 +116,7 @@ function pressOf(event: KeyboardEvent): KeyPress {
 async function start(): Promise<void> {
   const info: AppInfo = await native.appInfo();
   const platform = info.platform;
+  const showInOs = platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder';
   const layout = new Layout(platform);
   document.body.append(layout.root);
   const folder = info.folder ? { name: baseName(info.folder), path: info.folder } : undefined;
@@ -145,15 +151,9 @@ async function start(): Promise<void> {
   // Parts
 
   const frames = new WebviewFrames(layout.webviewLayer, {
-    keydown: (_frame, press) => keybindings.dispatch(press),
+    keydown: (_frame, press) => keybindings.dispatchFromView(press),
     contextmenu: (frame, where) => void webviewMenu(frame, where),
-    focus: (frame) => {
-      if (review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id))) {
-        setFocus('sidebar');
-        return;
-      }
-      setFocus('editor');
-    },
+    focus: (frame) => frameFocused(frame),
   });
   const viewsRoot = h('div', { class: 'views' });
   const startPage = folder
@@ -167,36 +167,40 @@ async function start(): Promise<void> {
   const emptyState = (startPage ?? papers)!.element;
   layout.editorArea.append(viewsRoot, emptyState);
   const findBar = new FindBar(layout.editorArea);
-  const editors = new EditorArea(viewsRoot, {
-    frames,
-    context,
-    host: () => host,
-    confirmClose: async (label) => {
-      const choice = await native.messageBox({
-        severity: 'warning',
-        message: `Save the changes you made to ${label}?`,
-        detail: 'They are lost if you don’t save them.',
-        buttons: ['Save', 'Don’t Save', 'Cancel'],
-        cancelId: 2,
-      });
-      return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
+  const editors = new EditorArea(
+    viewsRoot,
+    {
+      frames,
+      context,
+      host: () => host,
+      confirmClose: async (label) => {
+        const choice = await native.messageBox({
+          severity: 'warning',
+          message: `Save the changes you made to ${label}?`,
+          detail: 'They are lost if you don’t save them.',
+          buttons: ['Save', 'Don’t Save', 'Cancel'],
+          cancelId: 2,
+        });
+        return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
+      },
+      noteOf: (uri) => {
+        const note = relPathOf(uri);
+        if (!note || !isMarkdown(note)) return undefined;
+        return {
+          note,
+          picture: (relPath) => pictures.get(relPath),
+          openFile: (relPath) => openFile(relPath),
+          openWeb: (url) => void window.open(url),
+        };
+      },
+      picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
+      notSaved: (label) =>
+        notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
+      focusState: () => focus,
+      changed: () => updateChrome(),
     },
-    noteOf: (uri) => {
-      const note = relPathOf(uri);
-      if (!note || !isMarkdown(note)) return undefined;
-      return {
-        note,
-        picture: (relPath) => pictures.get(relPath),
-        openFile: (relPath) => openFile(relPath),
-        openWeb: (url) => void window.open(url),
-      };
-    },
-    picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
-    notSaved: (label) =>
-      notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
-    focusState: () => focus,
-    changed: () => updateChrome(),
-  });
+    new FilesBeingSaved((name) => notifications.busy(`Saving ${name}…`)),
+  );
   const fsPathOf = (relPath: string) => fsPath(uriOf(relPath));
   const pictures = new PictureCache(native.picture, fsPathOf);
   const header = new ViewHeader(layout.centerTitle, layout.centerActions, {
@@ -217,23 +221,26 @@ async function start(): Promise<void> {
     isPlain: () => editors.notesArePlain,
     showPlain: (plain) => editors.showNotesPlain(plain),
     save: async () => {
-      if (editors.active?.dirty) await editors.save();
+      if (editors.active?.dirty) await editors.save(editors.active.uri);
       return !editors.active?.dirty;
     },
     error: (message) => notifications.error(message),
   });
   layout.centerTitle.append(openWith.element);
 
-  // The right panel: Review, Agent, Threads, History, Terminal and Output in tabs (KF D55, D60,
-  // D118).
+  // The right panel: Review, Agent, To-dos, History, Terminal, Threads and Output in tabs (KF D55,
+  // D60, D118).
   const side = new SidePanel(
     layout.auxbar,
     {
       isVisible: () => layout.isVisible('auxbar'),
       setVisible: (visible) => layout.setVisible('auxbar', visible),
       setMinWidth: (width) => layout.setAuxbarMin(width),
+      popupMenu: native.popupMenu,
+      saveTabs: (tabs) => void commands.run('palimtex.app.setSideTabs', tabs),
     },
     `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
+    info.sideTabs,
   );
   const review = new ReviewView(frames, commands, context);
   const pageDeps = {
@@ -242,8 +249,9 @@ async function start(): Promise<void> {
     revealEditor: (id: string) => editors.reveal(id, undefined, false),
     inEditor: (id: string) => editors.view(id) !== undefined,
   };
-  /** The tabs that show one of the extension's pages: Threads and History. */
+  /** The tabs that show one of the extension's pages: To-dos, Threads and History. */
   const pageTabs = [
+    ['todos', new PageTab(frames, commands, pageDeps, TODOS_TAB)],
     ['threads', new PageTab(frames, commands, pageDeps, THREADS_TAB)],
     ['history', new PageTab(frames, commands, pageDeps, HISTORY_TAB)],
   ] as const;
@@ -267,6 +275,7 @@ async function start(): Promise<void> {
       return view && file ? { file, view: view.label } : undefined;
     },
     showTerminal: () => side.select('terminal', true),
+    openSettings: () => void commands.run('palimtex.openSettings', 'agent'),
     changed: () => side.mark('agent', agent.unseen),
     error: (message) => notifications.error(message),
   });
@@ -339,9 +348,19 @@ async function start(): Promise<void> {
     editors.report();
   }
 
-  document.addEventListener('focusin', (event) => {
+  function frameFocused(frame: WebviewFrame): void {
+    const beside = review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id));
+    setFocus(beside ? 'sidebar' : 'editor');
+  }
+
+  const partFocused = (event: Event) => {
     const target = event.target as HTMLElement;
-    if (target.tagName === 'IFRAME') return; // the frame says itself (bootstrap focus message)
+    if (target.tagName === 'IFRAME') {
+      // A frame given the focus from here does not always say so itself.
+      const frame = frames.all().find(({ iframe }) => iframe === target);
+      if (frame) frameFocused(frame);
+      return;
+    }
     const part = target.closest<HTMLElement>('[data-part], .quick-input');
     if (!part) return;
     if (part.classList.contains('quick-input')) setFocus('quickInput');
@@ -349,7 +368,10 @@ async function start(): Promise<void> {
     else if (part.dataset.part === 'panel') setFocus('panel');
     else if (part.dataset.part === 'auxbar') setFocus('sidebar');
     else if (part.dataset.part === 'editor') setFocus('editor');
-  });
+  };
+  document.addEventListener('focusin', partFocused);
+  // The keys are for the part last clicked, also where the click gives nothing the focus (KF D133).
+  document.addEventListener('mousedown', partFocused, true);
 
   let lastEdited = false;
   function updateChrome(): void {
@@ -361,11 +383,13 @@ async function start(): Promise<void> {
       .filter((open) => open.unseen)
       .flatMap((open) => paperViewOf(open) ?? []);
     const shownFile = view?.uri && relPathOf(view.uri);
+    const dirty = editors.dirtyUris();
     header.update(
       view,
       unseen,
       folder !== undefined && (place !== undefined || Boolean(view)),
       paper?.unused.find(({ file }) => file === shownFile),
+      unsavedElsewhere(view?.uri, dirty),
     );
     openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);
@@ -375,7 +399,6 @@ async function start(): Promise<void> {
     ]
       .filter(Boolean)
       .join(' — ');
-    const dirty = editors.dirtyUris();
     if (dirty.length > 0 !== lastEdited) {
       lastEdited = dirty.length > 0;
       void native.setDocumentEdited(lastEdited);
@@ -474,7 +497,7 @@ async function start(): Promise<void> {
         const choice = await notifications.show({
           severity: 'info',
           message: messageOf(error),
-          items: [platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder'],
+          items: [showInOs],
           modal: false,
         });
         if (choice === 0) void commands.run('revealFileInOS', { $uri: uri });
@@ -523,7 +546,7 @@ async function start(): Promise<void> {
         { type: 'separator' },
         {
           id: 'reveal',
-          label: platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder',
+          label: showInOs,
         },
       ],
       x,
@@ -541,8 +564,17 @@ async function start(): Promise<void> {
   // ---------------------------------------------------------------------------------------------
   // Keyboard, menus, closing
 
+  /** Undo or redo pressed in the middle, beside its text: the view shown takes it. */
+  function changeBackInView(step: EditStep): void {
+    if (focus !== 'editor') return;
+    const view = editors.active;
+    if (view?.text) view.text.changeBack(step);
+    else if (paperViewOf(view) === 'document') void commands.run(`palimtex.doc.${step}`);
+  }
+
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
+    if (takeEditKey(event, platform, changeBackInView)) return;
     if (!event.metaKey && !event.ctrlKey && !event.altKey && !/^F\d+$/.test(event.key)) return;
     if (keybindings.dispatch(pressOf(event))) {
       event.preventDefault();
@@ -572,10 +604,19 @@ async function start(): Promise<void> {
   });
 
   let closingAfterSave = false;
+  const held = new HeldWindow(
+    editors.beingSaved,
+    (names) => askCloseAnyway(names, native.messageBox),
+    () => window.close(),
+  );
   window.addEventListener('beforeunload', (event) => {
-    if (closingAfterSave || editors.dirtyUris().length === 0) return;
+    const next = held.closing(editors.dirtyUris().map(uriKey));
+    // Nothing to ask about yet: once the file is saved, the window closes, or asks then.
+    if (next === 'waits') closingAfterSave = false;
+    else if (next === 'closes' || closingAfterSave) return;
     event.preventDefault();
     event.returnValue = false;
+    if (next === 'waits') native.closeWaits();
   });
 
   async function webviewMenu(
@@ -712,79 +753,40 @@ async function start(): Promise<void> {
   // ---------------------------------------------------------------------------------------------
   // Files and notes added by hand (KF D76, D83)
 
-  function newNote(into = paper?.notesFolder ?? ''): void {
-    makeNamed(into, {
-      title: 'New note',
-      placeholder: 'What is it about?',
-      prompt: 'A Markdown file of this paper.',
-      method: HostMethods.createNote,
-      fileOf: noteFileName,
-    });
-  }
-
-  function newFile(into = ''): void {
-    makeNamed(into, {
-      title: 'New file',
-      placeholder: 'Its name and ending, such as plot.py or sections/limits.tex',
-      prompt: 'An empty file of any kind. A slash puts it in a folder.',
-      method: HostMethods.createFile,
-      fileOf: newFilePath,
-      about: newFileHint,
-    });
-  }
-
-  /** Ask for a name, saying what it makes while it is typed; make it and open it to write in. */
-  function makeNamed(
-    into: string,
-    what: {
-      title: string;
-      placeholder: string;
-      prompt: string;
-      method: string;
-      fileOf(typed: string): string;
-      about?(file: string): string;
+  const making = newFiles({
+    quick,
+    nextId: () => `local-${++localQuickId}`,
+    make: async (method, name, into) => {
+      if (!folder || !host) throw new Error('Open a paper first.');
+      return host.request<string>(method, { root: folder.path, name, folder: into });
     },
-  ): void {
-    if (!folder || !host) return;
-    const rpc = host;
-    const id = `local-${++localQuickId}`;
-    const state = (typed: string, problem?: string): QuickInputState => {
-      const file = what.fileOf(typed);
-      const makes = `Makes ${into ? `${into}/` : ''}${file}`;
-      return {
-        id,
-        kind: 'input',
-        title: what.title,
-        placeholder: what.placeholder,
-        prompt: file ? [makes, what.about?.(file)].filter(Boolean).join('. ') : what.prompt,
-        validationMessage: problem,
-      };
-    };
-    const controller: QuickController = {
-      value: (typed) => quick.show(state(typed), controller),
-      accept: (typed) => {
-        if (!what.fileOf(typed)) return;
-        rpc.request<string>(what.method, { root: folder.path, name: typed, folder: into }).then(
-          (relPath) => {
-            quick.hide(id);
-            return openMade(relPath);
-          },
-          (error) => quick.show(state(typed, messageOf(error)), controller),
-        );
-      },
-      hide: () => undefined,
-    };
-    quick.show(state(''), controller);
-  }
+    made: (relPath, kind) => {
+      void openMade(relPath);
+      if (kind === 'note') void sayWhere(relPath);
+    },
+  });
+  const newNote = (into = paper?.notesFolder ?? '') => folder && host && making.note(into);
+  const newFile = (into = '') => folder && host && making.file(into);
 
-  /** Open a file just made as text, with the cursor at its end, and list it at once. */
+  /** Open a file just made as text, with the cursor at its end, and mark it on the left at once. */
   async function openMade(relPath: string): Promise<void> {
     fileList = undefined;
-    void readPaper();
+    const listed = readPaper();
     await commands.runHost(HostMethods.openEditor, { uri: uriOf(relPath), viewType: 'default' });
     const end = { line: Number.MAX_SAFE_INTEGER, character: 0 };
     const text = editors.active?.text;
     if (text && relPathOf(text.uri) === relPath) text.select({ anchor: end, active: end });
+    await listed;
+    panel?.showMade(relPath);
+  }
+
+  /** Where a new note is, for a while, with the way to it in the system (KF D134). */
+  async function sayWhere(relPath: string): Promise<void> {
+    const pressed = await notifications.show(
+      { severity: 'info', message: whereNoteIs(relPath), items: [showInOs], modal: false },
+      true,
+    );
+    if (pressed === 0) void commands.run('revealFileInOS', { $uri: uriOf(relPath) });
   }
 
   async function addNotes(): Promise<void> {
@@ -843,6 +845,8 @@ async function start(): Promise<void> {
       host?.notify(HostMethods.terminalNew, {});
     },
     'workbench.action.terminal.toggleTerminal': () => side.toggleTab('terminal'),
+    // VS Code's Show To-dos is a filter of the sidebar; here they have a tab.
+    'palimtex.showTodos': () => side.select('todos', true),
     'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
     'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
     'palimtex.app.newAgentSession': () => {
@@ -858,7 +862,13 @@ async function start(): Promise<void> {
       agent.open('accounts');
     },
     'workbench.action.output.toggleOutput': () => side.toggleTab('output'),
-    'workbench.action.reloadWindow': () => location.reload(),
+    'workbench.action.reloadWindow': async () => {
+      // Not for ever: it is also what starts a host that hangs again.
+      const enough = new Promise((resolve) => setTimeout(resolve, 5000));
+      await Promise.race([editors.beingSaved.done(), enough]);
+      editors.beingSaved.clear();
+      location.reload();
+    },
     'workbench.view.explorer': () => {
       layout.setVisible('sidebar', true);
       panel?.focus();
@@ -868,6 +878,7 @@ async function start(): Promise<void> {
       showView(String(viewId), Boolean(preserveFocus)),
     'palimtex.app.saveAllAndClose': async () => {
       await editors.saveAll();
+      await editors.beingSaved.done();
       if (editors.dirtyUris().length === 0) {
         closingAfterSave = true;
         window.close();
@@ -952,6 +963,7 @@ async function start(): Promise<void> {
       readPaper: () => void readPaper(),
     });
   native.onHostExited(({ code }) => {
+    editors.beingSaved.clear();
     void notifications
       .show({
         severity: 'error',
@@ -1005,6 +1017,17 @@ async function start(): Promise<void> {
       for (const [, tab] of pageTabs) tab.disposed(p.id);
       if (!inSidePanel) editors.disposeWebview(p.id);
     });
+    rpc.on(WorkbenchMethods.docSaving, (p: { uri: UriDto; saving: boolean }) =>
+      editors.beingSaved.mark(uriKey(p.uri), p.saving),
+    );
+    rpc.on(WorkbenchMethods.docReadOnly, (p: { uri: UriDto; why?: string }) =>
+      editors.markReadOnly(p.uri, p.why),
+    );
+    rpc.handle(WorkbenchMethods.docWhoseText, (p: { uri: UriDto; kept: boolean }) =>
+      editors.beingSaved.whileAsked(uriKey(p.uri), () =>
+        askWhoseText(baseName(p.uri.path), p.kept, native.messageBox),
+      ),
+    );
     rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {
       const selection = p.selections[0];
       if (selection) editors.view(p.editorId)?.text?.select(selection);
@@ -1049,6 +1072,7 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.contextSet, (p: { key: string; value: ContextValue }) =>
       context.set(p.key, p.value),
     );
+    rpc.on(WorkbenchMethods.sideTabs, (tabs: SideTabChoice[]) => side.setTabs(tabs));
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
     rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
       agent.setItem(p.conversation, p.item),

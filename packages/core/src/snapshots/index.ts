@@ -2,12 +2,21 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withEventLock } from '../events/index.js';
-import { PROJECT_SKIP_DIRS, buildTexGraph, discoverRootTex } from '../project/index.js';
+import {
+  PROJECT_SKIP_DIRS,
+  buildTexGraph,
+  discoverRootTex,
+  ensureProjectIdentity,
+  hasProjectConfig,
+} from '../project/index.js';
 import { findIncludeGraphics } from '../latex/commands.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
+import { decodePaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 import { findBlob, readBlob, storeBlob } from './blobs.js';
+import { noteStoredHere } from './stored-here.js';
 
 /**
  * Schema 1: a folder per snapshot holding full copies of its text files (still read). Schema 2:
@@ -89,9 +98,44 @@ export interface SourceSnapshotManifest {
   files: SourceSnapshotFile[];
   /** Schema 2: figures and other binary inputs inside the compile root (absent when none). */
   binaryFiles?: SourceSnapshotFile[];
+  /** Its figures were left out, so nothing is known of them. */
+  withoutFigures?: boolean;
   externalInputs: ExternalSnapshotInput[];
   contentHash: string;
+  /** Stored for this day's text version; for others that name it later, see {@link VersionDay}. */
+  day?: VersionDay;
+  /**
+   * Stored for a record written right after (a PDF, a checkpoint). In a synced folder the version
+   * can arrive first: until a record from after `createdAt` names it, it waits for one.
+   */
+  awaitsRecord?: true;
 }
+
+/**
+ * A day's text version that names a snapshot: the document (its folder's name in `daily/`) and the
+ * day. Kept with the snapshot, so that a day's record that is gone is not taken for one replaced:
+ * in the manifest of the day it was stored for, else in a file beside it.
+ */
+export interface VersionDay {
+  document: string;
+  date: string;
+  /** When that day's version was taken: a record from before then is an older copy. */
+  savedAt: string;
+}
+
+const DAY_FILE = /^day-(.+)-(\d{4}-\d{2}-\d{2})\.json$/;
+
+/** The days noted in files beside a manifest, by the names in its folder; each file says when. */
+export const daysBeside = (
+  names: readonly string[],
+): Array<Omit<VersionDay, 'savedAt'> & { file: string }> =>
+  names.flatMap((file) => {
+    const [, document, date] = DAY_FILE.exec(file) ?? [];
+    return document && date ? [{ document, date, file }] : [];
+  });
+
+/** A small file in a version's folder saying that it was stored again, for a record or a day. */
+export const isNoteBeside = (name: string): boolean => /^(again|day-).*\.json$/.test(name);
 
 export interface BuildInputEntry {
   logicalPath: string;
@@ -131,6 +175,20 @@ export interface CaptureSourceSnapshotOptions {
    * pass a reader that serves files already read without blocking (and throws for one not read yet).
    */
   readFile?: ProjectFileReader;
+  /**
+   * The content of an input (by its real path) as it is in a text that is not on disk; undefined
+   * for the file as it is.
+   */
+  overlay?: (realPath: string) => Buffer | undefined;
+  /**
+   * Leave the figures out, without looking at them, as they can be large or slow to read: compiled
+   * or compared with, the version is written over a copy of the project and so uses its figures.
+   */
+  withoutFigures?: boolean;
+  /** How long to wait while another process stores or cleans up versions (default 30 s). */
+  lockTimeoutMs?: number | undefined;
+  /** The day's text version it is stored for. */
+  day?: VersionDay;
 }
 
 /**
@@ -290,7 +348,7 @@ function discoverGraphicInputs(
   for (const texPath of texPaths) {
     const absoluteTex = path.join(compileRoot, texPath);
     if (!fs.existsSync(absoluteTex)) continue;
-    const source = readFile(absoluteTex).data.toString('utf8');
+    const source = decodePaperText(readFile(absoluteTex).data).text;
     for (const { path: target } of findIncludeGraphics(source)) {
       const bases = [path.dirname(absoluteTex), compileRoot];
       for (const graphicsPath of graphicsPaths) {
@@ -313,22 +371,75 @@ function discoverGraphicInputs(
   return [...found];
 }
 
+/** What a document's .tex files are and name, read through `readFile`. */
+function texInputs(compileRoot: string, rootTex: string, readFile: ProjectFileReader) {
+  const { files, bibFiles, graphicsPaths } = buildTexGraph(
+    compileRoot,
+    rootTex,
+    (absFile) => decodePaperText(readFile(absFile).data).text,
+  );
+  return { texPaths: files.map((file) => file.relPath), bibFiles, graphicsPaths };
+}
+
 function fallbackInputs(
   compileRoot: string,
   rootTex: string,
   readFile: ProjectFileReader,
+  withFigures = true,
 ): string[] {
-  const graph = buildTexGraph(compileRoot, rootTex, (absFile) =>
-    readFile(absFile).data.toString('utf8'),
-  );
-  const texPaths = graph.files.map((file) => file.relPath);
+  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
   const paths = new Set<string>([
     ...texPaths,
-    ...graph.bibFiles,
+    ...bibFiles,
     ...walkLocalSupportFiles(compileRoot),
-    ...discoverGraphicInputs(compileRoot, texPaths, graph.graphicsPaths, readFile),
+    ...(withFigures ? discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile) : []),
   ]);
   return [...paths];
+}
+
+/** Where an input is, by the name a version has it under; no `realPath`: no version holds it. */
+function locateInput(
+  compileRoot: string,
+  realCompileRoot: string,
+  rawPath: string,
+): { logicalPath: string; realPath?: string } {
+  const absolutePath = path.isAbsolute(rawPath)
+    ? path.normalize(rawPath)
+    : path.resolve(compileRoot, rawPath);
+  const logicalPath = logicalPathForInput(compileRoot, absolutePath, rawPath);
+  if (!fs.existsSync(absolutePath)) return { logicalPath };
+
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(absolutePath);
+  } catch {
+    return { logicalPath };
+  }
+  const isIn = isContained(realCompileRoot, realPath) && fs.statSync(realPath).isFile();
+  return isIn ? { logicalPath, realPath } : { logicalPath };
+}
+
+/**
+ * Whether the versions of a document (`captureSourceSnapshot` from its files) hold the text of this
+ * file, told by its .tex files alone: no figure is looked at.
+ */
+export function isInVersionsOf(
+  file: string,
+  document: { compileRoot: string; rootTex: string; readFile: ProjectFileReader },
+): boolean {
+  const { compileRoot, rootTex, readFile } = document;
+  const extension = path.extname(file).toLowerCase();
+  const { texPaths, bibFiles } = texInputs(compileRoot, rootTex, readFile);
+  const paths = [...texPaths, ...bibFiles];
+  if (LOCAL_SUPPORT_EXTENSIONS.has(extension)) paths.push(...walkLocalSupportFiles(compileRoot));
+  const wanted = toPosix(path.relative(compileRoot, file));
+  const realCompileRoot = fs.realpathSync(compileRoot);
+  return paths.some((rawPath) => {
+    if (isTransientInput(rawPath)) return false;
+    if (path.basename(rawPath) !== path.basename(file)) return false;
+    const { logicalPath, realPath } = locateInput(compileRoot, realCompileRoot, rawPath);
+    return logicalPath === wanted && realPath !== undefined;
+  });
 }
 
 function bufferFilesystemInput(
@@ -337,37 +448,34 @@ function bufferFilesystemInput(
   rawPath: string,
   reuseHashes: boolean,
   readFile: ProjectFileReader,
+  overlay?: (realPath: string) => Buffer | undefined,
 ): { input?: BufferedInput; external?: ExternalSnapshotInput } {
-  const absolutePath = path.isAbsolute(rawPath)
-    ? path.normalize(rawPath)
-    : path.resolve(compileRoot, rawPath);
-  const logicalPath = logicalPathForInput(compileRoot, absolutePath, rawPath);
-  if (!fs.existsSync(absolutePath)) {
-    return { external: { logicalPath, available: false } };
-  }
-
-  let realPath: string;
-  try {
-    realPath = fs.realpathSync(absolutePath);
-  } catch {
-    return { external: { logicalPath, available: false } };
-  }
-  if (!isContained(realCompileRoot, realPath) || !fs.statSync(realPath).isFile()) {
-    return { external: { logicalPath, available: false } };
-  }
-
+  const { logicalPath, realPath } = locateInput(compileRoot, realCompileRoot, rawPath);
+  if (!realPath) return { external: { logicalPath, available: false } };
+  const replaced = overlay?.(realPath);
+  if (replaced) return { input: bufferContent(logicalPath, replaced) };
   const hashed = hashInput(realPath, reuseHashes, readFile);
-  const extension = path.extname(logicalPath).toLowerCase();
   return {
     input: {
       logicalPath,
       sha256: hashed.sha256,
       bytes: hashed.bytes,
-      kind: NAVIGABLE_EXTENSIONS.has(extension) ? 'navigable' : 'binary',
+      kind: kindOfInput(logicalPath),
       load: hashed.load,
     },
   };
 }
+
+const kindOfInput = (logicalPath: string) =>
+  NAVIGABLE_EXTENSIONS.has(path.extname(logicalPath).toLowerCase()) ? 'navigable' : 'binary';
+
+const bufferContent = (logicalPath: string, data: Buffer): BufferedInput => ({
+  logicalPath,
+  sha256: sha256(data),
+  bytes: data.length,
+  kind: kindOfInput(logicalPath),
+  load: () => data,
+});
 
 function bufferGeneratedInput(input: GeneratedSourceInput, realCompileRoot: string): BufferedInput {
   const relPath = normalizeRelativePath(input.relPath);
@@ -446,12 +554,27 @@ function validateManifest(value: unknown, expectedId: string): SourceSnapshotMan
     : null;
 }
 
+/**
+ * The manifest of `snapshotId`, null when the text is not it. The ID is the hash of what the
+ * manifest lists, so one that is returned lists every file of the version.
+ */
+export function parseSnapshotManifest(
+  text: string,
+  snapshotId: string,
+): SourceSnapshotManifest | null {
+  try {
+    return validateManifest(JSON.parse(text), snapshotId);
+  } catch {
+    return null;
+  }
+}
+
 export function getSourceSnapshot(root: string, snapshotId: string): SourceSnapshotManifest | null {
   if (!/^SRC-[a-f0-9]{64}$/.test(snapshotId)) return null;
   const manifestPath = path.join(root, 'palimtex', 'snapshots', snapshotId, 'manifest.json');
   if (!fs.existsSync(manifestPath)) return null;
   try {
-    return validateManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')), snapshotId);
+    return parseSnapshotManifest(fs.readFileSync(manifestPath, 'utf8'), snapshotId);
   } catch {
     return null;
   }
@@ -502,7 +625,8 @@ export function readSnapshotSource(
   const manifest = getSourceSnapshot(root, snapshotId);
   const entry = manifest?.files.find((file) => file.relPath === normalized);
   if (!manifest || !entry) return null;
-  return readStoredFile(root, manifest, entry)?.toString('utf8') ?? null;
+  const data = readStoredFile(root, manifest, entry);
+  return data && decodePaperText(data).text;
 }
 
 /**
@@ -601,7 +725,7 @@ function prepareSnapshotInputs(
         rootTex,
       ]
     : [
-        ...fallbackInputs(compileRoot, rootTex, options.readFile ?? readFromDisk),
+        ...fallbackInputs(compileRoot, rootTex, readThrough(options), !options.withoutFigures),
         ...(options.synctexInputPaths ?? []),
       ];
 
@@ -615,6 +739,7 @@ function prepareSnapshotInputs(
       rawInput,
       options.reuseHashes === true,
       options.readFile ?? readFromDisk,
+      options.overlay,
     );
     if (input) bufferedByLogicalPath.set(input.logicalPath, input);
     if (external) externalByLogicalPath.set(external.logicalPath, external);
@@ -658,6 +783,15 @@ function prepareSnapshotInputs(
     sourceStateHash,
   };
   return { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory };
+}
+
+/** The files as a text that is not on disk has them, for finding what they include. */
+function readThrough({ readFile = readFromDisk, overlay }: CaptureSourceSnapshotOptions) {
+  if (!overlay) return readFile;
+  return (absPath: string) => {
+    const replaced = overlay(fs.realpathSync(absPath));
+    return replaced ? { data: replaced } : readFile(absPath);
+  };
 }
 
 /** Compute the current deterministic build-input inventory without writing a snapshot. */
@@ -777,11 +911,27 @@ export function captureSourceSnapshot(
   projectRoot: string,
   options: CaptureSourceSnapshotOptions = {},
 ): SourceSnapshotCapture {
-  return withEventLock(
-    path.resolve(projectRoot),
-    () => captureSourceSnapshotLocked(projectRoot, options),
-    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
-  );
+  const absRoot = path.resolve(projectRoot);
+  return withEventLock(absRoot, () => captureSourceSnapshotLocked(absRoot, options), {
+    lockName: SNAPSHOTS_LOCK,
+    timeoutMs: options.lockTimeoutMs ?? 30_000,
+  });
+}
+
+/** The small file beside a version's list of files that says it was stored again, for a day or not. */
+export function noteBeside(at: string, day?: VersionDay): { name: string; text: string } {
+  return {
+    name: day ? `day-${day.document}-${day.date}.json` : 'again.json',
+    text: `${JSON.stringify({ at, ...(day ? { savedAt: day.savedAt } : {}) })}\n`,
+  };
+}
+
+/** A version stored earlier is stored again: for a day's record, or for one written right after. */
+function noteAgain(root: string, snapshotDir: string, day: VersionDay | undefined): void {
+  const at = new Date().toISOString();
+  const { name, text } = noteBeside(at, day);
+  writeFileAtomicSync(path.join(snapshotDir, name), text);
+  noteStoredHere(root, path.basename(snapshotDir), name, at);
 }
 
 /** `captureSourceSnapshot` for a caller that already holds the snapshots lock. */
@@ -789,6 +939,8 @@ export function captureSourceSnapshotLocked(
   projectRoot: string,
   options: CaptureSourceSnapshotOptions = {},
 ): SourceSnapshotCapture {
+  // The rules for what to keep come before the first version: missing later, they were lost.
+  if (hasProjectConfig(projectRoot)) ensureProjectIdentity(projectRoot);
   const prepared = prepareSnapshotInputs(projectRoot, options);
   const { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory } = prepared;
   const { snapshotId, files, binaryFiles } = identityFromPrepared(prepared);
@@ -800,6 +952,7 @@ export function captureSourceSnapshotLocked(
     if (existing.schemaVersion === SNAPSHOT_SCHEMA_VERSION) {
       storeInputBlobs(absProjectRoot, bufferedInputs);
     }
+    noteAgain(absProjectRoot, snapshotDir, options.day);
     return { manifest: existing, snapshotDir, deduplicated: true, inventory };
   }
   if (fs.existsSync(snapshotDir)) {
@@ -813,8 +966,10 @@ export function captureSourceSnapshotLocked(
     createdAt: new Date().toISOString(),
     files,
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
+    ...(options.withoutFigures ? { withoutFigures: true } : {}),
     externalInputs,
     contentHash,
+    ...(options.day ? { day: options.day } : { awaitsRecord: true }),
   };
   storeInputBlobs(absProjectRoot, bufferedInputs);
   fs.mkdirSync(snapshotsRoot, { recursive: true });
@@ -835,11 +990,13 @@ export function captureSourceSnapshotLocked(
       const concurrent = getSourceSnapshot(absProjectRoot, snapshotId);
       if (!concurrent) throw error;
       fs.rmSync(tempDir, { recursive: true, force: true });
+      noteAgain(absProjectRoot, snapshotDir, options.day);
       return { manifest: concurrent, snapshotDir, deduplicated: true, inventory };
     }
   } catch (error) {
     if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
     throw error;
   }
+  noteStoredHere(absProjectRoot, snapshotId, 'manifest.json', manifest.createdAt);
   return { manifest, snapshotDir, deduplicated: false, inventory };
 }

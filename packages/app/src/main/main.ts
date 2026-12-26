@@ -27,9 +27,10 @@ import {
   type MessageBoxParams,
   type TexDownload,
 } from '../shared/protocol.js';
+import { SIDE_TABS_SETTING } from '../shared/side-tabs.js';
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
-import { createPaper, historyModeSetting } from './new-paper.js';
+import { createPaper, historyModeSetting, savedSetting } from './new-paper.js';
 import { OpenWith } from './open-with.js';
 import {
   WebviewContentRegistry,
@@ -145,6 +146,7 @@ function openWindow(folder: string | undefined, newPaper = false): ProjectWindow
       bounds: store.bounds,
       onBoundsChanged: (bounds) => store.setBounds(bounds),
       onCloseAnswer: (answer) => quitting.answered(win, answer),
+      onFinishing: (work) => quitting.finishes(work),
       log,
     },
     newPaper,
@@ -182,6 +184,9 @@ function newPaper(): void {
   home.window.webContents.send(IpcChannels.menuCommand, 'palimtex.app.newPaper');
 }
 
+/** The person's settings, also written by hand. */
+const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json');
+
 function newPapersIn(): string {
   return store.newPapersIn ?? app.getPath('documents');
 }
@@ -206,7 +211,7 @@ function makePaper(from: ProjectWindow | undefined, title: string): string | und
     const folder = createPaper({
       parent: newPapersIn(),
       title,
-      historyMode: historyModeSetting(path.join(app.getPath('userData'), 'settings.json')),
+      historyMode: historyModeSetting(settingsFile()),
     });
     openFolderFrom(from, folder, true);
     return undefined;
@@ -325,6 +330,7 @@ function registerIpc(): void {
     recent: store.recent,
     home: app.getPath('home'),
     newPapersIn: newPapersIn(),
+    sideTabs: savedSetting(settingsFile(), SIDE_TABS_SETTING),
   }));
   ipcMain.handle(IpcChannels.texNotice, (): TexDownload | undefined => {
     if (!texToInstall || texNoticeGiven) return undefined;
@@ -397,6 +403,10 @@ function registerIpc(): void {
   ipcMain.handle(IpcChannels.setDocumentEdited, (event, edited: boolean) =>
     sender(event)?.window.setDocumentEdited(edited),
   );
+  ipcMain.on(IpcChannels.closeWaits, (event) => {
+    sender(event)?.closeWaits();
+    event.returnValue = true;
+  });
   ipcMain.handle(IpcChannels.closeNotSaved, (event) => {
     const win = sender(event);
     if (win) quitting.notSaved(win);
@@ -408,7 +418,7 @@ function registerIpc(): void {
       message: p.message,
       detail: p.detail,
       buttons: p.buttons,
-      defaultId: 0,
+      defaultId: p.defaultId ?? 0,
       cancelId: p.cancelId,
       noLink: true,
     } as const;
@@ -438,6 +448,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', () => quitting.begin());
+  app.on('will-quit', (event) => {
+    if (!quitting.mayEnd()) event.preventDefault();
+  });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();

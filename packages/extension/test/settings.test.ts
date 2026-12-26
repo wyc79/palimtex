@@ -57,11 +57,18 @@ const ui = vi.hoisted(() => ({
   /** Each command's arguments (a file or folder as its path). */
   executedArgs: [] as unknown[][],
   /** The desktop app, when the page runs in it: its answer to whether TeX is missing. */
-  app: undefined as { tex?: { name: string; url: string } } | undefined,
+  app: undefined as
+    | {
+        tex?: { name: string; url: string };
+        sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
+      }
+    | undefined,
   /** Pages opened in the browser. */
   opened: [] as string[],
   /** Told when a setting is changed in VS Code itself. */
-  configChanged: [] as Array<(event: { affectsConfiguration: () => boolean }) => void>,
+  configChanged: [] as Array<
+    (event: { affectsConfiguration: (section: string) => boolean }) => void
+  >,
   /** Lines in the PalimTeX output. */
   output: [] as string[],
 }));
@@ -132,6 +139,8 @@ vi.mock('@palimtex/core', async (importOriginal) => {
 });
 
 vi.mock('vscode', () => {
+  /** Send to Agent goes to the desktop app's own agent there, unless the person says otherwise. */
+  const appDefault = (key: string) => (ui.app && key === 'agentLaunch' ? 'app' : undefined);
   const uri = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
   return {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
@@ -154,8 +163,11 @@ vi.mock('vscode', () => {
     workspace: {
       getConfiguration: () => ({
         get: <T>(key: string, fallback?: T) =>
-          (ui.config.has(key) ? ui.config.get(key) : fallback) as T,
-        inspect: (key: string) => (ui.config.has(key) ? { globalValue: ui.config.get(key) } : {}),
+          (ui.config.has(key) ? ui.config.get(key) : (appDefault(key) ?? fallback)) as T,
+        inspect: (key: string) => ({
+          ...(ui.config.has(key) ? { globalValue: ui.config.get(key) } : {}),
+          ...(appDefault(key) ? { defaultValue: appDefault(key) } : {}),
+        }),
         update: async (key: string, value: unknown, target: unknown) => {
           ui.updates.push({ key, value, target });
           if (value === undefined) ui.config.delete(key);
@@ -243,9 +255,15 @@ vi.mock('vscode', () => {
     commands: {
       executeCommand: async (command: string, ...args: unknown[]) => {
         // The desktop app's command; VS Code has none, and says so as it does.
-        if (command === 'palimtex.app.texMissing') {
+        if (command.startsWith('palimtex.app.')) {
           if (!ui.app) throw new Error(`command '${command}' not found`);
-          return ui.app.tex;
+          if (command === 'palimtex.app.texMissing') return ui.app.tex;
+          if (command === 'palimtex.app.setSideTabs') {
+            const chosen = args[0] as Array<{ id: string; on: boolean }>;
+            ui.app.sideTabs = chosen.map((tab) => ({ ...tab, label: tab.id.toUpperCase() }));
+            return undefined;
+          }
+          return ui.app.sideTabs;
         }
         ui.executed.push(command);
         ui.executedArgs.push(args.map((arg) => (arg as { fsPath?: string })?.fsPath ?? arg));
@@ -259,6 +277,7 @@ import {
   recountSettingsPanel,
   refreshSettingsPanel,
 } from '../src/settings/panel.js';
+import { describeKept } from '../src/archive-settings.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -520,6 +539,204 @@ describe('PalimTeX Settings page', () => {
     expect(state().archive.removableOther).toBe('');
   });
 
+  it('a stored version that cannot be read is kept, and the count and Clean Up Now say so', async () => {
+    const dir = project();
+    const supplement = path.join(dir, 'src', 'supplement.tex');
+    recordDailyTextVersions(dir, { rootTex: SUPP, now: new Date(2026, 10, 20, 9) });
+    const [kept] = listDailyTextVersions(dir, SUPP);
+    fs.appendFileSync(supplement, '\n% later\n');
+    publishCopy(dir);
+    publishCopy(dir);
+    const manifest = path.join(dir, 'palimtex', 'snapshots', kept!.snapshotId, 'manifest.json');
+    fs.chmodSync(manifest, 0o000);
+
+    const { state, send, count } = await open(dir);
+    await count();
+    const said =
+      'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
+    expect(state().archive).toMatchObject({ removableBuilds: 1, keptFor: said });
+    // The page names no file; the log does.
+    const logged = `Cleanup could not check palimtex/snapshots/${kept!.snapshotId}/manifest.json: no permission`;
+    expect(ui.output.filter((line) => line === logged)).toHaveLength(1);
+
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 1 PDF \(\d+ KB\)\. Could not check/);
+    expect(state().notice).toContain(`${said} The PalimTeX log names the files.`);
+    // Nothing left that can go: said too, not only "Nothing to remove."
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said} The PalimTeX log names the files.`);
+
+    fs.chmodSync(manifest, 0o644);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe('Nothing to remove.');
+    expect(state().archive).not.toHaveProperty('keptFor');
+    expect(getSourceSnapshot(dir, kept!.snapshotId)).not.toBeNull();
+  });
+
+  it('with the rules for what to keep lost, Clean Up Now asks for them before anything else', async () => {
+    const dir = project();
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 12; i += 1) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${i}\n`);
+      publishCopy(dir);
+    }
+    const config = path.join(dir, 'palimtex', 'config.json');
+    const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(config, JSON.stringify({ ...settings, retention: undefined }));
+    // VS Code's own setting is copied into the project before every render and cleanup.
+    ui.config.set('pdfArchiveCleanup', 'automatic');
+    const kept = () => planPdfArchiveCleanup(dir).builds.length;
+
+    const { state, send, count } = await open(dir);
+    expect(state().archive).toMatchObject({ recentBuilds: 10, rulesInDoubt: 'lost' });
+    await count();
+    expect(state().archive).toMatchObject({
+      removableBuilds: 0,
+      keptFor: expect.stringMatching(
+        /^Could not check the rules for what to keep \(they were lost/,
+      ),
+    });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['The rules for what to keep were lost. Use the usual ones?']);
+    expect(state().archive).toMatchObject({ rulesInDoubt: 'lost' });
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+
+    ui.warningAnswers.push('Use These Rules', undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings.at(-1)).toMatch(/^Remove 2 PDFs from the archive/);
+    expect(kept()).toBe(12);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('rules found lower than the ones last set here are asked for too', async () => {
+    const dir = project();
+    const config = path.join(dir, 'palimtex', 'config.json');
+    updatePdfArchiveSettings(dir, { recentBuilds: 2 });
+    const older = fs.readFileSync(config);
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (let i = 0; i < 4; i += 1) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${i}\n`);
+      publishCopy(dir);
+    }
+    fs.writeFileSync(config, older);
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ recentBuilds: 2, rulesInDoubt: 'lower' });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual([
+      'The rules for what to keep now keep less than the ones last set here. Use them?',
+    ]);
+    expect(planPdfArchiveCleanup(dir).eligibleBuilds).toEqual([]);
+    ui.warningAnswers.push('Use These Rules', 'Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 2 PDFs/);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('Clean Up Now of a paper made earlier says that old text versions go from the next time on', async () => {
+    const dir = project();
+    for (const hour of [9, 12]) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${hour}\n`);
+      recordDailyTextVersions(dir, { rootTex: MAIN, now: new Date(2026, 10, 20, hour) });
+    }
+    // Made by a version that kept no notes.
+    for (const file of ['cleanup-memory.json', 'open-pdfs.json']) {
+      fs.rmSync(path.join(dir, 'palimtex', 'state', file));
+    }
+    const { state, send, count } = await open(dir);
+    const said =
+      'Old text versions are cleaned up from the next time on: this first time PalimTeX only noted which there are.';
+    await count();
+    expect(state().archive).toMatchObject({ removableOther: '', keptFor: said });
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said}`);
+    // And so it does.
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['Remove 1 unused stored version?']);
+    expect(state().notice).toBe('Removed 1 unused stored version.');
+  });
+
+  it('a stored version that nothing uses yet, and what another copy of the history keeps, are said', async () => {
+    const dir = project();
+    publishCopy(dir);
+    // As when a co-author's version has arrived before what says it is in use.
+    fs.appendFileSync(path.join(dir, MAIN), '\n% On its way.\n');
+    captureSourceSnapshot(dir, { rootTex: MAIN });
+    const { state, send, count } = await open(dir);
+    const said =
+      "1 stored version that nothing here uses yet waits up to 30 days, in case a co-author's part of the history is still on its way.";
+    await count();
+    expect(state().archive).toMatchObject({ removableOther: '', keptFor: said });
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said}`);
+
+    const plan = { otherHistory: { pdfs: 3, versions: 2 }, waitingVersions: 2 };
+    expect(describeKept({ ...planPdfArchiveCleanup(dir), ...plan })).toBe(
+      "3 PDFs and 2 stored versions are kept for another copy of the history: another git branch, or the other side of a merge. 2 stored versions that nothing here uses yet wait up to 30 days, in case a co-author's part of the history is still on its way.",
+    );
+  });
+
+  it('what cannot be opened is said in plain words, counting and by Clean Up Now, its path in the log', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send, count } = await open(dir);
+    const versions = path.join(dir, 'palimtex', 'snapshots');
+    fs.chmodSync(versions, 0o000);
+    try {
+      await count();
+      expect(state().archive.countError).toBe('a folder of what is stored (no permission)');
+      expect(ui.output.join('\n')).toContain(versions);
+      ui.output.length = 0;
+      await send({ type: 'settings.cleanUpNow' });
+      expect(state().error).toBe(
+        'Could not check a folder of what is stored (no permission), so everything that may still be needed was kept. The PalimTeX log names the files.',
+      );
+      expect(ui.output).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^Cleanup stopped: EACCES: .*palimtex\/snapshots/),
+          expect.stringMatching(/^Cleanup could not check palimtex\/snapshots.*: no permission$/),
+        ]),
+      );
+    } finally {
+      fs.chmodSync(versions, 0o755);
+    }
+    await count();
+    expect(state().archive).not.toHaveProperty('countError');
+    expect(state().error).toBeUndefined();
+  });
+
+  it('a cleanup that another process keeps waiting says so without the name of the lock', async () => {
+    const dir = project();
+    publishCopy(dir);
+    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    publishCopy(dir);
+    const { state, send } = await open(dir);
+    const lock = path.join(dir, 'palimtex', 'state', 'events.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    fs.rmSync(lock);
+    expect(state().error).toBe('Old versions were not cleaned up this time.');
+    expect(ui.output.join('\n')).toContain('events.lock');
+  });
+
+  it('a rule the person sets on the page is the project’s again', async () => {
+    const dir = project();
+    publishCopy(dir);
+    fs.writeFileSync(path.join(dir, 'palimtex', 'config.json'), '{}');
+    fs.rmSync(path.join(dir, 'palimtex', 'config.json'));
+    initProject(dir, { rootTex: MAIN });
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ rulesInDoubt: 'lost' });
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 50 });
+    expect(state().archive).toMatchObject({ recentBuilds: 50 });
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
   it('your own settings go to VS Code settings for you, not into the project', async () => {
     const dir = project();
     const { state, send } = await open(dir);
@@ -538,6 +755,87 @@ describe('PalimTeX Settings page', () => {
     );
     await send({ type: 'settings.openVsCodeSettings' });
     expect(ui.executed).toEqual(['workbench.action.openSettings']);
+  });
+
+  it('KF-D128 v6: in the app, the Agent section says where Send to Agent goes, the command and whether each send is a new session; each is saved for the person', async () => {
+    ui.app = {};
+    const { state, send } = await open(project());
+    const choices = [
+      { id: 'app', name: 'PalimTeX’s agent' },
+      { id: 'terminal', name: 'An agent in the Terminal' },
+    ];
+    expect(state().agent).toEqual({ launch: 'app', choices, command: 'claude', newSession: false });
+    await send({ type: 'settings.personal', key: 'agentLaunch', value: 'terminal' });
+    await send({ type: 'settings.personal', key: 'agentCommand', value: 'codex --full-auto' });
+    await send({ type: 'settings.personal', key: 'app.agentRounds', value: 'new' });
+    expect(ui.updates).toEqual([
+      { key: 'agentLaunch', value: 'terminal', target: 1 },
+      { key: 'agentCommand', value: 'codex --full-auto', target: 1 },
+      { key: 'app.agentRounds', value: 'new', target: 1 },
+    ]);
+    expect(state().agent).toEqual({
+      launch: 'terminal',
+      choices,
+      command: 'codex --full-auto',
+      newSession: true,
+    });
+  });
+
+  it('KF-D134 v8: in the app, Folder for new notes is kept with the paper; a place outside it is refused; VS Code, which makes no notes, does not ask', async () => {
+    const dir = project();
+    const vsCode = await open(dir);
+    expect(vsCode.state().notesFolder).toBeUndefined();
+    vsCode.panel.close();
+    ui.app = {};
+    const { state, send } = await open(dir);
+    expect(state().notesFolder).toBe('');
+    await send({ type: 'settings.notesFolder', folder: ' writing/ideas/ ' });
+    expect(state().notesFolder).toBe('writing/ideas');
+    expect(readProjectConfig(dir)?.notesDir).toBe('writing/ideas');
+    await send({ type: 'settings.notesFolder', folder: '../elsewhere' });
+    expect(state().error).toBe('Choose a folder inside the paper for new notes, such as notes.');
+    expect(state().notesFolder).toBe('writing/ideas');
+    await send({ type: 'settings.notesFolder', folder: '' });
+    expect(state().notesFolder).toBe('');
+  });
+
+  it('KF-D128 v7: in VS Code the section has Claude Code’s chats and not the app’s agent; an unknown place is refused', async () => {
+    const { state, send } = await open(project());
+    expect(state().agent.launch).toBe('claudeCode');
+    expect(state().agent.choices.map(({ id }) => id)).toEqual([
+      'claudeCode',
+      'terminal',
+      'clipboard',
+      'none',
+    ]);
+    // Claude Code opens a new chat each time: there is no session to go on with.
+    expect(state().agent.newSession).toBeUndefined();
+    await send({ type: 'settings.personal', key: 'agentLaunch', value: 'elsewhere' });
+    expect(state().error).toContain('agentLaunch must be one of');
+    expect(ui.updates).toEqual([]);
+  });
+
+  it('KF-D128 v8: opened from the Agent tab, the page goes to its Agent section, also when it is open already', async () => {
+    const dir = project();
+    const deps = {
+      extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
+      resolveAuthor: () => ({ kind: 'human' as const, name: 'reviewer' }),
+      authorFallback: () => 'os-user',
+    };
+    const goes = () =>
+      ui.panels.at(-1)!.posted.flatMap((msg, at) => (msg.type === 'settings.goTo' ? [at] : []));
+    openSettingsPanel(dir, deps, 'agent');
+    expect(goes()).toEqual([]);
+    await ui.panels.at(-1)!.send({ type: 'settings.ready' });
+    // Once the page has something to go to.
+    expect(goes()).toHaveLength(1);
+    expect(goes()[0]).toBeGreaterThan(
+      ui.panels.at(-1)!.posted.findIndex((msg) => msg.type === 'settings.state'),
+    );
+    openSettingsPanel(dir, deps);
+    expect(goes()).toHaveLength(1);
+    openSettingsPanel(dir, deps, 'agent');
+    expect(goes()).toHaveLength(2);
   });
 });
 
@@ -713,6 +1011,42 @@ describe('KF-D119 "TeX is missing" on the Settings page', () => {
     expect(state().tex).toBeUndefined();
     expect(state().error).toBeUndefined();
     expect(ui.executed).not.toContain('palimtex.app.texMissing');
+  });
+});
+
+describe('the Layout section: the tabs of the desktop app’s right side (0.2, Choosing the tabs)', () => {
+  const tabs = [
+    { id: 'review', label: 'Review', on: true, always: true as const },
+    { id: 'threads', label: 'Threads', on: false },
+  ];
+
+  it('lists the app’s tabs, saves the whole list as edited, and follows a change made elsewhere', async () => {
+    ui.app = { sideTabs: tabs };
+    const { state, send } = await open(project());
+    await vi.waitFor(() => expect(state().sideTabs).toEqual(tabs));
+    const next = [
+      { id: 'threads', on: true },
+      { id: 'review', on: true },
+    ];
+    await send({ type: 'settings.sideTabs', tabs: next });
+    expect(state().sideTabs).toEqual([
+      { id: 'threads', on: true, label: 'THREADS' },
+      { id: 'review', on: true, label: 'REVIEW' },
+    ]);
+    // It is the app that keeps them, not a setting of the extension's.
+    expect(ui.updates).toEqual([]);
+    // A right click on the tabs changed them.
+    ui.app.sideTabs = tabs;
+    const affectsConfiguration = (section: string) => 'palimtex.app.sideTabs'.startsWith(section);
+    for (const changed of ui.configChanged) changed({ affectsConfiguration });
+    await vi.waitFor(() => expect(state().sideTabs).toEqual(tabs));
+  });
+
+  it('VS Code has no such section', async () => {
+    const { state } = await open(project());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().sideTabs).toBeUndefined();
+    expect(state().error).toBeUndefined();
   });
 });
 

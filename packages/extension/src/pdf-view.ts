@@ -73,6 +73,7 @@ import {
   listCheckpoints,
   type CheckpointSummary,
   computeProposalFingerprint,
+  decodePaperText,
   readFileWatched,
   FileNotReadYet,
   runSynctexEditAsync,
@@ -117,7 +118,8 @@ import {
   saveFilesOfSuggestions,
   startDictation,
 } from './review-prompts.js';
-import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
+import { cleanUpArchiveNow, syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { decidedTogether } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -446,9 +448,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     projectRoot: '',
     places: [],
   };
-  readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
+  readonly buildManager = new ShadowBuildManager(async (projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
-    return renderPdfAsync(projectRoot, opts);
+    const result = await renderPdfAsync(projectRoot, opts);
+    tellAfterRender(projectRoot, result);
+    return result;
   });
 
   private readonly commentDrafts: CommentDraftStore;
@@ -621,7 +625,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** A source file's text for a pin, read without blocking (none when it does not download). */
   private async sourceText(projectRoot: string, relPath: string): Promise<string | undefined> {
-    return (await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath)))?.toString('utf8');
+    const bytes = await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath));
+    return bytes && decodePaperText(bytes).text;
   }
 
   private async bytesOf(projectRoot: string, file: string): Promise<Buffer | undefined> {
@@ -699,7 +704,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const revisions = activeProposalRevisions(state);
     const texts = new Map<string, string | undefined>();
     for (const relPath of new Set(revisions.flatMap((r) => r.sourceOps.map((op) => op.relPath)))) {
-      texts.set(relPath, await this.sourceText(entry.projectRoot, relPath));
+      // The build leaves the suggestions on a file that is not UTF-8 out: nothing to mark (T28).
+      const file = path.resolve(entry.projectRoot, relPath);
+      const bytes = await this.bytesOf(entry.projectRoot, file);
+      const read = bytes && decodePaperText(bytes);
+      texts.set(relPath, read?.exact ? read.text : undefined);
     }
     return proposedChanges(entry.projectRoot, entry.compileRoot, revisions, (relPath) =>
       texts.get(relPath),
@@ -1921,23 +1930,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.openBuildLog':
             await this.openBuildLog(entry);
             break;
-          case 'pdf.reviewSuggestion':
-            // A mark's Accept and Reject: the sidebar's own actions, this suggestion only.
+          case 'pdf.reviewSuggestion': {
+            // A mark's Accept and Reject: the sidebar's own actions, for this suggestion and those
+            // decided together with it (KF D126).
+            const ids = decidedTogether(readCurrentState(entry.projectRoot)).get(
+              msg.revisionId,
+            ) ?? [msg.revisionId];
             if (msg.action === 'accept') {
-              await acceptRevisionsFromView(entry.projectRoot, actor, [msg.revisionId], {
+              await acceptRevisionsFromView(entry.projectRoot, actor, ids, {
                 reason: 'Accepted on its mark in PDF View',
               });
               await this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
             } else {
-              rejectRevision(
-                entry.projectRoot,
-                actor,
-                msg.revisionId,
-                'Rejected on its mark in PDF View',
-              );
+              for (const id of ids) {
+                rejectRevision(entry.projectRoot, actor, id, 'Rejected on its mark in PDF View');
+              }
               await this.callbacks.onStateMutated(entry.projectRoot);
             }
             break;
+          }
           case 'pdf.openBuild':
             // History needs an initialized store; never create one implicitly (Q7).
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
@@ -2358,6 +2369,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? ` ${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} already in the file and not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`
         : '';
     if (result.render) {
+      tellAfterRender(root, result.render);
       this.buildManager.setLatestResult(result.render, root);
       this.ensureResourceRoots(entry, result.render.pdfPath);
       entry.selection?.openLatest('canonical');
@@ -2625,20 +2637,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    */
   async revealInFront(
     projectRoot: string,
-    card: { commentId: string } | { revisionId: string },
+    card: { commentId: string } | { revisionId: string; from?: number },
   ): Promise<boolean> {
     const entry = this.panelInFront(projectRoot);
     if (!entry) return false;
     const { overlays } = await this.pinsAndModes(entry, undefined, { recordOlderComments: false });
-    const pin = overlays
-      .filter((candidate) => !candidate.unmarked)
-      .find(
-        'revisionId' in card
-          ? (candidate) => candidate.id === card.revisionId && candidate.kind === 'revision'
-          : (candidate) => candidate.id === card.commentId && candidate.kind !== 'revision',
-      );
+    const pins = overlays.filter((candidate) => {
+      if (candidate.unmarked) return false;
+      return 'revisionId' in card
+        ? candidate.id === card.revisionId && candidate.kind === 'revision'
+        : candidate.id === card.commentId && candidate.kind !== 'revision';
+    });
+    // Of a suggestion with several changes, the one asked for.
+    const pin = pins.find((one) => 'from' in card && one.from === card.from) ?? pins[0];
     if (!pin) return false;
-    this.postReveal(entry, { page: pin.page, rects: pin.rects, ...card });
+    const { page, rects, id } = pin;
+    this.postReveal(entry, {
+      page,
+      rects,
+      ...('revisionId' in card ? { revisionId: id } : { commentId: id }),
+    });
     return true;
   }
 
@@ -2792,7 +2810,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    */
   private noteAgentChanges(projectRoot: string, events: readonly PalimtexEvent[]): void {
     const proposed = events.filter(
-      (event) => event.type === 'revision.proposed' && event.actor.kind === 'agent',
+      // One that came with a merged PalimTeX folder is not news.
+      (event) =>
+        event.type === 'revision.proposed' && event.actor.kind === 'agent' && !event.origin,
     );
     if (proposed.length === 0 || this.showAgentChangesSetting() === 'off') return;
     const waiting = this.agentChanges.get(projectRoot) ?? { ids: new Set(), agents: new Set() };

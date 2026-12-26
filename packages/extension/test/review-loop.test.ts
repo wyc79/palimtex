@@ -24,6 +24,8 @@ import {
 } from '@palimtex/core';
 import { activate } from '../src/extension.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
+import type { LitPlace } from '@palimtex/webview-doc';
+import { clashWords, openTodos, reviewList } from '../src/sidebar/calm-list.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 import type {
   SidebarCommentItem,
@@ -230,6 +232,153 @@ describe('PalimTeX: Review Threads', () => {
   });
 });
 
+describe('the To-dos page (the desktop app’s To-dos tab)', () => {
+  const todo = (dir: string, quote: string, body: string) => {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const from = text.indexOf(quote);
+    const anchor = { relPath: FINDINGS, from, to: from + quote.length };
+    return createComment(dir, PERSON, { body, annotationKind: 'todo', anchor }).commentId;
+  };
+  const lit: LitPlace[][] = [];
+  beforeEach(() => void lit.splice(0));
+  /** The app's sidebar (it lists by the paper's sections), and its To-dos page once opened. */
+  async function inTheApp(dir: string) {
+    const sidebar = openSidebar(dir, PERSON, {
+      onLit: (_root, places) => void lit.push([...places]),
+    });
+    await sidebar.send({ type: 'sidebar.ready', sections: true });
+    const page = () => vscodeState.panels.at(-1)!;
+    const posted = () => page().posted as unknown as SidebarHostToWebviewMessage[];
+    return {
+      sidebar,
+      page,
+      posted,
+      send: (msg: SidebarWebviewToHostMessage) => page().send(msg as never),
+      list: () =>
+        openTodos(
+          (
+            posted()
+              .filter((msg) => msg.type === 'sidebar.snapshot')
+              .at(-1) as { snapshot: SidebarSnapshot }
+          ).snapshot,
+        ).map((item) => item.comment.body),
+    };
+  }
+
+  it('lists the open to-dos in the paper’s order, adds one typed there and marks one done', async () => {
+    const dir = project();
+    todo(dir, 'Error rates by shift', 'Name the shifts.');
+    const early = todo(dir, 'shortened the slowest station', 'Check by how much.');
+    comment(dir, FINDINGS, 'second layout', 'Which one?');
+    const { sidebar, page, posted, send, list } = await inTheApp(dir);
+    await sidebar.provider.openTodosPage(dir);
+    expect((page().panel as { webview: { html: string } }).webview.html).toContain(
+      'data-mode="todos"',
+    );
+    await send({ type: 'sidebar.ready', sections: true });
+    expect(list()).toEqual(['Check by how much.', 'Name the shifts.']);
+
+    await send({ type: 'todo.add', body: 'Ask for the raw timings.', requestId: 'ui-1' });
+    const added = [...readCurrentState(dir).comments.values()].at(-1)!;
+    expect(added).toMatchObject({
+      body: 'Ask for the raw timings.',
+      annotationKind: 'todo',
+      author: PERSON,
+      anchor: { current: { relPath: MAIN, status: 'valid' } },
+    });
+    expect(added.anchor.current.from).toBeUndefined();
+    // On no words, so no card says how well it is anchored to them.
+    const card = cardOf(snap(dir), added.commentId);
+    expect([card.origin, card.anchorLabel]).toEqual([`Main · ${MAIN}`, undefined]);
+    expect(cardOf(snap(dir), early).anchorLabel).toBe('Anchored');
+    expect(posted()).toContainEqual({ type: 'sidebar.done', requestId: 'ui-1' });
+    // The same click again adds nothing.
+    await send({ type: 'todo.add', body: 'Ask for the raw timings.', requestId: 'ui-1' });
+    await send({ type: 'comment.resolve', commentId: early });
+    await send({ type: 'sidebar.refresh' });
+    expect(list()).toEqual(['Ask for the raw timings.', 'Name the shifts.']);
+    expect(readCurrentState(dir).comments.get(early)!.status).toBe('resolved');
+
+    // Nothing typed is no to-do, and the page is told why.
+    await send({ type: 'todo.add', body: '  ', requestId: 'ui-2' });
+    expect(posted().filter((msg) => msg.type === 'sidebar.error')).toHaveLength(1);
+    expect(readCurrentState(dir).comments.size).toBe(4);
+  });
+
+  it('a comment and a to-do on the same words: said on the to-do’s card, not over Review', () => {
+    const dir = project();
+    const quote = 'shortened the slowest station';
+    const id = todo(dir, quote, 'Check by how much.');
+    comment(dir, FINDINGS, quote, 'Which station?');
+    const s = snap(dir);
+    expect(s.conflicts.map((conflict) => conflict.kind)).toEqual(['contradictory_comments']);
+    expect(reviewList(s).conflicts).toEqual([]);
+    expect(clashWords(cardOf(s, id), s)).toBe(
+      'Another comment is on these words too: “Which station?”',
+    );
+  });
+
+  it('a to-do’s mark clicked in the paper shows its card there, without taking the focus', async () => {
+    const dir = project();
+    const id = todo(dir, 'Error rates by shift', 'Name the shifts.');
+    const plain = comment(dir, FINDINGS, 'second layout', 'Which one?');
+    const { sidebar, page, posted, send } = await inTheApp(dir);
+    await sidebar.provider.revealCard(dir, { kind: 'comment', id });
+    expect(sidebar.shows()).toBe(0);
+    expect(page().shownWith).toEqual({
+      viewColumn: vscode.ViewColumn.Active,
+      preserveFocus: true,
+    });
+    const revealed = () => posted().filter((msg) => msg.type === 'sidebar.reveal');
+    // The page is told once it listens.
+    expect(revealed()).toEqual([]);
+    await send({ type: 'sidebar.ready', sections: true });
+    expect(revealed()).toEqual([{ type: 'sidebar.reveal', kind: 'comment', id }]);
+    await sidebar.provider.revealCard(dir, { kind: 'comment', id, edit: true });
+    expect(page().reveals).toEqual([{ viewColumn: undefined, preserveFocus: true }]);
+    expect(revealed().at(-1)).toEqual({ type: 'sidebar.reveal', kind: 'comment', id, edit: true });
+
+    // A comment, and a to-do the agent has answered, are in Review.
+    await sidebar.provider.revealCard(dir, { kind: 'comment', id: plain });
+    replyComment(dir, AGENT, id, 'Day and night, in Table 1.');
+    await sidebar.provider.revealCard(dir, { kind: 'comment', id });
+    expect(sidebar.shows()).toBe(2);
+    expect(revealed()).toHaveLength(2);
+  });
+
+  it('what is lit is what was last opened, in Review or here, and Review’s again once folded here', async () => {
+    const dir = project();
+    const id = todo(dir, 'Error rates by shift', 'Name the shifts.');
+    const { sidebar, send } = await inTheApp(dir);
+    await sidebar.provider.openTodosPage(dir);
+    const inReview: LitPlace = { kind: 'comment', id: 'C009', relPath: FINDINGS, from: 1, to: 4 };
+    const here: LitPlace = { kind: 'comment', id, relPath: FINDINGS, from: 6, to: 9 };
+    await sidebar.send({ type: 'review.lit', projectRoot: dir, places: [inReview] });
+    await send({ type: 'review.lit', projectRoot: dir, places: [here] });
+    expect(lit.at(-1)).toEqual([here]);
+    await send({ type: 'review.lit', projectRoot: dir, places: [] });
+    expect(lit.at(-1)).toEqual([inReview]);
+    await sidebar.send({ type: 'review.lit', projectRoot: dir, places: [] });
+    expect(lit.at(-1)).toEqual([]);
+  });
+
+  it('VS Code keeps to-dos in the sidebar: a mark reveals its card there, and the page is no command of its', async () => {
+    const dir = project();
+    const id = todo(dir, 'Error rates by shift', 'Name the shifts.');
+    const sidebar = openSidebar(dir, PERSON);
+    await sidebar.send({ type: 'sidebar.ready' });
+    await sidebar.provider.revealCard(dir, { kind: 'comment', id });
+    expect(sidebar.shows()).toBe(1);
+    expect(vscodeState.panels).toHaveLength(0);
+    const manifest = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { contributes: { commands: Array<{ command: string }> } };
+    const commands = manifest.contributes.commands.map((c) => c.command);
+    expect(commands).toContain('palimtex.showTodos');
+    expect(commands).not.toContain('palimtex.openTodos');
+  });
+});
+
 describe('PalimTeX: Send to Agent… (the palette and the views’ title bars)', () => {
   function activated(dir: string) {
     vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
@@ -277,7 +426,11 @@ describe('PalimTeX: Send to Agent… (the palette and the views’ title bars)',
     } as unknown as vscode.WebviewView);
     await handler!({ type: 'sidebar.ready' });
     expect(posted.filter((msg) => msg.type === 'sidebar.sendPanel')).toEqual([
-      { type: 'sidebar.sendPanel', frontDocument: SUPP },
+      {
+        type: 'sidebar.sendPanel',
+        frontDocument: SUPP,
+        destinations: [{ id: 'terminal', name: 'An agent in the Terminal (claude)' }],
+      },
     ]);
     const s = posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1) as {
       snapshot: SidebarSnapshot;

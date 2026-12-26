@@ -238,6 +238,8 @@ export interface CalmCommentParts {
   edit?: HTMLElement;
   /** A reply being written. */
   reply?: HTMLElement;
+  /** Other comments on its words, where they are not listed with it (the To-dos page). */
+  clash?: string;
   /** Choosing one of the passages its words match. */
   candidates?: HTMLElement;
   /** An agent's suggestion to make it a to-do, or the to-do types to choose from. */
@@ -276,6 +278,7 @@ export function drawCalmComment(
   const notice = calmNotice(c, parts.answering);
   const noticed = notice && el('div', `ptx-sb-notice${notice.warn ? ' warn' : ''}`, notice.text);
   if (noticed && notice.warn) card.append(noticed);
+  if (parts.clash) card.append(el('div', 'ptx-sb-notice warn', parts.clash));
   if (open && parts.candidates) card.append(parts.candidates);
   const who = messageTitle(nameFor(c.author, byAgent, parts.me), open ? parts.sentAt : undefined);
   const title = headLine(
@@ -325,6 +328,8 @@ export interface CalmRevisionParts {
   edit?: HTMLElement;
   /** What to do next being written, in place of its buttons (KF D86). */
   instruct?: HTMLElement;
+  /** The other places changed with it (KF D126). */
+  also?: HTMLElement;
   /** Where the project's files are loaded from; without it new pictures are only named. */
   projectUri?: string;
 }
@@ -352,6 +357,10 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
     return row;
   });
 }
+
+/** On the card of a table or a text that waits as a whole file (T28). */
+export const WHOLE_FILE =
+  'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
 
 /** Fills a suggestion's card, pending or settled: its change in the paper's words, then why. */
 export function drawCalmRevision(
@@ -401,6 +410,7 @@ export function drawCalmRevision(
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
+    if (file.whole) line('ptx-sb-notice', WHOLE_FILE);
   }
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
   if (corrected) {
@@ -419,6 +429,7 @@ export function drawCalmRevision(
   if (check?.state === 'right') {
     line('ptx-sb-why ptx-sb-checked', `Checked by the agent: ${check.note ?? 'right as it is.'}`);
   }
+  if (parts.also) card.append(parts.also);
   if (parts.open) {
     if (rev.citedHistoryIds.length > 0) {
       line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);

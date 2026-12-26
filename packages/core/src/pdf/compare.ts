@@ -43,18 +43,19 @@ function extractPages(
       env: buildTexProcessEnv(),
       ...(signal ? { signal } : {}),
     });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
-    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+    // Decoded whole: a chunk can end in the middle of a letter.
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
     child.on('error', (error: NodeJS.ErrnoException) =>
       resolve({ error: error.message, ...(error.code === 'ENOENT' ? { missing: true } : {}) }),
     );
     child.on('close', (code) =>
       resolve(
         code === 0
-          ? { pages: stdout.split('\f') }
-          : { error: stderr.trim() || `exit ${code ?? 'unknown'}` },
+          ? { pages: Buffer.concat(stdout).toString('utf8').split('\f') }
+          : { error: Buffer.concat(stderr).toString('utf8').trim() || `exit ${code ?? 'unknown'}` },
       ),
     );
   });

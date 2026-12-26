@@ -659,6 +659,93 @@ describe("the sidebar as the single list: what Document View's cards rail listed
   });
 });
 
+describe('KF-D126 “Accept group (3)”: the places decided together, for Also changes', () => {
+  const agent = { kind: 'agent' as const, name: 'claude' };
+  const human = { kind: 'human' as const, name: 'alice' };
+  /** The two-document paper with a suggestion for each [file, words, new words], tied or not. */
+  const paper = (changes: Array<[string, string, string]>, groupId?: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-also-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    setProjectRoots(dir, [
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
+    ]);
+    const ids = proposeRevisions(dir, agent, {
+      batchName: 'One word for it',
+      origin: 'agent_structured',
+      revisions: changes.map(([relPath, words, replacement]) => {
+        const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+        const at = text.indexOf(words);
+        expect(at).toBeGreaterThanOrEqual(0);
+        return {
+          ...(groupId ? { groupId } : {}),
+          sourceOps: [makeOp(text, relPath, at, at + words.length, replacement, 'replace')],
+          explanation: 'The same word everywhere',
+        };
+      }),
+    }).revisions.map((rev) => rev.revisionId);
+    const places = () => buildSidebarSnapshot(dir, { includeVerify: false }).groupPlaces;
+    return { dir, ids, places };
+  };
+  const RENAMED: Array<[string, string, string]> = [
+    ['src/supplement.tex', 'Assembly time per station', 'Assembly time per stop'],
+    ['src/sections/findings.tex', 'slowest station', 'slowest stop'],
+    ['src/sections/introduction.tex', 'station layouts', 'stop layouts'],
+  ];
+
+  it('original: each with its section, its words and its place, as the paper is read', () => {
+    const { dir, ids, places } = paper(RENAMED, 'renamed');
+    const [supplement, findings, introduction] = ids;
+    expect(places()?.map((place) => [place.revisionId, place.where, place.removed])).toEqual([
+      [introduction, 'Introduction', 'station layouts'],
+      [findings, 'Findings', 'slowest station'],
+      [supplement, 'Supplementary Material (Supplement)', 'Assembly time per station'],
+    ]);
+    for (const { relPath, from, to, removed } of places()!) {
+      expect(fs.readFileSync(path.join(dir, relPath!), 'utf8').slice(from, to)).toBe(removed);
+    }
+  });
+
+  it('v1: only while several are left to decide together', () => {
+    const { dir, ids, places } = paper(RENAMED, 'renamed');
+    rejectRevision(dir, human, ids[0]!, 'Not there');
+    expect(places()?.map((place) => place.where)).toEqual(['Introduction', 'Findings']);
+    rejectRevision(dir, human, ids[1]!, 'Nor there');
+    expect(places()).toBeUndefined();
+    expect(paper(RENAMED).places()).toBeUndefined();
+  });
+
+  it('v2: before the first section, and in a file that is in none', () => {
+    const { places } = paper(
+      [
+        ['src/refs.bib', '2019', '2020'],
+        ['src/article.tex', 'Widget Assembly', 'Assembly'],
+      ],
+      'years',
+    );
+    expect(places()?.map((place) => place.where)).toEqual(['Front matter', 'src/refs.bib']);
+  });
+
+  it('v3: a picture that comes with the words is named', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-also-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const { session, stagingDir } = startSession(dir, agent, { name: 'fig', staging: 'project' });
+    const figures = path.join(stagingDir, 'figures');
+    fs.copyFileSync(path.join(figures, 'results.png'), path.join(figures, 'extra_panel.png'));
+    fs.appendFileSync(path.join(stagingDir, 'sections', 'results.tex'), '\nOne more line.\n');
+    captureSession(dir, agent, session.sessionId);
+    const places = buildSidebarSnapshot(dir, { includeVerify: false }).groupPlaces!;
+    expect(places.map(({ where, file }) => [where, file])).toEqual([
+      ['Experimental Results', undefined],
+      ['figures/extra_panel.png', 'new'],
+    ]);
+  });
+});
+
 describe('the sidebar as the single list: left over from D5', () => {
   it('says how well each comment is anchored, as PDF View’s cards did', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-anchors-'));

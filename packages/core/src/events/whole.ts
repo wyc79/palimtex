@@ -1,0 +1,157 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { isNotThere } from '../util/file-steps.js';
+import {
+  type EventLogRead,
+  type HistoryFile,
+  type PalimtexEvent,
+  computeEventHash,
+  historyDir,
+  parseJsonlEventsFile,
+} from './index.js';
+import { inOrder } from './order.js';
+
+export interface HistoryCheck {
+  /** Why something it says may be missing; empty when it is all there. */
+  problems: Array<{ path: string; why: string }>;
+  /**
+   * Entries off the main line: the other side of a merge, a conflict copy, entries written while
+   * the clock was behind. Another entry may hide what they say, so what they name is kept.
+   */
+  aside: PalimtexEvent[];
+  /** The main line's entries alone, when there are others. */
+  main?: PalimtexEvent[];
+}
+
+const MISSING = 'entries are missing';
+const UNREAD = 'a part of it could not be read';
+
+/** The checkpoint or PDFs an entry is about, made by an earlier one. */
+function subjectsOf({ type, payload }: PalimtexEvent): unknown[] {
+  if (/^checkpoint\.(renamed|kept|deleted|pdf_recorded)$/.test(type)) return [payload.checkpointId];
+  if (/^pdf\.build_(pin_changed|artifacts_)/.test(type)) return [payload.buildId];
+  // The PDFs that were moved.
+  return type === 'pdf.artifacts_relocated' && Array.isArray(payload.builds)
+    ? payload.builds.map((build: { buildId?: unknown } | undefined) => build?.buildId)
+    : [];
+}
+
+/** The checkpoint or PDF an entry makes: a PDF is there once it is published, not reserved. */
+function madeBy({ type, payload }: PalimtexEvent): unknown {
+  const made = (payload.checkpoint ?? payload.build) as
+    { checkpointId?: unknown; buildId?: unknown } | undefined;
+  if (type === 'checkpoint.created') return made?.checkpointId;
+  return type === 'pdf.build_published' ? made?.buildId : undefined;
+}
+
+/**
+ * Files in the history folder that `readEvents` does not read: an entry of a conflict copy
+ * (`events (1).jsonl`) is taken as one more; a part that is named but not there is a problem.
+ */
+function besides(root: string, files: readonly HistoryFile[], isPerPerson: boolean) {
+  const problems: HistoryCheck['problems'] = [];
+  // Setting a project up makes these folders, before there is anything to say in them.
+  const dir = historyDir(root);
+  const isThere = (folder: string) => {
+    return fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  };
+  if (!isThere(dir)) problems.push({ path: '', why: 'it is not there' });
+  else if (isPerPerson && !isThere(path.join(dir, 'users'))) {
+    problems.push({ path: 'users', why: "every person's part is missing" });
+  }
+  const more: PalimtexEvent[] = [];
+  const read = new Set(files.map((file) => file.name));
+  const namesOf = (dir: string) => {
+    try {
+      return fs.readdirSync(path.join(historyDir(root), dir));
+    } catch (error) {
+      if (!isNotThere(error)) problems.push({ path: dir, why: UNREAD });
+      return [];
+    }
+  };
+  for (const name of namesOf('').filter((entry) => /jsonl/i.test(entry) && !read.has(entry))) {
+    try {
+      const { events, truncatedTail } = parseJsonlEventsFile(path.join(historyDir(root), name));
+      more.push(...events);
+      if (truncatedTail) problems.push({ path: name, why: 'its end is missing' });
+    } catch {
+      problems.push({ path: name, why: UNREAD });
+    }
+  }
+  const users = namesOf('users');
+  for (const name of users) {
+    const person = /^(.*)\.diff\.md$/.exec(name)?.[1];
+    const known = `users/${person === undefined ? name : `${person}.jsonl`}`;
+    if ((person !== undefined || /jsonl/i.test(name)) && !read.has(known)) {
+      problems.push({ path: known, why: "a person's part is missing" });
+    }
+  }
+  return { problems, more };
+}
+
+/**
+ * Whether the history is all there, as far as its own entries tell: each is as it was written and
+ * follows one that is there. `verified` holds the hashes checked already in this run;
+ * `isPerPerson`: the project keeps a file for each person.
+ */
+export function checkHistory(
+  root: string,
+  { files, truncatedTail }: EventLogRead,
+  { isPerPerson = false, verified = new Set() }: { isPerPerson?: boolean; verified?: Set<string> },
+): HistoryCheck {
+  const { problems, more } = besides(root, files, isPerPerson);
+  if (truncatedTail) problems.push({ path: '', why: 'its end is missing' });
+
+  const entries = new Map<string, PalimtexEvent>();
+  for (const entry of [...files.flatMap((file) => file.entries), ...more]) {
+    entries.set(entry.hash, entry);
+  }
+  const made = new Set<unknown>();
+  /** Where more than one entry follows the same one, by stream: not one line. */
+  const followed = new Set<string>();
+  let isOneLine = true;
+  for (const entry of entries.values()) {
+    const { hash, ...rest } = entry;
+    if (!verified.has(hash)) {
+      if (computeEventHash(rest) === hash) verified.add(hash);
+      else problems.push({ path: '', why: 'an entry is damaged' });
+    }
+    if (entry.prevHash && !entries.has(entry.prevHash)) {
+      problems.push({ path: '', why: MISSING });
+    }
+    const after = `${entry.streamId ?? ''}\0${entry.prevHash}`;
+    if (followed.has(after)) isOneLine = false;
+    followed.add(after);
+    const id = madeBy(entry);
+    if (id) made.add(id);
+  }
+  if ([...entries.values()].flatMap(subjectsOf).some((id) => id && !made.has(id))) {
+    problems.push({ path: '', why: MISSING });
+  }
+  const once = new Map(problems.map((problem) => [`${problem.path}\0${problem.why}`, problem]));
+  const found = [...once.values()];
+  if (isOneLine) return { problems: found, aside: [] };
+
+  // The main line of each stream is the one that ends in its last entry.
+  const last = new Map<string | undefined, PalimtexEvent>();
+  for (const entry of files.flatMap((file) => file.entries)) last.set(entry.streamId, entry);
+  const onMain = new Set<string>();
+  for (const end of last.values()) {
+    for (
+      let at: PalimtexEvent | undefined = end;
+      at && !onMain.has(at.hash);
+      at = entries.get(at.prevHash)
+    ) {
+      onMain.add(at.hash);
+    }
+  }
+  // Those of a conflict copy come last here: each file's are ordered as they were written.
+  const main = [...entries.values()]
+    .filter((entry) => onMain.has(entry.hash))
+    .sort((a, b) => a.seq - b.seq);
+  return {
+    problems: found,
+    aside: [...entries.values()].filter((entry) => !onMain.has(entry.hash)),
+    main: inOrder(main),
+  };
+}

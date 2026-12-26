@@ -15,7 +15,8 @@ export interface FileLook<T> {
   later: () => Promise<T>;
 }
 
-type Answer = { value: unknown } | { error: unknown };
+/** What a look found, or why it failed. */
+export type Answer<T = unknown> = { value: T } | { error: unknown };
 
 /**
  * Looks the file system has not answered yet, of every run that does not block. A look cannot be
@@ -70,26 +71,56 @@ export const readDirLook = (dir: string): FileLook<fs.Dirent[]> => ({
   later: () => fs.promises.readdir(dir, { withFileTypes: true }),
 });
 
+/**
+ * The same, nothing for a folder that is not there. Any other failure still fails, as does a link
+ * to a folder that is not there.
+ */
+export const readDirIfThereLook = (dir: string): FileLook<fs.Dirent[]> => {
+  const { now, later } = readDirLook(dir);
+  return {
+    file: dir,
+    now: () => {
+      try {
+        return now();
+      } catch (error) {
+        if (isNotThere(error) && !fs.lstatSync(dir, { throwIfNoEntry: false })) return [];
+        throw error;
+      }
+    },
+    later: () =>
+      later().catch(async (error: unknown) => {
+        const link = isNotThere(error) && (await fs.promises.lstat(dir).catch(() => undefined));
+        if (isNotThere(error) && !link) return [];
+        throw error;
+      }),
+  };
+};
+
 export const realpathLook = (file: string): FileLook<string> => ({
   file,
   now: () => fs.realpathSync(file),
   later: () => fs.promises.realpath(file),
 });
 
-export const existsLook = (file: string): FileLook<boolean> => ({
-  file,
-  now: () => fs.existsSync(file),
-  later: () =>
-    fs.promises.access(file).then(
-      () => true,
-      () => false,
-    ),
-});
+/** Whether a look failed because there is no such file; after any other failure there may be. */
+export const isNotThere = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+
+/** A file that says something and could not be read; without `error`, what it holds is damaged. */
+export interface UnreadFile {
+  file: string;
+  error?: unknown;
+}
+
+/** What each look found or why it failed, for a caller that must not take one for the other. */
+export function* answerLooks<T>(looks: FileLook<T>[]): FileSteps<Answer<T>[]> {
+  return (yield looks) as Answer<T>[];
+}
 
 /** What each look found, `undefined` where it failed. */
 export function* tryLooks<T>(looks: FileLook<T>[]): FileSteps<Array<T | undefined>> {
-  const answers = yield looks;
-  return answers.map((answer) => ('value' in answer ? (answer.value as T) : undefined));
+  const answers = yield* answerLooks(looks);
+  return answers.map((answer) => ('value' in answer ? answer.value : undefined));
 }
 
 /** What each look found; throws the first failure. */

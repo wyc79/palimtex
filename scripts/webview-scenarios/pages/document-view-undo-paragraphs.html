@@ -1,0 +1,163 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        activeOn,
+        backspace,
+        caretIn,
+        editor,
+        loadDoc,
+        occurrences,
+        press,
+        select,
+        settleHost,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Suggesting with paragraphs joined, struck across and put in, an agent's suggestion beside
+      // them (KF D133): nothing nobody deleted is stored as deleted, and nothing twice. Real keys.
+      // Invented content only.
+      await wait(300);
+      const FIRST = 'The slow kettle boiled over at noon.';
+      const SECOND = 'Every station was timed twice by one person.';
+      const PAPER = `${FIRST}\n\n${SECOND}\n\nA third line.\n`;
+      const stored = (relPath) =>
+        activeOn(relPath).flatMap((rev) =>
+          rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`),
+        );
+      const isStored = (relPath, expected, when) =>
+        check(
+          visible(stored(relPath).sort()) === visible([...expected].sort()),
+          `${when}, stored: ${visible(stored(relPath))}, not ${visible(expected)}`,
+        );
+      const isOnce = (words, when) =>
+        check(
+          occurrences(editor().textContent, words) === 1,
+          `${when}: “${words}” is there ${occurrences(editor().textContent, words)} times`,
+        );
+      /** Every open suggestion accepted, one after the other: the paper is `expected`. */
+      const allAccepted = async (relPath, expected) => {
+        while (activeOn(relPath).length > 0) await accept(activeOn(relPath)[0]);
+        const paper = [...editor().children].map((block) => block.textContent).join('\n\n');
+        check(paper === expected.trim(), `everything accepted: ${visible(paper)}`);
+      };
+
+      scenario(
+        'KF-D133 v85: two paragraphs joined, and an agent’s suggestion in one of them, delete neither',
+        async () => {
+          const join = async (relPath) => {
+            await loadDoc(relPath, PAPER);
+            await caretIn('Every', 0);
+            await backspace();
+          };
+          await join('d133-v85-stored.tex');
+          await settleHost();
+          await suggestedByAgent(['boiled', 'sang']);
+          await caretIn('third', 'third'.length);
+          await type(' and last');
+          await settleHost();
+          isOnce('Every station', 'an agent’s in the first');
+          isStored(
+            'd133-v85-stored.tex',
+            ['\n\n > ', 'boiled > sang', ' >  and last'],
+            'an agent’s in the first',
+          );
+          await allAccepted(
+            'd133-v85-stored.tex',
+            `${FIRST.replace('boiled', 'sang')}${SECOND}\n\nA third and last line.`,
+          );
+
+          await join('d133-v85-typed.tex');
+          await suggestedByAgent(['twice', 'once']);
+          await settleHost();
+          isOnce('Every station', 'an agent’s in the second, before the join is stored');
+          isStored('d133-v85-typed.tex', ['\n\n > ', 'twice > once'], 'an agent’s in the second');
+          await press('z');
+          await settleHost();
+          isOnce('Every station', '⌘Z');
+          isStored('d133-v85-typed.tex', ['twice > once'], '⌘Z');
+          check(editor().children.length === 3, `⌘Z left ${editor().children.length} paragraphs`);
+        },
+      );
+
+      scenario(
+        'KF-D133 v86: words struck across two paragraphs are what is deleted, whatever an agent suggests there',
+        async () => {
+          await loadDoc('d133-v86.tex', PAPER);
+          await caretIn('over at', 0);
+          const across = 'over at noon.'.length + 1 + 'Every station'.length;
+          for (let i = 0; i < across; i++) getSelection().modify('extend', 'forward', 'character');
+          await wait(60);
+          await backspace();
+          await settleHost();
+          await suggestedByAgent(['boiled', 'sang']);
+          await caretIn('third', 'third'.length);
+          await type(' and last');
+          await settleHost();
+          isOnce('timed twice', 'at the end');
+          isStored(
+            'd133-v86.tex',
+            ['over at noon.\n\nEvery station > ', 'boiled > sang', ' >  and last'],
+            'at the end',
+          );
+          await allAccepted(
+            'd133-v86.tex',
+            'The slow kettle sang  was timed twice by one person.\n\nA third and last line.',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D133 v87: a paragraph put in, typed on and taken back a little is stored once',
+        async () => {
+          await loadDoc('d133-v87-typed.tex', PAPER);
+          await caretIn('noon.', 'noon.'.length);
+          await pressKey('Enter');
+          await type('Then');
+          await settleHost();
+          isStored('d133-v87-typed.tex', [' > \n\nThen'], 'put in');
+          await type(' more');
+          await wait(600);
+          await type(' yet');
+          await press('z');
+          await settleHost();
+          isOnce('Then', '⌘Z after typing on twice');
+          isStored('d133-v87-typed.tex', [' > \n\nThen more'], '⌘Z after typing on twice');
+          await wait(600);
+          await backspace();
+          await wait(600);
+          await backspace();
+          await press('z');
+          await settleHost();
+          isOnce('Then', '⌘Z after two Backspaces');
+          isStored('d133-v87-typed.tex', [' > \n\nThen mor'], '⌘Z after two Backspaces');
+          await allAccepted(
+            'd133-v87-typed.tex',
+            `${FIRST}\n\nThen mor\n\n${SECOND}\n\nA third line.`,
+          );
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

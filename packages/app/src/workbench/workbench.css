@@ -411,6 +411,16 @@ select {
   color: var(--text-3);
 }
 
+/* Unsaved text behind the view shown, in words (KF D133). */
+.unsaved-behind {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .open-with {
   flex: none;
   display: flex;
@@ -519,6 +529,12 @@ select {
   background: var(--card);
   border-color: var(--hairline);
   color: var(--text);
+}
+
+.text-editor .only-read {
+  margin: 0;
+  padding: 8px 16px;
+  font: 13px/20px var(--font);
 }
 
 .text-editor .cm-textfield,
@@ -1264,7 +1280,7 @@ select {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The right panel: Review, Agent, Threads, History, Terminal, Output in tabs (KF D55, D118) */
+/* The right panel: Review, Agent, To-dos, History, Terminal and others in tabs (KF D55, D118) */
 
 .side-panel {
   flex: 1;
@@ -2362,6 +2378,21 @@ textarea.field {
   font-size: 14px;
   outline: none;
   user-select: text;
+}
+
+/* A second box under the first: the folder of a new note (KF D134). */
+.quick-second {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding-left: 12px;
+  color: var(--text-2);
+}
+
+.quick-second .quick-filter {
+  flex: 1;
+  min-width: 0;
 }
 
 .quick-filter::placeholder,

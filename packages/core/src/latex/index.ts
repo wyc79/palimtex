@@ -19,6 +19,7 @@ import {
   findBalanced,
   parseBibtexEntries,
 } from './commands.js';
+import { readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 
 export * from './commands.js';
@@ -71,7 +72,7 @@ function walkBibFiles(projectRoot: string): string[] {
 
 /** Reads a project file as text (default: synchronously; VS Code passes its kept reader). */
 type ReadText = (absFile: string) => string;
-const readFromDisk: ReadText = (absFile) => fs.readFileSync(absFile, 'utf8');
+const readFromDisk: ReadText = readPaperText;
 
 /** A failed read stands for an unreadable file, unless the reader has the file to read first. */
 function unlessPending(error: unknown): void {

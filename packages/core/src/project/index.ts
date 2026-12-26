@@ -1,24 +1,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import {
-  type EventDraft,
-  type HistoryMode,
-  readEvents,
-  transact,
-  withEventLock,
-} from '../events/index.js';
+import { type HistoryMode, withEventLock } from '../events/index.js';
+import { recallCleanup, startMemory } from '../events/memory.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import { runFileSteps } from '../util/file-steps.js';
 import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
 // Called only at run time, so this import cycle with roots.ts is safe.
 import { hasDocumentClass, scanRootCandidates, texRootMagicComment } from './roots.js';
 import { parseGraphicsPaths } from '../latex/commands.js';
-import { toPosix } from '../util/paths.js';
+import { resolveInsideRoot, toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { readPaperText } from '../util/paper-text.js';
 import type { SubmissionProfile } from '../submission/profiles.js';
 import { DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
+import { historyPresence } from '../events/history-files.js';
 
 export { blankCommentsInText, stripComments, stripCommentsFromText };
 
@@ -42,7 +40,12 @@ export const PROJECT_SKIP_DIRS: ReadonlySet<string> = new Set([
 ]);
 
 export type ProjectErrorCode =
-  'ambiguous_root' | 'root_not_found' | 'invalid_config' | 'invalid_roots' | 'project_not_found';
+  | 'ambiguous_root'
+  | 'root_not_found'
+  | 'invalid_config'
+  | 'invalid_roots'
+  | 'project_not_found'
+  | 'file_not_readable';
 
 export class ProjectError extends Error {
   readonly code: ProjectErrorCode;
@@ -84,6 +87,8 @@ export interface PalimtexConfig {
    * they use the default, and tidying records it.
    */
   renderDir?: string;
+  /** Project-relative folder new notes go in; absent: the desktop app finds one (KF D134). */
+  notesDir?: string;
   /** What to do when the folders are in an older shape (`layout.tidy`, absent: `ask`). */
   layout?: { tidy?: LayoutTidy };
   /**
@@ -119,6 +124,11 @@ export interface ArchiveRetentionSettings {
    * are removed. `manual`: only when Clean Up Archive (or `pdf archive cleanup`) runs.
    */
   cleanup: 'automatic' | 'manual';
+  /**
+   * The rules were lost (no config, or none in it) in a project that holds stored versions, and
+   * these are the usual ones: cleanup removes nothing until a person sets them.
+   */
+  madeAnew?: true;
 }
 
 /** Automatic return checkpoints (see `takeAutomaticCheckpoint`). */
@@ -151,6 +161,17 @@ const DEFAULT_RETENTION: ArchiveRetentionSettings = {
   cleanup: 'automatic',
 };
 
+/**
+ * What the project at `root` keeps, defaults filled in (and marked as such where its own rules were
+ * lost), without writing the config.
+ */
+export function retentionSettings(
+  root: string,
+  config: PalimtexConfig | undefined,
+): ArchiveRetentionSettings {
+  return withKeepRules(path.resolve(root), config?.retention);
+}
+
 const DEFAULT_CHECKPOINTS: CheckpointSettings = {
   automaticAfterDays: 7,
   automaticKept: 3,
@@ -167,15 +188,141 @@ export interface ReviewSettings {
 
 const DEFAULT_REVIEW: ReviewSettings = { delegatedDecisions: 'allowed' };
 
-/** A project's review settings, defaults filled in, without writing the config. */
-export function reviewSettings(root: string): ReviewSettings {
-  let config: PalimtexConfig | undefined;
-  try {
-    config = readProjectConfig(root);
-  } catch {
-    config = undefined; // An unreadable config keeps the defaults; other commands report it.
+/**
+ * Why the settings of a paper that has a history do not say whether agents may decide: the file
+ * cannot be opened, is no settings (cut short, say), is gone, has another word there, or says
+ * nothing where it was `off` when last seen here, as a copy from before does.
+ */
+export type DecisionRuleProblem = 'unreadable' | 'damaged' | 'gone' | 'not-understood' | 'older';
+export type DelegatedDecisionRule = ReviewSettings['delegatedDecisions'] | DecisionRuleProblem;
+
+/** Every name PalimTeX knows inside `review`: another one there may be this rule, misspelt. */
+const REVIEW_NAMES = { delegatedDecisions: true } satisfies Record<keyof ReviewSettings, true>;
+
+/** Every name it knows at the top of the settings: "off" under another one may be this rule. */
+const SETTINGS_NAMES = {
+  schemaVersion: true,
+  rootTex: true,
+  gitPolicy: true,
+  compileMode: true,
+  historyMode: true,
+  projectId: true,
+  retention: true,
+  search: true,
+  context: true,
+  checkpoints: true,
+  review: true,
+  submission: true,
+  renderDir: true,
+  notesDir: true,
+  layout: true,
+  roots: true,
+} satisfies Record<keyof PalimtexConfig, true>;
+
+/** Whether a setting is "off", or says so anywhere inside it. */
+const saysOff = (value: unknown): boolean =>
+  typeof value === 'string'
+    ? value.trim().toLowerCase() === 'off'
+    : typeof value === 'object' && value !== null && Object.values(value).some(saysOff);
+
+/**
+ * What stands in the settings where the rule on agents' decisions could have been meant, in a form
+ * PalimTeX does not know: a person can turn agents off only by writing it in by hand.
+ */
+function misunderstoodRule(config: Record<string, unknown>): string | undefined {
+  const shown = (name: string, value: unknown) =>
+    `${JSON.stringify(name)}: ${JSON.stringify(value)}`;
+  const { review = {} } = config;
+  if (!isObject(review)) return shown('review', review);
+  const rule = review.delegatedDecisions;
+  if (rule !== undefined && rule !== 'allowed' && rule !== 'off') {
+    return `${shown('delegatedDecisions', rule)} in "review"`;
   }
-  return { ...DEFAULT_REVIEW, ...config?.review };
+  const inside = Object.keys(review).find((name) => !Object.hasOwn(REVIEW_NAMES, name));
+  if (inside !== undefined) return `${shown(inside, review[inside])} in "review"`;
+  const beside = Object.keys(config).find(
+    (name) =>
+      !Object.hasOwn(SETTINGS_NAMES, name) &&
+      (/^(review|(review\.)?delegatedDecisions)$/i.test(name) || saysOff(config[name])),
+  );
+  return beside === undefined ? undefined : shown(beside, config[beside]);
+}
+
+/**
+ * Whether agents may decide when the person asks them to, as the paper's settings state it now,
+ * or why that cannot be told. A paper without a history has nothing to decide: the default. Notes
+ * what they say, to know an older copy of them later.
+ */
+export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
+  return readDecisionRule(root).rule;
+}
+
+/** The rule, and for one that is `not-understood` what stands in the settings instead. */
+export function readDecisionRule(root: string): { rule: DelegatedDecisionRule; found?: string } {
+  const absRoot = path.resolve(root);
+  const inHistory = (problem: DecisionRuleProblem) => ({
+    rule: historyPresence(absRoot) === 'none' ? DEFAULT_REVIEW.delegatedDecisions : problem,
+  });
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(absRoot, 'palimtex', 'config.json'), 'utf8');
+  } catch (error) {
+    return inHistory((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unreadable');
+  }
+  let config: unknown;
+  try {
+    config = JSON.parse(text);
+  } catch {
+    return inHistory('damaged');
+  }
+  if (!isObject(config)) return inHistory('damaged');
+  const rule = isObject(config.review) ? config.review.delegatedDecisions : undefined;
+  const found = rule === 'off' ? undefined : misunderstoodRule(config);
+  if (found !== undefined) return { ...inHistory('not-understood'), found };
+  if (rule === 'allowed' || rule === 'off') {
+    noteDecisionRule(absRoot, rule);
+    return { rule };
+  }
+  return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : { rule: 'allowed' };
+}
+
+/**
+ * Why lost settings are not made again, in the words a person is shown; undefined when they are
+ * there, or can be made.
+ */
+export function settingsNotMadeAgain(root: string): string | undefined {
+  return !hasProjectConfig(root) && historyPresence(root) === 'unreadable'
+    ? 'The settings of this paper (palimtex/config.json) are gone and its history cannot be read just now, so new settings were not made. Try again when palimtex/history can be read.'
+    : undefined;
+}
+
+/** A project's review settings; `off` too while the paper's rule cannot be told. */
+export function reviewSettings(root: string): ReviewSettings {
+  return { delegatedDecisions: delegatedDecisionRule(root) === 'allowed' ? 'allowed' : 'off' };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** In `palimtex/state/`, which git leaves out: the settings in this folder have said `off`. */
+const decisionsOffNote = (absRoot: string): string =>
+  path.join(absRoot, 'palimtex', 'state', 'agents-may-not-decide');
+
+/**
+ * Note that the settings say `off`, or that a person has said `allowed` since. Settings that say
+ * nothing leave the note: turning it off is always written down, so they are from before.
+ */
+function noteDecisionRule(absRoot: string, rule?: ReviewSettings['delegatedDecisions']): void {
+  const note = decisionsOffNote(absRoot);
+  try {
+    if (rule === 'allowed') fs.rmSync(note, { force: true });
+    if (rule === 'off' && !fs.existsSync(note)) {
+      fs.mkdirSync(path.dirname(note), { recursive: true });
+      fs.writeFileSync(note, '');
+    }
+  } catch {
+    // A folder that cannot be written to: an older copy of the settings is not noticed there.
+  }
 }
 
 /** Change a project's review settings (people do, on the Settings page or in the config). */
@@ -200,6 +347,38 @@ export function updateLayoutSettings(root: string, settings: { tidy: LayoutTidy 
   });
 }
 
+/**
+ * Where new notes of the paper go (`notesDir`, KF D134): a folder inside it, there yet or not;
+ * empty for none, so that the desktop app finds one. Returned as it is kept, project-relative.
+ */
+export function updateNotesDir(root: string, folder: string): string | undefined {
+  const absRoot = path.resolve(root);
+  const refused = (message: string) =>
+    new ProjectError('invalid_config', message, [], EXIT_CODES.VALIDATION);
+  const typed = folder.trim().replaceAll('\\', '/');
+  let notesDir: string | undefined;
+  if (typed) {
+    const inside = resolveInsideRoot(absRoot, typed, () =>
+      refused('Choose a folder inside the paper for new notes, such as notes.'),
+    );
+    notesDir = toPosix(path.relative(absRoot, inside)) || '.';
+    if (/^palimtex(\/|$)/i.test(notesDir)) {
+      throw refused(
+        'The palimtex folder holds PalimTeX’s records. Choose another folder for new notes.',
+      );
+    }
+  }
+  return withEventLock(
+    absRoot,
+    () => {
+      const config = { ...ensureProjectIdentity(absRoot), notesDir };
+      writeConfigAtomic(path.join(absRoot, 'palimtex', 'config.json'), config);
+      return notesDir;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
 export function updateReviewSettings(
   root: string,
   settings: Partial<ReviewSettings>,
@@ -209,7 +388,8 @@ export function updateReviewSettings(
     absRoot,
     () => {
       const config = ensureProjectIdentity(absRoot);
-      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...config.review, ...settings };
+      const earlier = isObject(config.review) ? config.review : {};
+      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...earlier, ...settings };
       if (next.delegatedDecisions !== 'allowed' && next.delegatedDecisions !== 'off') {
         throw new ProjectError(
           'invalid_config',
@@ -222,6 +402,7 @@ export function updateReviewSettings(
         ...config,
         review: next,
       });
+      noteDecisionRule(absRoot, next.delegatedDecisions);
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
@@ -269,7 +450,8 @@ export interface TexGraph {
 
 const DEFAULT_GITIGNORE = 'staging/\nstate/\nbuild/\nsnapshots/\n';
 
-function isPalimtexRootDir(dir: string): boolean {
+/** Whether a folder has a PalimTeX folder of its own. */
+export function isPalimtexRootDir(dir: string): boolean {
   return hasProjectConfig(dir) || fs.existsSync(path.join(dir, 'palimtex', 'history'));
 }
 
@@ -348,7 +530,7 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
 
   const magicTargets = new Set<string>();
   for (const name of topTexFiles) {
-    const target = texRootMagicComment(fs.readFileSync(path.join(absDir, name), 'utf8'));
+    const target = texRootMagicComment(readPaperText(path.join(absDir, name)));
     if (target) magicTargets.add(toPosix(path.relative(absDir, path.resolve(absDir, target))));
   }
 
@@ -366,7 +548,7 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
   }
 
   const docClassCandidates = topTexFiles.filter((name) =>
-    hasDocumentClass(fs.readFileSync(path.join(absDir, name), 'utf8')),
+    hasDocumentClass(readPaperText(path.join(absDir, name))),
   );
 
   if (docClassCandidates.length === 1) {
@@ -595,7 +777,10 @@ export function buildTexGraph(
   rootTex: string,
   readText?: (absFile: string) => string,
 ): TexGraph {
-  if (!readText) return buildTexGraphWith(dir, rootTex, (file) => fs.readFileSync(file, 'utf8'));
+  // The disk's files change: a graph read from there is never kept.
+  if (!readText || readText === readPaperText) {
+    return buildTexGraphWith(dir, rootTex, readPaperText);
+  }
   let graphs = GRAPHS_BY_READER.get(readText);
   if (!graphs) {
     graphs = new Map();
@@ -736,6 +921,49 @@ export function hasProjectConfig(root: string): boolean {
   return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
 }
 
+/**
+ * Whether the project keeps PDFs or daily text versions, or had its rules noted. It had a config
+ * with every rule then: neither is ever stored without one.
+ */
+function holdsStoredVersions(absRoot: string): boolean {
+  const stored = ['build/archive', 'build/current', 'snapshots/daily'].some((dir) =>
+    fs.existsSync(path.join(absRoot, 'palimtex', dir)),
+  );
+  if (stored) return true;
+  const recalled = runFileSteps(recallCleanup(absRoot));
+  return 'memory' in recalled && recalled.memory.rules !== undefined;
+}
+
+const KEEP_RULES = ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const;
+
+const isCount = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0;
+
+/**
+ * The rules for what to keep, the missing ones filled in. In a project that holds stored versions
+ * a missing or damaged one was lost, not never set: `madeAnew` then, and cleanup removes nothing
+ * until a person has set them again ({@link ArchiveRetentionSettings.madeAnew}).
+ */
+function withKeepRules(
+  absRoot: string,
+  existing: Partial<ArchiveRetentionSettings> | null | undefined,
+): ArchiveRetentionSettings {
+  const complete =
+    KEEP_RULES.every((rule) => isCount(existing?.[rule])) &&
+    (existing?.cleanup === 'automatic' || existing?.cleanup === 'manual');
+  const filled = {
+    ...DEFAULT_RETENTION,
+    ...existing,
+    // PDFs published before now keep the old one-per-day rule until they age out.
+    dailyCanonicalBefore: existing?.dailyCanonicalBefore ?? new Date().toISOString(),
+  };
+  if (complete || !holdsStoredVersions(absRoot)) return filled;
+  for (const rule of KEEP_RULES) {
+    if (!isCount(filled[rule])) filled[rule] = DEFAULT_RETENTION[rule];
+  }
+  if (filled.cleanup !== 'manual') filled.cleanup = 'automatic';
+  return { ...filled, madeAnew: true };
+}
+
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');
@@ -770,12 +998,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
     ...existing,
     schemaVersion: SCHEMA_VERSION,
     projectId: existing.projectId ?? randomUUID(),
-    retention: {
-      ...DEFAULT_RETENTION,
-      ...existing.retention,
-      // PDFs published before now keep the old one-per-day rule until they age out.
-      dailyCanonicalBefore: existing.retention?.dailyCanonicalBefore ?? new Date().toISOString(),
-    },
+    retention: withKeepRules(absRoot, existing.retention),
     search: { ...DEFAULT_SEARCH, ...existing.search },
     context: { ...DEFAULT_CONTEXT, ...existing.context },
     checkpoints: { ...DEFAULT_CHECKPOINTS, ...existing.checkpoints },
@@ -783,6 +1006,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
   if (JSON.stringify(migrated) !== JSON.stringify(existing)) {
     writeConfigAtomic(configPath, migrated);
   }
+  noteDecisionRule(absRoot, migrated.review?.delegatedDecisions);
   return migrated;
 }
 
@@ -869,22 +1093,27 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     };
   }
 
+  const history = historyPresence(absDir);
+  const lost = settingsNotMadeAgain(absDir);
+  if (lost) throw new ProjectError('invalid_config', lost, [], EXIT_CODES.VALIDATION);
   const rootTex = newRootTex!;
   const config: PalimtexConfig = {
     schemaVersion: SCHEMA_VERSION,
     rootTex,
     gitPolicy,
+    // The settings of a paper that has a history were lost, and with them whether agents may decide.
+    ...(history === 'there' ? { review: { delegatedDecisions: 'off' } } : {}),
     compileMode: 'latexmk',
     ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
     renderDir: DEFAULT_RENDER_DIR,
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
-  return {
-    rootDir: absDir,
-    config,
-    createdConfig: true,
-  };
+  // With every rule from the start: one missing later was lost.
+  const complete = ensureProjectIdentity(absDir);
+  const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;
+  startMemory(absDir, { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup });
+  return { rootDir: absDir, config: complete, createdConfig: true };
 }
 
 /**
@@ -917,160 +1146,4 @@ export function findNestedPalimtexDirs(rootDir: string): string[] {
 
   scan(absRoot);
   return found.sort();
-}
-
-function prefixRelPath(prefix: string, rel: unknown): unknown {
-  if (typeof rel !== 'string' || rel.length === 0 || path.isAbsolute(rel)) {
-    return rel;
-  }
-  const norm = toPosix(rel);
-  if (norm === prefix || norm.startsWith(`${prefix}/`)) {
-    return norm;
-  }
-  return `${prefix}/${norm}`;
-}
-
-function remapAnchorRelPaths(anchor: unknown, prefix: string): unknown {
-  if (typeof anchor !== 'object' || anchor === null) return anchor;
-  const copy = structuredClone(anchor) as Record<string, unknown>;
-  if (typeof copy.historical === 'object' && copy.historical !== null) {
-    const hist = copy.historical as Record<string, unknown>;
-    hist.relPath = prefixRelPath(prefix, hist.relPath);
-  }
-  if (typeof copy.current === 'object' && copy.current !== null) {
-    const cur = copy.current as Record<string, unknown>;
-    cur.relPath = prefixRelPath(prefix, cur.relPath);
-  }
-  return copy;
-}
-
-function remapNestedPayload(
-  payload: Record<string, unknown>,
-  prefix: string,
-): Record<string, unknown> {
-  const copy = structuredClone(payload);
-  if (typeof copy.rootTex === 'string') {
-    copy.rootTex = String(prefixRelPath(prefix, copy.rootTex));
-  }
-  if (copy.anchor) {
-    copy.anchor = remapAnchorRelPaths(copy.anchor, prefix);
-  }
-  if (typeof copy.comment === 'object' && copy.comment !== null) {
-    const c = copy.comment as Record<string, unknown>;
-    if (c.anchor) {
-      c.anchor = remapAnchorRelPaths(c.anchor, prefix);
-    }
-  }
-  const remapRevision = (revObj: unknown) => {
-    if (typeof revObj !== 'object' || revObj === null) return;
-    const rev = revObj as Record<string, unknown>;
-    if (Array.isArray(rev.sourceOps)) {
-      for (const op of rev.sourceOps) {
-        if (typeof op === 'object' && op !== null) {
-          (op as Record<string, unknown>).relPath = prefixRelPath(
-            prefix,
-            (op as Record<string, unknown>).relPath,
-          );
-        }
-      }
-    }
-    if (Array.isArray(rev.assetOps)) {
-      for (const aop of rev.assetOps) {
-        if (typeof aop === 'object' && aop !== null) {
-          (aop as Record<string, unknown>).targetRelPath = prefixRelPath(
-            prefix,
-            (aop as Record<string, unknown>).targetRelPath,
-          );
-        }
-      }
-    }
-  };
-  remapRevision(copy.revision);
-  if (Array.isArray(copy.revisions)) {
-    for (const r of copy.revisions) remapRevision(r);
-  }
-  return copy;
-}
-
-export interface ConsolidateResult {
-  rootDir: string;
-  consolidatedDirs: string[];
-  importedEvents: number;
-}
-
-/**
- * Consolidate all nested `palimtex/` stores underneath `rootDir` into the single overarching
- * `<rootDir>/palimtex/` store using conflict-free `per-user` history streams.
- */
-export function consolidateNestedPalimtex(rootDir: string): ConsolidateResult {
-  const absRoot = path.resolve(rootDir);
-  const nestedDirs = findNestedPalimtexDirs(absRoot);
-
-  // Ensure root config + per-user history directories exist
-  const configPath = path.join(absRoot, 'palimtex', 'config.json');
-  let rootTexFallback = 'main.tex';
-  try {
-    rootTexFallback = discoverRootTex(absRoot).rootTex;
-  } catch {
-    const firstNested = nestedDirs[0];
-    if (firstNested) {
-      const prefix = toPosix(path.relative(absRoot, firstNested));
-      try {
-        rootTexFallback = String(prefixRelPath(prefix, discoverRootTex(firstNested).rootTex));
-      } catch {
-        // Fall back to the scanned main-like document instead of guessing main.tex.
-        rootTexFallback =
-          scanRootCandidates(absRoot).find((c) => c.suggestedRole === 'main')?.path ?? 'main.tex';
-      }
-    }
-  }
-  initProject(absRoot, {
-    rootTex: fs.existsSync(configPath) ? undefined : rootTexFallback,
-    historyMode: 'per-user',
-  });
-
-  if (nestedDirs.length === 0) {
-    return { rootDir: absRoot, consolidatedDirs: [], importedEvents: 0 };
-  }
-
-  let rootHasInit = readEvents(absRoot).events.some((e) => e.type === 'project.initialized');
-  let importedEvents = 0;
-  const consolidatedDirs: string[] = [];
-
-  for (const nestedAbs of nestedDirs) {
-    const prefix = toPosix(path.relative(absRoot, nestedAbs));
-    const { events } = readEvents(nestedAbs);
-    for (const ev of events) {
-      if (ev.type === 'project.initialized' && rootHasInit) {
-        continue;
-      }
-      if (ev.type === 'project.initialized') {
-        rootHasInit = true;
-      }
-      const remappedPayload = remapNestedPayload(ev.payload, prefix);
-      const draft: EventDraft = {
-        type: ev.type,
-        at: ev.at,
-        payload: remappedPayload,
-      };
-      transact(absRoot, ev.actor, () => [draft], { historyMode: 'per-user' });
-      importedEvents += 1;
-    }
-
-    const nestedStaging = path.join(nestedAbs, 'palimtex', 'staging');
-    if (fs.existsSync(nestedStaging)) {
-      fs.cpSync(nestedStaging, path.join(absRoot, 'palimtex', 'staging'), {
-        recursive: true,
-        force: false,
-      });
-    }
-    fs.rmSync(path.join(nestedAbs, 'palimtex'), { recursive: true, force: true });
-    consolidatedDirs.push(prefix);
-  }
-
-  return {
-    rootDir: absRoot,
-    consolidatedDirs,
-    importedEvents,
-  };
 }

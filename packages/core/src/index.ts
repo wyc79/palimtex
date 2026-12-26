@@ -62,6 +62,7 @@ export { canonicalJson } from './util/canonical-json.js';
 export {
   errorMessage,
   formatBytes,
+  listed,
   localClock,
   localDateKey,
   localTimeZone,
@@ -71,12 +72,32 @@ export {
   type LocalClock,
 } from './util/format.js';
 export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
-export { fromProjectRel, isContained, toPosix } from './util/paths.js';
+export {
+  NotUtf8Error,
+  assertUtf8Files,
+  decodePaperText,
+  encodePaperText,
+  notUtf8Notice,
+  readPaperText,
+  type PaperText,
+} from './util/paper-text.js';
+export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
+export { renameWithWindowsRetrySync } from './util/atomic-file.js';
+export {
+  oneLook,
+  readTextLook,
+  realpathLook,
+  runFileStepsAsync,
+  statIfThereLook,
+  statLook,
+  type FileSteps,
+} from './util/file-steps.js';
 export {
   EventLogError,
   LockError,
   computeEventHash,
   createInitialState,
+  idKindOf,
   isProcessAlive,
   nextId,
   projectState,
@@ -93,11 +114,14 @@ export {
   type HistoryMode,
   type IdKind,
   type LockOptions,
+  type MergedFolderRecord,
+  type MergedFrom,
   type PalimtexEvent,
   type ProjectedCounters,
   type ProjectedState,
   type RoundRecord,
 } from './events/index.js';
+export { putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   AGENT_NOTES_DIR,
   AgentNotesError,
@@ -137,7 +161,6 @@ export {
   blankCommentsInText,
   buildTexGraph,
   FileNotReadYet,
-  consolidateNestedPalimtex,
   discoverRootTex,
   ensureProjectIdentity,
   findNestedPalimtexDirs,
@@ -146,13 +169,16 @@ export {
   initProject,
   readProjectConfig,
   updateLayoutSettings,
+  delegatedDecisionRule,
+  readDecisionRule,
+  settingsNotMadeAgain,
+  updateNotesDir,
   reviewSettings,
   stripComments,
   stripCommentsFromText,
   updateReviewSettings,
   type ArchiveRetentionSettings,
   type CheckpointSettings,
-  type ConsolidateResult,
   type HistorySearchSettings,
   type InitProjectOptions,
   type InitProjectResult,
@@ -164,18 +190,49 @@ export {
   type TexGraph,
   type TexGraphFile,
 } from './project/index.js';
+export { changedNumbers } from './consolidate/history.js';
 export {
+  consolidateNestedPalimtex,
+  planInnerFolders,
+  type ConsolidateOptions,
+  type ConsolidateResult,
+  type CopyOf,
+  type InnerFolderCounts,
+  type InnerFolderPlan,
+  type MergedInnerFolder,
+  type NumberChange,
+  type PlanInnerFoldersOptions,
+} from './consolidate/index.js';
+export {
+  describeCopy,
+  describeFormerNumber,
+  describeInnerFolder,
+  describeMergedFolder,
+  describeMergedMeanwhile,
+  describeNotMerged,
+  describeNumber,
+  meaningsOf,
+  summarizeInnerFolder,
+  type NumberMeaning,
+} from './consolidate/describe.js';
+export {
+  EditHistory,
   OpError,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   findAllOccurrences,
   invertOp,
   locateTextAnchor,
   makeOp,
+  joinInsertions,
   offsetToLineCol,
+  opsAfter,
   partition,
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,
+  textChanges,
   transformOp,
   tokenizeInline,
   validateOp,
@@ -191,6 +248,7 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type TextChange,
   type ValidateOpResult,
 } from './source/index.js';
 export {
@@ -238,8 +296,10 @@ export {
   createCheckpoint,
   deleteCheckpoint,
   describeAutomaticCheckpoint,
+  documentsOfFile,
   getCheckpoint,
   keepCheckpoint,
+  keepFileText,
   listCheckpoints,
   pendingCheckpointPdfs,
   recordCheckpointPdf,
@@ -297,9 +357,7 @@ export {
   type PdfNotesErrorCode,
 } from './pdf/native-notes.js';
 export {
-  MACHINE_DIR_ENV,
   UNTRACKED_PDF_VERSIONS_KEPT,
-  machineDataDir,
   recordUntrackedPdfOpened,
   untrackedPdfRecordDir,
   untrackedPdfRecordOf,
@@ -307,6 +365,17 @@ export {
   type UntrackedPdfRecord,
   type UntrackedPdfSeen,
 } from './pdf/untracked-pdfs.js';
+export { documentTexts, listNotUtf8Files, type DocumentTexts } from './project/encodings.js';
+export {
+  assertLettersBelong,
+  assertLettersKept,
+  assertWholeFileFits,
+  isAscii,
+  notToBeConverted,
+  otherEncodingOf,
+  type OtherEncoding,
+  type PaperChange,
+} from './revisions/letters.js';
 export {
   findRootTexForFile,
   getProjectRootConfig,
@@ -324,6 +393,7 @@ export {
 export {
   anchorFromLineRange,
   carryAnchor,
+  createDocumentAnchor,
   createPdfAnchor,
   createPdfOnlyAnchor,
   anchorSpan,
@@ -482,17 +552,22 @@ export {
   acceptRevisions,
   batchPendingRevisions,
   checkUnsavedBuffers,
-  recoverIncompleteTransaction,
   referenceExistingAsset,
   stageAsset,
   type AcceptRevisionsOptions,
   type AcceptRevisionsResult,
-  type RecoveryResult,
   type TxAssetTarget,
   type TxJournal,
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
+export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
+export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
+export {
+  recoverIncompleteTransaction,
+  type RecoveryResult,
+  type UnusedAcceptRecord,
+} from './transactions/recover.js';
 export {
   type FinishedComments,
   type RejectAndInstructResult,
@@ -594,10 +669,17 @@ export {
   type LatexCompileResult,
   type LatexEngineName,
 } from './verify/latex-runner.js';
-export { BuildCopyError, DEFAULT_COPY_STALL_MS, readFileWatched } from './verify/shadow-tree.js';
+export {
+  BuildCopyError,
+  DEFAULT_COPY_STALL_MS,
+  SAVE_DRAFT_PREFIX,
+  readFileWatched,
+  watched,
+} from './verify/shadow-tree.js';
 export {
   checkMakeOriginal,
   makeProposedPdfOriginal,
+  recordProposedAsOriginal,
   planAcceptBeforeSending,
   proposedPdfSuggestions,
   type AcceptBeforeSending,
@@ -696,6 +778,12 @@ export {
   applyMaxLineHeightGuard,
   buildTexProcessEnv,
   cleanupPdfArchive,
+  describeNotChecked,
+  describeOtherHistory,
+  describeStopped,
+  nameNotChecked,
+  rememberTold,
+  rulesInDoubt,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
@@ -778,6 +866,7 @@ export {
   type ParseExternalPdfAnnotationsOptions,
   type ParsedExternalAnnotation,
   type PdfArchiveManifest,
+  type CleanupNotChecked,
   type PdfArchiveCleanupItem,
   type PdfArchiveCleanupOptions,
   type PdfArchiveCleanupPlan,

@@ -129,4 +129,11 @@ export class KeybindingService {
     void this.commands.run(binding.command, ...(binding.args === undefined ? [] : [binding.args]));
     return true;
   }
+
+  /** A press a view's page left and passed on: the same, less what the menu runs by itself. */
+  dispatchFromView(press: KeyPress): void {
+    const binding = resolveKeybinding(this.bindings, press, this.context.lookup);
+    if (binding?.inMenu && this.platform === 'darwin') return;
+    this.dispatch(press);
+  }
 }

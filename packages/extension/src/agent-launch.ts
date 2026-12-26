@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { agentRequestPrompt, type TakenBack } from '@palimtex/core';
+import type { SendDestination } from './sidebar/protocol.js';
 
 /**
  * How Send to Agent reaches the agent once its request is recorded (`palimtex.agentLaunch`).
@@ -33,11 +34,85 @@ function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+const settings = () => vscode.workspace.getConfiguration('palimtex');
+
+/** Where a send goes: where Settings say. */
 function launchMode(): AgentLaunchMode {
-  const mode = vscode.workspace.getConfiguration('palimtex').get<string>('agentLaunch');
+  const mode = settings().get<string>('agentLaunch');
   return mode === 'app' || mode === 'terminal' || mode === 'clipboard' || mode === 'none'
     ? mode
     : 'claudeCode';
+}
+
+/** The person's setting that each send starts a new session (the desktop app's). */
+const newSessions = () => settings().get<string>('app.agentRounds') === 'new';
+
+/** The command that starts an agent in the Terminal. */
+const terminalCommand = () => settings().get<string>('agentCommand')?.trim() || 'claude';
+
+/** Whether this is the desktop app, which makes its own agent the usual one. */
+export const inApp = () =>
+  launchMode() === 'app' || settings().inspect<string>('agentLaunch')?.defaultValue === 'app';
+
+/** Where Send to Agent can go, as the person reads it (KF D128). */
+const DESTINATIONS: Record<AgentLaunchMode, string> = {
+  app: 'PalimTeX’s agent',
+  claudeCode: 'Claude Code, in a new chat',
+  terminal: 'An agent in the Terminal',
+  clipboard: 'An agent elsewhere: the prompt is copied, to paste there',
+  none: 'No agent: the request is only recorded',
+};
+
+/** What the Settings page's Agent section shows (KF D128). */
+export function agentSettings(): {
+  launch: AgentLaunchMode;
+  choices: Array<{ id: AgentLaunchMode; name: string }>;
+  command: string;
+  newSession?: boolean;
+} {
+  const app = inApp();
+  const launch = launchMode();
+  const ids: AgentLaunchMode[] = app
+    ? ['app', 'terminal']
+    : ['claudeCode', 'terminal', 'clipboard', 'none'];
+  return {
+    launch,
+    choices: [...new Set([...ids, launch])].map((id) => ({ id, name: DESTINATIONS[id] })),
+    command: terminalCommand(),
+    ...(app ? { newSession: newSessions() } : {}),
+  };
+}
+
+/** The program a command starts, by its name alone: `codex` of `/opt/bin/codex --full-auto`. */
+function programName(command: string): string {
+  const [, double, single, plain] = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command) ?? [];
+  const program = double ?? single ?? plain ?? command;
+  return (program.split(/[\\/]/).at(-1) || program).replace(/\.(exe|cmd)$/i, '');
+}
+
+/**
+ * Where a send from this project can go, for Send to Agent's list (KF D128): first where Settings
+ * say, then the other one, which can take that send alone. Each with the session it would go to,
+ * where there is one to go on with (KF D101): Claude Code opens a new chat each time.
+ */
+export function sendDestinations(projectRoot: string): SendDestination[] {
+  const claudeCode = vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION) !== undefined;
+  const mode = launchMode();
+  // Without Claude Code the terminal takes what would go to it.
+  const usual = mode === 'claudeCode' && !claudeCode ? 'terminal' : mode;
+  const own: AgentLaunchMode[] = inApp() ? ['app'] : claudeCode ? ['claudeCode'] : [];
+  return [...new Set([usual, ...own, 'terminal' as const])].map((id) => {
+    const goesOn =
+      id === 'app' || (id === 'terminal' && openAgentTerminal(path.resolve(projectRoot)));
+    return {
+      id,
+      name:
+        id === 'terminal'
+          ? `${DESTINATIONS[id]} (${programName(terminalCommand())})`
+          : DESTINATIONS[id],
+      ...(goesOn ? { chat: newSessions() ? ('new' as const) : ('current' as const) } : {}),
+    };
+  });
 }
 
 /** The agent's terminal for the project, if it is still open. */
@@ -48,21 +123,6 @@ function openAgentTerminal(projectRoot: string): vscode.Terminal | undefined {
   }
   agentTerminals.delete(projectRoot);
   return undefined;
-}
-
-/**
- * The chat a request would go to now, for Send to Agent's list to offer the other one; undefined
- * where there is no such choice: a new chat each time (Claude Code), or none.
- */
-export function usualChat(projectRoot: string): RequestChat | undefined {
-  const mode = launchMode();
-  if (mode === 'app') {
-    const rounds = vscode.workspace.getConfiguration('palimtex').get<string>('app.agentRounds');
-    return rounds === 'new' ? 'new' : 'current';
-  }
-  return mode === 'terminal' && openAgentTerminal(path.resolve(projectRoot))
-    ? 'current'
-    : undefined;
 }
 
 /**
@@ -105,10 +165,13 @@ async function openClaudeCodeChat(
 /**
  * Whether a send can reach an agent, asked before anything is recorded (KF D106): the desktop
  * app's own agent needs an account, and the app says itself what is missing. Any other agent is
- * started by the send.
+ * started by the send. `to`: where this send goes, when not where Settings say.
  */
-export async function canSendToAgent(projectRoot: string): Promise<boolean> {
-  if (launchMode() !== 'app') return true;
+export async function canSendToAgent(
+  projectRoot: string,
+  to: AgentLaunchMode = launchMode(),
+): Promise<boolean> {
+  if (to !== 'app') return true;
   try {
     return (await vscode.commands.executeCommand(APP_AGENT_READY, { projectRoot })) !== false;
   } catch {
@@ -116,12 +179,14 @@ export async function canSendToAgent(projectRoot: string): Promise<boolean> {
   }
 }
 
-/** Requests the person took comments back from: what the Agent tab still holds goes with them. */
+/**
+ * Requests the person took comments back from: what the Agent tab still holds goes with them,
+ * wherever sends go now (KF D128).
+ */
 export async function tellTakenBack(
   projectRoot: string,
   taken: readonly TakenBack[],
 ): Promise<void> {
-  if (launchMode() !== 'app') return;
   const requests = taken.map(({ requestId, left }) => ({ id: requestId, items: left }));
   try {
     await vscode.commands.executeCommand(APP_TAKEN_BACK, { projectRoot, requests });
@@ -158,20 +223,23 @@ async function sendToAppChat(
  * `app` (the desktop app's default): its Agent tab, which sends the request itself and shows it;
  * the terminal where there is no such tab. `terminal`: a terminal named "PalimTeX agent" in the project folder runs
  * `palimtex.agentCommand` (default `claude`) with the request's prompt; the project's agent
- * terminal still open gets the prompt typed into it instead, unless `chat` is `new`. `clipboard`: the prompt is copied,
+ * terminal still open gets the prompt typed into it instead, unless the request is to start a new
+ * session (`chat`, else Settings). `clipboard`: the prompt is copied,
  * for an agent running elsewhere. `none`: only the request is recorded (`palimtex requests list
- * --open` finds it). Says which it did, and returns it.
+ * --open` finds it). `to`: where this one goes, when not where Settings say (KF D128). Says which
+ * it did, and returns it.
  */
 export async function launchAgentForRequest(
   projectRoot: string,
   requestId: string,
   itemCount: number,
   chat?: RequestChat,
+  to?: AgentLaunchMode,
 ): Promise<AgentLaunchMode> {
   const root = path.resolve(projectRoot);
   const prompt = agentRequestPrompt(requestId);
   const items = `${itemCount} item${itemCount === 1 ? '' : 's'}`;
-  const mode = launchMode();
+  const mode = to ?? launchMode();
   if (mode === 'clipboard') {
     await vscode.env.clipboard.writeText(prompt);
     void vscode.window.showInformationMessage(
@@ -198,17 +266,16 @@ export async function launchAgentForRequest(
     if (claude.problem)
       why = ` Claude Code could not open a chat: ${claude.problem.replace(/\.$/, '')}.`;
   }
-  const open = chat === 'new' ? undefined : openAgentTerminal(root);
+  const afresh = chat ? chat === 'new' : newSessions();
+  const open = afresh ? undefined : openAgentTerminal(root);
   if (open) {
     open.show(true);
     open.sendText(prompt);
   } else {
-    const command =
-      vscode.workspace.getConfiguration('palimtex').get<string>('agentCommand')?.trim() || 'claude';
     const terminal = vscode.window.createTerminal({ name: AGENT_TERMINAL_NAME, cwd: root });
     agentTerminals.set(root, terminal);
     terminal.show(true);
-    terminal.sendText(`${command} ${shellWord(prompt)}`);
+    terminal.sendText(`${terminalCommand()} ${shellWord(prompt)}`);
   }
   void vscode.window.showInformationMessage(
     `PalimTeX: sent ${items} as ${requestId} to the agent in the "${AGENT_TERMINAL_NAME}" terminal.${why}`,

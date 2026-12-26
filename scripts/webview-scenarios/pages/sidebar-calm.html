@@ -159,6 +159,11 @@
       };
       const snapshot = (over = {}) =>
         send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      // Where a send can go in the app, PalimTeX's own agent first (KF D128).
+      const inApp = (chat) => [
+        { id: 'app', name: 'PalimTeX’s agent', ...(chat ? { chat } : {}) },
+        { id: 'terminal', name: 'An agent in the Terminal (claude)' },
+      ];
       const started = posted('sidebar.ready');
       await snapshot();
       const body = document.querySelector('.ptx-sb-body');
@@ -440,8 +445,11 @@
             'the suggestion is not shown',
           );
           check(pick().value === 'is:all', `the row says ${pick().value}`);
-          await send({ type: 'sidebar.filter', filter: 'todos' });
-          check(pick().selectedOptions[0].textContent === 'To-dos (0)', 'Show To-dos');
+          await send({ type: 'sidebar.filter', filter: 'other_pdf' });
+          check(
+            pick().selectedOptions[0].textContent === 'From another PDF (0)',
+            'the choice in use is not said when nothing is left in it',
+          );
           check(body.innerText.includes('Nothing here to review.'), body.innerText);
           await take('is:all');
         },
@@ -452,10 +460,14 @@
         more().click();
         check(
           menuItems().join() ===
-            'Check the paper,Import comments from a PDF…,Search past rounds,Start a review round,Accept and resolve all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
+            'Check the paper,Import comments from a PDF…,Search past rounds,All comment threads,Start a review round,Accept and resolve all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
           menuItems().join(),
         );
         clearPosted();
+        // Every thread on one page, whose tab is off until something opens it.
+        await choose('All comment threads');
+        check(posted('threads.open').length === 1, 'the threads are not opened');
+        more().click();
         await choose('Check the paper');
         check(posted('verify.run').length === 1, 'not checked');
         check(body.innerText.includes('Checking the paper…'), body.innerText);
@@ -515,7 +527,7 @@
               item('C001', { status: 'addressed' }),
               item('C002', { status: 'needs_clarification' }),
               item('C003', { anchorStatus: 'orphaned', anchorLabel: 'Orphaned' }),
-              item('C004', { isTodo: true, todoLabel: 'Write more' }),
+              item('C004'),
             ],
             conflicts: [{ kind: 'related_comments', commentIds: ['C001', 'C002'] }],
             changeSummaries: [
@@ -533,7 +545,6 @@
           check(said('C002') === 'Asks you a question', said('C002'));
           check(said('C003') === 'Its words are no longer in the paper', said('C003'));
           check(said('C004') === undefined, said('C004'));
-          check(cardOf('C004').querySelector('input[type="checkbox"]'), 'a to-do has no checkbox');
           check(
             !document.body.innerText.includes('Attention'),
             'a related comment raised an alert',
@@ -549,6 +560,189 @@
           await snapshot({ openComments: [], pendingBatches: [] });
           check(body.innerText.startsWith('Nothing to review.'), body.innerText);
           check(body.children.length === 1, 'something empty is drawn');
+        },
+      );
+
+      // 0.2 plan, "A To-dos tab": to-dos leave the Review list, except one the agent has answered.
+      scenario(
+        'To-dos v10: Review leaves to-dos to their tab, but for one the agent has answered',
+        async () => {
+          const todo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+          const answer = entry('1', 'reply', { who: 'claude', byAgent: true, text: 'A third.' });
+          const closed = { status: 'resolved', done: true, canReopen: true };
+          await snapshot({
+            openComments: [item('C001'), todo('C002'), todo('C003', { thread: [answer] })],
+            historicalComments: [
+              todo('C004', closed),
+              todo('C005', { ...closed, thread: [answer] }),
+            ],
+            pendingBatches: [],
+            todoCounts: { open: 2, done: 2 },
+          });
+          const listed = () =>
+            [...body.querySelectorAll('.ptx-sb-card')].map((c) => c.dataset.commentId).join();
+          check(listed() === 'C001,C003', `listed: ${listed()}`);
+          const box = cardOf('C003').querySelector('input[type="checkbox"]');
+          check(box && !box.checked, 'the answered one cannot be marked done');
+          const choices = [...top.querySelector('select').options].map((o) => o.textContent);
+          check(choices[0] === 'To review (2)', choices.join());
+          check(!choices.some((choice) => choice.startsWith('To-dos')), choices.join());
+          button(top, 'More').click();
+          check(menuItems().includes('Resolve all 2 comments'), menuItems().join());
+          press(document.activeElement, 'Escape');
+          const resolved = body.querySelector('.ptx-sb-resolved-toggle');
+          check(resolved.textContent === 'Resolved (1)', resolved.textContent);
+          // Its mark in the paper clicked, the answered one done is shown among the resolved.
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C005' });
+          check(cardOf('C005')?.classList.contains('active'), 'not shown');
+          body.querySelector('.ptx-sb-resolved-toggle').click();
+          await atRest();
+          await snapshot();
+        },
+      );
+
+      const mainTodo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+      const written = (commentId, words, replyId) => ({
+        commentId,
+        kind: replyId ? 'reply' : 'comment',
+        ...(replyId ? { replyId } : {}),
+        author: 'reviewer',
+        body: words,
+        at: '2026-12-01T00:00:00Z',
+        documents: [MAIN],
+      });
+      const openSendList = async () => {
+        window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
+        await wait(50);
+        return body.querySelector('.ptx-sb-send');
+      };
+
+      scenario(
+        'To-dos v11: a reply on a to-do the agent already has is sent under the to-do’s own words',
+        async () => {
+          const sent = entry('1', 'sent', { sends: ['C001'] });
+          await snapshot({
+            openComments: [
+              mainTodo('C001', {
+                body: 'Check this number against the table.',
+                sendState: 'unsent',
+                unsentCount: 1,
+                thread: [sent, entry('2', 'reply', { text: 'Table 2, not Table 1.' })],
+              }),
+            ],
+            pendingBatches: [],
+            unsent: [written('C001', 'Table 2, not Table 1.', 'R001')],
+          });
+          check(!cardOf('C001'), 'the to-do is in Review');
+          const list = await openSendList();
+          const lines = [...list.querySelectorAll('.ptx-sb-send-comment > *')].map(
+            (line) => line.textContent,
+          );
+          check(
+            lines.join(' / ') ===
+              'C001 · reviewer: Check this number against the table. / Reply · reviewer: Table 2, not Table 1.',
+            lines.join(' / '),
+          );
+          button(list, 'Cancel').click();
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'To-dos v12: Send to Agent has the to-dos under a heading of their own, after the comments',
+        async () => {
+          const unsentOne = { sendState: 'unsent', unsentCount: 1 };
+          await snapshot({
+            openComments: [
+              mainTodo('C001', unsentOne),
+              item('C002', unsentOne),
+              mainTodo('C003', unsentOne),
+            ],
+            pendingBatches: [],
+            unsent: [
+              written('C001', 'Check it.'),
+              written('C002', 'Why?'),
+              written('C003', 'Ask Robin.'),
+            ],
+          });
+          await openSendList();
+          const groups = () =>
+            [...body.querySelectorAll('.ptx-sb-send-group')].map((group) => ({
+              group,
+              name: group.querySelector('.ptx-sb-send-context').textContent,
+              keys: [...group.querySelectorAll('input')].map((i) => i.dataset.key).join(),
+            }));
+          const said = groups()
+            .map(({ name, keys }) => `${name}: ${keys}`)
+            .join(' / ');
+          check(said === 'Comments: C002 / To-dos: C001,C003', said);
+          const go = () => body.querySelector('.ptx-sb-send-go');
+          check(go().textContent === 'Send 3', go().textContent);
+          // Left out in one press, the comment still goes.
+          const none = button(groups()[1].group, 'None');
+          check(none.title === 'Untick every to-do and reply here', none.title);
+          none.click();
+          await wait(20);
+          clearPosted();
+          go().click();
+          const [asked] = posted('agent.send');
+          check(asked.items.map((i) => i.commentId).join() === 'C002', JSON.stringify(asked.items));
+          await send({ type: 'sidebar.done', requestId: asked.requestId });
+          // With to-dos only, there is no empty heading.
+          await snapshot({
+            openComments: [mainTodo('C001', unsentOne)],
+            pendingBatches: [],
+            unsent: [written('C001', 'Check it.')],
+          });
+          await openSendList();
+          check(
+            groups()
+              .map(({ name }) => name)
+              .join() === 'To-dos',
+            'other headings',
+          );
+          button(body.querySelector('.ptx-sb-send'), 'Cancel').click();
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'To-dos v13: Review counts no conflict with a to-do it does not list, also after a refusal',
+        async () => {
+          const alert = () => {
+            const strip = document.querySelector('.ptx-sb-alert');
+            return strip.style.display === 'none' ? '' : strip.textContent;
+          };
+          const clash = (...commentIds) => ({
+            kind: 'contradictory_comments',
+            relPath: FINDINGS,
+            revisionIds: [],
+            commentIds,
+            message: 'Overlapping comments',
+          });
+          const answer = entry('1', 'reply', { who: 'claude', byAgent: true, text: 'A third.' });
+          const shownIn = (conflicts) =>
+            snapshot({
+              openComments: [
+                item('C001'),
+                mainTodo('C002'),
+                mainTodo('C003', { thread: [answer] }),
+              ],
+              pendingBatches: [],
+              conflicts,
+            });
+          await shownIn([clash('C001', 'C002')]);
+          check(cardOf('C001') && !cardOf('C002'), 'the cards');
+          check(alert() === '', alert());
+          await send({ type: 'sidebar.error', message: 'The review log is in use.' });
+          check(alert() === 'The review log is in use.', alert());
+          button(top, 'More').click();
+          await choose('Import comments from a PDF…');
+          check(alert() === '', `after the refusal: ${alert()}`);
+          // One it does list still counts.
+          await shownIn([clash('C001', 'C002'), clash('C001', 'C003')]);
+          check(alert() === '1 conflict', alert());
+          await snapshot();
         },
       );
 
@@ -756,6 +950,41 @@
         },
       );
 
+      scenario(
+        'T28: a table that waits as a whole file says what accepting does, a picture does not',
+        async () => {
+          const file = (id, assetFile) =>
+            revision(id, {
+              relPath: undefined,
+              changes: [],
+              assetFiles: [{ kind: 'replace_asset', ...assetFile }],
+            });
+          await send({
+            type: 'sidebar.snapshot',
+            projectUri: '/fixtures/basic-paper',
+            snapshot: {
+              ...base,
+              openComments: [],
+              sections: [],
+              pendingBatches: [
+                {
+                  ...base.pendingBatches[0],
+                  revisions: [
+                    file('REV-001', { relPath: 'plots/table.csv', whole: true }),
+                    file('REV-002', { relPath: 'figures/results.png' }),
+                  ],
+                },
+              ],
+            },
+          });
+          const words =
+            'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+          const says = (id) => revisionCard(id).innerText.includes(words);
+          check(says('REV-001'), revisionCard('REV-001').innerText);
+          check(!says('REV-002'), revisionCard('REV-002').innerText);
+        },
+      );
+
       // Owner, 2026-12-19: "there should be a apply and resolve and a apply and instruct … make a
       // drop-down arrow on the right side of apply and resolve".
       const answered = (over = {}) =>
@@ -935,7 +1164,7 @@
             revision('REV-002', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
           ]);
           check(
-            labels('REV-002').join() === 'Accept group (2) and resolve,,Reject group (2)',
+            labels('REV-002').join() === 'Accept and resolve,,Reject',
             labels('REV-002').join(),
           );
           arrowOf('REV-002').click();
@@ -2029,8 +2258,8 @@
             openComments: [item('C001')],
             unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
           });
-          const open = async (more) => {
-            window.postMessage({ type: 'sidebar.sendPanel', ...more }, '*');
+          const open = async ({ chat }) => {
+            window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp(chat) }, '*');
             await wait(50);
           };
           const chats = () => [...body.querySelectorAll('.ptx-sb-send-chat input')];
@@ -2074,6 +2303,58 @@
           await open({});
           check(chats().length === 0, 'a choice without a chat');
           check((await send()) === undefined, 'a chat was named');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D128 v12: the list says where it goes, by name, and lets the person choose the other one for that send',
+        async () => {
+          await snapshot({
+            openComments: [item('C001')],
+            unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
+          });
+          const open = async (destinations) => {
+            window.postMessage({ type: 'sidebar.sendPanel', destinations }, '*');
+            await wait(50);
+          };
+          const box = () => body.querySelector('.ptx-sb-send');
+          const where = () => [...box().querySelectorAll('.ptx-sb-send-where input')];
+          const goesTo = () =>
+            where()
+              .find((input) => input.checked)
+              ?.closest('label').innerText;
+          const chats = () => box().querySelectorAll('.ptx-sb-send-chat input').length;
+          await open(inApp('current'));
+          check(
+            /Goes to\s+PalimTeX’s agent\s+An agent in the Terminal \(claude\)/.test(
+              box().innerText,
+            ),
+            box().innerText,
+          );
+          check(goesTo() === 'PalimTeX’s agent' && chats() === 2, `${goesTo()}, ${chats()}`);
+          box().querySelector('textarea').value = 'Before Friday.';
+          box().querySelector('textarea').dispatchEvent(new Event('input'));
+          where()[1].closest('label').click();
+          await wait(20);
+          check(goesTo().startsWith('An agent in the Terminal'), goesTo());
+          // None is open there: there is only a new session, and so nothing to choose.
+          check(chats() === 0, 'a session to choose where there is none');
+          check(box().querySelector('textarea').value === 'Before Friday.', 'the note is lost');
+          clearPosted();
+          box().querySelector('.ptx-sb-send-go').click();
+          await wait(20);
+          const [sent] = posted('agent.send');
+          check(sent.to === 'terminal' && !('chat' in sent), JSON.stringify(sent));
+          await send({ type: 'sidebar.done', requestId: sent.requestId });
+          // For that send only: opened again, it goes where Settings say.
+          await open(inApp('current'));
+          check(goesTo() === 'PalimTeX’s agent', goesTo());
+          // With one place to go it is said, and nothing is to be chosen.
+          await open([{ id: 'terminal', name: 'An agent in the Terminal (codex)' }]);
+          check(where().length === 0, 'a choice of one');
+          check(/Goes to\s+An agent in the Terminal \(codex\)/.test(box().innerText), 'not said');
+          button(box(), 'Cancel').click();
           await snapshot();
         },
       );
@@ -2144,16 +2425,15 @@
         async () => {
           const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
           await snapshot({
-            openComments: [item('C001', sent), item('C002', { ...sent, isTodo: true })],
+            openComments: [item('C001', sent), item('C002', { ...sent, surface: 'pdf' })],
             pendingBatches: [],
-            todoCounts: { open: 1, done: 0, byType: {} },
           });
           const fold = () => body.querySelector('[data-turn="agent"] .ptx-sb-part-fold');
           fold().click();
           check(parts().at(-1) === 'With the agent (2)', parts().join(' / '));
           check(shown(allBack('agent')), 'gone with the cards');
           fold().click();
-          await send({ type: 'sidebar.filter', filter: 'todos' });
+          await send({ type: 'sidebar.filter', filter: 'pdf' });
           check(parts().at(-1) === 'With the agent (1) C002', parts().join(' / '));
           clearPosted();
           allBack('agent').click();
@@ -2364,7 +2644,7 @@
             typed('REV-005', { state: 'toSend' }),
             typed('REV-006', { state: 'right' }),
           ]);
-          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
           await wait(50);
           const box = body.querySelector('.ptx-sb-send-checks');
           check(
@@ -2440,7 +2720,7 @@
               sections: [{ ids: ['C004', 'C005', 'REV-005', 'REV-006', 'REV-002'] }],
             },
           );
-          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
           await wait(50);
           check(
             groupHeads().join(' / ') === 'Your changes, to be checked All None / Comments All None',
@@ -2483,7 +2763,7 @@
 
       scenario('KF-D117 v2: a group of one has its heading, and no All or None', async () => {
         await withChanges([typed('REV-005', { state: 'toSend' })]);
-        window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+        window.postMessage({ type: 'sidebar.sendPanel', destinations: inApp('current') }, '*');
         await wait(50);
         check(
           groupHeads().join(' / ') === 'Your changes, to be checked / Comments',
@@ -2557,6 +2837,83 @@
           await snapshot({ openComments: openComments.filter((c) => c.commentId !== 'C002') });
           check(litNow() === '', `its comment gone: ${litNow()}`);
           await atRest();
+          await snapshot();
+        },
+      );
+
+      // Owner: "Accept group (3)": what the number counts and where the changes are.
+      const tied = {
+        pendingBatches: [
+          {
+            ...base.pendingBatches[0],
+            revisions: [
+              revision('REV-001', {
+                commentIds: ['C001'],
+                group: ['REV-001', 'REV-002', 'REV-003'],
+              }),
+              revision('REV-002', { from: 80, group: ['REV-001', 'REV-002', 'REV-003'] }),
+              revision('REV-003', { relPath: SUPP, group: ['REV-001', 'REV-002', 'REV-003'] }),
+            ],
+          },
+        ],
+        groupPlaces: [
+          ['REV-002', 'Introduction', FINDINGS, 80],
+          ['REV-001', 'Findings', FINDINGS, 60],
+          ['REV-003', 'Timing (Supplement)', SUPP, 60],
+        ].map(([revisionId, where, relPath, from]) => ({
+          ...{ revisionId, where, relPath, from, to: from + 10 },
+          ...{ removed: 'every station', inserted: 'every stop' },
+        })),
+      };
+      scenario(
+        'KF-D126 v2: at rest a card names the sections it also changes; opened, each is listed with its words, and goes there',
+        async () => {
+          await atRest();
+          await snapshot(tied);
+          const also = () => revisionCard('REV-002').querySelector('.ptx-sb-also');
+          check(
+            also()?.innerText === 'Also changes Findings, Timing (Supplement)',
+            `at rest: ${also()?.innerText}`,
+          );
+          check(!/group|\(3\)/i.test(body.innerText), body.innerText);
+          await open(revisionCard('REV-002'));
+          const places = [...also().querySelectorAll('button')];
+          check(
+            places.map((place) => place.innerText.replace(/\s+/g, ' ')).join(' / ') ===
+              'Findings every station stop / Timing (Supplement) every station stop',
+            also().innerText,
+          );
+          check(litNow() === 'REV-002 REV-001 REV-003', `lit: ${litNow()}`);
+          clearPosted();
+          places[1].click();
+          await wait(20);
+          const [asked] = posted('reveal.doc');
+          check(
+            asked?.revisionId === 'REV-003' && asked.relPath === SUPP && asked.inFront === true,
+            JSON.stringify(asked),
+          );
+          check(revisionCard('REV-002').classList.contains('active'), 'its card closed');
+          check(posted('review.lit').length === 0, 'the light changed');
+          await atRest();
+          check(litNow() === '', `lit once it is folded: ${litNow()}`);
+        },
+      );
+
+      scenario(
+        'KF-D126 v3: Accept and Reject on one are for all of them, also on the change under a comment',
+        async () => {
+          await snapshot(tied);
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept and resolve').click();
+          const [accepted] = posted('revision.accept');
+          check(
+            accepted.revisionIds.join() === 'REV-001,REV-002,REV-003' && accepted.resolve === true,
+            JSON.stringify(accepted),
+          );
+          await send({ type: 'sidebar.done', requestId: accepted.requestId });
+          button(revisionCard('REV-003'), 'Reject').click();
+          const rejected = posted('revision.reject').map((m) => m.revisionId);
+          check(rejected.join() === 'REV-003,REV-001,REV-002', rejected.join());
           await snapshot();
         },
       );

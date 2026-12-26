@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  acceptRevisions,
   addNativePdfNote,
   checkUnsavedBuffers,
   createComment,
@@ -17,6 +18,7 @@ import {
   readCurrentState,
   readEvents,
   recordDailyTextVersions,
+  recoverIncompleteTransaction,
   renderPdfAsync,
   DEFAULT_SUBMISSION_PROFILE,
   SubmissionError,
@@ -25,6 +27,7 @@ import {
   sha256,
   type SubmissionReport,
   setProjectRoots,
+  startSession,
   updateCheckpointSettings,
   resolveComment,
 } from '@palimtex/core';
@@ -554,6 +557,51 @@ describe('extension initialization boundary', () => {
     expect(fs.existsSync(journalPath)).toBe(true);
   });
 
+  it('leaves the paper as it is when an older record of an accept was put back, and says what to do', async () => {
+    const root = makeWorkspace();
+    const file = path.join(root, 'main.tex');
+    fs.writeFileSync(file, 'Words to change here, and others there.\n');
+    initProject(root, { rootTex: 'main.tex' });
+    const suggest = (find: string, by: string) => {
+      const text = fs.readFileSync(file, 'utf8');
+      const at = text.indexOf(find);
+      const sourceOps = [makeOp(text, 'main.tex', at, at + find.length, by, 'replace')];
+      return proposeRevisions(
+        root,
+        { kind: 'agent', name: 'agent' },
+        { revisions: [{ sourceOps, explanation: by }] },
+      ).revisions[0]!.revisionId;
+    };
+    const person = { kind: 'human' as const, name: 'tester' };
+    const first = suggest('Words to change', 'Words changed');
+    expect(() =>
+      acceptRevisions(root, person, [first], { failAfterStep: 'sources_applied' }),
+    ).toThrow();
+    const state = path.join(root, 'palimtex', 'state');
+    const older = path.join(root, '..', `${path.basename(root)}-older-state`);
+    tempDirs.push(older);
+    fs.cpSync(state, older, { recursive: true });
+    recoverIncompleteTransaction(root);
+    acceptRevisions(root, person, [first]);
+    fs.appendFileSync(file, 'Written after the accept.\n');
+    const second = suggest('others there', 'more there');
+    fs.cpSync(older, state, { recursive: true });
+    const now = fs.readFileSync(file, 'utf8');
+
+    vscodeState.workspaceRoot = root;
+    const views = await openViews(root, textDocument(file));
+    await vscodeState.commands.get('palimtex.runVerification')?.();
+    await views.sidebar.send({ type: 'revision.accept', revisionIds: [second] });
+
+    expect(fs.readFileSync(file, 'utf8')).toBe(now);
+    expect(readCurrentState(root).revisions.get(second)!.status).toBe('pending');
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([
+      expect.objectContaining({
+        message: expect.stringMatching(/^An earlier accept was cut off .* unless they were/),
+      }),
+    ]);
+  });
+
   it("renders the document a file belongs to, found from the file's project, not the workspace folder", async () => {
     const root = makeWorkspace();
     const project = path.join(root, 'paper');
@@ -660,6 +708,9 @@ describe('extension initialization boundary', () => {
       blocked: true,
       dirtyPaths: ['main.tex'],
     });
+    // VS Code keeps the text when it is quit: its note is never one of a program that has ended.
+    const note = path.join(root, 'palimtex', 'state', 'editor-buffers.json');
+    expect(JSON.parse(fs.readFileSync(note, 'utf8'))).not.toHaveProperty('writtenBy');
   });
 
   it('keeps a no-op consolidation command write-free', async () => {
@@ -670,6 +721,117 @@ describe('extension initialization boundary', () => {
     await vscodeState.commands.get('palimtex.consolidateStores')?.();
 
     expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
+  });
+
+  describe('a PalimTeX folder further down in the project', () => {
+    const withInner = () => {
+      const root = makeWorkspace();
+      initProject(root, { historyMode: 'per-user' });
+      const inner = path.join(root, 'papers', 'harbour');
+      fs.mkdirSync(inner, { recursive: true });
+      fs.copyFileSync(path.join(root, 'main.tex'), path.join(inner, 'main.tex'));
+      initProject(inner, { rootTex: 'main.tex' });
+      for (const project of [root, inner]) {
+        createComment(
+          project,
+          { kind: 'human', name: 'mira' },
+          {
+            body: `On ${path.basename(project)}`,
+            anchor: { relPath: 'main.tex', from: 0, to: 5 },
+            historyMode: 'single',
+          },
+        );
+      }
+      vscodeState.workspaceRoot = root;
+      return { root, inner };
+    };
+    const bodies = (root: string) =>
+      [...readCurrentState(root).comments.values()].map(({ body }) => body).sort();
+
+    it('is asked about when the window opens, and nothing is merged before the person has seen what changes', async () => {
+      const { root, inner } = withInner();
+      vscodeState.prompts.push('Consolidate Now', undefined);
+      activate(makeContext(root));
+      await vi.waitFor(() => expect(vscodeState.infos.length).toBeGreaterThanOrEqual(2));
+      expect(vscodeState.infos[0]).toBe(
+        'PalimTeX: papers/harbour/ has a PalimTeX folder of its own, whose comments do not show in this project. They can be merged into it; you see what changes first.',
+      );
+      expect(vscodeState.infos[1]).toBe(
+        'Merge the PalimTeX folder of papers/harbour/ into this project’s?',
+      );
+      expect(bodies(root)).toEqual([`On ${path.basename(root)}`]);
+      expect(fs.existsSync(path.join(inner, 'palimtex'))).toBe(true);
+    });
+
+    it('is merged on the person’s word, and the new numbers and the place of the old folder are said', async () => {
+      const { root, inner } = withInner();
+      activate(makeContext(root));
+      vscodeState.infos.length = 0;
+      vscodeState.prompts.push('Merge');
+      await vscodeState.commands.get('palimtex.consolidateStores')?.();
+      expect(bodies(root)).toEqual([`On ${path.basename(root)}`, 'On harbour'].sort());
+      expect(fs.existsSync(path.join(inner, 'palimtex'))).toBe(false);
+      expect(vscodeState.infos.at(-1)).toMatch(
+        /^PalimTeX: Merged papers\/harbour\/palimtex\/ into this project: 1 comment\. The old folder was not deleted\. It is in palimtex\/merged-folders\/papers-harbour-[\d-]+\/\.$/,
+      );
+    });
+
+    it('is merged into a project that is only set up for it, with a session left on another computer', async () => {
+      const { root, inner } = withInner();
+      fs.rmSync(path.join(root, 'palimtex'), { recursive: true });
+      const { stagingDir } = startSession(
+        inner,
+        { kind: 'agent', name: 'claude' },
+        { name: 'Pass on the ferry', staging: 'temp' },
+      );
+      fs.rmSync(stagingDir, { recursive: true });
+      activate(makeContext(root));
+      vscodeState.infos.length = 0;
+      vscodeState.prompts.push('Merge', 'Initialize Project');
+      await vscodeState.commands.get('palimtex.consolidateStores')?.();
+      expect(vscodeState.errors).toEqual([]);
+      expect(bodies(root)).toEqual(['On harbour']);
+      expect(vscodeState.infos.at(-1)).toContain('Reload the window');
+    });
+
+    it('that is a copy of this project is not offered when the window opens', async () => {
+      const { root, inner } = withInner();
+      fs.rmSync(path.join(inner, 'palimtex'), { recursive: true });
+      fs.cpSync(path.join(root, 'palimtex'), path.join(inner, 'palimtex'), { recursive: true });
+      activate(makeContext(root));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(vscodeState.infos.filter((text) => text.includes('PalimTeX folder'))).toEqual([]);
+    });
+
+    it('that is a copy of this project somebody went on in is said, and how to read what was added', async () => {
+      const { root, inner } = withInner();
+      fs.rmSync(path.join(inner, 'palimtex'), { recursive: true });
+      const alone = makeWorkspace();
+      fs.cpSync(path.join(root, 'palimtex'), path.join(alone, 'palimtex'), { recursive: true });
+      createComment(
+        alone,
+        { kind: 'human', name: 'mira' },
+        { body: 'Added in the copy', anchor: { relPath: 'main.tex', from: 0, to: 9 } },
+      );
+      fs.cpSync(path.join(alone, 'palimtex'), path.join(inner, 'palimtex'), { recursive: true });
+      activate(makeContext(root));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(vscodeState.infos.filter((text) => text.includes('papers/harbour'))).toEqual([
+        'PalimTeX: papers/harbour/ is a copy of this project. One entry was added in it (comments, replies, decisions and the like) that this project does not have. To read it, copy papers/harbour/ to a place outside this project and open it there.',
+      ]);
+    });
+
+    it('is left alone when it cannot be merged, and the person is told why', async () => {
+      const { root, inner } = withInner();
+      fs.writeFileSync(path.join(inner, 'palimtex', 'config.json'), '{');
+      activate(makeContext(root));
+      await vscodeState.commands.get('palimtex.consolidateStores')?.();
+      expect(vscodeState.errors.at(-1)).toMatch(
+        /^PalimTeX: papers\/harbour\/palimtex\/ cannot be merged into this project: the settings in .* cannot be read .*Nothing was changed\.$/,
+      );
+      expect(fs.existsSync(path.join(inner, 'palimtex'))).toBe(true);
+      expect(bodies(root)).toEqual([`On ${path.basename(root)}`]);
+    });
   });
 
   it('turns on find (Cmd/Ctrl+F) in Document View and PDF View, with a right-click Find…', async () => {
@@ -1508,6 +1670,59 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
         '  cancelled',
       ]),
     );
+  });
+
+  it('what the cleanup after a render could not check is told once, in words, its files in the log', async () => {
+    const { root, main } = renderProject();
+    const day = (n: number) => `palimtex/snapshots/daily/main/2026-11-${n}.json`;
+    const note =
+      'Could not check 12 daily text versions (not downloaded), so everything that may still be needed was kept.';
+    const render = async (noteIsNew: boolean) => {
+      vi.mocked(renderPdfAsync).mockImplementationOnce(async () => ({
+        ok: true,
+        hasWarnings: false,
+        compileRoot: root,
+        rootTex: 'main.tex',
+        mode: 'proposed',
+        engine: 'pdflatex',
+        outputDir: root,
+        outDir: root,
+        exitCode: 0,
+        durationMs: 5,
+        logTail: '',
+        archiveCleanup: {
+          removedBuildIds: [],
+          removedBytes: 0,
+          notChecked: Array.from({ length: 12 }, (_, i) => ({
+            what: 'daily_version' as const,
+            path: day(10 + i),
+            why: 'not downloaded',
+          })),
+          note,
+          ...(noteIsNew ? { noteIsNew: true as const } : {}),
+        },
+      }));
+      await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+    };
+    const told = () => vscodeState.infos.filter((info) => info.includes('Could not check'));
+    const logged = () =>
+      vscodeState.outputLines.filter((line) => /could not check|more$/i.test(line));
+
+    await render(true);
+    expect(told()).toEqual([`PalimTeX: ${note} The PalimTeX log names the files.`]);
+    expect(logged()).toHaveLength(11);
+    expect(logged()[0]).toBe(`Cleanup could not check ${day(10)}: not downloaded`);
+    expect(logged().at(-1)).toBe('… and 2 more');
+    // Noted as told: the next cleanup knows (`noteIsNew`).
+    const notes = path.join(root, 'palimtex', 'state', 'cleanup-memory.json');
+    expect(JSON.parse(fs.readFileSync(notes, 'utf8'))).toMatchObject({
+      said: 'daily_version: not downloaded',
+    });
+    // The same after the next renders: nothing more is said.
+    await render(false);
+    await render(false);
+    expect(told()).toHaveLength(1);
+    expect(logged()).toHaveLength(11);
   });
 
   it('says why a render stopped before TeX ran, naming the file whose copy stalled', async () => {

@@ -17,9 +17,33 @@ import {
   readCurrentState,
   refuseAddedNoteMarkers,
 } from '../revisions/index.js';
+import {
+  assertWholeFilesKept,
+  assertWordsFit,
+  isTakenWhole,
+  notToBeConverted,
+  paperTextTest,
+  textChange,
+} from '../revisions/letters.js';
+import { changedMiddle, diffLinesInTime } from '../source/line-diff.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
+import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
+import { withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
+import {
+  renameWithWindowsRetrySync,
+  temporaryName,
+  writeFileAtomicSync,
+} from '../util/atomic-file.js';
+import {
+  NotUtf8Error,
+  SAVE_AS_UTF8,
+  assertUtf8Files,
+  decodePaperText,
+  isUtf8Text,
+  notUtf8Reason,
+} from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 
 export class SessionError extends Error {
@@ -42,6 +66,7 @@ export interface SessionFileEntry {
 
 export interface SessionBaseline {
   manifest: Record<string, SessionFileEntry>;
+  /** Each text file as read, its byte-order mark included. */
   textSnapshots: Record<string, string>;
 }
 
@@ -110,21 +135,6 @@ const TEX_BUILD_EXTS = new Set([
   '.xdv',
   '.dvi',
 ]);
-const BINARY_EXTS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.pdf',
-  '.eps',
-  '.tiff',
-  '.bmp',
-  '.ico',
-  '.zip',
-  '.gz',
-]);
-
 /** Every root document's PDF (project-relative): main and supplements alike. */
 function rootPdfPaths(absRoot: string): string[] {
   try {
@@ -142,14 +152,72 @@ function isIgnoredArtifact(relPosix: string): boolean {
   return TEX_BUILD_EXTS.has(ext);
 }
 
+/**
+ * Whether a file is taken whole, as bytes. The paper's own text files never are, in whatever form
+ * they are saved (capture refuses a change to one that is not UTF-8); another file is when its
+ * text would not give back its bytes, such as a table saved as Latin-1.
+ */
 function isBinaryContent(filePath: string, buf: Buffer): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  if (BINARY_EXTS.has(ext)) return true;
-  const sampleLen = Math.min(buf.length, 8192);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
+  if (isTakenWhole(filePath)) return true;
+  return !isTextInputFile(filePath) && !decodePaperText(buf).exact;
+}
+
+/** Whether a file's baseline text gives back the bytes the session started from. */
+function baselineIsUtf8(baseline: SessionBaseline, rel: string): boolean {
+  const text = baseline.textSnapshots[rel];
+  return (
+    text !== undefined && !text.includes('\0') && sha256(text) === baseline.manifest[rel]?.sha256
+  );
+}
+
+/** Whether only the byte-order mark is different, as some editors drop it: no change to the text. */
+function onlyMarkDiffers(baseline: SessionBaseline, rel: string, buf: Buffer): boolean {
+  if (!baselineIsUtf8(baseline, rel)) return false;
+  const { text, exact } = decodePaperText(buf);
+  return exact && text === withoutMark(baseline.textSnapshots[rel]!);
+}
+
+/**
+ * Refuse to capture what would damage letters: a change to a text file of the paper that is not
+ * UTF-8, in the paper or as the session's copy is saved now, and any file taken whole that lost
+ * letters on the way (`assertWholeFilesKept`). Nothing is captured.
+ */
+function assertCapturable(
+  absRoot: string,
+  stagingDir: string,
+  baseline: SessionBaseline,
+  diff: SessionStatusDiff,
+): void {
+  const isPaperText = paperTextTest(absRoot);
+  const inCopy = (rel: string) => fs.readFileSync(path.join(stagingDir, rel));
+  const nothing = 'Nothing was captured.';
+  const notUtf8 = (files: readonly string[]) =>
+    `${notUtf8Reason(files)} ${nothing} Put ${files.join(', ')} back as ${files.length === 1 ? 'it was' : 'they were'} in the session’s copy to capture the rest. ${SAVE_AS_UTF8}`;
+  const newNotUtf8 = (files: readonly string[]) =>
+    `The session’s copy of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} ${notToBeConverted(files) ?? 'Please save it as UTF-8 and capture again.'}`;
+
+  const asText = [
+    ...diff.modifiedText,
+    ...diff.addedText,
+    ...diff.deletedText,
+    ...diff.modifiedBinary.filter(isPaperText),
+    ...diff.addedBinary.filter(isTextInputFile),
+  ];
+  const inPaper = asText.filter(
+    (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
+  );
+  if (inPaper.length > 0) throw new NotUtf8Error(inPaper, notUtf8(inPaper));
+  assertUtf8Files(absRoot, asText);
+  const gone = new Set(diff.deletedText);
+  const saved = asText.filter((rel) => !gone.has(rel) && !isUtf8Text(inCopy(rel)));
+  if (saved.length > 0) throw new NotUtf8Error(saved, newNotUtf8(saved));
+
+  const whole = [...diff.modifiedBinary, ...diff.addedBinary].map((file) => {
+    const place = path.join(absRoot, file);
+    const before = fs.existsSync(place) ? { before: fs.readFileSync(place) } : {};
+    return { file, after: inCopy(file), ...before };
+  });
+  assertWholeFilesKept(whole, isPaperText, { nothing, notUtf8, newNotUtf8 });
 }
 
 function copyFileCoW(src: string, dst: string, binary: boolean): void {
@@ -185,7 +253,7 @@ function sessionScope(absRoot: string): NonNullable<SessionRecord['scope']> {
 }
 
 /** The only temp folder a session of this project may stage in. */
-function tempStagingDir(absRoot: string, sessionId: string): string {
+export function tempStagingDir(absRoot: string, sessionId: string): string {
   return path.join(os.tmpdir(), 'palimtex-sessions', sha256(absRoot).slice(0, 16), sessionId);
 }
 
@@ -422,7 +490,7 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     if (!prev) {
       if (binary) addedBinary.push(rel);
       else addedText.push(rel);
-    } else if (prev.sha256 !== digest) {
+    } else if (prev.sha256 !== digest && !onlyMarkDiffers(baseline, rel, buf)) {
       if (binary || prev.binary) modifiedBinary.push(rel);
       else modifiedText.push(rel);
     }
@@ -447,9 +515,104 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   };
 }
 
-/** A file's whole new text as edits to the lines that differ. */
-export function buildDiffSourceOps(oldText: string, newText: string, relPath: string): SourceOp[] {
-  const chunks = diffLines(oldText, newText);
+/** A session's editable copy and what that is compared with, read from this computer. */
+interface SessionCopy {
+  stagingDir: string;
+  baseline: SessionBaseline;
+}
+
+/**
+ * None when it is not here: a synced project's sessions stage in the temp folder of the computer
+ * they were started on, in one named after where the project was then.
+ */
+function sessionCopyHere(root: string, session: SessionRecord): SessionCopy | undefined {
+  try {
+    const { stagingDir, baselinePath } = sessionPaths(root, session.sessionId, session);
+    if (!fs.existsSync(stagingDir)) return undefined;
+    const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as SessionBaseline;
+    return baseline.manifest && baseline.textSnapshots ? { stagingDir, baseline } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a session can be gone on with on this computer. */
+export const hasSessionCopy = (root: string, session: SessionRecord): boolean =>
+  sessionCopyHere(path.resolve(root), session) !== undefined;
+
+/**
+ * An inner project's session as the session `to` of the project around it: its editable copy and
+ * what that is compared with, their files under `folder`. Put in place whole; one that is there
+ * already is left, and one whose copy is not here ({@link hasSessionCopy}) has none there either.
+ */
+export function carrySession(
+  from: { root: string; session: SessionRecord },
+  to: { root: string; session: SessionRecord },
+  folder: string,
+): void {
+  const source = sessionCopyHere(path.resolve(from.root), from.session);
+  const target = sessionPaths(path.resolve(to.root), to.session.sessionId, to.session);
+  // Written last, so with it the copy is whole.
+  if (!source || fs.existsSync(target.baselinePath)) return;
+  const inFolder = <T>(files: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(files).map(([rel, file]) => [`${folder}/${rel}`, file]));
+  const temp = temporaryName(target.stagingDir);
+  try {
+    fs.cpSync(source.stagingDir, path.join(temp, ...folder.split('/')), { recursive: true });
+    fs.rmSync(target.stagingDir, { recursive: true, force: true });
+    renameWithWindowsRetrySync(temp, target.stagingDir);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  writeFileAtomicSync(
+    target.baselinePath,
+    JSON.stringify({
+      manifest: inFolder(source.baseline.manifest),
+      textSnapshots: inFolder(source.baseline.textSnapshots),
+    } satisfies SessionBaseline),
+  );
+}
+
+/** Whether a session of an inner project has, as `to`, the same files (or had no copy here). */
+export function sessionCarried(
+  from: { root: string; session: SessionRecord },
+  to: { root: string; session: SessionRecord },
+  folder: string,
+): boolean {
+  const source = sessionCopyHere(path.resolve(from.root), from.session);
+  if (!source) return true;
+  const target = sessionCopyHere(path.resolve(to.root), to.session);
+  if (!target) return false;
+  const files = (dir: string) => {
+    const rels = collectFiles(dir, []);
+    return JSON.stringify(rels.map((rel) => [rel, sha256(fs.readFileSync(path.join(dir, rel)))]));
+  };
+  return files(source.stagingDir) === files(path.join(target.stagingDir, ...folder.split('/')));
+}
+
+/** Remove a session's editable copy and what it is compared with; nothing is recorded. */
+export function discardSessionCopy(root: string, session: SessionRecord): void {
+  const { stagingDir, baselinePath } = sessionPaths(path.resolve(root), session.sessionId, session);
+  fs.rmSync(baselinePath, { force: true });
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+}
+
+/**
+ * A file's whole new text as edits to the lines that differ. `inTime`, where a person waits for it:
+ * when more changed than can be compared at once, one edit from the first such line to the last.
+ */
+export function buildDiffSourceOps(
+  oldText: string,
+  newText: string,
+  relPath: string,
+  opts: { inTime?: boolean } = {},
+): SourceOp[] {
+  const chunks = opts.inTime ? diffLinesInTime(oldText, newText) : diffLines(oldText, newText);
+  if (!chunks) {
+    const { from, before, after } = changedMiddle(oldText, newText);
+    const kind = before === '' ? 'insert' : after === '' ? 'delete' : 'replace';
+    return [makeOp(oldText, relPath, from, from + before.length, after, kind)];
+  }
   const ops: SourceOp[] = [];
   let oldOffset = 0;
 
@@ -559,11 +722,15 @@ export function captureSession(
   const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, sessionRecord);
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
 
+  assertCapturable(absRoot, stagingDir, baseline, diff);
+
   const opsByFile = new Map<string, SourceOp[]>();
+  // Places are those of the text without a byte-order mark; accepting keeps the file's.
+  const textBefore = (rel: string) => withoutMark(baseline.textSnapshots[rel] ?? '');
 
   for (const rel of diff.modifiedText) {
-    const oldText = baseline.textSnapshots[rel] ?? '';
-    const newText = fs.readFileSync(path.join(stagingDir, rel), 'utf8');
+    const oldText = textBefore(rel);
+    const newText = decodePaperText(fs.readFileSync(path.join(stagingDir, rel))).text;
     const ops = buildDiffSourceOps(oldText, newText, rel);
     if (ops.length > 0) {
       opsByFile.set(rel, ops);
@@ -576,9 +743,13 @@ export function captureSession(
   }
 
   for (const rel of diff.deletedText) {
-    const oldText = baseline.textSnapshots[rel] ?? '';
+    const oldText = textBefore(rel);
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
+
+  assertWordsFit(absRoot, [...opsByFile.values()].flat().map(textChange), {
+    nothing: 'Nothing was captured.',
+  });
 
   // Notes for the author go on anchored comments, never into the manuscript.
   if (actor.kind === 'agent') refuseAddedNoteMarkers([...opsByFile.values()].flat());
@@ -792,7 +963,7 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
   // Check where the copy lives before recording anything (an untrusted location refuses).
   const known = readCurrentState(absRoot).sessions.get(sessionId);
   if (!known) throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
-  const { stagingDir, baselinePath } = sessionPaths(absRoot, sessionId, known);
+  sessionPaths(absRoot, sessionId, known);
   transact(absRoot, actor, (state) => {
     if (!state.sessions.get(sessionId)) {
       throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
@@ -805,8 +976,7 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
     ];
   });
 
-  fs.rmSync(stagingDir, { recursive: true, force: true });
-  fs.rmSync(baselinePath, { force: true });
+  discardSessionCopy(absRoot, known);
 
   return readCurrentState(absRoot).sessions.get(sessionId)!;
 }

@@ -7,6 +7,7 @@ import {
   MAX_NOTES,
   acceptRevisions,
   answerAgentRequest,
+  consolidateNestedPalimtex,
   createComment,
   initProject,
   makeOp,
@@ -364,7 +365,7 @@ process.stdout.write(run.stdout);
 
   it('starts a new conversation each round when asked to; typed messages stay in the open one', async () => {
     pi.say(...['One.', 'Two.', 'Three.'].map((answer) => fauxAssistantMessage(answer)));
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-011', items: 1 });
     await settled();
     service.send('And shorter.');
@@ -388,7 +389,7 @@ process.stdout.write(run.stdout);
     expect(words(await settled())).toEqual(['person: Sent 1 item from Review', 'agent: Two.']);
     expect(pi.requests[1]).not.toContain('eight pages');
 
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-012', items: 1 }, 'current');
     await settled();
     expect(pi.requests[2]).toContain('SEND-011');
@@ -590,7 +591,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
   it('v5: with a session for every Send to Agent, a second request does not wait for the first', async () => {
     const first = held('One.');
     pi.say(first.reply, fauxAssistantMessage('Two.'));
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-011', items: 1 });
     await asked(1);
     service.sendRequest({ id: 'SEND-012', items: 2 });
@@ -603,7 +604,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
   it('KF-D101 v6: a request for this session waits for it, and stays in it over a restart', async () => {
     const first = held('One.');
     pi.say(first.reply, fauxAssistantMessage('Two.'));
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.send('The limit is eight pages.');
     await asked(1);
     service.sendRequest({ id: 'SEND-011', items: 1 }, 'current');
@@ -649,7 +650,7 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     service.newConversation();
     service.send('Second');
     await asked(2);
-    await service.setRounds('new');
+    settings.rounds = 'new';
     const inView = await shownId();
     first.release();
     await expect.poll(othersNow).toContain('SEND-011, 1 item: finished');
@@ -1550,7 +1551,7 @@ describe('KF-D107 "I actually selected new chat, but it seems like it kind of ge
     const old = await answeredThenSignedOut();
     service.sendRequest({ id: 'SEND-011', items: 1 }, 'current');
     expect([await shownId(), await waitingHere()]).toEqual([old, ['SEND-011']]);
-    await service.setRounds('new');
+    settings.rounds = 'new';
     service.sendRequest({ id: 'SEND-012', items: 1 });
     expect(await shownId()).not.toBe(old);
     expect(await waitingHere()).toEqual(['SEND-012']);
@@ -2159,6 +2160,79 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
   });
 });
 
+describe('a paper that another PalimTeX folder was merged into', () => {
+  const INTRO = 'sections/introduction.tex';
+  const suggest = (root: string, revision: { commentIds?: string[] } = {}) => {
+    const text = fs.readFileSync(path.join(root, INTRO), 'utf8');
+    const at = text.indexOf('keeping memory overhead');
+    const op = makeOp(text, INTRO, at, at + 23, 'keeping the memory overheads', 'replace');
+    return proposeRevisions(root, person, {
+      revisions: [{ explanation: 'Typed', sourceOps: [op], ...revision }],
+    }).revisions[0]!.revisionId;
+  };
+
+  it('the agent is told what else a number can mean, and can say which one it means', async () => {
+    const inner = copyPaper(path.join(paper, 'papers', 'harbour'), { reviewed: true });
+    const comment = (root: string, body: string) =>
+      createComment(root, person, { body, anchor: { relPath: INTRO, from: 0, to: 9 } }).commentId;
+    const commentId = comment(paper, 'Ours');
+    expect(comment(inner, 'Theirs')).toBe(commentId);
+    const wrong = suggest(paper);
+    expect(suggest(inner)).toBe(wrong);
+    const [folder] = consolidateNestedPalimtex(paper).merged;
+    expect(folder!.numbers.map(({ was }) => was)).toEqual(
+      expect.arrayContaining([wrong, commentId]),
+    );
+
+    const { requestId } = requestAgent(paper, person, { items: [{ commentId }], checks: [wrong] });
+    const reply = (comment_id: string) =>
+      ask('reply_to_comment', { comment_id, reply: 'It is ours.' });
+    const correct = (comment: string, replaces: string) =>
+      ask('suggest_edits', {
+        summary: 'Grammar',
+        replaces: [replaces],
+        edits: [
+          {
+            file: INTRO,
+            original: 'keeping memory overhead',
+            replacement: 'keeping the memory overhead',
+            reason: 'No plural.',
+            comment_ids: [comment],
+          },
+        ],
+      });
+    pi.say(
+      ask('read_comment', { comment_id: commentId }),
+      reply(commentId),
+      reply(`.:${commentId}`),
+      correct(`.:${commentId}`, wrong),
+      correct(`.:${commentId}`, `.:${wrong}`),
+      ask('finish_request', { request_id: `.:${requestId}`, summary: 'Corrected.' }),
+      fauxAssistantMessage('Corrected.'),
+    );
+    service.sendRequest({ id: requestId, items: 2 });
+    const items = await settled();
+    expect(pi.requests[1]).toContain(
+      `${commentId} was taken for the comment “Ours” (write .:${commentId}). It can also mean`,
+    );
+    expect(pi.requests[2]).toContain(`${commentId} can mean two things`);
+    expect(pi.requests[4]).toContain(`${wrong} can mean two things`);
+    expect(pi.requests[4]).toContain(`write .:${wrong}`);
+    const { comments, revisions, agentRequests } = readCurrentState(paper);
+    expect(comments.get(commentId)!.replies.map(({ body }) => body)).toEqual(['It is ours.']);
+    expect(revisions.get(wrong)!.status).toBe('superseded');
+    const correction = [...revisions.keys()].at(-1)!;
+    expect(agentRequests.get(requestId)!.answeredAt).toBeDefined();
+    expect(words(items)).toEqual(
+      expect.arrayContaining([
+        `done step: Replied to ${commentId}`,
+        `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+        `done step: Finished ${requestId}`,
+      ]),
+    );
+  });
+});
+
 describe('KF-D118 a change brought back from History', () => {
   it('v10: a revert sent to be checked reaches the agent with what it reverts, and the agent is told what that asks of it', async () => {
     const INTRO = 'sections/introduction.tex';
@@ -2295,6 +2369,23 @@ describe('signing in', () => {
     expect((await service.state()).waiting).toMatchObject([{ text: 'And a question.' }]);
     await service.setSendTo('chat');
     expect(toTerminal).toEqual(['SEND-001']);
+  });
+
+  it('KF-D128 v9: chosen on the Settings page, the Terminal gets the waiting requests too, once; one sent here on purpose stays through other settings', async () => {
+    toTerminal = [];
+    service.sendRequest({ id: 'SEND-001', items: 1 });
+    await settled();
+    settings = { ...settings, sendTo: 'terminal' };
+    told = [];
+    await service.settingsChanged();
+    expect(toTerminal).toEqual(['SEND-001']);
+    await expect.poll(() => told.at(-1)?.sendTo).toBe('terminal');
+    // Send to Agent's list named this agent for that send alone.
+    service.sendRequest({ id: 'SEND-002', items: 1 });
+    settings = { ...settings, rounds: 'new' };
+    await service.settingsChanged();
+    expect(toTerminal).toEqual(['SEND-001']);
+    expect((await service.state()).waiting).toMatchObject([{ request: { id: 'SEND-002' } }]);
   });
 
   it('takes a key, picks that provider’s model, and signs out again', async () => {

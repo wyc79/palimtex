@@ -18,10 +18,10 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 
 ## Contributions
 - palimtex.findInView: Find in View (Document View right-click menu)
-- palimtex.openSettings: open the Settings page (gear on the sidebar title, after Send to Agent… and Review Threads)
+- palimtex.openSettings: open the Settings page (gear on the sidebar title, after Send to Agent… and Review Threads; at its Agent section with `agent` as its argument, D128)
 - palimtex.openSettingsHere: PalimTeX Settings… in both views' right-click menus (not in the palette)
 - palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
-- palimtex.showTodos: show the sidebar's To-dos filter
+- palimtex.showTodos: show the sidebar's To-dos filter (the desktop app shows its To-dos tab instead)
 - palimtex.addCheckpoint: Add Checkpoint… (palette): a name and an optional note, then every document's text, figures and PDF; palimtex.addCheckpointHere: the same in both views' right-click menus, for the view's project (not in the palette; left out for a PDF PalimTeX did not build, context key `palimtex.pdfReaderMode`)
 - palimtex.sendToAgent: Send to Agent… (the sidebar's, PDF View's and Document View's title bars, the palette): the sidebar's list of comments and replies no agent has had, for the whole project or the document in front, then one request and the agent started (KF D31)
 - palimtex.openReviewThreads: Review Threads (the sidebar's title bar, the palette): every comment thread of the project on one page in the editor area, with filters
@@ -35,7 +35,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.runVerification: run deterministic verification
 - palimtex.startRound, completeRound: start a review round, complete the active one
 - palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu); the current folder, or one still inside palimtex/, runs Tidy first
-- palimtex.tidyProjectFolders: Tidy Project Folders (palette): every change in a modal, then the older shape tidied into the one shape (KF D44). palimtex.consolidateStores: consolidate nested palimtex folders
+- palimtex.tidyProjectFolders: Tidy Project Folders (palette): every change in a modal, then the older shape tidied into the one shape (KF D44). palimtex.consolidateStores: merge PalimTeX folders further down into the project's, after showing what changes
 - palimtex.doc.toggleBold, toggleItalic, toggleUnderline, undo, redo: in Document View (Cmd/Ctrl+B, I, U, Z; redo Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
 - palimtex.authorName (setting): name on comments, revisions and history files; empty means the OS username
 - palimtex.historyMode (setting): per-user streams (default) or one shared events file
@@ -45,7 +45,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
-- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded)
+- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded); in the desktop app its own agent (`app`, its default); chosen in the Settings page's Agent section (D128)
 - palimtex.allowShellEscape, palimtex.engine (settings): allow shell-escape flags from LaTeX Workshop recipes (default off); the engine of every build: auto (default: the document, then the recipe, decides; KF D15), pdflatex, xelatex or lualatex
 
 ## Depends on / used by

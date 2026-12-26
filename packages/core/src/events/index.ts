@@ -19,13 +19,20 @@ import type {
   RevisionBatch,
   SessionRecord,
 } from '../revisions/types.js';
-import { isActiveRevision, isClosedComment } from '../revisions/status.js';
+import { isActiveRevision, isClosedComment, isSettledRevision } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
-import { sleepSync } from '../util/atomic-file.js';
+import { sleepSync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { hasEnded, isProcessAlive, thisProgram } from '../util/program.js';
+import { mendHistoryFile } from './history-files.js';
+import { noteHistory, rememberForCleanup } from './memory.js';
+import { inOrder } from './order.js';
+
+export { isProcessAlive };
 
 export type EventType =
   | 'project.initialized'
+  | 'project.consolidated'
   | 'round.started'
   | 'round.completed'
   | 'comment.created'
@@ -83,6 +90,37 @@ export interface EventActor {
 
 export type HistoryMode = 'single' | 'per-user';
 
+/** The inner PalimTeX folder an entry was merged from, and the entry there. */
+export interface EventOrigin {
+  /** The inner project's folder, project-relative (POSIX). */
+  folder: string;
+  eventId: string;
+  hash: string;
+}
+
+/** The inner PalimTeX folder a comment, suggestion, PDF … was made in, and its number there. */
+export interface MergedFrom {
+  folder: string;
+  id: string;
+  /** Where that folder had it from, when it had taken in another one itself. */
+  earlier?: MergedFrom;
+}
+
+/** The folder a thing was first made in: undefined for one of the project's own. */
+export function firstMadeIn(mergedFrom: MergedFrom | undefined): string | undefined {
+  return mergedFrom?.earlier ? firstMadeIn(mergedFrom.earlier) : mergedFrom?.folder;
+}
+
+/** An inner PalimTeX folder merged into this project (`project.consolidated`). */
+export interface MergedFolderRecord {
+  folder: string;
+  mergedAt: string;
+  /** Where the old folder was put, project-relative. */
+  setAside: string;
+  /** Every number of the folder, and the one it has here (the same when it was free). */
+  numbers: Record<string, string>;
+}
+
 export interface PalimtexEvent {
   schemaVersion: number;
   seq: number;
@@ -92,6 +130,7 @@ export interface PalimtexEvent {
   at: string;
   actor: EventActor;
   payload: Record<string, unknown>;
+  origin?: EventOrigin;
   prevHash: string;
   hash: string;
 }
@@ -100,15 +139,31 @@ export interface EventDraft {
   type: EventType | string;
   payload: Record<string, unknown>;
   at?: string;
+  /** An entry merged from an inner folder: who made it there, and which it was. */
+  actor?: EventActor;
+  origin?: EventOrigin;
 }
 
 export class LockError extends Error {
   readonly code = 'LOCK_TIMEOUT';
   readonly exitCode: ExitCode = EXIT_CODES.LOCK;
 
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** The lock that was waited for: for a log, not for people. */
+    readonly lockFile?: string,
+  ) {
     super(message);
     this.name = 'LockError';
+  }
+}
+
+/** The end of the history is still on its way to this computer: another try may find it whole. */
+export class HistoryArrivingError extends LockError {
+  constructor() {
+    super(
+      'The history of this paper is still arriving on this computer. Nothing was recorded. Try again in a minute.',
+    );
   }
 }
 
@@ -130,8 +185,23 @@ export interface LockOptions {
   historyMode?: HistoryMode;
 }
 
+export interface TransactOptions extends LockOptions {
+  /**
+   * Write the entries to a new history file of their own (`users/<id>.jsonl`), whole or not at
+   * all: what an inner folder's merge adds. `check` gets the history as it would be, and stops the
+   * write by throwing.
+   */
+  ownFile?: { id: string; check?: (events: PalimtexEvent[]) => void };
+  /**
+   * Give the history as it lies, for one who has to know whether it is all there (a cleanup): a
+   * file cut short is made whole only when there is an entry to write.
+   */
+  asItLies?: boolean;
+}
+
 export interface RoundRecord {
   roundId: string;
+  mergedFrom?: MergedFrom;
   name?: string;
   status: 'active' | 'completed';
   startedAt: string;
@@ -180,23 +250,9 @@ export interface ProjectedState {
   checkpoints: Map<string, CheckpointRecord>;
   /** Send to Agent requests (`SEND-001`), answered ones included. */
   agentRequests: Map<string, AgentRequestRecord>;
+  /** Inner PalimTeX folders merged into this project, oldest first. */
+  mergedFolders: MergedFolderRecord[];
   counters: ProjectedCounters;
-}
-
-/** Whether a process with this id runs on this machine (EPERM: it runs as another user). */
-export function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ESRCH') {
-      return false;
-    }
-    // EPERM means process exists but owned by another user.
-    return true;
-  }
 }
 
 function eventsFilePath(root: string): string {
@@ -205,6 +261,11 @@ function eventsFilePath(root: string): string {
 
 function usersHistoryDir(root: string): string {
   return path.join(root, 'palimtex', 'history', 'users');
+}
+
+/** The file entries are added to: a person's own, or the one of all. */
+function historyFileOf(root: string, streamId: string | undefined): string {
+  return streamId ? path.join(usersHistoryDir(root), `${streamId}.jsonl`) : eventsFilePath(root);
 }
 
 export function sanitizeActorSlug(actor: EventActor): string {
@@ -218,7 +279,8 @@ export function sanitizeActorSlug(actor: EventActor): string {
   return cleanName ? `${cleanKind}-${cleanName}` : cleanKind;
 }
 
-function shortNamespaceForActor(actor: EventActor): string {
+/** What a person's or agent's numbers carry in a history kept per person (`C-ann-001`). */
+export function idNamespaceOf(actor: EventActor): string {
   const clean = actor.name
     .trim()
     .toLowerCase()
@@ -282,7 +344,7 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
   try {
     const parsed = JSON.parse(raw) as { pid?: unknown; at?: unknown };
     if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-      isStale = !isProcessAlive(parsed.pid);
+      isStale = !isProcessAlive(parsed.pid) || hasEnded(parsed);
     } else if (typeof parsed.at === 'string') {
       const age = Date.now() - Date.parse(parsed.at);
       if (Number.isFinite(age) && age > staleMs) {
@@ -319,19 +381,26 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
  * Execute `fn` while holding `palimtex/state/events.lock`.
  */
 export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = {}): T {
-  return withLockFile(lockFilePath(root, opts.lockName), fn, { ...opts, label: 'event log lock' });
+  return withLockFile(lockFilePath(root, opts.lockName), fn, opts);
 }
+
+/** The locks this process holds. Work under a lock is never awaited: who asks again has it. */
+const HELD = new Set<string>();
 
 /**
  * Execute `fn` while holding the lock file `lockPath` (created with its folder): one process at
- * a time, a lock left by a process that is gone (or older than `staleMs`) broken. The event log's
- * lock, and the records of PDFs PalimTeX does not track on this computer.
+ * a time, a lock left by a process that is gone (or older than `staleMs`) broken. Asked for again
+ * inside `fn`, it is held already. The event log's lock, and the records of PDFs PalimTeX does not
+ * track on this computer.
  */
 export function withLockFile<T>(
   lockPath: string,
   fn: () => T,
-  opts: { timeoutMs?: number; staleMs?: number; label?: string } = {},
+  /** `what` is being worked on while it is held, for the sentence of who waited in vain. */
+  opts: { timeoutMs?: number; staleMs?: number; what?: string } = {},
 ): T {
+  const heldAs = path.resolve(lockPath);
+  if (HELD.has(heldAs)) return fn();
   const timeoutMs = opts.timeoutMs ?? 3000;
   const staleMs = opts.staleMs ?? 30_000;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -342,9 +411,10 @@ export function withLockFile<T>(
 
   while (true) {
     try {
+      // Worked out first: what goes wrong here must not leave an empty lock in everybody's way.
+      const payload = JSON.stringify(thisProgram());
       const fd = fs.openSync(lockPath, 'wx');
       try {
-        const payload = JSON.stringify({ pid: process.pid, at: new Date().toISOString() });
         fs.writeSync(fd, payload, undefined, 'utf8');
       } finally {
         fs.closeSync(fd);
@@ -363,7 +433,10 @@ export function withLockFile<T>(
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new LockError(`Timed out waiting for ${opts.label ?? 'lock'}: ${lockPath}`);
+        throw new LockError(
+          `Another program is working on ${opts.what ?? 'this paper'}, or was cut off while it did. Try again in a minute.`,
+          lockPath,
+        );
       }
       const waitMs = Math.min(backoffMs, remaining);
       sleepSync(waitMs);
@@ -371,9 +444,11 @@ export function withLockFile<T>(
     }
   }
 
+  HELD.add(heldAs);
   try {
     return fn();
   } finally {
+    HELD.delete(heldAs);
     if (acquired) {
       try {
         fs.unlinkSync(lockPath);
@@ -384,19 +459,11 @@ export function withLockFile<T>(
   }
 }
 
-function parseJsonlEventsFile(filePath: string): {
+export function parseJsonlEventsFile(filePath: string): {
   events: PalimtexEvent[];
   truncatedTail: boolean;
 } {
-  if (!fs.existsSync(filePath)) {
-    return { events: [], truncatedTail: false };
-  }
-
   const raw = fs.readFileSync(filePath, 'utf8');
-  if (raw.length === 0) {
-    return { events: [], truncatedTail: false };
-  }
-
   const endsWithNewline = raw.endsWith('\n');
   const lines = raw.split('\n');
   if (endsWithNewline) {
@@ -404,7 +471,9 @@ function parseJsonlEventsFile(filePath: string): {
   }
 
   const events: PalimtexEvent[] = [];
-  let truncatedTail = false;
+  // The file is made with its first entry, and every entry is written with its line end. So one
+  // that is empty, or does not end with a line end, is cut short, whatever its last line holds.
+  const truncatedTail = !endsWithNewline;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -419,10 +488,7 @@ function parseJsonlEventsFile(filePath: string): {
       }
       events.push(parsed);
     } catch (err) {
-      if (isLastLine && !endsWithNewline) {
-        truncatedTail = true;
-        break;
-      }
+      if (isLastLine && truncatedTail) break;
       throw new EventLogError(
         'CORRUPT_EVENT_LOG',
         `Failed to parse event log line ${i + 1}: ${(err as Error).message}`,
@@ -434,24 +500,59 @@ function parseJsonlEventsFile(filePath: string): {
 }
 
 /**
- * Read `palimtex/history/events.jsonl` plus all per-user stream files in
- * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies).
+ * `read()`, or `none` when there is no such file or folder; any other failure fails, as does a
+ * link to something that is not there.
  */
-export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTail: boolean } {
-  const legacyRes = parseJsonlEventsFile(eventsFilePath(root));
+function ifThere<T>(target: string, read: () => T, none: T): T {
+  try {
+    return read();
+  } catch (error) {
+    const gone =
+      (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+      !fs.lstatSync(target, { throwIfNoEntry: false });
+    if (gone) return none;
+    throw error;
+  }
+}
+
+/** One file of the event log, its entries as they stand in it. */
+export interface HistoryFile {
+  /** Its path in `palimtex/history`. */
+  name: string;
+  entries: PalimtexEvent[];
+}
+
+export interface EventLogRead {
+  /** Every entry; of several with one ID, the first (a conflict copy: the others are in `files`). */
+  events: PalimtexEvent[];
+  /** A file of the log is cut short: entries may be missing. */
+  truncatedTail: boolean;
+  files: HistoryFile[];
+}
+
+export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
+
+/**
+ * Read `palimtex/history/events.jsonl` plus all per-user stream files in
+ * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies). Fails when one that is
+ * there cannot be read: what it holds is never left out as if nothing had happened.
+ */
+export function readEvents(root: string): EventLogRead {
+  const legacyPath = eventsFilePath(root);
+  const legacyRes = ifThere(legacyPath, () => parseJsonlEventsFile(legacyPath), undefined);
   const uDir = usersHistoryDir(root);
-  const userFiles = fs.existsSync(uDir)
-    ? fs
-        .readdirSync(uDir)
-        .filter((f) => f.endsWith('.jsonl'))
-        .sort()
+  const userFiles = ifThere(uDir, () => fs.readdirSync(uDir), [])
+    .filter((f) => f.endsWith('.jsonl'))
+    .sort();
+  const files: HistoryFile[] = legacyRes
+    ? [{ name: 'events.jsonl', entries: legacyRes.events }]
     : [];
 
+  let truncatedTail = legacyRes?.truncatedTail ?? false;
   if (userFiles.length === 0) {
-    return legacyRes;
+    return { events: legacyRes?.events ?? [], truncatedTail, files };
   }
 
-  let truncatedTail = legacyRes.truncatedTail;
   const dedup = new Map<string, PalimtexEvent>();
   const addAll = (items: PalimtexEvent[]) => {
     for (const ev of items) {
@@ -462,23 +563,15 @@ export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTa
     }
   };
 
-  addAll(legacyRes.events);
+  addAll(legacyRes?.events ?? []);
   for (const file of userFiles) {
     const res = parseJsonlEventsFile(path.join(uDir, file));
     truncatedTail = truncatedTail || res.truncatedTail;
     addAll(res.events);
+    files.push({ name: `users/${file}`, entries: res.events });
   }
 
-  const merged = [...dedup.values()].sort((a, b) => {
-    const atCmp = a.at.localeCompare(b.at);
-    if (atCmp !== 0) return atCmp;
-    const sCmp = (a.streamId ?? '').localeCompare(b.streamId ?? '');
-    if (sCmp !== 0) return sCmp;
-    if (a.seq !== b.seq) return a.seq - b.seq;
-    return a.eventId.localeCompare(b.eventId);
-  });
-
-  return { events: merged, truncatedTail };
+  return { events: inOrder([...dedup.values()]), truncatedTail, files };
 }
 
 /**
@@ -527,6 +620,9 @@ function parseNumericSuffix(id: unknown, prefix: string): number {
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
+const mergedFromOf = ({ mergedFrom }: Record<string, unknown>): { mergedFrom?: MergedFrom } =>
+  mergedFrom ? { mergedFrom: mergedFrom as MergedFrom } : {};
+
 function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   const batch = state.batches.get(batchId);
   if (!batch || batch.revisionIds.length === 0) return;
@@ -549,6 +645,56 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
     batch.status = 'settled';
   } else {
     batch.status = 'partially_decided';
+  }
+}
+
+/**
+ * Suggestions their author took back with undo (`takenBack`, KF D133): as if never made. Neither
+ * one nor what it replaced (typing goes on by replacing the suggestion so far) is in the state any
+ * more, so no reader of the review lists, counts or searches it; only the log keeps it, and its
+ * number, which is not given again. One that anybody decided on is not among `takenBack`, and a
+ * decision on an earlier version stands (`revision.superseded`); one another suggestion depends on
+ * stays in the state as rejected, with all it replaced.
+ */
+function forgetTakenBack(state: ProjectedState, takenBack: readonly string[]): void {
+  const replacedBy = (rev: Revision) => rev.decision?.supersededBy ?? [];
+  const gone = new Set(takenBack.filter((id) => state.revisions.has(id)));
+  for (let size = -1; size !== gone.size;) {
+    size = gone.size;
+    for (const rev of state.revisions.values())
+      if (replacedBy(rev).length > 0 && replacedBy(rev).every((id) => gone.has(id)))
+        gone.add(rev.revisionId);
+  }
+  /** One that stays keeps what it replaced and what replaced it. */
+  const keep = (id: string): void => {
+    if (!gone.delete(id)) return;
+    replacedBy(state.revisions.get(id)!).forEach(keep);
+    for (const rev of state.revisions.values())
+      if (replacedBy(rev).includes(id)) keep(rev.revisionId);
+  };
+  for (let size = -1; size !== gone.size;) {
+    size = gone.size;
+    for (const rev of state.revisions.values())
+      if (!gone.has(rev.revisionId)) rev.dependsOnRevisionIds.forEach(keep);
+  }
+
+  for (const id of gone) {
+    const rev = state.revisions.get(id)!;
+    state.revisions.delete(id);
+    const batch = state.batches.get(rev.batchId);
+    if (batch) {
+      batch.revisionIds = batch.revisionIds.filter((of) => of !== id);
+      if (batch.revisionIds.length === 0) state.batches.delete(batch.batchId);
+      else recomputeBatchStatus(state, batch.batchId);
+    }
+    for (const commentId of rev.commentIds) {
+      const comment = state.comments.get(commentId);
+      if (!comment) continue;
+      comment.linkedRevisionIds = comment.linkedRevisionIds.filter((of) => of !== id);
+      syncCommentStatusFromRevisions(state, comment, rev.updatedAt);
+    }
+    for (const request of state.agentRequests.values())
+      request.checks &&= request.checks.filter((of) => of !== id);
   }
 }
 
@@ -587,11 +733,34 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
 
 type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
 
+/**
+ * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
+ * typing on, or taking it back, before that reached them changes nothing about it, nor does what
+ * their copy found in the file (KF D133).
+ */
+const isDecided = ({ decision }: Revision): boolean =>
+  decision !== undefined && decision.outcome !== 'superseded';
+
 const REDUCERS: Record<string, Reducer> = {
   'project.initialized': (state, event) => {
     state.initialized = true;
     if (typeof event.payload.rootTex === 'string') {
       state.rootTex = event.payload.rootTex;
+    }
+  },
+  // An inner PalimTeX folder was merged into this one (its entries are in the same file).
+  'project.consolidated': (state, event) => {
+    const { folder, setAside, numbers, activeRoundId } = event.payload;
+    if (typeof folder !== 'string' || typeof setAside !== 'string') return;
+    state.mergedFolders.push({
+      folder,
+      mergedAt: event.at,
+      setAside,
+      numbers: { ...(numbers as Record<string, string>) },
+    });
+    // The round new comments join stays the one it was before the merge.
+    if (activeRoundId !== undefined) {
+      state.activeRoundId = typeof activeRoundId === 'string' ? activeRoundId : undefined;
     }
   },
   'pdf.build_reserved': (state, event) => {
@@ -710,6 +879,7 @@ const REDUCERS: Record<string, Reducer> = {
       requestedAt: event.at,
       requestedBy: event.actor,
       ...(checks.length > 0 ? { checks } : {}),
+      ...mergedFromOf(event.payload),
     });
   },
   // The person took comments of a request back before the agent answered them (KF D106), and
@@ -804,6 +974,7 @@ const REDUCERS: Record<string, Reducer> = {
       name: typeof event.payload.name === 'string' ? event.payload.name : undefined,
       status: 'active',
       startedAt: event.at,
+      ...mergedFromOf(event.payload),
     };
     state.rounds.set(roundId, record);
     state.activeRoundId = roundId;
@@ -1041,6 +1212,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev) return;
+    if (event.payload.takenBack === true && isDecided(rev)) return;
     rev.status = 'rejected';
     rev.updatedAt = event.at;
     rev.decision = {
@@ -1061,14 +1233,16 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isDecided(rev)) return;
     rev.status = 'superseded';
     rev.updatedAt = event.at;
+    const supersededBy = stringsOf(event.payload.supersededByRevisionIds);
     rev.decision = {
       outcome: 'superseded',
       actor: event.actor,
       reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
       at: event.at,
+      ...(supersededBy.length > 0 ? { supersededBy } : {}),
     };
     recomputeBatchStatus(state, rev.batchId);
     for (const cid of rev.commentIds) {
@@ -1078,11 +1252,13 @@ const REDUCERS: Record<string, Reducer> = {
       }
     }
   },
+  // These four (`…rebased` too) come from looking at the files, on any computer, perhaps before a
+  // co-author's decision had arrived there: they never change a suggestion that is decided.
   'revision.conflicted': (state, event) => {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.status = 'conflicting';
     rev.conflictReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
@@ -1094,7 +1270,7 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.status = 'already_applied';
     rev.appliedReason = typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
     delete rev.conflictReason;
@@ -1106,10 +1282,11 @@ const REDUCERS: Record<string, Reducer> = {
     const { revisionId, sourceOps } = event.payload;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.status = 'pending';
     if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
     delete rev.appliedReason;
+    delete rev.conflictReason;
     rev.updatedAt = event.at;
     recomputeBatchStatus(state, rev.batchId);
   },
@@ -1139,7 +1316,7 @@ const REDUCERS: Record<string, Reducer> = {
     const { revisionId, sourceOps } = event.payload;
     if (typeof revisionId !== 'string' || !Array.isArray(sourceOps)) return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isSettledRevision(rev)) return;
     rev.sourceOps = sourceOps as Revision['sourceOps'];
     rev.updatedAt = event.at;
   },
@@ -1189,6 +1366,7 @@ export function createInitialState(): ProjectedState {
     pdfBuildStreams: new Map(),
     checkpoints: new Map(),
     agentRequests: new Map(),
+    mergedFolders: [],
     counters: {
       round: 0,
       comment: 0,
@@ -1209,12 +1387,25 @@ export function createInitialState(): ProjectedState {
  */
 export function projectState(events: PalimtexEvent[]): ProjectedState {
   const state = createInitialState();
+  const takenBack = new Set<string>();
+  const decided = new Set<string>();
+  const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
   for (const event of events) {
     const reducer = REDUCERS[event.type];
     if (reducer) {
       reducer(state, event);
     }
+    if (decisions.has(event.type)) {
+      const { revisionId, takenBack: isTakenBack } = event.payload;
+      if (typeof revisionId === 'string')
+        (isTakenBack === true ? takenBack : decided).add(revisionId);
+    }
   }
+  if (takenBack.size > 0)
+    forgetTakenBack(
+      state,
+      [...takenBack].filter((id) => !decided.has(id)),
+    );
   return state;
 }
 
@@ -1229,6 +1420,27 @@ const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
   checkpoint: { prefix: 'CKP-', width: 3 },
   request: { prefix: 'SEND-', width: 3 },
 };
+
+const ID_SHAPES = (Object.keys(ID_CONFIG) as IdKind[]).map(
+  (kind) => [kind, new RegExp(`^${ID_CONFIG[kind].prefix}(?:-?[a-z0-9]+-)?\\d+$`)] as const,
+);
+
+/** What an ID names (`C-ann-004`: a comment), undefined for any other text. */
+export function idKindOf(id: string): IdKind | undefined {
+  // Nearly every text is not one: only a short one is looked at.
+  return id.length > 40 ? undefined : ID_SHAPES.find(([, shape]) => shape.test(id))?.[0];
+}
+
+/** An ID's number, without its kind and name (`C-ann-004`: 4). */
+export function idNumberOf(id: string): number {
+  return parseNumericSuffix(id, '');
+}
+
+/** Whether this version knows an entry's type; a newer one may write others. */
+export function knowsEventType(type: string): boolean {
+  // `review.*` are entries of an older kind, kept as evidence.
+  return type in REDUCERS || type.startsWith('review.');
+}
 
 /**
  * Allocate the next deterministic ID from projected state.
@@ -1324,10 +1536,10 @@ export function transact(
   root: string,
   actor: EventActor,
   fn: (state: ProjectedState, events: PalimtexEvent[]) => EventDraft[],
-  opts: LockOptions = {},
+  opts: TransactOptions = {},
 ): PalimtexEvent[] {
   const mode = resolveHistoryMode(root, opts.historyMode);
-  const streamId = mode === 'per-user' ? sanitizeActorSlug(actor) : undefined;
+  const streamId = opts.ownFile?.id ?? (mode === 'per-user' ? sanitizeActorSlug(actor) : undefined);
   const lockOpts: LockOptions = streamId
     ? { ...opts, lockName: opts.lockName ?? `events-${streamId}.lock` }
     : opts;
@@ -1336,10 +1548,10 @@ export function transact(
     withEventLock(
       root,
       () => {
-        const { events } = readEvents(root);
+        const { events, files } = readEvents(root);
         const state = projectState(events);
         if (streamId) {
-          state.idNamespace = shortNamespaceForActor(actor);
+          state.idNamespace = idNamespaceOf(actor);
         }
         const drafts = fn(state, events);
         if (drafts.length === 0) {
@@ -1362,8 +1574,9 @@ export function transact(
             ...(streamId ? { streamId } : {}),
             type: draft.type,
             at: draft.at ?? new Date().toISOString(),
-            actor,
+            actor: draft.actor ?? actor,
             payload: draft.payload,
+            ...(draft.origin ? { origin: draft.origin } : {}),
             prevHash,
           };
           const hash = computeEventHash(withoutHash);
@@ -1372,17 +1585,24 @@ export function transact(
           prevHash = hash;
         }
 
-        const filePath = streamId
-          ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
-          : eventsFilePath(root);
-        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        const filePath = historyFileOf(root, streamId);
         const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
-        const fd = fs.openSync(filePath, 'a');
-        try {
-          fs.writeSync(fd, chunk, undefined, 'utf8');
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
+        if (opts.ownFile) {
+          if (streamEvents.length > 0 || fs.existsSync(filePath)) {
+            throw new EventLogError('HISTORY_FILE_EXISTS', `${filePath} is there already.`);
+          }
+          opts.ownFile.check?.(inOrder([...events, ...created]));
+          writeFileAtomicSync(filePath, chunk);
+        } else {
+          if (opts.asItLies) mendHistoryFile(root, filePath);
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          const fd = fs.openSync(filePath, 'a');
+          try {
+            fs.writeSync(fd, chunk, undefined, 'utf8');
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
         }
 
         if (streamId) {
@@ -1390,14 +1610,44 @@ export function transact(
           fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
         }
 
+        const written = streamId ? `users/${streamId}.jsonl` : 'events.jsonl';
+        const before = files.find((file) => file.name === written)?.entries ?? [];
+        const now = files.filter((file) => file.name !== written);
+        now.push({ name: written, entries: [...before, ...created] });
+        const isStored = (snapshotId: string) =>
+          fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId));
+        rememberForCleanup(root, (memory) => noteHistory(memory, now, isStored));
         return created;
       },
       lockOpts,
     );
-  if (!streamId) return runTransaction();
-  return withEventLock(root, runTransaction, {
+  const mendThenRun = () => {
+    if (!opts.asItLies) mendHistoryFile(root, historyFileOf(root, streamId));
+    return runTransaction();
+  };
+  if (!streamId) return withEventLock(root, mendThenRun, lockOpts);
+  return withEventLock(root, mendThenRun, {
     timeoutMs: opts.timeoutMs,
     staleMs: opts.staleMs,
     lockName: 'events.lock',
   });
+}
+
+/**
+ * Execute `fn` while holding every lock `transact` takes to write as `actor`, their history file
+ * whole: what `fn` changes before it writes to the history cannot be left standing alone because a
+ * lock was not free, or the history is still arriving.
+ */
+export function withHistoryHeld<T>(root: string, actor: EventActor, fn: () => T): T {
+  const own = () => {
+    const streamId = resolveHistoryMode(root) === 'per-user' ? sanitizeActorSlug(actor) : undefined;
+    const mendThenRun = () => {
+      mendHistoryFile(root, historyFileOf(root, streamId));
+      return fn();
+    };
+    return streamId
+      ? withEventLock(root, mendThenRun, { lockName: `events-${streamId}.lock` })
+      : mendThenRun();
+  };
+  return withEventLock(root, own);
 }

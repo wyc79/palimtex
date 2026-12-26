@@ -95,9 +95,9 @@ export interface PdfCheckpoint {
   createdAt: string;
   /** This document's version in it. */
   snapshotId: string;
-  /** Its Original PDF (`ready`), else being built, could not be built, or gone. */
+  /** Its Original PDF (`ready`), else being built, could not be built, gone, or none is built. */
   buildId?: string;
-  pdf: 'ready' | 'pending' | 'failed' | 'missing';
+  pdf: 'ready' | 'pending' | 'failed' | 'missing' | 'none';
 }
 
 /** One-click review actions over the comments or suggestions a view lists. */
@@ -351,6 +351,8 @@ export interface PdfChangeMark {
   answers?: Array<{ commentId: string; author?: string; body: string }>;
   /** Pages of the Original PDF the changed text is on, when its SyncTeX says. */
   originalPages?: number[];
+  /** Accept and Reject on it are for other suggestions too, which its card in Review lists. */
+  alsoOthers?: true;
 }
 
 export type PdfBuildAndChangesHostMessage =

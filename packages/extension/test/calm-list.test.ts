@@ -1,3 +1,4 @@
+import type { BatchConflict } from '@palimtex/core';
 import { describe, expect, it } from 'vitest';
 import {
   type CalmItem,
@@ -5,8 +6,12 @@ import {
   calmNotice,
   calmParts,
   calmThread,
+  clashWords,
+  isAboutThePaper,
+  openTodos,
   placeWords,
   quoteWords,
+  reviewList,
   whatHappened,
 } from '../src/sidebar/calm-list.js';
 import type {
@@ -126,6 +131,111 @@ describe('the calm review list (KF D58)', () => {
     ]);
   });
 
+  it('leaves to-dos to their own tab, but for those the agent has answered', () => {
+    const todo = (id: string, thread: SidebarThreadEntry[] = [], over = {}) =>
+      comment(id, { isTodo: true, thread, ...over });
+    const byAgent = { byAgent: true, who: 'claude', name: 'claude' };
+    const list = reviewList({
+      openComments: [
+        comment('C001'),
+        todo('C002'),
+        todo('C003', [entry('sent', '1')]),
+        todo('C004', [entry('sent', '1'), entry('reply', '2', byAgent)]),
+        todo('C005', [entry('proposed', '1', byAgent)]),
+        // The person's own reply is no answer, nor is a request finished without a word here.
+        todo('C006', [entry('reply', '1'), entry('answered', '2', byAgent)]),
+      ],
+      historicalComments: [
+        comment('C007', { canReopen: true }),
+        todo('C008', [], { canReopen: true, done: true }),
+        todo('C009', [entry('reply', '1', byAgent)], { canReopen: true, done: true }),
+      ],
+      conflicts: [],
+    });
+    expect(list.openComments.map((c) => c.commentId)).toEqual(['C001', 'C004', 'C005']);
+    expect(list.historicalComments.map((c) => c.commentId)).toEqual(['C007', 'C009']);
+  });
+
+  it('leaves a conflict with a to-do to the to-do’s card, and keeps those about what Review lists', () => {
+    const clash = (kind: BatchConflict['kind'], ...commentIds: string[]): BatchConflict => ({
+      kind,
+      revisionIds: [],
+      commentIds,
+      message: '',
+    });
+    const answer = entry('reply', '1', { byAgent: true });
+    const openComments = [
+      comment('C001', { body: `Which\n one? ${'And how long did it take? '.repeat(6)}` }),
+      comment('C002', { isTodo: true }),
+      comment('C003', { isTodo: true, thread: [answer] }),
+      comment('C004'),
+      comment('C005', { isTodo: true }),
+    ];
+    const suggestions = {
+      ...clash('pending_op_overlap', 'C002'),
+      revisionIds: ['REV-001', 'REV-002'],
+    };
+    const s = {
+      openComments,
+      historicalComments: [],
+      conflicts: [
+        clash('contradictory_comments', 'C001', 'C002'),
+        clash('duplicate_comments', 'C002', 'C005'),
+        clash('related_comments', 'C002', 'C004'),
+        clash('contradictory_comments', 'C001', 'C003'),
+        clash('duplicate_comments', 'C001', 'C004'),
+        // Both of its suggestions are Review's, whatever they answer.
+        suggestions,
+      ],
+    };
+    expect(reviewList(s).conflicts).toEqual(s.conflicts.slice(3));
+    const says = (id: string, conflicts = s.conflicts) =>
+      clashWords(
+        openComments.find((c) => c.commentId === id)!,
+        { openComments, conflicts },
+      );
+    expect(says('C002')).toBe('2 others are on these words too');
+    expect(says('C002', [s.conflicts[0]!])).toMatch(
+      /^Another comment is on these words too: “Which one\? And how .{20,60}…”$/,
+    );
+    expect(says('C005')).toBe('Another to-do on these words says the same');
+    // An agent's follow-up is about it, and suggestions that overlap are Review's to say.
+    expect(says('C002', [s.conflicts[2]!, suggestions])).toBeUndefined();
+  });
+
+  it('lists the open to-dos: about the whole paper first, the newest on top, then in its order', () => {
+    const whole = (id: string, createdAt: string) =>
+      comment(id, { isTodo: true, relPath: 'main.tex', createdAt });
+    const on = (id: string) => comment(id, { isTodo: true, relPath: 'findings.tex', from: 4 });
+    const batch = (...revisions: SidebarRevisionItem[]) => ({
+      batchId: 'BATCH-001',
+      name: 'Wording',
+      origin: 'agent_structured' as const,
+      provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+      status: 'pending',
+      revisions,
+    });
+    const items = openTodos({
+      sections,
+      openComments: [
+        on('C004'),
+        comment('C003', { from: 9 }),
+        on('C001'),
+        whole('C005', '2026-12-02T08:00:00Z'),
+        on('C002'),
+        whole('C006', '2026-12-02T09:00:00Z'),
+        comment('C011', { isTodo: true, surface: 'pdf_only', page: 12 }),
+      ],
+      pendingBatches: [batch(revision('REV-001', { commentIds: ['C001'] }), revision('REV-003'))],
+    });
+    // Its suggestion is on the to-do it answers; the others are Review's.
+    expect(read(items)).toEqual(['C006', 'C005', 'C002', 'C001 + REV-001', 'C004', 'C011']);
+    expect(isAboutThePaper(whole('C005', ''))).toBe(true);
+    expect(isAboutThePaper(on('C001'))).toBe(false);
+    expect(isAboutThePaper(comment('C011', { page: 12 }))).toBe(false);
+    expect(placeWords(whole('C005', ''), true)).toBe('The whole paper');
+  });
+
   it('names the document when the project has several, on the card that is opened', () => {
     const inSupplement = comment('C002', { origin: 'Supplement · layouts.tex · line 9' });
     expect(placeWords(inSupplement, true)).toBe('Supplement, layouts.tex, line 9');
@@ -144,21 +254,20 @@ describe('the calm review list (KF D58)', () => {
     const read = (s: Parameters<typeof calmFilters>[0]) =>
       calmFilters(s).map((f) => `${f.filter}: ${f.label} (${f.count})`);
     const none = { openComments: [], highlights: [], pendingBatches: [] };
-    expect(read({ ...none, todoCounts: { open: 0, done: 0 } })).toEqual(['all: To review (0)']);
+    expect(read(none)).toEqual(['all: To review (0)']);
+    // Not To-dos: they have a tab of their own, and one the agent has answered is to review.
     expect(
       read({
         ...none,
-        openComments: [comment('C001'), comment('C002')],
+        openComments: [comment('C001'), comment('C002', { isTodo: true })],
         pendingBatches: [batch],
-        todoCounts: { open: 0, done: 1 },
       }),
-    ).toEqual(['all: To review (4)', 'suggestions: Suggested changes (2)', 'todos: To-dos (1)']);
+    ).toEqual(['all: To review (4)', 'suggestions: Suggested changes (2)']);
     expect(
       read({
         openComments: [comment('C001'), comment('C002', { surface: 'pdf', fromOtherPdf: true })],
         highlights: [comment('C003', { isHighlight: true })],
         pendingBatches: [],
-        todoCounts: { open: 0, done: 0 },
       }),
     ).toEqual([
       'all: To review (2)',

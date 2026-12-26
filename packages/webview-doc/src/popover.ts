@@ -10,10 +10,12 @@ import type {
 import { isChangingRevision, makeOp } from '@palimtex/core/browser';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import {
-  type ProjectionResult,
   type InlineRun,
+  type LiveBlock,
   type ProjectedBlockEntry,
-  inlineRuns,
+  type ProjectionResult,
+  blockRuns,
+  liveBlocks,
   serIdxToOrigOffset,
 } from './projection.js';
 import type { EditorMode, WebviewToHostMessage } from './protocol.js';
@@ -204,29 +206,13 @@ function resolveInlinePairToSerializedIndices(
   return [outFrom, Math.max(outFrom, outTo)];
 }
 
-interface ProjectedBlockInfo {
-  node: PMNode;
-  entry: ProjectedBlockEntry;
-  pos: number;
-  end: number;
-}
+type ProjectedBlockInfo = LiveBlock & { entry: ProjectedBlockEntry };
 
 function collectBlockInfos(proj: ProjectionResult, liveDoc?: PMNode): ProjectedBlockInfo[] {
-  const docToWalk = liveDoc ?? proj.doc;
-  const blockInfos: ProjectedBlockInfo[] = [];
-  let cursorPos = 0;
-  let idx = 0;
-  docToWalk.forEach((child) => {
-    const bId = String(child.attrs.blockId ?? '');
-    const entry = (bId ? proj.entryById.get(bId) : undefined) ?? proj.entries[idx];
-    const end = cursorPos + child.nodeSize;
-    if (entry) {
-      blockInfos.push({ node: child, entry, pos: cursorPos, end });
-    }
-    cursorPos = end;
-    idx += 1;
+  return liveBlocks(proj, liveDoc ?? proj.doc).flatMap((block, idx) => {
+    const entry = block.entry ?? proj.entries[idx];
+    return entry ? [{ ...block, entry }] : [];
   });
-  return blockInfos;
 }
 
 /** The run of words holding `rel` (a position counted from the block's own), else the nearest. */
@@ -235,8 +221,8 @@ function runAt(runs: InlineRun[], rel: number): InlineRun {
 }
 
 function mapPmPosInBlock(block: ProjectedBlockInfo, pmPos: number, isEnd: boolean): number {
-  const { node, entry, end } = block;
-  const runs = inlineRuns(node);
+  const { entry, end } = block;
+  const runs = blockRuns(block);
   if (runs.length > 0) {
     const run = runAt(runs, pmPos - block.pos);
     const rel = pmPos - block.pos - run.at;
@@ -298,9 +284,9 @@ export function resolveSelectionToSourceRange(
     blockInfos.find((b) => b.pos <= normTo && b.end >= normTo) ??
     startBlock;
 
-  if (startBlock.entry.blockId === endBlock.entry.blockId) {
-    const { node, entry, pos } = startBlock;
-    const runs = inlineRuns(node);
+  if (startBlock === endBlock) {
+    const { entry, pos } = startBlock;
+    const runs = blockRuns(startBlock);
     let from = entry.contentFrom;
     let to = entry.contentTo;
     if (runs.length > 0) {
@@ -467,7 +453,18 @@ export function resolveSourceRangeToPmRange(
 
   if (blockInfos.length === 0) return null;
 
-  const startBlock =
+  /** Of a paragraph cut in parts, the one that holds the offset. */
+  const partHolding = (block: ProjectedBlockInfo, offset: number, isEnd: boolean) => {
+    const parts = blockInfos.filter((b) => b.entry === block.entry);
+    if (parts.length === 1) return block;
+    const serIdx = origOffsetToSerIdx(block.entry, offset, blockRuns(parts[0]!)[0]?.serFrom ?? 0);
+    const endOf = (part: ProjectedBlockInfo) => blockRuns(part).at(-1)?.serTo ?? 0;
+    return (
+      parts.find((part) => (isEnd ? serIdx <= endOf(part) : serIdx < endOf(part))) ?? parts.at(-1)!
+    );
+  };
+
+  const startOf =
     blockInfos.find(
       (b) =>
         b.node.type.name === 'caption_block' &&
@@ -481,7 +478,8 @@ export function resolveSourceRangeToPmRange(
     blockInfos.find((b) => normFrom >= b.entry.block.from && normFrom <= b.entry.block.to) ??
     blockInfos.find((b) => normFrom < b.entry.block.from) ??
     blockInfos[blockInfos.length - 1]!;
-  const endBlock =
+  const startBlock = partHolding(startOf, normFrom, normFrom === normTo);
+  const endOf =
     blockInfos.find(
       (b) =>
         b.node.type.name === 'caption_block' &&
@@ -490,14 +488,15 @@ export function resolveSourceRangeToPmRange(
     ) ??
     blockInfos.find((b) => normTo >= b.entry.block.from && normTo <= b.entry.block.to) ??
     startBlock;
+  const endBlock = partHolding(endOf, normTo, true);
 
   const mapOffsetInBlock = (
     block: (typeof blockInfos)[number],
     offset: number,
     isEnd: boolean,
   ): number => {
-    const { node, entry, pos, end } = block;
-    const runs = inlineRuns(node);
+    const { entry, pos, end } = block;
+    const runs = blockRuns(block);
     if (runs.length > 0) {
       const serIdx = origOffsetToSerIdx(entry, offset, runs[0]!.serFrom);
       const run = runs.find((r) => serIdx <= r.serTo) ?? runs[runs.length - 1]!;
@@ -507,7 +506,7 @@ export function resolveSourceRangeToPmRange(
     return isEnd && offset >= entry.contentTo ? end : pos;
   };
 
-  if (startBlock === endBlock && inlineRuns(startBlock.node).length > 0) {
+  if (startBlock === endBlock && blockRuns(startBlock).length > 0) {
     const pmFrom = mapOffsetInBlock(startBlock, normFrom, false);
     const pmTo = Math.max(pmFrom, mapOffsetInBlock(startBlock, normTo, true));
     const doc = liveDoc ?? proj.doc;

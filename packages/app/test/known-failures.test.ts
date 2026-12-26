@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from '@codemirror/collab';
-import { ChangeSet, EditorState, type TransactionSpec } from '@codemirror/state';
+import { ChangeSet, EditorState, type Transaction, type TransactionSpec } from '@codemirror/state';
 import {
   acceptRevisions,
   initProject,
@@ -18,13 +18,18 @@ import {
   proposeRevisions,
   type EventActor,
 } from '@palimtex/core';
+import type { MenuItemConstructorOptions } from 'electron';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectDocuments } from '../src/host/setup.js';
 import { Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
+import { buildApplicationMenu } from '../src/main/menu.js';
 import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
+import { takeEditKey, type EditKeyEvent } from '../src/shared/edit-keys.js';
 import {
   appKeybindings,
+  chordOf,
+  normalizeChord,
   platformKeybindings,
   resolveKeybinding,
   type KeyPress,
@@ -35,6 +40,7 @@ import {
   type PaperDocumentDto,
   type PaperDto,
   type UriDto,
+  type WebviewCreateParams,
 } from '../src/shared/protocol.js';
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import { PaperPanel, type PaperPanelDeps } from '../src/workbench/paper-panel.js';
@@ -55,11 +61,16 @@ import {
   helperName,
   lookedLine,
   modelsLabel,
+  sendsTo,
   sessionLine,
   workingLine,
   type AgentAsk,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
+import { keepFocusWithin } from '../src/webview/keep-focus.js';
+import { CommandService, ContextKeys, KeybindingService } from '../src/workbench/commands.js';
+import { editorKeys } from '../src/workbench/editor-keys.js';
+import { sourceHistory } from '../src/workbench/source-history.js';
 import { fittedWidths, startState, type PartName } from '../src/workbench/layout.js';
 import {
   connectLeftSide,
@@ -69,8 +80,9 @@ import {
   type ShownView,
 } from '../src/workbench/left-side.js';
 import { cursorInFile, sourceCursor, visitOf } from '../src/workbench/source-cursor.js';
-import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
-import { HISTORY_TAB, THREADS_TAB, pagePlace } from '../src/workbench/page-tab.js';
+import { SIDE_TABS } from '../src/shared/side-tabs.js';
+import { titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
+import { HISTORY_TAB, THREADS_TAB, TODOS_TAB, pagePlace } from '../src/workbench/page-tab.js';
 import {
   headerCommands,
   reviewTitleCommands,
@@ -86,9 +98,20 @@ import {
   paperViewOf,
   savedView,
   staysBehind,
+  unsavedElsewhere,
   viewsToClose,
   waitingView,
 } from '../src/workbench/views.js';
+
+// The menu as Electron would be given it, without Electron.
+const menu = vi.hoisted(() => ({ items: [] as unknown[] }));
+vi.mock('electron', () => ({
+  Menu: {
+    buildFromTemplate: (template: unknown[]) => template,
+    setApplicationMenu: (template: unknown[]) => (menu.items = template),
+  },
+  shell: {},
+}));
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const manifest = JSON.parse(
@@ -267,15 +290,23 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     }
   });
 
-  it('v2: the right panel is in tabs: Review, Agent (D60), Threads, History (D118), Terminal, Output; nothing opens below the document', () => {
-    // History joined with KF D118.
+  it('v2: the right panel is in tabs: Review, Agent (D60), To-dos, History (D118), Terminal; Threads and Output once something opens them; nothing opens below the document', () => {
+    // History joined with KF D118, To-dos with 0.2, when Threads left the row.
     expect(SIDE_TABS.map((tab) => tab.id)).toEqual([
       'review',
       'agent',
+      'todos',
       'threads',
       'history',
       'terminal',
       'output',
+    ]);
+    expect(SIDE_TABS.filter((tab) => !tab.off).map((tab) => tab.label)).toEqual([
+      'Review',
+      'Agent',
+      'To-dos',
+      'History',
+      'Terminal',
     ]);
     expect(SIDE_TABS.every((tab) => tab.label.length > 0 && tab.title.length > 0)).toBe(true);
     expect(Object.keys(startState(null).visible)).toEqual(['sidebar', 'auxbar']);
@@ -314,6 +345,23 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     expect(pagePlace('side')).toBe('side');
     expect(pagePlace('editor')).toBe('editor');
     expect(pagePlace('something else')).toBe('side');
+  });
+
+  it('the To-dos tab opens the extension’s To-dos page, which stays in the right panel', () => {
+    const extension = fs.readFileSync(
+      path.join(REPO, 'packages', 'extension', 'src', 'extension.ts'),
+      'utf8',
+    );
+    const provider = fs.readFileSync(
+      path.join(REPO, 'packages', 'extension', 'src', 'sidebar-provider.ts'),
+      'utf8',
+    );
+    expect(extension).toContain(`'${TODOS_TAB.command}'`);
+    expect(provider).toContain(`viewType: '${TODOS_TAB.viewType}'`);
+    // A list to tick off beside the paper: no place of its own is remembered.
+    expect(TODOS_TAB.whereKey).toBeUndefined();
+    // Only the app has it: VS Code's menus and palette do not name it.
+    expect(ids(contributions.commands)).not.toContain(TODOS_TAB.command);
   });
 
   it("v6: the right panel keeps the extension's other title actions", () => {
@@ -532,6 +580,14 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
     ]);
     // One button less to think about when everything runs.
     expect(labels(askAgainChoices({ everything: true, runs }))).toEqual(['Ask before every run']);
+  });
+
+  it('KF-D128 v11: the Sessions page says where Send to Agent goes, by name; it is chosen in Settings', () => {
+    expect(sendsTo(state({}))).toBe('Goes to PalimTeX’s agent, in the session you have open.');
+    expect(sendsTo(state({ rounds: 'new' }))).toBe(
+      'Goes to PalimTeX’s agent, in a new session each time.',
+    );
+    expect(sendsTo(state({ sendTo: 'terminal' }))).toBe('Goes to an agent in the Terminal.');
   });
 
   it('KF-D67 v10: a session says when it is from and what it is doing; one that ends is noticed', () => {
@@ -849,6 +905,405 @@ describe('KF-D119 "PDFs need TeX, which is not installed": said at every start a
   });
 });
 
+describe('KF-D133 "I don\'t think Command Z now works" (the basic keys, each where it was clicked)', () => {
+  type Place = 'view' | 'window';
+
+  /** A page's text boxes with the browser's undo: one for all boxes of the page. */
+  class Page {
+    private readonly done: { words: string; box: Box }[] = [];
+    private readonly undone: { words: string; box: Box }[] = [];
+    private readonly listeners = new Set<(event: Event) => void>();
+    readonly document = {
+      execCommand: (step: string) => {
+        const [from, to] = step === 'undo' ? [this.done, this.undone] : [this.undone, this.done];
+        const last = from.pop();
+        if (!last) return false;
+        to.push(last);
+        const { typed } = last.box;
+        if (step === 'undo') typed.splice(typed.lastIndexOf(last.words), 1);
+        else typed.push(last.words);
+        for (const listener of this.listeners)
+          listener({ target: last.box.field } as unknown as Event);
+        return true;
+      },
+      addEventListener: (_: string, listener: (event: Event) => void) =>
+        this.listeners.add(listener),
+      removeEventListener: (_: string, listener: (event: Event) => void) =>
+        this.listeners.delete(listener),
+    };
+    box(...typed: string[]): Box {
+      const field = {
+        tagName: 'TEXTAREA',
+        ownerDocument: this.document,
+        focus: () => undefined,
+        closest: () => null,
+      } as unknown as EditKeyEvent['target'];
+      const box = { typed, field };
+      this.done.push(...typed.map((words) => ({ words, box })));
+      return box;
+    }
+  }
+  interface Box {
+    typed: string[];
+    field: EditKeyEvent['target'];
+  }
+  const list = { tagName: 'BUTTON' } as unknown as EditKeyEvent['target'];
+
+  /**
+   * The app on one system. A press arrives as a person's does: the page with the focus has it
+   * first (a view's page passes on what it leaves), then the menu gets what is left. Checked
+   * against real presses in the running app on macOS.
+   */
+  function app(platform: NodeJS.Platform, context: Record<string, string | boolean> = {}) {
+    const ran: string[] = [];
+    const commands = new CommandService();
+    commands.run = async (id: string) => void ran.push(id);
+    const keys = new ContextKeys();
+    for (const [key, value] of Object.entries(context)) keys.set(key, value);
+    const shortcuts = new KeybindingService(platform, keys, commands);
+    const contributions = appContributions(manifest);
+    shortcuts.addContributions(contributions);
+    buildApplicationMenu(contributions, {
+      runCommand: (_window, command) => ran.push(command),
+      openFolder: () => ran.push('openFolder'),
+      openRecent: () => undefined,
+      openHome: () => ran.push('openHome'),
+      newPaper: () => ran.push('newPaper'),
+      recent: () => [],
+      repositoryUrl: '',
+    });
+    const roles: Record<string, string> = {
+      undo: 'cmdorctrl+z',
+      redo: platform === 'darwin' ? 'cmd+shift+z' : 'ctrl+y',
+      cut: 'cmdorctrl+x',
+      copy: 'cmdorctrl+c',
+      paste: 'cmdorctrl+v',
+      selectAll: 'cmdorctrl+a',
+    };
+    const all = (items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] =>
+      items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? all(item.submenu) : [])]);
+    const menuTakes = (pressed: KeyPress, page?: Pick<Document, 'execCommand'> | null) => {
+      const item = all(menu.items as MenuItemConstructorOptions[]).find(
+        ({ accelerator, role, registerAccelerator }) => {
+          const chord = accelerator ?? (role && roles[role]);
+          // Electron: only Windows and Linux leave a shortcut that is only shown alone.
+          if (!chord || (registerAccelerator === false && platform !== 'darwin')) return false;
+          return normalizeChord(String(chord), platform) === chordOf(pressed);
+        },
+      );
+      if (item?.role) {
+        ran.push(`menu ${item.role}`);
+        // The system's own undo: whatever was typed last on the page.
+        if (/undo|redo/.test(item.role)) page?.execCommand(item.role);
+      } else item?.click?.({} as never, undefined, {} as never);
+    };
+    const pressed = (
+      place: Place,
+      target: EditKeyEvent['target'],
+      key: string,
+      mods: Partial<KeyPress> = {},
+      code?: string,
+    ) => {
+      const mod = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true };
+      const made = press(key, { ...mod, ...mods }, code);
+      let left = true;
+      const event = { ...made, target, preventDefault: () => (left = false) };
+      ran.length = 0;
+      if (!takeEditKey(event, platform)) {
+        if (place === 'view') shortcuts.dispatchFromView(made);
+        else if (shortcuts.dispatch(made)) left = false;
+      }
+      if (left) menuTakes(made, (target as Element | null)?.ownerDocument);
+      return [...ran];
+    };
+    return { pressed };
+  }
+  const inDocumentView = { activeCustomEditorId: 'palimtex.documentView' };
+
+  it('v21: ⌘Z, ⌘Y and ⇧⌘Z in a comment box or the Agent’s box are for that box only', () => {
+    for (const platform of ['darwin', 'win32'] as const) {
+      const { pressed } = app(platform, inDocumentView);
+      for (const place of ['view', 'window'] as const) {
+        const box = new Page().box('first', 'second');
+        expect(pressed(place, box.field, 'z')).toEqual([]);
+        expect(box.typed).toEqual(['first']);
+        expect(pressed(place, box.field, 'y')).toEqual([]);
+        expect(box.typed).toEqual(['first', 'second']);
+        pressed(place, box.field, 'z');
+        expect(pressed(place, box.field, 'Z', { shiftKey: true })).toEqual([]);
+        expect(box.typed).toEqual(['first', 'second']);
+      }
+    }
+  });
+
+  it('v22: ⌘Z after a click in a list takes back nothing typed elsewhere', () => {
+    const { pressed } = app('darwin', { ...inDocumentView, sideBarFocus: true });
+    const page = new Page();
+    const box = page.box('left here');
+    const row = { tagName: 'BUTTON', ownerDocument: page.document } as unknown as EventTarget;
+    for (const place of ['view', 'window'] as const) {
+      pressed(place, row, 'z');
+      expect(box.typed).toEqual(['left here']);
+      expect(pressed(place, row, 'z')).toEqual([]);
+      expect(pressed(place, row, 'Z', { shiftKey: true })).toEqual([]);
+      expect(pressed(place, row, 'y')).toEqual([]);
+    }
+  });
+
+  it('v23: ⌘Z in an empty box leaves what was typed in another box of the page', () => {
+    const { pressed } = app('darwin');
+    const page = new Page();
+    const other = page.box('typed before');
+    pressed('window', page.box().field, 'z');
+    expect(other.typed).toEqual(['typed before']);
+  });
+
+  it('v24: a shortcut pressed in a view runs once, not again from the menu', () => {
+    const shown: [string, Partial<KeyPress>, string][] = [
+      ['j', {}, 'workbench.action.terminal.toggleTerminal'],
+      ['l', {}, 'palimtex.app.toggleAgent'],
+      ['e', { shiftKey: true }, 'workbench.action.toggleSidebarVisibility'],
+      ['b', { altKey: true }, 'workbench.action.toggleAuxiliaryBar'],
+      ['f', {}, 'actions.find'],
+      ['s', {}, 'workbench.action.files.save'],
+      ['w', {}, 'workbench.action.closeActiveEditor'],
+      ...PAPER_VIEWS.map((view, i): [string, Partial<KeyPress>, string] => [
+        String(i + 1),
+        {},
+        view.command,
+      ]),
+    ];
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const { pressed } = app(platform, inDocumentView);
+      for (const [key, mods, command] of shown) {
+        const code = /\d/.test(key) ? `Digit${key}` : undefined;
+        for (const place of ['view', 'window'] as const) {
+          const ran = pressed(place, list, key, mods, code);
+          expect({ platform, place, key, ran }).toEqual({ platform, place, key, ran: [command] });
+        }
+      }
+    }
+  });
+
+  it('v25 (guard): copy, cut, paste and Select All are left to the system where the cursor is', () => {
+    const { pressed } = app('darwin', inDocumentView);
+    const { field } = new Page().box();
+    for (const [key, role] of [
+      ['c', 'copy'],
+      ['x', 'cut'],
+      ['v', 'paste'],
+      ['a', 'selectAll'],
+    ] as const)
+      expect(pressed('window', field, key)).toEqual([`menu ${role}`]);
+  });
+
+  it('v26: undo is the key that types z, wherever the keyboard has it', () => {
+    const { pressed } = app('darwin');
+    const german = new Page().box('eins');
+    pressed('window', german.field, 'z', {}, 'KeyY');
+    expect(german.typed).toEqual([]);
+    pressed('window', german.field, 'y', {}, 'KeyZ');
+    expect(german.typed).toEqual(['eins']);
+    const cyrillic = new Page().box('one');
+    pressed('window', cyrillic.field, '\u044f', {}, 'KeyZ');
+    expect(cyrillic.typed).toEqual([]);
+  });
+
+  it('v27: ⌘Y brings back in Source and in a note, as ⇧⌘Z does', () => {
+    let state = EditorState.create({ doc: 'Words.', extensions: [sourceHistory] });
+    const view = {
+      get state() {
+        return state;
+      },
+      dispatch: (tr: Transaction) => (state = tr.state),
+    };
+    const run = (chord: string) =>
+      editorKeys(() => undefined)
+        .find(({ key, mac }) => (mac ?? key) === chord)
+        ?.run?.(view as never) ?? false;
+    view.dispatch(state.update({ changes: { from: 5, insert: ' more' } }));
+    for (const back of ['Mod-y', 'Mod-Shift-z']) {
+      expect(run('Mod-z')).toBe(true);
+      expect(state.doc.toString()).toBe('Words.');
+      expect([back, run(back)]).toEqual([back, true]);
+      expect(state.doc.toString()).toBe('Words more.');
+    }
+  });
+
+  describe('a view drawn again while the person types elsewhere', () => {
+    /** A view's page in its frame: focusing anything in it takes the window's focus there. */
+    function viewPage() {
+      const listeners: Record<string, (() => void)[]> = {};
+      const page = { focused: true, active: 'nothing' };
+      const happens = (name: string) => {
+        for (const listener of listeners[name] ?? []) listener();
+      };
+      class HTMLElement {
+        isConnected = true;
+        constructor(readonly name: string) {}
+        focus() {
+          page.focused = true;
+          page.active = this.name;
+        }
+      }
+      keepFocusWithin({
+        HTMLElement,
+        document: { hasFocus: () => page.focused },
+        addEventListener: (name: string, listener: () => void) =>
+          (listeners[name] ??= []).push(listener),
+      } as never);
+      const comeBack = () => {
+        page.focused = true;
+        happens('focus');
+      };
+      const leave = () => {
+        page.focused = false;
+        happens('blur');
+      };
+      return { page, happens, comeBack, leave, element: (name: string) => new HTMLElement(name) };
+    }
+
+    it('v32: a comment left half typed does not take the letters typed in Source, and has the cursor again later', () => {
+      const { page, happens, comeBack, leave, element } = viewPage();
+      happens('mousedown');
+      element('the comment box').focus();
+      expect(page.active).toBe('the comment box');
+      leave(); // Source was clicked, and each letter there draws the view again.
+      element('the text').focus();
+      element('the comment box, drawn again').focus();
+      expect(page).toEqual({ focused: false, active: 'the comment box' });
+      comeBack();
+      expect(page).toEqual({ focused: true, active: 'the comment box, drawn again' });
+    });
+
+    it('v33: what is gone by then, or was given up, is not focused later', () => {
+      const { page, comeBack, leave, element } = viewPage();
+      element('the text').focus();
+      leave();
+      const gone = element('a box since closed');
+      gone.focus();
+      gone.isConnected = false;
+      comeBack();
+      expect(page.active).toBe('the text');
+      element('another box').focus();
+      comeBack();
+      expect(page.active).toBe('another box');
+    });
+
+    it('v34: a click in the view gives it the cursor at once, before the window knows', () => {
+      const { page, happens, leave, element } = viewPage();
+      leave();
+      happens('mousedown');
+      element('the text').focus();
+      expect(page).toEqual({ focused: true, active: 'the text' });
+      // A click that focused nothing does not count for long.
+      vi.useFakeTimers();
+      try {
+        leave();
+        happens('mousedown');
+        vi.advanceTimersByTime(1500);
+        element('the comment box').focus();
+        expect(page.focused).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('⌘S whichever view is shown', () => {
+    afterEach(() => void vi.unstubAllGlobals());
+
+    /** The middle of the window on a page that only keeps what it is given. */
+    async function middle() {
+      const element = () => ({
+        classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+        dataset: {},
+        style: {},
+        append: () => {},
+        remove: () => {},
+        setAttribute: () => {},
+      });
+      vi.stubGlobal('document', { createElement: element });
+      vi.stubGlobal('window', { matchMedia: () => ({ addEventListener: () => {} }) });
+      vi.stubGlobal('localStorage', { getItem: () => null });
+      const { EditorArea } = await import('../src/workbench/editors.js');
+      const saved: string[] = [];
+      const editors = new EditorArea(
+        element() as never,
+        {
+          frames: { create: () => {}, get: () => undefined, place: () => {}, focus: () => {} },
+          context: new ContextKeys(),
+          host: () => ({
+            notify: () => {},
+            request: async (method: string, { uri }: { uri: UriDto }) => {
+              if (method !== HostMethods.docSave) return undefined;
+              saved.push(uri.path);
+              editors.markDirty(uri, false);
+              return true;
+            },
+          }),
+          focusState: () => 'editor',
+          changed: () => {},
+          notSaved: () => {},
+        } as never,
+      );
+      const show = (id: string, viewType: string, uri?: UriDto) =>
+        editors.openWebview({
+          id,
+          viewType,
+          title: id,
+          options: {},
+          placement: { kind: 'editor', preserveFocus: false, customEditorUri: uri },
+        } as unknown as WebviewCreateParams);
+      return { editors, saved, show };
+    }
+    const file = (path: string): UriDto => ({
+      scheme: 'file',
+      authority: '',
+      path,
+      query: '',
+      fragment: '',
+    });
+
+    it('v28: text left unsaved is saved with the PDF or Settings shown', async () => {
+      for (const over of ['palimtex.pdfPanel', 'palimtex.settings']) {
+        const { editors, saved, show } = await middle();
+        show('text', 'palimtex.documentView', file('/paper/main.tex'));
+        editors.markDirty(file('/paper/main.tex'), true);
+        show('over', over);
+        expect(editors.active?.uri).toBeUndefined();
+        await editors.save();
+        expect(saved).toEqual(['/paper/main.tex']);
+        expect(editors.dirtyUris()).toEqual([]);
+      }
+    });
+
+    it('v29: another file left unsaved is saved too; with nothing unsaved, the file shown', async () => {
+      const { editors, saved, show } = await middle();
+      show('one', 'palimtex.documentView', file('/paper/one.tex'));
+      show('two', 'palimtex.documentView', file('/paper/two.tex'));
+      editors.markDirty(file('/paper/one.tex'), true);
+      editors.markDirty(file('/paper/two.tex'), true);
+      await editors.save();
+      expect(saved.sort()).toEqual(['/paper/one.tex', '/paper/two.tex']);
+      saved.length = 0;
+      await editors.save();
+      expect(saved).toEqual(['/paper/two.tex']);
+    });
+
+    it('v30: the header names what is unsaved behind the view shown', () => {
+      const main = file('/paper/main.tex');
+      const intro = file('/paper/sections/intro.tex');
+      expect(unsavedElsewhere(undefined, [main])).toBe('main.tex not saved');
+      expect(unsavedElsewhere(undefined, [main, intro])).toBe('2 files not saved');
+      expect(unsavedElsewhere(main, [main, intro])).toBe('intro.tex not saved');
+      // The file shown has its own mark beside its name.
+      expect(unsavedElsewhere(main, [main])).toBe('');
+      expect(unsavedElsewhere(main, [])).toBe('');
+    });
+  });
+});
+
 describe('KF-D125 "scrolled down in the left side, it returns to the section being read"', () => {
   beforeEach(() => {
     for (const [name, value] of Object.entries(fakeGlobals())) vi.stubGlobal(name, value);
@@ -1037,6 +1492,30 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     list.scrollTop = 0;
     panel.setPaper(two());
     expect(list.scrollTop).toBe(0);
+  });
+
+  it('KF-D134 v7: a note just made is marked and in sight, also below a long list, with Notes folded, whichever is known first', () => {
+    const NOTE = 'notes/ideas/Reading list.md';
+    const withNote = () => ({ ...paper(), notes: [NOTE, 'notes/first.md'] });
+    for (const opensFirst of [true, false]) {
+      const { panel, list, active } = reading();
+      panel.setPaper({ ...paper(), notes: ['notes/first.md'] });
+      list.querySelector('[data-section="notes"]')!.querySelector('.section-toggle')!.click();
+      list.scrollTop = 0;
+      const steps = [
+        () => panel.setActive(NOTE, 16, Symbol('typing')),
+        () => panel.setPaper(withNote()),
+      ];
+      for (const step of opensFirst ? steps : steps.reverse()) step();
+      panel.showMade(NOTE);
+      expect(active().dataset.file).toBe(NOTE);
+      expect(active().offsetParent).not.toBeNull();
+      expect(list.inSight(active())).toBe(true);
+      // Only once: scrolled away, a redraw leaves the list there.
+      list.scrollTop = 0;
+      panel.setPaper(withNote());
+      expect(list.scrollTop).toBe(0);
+    }
   });
 
   it('v10: the list is left for Files or Settings and come back to: it is where it was', () => {

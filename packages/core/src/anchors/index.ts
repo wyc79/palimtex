@@ -1,11 +1,12 @@
-import { diffWordsWithSpace } from 'diff';
 import {
   type SourceOp,
   findAllOccurrences,
   locateTextAnchor,
   mapThroughOps,
 } from '../source/ops.js';
+import { wordChanges } from '../source/edit-history.js';
 import { partition } from '../source/partition.js';
+import { BYTE_ORDER_MARK, comparableLetters, withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
 import { anchorSpan } from './span.js';
 
@@ -171,6 +172,16 @@ export function createSourceAnchor(
   };
 }
 
+/** An anchor on a document as a whole: on no words of it, so there are none to follow or lose. */
+export function createDocumentAnchor(anchorId: string, relPath: string): Anchor {
+  return {
+    anchorId,
+    kind: 'source_block',
+    historical: { relPath },
+    current: { relPath, status: 'valid', confidence: 1 },
+  };
+}
+
 /**
  * Build a source anchor from 1-based line numbers (useful for CLI/terminal workflows).
  */
@@ -317,6 +328,8 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   }
 
   const { from, to, quote, prefix, suffix, relPath } = lastPlace(anchor);
+  // On the document as a whole (`createDocumentAnchor`).
+  if (from === undefined && quote === undefined && anchor.current.status === 'valid') return anchor;
   if (from === undefined || to === undefined || quote === undefined) {
     return {
       ...anchor,
@@ -372,8 +385,19 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   };
 }
 
-/** The words an anchor was last placed on, with those around them; else those it was made on. */
+/**
+ * The words an anchor was last placed on, with those around them; else those it was made on. 0.1
+ * counted a file's byte-order mark as text: without it, the words are found where they are.
+ */
 function lastPlace(anchor: Anchor): Omit<AnchorHistorical, 'pdf'> {
+  const place = recordedPlace(anchor);
+  const { quote, prefix } = place;
+  return quote?.startsWith(BYTE_ORDER_MARK) || prefix?.startsWith(BYTE_ORDER_MARK)
+    ? { ...place, quote: withoutMark(quote ?? ''), prefix: withoutMark(prefix ?? '') }
+    : place;
+}
+
+function recordedPlace(anchor: Anchor): Omit<AnchorHistorical, 'pdf'> {
   const { current, historical } = anchor;
   const { from, to, relPath = historical.relPath } = current;
   if (from === undefined || to === undefined) return historical;
@@ -446,26 +470,21 @@ function hasPlace(anchor: Anchor): boolean {
  * text that was around them when they were rewritten, else lost (`orphaned`, an empty range). One
  * with no place in the source yet stays as it is: a person chooses, or accepting places it.
  */
-export function followAnchor(anchor: Anchor, text: string): Anchor {
+export function followAnchor(anchor: Anchor, live: string): Anchor {
   if (!hasPlace(anchor)) return anchor;
-  const {
-    from,
-    to,
-    quote,
-    prefix = '',
-    suffix = '',
-  } = lastPlace(anchor) as AnchorHistorical & {
-    from: number;
-    to: number;
-    quote: string;
-  };
-  const { confidence } = anchor.current;
-  const near = (start: number, end: number) =>
-    text.slice(Math.max(0, start - NEAR), start).endsWith(prefix.slice(-NEAR)) &&
-    text.slice(end, end + NEAR).startsWith(suffix.slice(0, NEAR));
-  const inPlace = text.slice(from, to) === quote;
-  if (inPlace && near(from, to)) return anchor;
+  const place = lastPlace(anchor) as AnchorHistorical & { from: number; to: number; quote: string };
+  const { from, to } = place;
+  if (live.slice(from, to) === place.quote && isBetween(live, place)) return anchor;
 
+  const letters = comparableLetters(
+    live,
+    `${place.prefix ?? ''}${place.quote}${place.suffix ?? ''}`,
+  );
+  const text = letters(live);
+  const quote = letters(place.quote);
+  const prefix = letters(place.prefix ?? '');
+  const suffix = letters(place.suffix ?? '');
+  const { confidence } = anchor.current;
   const hits = findAllOccurrences(text, quote);
   const best = closestInContext(text, hits, quote.length, prefix, suffix, from);
   const lost = anchor.current.status === 'orphaned';
@@ -479,7 +498,7 @@ export function followAnchor(anchor: Anchor, text: string): Anchor {
             status: 'rebased' as const,
             confidence: lost ? best.confidence : Math.min(confidence, best.confidence),
           };
-    return placedOn(anchor, text, at, at + quote.length, how);
+    return placedOn(anchor, live, at, at + quote.length, how);
   }
   if (lost) return anchor;
   const before = onlyPlaceOf(text, prefix);
@@ -488,12 +507,24 @@ export function followAnchor(anchor: Anchor, text: string): Anchor {
     const start = before + prefix.length;
     const [first, last] = trimmed(text, start, after);
     if (first < last && last - first <= 2 * quote.length + 200) {
-      return placedOn(anchor, text, first, last, { status: 'rebased', confidence: 0.5 });
+      return placedOn(anchor, live, first, last, { status: 'rebased', confidence: 0.5 });
     }
   }
   return lostAt(
     anchor,
     before !== undefined ? before + prefix.length : (after ?? Math.min(from, text.length)),
+  );
+}
+
+/** Whether the text right around an anchor's place is what it was. */
+function isBetween(
+  text: string,
+  place: { from: number; to: number; prefix?: string; suffix?: string },
+): boolean {
+  const { from, to, prefix = '', suffix = '' } = place;
+  return (
+    text.slice(Math.max(0, from - NEAR), from).endsWith(prefix.slice(-NEAR)) &&
+    text.slice(to, to + NEAR).startsWith(suffix.slice(0, NEAR))
   );
 }
 
@@ -542,22 +573,11 @@ export function carryAnchor(
 /** A replacement as the words that differ, so what stays the same in it keeps its place. */
 function changedWords(op: SourceOp): Array<Pick<SourceOp, 'from' | 'to' | 'replacement'>> {
   if (!op.expectedOriginal || !op.replacement) return [op];
-  const changes: Array<{ from: number; to: number; replacement: string }> = [];
-  let at = op.from;
-  let open = false;
-  for (const part of diffWordsWithSpace(op.expectedOriginal, op.replacement)) {
-    if (!part.added && !part.removed) {
-      at += part.value.length;
-      open = false;
-      continue;
-    }
-    if (!open) changes.push({ from: at, to: at, replacement: '' });
-    open = true;
-    const change = changes.at(-1)!;
-    if (part.removed) change.to = at += part.value.length;
-    else change.replacement += part.value;
-  }
-  return changes;
+  return wordChanges(op.expectedOriginal, op.replacement).map(({ from, removed, inserted }) => ({
+    from: op.from + from,
+    to: op.from + from + removed.length,
+    replacement: inserted,
+  }));
 }
 
 /** `from..to` without the white space at its ends. */

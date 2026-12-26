@@ -29,8 +29,11 @@ export class Notifications {
     parent.append(this.container);
   }
 
-  /** A message; resolves with the index of the button pressed, or undefined when closed. */
-  show(params: MessageParams): Promise<number | undefined> {
+  /**
+   * A message; resolves with the index of the button pressed, or undefined when closed. `brief`:
+   * it goes by itself, though it has buttons.
+   */
+  show(params: MessageParams, brief = params.items.length === 0): Promise<number | undefined> {
     return new Promise((resolve) => {
       let settled = false;
       const finish = (value: number | undefined) => {
@@ -65,7 +68,7 @@ export class Notifications {
         buttons.length > 0 ? h('div', { class: 'toast-buttons' }, buttons) : null,
       );
       this.container.append(toast);
-      if (params.items.length === 0 && params.severity === 'info') {
+      if (brief && params.severity === 'info') {
         setTimeout(() => finish(undefined), AUTO_HIDE_MS);
       }
     });
@@ -77,6 +80,13 @@ export class Notifications {
 
   error(message: string): void {
     void this.show({ severity: 'error', message, items: [], modal: false });
+  }
+
+  /** Something goes on; answers how to take the notice away. */
+  busy(title: string): () => void {
+    const id = `page:${title}`;
+    this.progressStart({ id, title, cancellable: false }, () => undefined);
+    return () => this.progressEnd(id);
   }
 
   progressStart(params: ProgressStartParams, cancel: () => void): void {

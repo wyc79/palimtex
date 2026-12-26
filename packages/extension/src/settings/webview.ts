@@ -6,6 +6,7 @@ import type {
   PdfHistoryChoice,
   SettingsArchiveCounts,
   SettingsHostToWebviewMessage,
+  SettingsSideTab,
   SettingsState,
   SettingsWebviewToHostMessage,
   SubmissionProfile,
@@ -183,6 +184,23 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  const notesGroup = (notesFolder: string): HTMLElement => {
+    const folder = el('input', { type: 'text', value: notesFolder, spellcheck: false });
+    folder.addEventListener('change', () =>
+      send({ type: 'settings.notesFolder', folder: folder.value }),
+    );
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Notes' }),
+      field(
+        'Folder for new notes',
+        folder,
+        'A path inside the paper, such as notes; it is made when it is not there. Empty: the “notes” folder if there is one, else beside the main document.',
+      ),
+    );
+  };
+
   const number = (
     key: 'recentBuilds' | 'dailyTextVersionDays',
     value: number,
@@ -194,6 +212,11 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
+  const RULES_IN_DOUBT = {
+    lost: 'The rules for what to keep were lost, and these are the usual ones.',
+    lower: 'These rules keep less than the ones last set here.',
+  };
+
   const countsText = (counts: SettingsArchiveCounts): string => {
     const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
     if (keptBuilds === undefined) {
@@ -203,13 +226,14 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const stored = `${plural(keptBuilds, 'PDF')} · ${formatBytes(keptBytes)}`;
     if (countError) return `${stored} · what can be removed could not be checked: ${countError}`;
     if (counting) return `${stored} · checking what can be removed…`;
-    const { removableBuilds = 0, removableBytes = 0, removableOther } = counts;
+    const { removableBuilds = 0, removableBytes = 0, removableOther, keptFor } = counts;
     return (
       stored +
       (removableBuilds > 0
         ? ` · ${removableBuilds} removable (${formatBytes(removableBytes)})`
         : ' · none removable') +
-      (removableOther ? ` · also ${removableOther}` : '')
+      (removableOther ? ` · also ${removableOther}` : '') +
+      (keptFor ? `. ${keptFor}` : '')
     );
   };
 
@@ -232,14 +256,22 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       stats.textContent = countsText(counts);
       ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
       ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
-      cleanUp.hidden = !ask.hidden;
-      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther;
+      cleanUp.hidden = !ask.hidden && !archive.rulesInDoubt;
+      cleanUp.disabled = !counts.removableBuilds && !counts.removableOther && !archive.rulesInDoubt;
     };
     showCounts(archive);
     return el(
       'div',
       {},
       el('h3', { textContent: 'PDF Archive' }),
+      ...(archive.rulesInDoubt
+        ? [
+            el('p', {
+              className: 'ptx-hint',
+              textContent: `${RULES_IN_DOUBT[archive.rulesInDoubt]} Nothing is removed until you change one of them or press Clean Up Now.`,
+            }),
+          ]
+        : []),
       field(
         'Versions to keep',
         number('recentBuilds', archive.recentBuilds),
@@ -266,6 +298,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     pending: ' (PDF being built)',
     failed: ' (PDF could not be built)',
     missing: ' (PDF missing)',
+    none: ' (text only)',
   };
 
   const checkpointRow = (checkpoint: SettingsState['checkpoints']['list'][number]) => {
@@ -609,6 +642,105 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  /** Where Send to Agent goes, and how it starts there (KF D128). */
+  const agentSection = ({ agent }: SettingsState): HTMLElement => {
+    const command = el('input', {
+      type: 'text',
+      value: agent.command,
+      placeholder: 'claude',
+      spellcheck: false,
+    });
+    command.addEventListener('change', () =>
+      send({ type: 'settings.personal', key: 'agentCommand', value: command.value.trim() }),
+    );
+    const newSession = el('input', { type: 'checkbox', checked: agent.newSession === true });
+    newSession.addEventListener('change', () =>
+      send({
+        type: 'settings.personal',
+        key: 'app.agentRounds',
+        value: newSession.checked ? 'new' : 'continue',
+      }),
+    );
+    const section = el(
+      'section',
+      { id: 'ptx-agent' },
+      el('h2', { textContent: 'Agent' }),
+      el('p', { className: 'ptx-hint', textContent: 'Not saved to the project folder.' }),
+      field(
+        'Send to Agent goes to',
+        select(
+          agent.choices.map(({ id, name }): [typeof id, string] => [id, name]),
+          agent.launch,
+          'Send to Agent goes to',
+          (value) => send({ type: 'settings.personal', key: 'agentLaunch', value }),
+        ),
+        'You can choose the other one for a single send in Send to Agent’s list.',
+      ),
+      field(
+        'Command that starts an agent in the Terminal',
+        command,
+        'For example claude or codex. It is given what you send as its first message.',
+      ),
+    );
+    if (agent.newSession !== undefined) {
+      section.append(
+        toggle(
+          'Start a new session with each send',
+          newSession,
+          'Off: the agent goes on in the session it has, and remembers what was said there.',
+        ),
+      );
+    }
+    return section;
+  };
+
+  /** Layout: the tabs of the desktop app's right side, which and in which order (the app only). */
+  const layoutSection = (tabs: SettingsSideTab[]): HTMLElement => {
+    const save = (next: SettingsSideTab[]) =>
+      send({ type: 'settings.sideTabs', tabs: next.map(({ id, on }) => ({ id, on })) });
+    const row = (tab: SettingsSideTab, index: number): HTMLElement => {
+      const box = el('input', { type: 'checkbox', checked: tab.on, disabled: tab.always === true });
+      box.addEventListener('change', () =>
+        save(tabs.map((other) => (other === tab ? { ...tab, on: box.checked } : other))),
+      );
+      const move = (label: string, by: -1 | 1) => {
+        const button = el('button', { type: 'button', textContent: label });
+        button.setAttribute('aria-label', `${label}: ${tab.label}`);
+        button.dataset.move = `${tab.id}:${by}`;
+        button.disabled = tabs[index + by] === undefined;
+        button.addEventListener('click', () => {
+          const next = tabs.filter((other) => other !== tab);
+          next.splice(index + by, 0, tab);
+          save(next);
+        });
+        return button;
+      };
+      return el(
+        'div',
+        { className: 'ptx-row ptx-side-tab' },
+        el('label', {}, box, tab.label),
+        move('Up', -1),
+        move('Down', 1),
+        ...(tab.always
+          ? [el('span', { className: 'ptx-stats', textContent: 'Always shown' })]
+          : []),
+      );
+    };
+    return el(
+      'section',
+      {},
+      el('h2', { textContent: 'Layout' }),
+      el('p', { className: 'ptx-hint', textContent: 'The same for every paper you open.' }),
+      el('h3', { textContent: 'Tabs on the Right Side' }),
+      el('p', {
+        className: 'ptx-hint',
+        textContent:
+          'Which tabs there are; the top one is on the left. One that is off still comes up when something needs it, such as Terminal when you send there, until the window closes. A right click on the tabs offers the same.',
+      }),
+      ...tabs.map(row),
+    );
+  };
+
   /** TeX is missing, so PDFs cannot be rendered, with where to get it (the app only, KF D119). */
   const texNotice = (tex: NonNullable<SettingsState['tex']>): HTMLElement => {
     const download = el('button', { type: 'button', textContent: `Download ${tex.name}` });
@@ -626,6 +758,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   };
 
   const render = (state: SettingsState) => {
+    // Up or Down pressed again goes on with the same tab.
+    const moving = (document.activeElement as HTMLElement | null)?.dataset.move;
     mountEl.replaceChildren(
       el('h1', { textContent: `PalimTeX Settings · ${state.projectName}` }),
       ...(state.tex ? [texNotice(state.tex)] : []),
@@ -643,19 +777,28 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         }),
         documentsGroup(state),
         outputGroup(state),
+        ...(state.notesFolder === undefined ? [] : [notesGroup(state.notesFolder)]),
         archiveGroup(state),
         textVersionsGroup(state),
         submissionGroup(state),
         fixedGroup(state),
       ),
+      agentSection(state),
       userSection(state),
+      ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
+    if (moving) {
+      mountEl.querySelector<HTMLElement>(`[data-move="${CSS.escape(moving)}"]`)?.focus();
+    }
   };
 
   window.addEventListener('message', (event: MessageEvent) => {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
     else if (msg?.type === 'settings.archiveCounts') showCounts(msg.counts);
+    else if (msg?.type === 'settings.goTo') {
+      document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
+    }
   });
   mountEl.replaceChildren(el('p', { className: 'ptx-hint', textContent: 'Loading…' }));
   send({ type: 'settings.ready' });

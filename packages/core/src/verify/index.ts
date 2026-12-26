@@ -9,7 +9,9 @@ import {
   readEvents,
   verifyChain,
 } from '../events/index.js';
+import { putAsideFromHistory } from '../events/history-files.js';
 import {
+  type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
   keepFailedBuildLog,
   keepUnrecordedBuildOutput,
@@ -17,9 +19,16 @@ import {
   publishPdfBuild,
 } from '../pdf/archive.js';
 import {
+  type CleanupNotChecked,
+  describeStopped,
+  forgetTold,
+  hasCleanupNotes,
+  isNews,
+} from '../pdf/cleanup-checks.js';
+import {
   activeProposalRevisions,
   applyRevisionOps,
-  applyRevisionsToFileText,
+  applyRevisionsToFileBytes,
   compileRelPath,
   copyStagedAssets,
   groupRevisionsByCompileFile,
@@ -47,6 +56,7 @@ import {
   getProjectRootConfig,
   listProjectRoots,
 } from '../project/roots.js';
+import { listNotUtf8Files } from '../project/encodings.js';
 import {
   createBuildJobDir,
   removeBuildJobDir,
@@ -108,6 +118,12 @@ import {
   listShadowTree,
   listShadowTreeSync,
 } from './shadow-tree.js';
+import {
+  decodePaperText,
+  encodePaperText,
+  notUtf8Notice,
+  readPaperText,
+} from '../util/paper-text.js';
 import { fromProjectRel, toPosix } from '../util/paths.js';
 
 export {
@@ -367,6 +383,14 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
     /** Leftover scratch folders of builds that stopped, when any were removed. */
     removedWorkFolders?: string[];
     removedWorkBytes?: number;
+    /** What could not be read, when anything: what it may name was kept. */
+    notChecked?: CleanupNotChecked[];
+    /** `notChecked` in sentences, or that nothing was cleaned up. */
+    note?: string;
+    /** A person is to be told `note`, and has not been yet (`rememberTold` once they are). */
+    noteIsNew?: true;
+    /** Why nothing was cleaned up, as the system said it (for the log). */
+    problem?: string;
   };
   /**
    * Folders the build left out because they look like backups or older output folders (the
@@ -755,18 +779,12 @@ function verifyRootDocument(
   const scopedRevs = collectScopedRevisions(state, opts);
   const virtualText = new Map<string, string>();
   const virtualAssets = new Set<string>();
+  /** The bytes of each file suggestions change, for the compile's copy. */
+  const patchedBytes = new Map<string, Buffer>();
 
-  for (const file of graph.files) {
-    const abs = path.join(absRoot, file.relPath);
-    if (fs.existsSync(abs)) {
-      virtualText.set(file.relPath, fs.readFileSync(abs, 'utf8'));
-    }
-  }
-  for (const bib of graph.bibFiles) {
-    const abs = path.join(absRoot, bib);
-    if (fs.existsSync(abs)) {
-      virtualText.set(bib, fs.readFileSync(abs, 'utf8'));
-    }
+  for (const relPath of [...graph.files.map((file) => file.relPath), ...graph.bibFiles]) {
+    const abs = path.join(absRoot, relPath);
+    if (fs.existsSync(abs)) virtualText.set(relPath, readPaperText(abs));
   }
 
   const patchedFiles = new Set<string>();
@@ -776,15 +794,21 @@ function verifyRootDocument(
       patchedFiles.add(op.relPath);
       if (!virtualText.has(op.relPath)) {
         const abs = path.resolve(absRoot, op.relPath);
-        virtualText.set(op.relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '');
+        virtualText.set(op.relPath, fs.existsSync(abs) ? readPaperText(abs) : '');
       }
     }
     for (const aop of rev.assetOps) virtualAssets.add(aop.targetRelPath);
   }
 
   for (const relPath of patchedFiles) {
+    const abs = path.resolve(absRoot, relPath);
+    const { text, marked, exact } = decodePaperText(
+      fs.existsSync(abs) ? fs.readFileSync(abs) : Buffer.alloc(0),
+    );
+    // Not UTF-8: named by `verifyProject`, and checked and compiled as it is.
+    if (!exact) continue;
     const patched = applyRevisionOps(
-      virtualText.get(relPath) ?? '',
+      text,
       scopedRevs,
       (rev) => rev.sourceOps.filter((op) => op.relPath === relPath),
       { onFailure: 'stop' },
@@ -798,6 +822,7 @@ function verifyRootDocument(
       });
     }
     virtualText.set(relPath, patched.text);
+    patchedBytes.set(relPath, encodePaperText(patched.text, marked));
   }
 
   // 4. Parse .bib keys
@@ -938,12 +963,15 @@ function verifyRootDocument(
           details: { relPaths: unavailableFiles },
         });
       }
-      for (const [relPath, text] of virtualText.entries()) {
+      for (const relPath of virtualText.keys()) {
         const target = compileRelPath(absRoot, compileRoot, relPath);
         if (!target) continue;
         const dst = path.join(shadowDir, target);
+        const bytes = patchedBytes.get(relPath);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.writeFileSync(dst, text, 'utf8');
+        if (bytes) fs.writeFileSync(dst, bytes);
+        // The document reads it from a folder the copy leaves out (a backup, say).
+        else if (!fs.existsSync(dst)) fs.copyFileSync(path.join(absRoot, relPath), dst);
       }
       copyStagedAssets(absRoot, compileRoot, shadowDir, scopedRevs);
       const t0 = performance.now();
@@ -1064,6 +1092,22 @@ function engineFieldsOf(compile: ShadowCompileResult): Partial<ShadowCompileResu
  * Never mutates canonical files.
  */
 export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyReport {
+  try {
+    return verifyFiles(root, opts);
+  } catch (error) {
+    const { code, path: file = '' } = error as NodeJS.ErrnoException;
+    const relPath = toPosix(path.relative(path.resolve(root), file));
+    const isClosed = file !== '' && (code === 'EACCES' || code === 'EPERM');
+    // Not of the paper: outside its folder, or the review's own record.
+    if (!isClosed || /^(\.\.|palimtex)(\/|$)/.test(relPath)) throw error;
+    throw new ProjectError(
+      'file_not_readable',
+      `${relPath} is a file of the paper and cannot be read, so the paper was not verified. Make it readable, then verify it again.`,
+    );
+  }
+}
+
+function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
   const absRoot = path.resolve(root);
   const findings: VerificationFinding[] = [];
 
@@ -1075,6 +1119,10 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       code: 'TRUNCATED_EVENT_TAIL',
       message: 'Event log has a truncated final line without trailing newline.',
     });
+  }
+  const putAside = putAsideFromHistory(absRoot);
+  if (putAside) {
+    findings.push({ severity: 'warning', code: 'TRUNCATED_EVENT_TAIL', message: putAside });
   }
   const chainCheck = verifyChain(events);
   if (!chainCheck.ok) {
@@ -1088,7 +1136,8 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
     findings.push({
       severity: 'error',
       code: 'UNRECOVERED_TX_JOURNAL',
-      message: 'Incomplete tx-journal.json exists; run recovery before accepting further edits.',
+      message:
+        'An accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal.',
     });
   }
 
@@ -1156,7 +1205,7 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   const textOf = (relPath: string) => {
     if (!texts.has(relPath)) {
       const abs = path.resolve(absRoot, relPath);
-      texts.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+      texts.set(relPath, fs.existsSync(abs) ? readPaperText(abs) : undefined);
     }
     return texts.get(relPath);
   };
@@ -1187,6 +1236,16 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       relPath: conflict.relPath,
       message: conflict.message,
       details: { revisionIds: conflict.revisionIds },
+    });
+  }
+  const notUtf8 = listNotUtf8Files(absRoot, { styles: true });
+  if (notUtf8.length > 0) {
+    findings.push({
+      severity: 'warning',
+      code: 'FILE_NOT_UTF8',
+      ...(notUtf8.length === 1 ? { relPath: notUtf8[0] } : {}),
+      message: notUtf8Notice(notUtf8),
+      details: { relPaths: notUtf8 },
     });
   }
   const bufferCheck = checkUnsavedBuffers(absRoot, [
@@ -1394,8 +1453,9 @@ function createNativeRedlineProject(
 
       const canonicalPath = path.join(canonicalDir, relativePath);
       if (!fs.existsSync(canonicalPath)) continue;
-      let canonical = fs.readFileSync(canonicalPath, 'utf8');
-      let proposed = fs.readFileSync(path.join(proposedDir, relativePath), 'utf8');
+      // One character per byte: whole lines are marked, whatever their letters are saved as.
+      let canonical = fs.readFileSync(canonicalPath, 'latin1');
+      let proposed = fs.readFileSync(path.join(proposedDir, relativePath), 'latin1');
       const isRoot = path.normalize(relativePath) === path.normalize(rootTex);
       if (isRoot) {
         canonical = injectNativeRedlinePreamble(canonical);
@@ -1405,7 +1465,7 @@ function createNativeRedlineProject(
         ? path.join(redlineDir, 'diff.tex')
         : path.join(redlineDir, relativePath);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, markNativeRedlineChanges(canonical, proposed), 'utf8');
+      fs.writeFileSync(target, markNativeRedlineChanges(canonical, proposed), 'latin1');
     }
   };
   visit('');
@@ -1457,6 +1517,8 @@ interface CopyTreeOutcome {
 interface RunOutcome {
   status: number | null;
   stdout: string;
+  /** What it printed as it is: a file it wrote there keeps its own letters. */
+  stdoutBytes: Buffer;
   stderr: string;
   error?: string;
 }
@@ -1500,7 +1562,10 @@ function* populateShadowTree(
   unavailableFiles: string[];
   skippedDirs: string[];
   versionFiles?: { restored: string[]; unreadable: string[] };
+  /** Files not UTF-8, copied as saved: the unsaved text or suggestions not in this build. */
+  savedAsIs: string[];
 }> {
+  const savedAsIs = new Set<string>();
   // Name files from the project root, as people find them in their folder.
   const fromProject = (rel: string) =>
     toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel)));
@@ -1519,8 +1584,13 @@ function* populateShadowTree(
   if (unsavedOverrides && !versionFiles) {
     for (const [relPath, text] of Object.entries(unsavedOverrides)) {
       const dst = path.join(shadowDir, relPath);
+      const saved = decodePaperText(fs.existsSync(dst) ? fs.readFileSync(dst) : Buffer.alloc(0));
+      if (!saved.exact) {
+        savedAsIs.add(relPath);
+        continue;
+      }
       fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.writeFileSync(dst, text, 'utf8');
+      fs.writeFileSync(dst, encodePaperText(text, saved.marked));
     }
   }
 
@@ -1533,12 +1603,21 @@ function* populateShadowTree(
       revisions,
     )) {
       const targetDst = path.join(shadowDir, relPath);
-      const current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
+      const current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst) : Buffer.alloc(0);
+      if (!decodePaperText(current).exact) {
+        savedAsIs.add(relPath);
+        continue;
+      }
       fs.mkdirSync(path.dirname(targetDst), { recursive: true });
       fs.writeFileSync(
         targetDst,
-        applyRevisionsToFileText(plan.projectRoot, plan.compileRoot, relPath, current, revsForFile),
-        'utf8',
+        applyRevisionsToFileBytes(
+          plan.projectRoot,
+          plan.compileRoot,
+          relPath,
+          current,
+          revsForFile,
+        ),
       );
     }
   }
@@ -1546,7 +1625,17 @@ function* populateShadowTree(
     unavailableFiles: copied.unavailable.map(fromProject),
     skippedDirs: copied.skippedDirs.map(fromProject),
     ...(versionFiles ? { versionFiles } : {}),
+    savedAsIs: [...savedAsIs].map(fromProject),
   };
+}
+
+/** Said with a PDF that lacks the suggestions or unsaved text of a file that is not UTF-8. */
+function savedAsIsNote({ savedAsIs }: { savedAsIs: readonly string[] }): string[] {
+  if (savedAsIs.length === 0) return [];
+  const one = savedAsIs.length === 1;
+  return [
+    `${savedAsIs.join(', ')} ${one ? 'is' : 'are'} in this PDF as saved, without the suggestions and unsaved changes in ${one ? 'it' : 'them'}, because ${one ? 'it is' : 'they are'} not saved as UTF-8.`,
+  ];
 }
 
 /** A stored version can be rebuilt only as the Original PDF of the document it is a version of. */
@@ -1883,7 +1972,9 @@ function* populateSingleJob(
   const mode = plan.mode === 'canonical' ? 'canonical' : 'proposed';
   const shadowDir = path.join(jobDir, mode);
   const tree = yield* populateShadowTree(plan, shadowDir, mode, opts.unsavedOverrides);
-  const unavailableWarning = formatUnavailableFilesWarning(tree.unavailableFiles);
+  const warning = [formatUnavailableFilesWarning(tree.unavailableFiles), ...savedAsIsNote(tree)]
+    .filter(Boolean)
+    .join('\n');
   const finalStem = plan.timestamp ? `${plan.baseName}_${plan.timestamp}` : plan.baseName;
   // The engine of what is compiled: this copy (suggestions, unsaved text or a stored version in).
   const engineChoice = resolveLatexEngine(engineInput(plan, shadowDir, opts));
@@ -1898,7 +1989,7 @@ function* populateSingleJob(
     compiledPdfPath: path.join(shadowDir, `${plan.baseName}.pdf`),
     compiledSynctexPath: path.join(shadowDir, `${plan.baseName}.synctex.gz`),
     ...finalPaths(plan, finalStem),
-    ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
+    ...(warning ? { preflightWarning: warning } : {}),
     ...(tree.unavailableFiles.length > 0 ? { unavailableFiles: tree.unavailableFiles } : {}),
     skippedDirs: tree.skippedDirs,
     ...(plan.proposal?.fingerprint ? { proposalFingerprint: plan.proposal.fingerprint } : {}),
@@ -1944,7 +2035,7 @@ function* populateProposalSides(
       ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
     ],
     skippedDirs: [...new Set([...canonicalTree.skippedDirs, ...proposedTree.skippedDirs])],
-    notes: [],
+    notes: savedAsIsNote(proposedTree),
   };
 }
 
@@ -2107,7 +2198,7 @@ function* compareReferenceLists(
   ] as const) {
     const texts: string[] = [];
     const graph = buildTexGraph(dir, plan.rootTex, (absFile) => {
-      const text = fs.readFileSync(absFile, 'utf8');
+      const text = readPaperText(absFile);
       texts.push(stripCommentsFromText(text));
       return text;
     });
@@ -2192,7 +2283,7 @@ function* populateRedlineJob(
   };
 
   if (diffRes.error === undefined && diffRes.status === 0 && diffOut.trim().length > 0) {
-    fs.writeFileSync(path.join(redlineDir, 'diff.tex'), diffOut, 'utf8');
+    fs.writeFileSync(path.join(redlineDir, 'diff.tex'), diffRes.stdoutBytes);
     return { ...job, ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}) };
   }
   const reason = diffErr || `exit ${diffRes.status ?? 1}`;
@@ -2229,16 +2320,27 @@ function performStepSync(step: RenderIoStep, onProgress: ProgressListener): unkn
   if (step.progress) onProgress?.(step.progress);
   const res = spawnSync(step.command, step.args, {
     cwd: step.cwd,
-    encoding: 'utf8',
     env: buildTexProcessEnv(),
     maxBuffer: 32 * 1024 * 1024,
   });
   return {
     status: res.status,
-    stdout: res.stdout ?? '',
-    stderr: res.stderr ?? '',
+    ...printed([res.stdout ?? Buffer.alloc(0)], [res.stderr ?? Buffer.alloc(0)]),
     ...(res.error ? { error: res.error.message } : {}),
   } satisfies RunOutcome;
+}
+
+/** What a program printed, decoded whole: a chunk can end in the middle of a letter. */
+function printed(
+  stdout: readonly Buffer[],
+  stderr: readonly Buffer[],
+): Pick<RunOutcome, 'stdout' | 'stdoutBytes' | 'stderr'> {
+  const stdoutBytes = Buffer.concat(stdout);
+  return {
+    stdout: stdoutBytes.toString('utf8'),
+    stdoutBytes,
+    stderr: Buffer.concat(stderr).toString('utf8'),
+  };
 }
 
 /** Carry out a build's file steps in order, on the calling thread. */
@@ -2270,26 +2372,22 @@ function runCommandAsync(
   if (signal?.aborted) return Promise.reject(buildCancelledError());
   return new Promise((resolve, reject) => {
     const child = spawn(step.command, step.args, { cwd: step.cwd, env: buildTexProcessEnv() });
-    let stdout = '';
-    let stderr = '';
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     const onAbort = () => {
       child.kill('SIGTERM');
       reject(buildCancelledError());
     };
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-    });
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
     child.on('error', (error) => {
       signal?.removeEventListener('abort', onAbort);
-      resolve({ status: null, stdout, stderr, error: error.message });
+      resolve({ status: null, ...printed(stdout, stderr), error: error.message });
     });
     child.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
-      resolve({ status: code, stdout, stderr });
+      resolve({ status: code, ...printed(stdout, stderr) });
     });
   });
 }
@@ -2458,6 +2556,8 @@ function finalizeRenderResult(
     let archiveCleanup: RenderPdfResult['archiveCleanup'];
     if (job.publishArchive && exitCode === 0) {
       try {
+        // The rules for what to keep come before the first version: without them, they were lost.
+        ensureProjectIdentity(job.projectRoot);
         const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
         const sourceSnapshot = captureSourceSnapshot(job.projectRoot, {
           compileRoot: job.shadowDir,
@@ -2752,34 +2852,61 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
 
 /**
  * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
- * identical copies) and scratch folders builds left behind. Returns what was removed, if anything.
+ * identical copies) and scratch folders builds left behind. Returns what was removed and what
+ * could not be checked, if anything. Never throws: a cleanup that fails is no fault of the render.
  */
 export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
   if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
+  let done: NonNullable<RenderPdfResult['archiveCleanup']>;
+  try {
+    done = cleanUpWhatCanGo(projectRoot, actor);
+  } catch (error) {
+    done = { removedBuildIds: [], removedBytes: 0, ...describeStopped(projectRoot, error) };
+  }
+  if (!done.note) forgetTold(projectRoot);
+  const isEmpty = done.removedBuildIds.length === 0 && !done.removedWorkFolders && !done.note;
+  if (isEmpty) return undefined;
+  return { ...done, ...(isNews(projectRoot, done) ? { noteIsNew: true } : {}) };
+}
+
+function cleanUpWhatCanGo(
+  projectRoot: string,
+  actor: EventActor,
+): NonNullable<RenderPdfResult['archiveCleanup']> {
   const plan = planPdfArchiveCleanup(projectRoot);
   if (
     plan.eligibleBuilds.length === 0 &&
     plan.leftoverWorkFolders.length === 0 &&
     !plan.unusedSnapshots &&
     !plan.expiredDailyVersions &&
-    !plan.unusedBlobs
+    !plan.unusedBlobs &&
+    !plan.firstTime &&
+    // The first look notes what there is, and the rules it is kept by.
+    hasCleanupNotes(projectRoot)
   ) {
-    return undefined;
+    return { removedBuildIds: [], removedBytes: 0, ...saidOf(plan) };
   }
   const result = cleanupPdfArchive(projectRoot, actor);
-  const removedWork = result.removedWorkFolders.length > 0;
-  if (result.removedBuildIds.length === 0 && !removedWork) return undefined;
   return {
     removedBuildIds: result.removedBuildIds,
     removedBytes: result.removedBytes,
-    ...(removedWork
+    ...(result.removedWorkFolders.length > 0
       ? { removedWorkFolders: result.removedWorkFolders, removedWorkBytes: result.removedWorkBytes }
       : {}),
+    ...saidOf(result),
   };
 }
+
+const saidOf = ({
+  notChecked: items,
+  note,
+}: Pick<PdfArchiveCleanupPlan, 'notChecked' | 'note'>) => ({
+  ...(items ? { notChecked: items } : {}),
+  ...(note ? { note } : {}),
+});
 
 /**
  * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX synchronously (for CLI).
