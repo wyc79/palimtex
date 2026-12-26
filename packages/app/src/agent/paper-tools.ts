@@ -11,11 +11,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  ATTACHMENTS_DIR,
+  PICTURE_NOT_HERE,
   decodePaperText,
   fromProjectRel,
   hasProjectConfig,
   isContained,
   meaningsOf,
+  pictureFile,
+  picturesIn,
   plural,
   readCommentThreads,
   readCurrentState,
@@ -26,6 +30,7 @@ import {
   toPosix,
   unansweredComments,
   uncheckedChanges,
+  type CommentPicture,
 } from '@palimtex/core';
 import { REVIEW_IDS, idsAmong, wholeId } from '../shared/agent.js';
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
@@ -245,16 +250,37 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'look_at_picture',
       description:
-        'See a picture of the paper: a PNG, JPEG or PDF figure. Look before you say anything about what a figure shows. For a comment made on a picture, read_request and read_comment give its file (picture.image) and the place on it the person means (picture.where).',
+        'See a picture of the paper: a PNG, JPEG or PDF figure. Look before you say anything about what a figure shows. For a comment made on a picture, read_request and read_comment give its file (picture.image) and the place on it the person means (picture.where). Pictures the person added to a comment, a reply, a request’s note or a message are listed with it as pictures: give the path of each.',
       parameters: object(
         {
-          file: text('Path from the paper’s folder, e.g. figures/plot.png'),
+          file: text(
+            'Path from the paper’s folder, e.g. figures/plot.png; or the path of a picture the person added',
+          ),
           suggestion: text('REV-…: the picture as this suggestion would make it'),
         },
         ['file'],
       ),
-      doing: (args) => `Looking at ${baseName(args.file)}`,
+      doing: (args) => {
+        const added = addedPicture(args.file);
+        return added ? 'Looking at the picture added' : `Looking at ${baseName(args.file)}`;
+      },
       async run(args) {
+        const added = addedPicture(args.file);
+        if (added) {
+          const absFile = pictureFile(root, added);
+          const seen = absFile && (await options.readPicture(absFile));
+          if (!seen) {
+            throw new ToolProblem(
+              `${absFile ? 'This picture could not be drawn here.' : PICTURE_NOT_HERE} Do not guess what it shows; say you could not look at it.`,
+            );
+          }
+          const name = nameOfPicture(root, added);
+          return {
+            text: `The picture the person added${name ? `, “${name}”` : ''}.`,
+            picture: seen,
+            done: `Looked at ${name ?? 'the picture added'}`,
+          };
+        }
         const suggestion = args.suggestion
           ? numberOf(args, 'suggestion', REVIEW_IDS.suggestion).id
           : undefined;
@@ -859,6 +885,22 @@ function existingFile(
     throw new ToolProblem(`${file} is not a file of the paper.`);
   }
   return { relPath, absFile, size };
+}
+
+/** A picture people add to comments and messages, by the path the CLI gives of it. */
+function addedPicture(file: unknown): CommentPicture | undefined {
+  const { dir, name, ext } = path.posix.parse(path.posix.normalize(toPosix(String(file ?? ''))));
+  if (dir !== ATTACHMENTS_DIR) return undefined;
+  return picturesIn([{ sha256: name, kind: ext.slice(1) }])?.[0];
+}
+
+/** What a picture was called when it was added, where the review says so. */
+function nameOfPicture(root: string, { sha256 }: CommentPicture): string | undefined {
+  const { comments, agentRequests } = readCurrentState(root);
+  const entries = [...comments.values()].flatMap((comment) => [comment, ...comment.replies]);
+  return [...entries, ...agentRequests.values()]
+    .flatMap(({ pictures = [] }) => pictures)
+    .find((picture) => picture.sha256 === sha256 && picture.name)?.name;
 }
 
 /** A picture a suggestion brings, kept with the review until it is decided on. */

@@ -1518,6 +1518,24 @@ select {
   padding: 4px 4px 8px;
 }
 
+/* Pictures that go with a message, or went with it (pictures.css, in the window's colours). */
+.agent {
+  --vscode-editor-background: var(--page);
+  --vscode-editorWidget-background: var(--raised);
+  --vscode-foreground: var(--text);
+  --vscode-widget-border: var(--hairline);
+  --vscode-errorForeground: var(--error);
+}
+
+.agent-composer .palimtex-pictures {
+  padding: 4px;
+}
+
+.agent-person .palimtex-picture-row {
+  margin-top: 6px;
+  white-space: normal;
+}
+
 .agent-passage-questions {
   display: flex;
   flex-wrap: wrap;
@@ -1897,7 +1915,8 @@ select {
 }
 
 /* Dark once there is something to send: Send to Agent is the window's main button. */
-.agent-composer:has(.agent-input:placeholder-shown) .button.primary {
+.agent-composer:has(.agent-input:placeholder-shown):not(:has(.palimtex-picture-kept))
+  .button.primary {
   background: var(--raised);
   color: var(--text-3);
 }

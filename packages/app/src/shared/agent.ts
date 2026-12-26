@@ -3,8 +3,17 @@
  * signed in, what waits to be sent, and the paper's instructions and memory.
  */
 
+import type { CommentPicture } from '@palimtex/core/browser';
+
 export type AgentItem = { id: string; at: string } & (
-  | { kind: 'person'; text: string; request?: AgentRequestRef; passage?: AgentPassage }
+  | {
+      kind: 'person';
+      text: string;
+      request?: AgentRequestRef;
+      passage?: AgentPassage;
+      /** Kept with the paper, as a comment's are. */
+      pictures?: readonly CommentPicture[];
+    }
   | {
       kind: 'agent';
       text: string;
@@ -130,6 +139,8 @@ export interface AgentWaiting {
   id: string;
   text: string;
   passage?: AgentPassage;
+  /** Kept on this computer until it goes out. */
+  pictures?: readonly CommentPicture[];
   /** Chosen for this request (KF D101), whatever `rounds` says. */
   chat?: AgentRequestChat;
   request?: AgentRequestRef;
@@ -286,7 +297,16 @@ export interface AgentMemoryFileDto {
 /** What the Agent tab asks its host; each call answers when it is done. */
 export interface AgentCalls {
   state(): Promise<AgentStateDto>;
-  send(text: string, shown?: AgentShown, passage?: AgentPassage): void;
+  send(
+    text: string,
+    shown?: AgentShown,
+    passage?: AgentPassage,
+    pictures?: readonly CommentPicture[],
+  ): void;
+  /** Keep a picture (base64) for the message being written, or say why it is not taken. */
+  addPicture(data: string, name?: string): { picture: CommentPicture } | { refused: string };
+  /** A picture of the conversation, as a data URL; undefined when it is not here. */
+  picture(picture: CommentPicture): string | undefined;
   /** Not to be sent after all; what came from Review is next to send there again. */
   takeBack(id: string): void;
   sendWaiting(): void;
@@ -363,6 +383,8 @@ export interface AgentFoundSkill {
 export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'state',
   'send',
+  'addPicture',
+  'picture',
   'takeBack',
   'sendWaiting',
   'stop',

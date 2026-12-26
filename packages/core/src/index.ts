@@ -598,6 +598,7 @@ export {
   PictureShelf,
   checkPictures,
   describePicture,
+  pictureAddress,
   pictureFile,
   picturesForAgent,
   pictureShelf,

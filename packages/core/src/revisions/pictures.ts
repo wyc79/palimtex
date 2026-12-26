@@ -146,6 +146,10 @@ export class PictureShelf {
 export const pictureShelf = (projectRoot: string): PictureShelf =>
   new PictureShelf(fromProjectRel(path.resolve(projectRoot), ATTACHMENTS_DIR));
 
+/** A picture as an address of its own, for a page that cannot load its file. */
+export const pictureAddress = (data: Uint8Array, { kind }: Pick<CommentPicture, 'kind'>): string =>
+  `data:image/${kind === 'jpg' ? 'jpeg' : kind};base64,${Buffer.from(data).toString('base64')}`;
+
 /** A picture's file in the paper's folder; undefined when it is not there (yet). */
 export const pictureFile = (projectRoot: string, picture: CommentPicture): string | undefined =>
   pictureShelf(projectRoot).file(picture);

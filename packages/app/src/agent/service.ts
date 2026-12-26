@@ -16,6 +16,12 @@ import {
   instructionsText,
   isContained,
   isSameNote,
+  pictureAddress,
+  pictureFileName,
+  pictureShelf,
+  picturesForAgent,
+  picturesIn,
+  PictureShelf,
   readCommentThreads,
   readCurrentState,
   readPaperInstructions,
@@ -23,9 +29,12 @@ import {
   removePaperNote,
   savePaperNote,
   takeBackFromAgent,
+  toPosix,
   unansweredComments,
   updatePaperNote,
+  wordsWithPictures,
   writePaperInstructions,
+  type CommentPicture,
   type PaperNote,
 } from '@palimtex/core';
 import {
@@ -144,6 +153,8 @@ export class AgentService implements AgentCalls {
   /** The file opened last, and the instructions here the person was shown beside it. */
   private opened: { file: MemoryFile; here: AgentMemoryDto['instructions'] } | undefined;
   private readonly shelf: SkillShelf;
+  /** The pictures of messages not sent yet. */
+  private readonly unsentPictures: PictureShelf;
   private readonly allowedRuns: AllowedRuns;
   /** The skills found behind the link asked about last. */
   private found: FoundSkill[] = [];
@@ -162,6 +173,7 @@ export class AgentService implements AgentCalls {
       root: this.root,
       onChanged: options.tellMemory,
     });
+    this.unsentPictures = new PictureShelf(path.join(options.dataDir, 'pictures'));
     const latest = this.store.latest();
     if (latest) this.chatOf(latest);
     const waiting = this.store.readWaiting();
@@ -173,12 +185,16 @@ export class AgentService implements AgentCalls {
     this.chat = newest ? this.chatAgain(newest) : this.chatOf(this.store.start());
     for (const { conversation, ...entry } of waiting) {
       const chat = conversation ? this.chatAgain(conversation) : this.chat;
-      const { text, request } = entry;
+      const { text, request, pictures } = entry;
       chat.waiting.push({
         ...entry,
-        prompt: (passage) => (request ? requestPrompt(request) : messagePrompt(text, { passage })),
+        prompt: (passage) =>
+          request
+            ? requestPrompt(request)
+            : messagePrompt(text, { passage, pictures: this.picturesForAgent(pictures) }),
       });
     }
+    this.tidyPictures(waiting);
   }
 
   /** The PalimTeX project: the window's folder, or the one it is in. */
@@ -277,16 +293,83 @@ export class AgentService implements AgentCalls {
   // Sending.
 
   /** A message typed in the chat, or a question picked there, with the passage it asks about. */
-  send(text: string, shown?: AgentShown, passage?: AgentPassage): void {
-    const message = text.trim();
+  send(
+    text: string,
+    shown?: AgentShown,
+    passage?: AgentPassage,
+    given?: readonly CommentPicture[],
+  ): void {
+    const pictures = picturesIn(given);
+    const message = wordsWithPictures(text.trim(), pictures?.length ?? 0);
     if (!message) return;
     this.chat.declineAsked();
     this.chat.add({
       id: randomUUID(),
       text: message,
       ...(passage ? { passage } : {}),
-      prompt: (now) => messagePrompt(message, { shown, passage: now }),
+      ...(pictures ? { pictures } : {}),
+      prompt: (now) =>
+        messagePrompt(message, {
+          shown,
+          passage: now,
+          pictures: this.picturesForAgent(pictures),
+        }),
     });
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Pictures that go with a message.
+
+  addPicture(data: string, name?: string): { picture: CommentPicture } | { refused: string } {
+    try {
+      return { picture: this.unsentPictures.put({ data: Buffer.from(data, 'base64'), name }) };
+    } catch (error) {
+      return { refused: errorMessage(error) };
+    }
+  }
+
+  picture(picture: CommentPicture): string | undefined {
+    const data = pictureShelf(this.root).read(picture) ?? this.unsentPictures.read(picture);
+    return data && pictureAddress(data, picture);
+  }
+
+  /** A message goes out: from here on its pictures are with the paper. */
+  private keepWithPaper(pictures: readonly CommentPicture[]): void {
+    for (const picture of pictures) {
+      const data = this.unsentPictures.read(picture);
+      try {
+        if (data) pictureShelf(this.root).put({ data });
+      } catch (error) {
+        // The message goes all the same; that the picture is not there is said in its place.
+        this.options.log(`A picture was not kept with the paper: ${errorMessage(error)}`);
+      }
+    }
+  }
+
+  /** As the CLI gives those of a comment, their files as the agent's tools name them. */
+  private picturesForAgent(pictures: readonly CommentPicture[] | undefined) {
+    return (
+      pictures &&
+      picturesForAgent(this.root, pictures).map((picture) =>
+        'path' in picture
+          ? { ...picture, path: toPosix(path.relative(this.root, picture.path)) }
+          : picture,
+      )
+    );
+  }
+
+  /** As the window starts: what no message that waits has, and is older than a day, goes. */
+  private tidyPictures(waiting: readonly AgentWaiting[]): void {
+    const named = new Set(waiting.flatMap(({ pictures = [] }) => pictures.map(pictureFileName)));
+    for (const name of this.unsentPictures.names()) {
+      const file = path.join(this.unsentPictures.dir, name);
+      try {
+        const isOld = Date.now() - fs.statSync(file).mtimeMs > 24 * 3600 * 1000;
+        if (isOld && !named.has(name)) fs.rmSync(file);
+      } catch {
+        // The next start's.
+      }
+    }
   }
 
   /** A Send to Agent request, recorded in the paper's history; goes out by itself. */
@@ -470,6 +553,7 @@ export class AgentService implements AgentCalls {
       allowedRuns: this.allowedRuns,
       takesOver: (from, entry) => this.takesOver(from, entry),
       passageNow: this.options.passageNow,
+      keepWithPaper: (pictures) => this.keepWithPaper(pictures),
       waitingChanged: () => this.keepWaiting(),
       changed: () => this.tell(),
       said: (from, item) => {
@@ -926,10 +1010,18 @@ function closeLeftovers(conversation: Conversation): void {
   }
 }
 
-const waitingDto = ({ id, text, passage, request, chat }: AgentWaiting): AgentWaiting => ({
+const waitingDto = ({
+  id,
+  text,
+  passage,
+  pictures,
+  request,
+  chat,
+}: AgentWaiting): AgentWaiting => ({
   id,
   text,
   ...(passage ? { passage } : {}),
+  ...(pictures ? { pictures } : {}),
   ...(chat ? { chat } : {}),
   ...(request ? { request } : {}),
 });

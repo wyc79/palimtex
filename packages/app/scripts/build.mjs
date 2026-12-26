@@ -99,6 +99,11 @@ function copyStatic() {
     path.join(SRC, 'workbench', 'workbench.css'),
     path.join(DIST, 'workbench', 'workbench.css'),
   );
+  // Pictures in comments look the same in the window's page and in the extension's.
+  fs.copyFileSync(
+    path.join(APP_DIR, '..', 'webview-doc', 'src', 'pictures.css'),
+    path.join(DIST, 'workbench', 'pictures.css'),
+  );
   fs.copyFileSync(
     require.resolve('@xterm/xterm/css/xterm.css'),
     path.join(DIST, 'workbench', 'xterm.css'),
