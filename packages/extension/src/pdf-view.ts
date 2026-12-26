@@ -67,6 +67,7 @@ import {
   sha256,
   renderPdfAsync,
   listDailyTextVersions,
+  openHeld,
   resolveRedlineAgainst,
   toPosix,
   attachCheckpointPdfs,
@@ -107,6 +108,7 @@ import {
 import {
   PdfBuildSelection,
   ShadowBuildManager,
+  VSCODE_BUILD_ACTOR,
   coreViewerLeaseClient,
   resolveCompileConfig,
 } from './compile-manager.js';
@@ -307,6 +309,7 @@ function toHistoryBuild(
     pinned: summary.build.pinned,
     protectedBy: summary.protectionReasons.map((reason) => reason.kind),
     availability: summary.artifactAvailability,
+    ...(summary.isHeld ? { isHeld: true } : {}),
     annotationCount: summary.annotationCount,
     ...(summary.build.rebuiltFrom ? { rebuiltFrom: rebuiltLabel(summary.build, checkpoints) } : {}),
     ...(summary.build.against ? { against: summary.build.against.label } : {}),
@@ -1659,10 +1662,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** Show an immutable archived build; its SyncTeX and snapshot drive anchoring and overlays. */
   private async displayArchivedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): Promise<void> {
-    this.setArchivedBuild(entry, build);
+    this.setArchivedBuild(entry, this.bringBack(entry.projectRoot, build));
     this.clearBuildFailure(entry);
     await this.postLoad(entry);
     await this.postVersionState(entry);
+  }
+
+  /** A build that a cleanup removed is put back, with its text, while it is not deleted yet. */
+  private bringBack(projectRoot: string, build: PdfBuildRecord): PdfBuildRecord {
+    const pdfPath = build.artifacts.pdfRelPath;
+    const isThere =
+      build.artifactLifecycle !== 'removed' &&
+      pdfPath !== undefined &&
+      fs.existsSync(projectFile(projectRoot, pdfPath));
+    const why = openHeld(projectRoot, VSCODE_BUILD_ACTOR, {
+      ...(isThere ? {} : { buildIds: [build.buildId] }),
+      snapshotIds: [build.sourceSnapshotId],
+    });
+    // Without its text the PDF can still be read.
+    if (why && !isThere) throw new Error(why);
+    return isThere ? build : (readCurrentState(projectRoot).pdfBuilds.get(build.buildId) ?? build);
   }
 
   /** Point a panel at an archived build (its PDF, SyncTeX and snapshot) without posting. */

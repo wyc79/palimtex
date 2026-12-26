@@ -1,5 +1,5 @@
 import './styles.css';
-import { formatBytes, plural } from '@palimtex/core/browser';
+import { formatBytes, pdfsAndVersions, plural } from '@palimtex/core/browser';
 import { el } from './dom.js';
 import type {
   CheckpointSettingKey,
@@ -263,8 +263,18 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     });
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
+    const held = el('span');
+    const putBack = el('button', { type: 'button', textContent: 'Put Back…' });
+    putBack.addEventListener('click', () => send({ type: 'settings.putBack' }));
+    const empty = el('button', { type: 'button', textContent: 'Empty Now' });
+    empty.addEventListener('click', () => send({ type: 'settings.emptyHeld' }));
+    const heldRow = el('div', { className: 'ptx-row ptx-held' }, held, putBack, empty);
     // One button at a time: asking for the numbers, then cleaning up what they found.
     showCounts = (counts) => {
+      heldRow.hidden = !counts.held;
+      if (counts.held) {
+        held.textContent = `Removed, not yet deleted: ${pdfsAndVersions(counts.held)} · ${formatBytes(counts.held.bytes)}. They are deleted for good about a month after a cleanup removed them. Until then they can be put back.`;
+      }
       stats.textContent = countsText(counts);
       ask.textContent = counts.countError ? 'Try Again' : 'Show How Much Space They Take';
       ask.hidden = Boolean(counts.counting) || counts.removableBuilds !== undefined;
@@ -303,6 +313,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, PDFs of checkpoints, and PDFs linked to comments or suggestions.',
       ),
       el('div', { className: 'ptx-row' }, stats, ask, cleanUp),
+      heldRow,
     );
   };
 
@@ -421,7 +432,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Daily text versions (days)',
         number('dailyTextVersionDays', state.archive.dailyTextVersionDays),
         "Keeps each document's text and figures as they were at the end of each day you edited " +
-          'it, for this many days. Rebuild any of them from PDF View’s History.',
+          'it, for this many days back from the last day you worked on the paper. ' +
+          'Rebuild any of them from PDF View’s History.',
       ),
       field(
         'Automatic checkpoint after (days away)',

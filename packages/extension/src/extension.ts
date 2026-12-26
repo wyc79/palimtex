@@ -89,6 +89,7 @@ import {
 } from './root-documents.js';
 import { startDictation } from './review-prompts.js';
 import { syncArchiveSettings, tellAfterRender } from './archive-settings.js';
+import { putBackFromList } from './held-versions.js';
 import {
   type SettingsPanelDeps,
   openSettingsPanel,
@@ -1901,6 +1902,21 @@ export function activate(context: vscode.ExtensionContext): void {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
+    }),
+    // What cleanups removed and is not deleted yet (also Put Back… on the Settings page).
+    vscode.commands.registerCommand('palimtex.putBackRemoved', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      try {
+        const actor = { kind: 'human', name: resolveAuthorName() } as const;
+        const notice = await putBackFromList(targetRoot, actor);
+        if (!notice) return;
+        void vscode.window.showInformationMessage(`PalimTeX: ${notice}`);
+        recountSettingsPanel(targetRoot);
+        pdfManager.refreshHistory(targetRoot);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+      }
     }),
     // Right-click Add Checkpoint… in Document View and PDF View: the view's own project. PDF
     // View's page menu passes its project's folder; VS Code's own menu passes the webview's

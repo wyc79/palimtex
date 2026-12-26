@@ -3,7 +3,7 @@ export {
   stripComments,
   stripCommentsFromText,
 } from './project/strip-comments.js';
-export { errorMessage, formatBytes, plural } from './util/format.js';
+export { errorMessage, formatBytes, pdfsAndVersions, plural } from './util/format.js';
 export { sha256Pure } from './util/sha256-pure.js';
 export { anchorSpan, type AnchorSpan } from './anchors/span.js';
 export {

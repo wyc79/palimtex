@@ -774,6 +774,31 @@
         },
       );
 
+      scenario(
+        'What cleanups removed is said with the numbers, with Put Back… and Empty Now; without it nothing is',
+        async () => {
+          clearPosted();
+          show(unasked());
+          const heldRow = () => app.querySelector('.ptx-held');
+          check(heldRow().offsetParent === null, 'shown before the numbers were asked for');
+          count({ ...stored, ...removable });
+          check(heldRow().offsetParent === null, 'shown though nothing is held');
+          count({ ...stored, ...removable, held: { pdfs: 12, versions: 40, bytes: 39_845_888 } });
+          check(heldRow().offsetParent !== null, 'not shown');
+          check(
+            heldRow().querySelector('span').textContent ===
+              'Removed, not yet deleted: 12 PDFs and 40 text versions · 38.0 MB. They are deleted for good about a month after a cleanup removed them. Until then they can be put back.',
+            heldRow().textContent,
+          );
+          button(heldRow(), 'Put Back…').click();
+          button(heldRow(), 'Empty Now').click();
+          check(posted('settings.putBack').length === 1, 'Put Back… was not sent');
+          check(posted('settings.emptyHeld').length === 1, 'Empty Now was not sent');
+          count({ ...stored, ...removable });
+          check(heldRow().offsetParent === null, 'still shown once nothing is held');
+        },
+      );
+
       scenario('What is kept for a reason of its own is said after the numbers', async () => {
         show(unasked());
         const keptFor =

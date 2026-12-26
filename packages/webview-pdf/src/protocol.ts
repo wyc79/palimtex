@@ -56,6 +56,8 @@ export interface PdfHistoryBuild {
   /** Core protection reason kinds (e.g. `pinned`, `annotation`, `recent_retention`). */
   protectedBy: string[];
   availability: PdfArtifactState;
+  /** A cleanup removed it, and it is not deleted yet: opening it brings it back. */
+  isHeld?: true;
   annotationCount: number;
   /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
   rebuiltFrom?: string;

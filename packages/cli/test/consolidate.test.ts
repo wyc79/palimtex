@@ -640,6 +640,7 @@ describe('palimtex consolidate: a PalimTeX folder further down in a project', ()
     ['pdf', 'unpin', 'BLD-000001'],
     ['pdf', 'import-annotations', 'nobody.pdf', '--round', 'R001'],
     ['pdf', 'archive', 'cleanup', '--force', 'BLD-000001'],
+    ['pdf', 'archive', 'put-back', 'BLD-000001'],
   ];
 
   it('every command that writes refuses such a number, every one that reads says what it took it for', async () => {

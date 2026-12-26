@@ -170,6 +170,10 @@ code {
   margin: 8px 0;
 }
 
+.ptx-row[hidden] {
+  display: none;
+}
+
 .ptx-key {
   min-width: 150px;
 }

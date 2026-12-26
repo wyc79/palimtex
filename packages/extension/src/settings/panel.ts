@@ -43,6 +43,7 @@ import {
   logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
+import { emptyHeldNow, putBackFromList } from '../held-versions.js';
 import { chooseRenderFolder } from '../render-folder.js';
 import {
   connectBibliography,
@@ -419,6 +420,7 @@ export function openSettingsPanel(
         countedPdfs = storedPdfsOf(log.state);
         const plan = await planPdfArchiveCleanupAsync(projectRoot, {
           log,
+          withHeld: true,
           signal: run.signal,
           stallMs,
           onStored: ({ builds, bytes }) => {
@@ -433,6 +435,7 @@ export function openSettingsPanel(
           removableBytes: plan.eligibleBytes,
           removableOther: describeOtherLeftovers(plan, rules!),
           ...(keptFor.length > 0 ? { keptFor: keptFor.join(' ') } : {}),
+          ...(plan.held ? { held: plan.held } : {}),
         });
         if (!run.signal.aborted) logNotChecked(plan.notChecked);
       } catch (err) {
@@ -551,6 +554,16 @@ export function openSettingsPanel(
           // Also after "Nothing to remove." or a cleanup that stopped half-way: the numbers
           // shown may not be true any more.
           if (!cancelled) archiveChanged();
+        }
+        return;
+      }
+      case 'settings.putBack':
+      case 'settings.emptyHeld': {
+        const act = msg.type === 'settings.putBack' ? putBackFromList : emptyHeldNow;
+        notice = await act(projectRoot, deps.resolveAuthor());
+        if (notice) {
+          archiveChanged();
+          deps.onProjectChanged?.(projectRoot);
         }
         return;
       }

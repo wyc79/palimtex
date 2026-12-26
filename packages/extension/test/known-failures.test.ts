@@ -6494,7 +6494,9 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page 
     const events = readEvents(dir).events.length;
     vscodeState.warningAnswers.push('Remove');
     await pdf.send({ type: 'pdf.cleanupArchive' });
-    expect(vscodeState.infos).toContain('PalimTeX removed 1 unused stored version.');
+    expect(vscodeState.infos).toContain(
+      'PalimTeX removed 1 unused stored version. It can be put back for about a month; the space is freed after that.',
+    );
     expect(readEvents(dir).events).toHaveLength(events);
     await vi.waitFor(() =>
       expect(counts().at(-1)).toMatchObject({ keptBuilds: 3, removableOther: '' }),

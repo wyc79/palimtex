@@ -504,8 +504,13 @@ describe('what is kept after merging an inner PalimTeX folder', () => {
       'A text version of each day is kept for 30 days, as in papers/harbour/ (it was 5).',
     ]);
     expect(planPdfArchiveCleanup(outer.root).eligibleBuilds).toEqual([]);
-    cleanUp(outer.root);
-    expectAll(before, outer.root);
+    const { cameBack } = cleanUp(outer.root);
+    // The rules of both together keep two more of this project's own, which had been removed.
+    expect(cameBack!.buildIds).toHaveLength(2);
+    const kept = (of: Seen) => of.pdfs.filter((pdf) => pdf.includes('"kept":"retained"'));
+    const after = seen(outer.root);
+    expect(lost({ ...before, pdfs: kept(before) }, after)).toEqual({});
+    expect(kept(after)).toHaveLength(8);
   });
 
   it('its last text version is kept however old, when this project has newer ones of the paper', () => {
@@ -648,7 +653,7 @@ describe('a cleanup after merging an inner PalimTeX folder', () => {
   it('a merged day that ended is not missed, though this project has that day too', () => {
     const { outer, inner } = twoFolders({ samePaper: true });
     for (const { root } of [outer, inner]) {
-      updatePdfArchiveSettings(root, { dailyTextVersionDays: 5 });
+      updatePdfArchiveSettings(root, { dailyTextVersionDays: 1 });
     }
     const early = new Date(dayOf(10).getTime() - 60_000);
     recordDailyTextVersion(outer.root, outer.doc, { now: early });

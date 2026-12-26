@@ -189,6 +189,43 @@
         )[buildId === 'BLD-0003' ? 0 : 1];
 
       scenario(
+        'a PDF a cleanup removed says that it can still be opened, and opens; one deleted since does not',
+        async () => {
+          clearPosted();
+          const state = versionState('BLD-0003');
+          state.builds.push(
+            build('BLD-0002', '2026-11-28T09:00:00.000Z', {
+              availability: 'removed',
+              isHeld: true,
+            }),
+            build('BLD-0001', '2026-11-27T09:00:00.000Z', { availability: 'removed' }),
+          );
+          window.postMessage(state, '*');
+          await wait(50);
+          if (panel().style.display !== 'flex') historyButton().click();
+          const rowOf = (time) =>
+            [...panel().querySelectorAll('.ptx-pdf-history-row')].filter(
+              (row) => !row.matches('.ptx-pdf-checkpoint, .ptx-pdf-text-version'),
+            )[time];
+          const [held, gone] = [rowOf(2), rowOf(3)];
+          check(held.textContent.includes('Removed, can still be opened'), held.textContent);
+          check(!held.classList.contains('unavailable'), 'shown as one that cannot be opened');
+          check(
+            gone.textContent.includes('Removed') && !gone.textContent.includes('can still'),
+            gone.textContent,
+          );
+          const opened = () => posted('pdf.openBuild').map((message) => message.buildId);
+          const before = opened().length;
+          gone.click();
+          check(opened().length === before, 'one that is deleted was opened');
+          held.click();
+          check(opened().at(-1) === 'BLD-0002', String(opened()));
+          window.postMessage(versionState('BLD-0003'), '*');
+          await wait(50);
+        },
+      );
+
+      scenario(
         'checkpoints v1: History lists the document’s checkpoints, newest first, with Automatic and what their PDF is',
         async () => {
           window.postMessage(checkpointState(), '*');

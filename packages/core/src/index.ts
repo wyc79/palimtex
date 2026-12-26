@@ -66,6 +66,7 @@ export {
   localClock,
   localDateKey,
   localTimeZone,
+  pdfsAndVersions,
   plural,
   shiftDateKey,
   withLocalDates,
@@ -82,7 +83,7 @@ export {
   type PaperText,
 } from './util/paper-text.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
-export { renameWithWindowsRetrySync } from './util/atomic-file.js';
+export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
   oneLook,
   readTextLook,
@@ -781,6 +782,18 @@ export {
   describeNotChecked,
   describeOtherHistory,
   describeStopped,
+  findTextVersion,
+  openHeld,
+  type BroughtBack,
+  type HeldTally,
+  type NotBack,
+  HeldError,
+  emptyHeld,
+  listHeld,
+  putBackHeld,
+  type EmptiedHeld,
+  type HeldItem,
+  type PutBackResult,
   nameNotChecked,
   rememberTold,
   rulesInDoubt,
