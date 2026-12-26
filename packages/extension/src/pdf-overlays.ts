@@ -101,6 +101,11 @@ export interface ResolveOverlaysOptions {
    * deleted (KF D22). Without it, suggestions are marked on the Original text they change.
    */
   proposed?: ProposedChanges;
+  /**
+   * Suggestions with no marks: those that change only how the paper is set, no word of it. Their
+   * marks would be on every line with a citation, over the look they are to be judged by.
+   */
+  unmarked?: ReadonlySet<string>;
 }
 
 /** A source position to look up: in a file's own text, or in a given text (the Proposed one). */
@@ -146,7 +151,9 @@ export async function resolvePdfOverlaysForState(
     return place ? { ...span, relPath: place.relPath, from: place.from, to: place.to } : span;
   };
   // Not one already in the file (KF D25): nothing left to mark.
-  const revisions = [...opts.state.revisions.values()].filter(isChangingRevision);
+  const revisions = [...opts.state.revisions.values()].filter(
+    (revision) => isChangingRevision(revision) && !opts.unmarked?.has(revision.revisionId),
+  );
 
   // The source positions to look up: those not found before on this build.
   const wanted = new Map<string, Lookup>();

@@ -13,7 +13,6 @@ import {
   keepEditHistoryInTextFields,
   mergeDrafts,
   parseDrafts,
-  writerClass,
 } from '@palimtex/webview-doc';
 import { drawAlsoChanges } from './also-changes.js';
 import {
@@ -47,6 +46,7 @@ import type {
   SidebarCommentItem,
   SidebarCommentSurface,
   SidebarDraftBox,
+  SidebarFormatChange,
   SidebarGroupPlace,
   SidebarHostToWebviewMessage,
   SidebarRevisionItem,
@@ -54,6 +54,7 @@ import type {
   SidebarThreadEntry,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
+import { drawFormatChange, drawSourceLines } from './format-card.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
 import { renderHistoryPage } from './history-page.js';
 import { type SummaryFolds, renderChangeSummaries } from './summary-view.js';
@@ -124,6 +125,7 @@ const LOOKING: ReadonlySet<SidebarWebviewToHostMessage['type']> = new Set([
   'reveal.doc',
   'reveal.pdf',
   'jump.source',
+  'pdf.showProposed',
   'dictate',
   'review.lit',
 ] as const);
@@ -1195,7 +1197,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     card.className = `ptx-sb-card${batch ? '' : ' ptx-sb-settled'}${conflicting ? ' conflict' : ''}${open ? ' active' : ''}`;
     card.dataset.revisionId = rev.revisionId;
     const toggle = opensOnClick(card, key, () => {
-      if (!rev.relPath) return;
+      // How the paper is set is in no words of it to go to.
+      if (!rev.relPath || rev.format) return;
       post({
         type: 'reveal.doc',
         relPath: rev.relPath,
@@ -1219,6 +1222,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ...(instructing && batch
         ? { instruct: renderEditor(instructing, instructing.mode === 'about' ? rev.note : '') }
         : {}),
+      sources: linesShown.has(rev.revisionId),
       ...(batch ? { also: alsoChanges(rev.revisionId, !open) } : {}),
       ...(projectUri ? { projectUri } : {}),
     });
@@ -1434,6 +1438,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** Where a suggestion can be seen: Document View, its LaTeX source, the PDF. */
   function placeActions(rev: SidebarRevisionItem): CardAction[] {
     const { relPath, revisionId, from, to } = rev;
+    if (rev.format) return formatActions(rev, rev.format);
     if (!relPath) return [];
     return [
       {
@@ -1450,6 +1455,30 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         name: 'pdf',
         label: 'PDF',
         run: () => post({ type: 'reveal.pdf', relPath, offset: from, revisionId }),
+      },
+    ];
+  }
+
+  /** The cards of a format change whose lines of LaTeX are shown. */
+  const linesShown = new Set<string>();
+
+  /** To judge another format of the paper: its Proposed PDF, and the lines of LaTeX. */
+  function formatActions({ revisionId }: SidebarRevisionItem, format: SidebarFormatChange) {
+    const several = format.pages.length > 1;
+    return [
+      ...format.pages.map(({ document, label }): CardAction => ({
+        name: 'show-proposed',
+        label: `Open the Proposed PDF${several ? ` of ${label}` : ''}`,
+        title: 'Opens at the page you are reading; switch to the Original there to compare',
+        run: () => post({ type: 'pdf.showProposed', document }),
+      })),
+      {
+        name: 'source-lines',
+        label: linesShown.has(revisionId) ? 'Hide the source lines' : 'Show the source lines',
+        run: () => {
+          if (!linesShown.delete(revisionId)) linesShown.add(revisionId);
+          render();
+        },
       },
     ];
   }
@@ -1646,18 +1675,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         return words;
       });
     }
+    if (rev.format) return [drawFormatChange(rev.format, rev, linesShown.has(rev.revisionId))];
     if (!rev.diffPreview) return [];
-    const pre = document.createElement('pre');
-    pre.className = 'ptx-sb-diff';
-    const by = rev.changes?.[0]?.writers?.by;
-    if (by) pre.classList.add(writerClass(by));
-    rev.diffPreview.split('\n').forEach((text, i) => {
-      const isLine = /^[-+](?![-+]{2})/.test(text);
-      const line = document.createElement(isLine ? (text.startsWith('-') ? 'del' : 'ins') : 'span');
-      line.textContent = text;
-      pre.append(...(i > 0 ? ['\n'] : []), line);
-    });
-    return [pre];
+    return [drawSourceLines(rev.diffPreview, rev.changes?.[0]?.writers?.by)];
   }
 
   /**
@@ -1670,7 +1690,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
     rBox.className = `ptx-sb-card${conflicting ? ' conflict' : ''}${activeCard === revKey ? ' active' : ''}`;
     rBox.dataset.revisionId = rev.revisionId;
-    if (rev.relPath) {
+    if (rev.relPath && !rev.format) {
       // Clicking the card (not its controls) shows the suggestion in Document View.
       rBox.title = 'Click to show it in Document View';
       rBox.addEventListener('click', (ev) => {
@@ -1694,12 +1714,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (rev.formerly) rId.title = `Was ${rev.formerly}`;
     const rPill = document.createElement('span');
     rPill.className = `ptx-sb-pill${conflicting ? ' warn' : ''}`;
-    rPill.textContent = rev.relPath ?? 'asset';
+    rPill.textContent = rev.format ? 'format' : (rev.relPath ?? 'asset');
     rHead.append(rId, rPill);
 
     const rExp = document.createElement('div');
     rExp.textContent = rev.explanation || 'Pending revision';
-    rBox.append(rHead, rExp);
+    rBox.append(rHead, ...(rev.format ? [] : [rExp]));
 
     if (rev.conflictReasons?.length) {
       const warn = document.createElement('div');
@@ -1972,7 +1992,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (revisionId) {
       const revisions = [...s.pendingBatches.flatMap((b) => b.revisions), ...s.historicalRevisions];
       const rev = revisions.find((r) => r.revisionId === revisionId);
-      if (!rev) return [];
+      if (!rev || rev.format) return [];
       const { relPath, from, to, places = [{ relPath, from, to }] } = rev;
       const also = otherPlaces(revisionId).filter((place) => place.relPath);
       return [
@@ -2184,6 +2204,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       return;
     }
     const s = calm && !todosPage ? reviewList(snapshot) : snapshot;
+    // Another format of the paper is one card: that of the first of its suggestions.
+    const lead = s.pendingBatches
+      .flatMap((b) => b.revisions)
+      .find((r) => ref.kind === 'revision' && r.format?.revisionIds.includes(ref.id));
+    if (lead) ref = { ...ref, id: lead.revisionId };
     let key: CardKey;
     if (ref.pdfNote) {
       if (!s.pdfNotes?.notes.some((n) => n.commentId === ref.id)) return;

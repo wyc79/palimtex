@@ -544,6 +544,11 @@ export {
   writtenEdits,
 } from './revisions/index.js';
 export {
+  listFormatChanges,
+  type FormatChange,
+  type FormatChangePages,
+} from './revisions/format-changes.js';
+export {
   buildCommentThreads,
   commentThread,
   readCommentThreads,

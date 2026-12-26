@@ -49,6 +49,7 @@ import {
   writersOf,
   writtenEdits,
 } from './writers.js';
+import { tieFormatChanges } from './format-changes.js';
 import { readDecisionRule } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
@@ -1532,6 +1533,16 @@ function buildProposedDrafts(
     revisionIds: [],
   };
   noteWriters(root, state, actor, { batch, revisions }, replaces);
+  if (actor.kind === 'agent') {
+    const waiting = [...state.revisions.values()].filter(
+      (rev) =>
+        isProposedRevision(rev) &&
+        rev.roundId === roundId &&
+        !replaces.includes(rev.revisionId) &&
+        state.batches.get(rev.batchId)?.provenance.author === actor.name,
+    );
+    tieFormatChanges(batchId, revisions, waiting, textReader(root));
+  }
 
   const drafts: EventDraft[] = [
     {

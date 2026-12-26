@@ -119,7 +119,7 @@ import {
   startDictation,
 } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings, tellAfterRender } from './archive-settings.js';
-import { decidedTogether } from './sidebar/model.js';
+import { decidedTogether, formatChangesIn } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -655,6 +655,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       timeStep('PDF View comments', () => ({
         comments: this.readEntryState(entry, state, readText),
         modes: this.modeAvailability(entry, state, readText),
+        formats: formatChangesIn(entry.projectRoot, state, readText),
       })),
     );
     const proposed =
@@ -675,6 +676,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       state,
       me: this.callbacks.resolveAuthor().name,
       comments: picked.comments.shown,
+      unmarked: new Set(picked.formats.flatMap((format) => format.revisionIds)),
       lit: this.litIn(entry),
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
@@ -2552,6 +2554,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
     }
     if (offset !== undefined) this.scrollToSource(entry, relPath, offset);
+    return true;
+  }
+
+  /**
+   * `document`'s Proposed PDF as its suggestions are now, compiled if need be, at the page being
+   * read when one of the document's PDFs is on screen; false when there is none to show it from.
+   */
+  async showProposed(projectRoot: string, document: string): Promise<boolean> {
+    if (!(await this.showDocumentPdf(projectRoot, document, document))) return false;
+    const entry = this.projectPanels.get(projectRoot)!;
+    entry.selection?.openLatest('proposed');
+    const latest = this.latestRecordedBuild(projectRoot, 'proposed', document);
+    if (!latest || !(await this.isCurrentBuild(projectRoot, latest.buildId))) {
+      entry.mode = 'proposed';
+      await this.runBuildForEntry(entry, 'proposed');
+    } else if (entry.mode !== 'proposed' || entry.buildId !== latest.buildId) {
+      this.ensureResourceRoots(entry, projectFile(projectRoot, latest.artifacts.pdfRelPath!));
+      await this.displayArchivedBuild(entry, latest);
+    }
     return true;
   }
 

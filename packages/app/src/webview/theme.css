@@ -668,6 +668,23 @@ body :is(.palimtex-chip-cite, .palimtex-chip-ref) {
 }
 
 /* Tracked changes: their colours are the page's own (change-colors.css). */
+body
+  :is(.palimtex-chip-cite, .palimtex-chip-ref):is(
+    .palimtex-rev-del,
+    .palimtex-rev-del *,
+    .palimtex-rev-gone *
+  ) {
+  background: var(--ptx-deleted-soft);
+  color: var(--ptx-deleted-ink);
+}
+
+body
+  :is(.palimtex-chip-cite, .palimtex-chip-ref):is(.palimtex-rev-ins, .palimtex-rev-ins *):not(
+    .palimtex-rev-gone *
+  ) {
+  color: var(--ptx-added-ink);
+}
+
 body .palimtex-rev-ins {
   border-bottom-width: 1px;
   font-weight: inherit;
@@ -1635,6 +1652,24 @@ body .ptx-sb-calm .ptx-sb-thread-text {
 }
 
 body .ptx-sb-why {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Another format of the paper: what changes is read as the words of a change are. */
+body .ptx-sb-format {
+  gap: 4px;
+  margin-top: 4px;
+}
+
+body .ptx-sb-format-what {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+body :is(.ptx-sb-format-pages, .ptx-sb-format-file) {
   color: var(--text-2);
   font-size: 12px;
   line-height: 16px;

@@ -185,7 +185,7 @@ function renderEntry(
     if (writers) row.classList.add(writerClass(writers.by));
     if (change.removed) {
       const del = document.createElement('del');
-      del.textContent = change.removed;
+      del.textContent = shortened(change.removed);
       row.appendChild(del);
     }
     if (change.removed && change.inserted) {
@@ -196,7 +196,7 @@ function renderEntry(
     }
     if (change.inserted) {
       const ins = document.createElement('ins');
-      ins.textContent = change.inserted;
+      ins.textContent = shortened(change.inserted);
       row.appendChild(ins);
     }
     el.appendChild(row);
@@ -235,6 +235,9 @@ function renderEntry(
   }
   return el;
 }
+
+/** The words of a change in a conversation: of a whole file (a journal's class), its start. */
+const shortened = (words: string) => (words.length > 600 ? `${words.slice(0, 600)}…` : words);
 
 /**
  * A comment's thread under its card (KF D31, D35): folded to the newest entry with "N earlier"

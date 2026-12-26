@@ -34,6 +34,7 @@ import {
   paperTextTest,
   textChange,
 } from '../revisions/letters.js';
+import { formatApart } from '../revisions/format-changes.js';
 import { changedMiddle, diffLinesInTime } from '../source/line-diff.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
@@ -758,6 +759,10 @@ export function captureSession(
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
 
+  /** A file as the session was started on it; undefined for a new one. */
+  const textAt = (rel: string) =>
+    baseline.textSnapshots[rel] === undefined ? undefined : textBefore(rel);
+
   assertWordsFit(absRoot, [...opsByFile.values()].flat().map(textChange), {
     nothing: 'Nothing was captured.',
   });
@@ -772,9 +777,7 @@ export function captureSession(
     const captured = state.sessions.get(sessionId)?.capturedBatchIds ?? [];
     const earlier = captured.flatMap((id) => state.batches.get(id)?.revisionIds ?? []);
     const changes = [...opsByFile.values()].map((sourceOps) => ({ sourceOps }));
-    refuseSameWords(absRoot, state, actor, changes, [...replaces, ...earlier], (rel) =>
-      baseline.textSnapshots[rel] === undefined ? undefined : textBefore(rel),
-    );
+    refuseSameWords(absRoot, state, actor, changes, [...replaces, ...earlier], textAt);
   };
   // Before figures are staged, and again below with the history held.
   refuseWaiting(readCurrentState(absRoot));
@@ -869,30 +872,49 @@ export function captureSession(
     // A new figure no .tex change names is probably still needed by one (e.g. through a
     // macro): group it with this capture's .tex revisions so neither is accepted alone (P3).
     const looseNew = unattachedAssets.filter((aop) => aop.kind === 'import_new');
-    const groupId = looseNew.length > 0 && opsByFile.size > 0 ? `GRP-${batchId}` : undefined;
+    // Another format of the paper is one change, apart from what is written in it: a picture its
+    // class or style names goes with it.
+    const apart = formatApart(batchId, opsByFile, textAt);
+    const setting = [...(apart?.files.values() ?? [])];
+    const isOfFormat =
+      apart !== undefined &&
+      (setting.every(({ words }) => words.length === 0) ||
+        looseNew.some((aop) =>
+          setting.some(({ format }) => revisionMentionsAsset(format, aop.targetRelPath)),
+        ));
+    const looseGroup = isOfFormat ? apart.groupId : `GRP-${batchId}`;
+    const groupId = looseNew.length > 0 && opsByFile.size > 0 ? looseGroup : undefined;
+    const wordsGroup = isOfFormat ? undefined : groupId;
 
     const revisions: Revision[] = [];
-    for (const [rel, ops] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const revisionId = nextId(state, 'revision');
+    const instruction = opts.instruction ?? session.instruction;
+    for (const [rel, allOps] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const { format = [], words = allOps } = apart?.files.get(rel) ?? {};
       const attachedAssets = assetsByFile.get(rel) ?? [];
       const priorDep = priorPendingByFile.get(rel);
-      revisions.push({
-        revisionId,
-        batchId,
-        roundId,
-        ...(groupId ? { groupId } : {}),
-        commentIds: linksFor(rel),
-        dependsOnRevisionIds: priorDep ? [priorDep] : [],
-        sourceOps: ops,
-        assetOps: attachedAssets,
-        status: 'pending',
-        // The batch keeps the instruction; each card says what it changes (P11).
-        explanation: opts.notes?.[rel]?.explanation ?? describeFileChange(rel, ops, attachedAssets),
-        citedHistoryIds: [],
-        verificationFindings: [],
-        createdAt: at,
-        updatedAt: at,
-      });
+      for (const [ops, assetOps, inGroup, why] of [
+        [format, [], apart?.groupId, instruction ?? 'Sets the paper in another format.'],
+        [words, attachedAssets, wordsGroup, describeFileChange(rel, words, attachedAssets)],
+      ] as const) {
+        if (ops.length === 0) continue;
+        revisions.push({
+          revisionId: nextId(state, 'revision'),
+          batchId,
+          roundId,
+          ...(inGroup ? { groupId: inGroup } : {}),
+          commentIds: linksFor(rel),
+          dependsOnRevisionIds: priorDep ? [priorDep] : [],
+          sourceOps: [...ops],
+          assetOps: [...assetOps],
+          status: 'pending',
+          // The batch keeps the instruction; each card says what it changes (P11).
+          explanation: opts.notes?.[rel]?.explanation ?? why,
+          citedHistoryIds: [],
+          verificationFindings: [],
+          createdAt: at,
+          updatedAt: at,
+        });
+      }
     }
 
     if (unattachedAssets.length > 0) {

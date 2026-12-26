@@ -101,6 +101,8 @@ export interface SidebarHostCallbacks {
     /** Which of its changes, by where it starts. */
     from?: number,
   ) => Promise<boolean>;
+  /** A document's Proposed PDF, compiled when there is none as its suggestions are now. */
+  showProposedPdf?: (projectRoot: string, document: string) => Promise<void>;
   /** The notes of the reader-mode PDF in front (listed as their own group), if any. */
   readPdfNotes?: () => { fileName: string; comments: readonly Comment[] } | undefined;
   /** An action on one of those notes: saved into that PDF, not the review log. */
@@ -879,6 +881,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             msg.commentId,
             msg.revisionId,
           );
+          break;
+        case 'pdf.showProposed':
+          await this.callbacks.showProposedPdf?.(root, path.posix.normalize(msg.document));
           break;
         case 'jump.source':
           await this.callbacks.jumpToSourceOffset(

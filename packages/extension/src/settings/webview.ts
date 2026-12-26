@@ -738,7 +738,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       el('p', {
         className: 'ptx-hint',
         textContent:
-          'In the document, on the PDF and in the review list, for every paper you open. Your co-authors see their own colours; their changes have the colours of yours, with their names.',
+          'In the document, on the PDF and in the review list, for every paper you open. Only you see them so. A co-author’s changes have a person’s colours, with their name.',
       }),
       ...(Object.keys(CHANGE_COLORS) as ChangeColor[]).map(row),
       el(

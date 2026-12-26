@@ -647,6 +647,15 @@ html,
   background: var(--ptx-deleted-soft);
 }
 
+/* A citation or reference taken out or put in is in the colour of its change, not a link's. */
+:is(.palimtex-chip-cite, .palimtex-chip-ref):is(.palimtex-rev-del, .palimtex-rev-del *) {
+  color: var(--ptx-deleted-ink);
+}
+
+:is(.palimtex-chip-cite, .palimtex-chip-ref):is(.palimtex-rev-ins, .palimtex-rev-ins *) {
+  color: var(--ptx-added-ink);
+}
+
 .palimtex-rev-ins {
   background: var(--ptx-added-soft);
   color: var(--ptx-added-ink);

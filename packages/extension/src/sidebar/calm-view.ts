@@ -1,6 +1,7 @@
 import { listed } from '@palimtex/core/browser';
 import { drawChange, drawCorrection } from '@palimtex/webview-doc';
 import { calmNotice, quoteWords } from './calm-list.js';
+import { drawFormatChange } from './format-card.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
 import { fromArrow, messageTitle, nameFor, timeOf } from './thread-view.js';
 
@@ -147,7 +148,7 @@ function splitButton(action: CardAction, others: NonNullable<CardAction['others'
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = [
   ...['reply', 'add-comment', 'take-back', 'resolve', 'reopen'],
-  ...['accept', 'reject', 'close', 'note'],
+  ...['accept', 'reject', 'close', 'note', 'show-proposed'],
 ];
 /** On a card the agent left to the person (KF D71). */
 const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
@@ -159,6 +160,7 @@ const IN_MENU: Array<Record<string, string | undefined>> = [
     edit: undefined,
     'make-todo': 'Make it a to-do',
     supersede: 'Supersede',
+    'source-lines': undefined,
   },
   { doc: 'Show in the document', source: 'Show in the LaTeX source', pdf: 'Show in the PDF' },
   { 'send-to-agent': undefined },
@@ -325,6 +327,8 @@ export interface CalmRevisionParts {
   byAgent: boolean;
   me?: string;
   actions: readonly CardAction[];
+  /** A format change: whether its lines of LaTeX are shown. */
+  sources?: boolean;
   /** Its text being edited. */
   edit?: HTMLElement;
   /** What to do next being written, in place of its buttons (KF D86). */
@@ -424,6 +428,8 @@ export function drawCalmRevision(
     else drawChange(words, change, most, parts.me);
     card.append(words);
   });
+  if (rev.format)
+    card.append(drawFormatChange(rev.format, rev, parts.open && parts.sources === true));
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
@@ -442,7 +448,7 @@ export function drawCalmRevision(
       card.append(yours);
     }
     line('ptx-sb-why', `Corrected by the agent: ${check.note ?? rev.explanation}`);
-  } else {
+  } else if (!rev.format) {
     line('ptx-sb-why', RECORDED.test(rev.explanation) ? undefined : rev.explanation);
   }
   if (check?.state === 'right') {
@@ -453,7 +459,7 @@ export function drawCalmRevision(
     if (rev.citedHistoryIds.length > 0) {
       line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);
     }
-    line('ptx-sb-where', rev.relPath);
+    if (!rev.format) line('ptx-sb-where', rev.relPath);
   }
   if (parts.instruct) card.append(parts.instruct);
   else if (parts.actions.length > 0) card.append(actionRow(parts.actions, parts.open));

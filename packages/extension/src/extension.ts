@@ -34,6 +34,7 @@ import {
   summarizeInnerFolder,
   findProjectRoot,
   findRootTexForFile,
+  fromProjectRel,
   hasProjectConfig,
   assertLettersBelong,
   isActiveRevision,
@@ -1625,6 +1626,11 @@ export function activate(context: vscode.ExtensionContext): void {
       } else {
         await pdfManager.openOrCompileProjectPdf(root, 'proposed');
       }
+    },
+    showProposedPdf: async (root, document) => {
+      if (await pdfManager.showProposed(root, document)) return;
+      const uri = vscode.Uri.file(fromProjectRel(root, document));
+      await vscode.commands.executeCommand('palimtex.renderPdf', uri);
     },
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),

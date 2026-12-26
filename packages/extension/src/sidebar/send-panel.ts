@@ -1,3 +1,4 @@
+import { formatWords } from './format-card.js';
 import type {
   SendDestination,
   SidebarRevisionItem,
@@ -122,6 +123,7 @@ export function chosenChecks(snapshot: SidebarSnapshot, panel: SendPanelState): 
 
 /** A change in a few words: what it puts in, or what it takes out. */
 function changeWords(rev: SidebarRevisionItem): string {
+  if (rev.format) return formatWords(rev.format);
   const [change] = rev.changes;
   if (!change) return rev.explanation;
   if (!change.inserted) return `Delete “${excerpt(change.removed, 60)}”`;

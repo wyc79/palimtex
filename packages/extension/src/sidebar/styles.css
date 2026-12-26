@@ -701,6 +701,22 @@ body,
   color: var(--vscode-descriptionForeground, #9ca3af);
 }
 
+/* Another format of the paper, by what changes, then why, then how long the paper gets. */
+.ptx-sb-format {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+:is(.ptx-sb-format-pages, .ptx-sb-format-file) {
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb-format .ptx-sb-diff {
+  max-height: 260px;
+}
+
 /* What a change of one's own is for, under its words. */
 .ptx-sb-send-about {
   display: block;

@@ -111,6 +111,7 @@ import {
   isOpenTodo,
   isTodoComment,
   listCommentAnchorCandidates,
+  listFormatChanges,
   listPdfBuilds,
   resolvePdfDocument,
   selectCommentsForPdf,
@@ -1647,7 +1648,13 @@ export function createProgram(): Command {
         const warnings = findAddedInvisibleCharacters(list, (relPath) =>
           readProjectText(root, relPath),
         );
+        // Another format of the paper is read and decided as one.
+        const listedIds = new Set(list.map((r) => r.revisionId));
+        const formatChanges = listFormatChanges(root, state).filter(({ revisionIds }) =>
+          revisionIds.some((id) => listedIds.has(id)),
+        );
         return {
+          ...(formatChanges.length > 0 ? { formatChanges } : {}),
           revisions: list.map((r) => {
             const own = warnings.filter((w) => w.revisionId === r.revisionId);
             return own.length > 0 ? { ...r, warnings: own } : r;

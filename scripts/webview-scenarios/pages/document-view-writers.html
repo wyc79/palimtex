@@ -150,6 +150,15 @@
         },
       );
 
+      scenario(
+        'KF-D132 v35: a citation taken out or put in has the colour of its change, not of a link',
+        async () => {
+          await loadDoc('d132-v35.tex', 'The wait is long \\cite{ward2019} in winter.\n');
+          await suggestedByAgent(['\\cite{ward2019}', '\\cite{hale2020}']);
+          are('agent-deleted: [ward2019] / agent-added: [hale2020]', 'the agent’s');
+        },
+      );
+
       scenario('KF-D132 v29: comments are yellow, an agent’s too, and to-dos purple', async () => {
         await loadDoc('d132-v29.tex', text);
         const comment = (commentId, words, over) => {

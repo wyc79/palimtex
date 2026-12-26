@@ -173,6 +173,18 @@ export interface SidebarCommentItem {
 export type SidebarAgentSaid =
   { kind: 'waits'; entryId: string; ifApproved?: string } | { kind: 'nothing' };
 
+/** Another format of the paper, read and decided as one (0.2 plan, A format change as one card). */
+export interface SidebarFormatChange {
+  /** What changes, by name, a line for each: `Citation style: numbered to author and year`. */
+  what: string[];
+  /** Each document's pages in its Original and its Proposed PDF, as far as they are known. */
+  pages: Array<{ document: string; label: string; now?: number; proposed?: number }>;
+  /** Every suggestion it is made of, the card's own first. */
+  revisionIds: string[];
+  /** The lines of LaTeX it changes, file by file. */
+  sources: Array<{ relPath: string; diff: string }>;
+}
+
 export interface SidebarRevisionItem {
   revisionId: string;
   /** As a comment's: its number in a merged folder. */
@@ -184,6 +196,8 @@ export interface SidebarRevisionItem {
   explanation: string;
   /** What a person says it is for: its explanation in their own words. */
   note?: string;
+  /** It and those decided with it change only how the paper is set: they are this one card. */
+  format?: SidebarFormatChange;
   commentIds: string[];
   citedHistoryIds: string[];
   verificationFindings: string[];
@@ -500,6 +514,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
   | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
+  /** A document's Proposed PDF, at the page being read when one of its PDFs is on screen. */
+  | { type: 'pdf.showProposed'; document: string }
   /** What a change of the person's own is for, as its note; an empty one takes the note away. */
   | ({ type: 'revision.note'; revisionId: string; note: string } & RequestScope)
   | { type: 'batch.accept'; batchId: string; reason?: string; resolve?: true }
