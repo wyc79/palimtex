@@ -27,10 +27,10 @@ import {
   bytesOf,
   clearOldDrafts,
   hasMark,
+  howSeen,
   isExact,
   isMissing,
   isStill,
-  isUntouched,
   isWrittenLate,
   onceAllWritten,
   onceAnswered,
@@ -511,6 +511,8 @@ export class DocumentRegistry {
     this.leave = () => resolve('later');
   });
   private isLeft = false;
+  /** A file has one number while it stays the same; not on every network drive (KF D130). */
+  private inodesTell = true;
   /** How time passes while a file is looked at; tests have their own. */
   pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   readonly onDidOpen = new EventEmitter<TextDocumentImpl>();
@@ -988,13 +990,14 @@ export class DocumentRegistry {
    */
   async lookAtFiles(): Promise<string[]> {
     const looks = this.all.map(async (doc) => {
-      const isAsSeen = await isUntouched(doc.fileName, doc.file).then(
-        (same) => same && !doc.isMissing,
-        (error: unknown) => !isMissing(error) || doc.isMissing,
-      );
-      if (isAsSeen || doc.saving > 0) return [];
+      const { file: seen, isMissing } = doc;
+      // One that does not answer is taken for what it was.
+      const how = await howSeen(doc.fileName, seen).catch(() => (isMissing ? 'gone' : 'as it was'));
+      const isSame = how === 'as it was' || (how === 'renumbered' && !this.inodesTell);
+      if ((isMissing ? how === 'gone' : isSame) || doc.saving > 0) return [];
       const before = doc.getText();
       await this.reloadIfChanged(doc);
+      if (how === 'renumbered' && sameBytes(doc.file, seen)) this.inodesTell = false;
       return doc.getText() === before ? [] : [doc.fileName];
     });
     return (await Promise.all(looks)).flat();

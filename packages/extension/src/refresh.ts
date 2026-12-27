@@ -175,7 +175,7 @@ export class Refresher {
     this.savedHere.clear();
     const changed = new Map<string, string[]>();
     for (const root of projects.keys()) {
-      const files = projectFiles(root).revalidate({ stallMs: HISTORY_STALL_MS });
+      const files = projectFiles(root).look(HISTORY_STALL_MS);
       changed.set(root, await files.catch(() => []));
     }
     const reloaded = inApp()

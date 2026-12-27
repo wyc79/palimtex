@@ -935,6 +935,54 @@ describe('project files kept between VS Code updates (KF D8)', () => {
     expect(reads.filter((file) => file.startsWith(dir) && file !== approach)).toEqual([]);
   });
 
+  it('KF-D130 v26: for a look a file is another one only when its text is, and what it reads is kept', async () => {
+    const dir = twoDocProject();
+    const approach = abs(dir, 'src/sections/approach.tex');
+    const missing = abs(dir, 'src/sections/later.tex');
+    fs.appendFileSync(approach, '\\input{sections/later}\n');
+    const reader = new AsyncProjectFileReader(dir, 2000, {
+      unavailable: 'empty',
+      retryFailedAfterMs: 0,
+    });
+    const graph = () => reader.runText((readText) => buildTexGraph(dir, MAIN, readText));
+    const first = await graph();
+    await expect(reader.runText((readText) => readText(missing))).rejects.toThrow(/ENOENT/);
+    const look = () => reader.look(2000);
+    // One that is not there is no news either, however long it has been missing.
+    expect(await look()).toEqual([]);
+
+    // Another date and other rights, as a sync program gives them, and a file put in its place.
+    fs.utimesSync(approach, new Date(0), new Date(0));
+    expect(await look()).toEqual([]);
+    fs.chmodSync(approach, 0o600);
+    expect(await look()).toEqual([]);
+    fs.copyFileSync(approach, `${approach}.part`);
+    fs.renameSync(`${approach}.part`, approach);
+    expect(await look()).toEqual([]);
+    expect(await graph()).toBe(first);
+
+    // A drive that numbers its files anew at each look: read once more, then no more.
+    const { stat } = fs.promises;
+    let number = 1;
+    fs.promises.stat = (async (...args: Parameters<typeof stat>) =>
+      Object.assign((await stat(...args)) as fs.Stats, { ino: (number += 1) })) as typeof stat;
+    try {
+      expect(await look()).toEqual([]);
+      // Read once more, it would not be there.
+      stallReads.add(approach);
+      expect(await look()).toEqual([]);
+    } finally {
+      stallReads.delete(approach);
+      fs.promises.stat = stat;
+    }
+
+    fs.appendFileSync(approach, 'More.\n');
+    fs.writeFileSync(missing, 'It came.\n');
+    expect(await look()).toEqual([approach, missing].map((file) => fs.realpathSync(file)).sort());
+    expect(await graph()).not.toBe(first);
+    expect(await look()).toEqual([]);
+  });
+
   it("decides each document's comments from files read through the reader, its inputs built once", async () => {
     const dir = twoDocProject();
     const reader = new AsyncProjectFileReader(dir, 2000);

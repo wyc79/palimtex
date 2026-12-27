@@ -435,6 +435,10 @@ export function whyUnread({ error }: UnreadFile): string {
   return code === 'EACCES' || code === 'EPERM' ? 'no permission' : 'could not be opened';
 }
 
+const stampOf = (stat: fs.Stats | undefined): string | undefined => stat && fileStamp(stat);
+/** A stamp less the file's number on its drive, which is the last thing in it. */
+const withoutInode = (stamp: string): string => stamp.replace(/:\d+$/, '');
+
 /** What a reader does with a file that stalled or is cloud-only. */
 export interface AsyncProjectFileReaderOptions {
   /**
@@ -462,6 +466,8 @@ export class AsyncProjectFileReader {
   private readonly data = new Map<string, { data: Buffer; stamp: string }>();
   private readonly failures = new Map<string, { error: Error; stamp?: string; at: number }>();
   private textReader: ((absFile: string) => string) | undefined;
+  /** A file has one inode while it stays the same; not on every network drive. */
+  private inodesTell = true;
 
   constructor(
     private readonly root: string,
@@ -568,38 +574,79 @@ export class AsyncProjectFileReader {
   /**
    * Forget every file changed since it was read (its stamp, checked without blocking), and the
    * failures to try again (changed, there by now, or older than `retryFailedAfterMs`, default one
-   * minute). Returns the files forgotten; the next run reads them again. `stallMs`: asked a few at
-   * a time and no longer than this for each, for one who asks again and again (a refresh); it fails
-   * when the drive does not answer.
+   * minute). Returns the files forgotten; the next run reads them again.
    */
-  async revalidate({ stallMs }: { stallMs?: number } = {}): Promise<string[]> {
-    // By the names: a link that leads to another file now is another file.
-    const asked = [...this.names].map(([file, key]) => {
-      return { file, key, read: this.data.get(key), failure: this.failures.get(key) };
-    });
-    const files = asked.map(({ file }) => file);
-    const stats =
-      stallMs === undefined
-        ? await Promise.all(files.map((file) => fs.promises.stat(file).catch(() => undefined)))
-        : await runFileStepsAsync(tryLooks(files.map(statLook)), {
-            stallMs,
-            onStall: (file) => stalledFileError(this.root, file, stallMs),
-          });
+  async revalidate(): Promise<string[]> {
+    const asked = this.asked();
+    const stats = await Promise.all(
+      asked.map(({ file }) => fs.promises.stat(file).catch(() => undefined)),
+    );
     const retryAfter = this.options.retryFailedAfterMs ?? 60_000;
     const forgotten: string[] = [];
-    for (const [index, { file, key, read, failure }] of asked.entries()) {
-      const stat = stats[index];
-      const isOther = (stat && fileStamp(stat)) !== (read ?? failure)?.stamp;
+    for (const [index, known] of asked.entries()) {
+      const { file, key, read, failure } = known;
       const isOver = failure !== undefined && Date.now() - failure.at >= retryAfter;
-      // One read again meanwhile is as it is now.
-      const isMeant = this.data.get(key) === read && this.failures.get(key) === failure;
-      if (!isMeant || !(isOther || isOver)) continue;
+      const isOther = stampOf(stats[index]) !== (read ?? failure)?.stamp;
+      if (!this.isAsAsked(known) || !(isOther || isOver)) continue;
       this.names.delete(file);
       const isForgotten = [this.data.delete(key), this.failures.delete(key)].includes(true);
       if (isForgotten) forgotten.push(key);
     }
-    if (forgotten.length > 0) this.textReader = undefined;
-    return forgotten.sort();
+    return this.changed(forgotten);
+  }
+
+  /**
+   * The files whose text is another one now, read anew; for one who asks again and again (a
+   * refresh, KF D130). A file with another stamp and the same bytes, as a sync program's mark or
+   * another date leaves it, is kept and not named, nor is one that still cannot be read. Asks a few
+   * at a time and no longer than `stallMs` for each; fails when the drive does not answer.
+   */
+  async look(stallMs: number): Promise<string[]> {
+    const asked = this.asked();
+    const stats = await runFileStepsAsync(tryLooks(asked.map(({ file }) => statLook(file))), {
+      stallMs,
+      onStall: (file) => stalledFileError(this.root, file, stallMs),
+    });
+    const isOther = (stat: fs.Stats | undefined, stamp: string | undefined) =>
+      this.inodesTell || !stat || !stamp
+        ? stampOf(stat) !== stamp
+        : withoutInode(fileStamp(stat)) !== withoutInode(stamp);
+    const others = asked.flatMap((known, index) => {
+      const stamp = (known.read ?? known.failure)?.stamp;
+      return isOther(stats[index], stamp) ? [{ known, now: stampOf(stats[index]) }] : [];
+    });
+    const changed = new Set<string>();
+    for (const { known, now } of others) {
+      const { file, key, read, failure } = known;
+      if (!this.isAsAsked(known)) continue;
+      this.names.delete(file);
+      await this.load(file);
+      const newKey = this.key(file);
+      const fresh = this.data.get(newKey);
+      if (this.failures.has(newKey)) this.data.delete(newKey);
+      else this.failures.delete(key);
+      if (read && fresh?.data.equals(read.data)) {
+        if (now && withoutInode(now) === withoutInode(read.stamp)) this.inodesTell = false;
+      } else if (read || fresh || !failure) changed.add(newKey);
+    }
+    return this.changed([...changed]);
+  }
+
+  /** Each file by the name it was asked for: a link that leads to another one now is another. */
+  private asked() {
+    return [...this.names].map(([file, key]) => {
+      return { file, key, read: this.data.get(key), failure: this.failures.get(key) };
+    });
+  }
+
+  /** Nobody read it again since: then it is as it is now. */
+  private isAsAsked({ key, read, failure }: ReturnType<typeof this.asked>[number]): boolean {
+    return this.data.get(key) === read && this.failures.get(key) === failure;
+  }
+
+  private changed(files: string[]): string[] {
+    if (files.length > 0) this.textReader = undefined;
+    return files.sort();
   }
 
   /** The files that stalled or are cloud-only, as last tried (absolute paths). */

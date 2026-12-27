@@ -408,6 +408,41 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     }
   });
 
+  it('v26: a file with another date, or another number on its drive, is no news: nothing said, nothing drawn', async () => {
+    const tides = path.join(folder, 'sections', 'tides.tex');
+    const from = notes.length;
+    fs.utimesSync(tides, new Date(1_000), new Date(1_000));
+    services.inFront.set(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    services.inFront.set(false);
+    fs.chmodSync(tides, 0o600);
+    expect(await refresh()).toMatchObject({ short: 'Nothing new' });
+
+    const { stat } = fs.promises;
+    let number = 1;
+    fs.promises.stat = (async (...args: Parameters<typeof stat>) =>
+      Object.assign((await stat(...args)) as fs.Stats, { ino: (number += 1) })) as typeof stat;
+    try {
+      await refresh();
+      const calls = watchFileCalls(folder);
+      for (let look = 0; look < 3; look += 1) {
+        services.inFront.set(true);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        services.inFront.set(false);
+      }
+      calls.restore();
+      // Nor is anything read again and again for it.
+      expect(calls.calls.filter(({ what }) => what === 'open')).toEqual([]);
+    } finally {
+      fs.promises.stat = stat;
+    }
+    expect(said(from).filter(({ isLooking }) => !isLooking)).toEqual([
+      { isLooking: false, short: 'Nothing new', full: 'Nothing new.' },
+      { isLooking: false, short: 'Nothing new', full: 'Nothing new.' },
+    ]);
+    expect([...postedTo(sidebar, from), ...postedTo(view, from)]).toEqual([]);
+  });
+
   it('v11: a comment cut short on its way, then whole; an older copy that came back', async () => {
     asBen(() => say('Half of it.', 'horn'));
     const file = filesOfComputers(folder).find((name) =>
