@@ -404,11 +404,16 @@ describe('KF-D143 a paragraph joined to another shows all that is suggested in i
   });
 
   it('v28: a word made bold in it, another mode, and one more paragraph joined: each word is there once', () => {
-    const view = join(new Suggesting(THREE)).stored().reopened().select('station').bold();
+    const view = join(new Suggesting(`${THREE}\nTwo pans sang.\n`))
+      .stored()
+      .reopened()
+      .select('station')
+      .bold();
     view.stored().reopened().before('Nobody').backspace().stored().reopened();
     isAsStored(view);
     expect(view.paragraphs).toEqual([
       'The slow kettle boiled over.Every station was timed.Nobody saw it.',
+      'Two pans sang.',
     ]);
     expect(view.open()).toHaveLength(1);
   });
