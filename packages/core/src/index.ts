@@ -410,6 +410,7 @@ export {
   groupByContents,
 } from './latex/outline.js';
 export type { ContentsEntry, OutlineFile, OutlineHeading } from './latex/outline.js';
+export { paperWords, writtenWords, type PaperWordsAsked } from './latex/paper-words.js';
 export {
   PdfNotesError,
   addNativePdfNote,

@@ -24,6 +24,7 @@ import {
   parseBibtexEntries,
   parseCitationCommand,
   parseGraphicsPaths,
+  paperWords,
   parseReferenceCommand,
   promoteHighlightToComment,
   proposeRevisions,
@@ -32,6 +33,7 @@ import {
   searchBibEntries,
   searchLabelEntries,
   startRound,
+  writtenWords,
 } from '@palimtex/core';
 
 const tempDirs: string[] = [];
@@ -427,5 +429,98 @@ describe('Pending revision amendment & PDF highlight/point annotations', () => {
     expect(ptAnchor.anchor.historical.pdf?.isPoint).toBe(true);
     expect(ptAnchor.anchor.historical.pdf?.point).toEqual({ x: 200, y: 320 });
     expect(ptAnchor.anchor.current.pdf?.point).toEqual({ x: 200, y: 320 });
+  });
+});
+
+describe('the words a paper has of its own (speech, 0.2)', () => {
+  const files = [
+    {
+      relPath: 'main.tex',
+      text: String.raw`\documentclass{article}
+\newcommand{\method}{Tidefold}
+\newcommand{\loss}{\textsc{Quillon}\xspace}
+\newcommand{\half}{\frac{1}{2}}
+\newcommand{\todo}[1]{\textbf{#1}}
+% \newcommand{\old}{Brackwater}
+\newacronym{sft}{SFT}{slow fold transform}
+\newglossaryentry{halden}{name={HALDEN-3}, description={a set of harbour records}}
+\DeclareAcronym{mrq}{short = MRQ, long = mean ripple quotient}
+\title{Folding Tides with Tidefold}
+\author{Ama Oyelaran \and Ji-woo Han \\ Institute of Harbour Studies, 12 Quay Street}
+\keywords{harbours, Ripplet, tide folding}
+\begin{document}
+Harbours are studied with \method{} here, as harbours often are.
+\input{sections/results}
+\end{document}`,
+    },
+    {
+      relPath: 'sections/results.tex',
+      text: String.raw`\section{Results}
+The \loss{} loss on \gls{halden} follows \citet{varga2031} closely, and folding helps.
+\ac{mrq} is reported by \citep[see][]{ostrow2029,lindqvist2028} too.`,
+    },
+  ];
+  const bibEntries = [
+    { key: 'lindqvist2028', author: 'Lindqvist, Maj and Petit, Luc and Third, Author' },
+    { key: 'ostrow2029', author: 'Ostrow, Pia' },
+    { key: 'varga2031', author: String.raw`V{\'a}rga, Bence and M\"{u}ller, Ida` },
+    { key: 'unused2020', author: 'Nowhere, Ned and others' },
+  ];
+
+  it('are what it declares, its authors, cited authors and who commented', () => {
+    const words = paperWords({ files, bibEntries, people: ['Rosalind Achterberg'] });
+    for (const word of [
+      ...['Tidefold', 'Quillon', 'SFT', 'HALDEN-3', 'MRQ', 'Ripplet'],
+      ...['Oyelaran', 'Ji-woo', 'Han', 'Achterberg'],
+      ...['Várga', 'Müller', 'Ostrow', 'Lindqvist', 'Petit'],
+    ])
+      expect(words, word).toContain(word);
+    // Commented out, layout, an affiliation, an ordinary keyword, a third author, nobody.
+    for (const word of ['Brackwater', 'frac', 'textbf', 'Quay', 'Harbour', 'harbours', 'Third'])
+      expect(words, word).not.toContain(word);
+    expect(words).not.toContain('others');
+  });
+
+  it('come nearest to the passage first', () => {
+    const near = (relPath: string, words: string) => ({
+      relPath,
+      offset: files.find((file) => file.relPath === relPath)!.text.indexOf(words),
+    });
+    const at = (passage: ReturnType<typeof near>) =>
+      paperWords({ files, bibEntries, near: passage });
+    const end = at(near('sections/results.tex', 'is reported by'));
+    expect(end[0]).toBe('MRQ');
+    expect(end.slice(1, 4).sort()).toEqual(['Lindqvist', 'Ostrow', 'Petit']);
+    const start = at(near('main.tex', 'Harbours are studied'));
+    expect(start.indexOf('Tidefold')).toBeLessThan(start.indexOf('MRQ'));
+    // A file without a place in it: what is used in that file.
+    const inFile = paperWords({ files, bibEntries, near: { relPath: 'sections/results.tex' } });
+    expect(inFile.indexOf('Quillon')).toBeLessThan(inFile.indexOf('Tidefold'));
+  });
+
+  it('are few: about 30, with room for more than cited names', () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({
+      key: `k${i}`,
+      author: `Zed${'abcdefghij'[i % 10]}${'klmnopqr'[i % 8]}o, A.`,
+    }));
+    const text = `${files[1]!.text}\n\\cite{${many.map(({ key }) => key).join(',')}}`;
+    const words = paperWords({
+      files: [files[0]!, { relPath: 'sections/results.tex', text }],
+      bibEntries: many,
+      near: { relPath: 'sections/results.tex' },
+    });
+    expect(words).toHaveLength(30);
+    for (const word of ['Tidefold', 'Quillon', 'SFT', 'HALDEN-3', 'MRQ'])
+      expect(words, word).toContain(word);
+    expect(paperWords({ files, bibEntries, limit: 5 })).toHaveLength(5);
+  });
+
+  it('give nothing for an empty or broken paper, and know every word it writes', () => {
+    expect(paperWords({ files: [], bibEntries: [] })).toEqual([]);
+    const broken = [{ relPath: 'main.tex', text: '\\newacronym{a}{B' }];
+    expect(() => paperWords({ files: broken, bibEntries: [] })).not.toThrow();
+    const written = writtenWords({ files, bibEntries });
+    for (const word of ['harbours', 'closely', 'Nowhere', 'Third']) expect(written).toContain(word);
+    expect(written).not.toContain('Brackwater');
   });
 });

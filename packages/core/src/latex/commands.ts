@@ -181,13 +181,14 @@ function cleanBibFieldValue(raw: string): string {
 }
 
 /** The people an `author` field names, each as written. */
-const peopleIn = (authorField: string): string[] =>
+export const peopleIn = (authorField: string): string[] =>
   authorField
     .split(/\s+and\s+/i)
     .map((p) => p.trim())
     .filter(Boolean);
 
-function surname(person: string): string {
+/** A person's surname, as written in an `author` field. */
+export function surname(person: string): string {
   const commaIdx = person.indexOf(',');
   if (commaIdx !== -1) {
     return person.slice(0, commaIdx).trim();
