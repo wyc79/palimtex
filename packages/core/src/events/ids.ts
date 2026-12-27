@@ -86,6 +86,7 @@ export const PLAIN: ReadonlySet<string> = new Set([
   ...['at', 'createdAt', 'updatedAt', 'startedAt', 'compiledAt', 'publishedAt', 'reservedAt'],
   ...['abortedAt', 'buildPublishedAt', 'externalTimestamp', 'leftAt', 'leftOn', 'date'],
   ...['deletedAt', 'deletedReason', 'sha256', 'baseSha256', 'pdfSha256', 'synctexSha256'],
+  'replacesSha256',
   ...['pdfBuildHash', 'fingerprint', 'proposalFingerprint', 'sourceStateHash', 'snapshotId'],
   ...['canonicalParentSourceStateHash', 'proposedParentSourceStateHash', 'sourceSnapshotId'],
   ...['proposedParentSnapshotId', 'canonicalParentSnapshotId', 'buildAssociation', 'fileId'],

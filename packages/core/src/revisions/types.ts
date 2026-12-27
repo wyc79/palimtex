@@ -146,6 +146,11 @@ export interface AssetOp {
   targetRelPath: string;
   sha256: string;
   bytes: number;
+  /**
+   * `replace_asset`: the hash of the file it was made to replace. Absent in suggestions made
+   * before PalimTeX noted it, whose file is kept before it is replaced.
+   */
+  replacesSha256?: string;
 }
 
 /**

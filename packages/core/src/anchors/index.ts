@@ -5,6 +5,7 @@ import {
   mapThroughOps,
 } from '../source/ops.js';
 import { wordChanges } from '../source/edit-history.js';
+import { type CompareWork, LongEdit, type Replaced } from '../source/long-edits.js';
 import { partition } from '../source/partition.js';
 import { BYTE_ORDER_MARK, comparableLetters, withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
@@ -559,12 +560,15 @@ export interface TextStep {
 /**
  * `anchor` carried through changes made to its file's text (`steps`, as `applyRevisionOps` made
  * them, on `textBefore`): moved by what changed before it, and on the new words where its own
- * changed. Exact where `followAnchor`, which only sees the text after, has to look for words.
+ * changed. Exact where `followAnchor`, which only sees the text after, has to look for words. In an
+ * edit too long for that (KF D159) it is where the words beside it went, else where its own words
+ * are found, else lost. `work`: what that may cost, shared by all that are carried together.
  */
 export function carryAnchor(
   anchor: Anchor,
   textBefore: string,
   steps: readonly TextStep[],
+  work = placingWork(),
 ): Anchor {
   const start = followAnchor(anchor, textBefore);
   const textAfter = steps.at(-1)?.textAfter;
@@ -572,10 +576,17 @@ export function carryAnchor(
     return textAfter === undefined ? start : followAnchor(start, textAfter);
   }
   let { from, to } = start.current as { from: number; to: number };
+  let isLost = false;
   for (const step of steps) {
     const ops = [...step.ops]
       .sort((a, b) => a.from - b.from || a.to - b.to)
-      .flatMap((op) => (op.from < to && op.to > from ? changedWords(op) : [op]));
+      .flatMap((op): readonly Replaced[] => {
+        if (isLost || op.from >= to || op.to <= from) return [op];
+        const words = changedWords(op, { from, to }, work);
+        if ('changes' in words) return words.changes;
+        isLost = true;
+        return words.aboutThere;
+      });
     // A change over its edge takes the edge with it; one beside it, or put in there, does not.
     const cut = (at: number) => ops.some((op) => op.from < at && at < op.to);
     const [nextFrom, nextTo] = [
@@ -584,6 +595,7 @@ export function carryAnchor(
     ];
     [from, to] = [nextFrom, Math.max(nextFrom, nextTo)];
   }
+  if (isLost) return followAnchor(lostAt(start, from), textAfter);
   const { status, confidence } = start.current;
   if (textAfter.slice(from, to) !== lastPlace(start).quote)
     [from, to] = trimmed(textAfter, from, to);
@@ -592,14 +604,53 @@ export function carryAnchor(
     : lostAt(start, from);
 }
 
-/** A replacement as the words that differ, so what stays the same in it keeps its place. */
-function changedWords(op: SourceOp): Array<Pick<SourceOp, 'from' | 'to' | 'replacement'>> {
-  if (!op.expectedOriginal || !op.replacement) return [op];
-  return wordChanges(op.expectedOriginal, op.replacement).map(({ from, removed, inserted }) => ({
-    from: op.from + from,
-    to: op.from + from + removed.length,
-    replacement: inserted,
-  }));
+/** Each edit is compared once, however many comments are in it (KF D159). */
+const comparedOps = new WeakMap<SourceOp, readonly Replaced[] | LongEdit>();
+/** So many words may differ in one edit to be compared one by one: up to about a second. */
+const MOST_COMPARED = 4000;
+/** Past that, what placing the comments of one accept may cost: as much again, for all of them. */
+export const placingWork = (): CompareWork => ({ left: MOST_COMPARED ** 2 });
+
+/**
+ * A replacement as the words that differ, so what stays the same in it keeps its place; of one too
+ * long for that, those around `at`. Where nobody can tell where that went, about where it was.
+ */
+function changedWords(
+  op: SourceOp,
+  at: { from: number; to: number },
+  work: CompareWork,
+): { changes: readonly Replaced[] } | { aboutThere: readonly Replaced[] } {
+  const { from: start, to: end, expectedOriginal: before, replacement: after } = op;
+  if (!before || !after) return { changes: [op] };
+  const inText = (changes: readonly Replaced[]) =>
+    changes.map(({ from, to, replacement }) => ({
+      from: start + from,
+      to: start + to,
+      replacement,
+    }));
+  let compared = comparedOps.get(op);
+  if (!compared) {
+    const all = wordChanges(before, after, MOST_COMPARED)?.changes.map(
+      ({ from, removed, inserted }) => ({
+        from,
+        to: from + removed.length,
+        replacement: inserted,
+      }),
+    );
+    compared = all ? inText(all) : new LongEdit(before, after);
+    comparedOps.set(op, compared);
+  }
+  if (!(compared instanceof LongEdit)) return { changes: compared };
+  const changes = compared.around(at.from - start, at.to - start, work);
+  if (changes) return { changes: inText(changes) };
+  const place = Math.max(at.from - start, 0);
+  const there = compared.near(place);
+  return {
+    aboutThere: [
+      { from: start, to: start + place, replacement: after.slice(0, there) },
+      { from: start + place, to: end, replacement: after.slice(there) },
+    ],
+  };
 }
 
 /** `from..to` without the white space at its ends. */

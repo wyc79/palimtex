@@ -92,7 +92,7 @@ export {
 } from './util/paper-text.js';
 export { comparableLetters } from './util/encoding.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
-export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
+export { copyWhole, renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
   oneLook,
   readTextLook,
@@ -363,6 +363,7 @@ export {
   getCheckpoint,
   keepCheckpoint,
   keepFileText,
+  keepWholeFile,
   listCheckpoints,
   pendingCheckpointPdfs,
   recordCheckpointPdf,
@@ -682,7 +683,9 @@ export {
   type NewPicture,
   type PictureForAgent,
 } from './revisions/pictures.js';
+export { type KeptFile, filesChangedSince } from './transactions/replaced-files.js';
 export {
+  ReplacedFileChangedError,
   SimulatedCrashError,
   TransactionError,
   acceptBatch,

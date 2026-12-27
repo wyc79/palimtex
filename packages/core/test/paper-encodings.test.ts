@@ -595,6 +595,67 @@ describe('a word with a letter nobody could read', () => {
     }
   });
 
+  describe('KF-D161 a word made only of lost letters is put right', () => {
+    const F = '\uFFFD';
+    /** A Russian word from a file in Windows-1251: each letter is lost. */
+    const ALL_LOST = F.repeat(5);
+    const suggest = (file: string, was: string, now: string) => {
+      const dir = start();
+      fs.writeFileSync(path.join(dir, file), was);
+      return { dir, step: () => propose(dir, [opOn(dir, file, was, now)]).revisions[0]! };
+    };
+
+    it('original, v1 to v7: no whole word is broken by the same edit, nor a broken one put in', () => {
+      for (const [file, was, now] of [
+        ['plain.tex', `${F}${F} va bien, Zoë vient.\n`, `çà va bien, Zo${F} vient.\n`],
+        // v1: one with a letter left is no surer when that letter is in the other word too.
+        ['plain.tex', `Cet ${F}t${F} là, côté nord.\n`, `Cet été là, côt${F} nord.\n`],
+        // v2: as long as any word, in a paper written in another alphabet.
+        ['plain.tex', `${ALL_LOST} et Zoë.\n`, `слово et Zo${F}.\n`],
+        // v3: right beside each other, in this order and in the other one.
+        ['plain.tex', `${ALL_LOST} Zoë.\n`, `слово Zo${F}.\n`],
+        ['plain.tex', `Zoë ${ALL_LOST}.\n`, `Zo${F} слово.\n`],
+        // v4: broken, and nowhere in the text before.
+        ['plain.tex', `${F}${F} va bien.\n`, `çà va bien, Zo${F} vient.\n`],
+        ['plain.tex', `${ALL_LOST} va bien.\n`, `слово va bien, Zo${F} vient.\n`],
+        // v5: the word that was put right is nowhere near.
+        ['plain.tex', `${ALL_LOST}\n\nZoë\n\nLa fin.\n`, `La fin.\n\nZo${F}\n\nслово\n`],
+        // v6, v7: in a bibliography and in a style.
+        [
+          'refs.bib',
+          `@book{k,\n author={${F}${F} Zoë},\n}\n`,
+          `@book{k,\n author={Éà Zo${F}},\n}\n`,
+        ],
+        ['own.sty', `% ${F}${F} Zoë\n`, `% çà Zo${F}\n`],
+      ] as const) {
+        const broken = expect.objectContaining({ code: 'LETTER_NOT_READABLE' });
+        const { dir, step } = suggest(file, was, now);
+        expect(step, now).toThrow(broken);
+        const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
+        fs.writeFileSync(path.join(stagingDir, file), now);
+        expect(() => captureSession(dir, agent, session.sessionId), now).toThrow(broken);
+        expect(bytes(dir, file).toString()).toBe(was);
+      }
+    });
+
+    it('v8 (guard): all of it or a part, alone, beside other words or moved with them, as before', () => {
+      for (const [was, now] of [
+        [`${F}${F} va bien, Zoë vient.\n`, 'çà va bien, Zoë vient.\n'],
+        [`${F}${F} va bien, Zoë vient.\n`, `ç${F} va bien, Zoë vient.\n`],
+        [`Cet ${F}t${F} là.\n`, `Cet ét${F} là, enfin.\n`],
+        [`${ALL_LOST} ${F.repeat(3)}.\n`, `слов${F} три.\n`],
+        [`Une autre ligne.\nUn tr${F}${F}s bon mot.\n`, `Un trè${F}s bon mot.\nUne autre ligne.\n`],
+        [`Le tr${F}${F}s bon mot.\n`, `Mot bon trè${F}s, le.\n`],
+        // Its accent written as a letter of its own.
+        [`Un tr${F}${F}s bon.\n`, `Un tre\u0301${F}s bon.\n`],
+      ] as const) {
+        const { dir, step } = suggest('plain.tex', was, now);
+        acceptRevisions(dir, person, [step().revisionId]);
+        expect(textOf(dir, 'plain.tex')).toBe(now);
+      }
+    });
+  });
+
   it('one that was put right comes back with a revert, and no other broken word with it', () => {
     const dir = broken();
     const [rev] = propose(dir, [opOn(dir, 'plain.tex', 'tr\uFFFDs', 'très')]).revisions;

@@ -239,9 +239,12 @@ export interface SidebarRevisionItem {
   editedBy?: Array<{ name: string; agent: boolean }>;
   /**
    * Figure/binary files this revision adds or replaces (shown on the card, P3). `whole`: a table or
-   * a text that waits as a file, so that accepting writes over what was changed in it since (T28).
+   * a text that waits as a file, so that accepting replaces all of it (T28); `keptFirst`: which one
+   * it was made to replace is not known, so the one there now is kept whatever it is (KF D158).
    */
-  assetFiles?: Array<{ relPath: string; kind: string; whole?: true }>;
+  assetFiles?: Array<{ relPath: string; kind: string; whole?: true; keptFirst?: true }>;
+  /** The files it would replace that were changed since it was suggested, as they are now (D158). */
+  changedFiles?: Array<{ relPath: string; sha256: string }>;
   /**
    * The pictures a waiting one puts in, to draw on its card: where each would go, the stored copy
    * of it (both from the project's folder), and whether a picture is there now (KF D81).
@@ -527,7 +530,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'dictate' }
   /**
    * Accept suggestions. `resolve`: and resolve the comments they answer; with `instruct`, what
-   * the person wants next, as a new comment on the changed words (KF D86).
+   * the person wants next, as a new comment on the changed words (KF D86). `replaceChanged`: also
+   * where a file was changed after its replacement was suggested (Accept anyway, KF D158).
    */
   | ({
       type: 'revision.accept';
@@ -535,6 +539,7 @@ export type SidebarWebviewToHostMessage =
       reason?: string;
       resolve?: true;
       instruct?: string;
+      replaceChanged?: true;
     } & RequestScope &
       PictureScope)
   | { type: 'revision.reject'; revisionId: string; reason?: string }
@@ -549,6 +554,8 @@ export type SidebarWebviewToHostMessage =
       commentId?: string;
     } & RequestScope &
       PictureScope)
+  /** Open the files a suggestion would replace, and what it puts in their place (KF D158). */
+  | { type: 'revision.showFiles'; revisionId: string }
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */

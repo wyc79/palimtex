@@ -424,16 +424,25 @@ function locateInput(
 
 /**
  * Whether the versions of a document (`captureSourceSnapshot` from its files) hold the text of this
- * file, told by its .tex files alone: no figure is looked at.
+ * file, told by its .tex files alone: no figure is looked at. `figures`: or it is one they show.
  */
 export function isInVersionsOf(
   file: string,
-  document: { compileRoot: string; rootTex: string; readFile: ProjectFileReader },
+  document: {
+    compileRoot: string;
+    rootTex: string;
+    readFile: ProjectFileReader;
+    figures?: boolean;
+  },
 ): boolean {
-  const { compileRoot, rootTex, readFile } = document;
+  const { compileRoot, rootTex, readFile, figures } = document;
   const extension = path.extname(file).toLowerCase();
-  const { texPaths, bibFiles } = texInputs(compileRoot, rootTex, readFile);
+  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
   const paths = [...texPaths, ...bibFiles];
+  if (figures) {
+    const shown = discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile);
+    if (shown.includes(path.resolve(file))) return true;
+  }
   if (LOCAL_SUPPORT_EXTENSIONS.has(extension)) paths.push(...walkLocalSupportFiles(compileRoot));
   const wanted = toPosix(path.relative(compileRoot, file));
   const realCompileRoot = fs.realpathSync(compileRoot);

@@ -285,20 +285,45 @@
             status: 'open',
           };
           const words =
-            'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
-          for (const [file, says] of [
-            [{ relPath: 'plots/table.csv', whole: true }, true],
-            [{ relPath: 'figures/results.png' }, false],
-          ]) {
-            const pendingBatches = [{ ...batch, revisions: [revision('REV-001', file)] }];
+            'Accepting replaces the whole file. If it is changed before that, you are told first.';
+          const show = async (revisions) => {
+            const pendingBatches = [{ ...batch, revisions }];
             window.postMessage(
               { type: 'sidebar.snapshot', snapshot: { ...snapshot, pendingBatches } },
               '*',
             );
             await wait(50);
+          };
+          for (const [file, says] of [
+            [{ relPath: 'plots/table.csv', whole: true }, true],
+            [{ relPath: 'figures/results.png' }, false],
+          ]) {
+            await show([revision('REV-001', file)]);
             check(body.textContent.includes(file.relPath), `${file.relPath} is not named`);
             check(body.textContent.includes(words) === says, body.textContent);
           }
+
+          // KF-D158 v16: changed since, the card says so in VS Code too, with what can be done.
+          const relPath = 'plots/table.csv';
+          await show([
+            {
+              ...revision('REV-001', { relPath, whole: true }),
+              changedFiles: [{ relPath, sha256: 'abc123' }],
+            },
+          ]);
+          check(!body.textContent.includes(words), 'said twice');
+          check(
+            body.textContent.includes(`${relPath} was changed after this was suggested.`),
+            body.textContent,
+          );
+          const press = (label) =>
+            [...body.querySelectorAll('button')].find((b) => b.textContent === label).click();
+          clearPosted();
+          press('Show both files');
+          press('Accept anyway');
+          check(posted('revision.showFiles')[0]?.revisionId === 'REV-001', 'not opened');
+          const [accepted] = posted('revision.accept');
+          check(accepted.replaceChanged === true, JSON.stringify(accepted));
         },
       );
 

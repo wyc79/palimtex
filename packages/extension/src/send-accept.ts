@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -7,6 +8,7 @@ import {
   type ProjectFileReader,
   type RenderPdfResult,
   type Revision,
+  ReplacedFileChangedError,
   ReviewError,
   FileNotReadYet,
   NotUtf8Error,
@@ -15,16 +17,19 @@ import {
   checkMakeOriginal,
   commentsAnsweredBy,
   errorMessage,
+  filesChangedSince,
   finishAnsweredComments,
   isContained,
   planAcceptBeforeSending,
   plural,
   readCurrentState,
   recordProposedAsOriginal,
+  sha256,
 } from '@palimtex/core';
 import { cleanUpAfterRender } from './archive-settings.js';
 import { projectFiles } from './project-updates.js';
 import { palimtexOutputChannel } from './render-progress.js';
+import { tellKeptFiles } from './replaced-files.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
 import { asShown } from './shown.js';
 
@@ -128,6 +133,7 @@ export async function acceptBeforeSending(
   const waiting = suggestions.filter((id) => !IN_THE_PAPER.has(revisions.get(id)!.status));
   if (waiting.length > 0) {
     const accepted = acceptAll(projectRoot, actor, waiting);
+    void tellKeptFiles(projectRoot, actor, accepted.keptFiles);
     if (request.resolve) {
       const now = new Set(accepted.acceptedRevisionIds);
       const theirs = waiting.filter((id) => now.has(id));
@@ -173,6 +179,11 @@ function whyNotAcceptable(
 ): string | undefined {
   try {
     assertLettersKept(projectRoot, suggestions, readFile);
+    const changed = filesChangedSince(readCurrentState(projectRoot), suggestions, (relPath) => {
+      const file = path.join(projectRoot, ...relPath.split('/'));
+      return fs.existsSync(file) ? sha256(readFile(file).data) : null;
+    });
+    if (changed.length > 0) return new ReplacedFileChangedError(changed).message;
   } catch (error) {
     if (error instanceof FileNotReadYet) throw error;
     // A file that does not download is looked at again when its suggestions are accepted.

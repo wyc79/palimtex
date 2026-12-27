@@ -148,7 +148,7 @@ function splitButton(action: CardAction, others: NonNullable<CardAction['others'
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = [
   ...['reply', 'add-comment', 'take-back', 'resolve', 'reopen'],
-  ...['accept', 'reject', 'close', 'note', 'show-proposed'],
+  ...['accept', 'reject', 'close', 'show-files', 'note', 'show-proposed'],
 ];
 /** On a card the agent left to the person (KF D71). */
 const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
@@ -362,6 +362,8 @@ export interface CalmRevisionParts {
   instruct?: HTMLElement;
   /** The other places changed with it (KF D126). */
   also?: HTMLElement;
+  /** The files it would replace, with what goes with it, that were changed since (KF D158). */
+  changed?: readonly string[];
   /** Where the project's files are loaded from; without it new pictures are only named. */
   projectUri?: string;
   /** Its words in full, though it is not open: something is looked for in them. */
@@ -370,13 +372,13 @@ export interface CalmRevisionParts {
 
 /** A suggestion's new picture beside the one it replaces (KF D81): seen before it is accepted. */
 function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement[] {
-  const picture = (relPath: string, label: string, alt: string) => {
+  const picture = (relPath: string, label: string, alt: string, version = rev.updatedAt) => {
     const figure = document.createElement('figure');
     const img = document.createElement('img');
     img.alt = alt;
     // The file's name stays the same when the paper's picture changes; what is drawn must not.
     const file = relPath.split('/').map(encodeURIComponent).join('/');
-    img.src = `${projectUri}/${file}?v=${encodeURIComponent(rev.updatedAt)}`;
+    img.src = `${projectUri}/${file}?v=${encodeURIComponent(version)}`;
     // Not on this computer, or no picture after all: its name above says which it is.
     img.addEventListener('error', () => figure.remove());
     const caption = document.createElement('figcaption');
@@ -386,7 +388,10 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
   };
   return (rev.newPictures ?? []).map((file) => {
     const row = el('div', 'ptx-sb-pictures');
-    if (file.replaces) row.append(picture(file.relPath, 'Now', `${file.relPath} as it is now`));
+    if (file.replaces) {
+      const changed = rev.changedFiles?.find(({ relPath }) => relPath === file.relPath);
+      row.append(picture(file.relPath, 'Now', `${file.relPath} as it is now`, changed?.sha256));
+    }
     row.append(picture(file.staged, 'New', `${file.relPath} as suggested`));
     return row;
   });
@@ -394,7 +399,16 @@ function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement
 
 /** On the card of a table or a text that waits as a whole file (T28). */
 export const WHOLE_FILE =
-  'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+  'Accepting replaces the whole file. If it is changed before that, you are told first.';
+/** The same, where nobody noted which file it was made to replace. */
+export const WHOLE_FILE_KEPT =
+  'Accepting replaces the whole file. The one there now is kept as an earlier version of the paper.';
+
+/** On the card once a file was changed after its replacement was suggested (KF D158). */
+export const changedWords = (files: readonly string[]): string =>
+  files.length === 1
+    ? `${files[0]} was changed after this was suggested. Accept anyway puts the suggested file in its place, and the one there now is kept as an earlier version of the paper.`
+    : `${listed(files)} were changed after this was suggested. Accept anyway puts the suggested files in their place, and those there now are kept as an earlier version of the paper.`;
 
 /** What PalimTeX records for itself of a change typed in a view: no reason to be read. */
 const RECORDED = /^Suggested [a-z_]+ in \S+$/;
@@ -465,8 +479,11 @@ export function drawCalmRevision(
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
-    if (file.whole) line('ptx-sb-notice', WHOLE_FILE);
+    if (file.whole && !parts.changed?.length) {
+      line('ptx-sb-notice', file.keptFirst ? WHOLE_FILE_KEPT : WHOLE_FILE);
+    }
   }
+  if (parts.changed?.length) line('ptx-sb-notice warn', changedWords(parts.changed));
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
   const edited = corrected ? undefined : editedWords(rev.editedBy, parts.me);
   if (edited) line('ptx-sb-edited', edited);

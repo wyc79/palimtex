@@ -39,6 +39,8 @@ const WHOSE: Record<KeptTextFrom, (kept: KeptText) => string> = {
     'what it had before an accept that PalimTeX could not tell whether to undo, kept',
   'with-accept': () =>
     'what it had when PalimTeX could not tell whether to undo an accept in it, kept',
+  // Not opened here as a rule: a picture is no text (`isKeptFile`).
+  'replaced-file': () => 'what it was before another file took its place, kept',
 };
 
 const whereKept = ({ by, isElsewhere }: KeptText): string | undefined =>

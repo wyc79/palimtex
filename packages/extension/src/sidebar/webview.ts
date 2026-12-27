@@ -44,6 +44,8 @@ import {
   type CardAction,
   type CardNumber,
   WHOLE_FILE,
+  WHOLE_FILE_KEPT,
+  changedWords,
   actionButton,
   copiesNumber,
   drawCalmComment,
@@ -1448,6 +1450,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         : {}),
       ...(projectUri ? { projectUri } : {}),
       whole: isFoundInChange(rev),
+      ...(batch ? { changed: changedWith(rev.revisionId) } : {}),
     });
     return card;
   }
@@ -1778,10 +1781,28 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const revisionIds = groupOf(revisionId);
     requestOnce(
       `accept:${revisionId}`,
-      (requestId) => ({ type: 'revision.accept', revisionIds, ...also, requestId }),
+      (requestId) => ({
+        type: 'revision.accept',
+        revisionIds,
+        ...also,
+        ...anyway(revisionId),
+        requestId,
+      }),
       button,
     );
   }
+
+  /** The files a suggestion would replace, with those it goes together with, that are newer. */
+  function changedWith(revisionId: string): string[] {
+    const group = new Set(groupOf(revisionId));
+    const waiting = (snapshot?.pendingBatches ?? []).flatMap((batch) => batch.revisions);
+    const changed = waiting.filter((rev) => group.has(rev.revisionId) && rev.changedFiles);
+    return [...new Set(changed.flatMap((r) => r.changedFiles!.map(({ relPath }) => relPath)))];
+  }
+
+  /** Its card says that a file was changed since: Accept there is Accept anyway (KF D158). */
+  const anyway = (revisionId: string): { replaceChanged?: true } =>
+    changedWith(revisionId).length > 0 ? { replaceChanged: true } : {};
 
   /** Whether accepting these suggestions leaves nothing to decide on a comment they answer. */
   function settlesComment(revisionIds: readonly string[]): boolean {
@@ -1806,9 +1827,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const resolves = settlesComment(groupOf(rev.revisionId));
     const disabled = waiting.has(`accept:${rev.revisionId}`);
     const key: CardKey = `revision:${rev.revisionId}`;
+    const accept = changedWith(rev.revisionId).length > 0 ? 'Accept anyway' : 'Accept';
     return {
       name: 'accept',
-      label: resolves ? 'Accept and resolve' : 'Accept',
+      label: resolves ? `${accept} and resolve` : accept,
       ...(resolves ? { title: 'Puts it in the paper and resolves the comment it answers' } : {}),
       className: 'primary',
       disabled,
@@ -1865,10 +1887,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
               ? acceptActions(rev, commentId)
               : {
                   name: 'accept',
-                  label: 'Accept',
+                  label: changedWith(rev.revisionId).length > 0 ? 'Accept anyway' : 'Accept',
                   className: 'primary',
                   run: () =>
-                    post({ type: 'revision.accept', revisionIds: groupOf(rev.revisionId) }),
+                    post({
+                      type: 'revision.accept',
+                      revisionIds: groupOf(rev.revisionId),
+                      ...anyway(rev.revisionId),
+                    }),
                 },
             { name: 'reject', label: 'Reject', run: () => rejectSuggestion(rev.revisionId) },
           ];
@@ -1887,9 +1913,25 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
     return [
       ...decide,
+      ...showFilesAction(rev),
       ...noteActions(rev),
       ...(rev.editableText !== undefined ? [edit] : []),
       ...placeActions(rev),
+    ];
+  }
+
+  /** To look at both files where its card does not draw them: a PDF, a table, any in VS Code. */
+  function showFilesAction(rev: SidebarRevisionItem): CardAction[] {
+    const { revisionId, changedFiles = [], newPictures = [] } = rev;
+    const isDrawn = (file: string) => calm && newPictures.some(({ relPath }) => relPath === file);
+    if (changedFiles.every(({ relPath }) => isDrawn(relPath))) return [];
+    return [
+      {
+        name: 'show-files',
+        label: 'Show both files',
+        title: 'Opens the file as it is in the paper now, and the suggested one',
+        run: () => post({ type: 'revision.showFiles', revisionId }),
+      },
     ];
   }
 
@@ -1989,6 +2031,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       cited.textContent = `Cited history: ${rev.cited.join(', ')}`;
       rBox.appendChild(cited);
     }
+    const changed = changedWith(rev.revisionId);
     if (rev.assetFiles?.length) {
       const files = document.createElement('div');
       files.className = 'ptx-sb-meta';
@@ -1996,12 +2039,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         .map((file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`)
         .join(', ')}`;
       rBox.appendChild(files);
-      if (rev.assetFiles.some((file) => file.whole)) {
+      const whole = changed.length === 0 && rev.assetFiles.find((file) => file.whole);
+      if (whole) {
         const note = document.createElement('div');
         note.className = 'ptx-sb-meta';
-        note.textContent = WHOLE_FILE;
+        note.textContent = whole.keptFirst ? WHOLE_FILE_KEPT : WHOLE_FILE;
         rBox.appendChild(note);
       }
+    }
+    if (changed.length > 0) {
+      const warn = document.createElement('div');
+      warn.className = 'ptx-sb-conflict';
+      warn.textContent = changedWords(changed);
+      rBox.appendChild(warn);
     }
     const edited = editedWords(rev.editedBy, snapshot?.me);
     if (edited) {

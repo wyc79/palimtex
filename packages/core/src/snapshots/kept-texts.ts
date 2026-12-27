@@ -24,9 +24,12 @@ import { readSnapshotFile } from './index.js';
 
 /**
  * Whose text it is: typed here and not saved, another program's, the one put back over, or the two
- * of an accept that nobody could tell should be undone (`../transactions/left-standing.ts`).
+ * of an accept that nobody could tell should be undone (`../transactions/left-standing.ts`). Or it
+ * is no text to be read here but a file as a whole, a picture say, from before another one took its
+ * place (`../transactions/replaced-files.ts`, KF D158).
  */
-export type KeptTextFrom = 'typed' | 'other-program' | 'replaced' | 'before-accept' | 'with-accept';
+export type KeptTextFrom =
+  'typed' | 'other-program' | 'replaced' | 'before-accept' | 'with-accept' | 'replaced-file';
 
 /** After the file's name: whose text it is. Written into the kept text's name, and read from it. */
 export const KEPT_TEXT_WORDS: Readonly<Record<KeptTextFrom, string>> = {
@@ -35,6 +38,7 @@ export const KEPT_TEXT_WORDS: Readonly<Record<KeptTextFrom, string>> = {
   replaced: 'as it was before a kept text was put back',
   'before-accept': 'as it was before an accept',
   'with-accept': 'as it was after an accept',
+  'replaced-file': 'as it was before another file took its place',
 };
 
 export interface KeptText {
@@ -174,9 +178,12 @@ export function readKeptText(root: string, idOrName: string): KeptText & { bytes
   }
   const kept = keptTextOf(checkpoint, howMade(state, log.events));
   for (const { rootTex, snapshotId } of checkpoint.documents) {
-    // A version names its files as seen from its document's folder.
+    // A version names its files as seen from its document's folder; a picture kept from outside
+    // that, as seen from the project's (`keepWholeFile`).
     const relPath = path.posix.relative(path.posix.dirname(rootTex), kept.file);
-    const bytes = readSnapshotFile(absRoot, snapshotId, relPath);
+    const bytes =
+      readSnapshotFile(absRoot, snapshotId, relPath) ??
+      readSnapshotFile(absRoot, snapshotId, kept.file);
     if (bytes) return { ...kept, bytes };
   }
   throw new CheckpointError(

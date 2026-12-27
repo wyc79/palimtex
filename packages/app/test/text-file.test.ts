@@ -374,6 +374,48 @@ describe('a file being saved', () => {
     }
   });
 
+  it('KF-D160: in place and shorter, is not cut where another program wrote in that moment', async () => {
+    fs.chmodSync(dir, 0o555);
+    const SHORT = 'Short.\n';
+    /** What they write as soon as the shorter text is in the file, before anything is cut off. */
+    const cases: [what: string, theirs: string][] = [
+      ['original: a longer text', `Theirs. ${TEXT}And more.\n`],
+      ['v1: a line at the end', `${TEXT}A line of theirs.\n`],
+      ['v2: one shorter than the old one', `Theirs. ${'Their words.\n'.repeat(40)}`],
+      ['v3: as long as the old one, with its end', `Other${TEXT.slice(5)}`],
+      ['v4: the very text there was, put back', TEXT],
+      ['v5: as long as ours', 'Their.\n'],
+      ['v6: one that ends within ours', 'Thei'],
+      ['v7: nothing, as before a text of theirs', ''],
+    ];
+    const { open } = fs.promises;
+    for (const [what, theirs] of cases) {
+      fs.writeFileSync(file, TEXT);
+      const cuts: number[] = [];
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[1] !== 'r+') return handle;
+        const put = handle.write.bind(handle) as (...all: unknown[]) => Promise<never>;
+        vi.spyOn(handle, 'write').mockImplementationOnce((async (...all: unknown[]) => {
+          const written = await put(...all);
+          fs.writeFileSync(file, theirs);
+          return written;
+        }) as never);
+        const cut = handle.truncate.bind(handle);
+        vi.spyOn(handle, 'truncate').mockImplementation(async (length) => {
+          cuts.push(length!);
+          await cut(length);
+        });
+        return handle;
+      });
+      const written = await write(SHORT);
+      vi.restoreAllMocks();
+      vi.spyOn(console, 'log').mockReturnValue();
+      // Not said to be saved, and all they wrote is there, for the person to be asked about.
+      expect([what, written, onDisk(), cuts]).toEqual([what, {}, theirs, []]);
+    }
+  });
+
   it('in place, when a part is in the file and the drive then fails, has the old text again', async () => {
     fs.chmodSync(dir, 0o555);
     const { open } = fs.promises;

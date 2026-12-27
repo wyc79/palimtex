@@ -41,6 +41,7 @@ import {
   computeSourceSnapshotIdentity,
   getSourceSnapshot,
   isInVersionsOf,
+  readSnapshotFile,
 } from './index.js';
 
 /**
@@ -523,7 +524,7 @@ export async function keepFileText(
     documents.push({ rootTex, snapshotId });
   }
   if (documents.length === 0) return undefined;
-  const create = (name: string) =>
+  return createUnderFreeName(input.name, (name) =>
     createCheckpoint(absRoot, actor, {
       name,
       ...(input.note ? { note: input.note } : {}),
@@ -531,15 +532,80 @@ export async function keepFileText(
       keptFile: toPosix(path.relative(absRoot, file)),
       lockTimeoutMs: timeLeft(),
       ...(input.now ? { now: input.now } : {}),
-    });
+    }),
+  );
+}
+
+/** Two can be kept of one file in one minute: the second gets a number behind its name. */
+function createUnderFreeName(
+  wanted: string,
+  create: (name: string) => CheckpointSummary,
+): CheckpointSummary {
   for (let nth = 2; ; nth++) {
     try {
-      return create(nth === 2 ? input.name : `${input.name} (${nth - 1})`);
+      return create(nth === 2 ? wanted : `${wanted} (${nth - 1})`);
     } catch (error) {
       const isTaken = error instanceof CheckpointError && error.code === 'CHECKPOINT_NAME_TAKEN';
       if (!isTaken || nth > 100) throw error;
     }
   }
+}
+
+/**
+ * Keep a picture, or another file that is no text of the paper, as it is now, before another one
+ * takes its place: a kept text (`keptFile`) of the documents that show it, of the main one when none
+ * does, with the file beside their texts and no other figure (KF D158). On the calling thread, as
+ * the accept that asks for it is.
+ */
+export function keepWholeFile(
+  root: string,
+  actor: EventActor,
+  input: { file: string; name: string; now?: Date },
+): CheckpointSummary {
+  const absRoot = path.resolve(root);
+  const { file } = input;
+  const all = checkpointDocuments(absRoot);
+  const readFile: ProjectFileReader = (absPath) => ({ data: fs.readFileSync(absPath) });
+  const showing = all.filter((rootTex) => {
+    try {
+      return isInVersionsOf(file, { ...compiledAt(absRoot, rootTex), readFile, figures: true });
+    } catch {
+      return false; // One of its .tex files is not on this computer, say.
+    }
+  });
+  const documents = (showing.length > 0 ? showing : all.slice(0, 1)).flatMap((rootTex) => {
+    const holds = (at: { compileRoot: string; rootTex: string }) => {
+      const { manifest } = captureSourceSnapshot(absRoot, {
+        ...at,
+        reuseHashes: true,
+        withoutFigures: true,
+        synctexInputPaths: [file],
+      });
+      const name = toPosix(path.relative(at.compileRoot, file));
+      const isIn = readSnapshotFile(absRoot, manifest.snapshotId, name) !== null;
+      return isIn ? [{ rootTex, snapshotId: manifest.snapshotId }] : [];
+    };
+    const inItsFolder = compiledAt(absRoot, rootTex);
+    const isInItsFolder = isContained(
+      fs.realpathSync(inItsFolder.compileRoot),
+      fs.realpathSync(file),
+    );
+    return holds(isInItsFolder ? inItsFolder : { compileRoot: absRoot, rootTex });
+  });
+  if (documents.length === 0) {
+    throw new CheckpointError(
+      'FILE_IN_NO_DOCUMENT',
+      `No document of the paper could take ${path.basename(file)} into its versions`,
+    );
+  }
+  return createUnderFreeName(input.name, (name) =>
+    createCheckpoint(absRoot, actor, {
+      name,
+      documents,
+      keptFile: toPosix(path.relative(absRoot, file)),
+      ...(input.now ? { now: input.now } : {}),
+    }),
+  );
 }
 
 /**
