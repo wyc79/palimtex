@@ -1,0 +1,186 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script src="picture-host.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        afterCard,
+        apart,
+        bens,
+        both,
+        box,
+        CARDS,
+        CHOICES,
+        chooseCard,
+        editor,
+        host,
+        isChosen,
+        isFile,
+        isShown,
+        load,
+        open,
+        others,
+        popover,
+        save,
+        saveComment,
+        settled,
+        type,
+        visible,
+        write,
+      } from './editing-host.js';
+
+      // What is typed on a chosen card that has comments, or an open comment box (KF D145). Real keys.
+      // Invented content only.
+      await wait(300);
+      const comment = (id, text, words) => {
+        const from = text.indexOf(words);
+        const at = { relPath: 'kettle.tex', from, to: from + words.length };
+        return {
+          commentId: id,
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: { ...at, exactText: words },
+            current: { ...at, status: 'valid', confidence: 1 },
+          },
+          body: 'Counted twice?',
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        };
+      };
+
+      both(
+        'KF-D145 v15: what is typed after a card does not get the marks of the card’s comments',
+        async () => {
+          for (const [name, card] of Object.entries(CARDS)) {
+            const text = apart(card);
+            await open(text);
+            host.comments = (file) => [
+              comment('C1', file, card),
+              comment('C2', file, card.split('\n').at(-1)),
+            ];
+            load();
+            await wait(100);
+            const marks = () =>
+              [...editor().children].map((block) =>
+                ['C1', 'C2'].filter(
+                  (id) =>
+                    block.matches(`[data-comment-id="${id}"]`) ||
+                    block.querySelector(`[data-comment-id="${id}"]`),
+                ),
+              );
+            const before = marks();
+            check(before.flat().length >= 1, `${name}: nothing is marked`);
+            check(before.at(0).length + before.at(-1).length === 0, `${name}: ${visible(before)}`);
+            const withNew = visible([...before.slice(0, -1), [], ...before.slice(-1)]);
+            await chooseCard();
+            host.delay = 200;
+            for (const key of 'Now') {
+              await type(key);
+              check(visible(marks()) === withNew, `${name}, at ${key}: ${visible(marks())}`);
+            }
+            await isFile(afterCard(text, 'Now'), name);
+            check(visible(marks()) === withNew, `${name}, answered: ${visible(marks())}`);
+            await others(bens);
+            await type('.');
+            await isFile(bens(afterCard(text, 'Now.')), `${name}, after a look`);
+            const bensToo = visible([[], [], ...JSON.parse(withNew)]);
+            check(visible(marks()) === bensToo, `${name}, after a look: ${visible(marks())}`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D145 v16: a comment box open on a card keeps its words and its picture while one types after the card',
+        async () => {
+          const pins = () => [...document.querySelectorAll('.palimtex-draft-pin')];
+          for (const [name, card] of Object.entries(CARDS)) {
+            const text = apart(card);
+            await open(text);
+            await chooseCard();
+            check(isShown(), `${name}: no box to write in`);
+            write('Ask who counted.');
+            await pasteInto(box(), [pictureFile('image.png')]);
+            check(picturesIn(popover()).length === 1, `${name}: no picture in the box`);
+            // A look and a save by itself: the box and the choice stay.
+            await others(bens);
+            await save();
+            check(isShown() && box().value === 'Ask who counted.', `${name}: ${box().value}`);
+            check(document.activeElement === box(), `${name}: the box lost the keys`);
+            isChosen(`${name}, after the look`);
+            editor().focus();
+            await wait(60);
+            await type('Now');
+            await isFile(bens(afterCard(text, 'Now')), name);
+            if (!isShown()) {
+              check(pins().length === 1, `${name}: ${pins().length} pins`);
+              pins()[0].click();
+              await wait(120);
+            }
+            check(isShown() && box().value === 'Ask who counted.', `${name}: ${box().value}`);
+            check(picturesIn(popover()).length === 1, `${name}: the picture is gone`);
+            const { words } = await saveComment();
+            check(words === card, `${name}: it is on ${visible(words)}`);
+          }
+        },
+      );
+
+      both(
+        'KF-D145 v17: a comment on a chosen formula or card, opened again: it is chosen, and Enter leaves it',
+        async () => {
+          for (const [name, text, choose] of CHOICES) {
+            await open(text);
+            await choose();
+            write('Ask who counted.');
+            button(popover(), 'Close').click();
+            await wait(40);
+            button(
+              document.querySelector('.palimtex-discard-prompt') ?? document,
+              'Keep as draft',
+            ).click();
+            await wait(80);
+            check(!isShown(), `${name}: the box is open`);
+            document.querySelector('.palimtex-draft-pin').click();
+            await wait(120);
+            check(box().value === 'Ask who counted.', `${name}: ${box().value}`);
+            isChosen(`${name}, opened again`);
+            await saveComment();
+            editor().focus();
+            await wait(60);
+            await pressKey('Enter');
+            await type('Now');
+            const now =
+              name === 'a formula' ? text.replace(' $', '\n\nNow$') : afterCard(text, 'Now');
+            await settled();
+            check(host.text.replace(/ +\n/g, '\n') === now, `${name}: ${visible(host.text)}`);
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

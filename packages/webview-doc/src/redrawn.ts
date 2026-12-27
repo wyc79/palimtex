@@ -411,6 +411,15 @@ function unitAfter(shown: PMNode, next: PMNode, at: number): number | undefined 
   return isOnly && isThere(there) ? there : undefined;
 }
 
+/** What is between two places selected: one unit or card is chosen, and not selected as words. */
+export function selectionOver(doc: PMNode, from: number, to: number): Selection {
+  const node = doc.nodeAt(from);
+  const isUnit = node?.isAtom && !node.isText && from + node.nodeSize === to;
+  return isUnit && NodeSelection.isSelectable(node)
+    ? NodeSelection.create(doc, from)
+    : TextSelection.create(doc, from, to);
+}
+
 /**
  * What is selected on the page `next`, drawn in place of the one shown: the same words, or the
  * cursor at `cursor`. A unit that is chosen, as Backspace beside a formula does, is chosen there

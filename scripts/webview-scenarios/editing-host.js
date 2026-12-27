@@ -294,3 +294,17 @@ export const chooseCard = async () => {
   await wait(60);
   isChosen('ArrowDown');
 };
+
+// --- For the pages about what a look or a save by itself brings meanwhile (KF D130).
+
+/** `words` typed on the card of a paper made with `apart`. */
+export const afterCard = (text, words) => text.replace('Two', () => `${words}\n\nTwo`);
+/** What can be chosen: its name, a paper with it, how, and that paper with a word put in for it. */
+export const CHOICES = [
+  ['a formula', inWords('$t = 4$'), () => pressBeside('Backspace'), inWords],
+  ...Object.entries(CARDS).map(([name, card]) => [
+    ...[name, apart(card), chooseCard, (words) => afterCard(apart(card), words)],
+  ]),
+];
+/** A co-author's lines, above what one reads and below it. */
+export const bens = (text) => `Ben adds a line.\n\nAnd another.\n\n${text.replace('cups', 'mugs')}`;

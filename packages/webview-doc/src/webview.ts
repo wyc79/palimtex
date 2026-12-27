@@ -141,6 +141,7 @@ import {
   drawnAnew,
   endOfChanges,
   selectionAfter,
+  selectionOver,
   textOfPage,
 } from './redrawn.js';
 import { palimtexSchema } from './schema.js';
@@ -1680,7 +1681,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       else
         view.dispatch(
           view.state.tr
-            .setSelection(TextSelection.create(view.state.doc, mapped.from, mapped.to))
+            .setSelection(selectionOver(view.state.doc, mapped.from, mapped.to))
             .scrollIntoView(),
         );
     } finally {
@@ -3982,10 +3983,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
     runEditorCommand('redo', false);
   });
 
-  /** Drawing the text anew would cut a word being composed in two: read when it is done. */
+  /**
+   * Drawing the text anew would cut a word being composed in two: read when it is done, and the
+   * page has read the word itself (`readComposed`).
+   */
   const heldWhileComposing: HostToWebviewMessage[] = [];
   window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
-    if (ime.composing || heldWhileComposing.length > 0) heldWhileComposing.push(event.data);
+    const isHeld = ime.composing || composedIn !== null || heldWhileComposing.length > 0;
+    if (isHeld) heldWhileComposing.push(event.data);
     else receive(event.data);
   });
 
@@ -4012,12 +4017,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         const wordsBefore = currentSelection?.exactText;
         if (sameFile) setSource(msg.text);
-        const openBefore =
-          keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
-        // An empty box stays as well while its words do: a save sends the text again (KF D135).
-        const isEmptyBox = sameFile && docBoxShown() && !savingComment && !openBefore;
+        // The box stays as it is while its words do, wherever the person is by now: a look brings
+        // the text again, and so does a save (KF D130, D135).
+        const isOpen = sameFile && docBoxShown() && !savingComment;
         const stillOn =
-          isEmptyBox && currentSelection?.exactText === wordsBefore ? currentSelection : null;
+          isOpen && currentSelection?.exactText === wordsBefore ? currentSelection : null;
+        const openBefore =
+          !stillOn && keepsTypedBox() && currentSelection
+            ? selectionAnchor(currentSelection)
+            : null;
         const wasSuggesting = currentMode === 'suggesting';
         currentRelPath = msg.relPath;
         currentSource = msg.text;

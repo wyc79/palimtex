@@ -210,7 +210,12 @@ function resolveInlinePairToSerializedIndices(
 type ProjectedBlockInfo = LiveBlock & { entry: ProjectedBlockEntry };
 
 function collectBlockInfos(proj: ProjectionResult, liveDoc?: PMNode): ProjectedBlockInfo[] {
-  return liveBlocks(proj, liveDoc ?? proj.doc).flatMap((block, idx) => {
+  const blocks = liveBlocks(proj, liveDoc ?? proj.doc);
+  const isCard = (block: LiveBlock) => block.part === 0 && blockRuns(block).length === 0;
+  const cards = new Set(blocks.filter(isCard).map(({ entry }) => entry));
+  return blocks.flatMap((block, idx) => {
+    // A paragraph put in after a card is no part of that, and has no place in the file yet (D145).
+    if (block.part > 0 && cards.has(block.entry)) return [];
     const entry = block.entry ?? proj.entries[idx];
     return entry ? [{ ...block, entry }] : [];
   });

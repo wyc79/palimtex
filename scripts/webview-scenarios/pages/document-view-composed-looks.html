@@ -1,0 +1,118 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        bens,
+        blocks,
+        both,
+        CHOICES,
+        compose,
+        host,
+        isChosen,
+        isFile,
+        load,
+        open,
+        others,
+        press,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // What a look (KF D130) or a save by itself brings while a word of an input method is composed
+      // over a chosen formula or card (KF D148). Invented content only.
+      await wait(300);
+      const WORD = '\u4e66\u672c';
+      both(
+        'KF-D130 v34: a look and saves while a word is composed over them: the whole word, and nothing half',
+        async () => {
+          for (const [name, text, choose, put] of CHOICES) {
+            await open(text);
+            await choose();
+            const composing = compose([['shuben', WORD]], 60);
+            await wait(130);
+            load();
+            await others(bens);
+            load();
+            await wait(20);
+            check(posted('edit.applyOps').length === 0, `${name}: half a word was sent`);
+            check(host.text === bens(text), `${name}: the file has ${visible(host.text)}`);
+            await composing;
+            await isFile(bens(put(WORD)), `${name}, composed`);
+            check(blocks()[0] === 'Ben adds a line.', `the page has ${visible(blocks())}`);
+            await wait(600);
+            // The page goes on sending, and showing what comes.
+            await type('s');
+            await isFile(bens(put(WORD)).replace(WORD, `${WORD}s`), `${name}, typed after it`);
+            await others((file) => file.replace('mugs', 'jars'));
+            check(blocks().at(-1) === 'Two jars.', `the page has ${visible(blocks())}`);
+            await press('z');
+            await press('z');
+            await isFile(bens(text).replace('mugs', 'jars'), `${name}, ⌘Z twice`);
+          }
+        },
+      );
+
+      scenario('KF-D130 v35: the same with a word given up', async () => {
+        for (const [name, text, choose] of CHOICES) {
+          await open(text);
+          await choose();
+          const composing = giveUpWord('shuben', 60);
+          await wait(130);
+          await others(bens);
+          load();
+          await composing;
+          await isFile(bens(text), `${name}, given up`);
+          isChosen(`${name}, given up`);
+          check(blocks()[0] === 'Ben adds a line.', `the page has ${visible(blocks())}`);
+          check(posted('edit.applyOps').length === 0, `${name}: something was sent`);
+        }
+      });
+
+      scenario('KF-D130 v36: a look in the very moment the word ends', async () => {
+        for (const isGivenUp of [false, true])
+          for (const [name, text, choose, put] of CHOICES) {
+            await open(text);
+            await choose();
+            const look = () => {
+              host.text = bens(host.text);
+              const { postMessage } = window;
+              window.postMessage = (data) =>
+                window.dispatchEvent(new MessageEvent('message', { data }));
+              load();
+              window.postMessage = postMessage;
+            };
+            // Read at once, before anything else is.
+            window.addEventListener('compositionend', look, { once: true });
+            await (isGivenUp ? giveUpWord('shuben', 30) : compose([['shuben', WORD]], 30));
+            await isFile(
+              bens(isGivenUp ? text : put(WORD)),
+              `${name}, ${isGivenUp ? 'given up' : 'in'}`,
+            );
+            if (isGivenUp) isChosen(name);
+            check(blocks()[0] === 'Ben adds a line.', `the page has ${visible(blocks())}`);
+          }
+      });
+
+      finish();
+    </script>
+  </body>
+</html>
