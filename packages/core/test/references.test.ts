@@ -55,6 +55,7 @@ import {
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
 import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
+import { asMadeBy01 } from './support/history.js';
 import { type InventedPdf, putPdf } from './support/invented-pdfs.js';
 
 /** How a cloud drive or another program meets the reading of a PDF, by the file's name. */
@@ -2066,7 +2067,7 @@ describe('KF-D186 words that only look like a checked quote', () => {
       fs.mkdirSync(path.dirname(path.join(chapter, name)), { recursive: true });
       fs.copyFileSync(path.join(paper, name), path.join(chapter, name));
     }
-    // A citation key can look like the number of a comment, and is none.
+    // A citation key can look like the number of a comment that the paper has too, and is none.
     const bib = path.join(chapter, 'refs.bib');
     fs.writeFileSync(bib, fs.readFileSync(bib, 'utf8').replace('{lanterns,', '{C001,'));
     fs.renameSync(
@@ -2083,7 +2084,9 @@ describe('KF-D186 words that only look like a checked quote', () => {
     const typed = createComment(chapter, agent, {
       ...{ body: `Hm.\n\n${TYPED}`, anchor: { relPath: 'main.tex', from: 0, to: 5 } },
     });
-    const here = await quoting();
+    const { commentId } = await quoting();
+    const here = asMadeBy01(paper, 'single')(commentId);
+    expect(here).toBe('C001');
     expect(consolidateNestedPalimtex(paper)).toMatchObject({ refused: [] });
     const all = [...readCurrentState(paper).comments.values()];
     const merged = (id: string) => all.find(({ mergedFrom }) => mergedFrom?.id === id)!;
@@ -2092,7 +2095,7 @@ describe('KF-D186 words that only look like a checked quote', () => {
       checkedQuote: { ...QUOTE, reference: 'C001' },
     });
     expect(merged(typed.commentId)).not.toHaveProperty('checkedQuote');
-    expect(now(here.commentId).checkedQuote).toEqual(QUOTE);
+    expect(now(here).checkedQuote).toEqual(QUOTE);
   });
 
   it('v8: a record that is damaged, or says what the comment does not, checks nothing', async () => {
