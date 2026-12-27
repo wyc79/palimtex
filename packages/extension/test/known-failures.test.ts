@@ -4258,7 +4258,9 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
         requestId: 'accept-2',
       });
       expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
-        message: expect.stringContaining('conflicting'),
+        message: expect.stringMatching(
+          / does not fit the paper any more\. .* Nothing was changed\. /,
+        ),
       });
       expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'accept-2' });
       expect(textOf(dir)).toBe(before);
@@ -6918,6 +6920,100 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
       requestId: 'accept-2',
       message: `${asShown(dir, first)} was already accepted, so it cannot be accepted. Nothing was changed.`,
     });
+  });
+});
+
+describe('KF-D179 (found while 0.2 was built) one suggestion of a group is out of date: the message does not say that Reject takes the others too', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  const EDITS: Array<[string, string]> = [
+    ['The second layout', 'Layout two'],
+    ['the slowest station', 'the longest station'],
+    ['are reported in', 'are in'],
+  ];
+  const saved = (dir: string) => fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+  /** An agent's suggestions, decided together with `group`; the words of the second one changed. */
+  function outOfDate(dir: string, group?: string): string[] {
+    const text = saved(dir);
+    const { revisions } = proposeRevisions(dir, AGENT, {
+      batchName: 'One idea',
+      revisions: EDITS.map(([find, replacement]) => {
+        const at = text.indexOf(find);
+        return {
+          ...(group ? { groupId: group } : {}),
+          explanation: 'The same word everywhere',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        };
+      }),
+    });
+    fs.writeFileSync(path.join(dir, FINDINGS), text.replace(EDITS[1]![0], 'one station'));
+    return revisions.map(({ revisionId }) => revisionId);
+  }
+  const WHY = `The text it changes in ${FINDINGS} was changed after it was suggested.`;
+
+  it('original: it says which one, that they go together, and that Reject turns down all of them', async () => {
+    const dir = project();
+    const ids = outOfDate(dir, 'one-idea');
+    const before = saved(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    for (const resolve of [undefined, true] as const) {
+      const requestId = `accept-${resolve}`;
+      await sidebar.send({
+        type: 'revision.accept',
+        revisionIds: ids,
+        resolve,
+        requestId,
+      } as never);
+      expect(lastPosted(sidebar.posted, 'sidebar.error')).toEqual({
+        type: 'sidebar.error',
+        requestId,
+        message: `${asShown(dir, ids[1]!)} does not fit the paper any more. ${WHY} It goes together with 2 other suggestions, so none was accepted and nothing was changed. Reject turns down all 3 of them; what should still be changed can be suggested again.`,
+      });
+    }
+    expect(saved(dir)).toBe(before);
+    expect(asShown(dir, ids[1]!)).not.toMatch(/\d{3}/);
+    // As it says: the card's Reject is for all of them.
+    const { pendingBatches } = buildSidebarSnapshot(dir, { includeVerify: false });
+    const cards = pendingBatches.flatMap((batch) => batch.revisions);
+    expect(cards.find((card) => card.revisionId === ids[0])?.group).toEqual(ids);
+  });
+
+  it('v1: one on its own is rejected alone, and nothing else is said', async () => {
+    const dir = project();
+    const ids = outOfDate(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'revision.accept', revisionIds: [ids[1]!] } as never);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
+      message: `${asShown(dir, ids[1]!)} does not fit the paper any more. ${WHY} Nothing was changed. Reject it, or suggest the change again.`,
+    });
+  });
+
+  it('v3: the same when a batch is accepted whole', async () => {
+    const dir = project();
+    const ids = outOfDate(dir, 'one-idea');
+    const { batchId } = readCurrentState(dir).revisions.get(ids[0]!)!;
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'batch.accept', batchId } as never);
+    const { message } = lastPosted(sidebar.posted, 'sidebar.error') as unknown as {
+      message: string;
+    };
+    expect(message).toContain(`${asShown(dir, ids[1]!)} does not fit the paper any more.`);
+    expect(message).toContain('Reject turns down all 3 of them');
+  });
+
+  it('v2: the same from a mark in PDF View', async () => {
+    const dir = project();
+    const m = manager(dir, () => Promise.reject(new Error('nothing to build')));
+    const ids = outOfDate(dir, 'one-idea');
+    const original = publish(dir, 'canonical');
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: ids[0]!, action: 'accept' });
+    const said = vscodeState.errors.at(-1);
+    expect(said).toContain(`${asShown(dir, ids[1]!)} does not fit the paper any more.`);
+    expect(said).toContain('Reject turns down all 3 of them');
+    expect(said).not.toMatch(/REV-|conflicting/);
   });
 });
 
