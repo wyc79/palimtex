@@ -1117,6 +1117,87 @@
         },
       );
 
+      scenario(
+        'Dictation v3: while a model downloads every press takes: Cancel, Delete, the tick and the language, 20 times each',
+        async () => {
+          clearPosted();
+          // The host: it tells how far the download is, and what was changed once it is kept.
+          let kept = structuredClone(settingsDictation);
+          // The letter "e" goes from one to the other.
+          kept.languages = [
+            { id: 'en', name: 'English' },
+            { id: 'es', name: 'Español' },
+          ];
+          show({ ...baseState(), dictation: structuredClone(kept) });
+          const tell = () =>
+            window.dispatchEvent(
+              new MessageEvent('message', {
+                data: { type: 'settings.dictation', dictation: structuredClone(kept) },
+              }),
+            );
+          const progress = () => {
+            const [, middle] = kept.models;
+            middle.percent = (middle.percent + 1) % 100;
+            middle.onDisk = `${middle.percent * 5} MB`;
+            tell();
+          };
+          let heard = 0;
+          const keepChanges = () => {
+            const changes = posted('settings.dictation');
+            // Told of the download once more before the change is kept.
+            progress();
+            for (const { change } of changes.slice(heard)) kept = { ...kept, ...change };
+            heard = changes.length;
+            tell();
+          };
+          const middleOf = (at) => {
+            at.scrollIntoView({ block: 'center' });
+            const { left, top, width, height } = at.getBoundingClientRect();
+            return [left + width / 2, top + height / 2];
+          };
+          const during = async () => {
+            await wait(20);
+            progress();
+            await wait(20);
+            progress();
+          };
+          const jobs = (what) => posted('settings.speechModel').filter((m) => m.do === what).length;
+          for (let i = 0; i < 20; i += 1) {
+            await holdAt(...middleOf(modelRow('middle').querySelector('button')), during);
+            await holdAt(...middleOf(modelRow('small').querySelector('button')), during);
+          }
+          check(jobs('cancel') === 20, `Cancel took ${jobs('cancel')} of 20`);
+          check(jobs('delete') === 20, `Delete took ${jobs('delete')} of 20`);
+          check(modelRow('middle').querySelector('progress').value > 0, 'the bar stands still');
+
+          const tick = () => dictation().querySelector('input[type="checkbox"]');
+          for (let i = 1; i <= 20; i += 1) {
+            const was = tick().checked;
+            await holdAt(...middleOf(tick()), during);
+            check(tick().checked === !was, `the tick, press ${i}: nothing changed`);
+            keepChanges();
+            check(tick().checked === !was, `the tick, press ${i}: it went back`);
+            check(kept.putsRight === !was, `the tick, press ${i}: the host has it otherwise`);
+          }
+          check(heard === 20, `the tick was told ${heard} times`);
+
+          const list = dictation().querySelector('select');
+          for (let i = 1; i <= 20; i += 1) {
+            const language = i % 2 ? 'en' : 'es';
+            await clickAt(...middleOf(list));
+            progress();
+            await pressKey('e');
+            progress();
+            await pressKey('Enter');
+            check(document.activeElement === list, `the list, choice ${i}: it lost the keys`);
+            keepChanges();
+            check(kept.language === language, `the list, choice ${i}: ${kept.language}`);
+            check(list.isConnected && list.value === language, `the list, choice ${i}: went back`);
+          }
+          check(heard === 40, `the language was told ${heard - 20} times`);
+        },
+      );
+
       await finish();
     </script>
   </body>

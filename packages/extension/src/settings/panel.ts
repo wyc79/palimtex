@@ -408,7 +408,10 @@ export function openSettingsPanel(
     recount = asked;
   };
 
-  const show = async (): Promise<void> => {
+  /** The page as it was last shown, but for the Dictation section, which is told apart. */
+  let page = '';
+  /** `ifNew`: the page is drawn anew only when something else than dictation is different. */
+  const show = async (ifNew = false): Promise<void> => {
     if (closed) return;
     let state: SettingsState;
     try {
@@ -430,20 +433,22 @@ export function openSettingsPanel(
       counting?.abort();
       counts = { counting: true };
     }
-    await send({
-      type: 'settings.state',
-      state: {
-        ...state,
-        archive: { ...archive, ...counts },
-        ...(tex ? { tex } : {}),
-        ...(sideTabs ? { sideTabs } : {}),
-        ...(saving ? { saving } : {}),
-        ...(dictation.state() ? { dictation: dictation.state() } : {}),
-        references: references.state(),
-        ...(error ? { error } : {}),
-        ...(notice ? { notice } : {}),
-      },
-    });
+    const now: SettingsState = {
+      ...state,
+      archive: { ...archive, ...counts },
+      ...(tex ? { tex } : {}),
+      ...(sideTabs ? { sideTabs } : {}),
+      ...(saving ? { saving } : {}),
+      references: references.state(),
+      ...(error ? { error } : {}),
+      ...(notice ? { notice } : {}),
+    };
+    const before = page;
+    page = JSON.stringify(now);
+    if (!ifNew || page !== before) {
+      const said = dictation.state();
+      await send({ type: 'settings.state', state: said ? { ...now, dictation: said } : now });
+    }
     await countIfDue();
   };
 
@@ -762,7 +767,7 @@ export function openSettingsPanel(
     if (saving) await show();
   };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('palimtex')) void show();
+    if (event.affectsConfiguration('palimtex')) void show(true);
     // Also changed by a right click on the tabs.
     if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
     if (event.affectsConfiguration(SAVING_SETTING)) void showSaving();

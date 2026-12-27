@@ -1371,6 +1371,25 @@ describe('the Dictation section: the desktop app’s own dictation (0.2, experim
     expect(dictation.closed).toBe(true);
   });
 
+  it('leaves the page standing when nothing but dictation changed: a press there would be lost', async () => {
+    ui.app = { dictation: { shows: { models: [] }, asked: [] }, saving: { on: true, minutes: 1 } };
+    const { state, panel } = await open(project());
+    await vi.waitFor(() => expect(state().dictation && state().saving).toBeDefined());
+    const drawn = () => panel.posted.filter(({ type }) => type === 'settings.state').length;
+    const changed = async (setting: string) => {
+      const affectsConfiguration = (section: string) => `${setting}.`.startsWith(`${section}.`);
+      for (const tell of ui.configChanged) tell({ affectsConfiguration });
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    const before = drawn();
+    await changed('palimtex.app.dictation');
+    expect(drawn()).toBe(before);
+    ui.app.saving = { on: true, minutes: 9 };
+    await changed('palimtex.app.saving');
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 9 }));
+    expect(drawn()).toBeGreaterThan(before);
+  });
+
   it('is not in VS Code', async () => {
     const { state, send } = await open(project());
     await send({ type: 'settings.ready' });
