@@ -644,7 +644,11 @@ export function consolidateNestedPalimtex(
   const copies = copiesAmong(outerRoot, innerRoots);
   const hadFolder = fs.existsSync(path.join(outerRoot, 'palimtex'));
   const hadNotes = memoryFiles(outerRoot);
-  initProjectFor(outerRoot, innerRoots);
+  const isCopy = (root: string) => copies.has(toPosix(path.relative(outerRoot, root)));
+  initProjectFor(
+    outerRoot,
+    [...innerRoots].sort((a, b) => Number(isCopy(a)) - Number(isCopy(b))),
+  );
 
   for (const innerRoot of innerRoots) {
     const folder = toPosix(path.relative(outerRoot, innerRoot));

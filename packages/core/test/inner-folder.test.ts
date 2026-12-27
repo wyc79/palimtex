@@ -1863,6 +1863,83 @@ describe('folders as people have them', () => {
     });
   }
 
+  /** Exact copies of the inner folder at these places. */
+  const copiedTo = ({ outer, inner }: Pair, ...folders: string[]) =>
+    folders.map((folder) => {
+      const copy = path.join(outer.root, ...folder.split('/'));
+      fs.cpSync(inner.root, copy, { recursive: true });
+      return copy;
+    });
+  const COPY_OF = (folder: string) =>
+    `it is a copy of ${folder}/, and has nothing that ${folder}/ does not have`;
+
+  it.each([
+    ['Consolidate Now', (root: string) => consolidateNestedPalimtex(root).refused],
+    ['tidying', (root: string) => applyProjectLayout(root, person('mira')).innerFoldersLeft],
+  ] as const)(
+    'KF-D155 v1: exact backup copies beside the paper: %s merges the paper, whose files its comments are on',
+    (_how, merge) => {
+      const pair = twoFolders();
+      const { outer, inner } = pair;
+      fill(outer, ['comment']);
+      fill(inner, ['comment', 'suggestion', 'day']);
+      const names = ['a backup', 'papers/harbour backup', 'copy of harbour', 'archive/harbour'];
+      const copies = copiedTo(pair, ...names);
+      const before = expected(pair);
+      const theirs = copies.map(tree);
+      const plans = planInnerFolders(outer.root);
+      expect(plans.filter(({ copy }) => !copy).map(({ folder }) => folder)).toEqual([INNER]);
+      for (const plan of plans.filter(({ folder }) => folder !== INNER)) {
+        expect(plan).toMatchObject({ staysThere: true, refused: COPY_OF(INNER) });
+      }
+      merge(outer.root);
+      expectAll(before, outer.root);
+      const files = [...readCurrentState(outer.root).comments.values()].map(
+        ({ anchor }) => anchor.current.relPath,
+      );
+      expect(new Set(files)).toEqual(new Set([outer.section, `${INNER}/${inner.section}`]));
+      expect(copies.map(tree)).toEqual(theirs);
+      expect(planInnerFolders(outer.root).every(({ staysThere }) => staysThere)).toBe(true);
+    },
+  );
+
+  it('KF-D155 v2: neither name says copy: the one with the project’s document; else the first', () => {
+    const pair = twoFolders({ samePaper: true });
+    fill(pair.outer, ['comment']);
+    fill(pair.inner, ['comment']);
+    copiedTo(pair, 'another harbour');
+    expect(consolidateNestedPalimtex(pair.outer.root).consolidatedDirs).toEqual([INNER]);
+    const other = twoFolders();
+    fill(other.outer, ['comment']);
+    fill(other.inner, ['comment']);
+    copiedTo(other, 'another harbour', 'harbour');
+    const result = consolidateNestedPalimtex(other.outer.root);
+    expect(result.consolidatedDirs).toEqual(['another harbour']);
+    expect(result.refused).toEqual(
+      ['harbour', INNER].map((folder) => ({ folder, reason: COPY_OF('another harbour') })),
+    );
+  });
+
+  it('KF-D155 v3: a backup that somebody went on in has more, and is the paper as before', () => {
+    const pair = twoFolders();
+    fill(pair.outer, ['comment']);
+    fill(pair.inner, ['comment']);
+    const [copy] = copiedTo(pair, 'a backup');
+    fill({ ...pair.inner, root: copy!, label: 'Copy' }, ['comment']);
+    expect(consolidateNestedPalimtex(pair.outer.root).consolidatedDirs).toEqual(['a backup']);
+  });
+
+  it('KF-D155 v4: a project set up around a paper and its backup has the paper as its document', () => {
+    const root = tempDir();
+    const inner = setUpProject(copyFixture('basic-paper', path.join(root, 'paper')), {
+      ...{ label: 'Inner', doc: 'main.tex', section: 'sections/introduction.tex' },
+    });
+    fill(inner, ['comment']);
+    fs.cpSync(inner.root, path.join(root, 'a backup'), { recursive: true });
+    expect(consolidateNestedPalimtex(root).consolidatedDirs).toEqual(['paper']);
+    expect(listProjectRoots(root).map((each) => each.path)).toEqual(['paper/main.tex']);
+  });
+
   it('a copy of an inner folder does not stop a project from being set up around both', () => {
     const root = tempDir();
     const inner = setUpProject(copyFixture('basic-paper', path.join(root, 'paper')), {

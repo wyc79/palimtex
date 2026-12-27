@@ -4,6 +4,7 @@ import {
   LockError,
   type PalimtexEvent,
   type ProjectedState,
+  asWritten,
   knowsEventType,
   projectState,
   readEvents,
@@ -14,6 +15,7 @@ import { SCHEMA_VERSION } from '../index.js';
 import { isStoredUnderItsNumber } from '../pdf/builds.js';
 import { type PaperNote, readPaperInstructions, readPaperNotes } from '../project/agent-notes.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
+import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import { hasSessionCopy } from '../sessions/index.js';
 import { listDailyTextVersions } from '../snapshots/daily.js';
 import { errorMessage, listed, localDateKey, plural } from '../util/format.js';
@@ -254,24 +256,51 @@ export function refuseCopy(outerEvents: readonly PalimtexEvent[], inner: Inner):
   }
 }
 
+/** A name that says so of a copy: `a backup`, `paper (copy)`, beside those builds leave out. */
+const isCalledCopy = (folder: string): boolean =>
+  isBackupLikeDir(folder) || /(^|[^a-z])(backups?|bak|copy|copies)([^a-z]|$)/i.test(folder);
+
+/** The project's documents, as far as it has any by now. */
+function documentsOf(outerRoot: string): string[] {
+  try {
+    return listProjectRoots(outerRoot).map((root) => root.path);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Which inner folders are copies of another one, by folder: the one with the most entries is the
- * paper, the others are its copies (one that cannot be read is told why when its turn comes).
+ * paper, the others are its copies (one that cannot be read is told why when its turn comes). Of
+ * several with as many, one that is not called a copy or a backup, then one that a document of the
+ * project is in, then the first by its path.
  */
 export function copiesAmong(outerRoot: string, innerRoots: readonly string[]): Map<string, CopyOf> {
   const copies = new Map<string, CopyOf>();
   if (innerRoots.length < 2) return copies;
+  const documents = documentsOf(outerRoot);
   const papers = innerRoots
     .map((root) => {
       let events: PalimtexEvent[] = [];
       try {
-        events = readEvents(root).events;
+        events = asWritten(readEvents(root, { isForAll: true }));
       } catch {
         // Said when it is read to be merged.
       }
-      return { folder: toPosix(path.relative(outerRoot, root)), events };
+      const folder = toPosix(path.relative(outerRoot, root));
+      return {
+        ...{ folder, events, count: ofPaper(events).length },
+        isCalledCopy: isCalledCopy(folder),
+        hasDocument: documents.some((document) => document.startsWith(`${folder}/`)),
+      };
     })
-    .sort((a, b) => ofPaper(b.events).length - ofPaper(a.events).length);
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        Number(a.isCalledCopy) - Number(b.isCalledCopy) ||
+        Number(b.hasDocument) - Number(a.hasDocument) ||
+        (a.folder < b.folder ? -1 : 1),
+    );
   const found: Array<{ folder: string; hashes: Set<string> }> = [];
   for (const { folder, events } of papers) {
     const hashes = new Set(ofPaper(events).map((event) => event.hash));
