@@ -2,7 +2,8 @@
 import fc from 'fast-check';
 import type { Node as PMNode } from 'prosemirror-model';
 import { describe, expect, it } from 'vitest';
-import { applyOps } from '@palimtex/core/browser';
+import type { Revision } from '@palimtex/core';
+import { applyOps, isChangingRevision } from '@palimtex/core/browser';
 import { palimtexSchema, projectLatexToDoc, serializeBlockNode } from '@palimtex/webview-doc';
 import { Suggesting } from './support/suggesting.js';
 
@@ -15,6 +16,33 @@ function openBraces(latex: string): number {
     if (open < 0) return -1;
   }
   return open;
+}
+
+/**
+ * Halves of pairs whose other half is not there: a brace, an environment's `\\begin` or `\\end`, and
+ * in each paragraph a `$` or a format's brace, which LaTeX does not take over its end.
+ */
+function halves(latex: string): string[] {
+  const found: string[] = [];
+  const open: string[] = [];
+  const token = /\\[\\{}$%]|\\(?:begin|end)\{\w+\}|\\(?:textbf|emph|underline)\{|[{}$]|\n\n/g;
+  for (const [sign] of latex.matchAll(token)) {
+    if (/^\\[\\{}$%]/.test(sign)) continue;
+    const last = open.at(-1) ?? '';
+    if (sign === '\n\n') {
+      while (/^(?:\$|\\(?!begin))/.test(open.at(-1) ?? '')) found.push(open.pop()!);
+    } else if (sign === '$') {
+      if (last === '$') open.pop();
+      else open.push(sign);
+    } else if (sign.startsWith('\\end')) {
+      if (last === sign.replace('end', 'begin')) open.pop();
+      else found.push(sign);
+    } else if (sign === '}') {
+      if (last.endsWith('{')) open.pop();
+      else found.push(sign);
+    } else open.push(sign);
+  }
+  return [...found, ...open];
 }
 
 /** What a document says, formats told in the order of the schema's marks, without empty lines. */
@@ -294,6 +322,386 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     );
   });
 
+  it('KF-D144 original: Enter over some words, a format there changed by another, then typing at the start', () => {
+    const view = new Suggesting(FORMATTED)
+      .selectFrom('at noon', 8)
+      .enter()
+      .others(['at noon', 'at dusk']);
+    // The break ends the format, and it begins again in the next paragraph.
+    expect(view.paragraphs.slice(0, 2)).toEqual([
+      'The slow kettle boiled over at',
+      ' dusk, sang very loudly.',
+    ]);
+    view.before('The slow').type('x y').before('x y').type('x y');
+    expect(view.stored().open()).toEqual([' > x yx y', ' > }\n\n\\emph{']);
+    for (const op of view.pending()) expect(halves(applyOps(view.source, [op]))).toEqual([]);
+    check(view);
+    // ⌘Z takes back the break too, as it is now.
+    expect(view.undo().undo().undo().stored().open()).toEqual([]);
+  });
+
+  it.each<[string, string, string]>([
+    ['bold', '\\textbf{boiled over}', ' > }\n\n\\textbf{'],
+    ['two formats', '\\emph{\\textbf{boiled over}}', ' > }}\n\n\\emph{\\textbf{'],
+    ['a group', '{\\small boiled over}', ' > \n\n'],
+    ['a formula', '$boiled over$', ' >  '],
+  ])(
+    'KF-D144 v1: Enter in words another then puts in %s is stored so that LaTeX builds',
+    (_name, by, stored) => {
+      const view = new Suggesting('It boiled over at noon.\n').after('boiled').enter();
+      view.others(['boiled over', by]);
+      expect(view.stored().open()).toEqual([stored]);
+      expect(halves(applyOps(view.source, view.pending()))).toEqual([]);
+    },
+  );
+
+  it.each<[string, string[]]>([
+    ['a formula', ['$', 'x', '$']],
+    ['a brace', ['{', 'so', '}']],
+    ['a format', ['\\emph{', 'so', '}']],
+    ['an environment', ['\\begin{center}', 'so', '\\end{center}']],
+  ])('KF-D144 v2: %s typed letter by letter is stored once it is whole', (_name, parts) => {
+    const view = new Suggesting('It boiled over.\n').after('over').type(' so');
+    expect(view.stored().open()).toEqual([' >  so']);
+    let typed = ' so';
+    parts.forEach((part, i) => {
+      view.after(typed).type(part);
+      typed += part;
+      const isWhole = i === parts.length - 1;
+      // Until then it is on the page, and what was stored before it stays stored.
+      expect(view.stored().open()).toEqual([` > ${isWhole ? typed : ' so'}`]);
+      expect(view.shown.isHeld).toBe(!isWhole);
+      expect(view.paragraphs[0]).toBe(`It boiled over${typed}.`);
+      // Drawn anew: what is half is there as it was typed.
+      view.arrives(['It', 'Water']);
+      if (!isWhole) expect(view.paragraphs[0]).toBe(`Water boiled over${typed}.`);
+      view.decide('Water', 'rejected');
+    });
+    expect(view.settled).toEqual([]);
+    parts.forEach(() => view.undo());
+    expect(view.stored().open()).toEqual([' >  so']);
+    expect(view.shown.isHeld).toBe(false);
+  });
+
+  it('KF-D144 v2: nor are the names of two environments, both cut short, a pair', () => {
+    const view = new Suggesting('It boiled over.\n').after('over').type('\\begin{ce\\end{cen');
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+  });
+
+  it('KF-D144 v3: a sign alone stays on the page through a pull, and goes with ⌘Z', () => {
+    const view = new Suggesting('It cost five.\n\nThe timer was red.\n')
+      .after('cost')
+      .type(' {5 or');
+    expect(view.stored().open()).toEqual([]);
+    view.others(['red', 'blue']);
+    expect(view.paragraphs).toEqual(['It cost {5 or five.', 'The timer was blue.']);
+    expect(view.stored().open()).toEqual([]);
+    // What else is typed is stored beside it.
+    view.after('timer').type(' there');
+    expect(view.stored().open()).toEqual([' >  there']);
+    expect(view.shown.isHeld).toBe(true);
+    expect(view.undo().undo().undo().undo().stored().shown.isHeld).toBe(false);
+    expect(view.settled.filter((how) => how.startsWith('rejected'))).toEqual([]);
+  });
+
+  const PLAIN = 'It boiled over.\n\nThe timer was red.\n';
+  /** Whether the text can be typed on as it is shown, and what is shown is what is stored. */
+  const isDollar = (view: Suggesting) => {
+    const signs: string[] = [];
+    view.state.doc.descendants((node) => {
+      if (node.type.name === 'escape_char') signs.push(String(node.attrs.raw));
+    });
+    return signs;
+  };
+
+  it('KF-D144 v11: a $ typed alone is a dollar sign once the paragraph is left, and one with a second a formula', () => {
+    const view = new Suggesting(PLAIN).after('over.').type(' It cost $5 per unit.');
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.halfAlone).toEqual({
+      ...{ half: '$', other: '$', isEnd: false },
+      words: '5 per unit.',
+    });
+    view.after('timer');
+    expect(isDollar(view)).toEqual(['\\$']);
+    expect(view.stored().open()).toEqual([' >  It cost \\$5 per unit.']);
+    expect(view.shown.isHeld).toBe(false);
+    // ⌘Z takes back what was typed, not only the backslash.
+    expect(view.undo().stored().open()).toEqual([]);
+    expect(view.text).toBe('It boiled over.The timer was red.');
+    // A formula begun and ended in the paragraph.
+    view.after('timer').type(' of $x').stored().type('$ seconds').after('It');
+    expect(view.stored().open()).toEqual([' >  of $x$ seconds']);
+  });
+
+  it.each<[string, (view: Suggesting) => Suggesting, string]>([
+    ['with Enter', (v) => v.enter().type('More.'), ' >  At \\$5.\n\nMore.'],
+    ['when the view loses the keys', (v) => v.blur(), ' >  At \\$5.'],
+    [
+      'pasted, then left',
+      (v) => v.paste('', 'Or $6 each.', 'So.'),
+      ' >  At \\$5.\n\nOr \\$6 each.\n\nSo.',
+    ],
+    ['and typed in again', (v) => v.blur().type(' Not $6.').blur(), ' >  At \\$5. Not \\$6.'],
+    ['beside a formula', (v) => v.type(' Or $x$.').blur(), ' >  At \\$5. Or $x$.'],
+  ])('KF-D144 v11: left %s', (_name, act, stored) => {
+    const view = act(new Suggesting(PLAIN).after('over.').type(' At $5.'));
+    expect(view.stored().open()).toEqual([stored]);
+    expect(view.shown.isHeld).toBe(false);
+  });
+
+  it('KF-D144 v11: each ⌘Z takes back what was done, also after Enter, and all signs of a paste at once', () => {
+    const view = new Suggesting(PLAIN).after('over.').type(' At $5.').enter().type('More.');
+    expect(view.undo().paragraphs.slice(0, 2)).toEqual(['It boiled over. At 5.', '']);
+    expect(view.undo().paragraphs.slice(0, 2)).toEqual([
+      'It boiled over. At 5.',
+      'The timer was red.',
+    ]);
+    expect(view.undo().stored().open()).toEqual([]);
+    view.after('over.').paste(' At $5.', 'Or $6.', 'So $7.').blur();
+    expect(view.stored().open()).toEqual([' >  At \\$5.\n\nOr \\$6.\n\nSo \\$7.']);
+    expect(view.undo().stored().open()).toEqual([]);
+  });
+
+  it('KF-D144 v11: one key takes the dollar sign out, as any letter', () => {
+    const view = new Suggesting(PLAIN).after('over.').type(' At $').blur().backspace();
+    expect(view.stored().open()).toEqual([' >  At ']);
+  });
+
+  it('KF-D144 v11: a $ of the paper, or in what an agent suggests, is left as it is', () => {
+    const view = new Suggesting('It costs $5.\n\nThe timer was red.\n').arrives(['red', 'at $6']);
+    view.after('costs').type(' now').after('timer').type(' here').blur();
+    expect(isDollar(view)).toEqual([]);
+    expect(view.stored().open()).toEqual(['red > at $6', ' >  now', ' >  here']);
+  });
+
+  const typedAround = (view = new Suggesting(PLAIN)) =>
+    view.after('over.').enter().type('One.').enter().type('Cups {hot.').enter().type('Two.');
+
+  it('KF-D144 v12: only the paragraph with half of a pair waits: those before and after it are stored', () => {
+    const view = typedAround().stored();
+    const page = ['It boiled over.', 'One.', 'Cups {hot.', 'Two.', 'The timer was red.'];
+    expect(view.open()).toEqual([' > \n\nOne.\n\nTwo.']);
+    expect([view.paragraphs, view.shown.isHeld]).toEqual([page, true]);
+    expect(view.shown.halfAlone).toEqual({ half: '{', other: '}', isEnd: false, words: 'hot.' });
+    // Nothing new to store, nothing is.
+    const { length } = view.revisions;
+    expect(view.stored().stored().revisions).toHaveLength(length);
+    // Typed on around it.
+    view.after('Two.').type(' More.').enter().type('Three.').stored();
+    expect(view.open()).toEqual([' > \n\nOne.\n\nTwo. More.\n\nThree.']);
+    // The other half: it is stored where it stands.
+    view.after('hot').type('}').stored();
+    expect(view.open()).toEqual([' > \n\nOne.\n\nCups {hot}.\n\nTwo. More.\n\nThree.']);
+    expect(view.shown.isHeld).toBe(false);
+    for (let i = 0; i < 12; i++) view.undo();
+    expect(view.stored().open()).toEqual([]);
+    expect(view.settled.filter((how) => how.startsWith('rejected'))).toEqual([]);
+  });
+
+  it.each<[string, (view: Suggesting) => Suggesting, string[]]>([
+    [
+      'the first of them',
+      (v) => v.after('over.').type(' So {hot').enter().type('Two.'),
+      [' > \n\nTwo.'],
+    ],
+    [
+      'the last, in front of words that were there',
+      (v) => v.before('timer').type('one').enter().type('so {hot '),
+      [' > one\n\n'],
+    ],
+    [
+      'the first item of a list',
+      (v) => v.after('red.').enter().list().type('a {b').enter().type('c').enter().type('d'),
+      [' > \n\n\\begin{itemize}\n  \\item c\n  \\item d\n\\end{itemize}'],
+    ],
+    ['words typed over others', (v) => v.select('timer').type('cl}ock').enter().type('Two.'), []],
+    [
+      'the beginning of an environment, until its end is typed',
+      (v) => v.after('over.').enter().type('\\begin{quote}').enter().type('So.'),
+      [' > \n\nSo.'],
+    ],
+  ])('KF-D144 v12: only %s waits', (_name, act, stored) => {
+    const view = act(new Suggesting(PLAIN));
+    const page = view.paragraphs;
+    if (stored.length > 0) expect(view.stored().open()).toEqual(stored);
+    expect(view.stored().paragraphs).toEqual(page);
+    expect(view.shown.isHeld).toBe(true);
+    for (const op of view.pending()) expect(halves(applyOps(view.source, [op]))).toEqual([]);
+    for (let i = 0; i < 12; i++) view.undo();
+    expect([view.stored().open(), view.paragraphs]).toEqual([
+      [],
+      ['It boiled over.', 'The timer was red.'],
+    ]);
+  });
+
+  it('KF-D144 v12: LaTeX typed over several paragraphs is stored whole once its end is there', () => {
+    const view = new Suggesting(PLAIN).after('over.').enter().type('\\begin{quote}').enter();
+    view.type('So.').stored().enter().type('\\end{quote}').stored();
+    expect(view.open()).toEqual([' > \n\n\\begin{quote}\n\nSo.\n\n\\end{quote}']);
+  });
+
+  const waiting = ['It boiled over.', 'One.', 'Cups {hot.', 'Two.', 'The timer was red.'];
+  const whole = ' > \n\nOne.\n\nCups {hot}.\n\nTwo.';
+
+  it('KF-D144 v13: what waits is there again once the paper is opened again, also when others changed it', () => {
+    for (const meanwhile of [
+      () => {},
+      (v: Suggesting) => v.changed(['It boiled', 'The water boiled']),
+      (v: Suggesting) => v.changed(['The timer was red.', 'The clock was red.']),
+    ]) {
+      const view = typedAround().stored();
+      view.away(() => void meanwhile(view));
+      expect(view.paragraphs.slice(1, 4)).toEqual(waiting.slice(1, 4));
+      expect(view.paragraphs).toHaveLength(5);
+      expect(view.stored().open()).toEqual([' > \n\nOne.\n\nTwo.']);
+      expect(view.shown.isHeld).toBe(true);
+      view.after('hot').type('}').stored();
+      expect([view.open(), view.shown.isHeld]).toEqual([[whole], false]);
+      expect(view.settled).toEqual([]);
+    }
+  });
+
+  it('KF-D144 v13: also in words that were stored, or that an agent put in', () => {
+    const mine = new Suggesting(PLAIN).after('over').type(' so').stored().type(' {hot').stored();
+    expect(mine.away().paragraphs[0]).toBe('It boiled over so {hot.');
+    expect(mine.stored().open()).toEqual([' >  so']);
+    expect(mine.after('hot').type('}').stored().open()).toEqual([' >  so {hot}']);
+    const agents = new Suggesting(PLAIN).arrives(['red', 'dark blue']);
+    agents.after('dark').type(' {hot').stored();
+    expect(agents.away().paragraphs[1]).toBe('The timer was dark {hot blue.');
+    agents.after('hot').type('}').stored();
+    expect(agents.open()).toEqual(['red > dark {hot} blue']);
+    expect(agents.settled).toEqual([]);
+  });
+
+  it('KF-D144 v13: of two changes stored together, one typed in while the host answers, the other stays', () => {
+    const view = new Suggesting(PLAIN).before('It').type('{').after('over').type('}').stored();
+    expect(view.revisions).toHaveLength(1);
+    view
+      .after('timer')
+      .type('s')
+      .stored(() => void view.after('{').type('so '));
+    expect(view.paragraphs[0]).toBe('{so It boiled over}.');
+    view.arrives(['red', 'blue']).stored();
+    expect(view.paragraphs[0]).toBe('{so It boiled over}.');
+    expect(view.open()).toContain(' > }');
+  });
+
+  const decisions: [string, (view: Suggesting) => Suggesting, string[], string[]][] = [
+    ['accepted', (v) => v.decide('\n\nOne.\n\nTwo.', 'accepted'), waiting, [' > \n\nCups {hot}.']],
+    [
+      'rejected',
+      (v) => v.decide('\n\nOne.\n\nTwo.', 'rejected'),
+      ['It boiled over.', 'Cups {hot.', 'The timer was red.'],
+      [' > \n\nCups {hot}.'],
+    ],
+    ['given a note', (v) => v.noted('\n\nOne.\n\nTwo.'), waiting, [whole]],
+  ];
+  it.each(decisions.flatMap((one) => [false, true].map((isAway) => [...one, isAway] as const)))(
+    'KF-D144 v14: what was stored around it is %s: what waits stays (%#)',
+    (_name, decide, page, stored, isAway) => {
+      const view = typedAround().stored();
+      if (isAway) view.away(() => void decide(view));
+      else decide(view);
+      expect(view.paragraphs).toEqual(page);
+      expect(view.stored().paragraphs).toEqual(page);
+      expect(view.shown.isHeld).toBe(true);
+      view.after('hot').type('}').stored();
+      const open = view.pending().map((op) => op.replacement.trim());
+      expect(open).toEqual(stored.map((one) => one.replace(' > ', '').trim()));
+      expect(view.paragraphs).toEqual(page.map((words) => words.replace('hot', 'hot}')));
+    },
+  );
+
+  it('KF-D144 v13: nothing typed is lost, nor there twice, whatever waits and is decided meanwhile (property)', () => {
+    const paper = 'It boiled over.\n\nThe timer was red.\n\nNobody saw it.\n';
+    const signs = ['$', '{', '}', '\\begin{center}', '\\end{center}'];
+    const pulls: [string, string][] = [
+      ['boiled', 'ran'],
+      ['timer', 'big clock'],
+      ['Nobody', 'No one'],
+    ];
+    const acts = fc.record({
+      act: fc.constantFrom(
+        ...['letter', 'letter', 'sign', 'enter', 'blur', 'store', 'store', 'away'],
+        ...['accept', 'reject', 'pull'],
+      ),
+      at: fc.nat(),
+    });
+    /** All of the page, also what is LaTeX there or drawn over it, but for what is struck. */
+    const page = (view: Suggesting) => {
+      const all: string[] = [];
+      view.state.doc.descendants(({ text, attrs, marks }) => {
+        if (marks.some(({ type }) => type.name === 'pending_delete')) return;
+        all.push(text ?? String(attrs.raw ?? attrs.rawLatex ?? ''));
+      });
+      const over = [...view.over.matchAll(/\{\+(.*?)\+\}/gs)].map(([, words]) => words);
+      return [...all, ' / ', ...over].join('');
+    };
+    fc.assert(
+      fc.property(fc.array(acts, { minLength: 3, maxLength: 12 }), (steps) => {
+        const view = new Suggesting(paper);
+        // One letter each: typing beside it, or Enter, cannot cut it.
+        const typed: string[] = [];
+        const rejected: string[] = [];
+        for (const { act, at } of steps) {
+          // One in conflict is not accepted.
+          const open = view.revisions.filter(({ status }) => status === 'pending');
+          const words = open[at % Math.max(1, open.length)]?.sourceOps[0]!.replacement;
+          if (act === 'letter') {
+            typed.push(String.fromCharCode(0x3b1 + typed.length));
+            view.anywhere(at, 0).type(typed.at(-1)!);
+          } else if (act === 'sign') view.anywhere(at, 0).type(signs[at % signs.length]!);
+          else if (act === 'enter') view.anywhere(at, 0).enter();
+          else if (act === 'blur') view.blur();
+          else if (act === 'store') view.stored();
+          else if (act === 'away') view.stored().away();
+          else if (act === 'pull') {
+            const [was, by] = pulls[at % pulls.length]!;
+            if (view.saved.includes(was)) view.others([was, by]);
+          } else if (words) {
+            const isIt = (rev: Revision) =>
+              isChangingRevision(rev) && rev.sourceOps[0]!.replacement === words;
+            const [rev, ...same] = view.stored().revisions.filter(isIt);
+            if (rev?.status !== 'pending' || same.length > 0) continue;
+            view.decide(words, act === 'accept' ? 'accepted' : 'rejected');
+            if (act === 'reject')
+              rejected.push(...rev.sourceOps.flatMap((op) => [...op.replacement]));
+          }
+        }
+        view.stored().away().stored();
+        for (const letter of typed) {
+          const count = page(view).split(letter).length - 1;
+          const isRejected = rejected.includes(letter);
+          expect([letter, count, page(view)]).toEqual([letter, isRejected ? 0 : 1, page(view)]);
+        }
+      }),
+      { numRuns: 400 },
+    );
+  });
+
+  it('KF-D144 v4: two halves over each other are no pair: both wait', () => {
+    const view = new Suggesting('One \\textbf{cup} here.\n\nThe timer was red.\n');
+    view.across('One', 'cup').type('}').others(['red', 'blue']);
+    view.before('p').type('{');
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+  });
+
+  it('KF-D144 v4: one end of a format over paragraphs is struck only with the other', () => {
+    const paper = 'One line.\n\n{\\small\n\nTwo lines.\n\n}\n\nThe last.\n';
+    const view = new Suggesting(paper).choose('{\\small').cut();
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+    view.choose('}').cut();
+    expect(view.stored().shown.isHeld).toBe(false);
+    const [together, ...others] = view.revisions.filter((rev) => rev.status === 'pending');
+    expect(others).toEqual([]);
+    expect(together!.sourceOps).toHaveLength(2);
+    expect(halves(applyOps(view.source, together!.sourceOps))).toEqual([]);
+  });
+
   it('stores no half of a format either when others change words and formats meanwhile (property)', () => {
     const pulls: [string, string][] = [
       ['was', 'gets'],
@@ -343,6 +751,82 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
               sourceOps,
               0,
             ]);
+      }),
+      { numRuns: 400 },
+    );
+  });
+
+  it('KF-D144 stores no half of a pair, whatever is typed and struck and others change (property)', () => {
+    const paper = [
+      'The \\textbf{slow} kettle cost $x + 1$ pounds \\emph{at noon}.',
+      '',
+      '{\\small',
+      '',
+      'Two \\underline{lines \\emph{here}} at once.',
+      '',
+      '}',
+      '',
+      '\\begin{itemize}\n  \\item One \\textbf{cup}\n  \\item Two $y$ cups\n\\end{itemize}',
+      '',
+    ].join('\n');
+    const pulls: [string, string][] = [
+      ['kettle', '\\emph{kettle}'],
+      ['$x + 1$', 'five'],
+      ['at noon', 'at dusk'],
+      ['\\underline{lines', 'lines \\underline{all'],
+      ['lines \\emph{here}', 'words'],
+      ['pounds', '$p$ or $q$'],
+      ['\\textbf{cup}', 'cup'],
+      ['{\\small\n\n', ''],
+    ];
+    const acts = fc.record({
+      act: fc.constantFrom(
+        'type',
+        'sign',
+        'cut',
+        'bold',
+        'plain',
+        'enter',
+        'undo',
+        'store',
+        'pull',
+      ),
+      at: fc.nat(),
+      to: fc.nat(12),
+    });
+    const signs = ['$', '{', '}', '\\emph{', '\\begin{center}', '\\end{center}'];
+    fc.assert(
+      fc.property(fc.array(acts, { minLength: 2, maxLength: 7 }), (steps) => {
+        const view = new Suggesting(paper);
+        const isWhole = () => {
+          const lacks = halves(view.source);
+          for (const { status, sourceOps } of view.revisions) {
+            if (status !== 'pending') continue;
+            const left = halves(applyOps(view.source, sourceOps));
+            for (const half of lacks) if (left.includes(half)) left.splice(left.indexOf(half), 1);
+            expect([sourceOps, left]).toEqual([sourceOps, []]);
+          }
+        };
+        for (const { act, at, to } of steps) {
+          const [words, by] = pulls[at % pulls.length]!;
+          if (act === 'undo') view.undo();
+          else if (act === 'store') {
+            view.stored();
+            isWhole();
+          } else if (act === 'pull') {
+            if (view.saved.includes(words)) view.others([words, by]);
+          } else {
+            view.anywhere(at, act === 'plain' ? 0 : to);
+            if (act === 'type') view.type('x y');
+            else if (act === 'sign') view.type(signs[at % signs.length]!);
+            else if (act === 'cut') view.cut();
+            else if (act === 'bold') view.bold();
+            else if (act === 'enter') view.enter();
+            else view.plain().type('q');
+          }
+        }
+        view.stored();
+        isWhole();
       }),
       { numRuns: 400 },
     );

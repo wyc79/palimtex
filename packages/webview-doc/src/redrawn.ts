@@ -10,7 +10,10 @@ import {
   type Block,
   type TextChange,
   applyOps,
+  applyTextChanges,
+  changesAfter,
   joinInsertions,
+  loneDollar,
   partition,
   placeAfter,
   textChanges,
@@ -96,6 +99,38 @@ export function changesMade(
     ({ removed, inserted }) => !removed && /\S[ \t]*[\r\n]+$/.test(inserted),
   );
   return (isAtEnd && isLines) || isParagraph ? textChanges(before, after) : change;
+}
+
+const PARAGRAPH_ENDS = /\n[ \t]*\r?\n/;
+
+/**
+ * Whether the paragraph at `at` of the text `now` had a `$` too many already in `before`, the text
+ * without what was typed here: that is the paper's own, and no dollar sign of the person's.
+ */
+export function hadLoneDollar(before: string, now: string, at: number): boolean {
+  const from = at - now.slice(0, at).split(PARAGRAPH_ENDS).at(-1)!.length;
+  const to = at + now.slice(at).split(PARAGRAPH_ENDS)[0]!.length;
+  // Where it is in `before`, with the words there that others were typed over.
+  let [start, end, grown] = [from, to, 0];
+  for (const change of textChanges(before, now)) {
+    const [first, more] = [change.from + grown, change.inserted.length - change.removed.length];
+    grown += more;
+    if (first > to) break;
+    end -= more;
+    if (first + change.inserted.length < from) start -= more;
+    else {
+      start = Math.min(start, change.from);
+      end = Math.max(end, change.from + change.removed.length);
+    }
+  }
+  const paragraphs = before.slice(start, end).split(PARAGRAPH_ENDS);
+  return paragraphs.some((words) => loneDollar(words) !== undefined);
+}
+
+/** `before`, the text `now` without what was typed here, once others made `theirs` in `now`. */
+export function othersText(before: string, now: string, theirs: readonly TextChange[]): string {
+  const back = textChanges(now, before).flatMap((change) => changesAfter([change], theirs) ?? []);
+  return applyTextChanges(applyTextChanges(now, theirs), back);
 }
 
 /** A block of the page, and where the cursor is, counted from the block's start, when in it. */

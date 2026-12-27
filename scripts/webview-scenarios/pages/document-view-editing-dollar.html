@@ -1,0 +1,186 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        box,
+        clickBlock,
+        clipboard,
+        enter,
+        isFile,
+        isShown,
+        open,
+        others,
+        pause,
+        popover,
+        press,
+        saveComment,
+        select,
+        type,
+        visible,
+        write,
+      } from './editing-host.js';
+
+      // A `$` alone typed among words in Editing is a dollar sign, `\\$` in the file, once its
+      // paragraph is left, as in Suggesting (KF D144). Real keys and clicks. Invented content only.
+      await wait(300);
+      const shows = (words, when) =>
+        check(
+          blocks().some((block) => block.includes(words)),
+          `${when}: the page has ${visible(blocks())}`,
+        );
+
+      // One of each place words are typed in, and a last paragraph to click in.
+      const PAPER = [
+        '\\section{Boiling}',
+        '',
+        'It sang.',
+        '',
+        '\\begin{itemize}',
+        '  \\item Cups',
+        '\\end{itemize}',
+        '',
+        '\\begin{figure}',
+        '\\includegraphics{kettle}',
+        '\\caption{A kettle.}',
+        '\\end{figure}',
+        '',
+        'It cooled.',
+        '',
+      ].join('\n');
+      const clickLast = () => clickBlock(blocks().length - 1);
+
+      both(
+        'KF-D144 v18: “It costs $5 per unit.” typed, then a click elsewhere: the $ is a dollar sign, and ⌘Z takes it back with the words',
+        async () => {
+          for (const words of ['It sang.', 'Boiling', 'Cups', 'A kettle.']) {
+            await open(PAPER);
+            await select(words, { after: true });
+            const file = (more) => PAPER.replace(words, words + more);
+            await type(' It costs $5 per unit.', 5);
+            await isFile(file(' It costs $5 per unit.'), `after “${words}”, the cursor there`);
+            await clickLast();
+            await isFile(file(' It costs \\$5 per unit.'), `after “${words}”, a click elsewhere`);
+            shows(`${words} It costs $5 per unit.`, 'then');
+            await press('z');
+            await isFile(PAPER, '⌘Z');
+            await press('y');
+            await isFile(file(' It costs \\$5 per unit.'), '⌘Y');
+          }
+        },
+      );
+
+      both(
+        'KF-D144 v18: with Enter after it: each ⌘Z takes back what was done, one by one',
+        async () => {
+          await open();
+          const file = (more) => START.replace('noon.', `noon.${more}`);
+          await select('noon.', { after: true });
+          await type(' At $5.', 5);
+          await pause(520);
+          await enter(520);
+          await isFile(file(' At \\$5.\n\n'), 'Enter');
+          await type('More.', 5);
+          await isFile(file(' At \\$5.\n\nMore.'), 'typed on');
+          await press('z');
+          await isFile(file(' At \\$5.\n\n'), '⌘Z');
+
+          await press('z');
+          await isFile(file(' At \\$5.'), 'the second ⌘Z');
+          await press('z');
+          await isFile(START, 'the third ⌘Z');
+        },
+      );
+
+      both(
+        'KF-D144 v19: a formula stays one, also beside a dollar sign, and a $ of the paper is left alone',
+        async () => {
+          await open(PAPER);
+          await select('It sang.', { after: true });
+          await type(' So $x$ is long.');
+          await clickLast();
+          await isFile(PAPER.replace('sang.', 'sang. So $x$ is long.'), 'a formula');
+          const formula = PAPER.replace('It sang.', 'It cost, or $x$.');
+          await open(formula);
+          await select('It cost', { after: true });
+          await type(' $5', 5);
+          await clickLast();
+          await isFile(formula.replace('cost', 'cost \\$5'), 'before a formula');
+          const alone = PAPER.replace('It sang.', 'It cost $5.');
+          await open(alone);
+          await select('It cost', { after: true });
+          await type(' me', 5);
+          await clickLast();
+          await isFile(alone.replace('cost', 'cost me'), 'one of the paper');
+          // Another program puts one in while words are typed beside it.
+          await others((text) => text.replace('It cooled.', 'It cooled for $6.'));
+          await select('cooled', { after: true });
+          await type(' down', 5);
+          await select('It cost', { after: true });
+          const both = alone.replace('cost', 'cost me').replace('cooled', 'cooled down for $6');
+          await isFile(both, 'one another program put in');
+        },
+      );
+
+      both(
+        'KF-D144 v20: pasted, and left when the text loses the keys: each a dollar sign, and one ⌘Z takes all back',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          clipboard('paste', ' At $5.\n\nOr $6.\n\nSo $x$ at $7.');
+          const file = (...signs) =>
+            START.replace(
+              'noon.',
+              `noon. At ${signs[0]}5.\n\nOr ${signs[1]}6.\n\nSo $x$ at ${signs[2]}7.`,
+            );
+          await isFile(file('\\$', '\\$', '$'), 'pasted');
+          [...document.querySelectorAll('button')].find((one) => one.offsetParent).focus();
+          await isFile(file('\\$', '\\$', '\\$'), 'the keys elsewhere');
+          await select('noon', { after: true });
+          await press('z');
+          await isFile(START, '⌘Z');
+        },
+      );
+
+      both(
+        'KF-D144 v21: a comment on a word after a $ typed just before is on that word',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          await type(' At $5 per unit.', 5);
+          await select('per unit');
+          check(isShown(popover()), 'no box');
+          box().focus();
+          await pause();
+          write('Which unit?');
+          const { words, text } = await saveComment();
+          check(words === 'per unit', `it is on ${visible(words)}`);
+          check(text.includes('At \\$5 per unit.'), `in ${visible(text)}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

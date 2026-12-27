@@ -29,7 +29,7 @@ import {
   type Transaction,
 } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
-import { type SourceOp, applyOps } from '@palimtex/core/browser';
+import { type SourceOp, applyOps, loneDollar } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
@@ -48,9 +48,9 @@ const ATOMIC_INLINE_NAMES = new Set([
   'escape_char',
 ]);
 
-/** A percent sign among words: one character to a reader, taken out by one key as any other. */
-const isPercentSign = (node: PMNode | null): boolean =>
-  node?.type.name === 'escape_char' && node.attrs.raw === '\\%';
+/** A percent or dollar sign among words: one character to a reader, one key takes it out. */
+const isSign = (node: PMNode | null): boolean =>
+  node?.type.name === 'escape_char' && ['\\%', '\\$'].includes(String(node.attrs.raw));
 
 const PROTECTED_BLOCK_NAMES = new Set(['raw_latex_block', 'figure_block', 'caption_block']);
 
@@ -94,7 +94,7 @@ export const safeBackspace: Command = (state, dispatch) => {
   }
 
   const nodeBefore = $cursor.nodeBefore;
-  if (isPercentSign(nodeBefore)) {
+  if (isSign(nodeBefore)) {
     dispatch?.(state.tr.delete($cursor.pos - 1, $cursor.pos).scrollIntoView());
     return true;
   }
@@ -132,7 +132,7 @@ export const safeDelete: Command = (state, dispatch) => {
   }
 
   const nodeAfter = $cursor.nodeAfter;
-  if (isPercentSign(nodeAfter)) {
+  if (isSign(nodeAfter)) {
     dispatch?.(state.tr.delete($cursor.pos, $cursor.pos + 1).scrollIntoView());
     return true;
   }
@@ -490,6 +490,37 @@ export function percentSigns(
   for (const { from, to, node } of [...signs.values()].sort((a, b) => b.from - a.from))
     tr.replaceWith(from, to, sign.mark(node.marks));
   return tr;
+}
+
+/**
+ * The first `$` typed or pasted with no other in its paragraph, written as the sign a reader sees,
+ * `\\$` in the file, as a `%` is: once the person has left the paragraph, or the text (`hasLeft`);
+ * while they are in it, it can begin a formula (KF D144). `isTyped`: whether the `$` at a place was
+ * put in here; one of the paper, or that another program suggests, is left as it is.
+ */
+export function dollarSign(
+  { doc, selection, tr }: EditorState,
+  hasLeft: boolean,
+  isTyped: (at: number, node: PMNode) => boolean,
+): Transaction | undefined {
+  const sign = palimtexSchema.nodes.escape_char.create({ raw: '\\$' });
+  doc.descendants((node, pos) => {
+    if (tr.docChanged) return false;
+    if (!node.isTextblock) return true;
+    const [start, end] = [pos + 1, pos + 1 + node.content.size];
+    if (!hasLeft && start <= selection.head && selection.head <= end) return false;
+    let words = '';
+    node.forEach((child) => {
+      const isStruck = child.marks.some(({ type }) => type.name === 'pending_delete');
+      words += child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
+    });
+    const alone = loneDollar(words);
+    const at = start + (alone ?? 0);
+    const there = alone === undefined ? null : doc.nodeAt(at);
+    if (there && isTyped(at, there)) tr.replaceWith(at, at + 1, sign.mark(there.marks));
+    return false;
+  });
+  return tr.docChanged ? tr : undefined;
 }
 
 /** A `%` typed or pasted among words is the sign (`percentSigns`). */

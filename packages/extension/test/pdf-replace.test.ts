@@ -194,6 +194,14 @@ afterEach(() => {
 });
 
 describe('PDF View Replace on the displayed build', () => {
+  it('writes a $ alone as a dollar sign (KF-D144 v10)', async () => {
+    const { root, build } = makeProject('main.tex');
+    const { resolve, replace } = await openPanel(root, build);
+    await replace(await resolve('invented phrase about shells'), 'phrase', '$5 phrase');
+    expect(vscodeState.errors).toEqual([]);
+    expect(revisions(root)[0]!.sourceOps[0]!.replacement).toBe('\\$5 phrase');
+  });
+
   it('suggests replacing a word inside the resolved selection', async () => {
     const { root, build } = makeProject('main.tex');
     const { resolve, replace } = await openPanel(root, build);

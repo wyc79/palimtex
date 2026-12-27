@@ -198,6 +198,33 @@ describe('EditHistory (KF D133)', () => {
     expect(paper.text).toBe('');
   });
 
+  it('takes a change made for the person back with the words they typed it in (KF D144)', () => {
+    const paper = new Paper('It sang. So.');
+    paper.change('It sang. It cost $5. So.');
+    paper.change('It sang. It cost $5.\n\n So.');
+    paper.change('It really sang. It cost $5.\n\n So.');
+    paper.undo();
+    const from = paper.text.indexOf('$');
+    const sign = { from, removed: '$', inserted: '\\$' };
+    paper.history = paper.history.into(sign);
+    paper.text = applyTextChanges(paper.text, [sign]);
+    paper.redo();
+    expect(paper.text).toBe('It really sang. It cost \\$5.\n\n So.');
+    paper.undo();
+    paper.undo();
+    expect(paper.text).toBe('It sang. It cost \\$5. So.');
+    paper.undo();
+    expect(paper.text).toBe('It sang. So.');
+    expect(paper.undo()).toBe(false);
+    paper.redo();
+    expect(paper.text).toBe('It sang. It cost \\$5. So.');
+    // In words nobody typed here it is nobody's to take back.
+    paper.history = paper.history.into({ from: 0, removed: 'I', inserted: 'i' });
+    paper.text = `i${paper.text.slice(1)}`;
+    paper.undo();
+    expect(paper.text).toBe('it sang. So.');
+  });
+
   it('does not join typing to a paste, or to typing in another place', () => {
     const paper = new Paper('ab');
     paper.change('abPASTED');

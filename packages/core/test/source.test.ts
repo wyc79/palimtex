@@ -14,6 +14,7 @@ import {
   partition,
   rebaseOp,
   tokenizeInline,
+  withDollarSigns,
   transformOp,
   validateOp,
 } from '@palimtex/core';
@@ -423,6 +424,23 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
       `[perf] partition ~250KB median=${median.toFixed(2)}ms (runs=${times.map((t) => t.toFixed(2)).join(', ')})`,
     );
     expect(median).toBeLessThan(50);
+  });
+});
+
+describe('a dollar sign written in a field (KF-D144)', () => {
+  it.each<[string, string, string, string]>([
+    ['alone', '', 'It costs $5 per unit.', 'It costs \\$5 per unit.'],
+    ['two of them, a formula', '', 'It costs $x$ per unit.', 'It costs $x$ per unit.'],
+    ['beside a formula that was there', 'It is $x$.', 'It is $5, or $x$.', 'It is \\$5, or $x$.'],
+    ['before a formula typed with it', '', 'So $5, or $x$.', 'So \\$5, or $x$.'],
+    ['a formula whose end is taken out', 'It is $x$.', 'It is $x.', 'It is $x.'],
+    ['as LaTeX has it already', '', 'It costs \\$5.', 'It costs \\$5.'],
+    ['one that was there', 'It costs $5.', 'It cost $5.', 'It cost $5.'],
+    ['one in each of two paragraphs', '', 'So $5.\n\nOr $6.', 'So \\$5.\n\nOr \\$6.'],
+    ['in a note or \\verb', '', '\\verb|$| here % $', '\\verb|$| here % $'],
+    ['at the end of a formula in an environment', '', '\\[ x \\] $', '\\[ x \\] \\$'],
+  ])('v8: %s', (_name, was, typed, written) => {
+    expect(withDollarSigns(typed, was)).toBe(written);
   });
 });
 

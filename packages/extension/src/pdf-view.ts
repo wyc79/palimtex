@@ -64,6 +64,7 @@ import {
   selectCommentsForPdf,
   setPdfBuildPinned,
   validateAnchoredReplacement,
+  withDollarSigns,
   sha256,
   renderPdfAsync,
   listDailyTextVersions,
@@ -2161,7 +2162,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               expectedSourceSnapshotId: msg.sourceSnapshotId,
               range: { from: msg.from, to: msg.to },
               expectedOriginal: msg.expectedOriginal,
-              replacement: msg.replacement,
+              replacement: withDollarSigns(msg.replacement, msg.expectedOriginal),
             });
             if (!checked.op) {
               throw new Error(

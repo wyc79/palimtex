@@ -36,6 +36,7 @@ import {
   resolveComment,
   startRound,
   verifyProject,
+  withDollarSigns,
 } from '@palimtex/core';
 import {
   canSendToAgent,
@@ -904,7 +905,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             );
           }
           amendPendingRevision(root, actor, msg.revisionId, {
-            sourceOps: [{ ...op, replacement: msg.replacement }],
+            sourceOps: [{ ...op, replacement: withDollarSigns(msg.replacement, op.replacement) }],
             // What the person wrote in its place is theirs, as a note is.
             ...(msg.explanation !== undefined && msg.explanation !== explanation
               ? { explanation: msg.explanation, isNote: true }

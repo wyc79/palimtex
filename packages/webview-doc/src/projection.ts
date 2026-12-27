@@ -715,7 +715,13 @@ export function withBlocksOf(
     return byEntry;
   };
   const [theirs, own] = [blocksOf(shown), blocksOf(next)];
-  const blocks = proj.entries.flatMap((entry) => (keeps(entry) ? theirs : own).get(entry) ?? []);
+  const [first] = proj.entries;
+  // What is put in before the first block of the file is drawn with that one.
+  const before = (first && keeps(first) ? theirs : own).get(undefined) ?? [];
+  const blocks = [
+    ...before,
+    ...proj.entries.flatMap((entry) => (keeps(entry) ? theirs : own).get(entry) ?? []),
+  ];
   return blocks.length > 0 ? next.type.create(next.attrs, blocks) : next;
 }
 

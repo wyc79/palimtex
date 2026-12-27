@@ -67,9 +67,12 @@ describe('figure insertion and asset transactions (T2.5)', () => {
       existingRelPath: 'figures/architecture.png',
       caption: 'Re-referenced architecture diagram.',
       label: 'fig:arch-ref',
+      opId: 'OP-of-view',
     });
 
     expect(inserted.committed).toBe(false);
+    // The number the view gave it, by which ⌘Z there knows it (KF-D143).
+    expect(inserted.revision.sourceOps[0]!.opId).toBe('OP-of-view');
     expect(inserted.assetOp.kind).toBe('reference_existing');
     expect(sha256(fs.readFileSync(resultsAbs, 'utf8'))).toBe(resultsSha);
 

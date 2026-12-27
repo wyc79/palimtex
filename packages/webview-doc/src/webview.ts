@@ -84,6 +84,7 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
+  dollarSign,
   editAfterCard,
   isCardChosen,
   isEndChosen,
@@ -140,6 +141,8 @@ import {
   changesMade,
   drawnAnew,
   endOfChanges,
+  hadLoneDollar,
+  othersText,
   selectionAfter,
   selectionOver,
   textOfPage,
@@ -150,13 +153,15 @@ import {
   buildSuggestionDecorations,
   isDrawnRevision,
 } from './structural-decorations.js';
-import { type HostText, SuggestedText } from './suggested-text.js';
+import { type HeldText, type HostText, SuggestedText, parseHeldTexts } from './suggested-text.js';
 import { followColors } from './look.js';
 import { type WrittenRun, writerDecorations } from './who-wrote.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
+  type HalfAlone,
   patchRevisionIdsOnMarks,
+  type SuggestedEdit,
   rewriteSuggestingTransaction,
   trackChangesMetaKey,
 } from './track-changes.js';
@@ -180,6 +185,16 @@ const NOT_SAVED =
   'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
+/** What waits on the page for the other half of a pair (KF D144): which one, and what to do. */
+const waitsFor = (alone: HalfAlone | undefined): string => {
+  if (!alone)
+    return 'Not a suggestion yet: a change leaves one half of a pair in the LaTeX without the other. It is kept here until the other half is there, or this one is taken out too.';
+  const { half, other, words, isEnd } = alone;
+  const which = `the ${half}${words && ` ${isEnd ? 'after' : 'before'} “${words}”`}`;
+  return half === '$'
+    ? `Not a suggestion yet: ${which}. A second $ makes it a formula. Once you leave the paragraph, it is a dollar sign.`
+    : `Not a suggestion yet: ${which} has no ${other}. What you typed there is kept here, and is suggested once you type the ${other}, or take the ${half} out.`;
+};
 const STAYS = ' Until then this stays in Suggesting.';
 
 interface VsCodeWebviewApi {
@@ -252,11 +267,14 @@ interface RawBlockExtras {
   canEdit: () => boolean;
   getEditFlushMs: () => number;
   onHidePopover: () => void;
-  onEditRawBlock: (from: number, to: number, newRaw: string, explanation: string) => void;
+  onEditRawBlock: (from: number, to: number, newRaw: string) => void;
   /** Whether a block of the new text goes on in this one's drawing: a person is typing in it. */
   goesOnHere: (next: PMNode) => boolean;
   /** What sends the LaTeX typed in an equation's box, for as long as the box is there. */
   unsentLatex: Set<() => void>;
+  /** What shows in it the LaTeX suggested from here, when that was changed elsewhere. */
+  shownAsSuggested: Set<() => void>;
+  suggestedFor: (from: number, to: number) => string | undefined;
   /** The block shows its LaTeX now, or its preview again: comments are marked in the one shown. */
   onShownAnew: () => void;
 }
@@ -542,11 +560,12 @@ function createRawBlockNodeView(
 
       const ta = document.createElement('textarea');
       ta.className = 'palimtex-math-raw-editor';
-      ta.value = rawLatex;
+      // What was suggested for it from here is gone on with, not begun again.
+      ta.value = extras.suggestedFor(sourceFrom, sourceFrom + rawLatex.length) ?? rawLatex;
       ta.readOnly = !extras.canEdit();
       ta.title = 'Edit raw LaTeX equation (auto-tracked) or highlight substring to comment';
 
-      let lastFlushed = rawLatex;
+      let lastFlushed = ta.value;
       let mathTimer: ReturnType<typeof setTimeout> | null = null;
       const doFlush = () => {
         if (mathTimer) {
@@ -557,7 +576,7 @@ function createRawBlockNodeView(
         const nextVal = ta.value;
         if (nextVal !== lastFlushed) {
           lastFlushed = nextVal;
-          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal, 'Edit equation');
+          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal);
         }
       };
       flushMathRaw = doFlush;
@@ -566,8 +585,14 @@ function createRawBlockNodeView(
         const s = ta.selectionStart ?? 0;
         const e = ta.selectionEnd ?? 0;
         if (e <= s) return;
-        const selFrom = Math.min(sourceFrom + rawLatex.length, sourceFrom + s);
-        const selTo = Math.min(sourceFrom + rawLatex.length, Math.max(selFrom + 1, sourceFrom + e));
+        // The box can have other LaTeX than the file: its places in the file's.
+        const changes = textChanges(ta.value, rawLatex);
+        const [start, end] = [placeAfter(s, changes), placeAfter(e, changes)];
+        const selFrom = Math.min(sourceFrom + rawLatex.length, sourceFrom + start);
+        const selTo = Math.min(
+          sourceFrom + rawLatex.length,
+          Math.max(selFrom + 1, sourceFrom + end),
+        );
         if (ta.value !== rawLatex) {
           doFlush();
         }
@@ -598,6 +623,12 @@ function createRawBlockNodeView(
       ta.addEventListener('mouseup', emitMathSelection);
       ta.addEventListener('keyup', emitMathSelection);
       extras.unsentLatex.add(doFlush);
+      const showSuggested = () => {
+        const latex = extras.suggestedFor(sourceFrom, sourceFrom + rawLatex.length) ?? rawLatex;
+        lastFlushed = latex;
+        if (latex !== ta.value) showInBox(latex);
+      };
+      extras.shownAsSuggested.add(showSuggested);
 
       /** The box shows `latex`, its cursor staying with the words it was at. */
       const showInBox = (latex: string) => {
@@ -628,6 +659,7 @@ function createRawBlockNodeView(
       stopTyping = () => {
         if (mathTimer) clearTimeout(mathTimer);
         extras.unsentLatex.delete(doFlush);
+        extras.shownAsSuggested.delete(showSuggested);
       };
 
       mathRawEditor = ta;
@@ -928,6 +960,9 @@ function createFigureCardNodeView(
     onCommentFigure: (rect: DOMRect, figure: PMNode) => void;
     /** The image a pending suggestion proposes for this figure, if any (P1). */
     getProposedImageUri: (rawPath: string) => string | undefined;
+    /** What shows in the card what is suggested for the figure from here, as in `RawBlockExtras`. */
+    shownAsSuggested: Set<() => void>;
+    suggestedFor: (from: number, to: number) => string | undefined;
   },
 ): NodeView {
   let node = drawn;
@@ -1017,13 +1052,15 @@ function createFigureCardNodeView(
     return inp;
   };
 
-  const initialNorm = {
-    imageRelPath: imageRelPath.trim(),
-    width: String(node.attrs.width ?? '\\linewidth').trim() || '\\linewidth',
-    placement: String(node.attrs.placement ?? 't').trim() || 't',
-    caption: captionText.trim(),
-    label: String(node.attrs.label ?? '').trim(),
-  };
+  const fieldsOf = (attrs: PMNode['attrs']) => ({
+    imageRelPath: String(attrs.imageRelPath ?? '').trim(),
+    width: String(attrs.width ?? '\\linewidth').trim() || '\\linewidth',
+    placement: String(attrs.placement ?? 't').trim() || 't',
+    caption: String(attrs.caption ?? '').trim(),
+    label: String(attrs.label ?? '').trim(),
+  });
+  /** What the fields had before anything was typed in them. */
+  let shown = fieldsOf(node.attrs);
 
   const imgInput = mkInputRow('Image path', imageRelPath);
   const widthInput = mkInputRow('Width', String(node.attrs.width ?? '\\linewidth'));
@@ -1042,12 +1079,14 @@ function createFigureCardNodeView(
 
   const labelInput = mkInputRow('Label', String(node.attrs.label ?? ''));
 
-  const hasCardChanges = () =>
-    imgInput.value.trim() !== initialNorm.imageRelPath ||
-    (widthInput.value.trim() || '\\linewidth') !== initialNorm.width ||
-    (placeInput.value.trim() || 't') !== initialNorm.placement ||
-    (captionInput ? captionInput.value.trim() !== initialNorm.caption : false) ||
-    labelInput.value.trim() !== initialNorm.label;
+  const typedFields = () => ({
+    imageRelPath: imgInput.value.trim(),
+    width: widthInput.value.trim() || '\\linewidth',
+    placement: placeInput.value.trim() || 't',
+    caption: captionInput ? captionInput.value.trim() : shown.caption,
+    label: labelInput.value.trim(),
+  });
+  const hasCardChanges = () => JSON.stringify(typedFields()) !== JSON.stringify(shown);
 
   const actions = document.createElement('div');
   actions.className = 'palimtex-figure-actions';
@@ -1075,15 +1114,36 @@ function createFigureCardNodeView(
   applyBtn.addEventListener('click', () => {
     if (!hasCardChanges()) return;
     applyBtn.disabled = true;
+    shown = typedFields();
+    const { label, ...fields } = shown;
     onUpdateFigure(Number(node.attrs.sourceFrom ?? 0), Number(node.attrs.sourceTo ?? 0), {
-      imageRelPath: imgInput.value.trim(),
-      width: widthInput.value.trim() || '\\linewidth',
-      placement: placeInput.value.trim() || 't',
-      caption: captionInput ? captionInput.value.trim() : initialNorm.caption,
-      ...(labelInput.value.trim() ? { label: labelInput.value.trim() } : {}),
+      ...fields,
+      ...(label ? { label } : {}),
     });
+    shownLatex = suggestedLatex();
+    // Its keys are the text's again, ⌘Z too.
+    applyBtn.blur();
   });
   actions.appendChild(applyBtn);
+
+  const suggestedLatex = () =>
+    extras.suggestedFor(Number(node.attrs.sourceFrom ?? 0), Number(node.attrs.sourceTo ?? 0));
+  let shownLatex: string | undefined;
+  const showSuggested = () => {
+    const latex = suggestedLatex();
+    // Another change was taken back: what is typed in this card and not applied yet stays.
+    if (latex === shownLatex) return;
+    shownLatex = latex;
+    shown = fieldsOf((latex && projectLatexToDoc(latex).doc.firstChild?.attrs) || node.attrs);
+    imgInput.value = shown.imageRelPath;
+    widthInput.value = shown.width;
+    placeInput.value = shown.placement;
+    if (captionInput) captionInput.value = shown.caption;
+    labelInput.value = shown.label;
+    applyBtn.disabled = true;
+  };
+  showSuggested();
+  extras.shownAsSuggested.add(showSuggested);
 
   dom.append(grid, actions);
 
@@ -1100,7 +1160,10 @@ function createFigureCardNodeView(
       if (captionInput) showsCaption(captionInput, node);
       return true;
     },
-    destroy: () => window.removeEventListener('palimtex:pending-images', renderProposed),
+    destroy: () => {
+      window.removeEventListener('palimtex:pending-images', renderProposed);
+      extras.shownAsSuggested.delete(showSuggested);
+    },
   };
 }
 
@@ -1503,7 +1566,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   // It is kept per selection in the view's saved state and by the host (`drafts.changed`),
   // marked in the text while its box is closed, and back in the box from the mark, the same
   // selection made again, or after the view (or its text) reloads.
-  const savedView = (vscode?.getState() ?? {}) as { commentDrafts?: unknown };
+  const savedView = (vscode?.getState() ?? {}) as {
+    commentDrafts?: unknown;
+    heldTexts?: unknown;
+  };
+  let heldTexts = parseHeldTexts(savedView.heldTexts);
   let docDrafts: CommentDraft<SourceDraftAnchor>[] = parseDrafts(
     savedView.commentDrafts,
     parseSourceAnchor,
@@ -1840,6 +1907,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   // same with the person's edits since, all sent to the host and not all back from it yet.
   let editHistory = new EditHistory();
   let sentText: string | null = null;
+  /** The file without what was typed in it here: which `$` were there (KF D144). */
+  let textOfOthers = '';
   let lastEditId = 0;
 
   const sendEdit = (changes: readonly TextChange[]) => {
@@ -1882,6 +1951,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   /** The LaTeX typed in equations' boxes that waits for a pause to be sent. */
   const unsentLatex = new Set<() => void>();
+  /** Shows in the boxes and cards what is suggested for them now: after ⌘Z and ⌘Y. */
+  const shownAsSuggested = new Set<() => void>();
   let isSendingLatex = false;
   /** Send it now; whether there was any. */
   const sendLatexTyped = (): boolean => {
@@ -1925,10 +1996,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
   /** ⌘Z and ⌘Y in the text: one change taken back, or brought back. */
   const changeBack = (step: 'undo' | 'redo') => {
     if (currentMode === 'suggesting') {
+      // What was typed in an equation's box and waits for a pause is the newest change.
+      unsentLatex.forEach((send) => send());
       const before = view.state.doc;
       const doc = readable(() => suggested.changeBack(step, before));
       if (!doc) return;
       currentProj = suggested.proj;
+      shownAsSuggested.forEach((show) => show());
       const end = before.content.findDiffEnd(doc.content)?.b;
       // Where the words that changed end, not where the paragraph after them starts.
       showDoc(doc, end === undefined ? end : Selection.near(doc.resolve(end), -1).head);
@@ -2842,8 +2916,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
     let doc: PMNode;
     let cursor: number | undefined;
     if (currentMode === 'suggesting') {
-      doc = suggested.read(hostText())!;
+      const held = heldTexts.find(({ relPath }) => relPath === currentRelPath);
+      doc = suggested.read({ ...hostText(), ...(held ? { held } : {}) })!;
       currentProj = suggested.proj;
+      if (held) suggestSoon(0);
     } else {
       const isEdited = currentMode === 'editing' && editedHere === currentRelPath;
       const page = { proj: currentProj, doc: view.state.doc, cursor: view.state.selection.head };
@@ -2876,6 +2952,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
     currentMode === 'suggesting' ? suggested.inText : new Set();
   /** Edits suggested from here beside the text (a citation picked), until the host has them. */
   const suggestedHere = new Set<string>();
+  const suggestedFor = (from: number, to: number): string | undefined =>
+    currentMode === 'suggesting' ? suggested.suggestedFor(from, to) : undefined;
+  /** The number of a suggestion the host makes, by which it is known to be from here. */
+  const newOpHere = (): string => {
+    const opId = `OP-${crypto.randomUUID().slice(0, 8)}`;
+    suggestedHere.add(opId);
+    return opId;
+  };
   const hostText = (): HostText => ({
     relPath: currentRelPath,
     source: currentSource,
@@ -2891,8 +2975,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const doc = suggested.read(now, view.state.doc);
       currentProj = suggested.proj;
       if (doc) showDoc(doc);
-      const revisions = suggested.toDraw();
-      const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, revisions);
+      const marked = suggested.marked();
+      const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, marked);
       if (patch) view.updateState(view.state.apply(patch));
     });
   };
@@ -2902,6 +2986,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
       relPath: currentRelPath,
       source: currentSource,
     });
+  };
+
+  /** A change made beside the text, in Suggesting: an equation's LaTeX, a figure's card. */
+  const suggestBeside = (edit: SuggestedEdit) => {
+    readable(() => suggested.changed(edit, view.state.doc));
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    flushSuggestingNow();
   };
 
   /** What was suggested in the text is stored once nothing was typed for a second. */
@@ -2960,12 +3051,65 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (currentSelection) updatePopoverFromSelection(view);
   };
 
+  /**
+   * What waits for the other half of a pair, for each file: kept in the view's state and by the
+   * host, as comments' drafts are, and on the page again when the file is shown again (KF D144).
+   */
+  const keepHeld = () => {
+    if (currentMode !== 'suggesting' || !vscode) return;
+    const held = readable(() => (suggested.isHeld ? suggested.heldIn(view.state.doc) : undefined));
+    const others = heldTexts.filter(({ relPath }) => relPath !== currentRelPath);
+    if (!held && others.length === heldTexts.length) return;
+    heldTexts = held ? [...others, held] : others;
+    vscode.setState({ ...((vscode.getState() as object | undefined) ?? {}), heldTexts });
+    vscode.postMessage({ type: 'held.changed', held: heldTexts });
+  };
+
+  /**
+   * The person has left a paragraph, or the text: a `$` alone there is the sign a reader sees, and
+   * what was typed is stored (KF D144).
+   */
+  const writeDollarSigns = (hasLeft = false) => {
+    if (currentMode === 'reviewing' || ime.composing || composedIn !== null) return;
+    if (heldWhileComposing.length > 0) return;
+    const isSuggesting = currentMode === 'suggesting';
+    // In Editing it is in the file as `$` already, as it was typed.
+    let change: TextChange | undefined;
+    const isTyped = (at: number) => {
+      const text = sentText ?? currentSource;
+      const { doc } = view.state.tr.replaceWith(at, at + 1, palimtexSchema.text('\\$'));
+      const [sign] = textChanges(text, textOfPage(currentProj, doc));
+      if (!sign || hadLoneDollar(textOfOthers, text, sign.from)) return false;
+      change = { from: sign.from, removed: '$', inserted: '\\$' };
+      return true;
+    };
+    const next = () =>
+      isSuggesting
+        ? suggested.dollarSign(view.state, hasLeft)
+        : dollarSign(view.state, hasLeft, isTyped);
+    let isWritten = false;
+    for (let sign = next(); sign; sign = next()) {
+      view.updateState(view.state.apply(sign));
+      if (isSuggesting) readable(() => suggested.signed(view.state.doc, Date.now()));
+      else if (change) {
+        editHistory = editHistory.into(change);
+        sendEdit([change]);
+      }
+      isWritten = true;
+    }
+    if (!isWritten || !isSuggesting) return;
+    if (hasLeft) flushSuggestingNow();
+    else suggestSoon();
+  };
+
   /** Nothing suggested is on this page alone any more, but for what cannot be read. */
   const allStored = () => {
     refusals = 0;
     draftBadge.style.display = 'none';
     if (notStored === UNREADABLE) return;
-    sayNotStored(null);
+    keepHeld();
+    sayNotStored(suggested.isHeld ? waitsFor(suggested.halfAlone) : null);
+    if (suggested.isHeld) return;
     if (modeToCome) setMode(modeToCome);
   };
 
@@ -3037,6 +3181,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const flushSuggestingNow = () => {
     // Half a word is no suggestion: it is stored after it is done.
     if (ime.composing) return;
+    writeDollarSigns();
     if (suggestFlushTimer) {
       clearTimeout(suggestFlushTimer);
       suggestFlushTimer = null;
@@ -3378,24 +3523,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
           n,
           (rawPath) => currentImageUris[rawPath],
           (blockFrom, blockTo, spec) => {
-            if (currentMode === 'editing') {
-              const op = makeUpdateFigureOp(
-                currentSource,
-                currentRelPath,
+            if (currentMode === 'reviewing') {
+              vscode?.postMessage({
+                type: 'figure.updateCard',
+                relPath: currentRelPath,
                 blockFrom,
                 blockTo,
                 spec,
-              );
-              if (op) applySourceEdit(op, true);
+              });
               return;
             }
-            vscode?.postMessage({
-              type: 'figure.updateCard',
-              relPath: currentRelPath,
-              blockFrom,
-              blockTo,
-              spec,
-            });
+            const op = makeUpdateFigureOp(currentSource, currentRelPath, blockFrom, blockTo, spec);
+            if (op && currentMode === 'editing') applySourceEdit(op, true);
+            else if (currentMode === 'suggesting') {
+              // As the file has it again: what was suggested from here goes.
+              const replacement = op?.replacement ?? currentSource.slice(blockFrom, blockTo);
+              suggestBeside({ from: blockFrom, to: blockTo, replacement });
+            }
           },
           (offset) => {
             vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
@@ -3414,6 +3558,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
                 words: `Figure: ${String(attrs.imageRelPath ?? '') || 'figure'}`,
               }),
             getProposedImageUri: (rawPath) => currentPendingImageUris[rawPath],
+            shownAsSuggested,
+            suggestedFor,
           },
         );
       },
@@ -3434,7 +3580,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             canEdit: () => currentMode !== 'reviewing',
             getEditFlushMs: () => (currentMode === 'editing' ? 600 : 1200),
             onHidePopover: hidePopover,
-            onEditRawBlock: (from, to, newRaw, explanation) => {
+            onEditRawBlock: (from, to, newRaw) => {
               if (!currentRelPath) return;
               flushSuggestingNow();
               try {
@@ -3456,24 +3602,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
                   // The block is drawn anew: once what called this has finished with it.
                   if (isSendingLatex) edit();
                   else queueMicrotask(edit);
-                } else if (currentMode === 'suggesting') {
-                  vscode?.postMessage({
-                    type: 'suggest.propose',
-                    batchName: `${explanation} in ${currentRelPath}`,
-                    revisions: [{ sourceOps: [op], explanation }],
-                  });
-                }
+                } else if (currentMode === 'suggesting') suggestBeside(op);
               } catch (err) {
                 showErrorBanner(err);
               }
             },
             goesOnHere: (next) => next === goesOnAs,
             unsentLatex,
+            shownAsSuggested,
+            suggestedFor,
             onShownAnew: () => refreshTableCommentHighlights(),
           },
         ),
     },
     handleDOMEvents: {
+      blur: () => {
+        writeDollarSigns(true);
+        return false;
+      },
       compositionstart: () => {
         composedIn ??= view.state;
         ime.start();
@@ -3524,6 +3670,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       }
 
+      if (before.selection.$head.start() !== nextState.selection.$head.start()) writeDollarSigns();
+
       if (effectiveTr.selectionSet && !effectiveTr.docChanged) {
         if (!isPointerDraggingInEditor) {
           updatePopoverFromSelection(view);
@@ -3552,6 +3700,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     vscode?.postMessage({
       type: 'figure.dropImage',
       requestId: `drop-${Date.now()}`,
+      opId: newOpHere(),
       relPath: currentRelPath,
       insertOffset,
       fileName: file.name || `figure-${Date.now()}.png`,
@@ -3826,6 +3975,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     );
     vscode?.postMessage({
       type: 'figure.insertExisting',
+      opId: newOpHere(),
       relPath: currentRelPath,
       insertOffset: range ? range.to : currentSource.length,
       existingRelPath: imagePath,
@@ -4011,8 +4161,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           sendTypedEdits('');
           return;
         }
-        if (!sameFile) editHistory = new EditHistory();
-        else if (theirs.length > 0) editHistory = editHistory.follow(theirs);
+        if (!sameFile) {
+          editHistory = new EditHistory();
+          textOfOthers = msg.text;
+        } else if (theirs.length > 0) {
+          editHistory = editHistory.follow(theirs);
+          textOfOthers = othersText(textOfOthers, sentText ?? currentSource, theirs);
+        }
         sentText = null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         const wordsBefore = currentSelection?.exactText;
@@ -4027,6 +4182,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
             ? selectionAnchor(currentSelection)
             : null;
         const wasSuggesting = currentMode === 'suggesting';
+        if (!sameFile) {
+          keepHeld();
+          sayNotStored(null);
+        }
         currentRelPath = msg.relPath;
         currentSource = msg.text;
         currentBaseSha256 = msg.baseSha256;
@@ -4089,6 +4248,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
           msg.saved,
         );
         storeDocDrafts();
+        const isKeptHere = ({ relPath }: HeldText) =>
+          heldTexts.some((here) => here.relPath === relPath);
+        heldTexts.push(...parseHeldTexts(msg.held).filter((held) => !isKeptHere(held)));
         if (!docBoxShown()) {
           reopenDraft ??= docDrafts.find((draft) => draft.open)?.anchor ?? null;
           if (currentRelPath) placeDocDrafts(null);

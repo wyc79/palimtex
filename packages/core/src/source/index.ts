@@ -12,7 +12,9 @@ export {
   type TextSelectionRange,
 } from './edit-history.js';
 export {
+  loneDollar,
   tokenizeInline,
+  withDollarSigns,
   type InlineToken,
   type InlineTokenKind,
   type InlineTokenMeta,

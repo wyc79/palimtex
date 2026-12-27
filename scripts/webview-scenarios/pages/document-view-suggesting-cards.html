@@ -1,0 +1,218 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        caretIn,
+        deliver,
+        editor,
+        isStored,
+        loadDoc,
+        press,
+        propose,
+        settleHost,
+        stateUpdate,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // ⌘Z in Suggesting of what is changed beside the text: an equation's LaTeX, a figure's card, a
+      // figure put in (KF D143). Real keys. Invented content only.
+      await wait(300);
+      const EQUATION = '\\begin{equation}\nt = 4\n\\end{equation}';
+      const FIGURE = [
+        '\\begin{figure}[t]',
+        '\\centering',
+        '\\includegraphics[width=\\linewidth]{kettle}',
+        '\\caption{A kettle.}',
+        '\\label{fig:kettle}',
+        '\\end{figure}',
+      ].join('\n');
+      const CARDS = `Before the kettle.\n\n${EQUATION}\n\n${FIGURE}\n\nAfter it.\n`;
+      const box = () => editor().querySelector('.palimtex-math-raw-editor');
+      const inBox = async (words, after) => {
+        box().focus();
+        const at = box().value.indexOf(after) + after.length;
+        box().setSelectionRange(at, at);
+        await type(words);
+      };
+
+      scenario(
+        'KF-D143 v17: ⌘Z takes back each change of an equation’s LaTeX, and its box shows what is left',
+        async () => {
+          await loadDoc('d143-v17.tex', CARDS);
+          await suggestedByAgent(['kettle.', 'pot.']);
+          await settleHost();
+          const agents = 'agent: kettle.>pot.';
+          button(editor(), 'Show Raw').click();
+          await inBox('2', 't = 4');
+          await wait(1300);
+          await settleHost();
+          const [once, twice] = [EQUATION.replace('4', '42'), EQUATION.replace('4', '42 + s')];
+          isStored('d143-v17.tex', [agents, `me: ${EQUATION}>${once}`], 'changed');
+          await inBox(' + s', 't = 42');
+          await wait(1300);
+          await settleHost();
+          isStored('d143-v17.tex', [agents, `me: ${EQUATION}>${twice}`], 'changed again');
+          await caretIn('After it.', 2);
+          await press('z');
+          check(box().value === once, `the box has ${visible(box().value)}`);
+          await settleHost();
+          isStored('d143-v17.tex', [agents, `me: ${EQUATION}>${once}`], '⌘Z');
+          await press('z');
+          check(box().value === EQUATION, `the box has ${visible(box().value)}`);
+          await settleHost();
+          isStored('d143-v17.tex', [agents], 'the second ⌘Z');
+          await press('y');
+          check(box().value === once, `after ⌘Y the box has ${visible(box().value)}`);
+          await settleHost();
+          isStored('d143-v17.tex', [agents, `me: ${EQUATION}>${once}`], '⌘Y');
+        },
+      );
+
+      scenario(
+        'KF-D143 v18: ⌘Z takes back a change of a figure’s card, and the card shows the figure as it was',
+        async () => {
+          await loadDoc('d143-v18.tex', CARDS);
+          const label = () => editor().querySelector('.palimtex-figure-grid input:last-of-type');
+          const change = async (words) => {
+            label().focus();
+            label().setSelectionRange(label().value.length, label().value.length);
+            await type(words);
+            // With the mouse, which leaves the keys with the button.
+            const apply = button(editor(), 'Apply Figure').getBoundingClientRect();
+            await clickAt(apply.x + apply.width / 2, apply.y + apply.height / 2);
+            await settleHost();
+          };
+          await change('-old');
+          const once = FIGURE.replace('fig:kettle', 'fig:kettle-old');
+          isStored('d143-v18.tex', [`me: ${FIGURE}>${once}`], 'changed');
+          await change('er');
+          isStored(
+            'd143-v18.tex',
+            [`me: ${FIGURE}>${once.replace('-old', '-older')}`],
+            'changed again',
+          );
+          await press('z');
+          check(label().value === 'fig:kettle-old', `the card has ${label().value}`);
+          await settleHost();
+          isStored('d143-v18.tex', [`me: ${FIGURE}>${once}`], '⌘Z');
+          await press('z');
+          check(label().value === 'fig:kettle', `the card has ${label().value}`);
+          await settleHost();
+          isStored('d143-v18.tex', [], 'the second ⌘Z');
+        },
+      );
+
+      scenario(
+        'KF-D143 v19: ⌘Z takes back a figure put in with + Figure, after what was typed before it is not',
+        async () => {
+          await loadDoc('d143-v19.tex', CARDS);
+          await caretIn('Before the', 'Before'.length);
+          await type(' all');
+          await settleHost();
+          await caretIn('the kettle.', 'the kettle.'.length);
+          button(document, '+ Figure').click();
+          await wait(60);
+          const path = [...document.querySelectorAll('input')].find((field) =>
+            /custom|path/i.test(field.placeholder),
+          );
+          path.value = 'figures/cup.png';
+          button(document, 'Insert Figure').click();
+          const asked = posted('figure.insertExisting').at(-1);
+          check(asked, 'the host was not asked for a figure');
+          // The host makes the suggestion, with the number the view gave its edit.
+          const latex = '\n\n\\begin{figure}[t]\n\\includegraphics{figures/cup}\n\\end{figure}';
+          const [figure] = propose(
+            [
+              {
+                sourceOps: [
+                  {
+                    opId: asked.opId,
+                    kind: 'figure_insert',
+                    relPath: 'd143-v19.tex',
+                    from: asked.insertOffset,
+                    to: asked.insertOffset,
+                    expectedOriginal: '',
+                    replacement: latex,
+                    baseSha256: 'x',
+                    contextPrefix: CARDS.slice(0, asked.insertOffset),
+                    contextSuffix: CARDS.slice(asked.insertOffset, asked.insertOffset + 40),
+                  },
+                ],
+              },
+            ],
+            'Insert figure cup.png',
+          );
+          deliver(stateUpdate());
+          await wait(300);
+          isStored('d143-v19.tex', ['me: > all', `me: >${latex}`], 'put in');
+          await press('z');
+          await settleHost();
+          isStored('d143-v19.tex', ['me: > all'], '⌘Z');
+          check(figure.status === 'rejected' && figure.takenBack, `it is ${figure.status}`);
+          await press('z');
+          await settleHost();
+          isStored('d143-v19.tex', [], 'the second ⌘Z');
+        },
+      );
+
+      scenario(
+        'KF-D143 v24: what is typed in a figure’s card and not applied yet stays when ⌘Z takes back something in the text',
+        async () => {
+          await loadDoc('d143-v24.tex', CARDS);
+          const label = () => editor().querySelector('.palimtex-figure-grid input:last-of-type');
+          const typeInLabel = async (words) => {
+            label().focus();
+            label().setSelectionRange(label().value.length, label().value.length);
+            await type(words);
+          };
+          await caretIn('After it.', 'After'.length);
+          await type(' all of');
+          await settleHost();
+          await typeInLabel('-old');
+          await caretIn('After', 2);
+          await press('z');
+          await settleHost();
+          isStored('d143-v24.tex', [], '⌘Z');
+          check(label().value === 'fig:kettle-old', `the card has ${label().value}`);
+          // Applied, and typed in again: the change applied is what ⌘Z in the text takes back then.
+          button(editor(), 'Apply Figure').click();
+          await caretIn('Before the', 'Before'.length);
+          await type(' all');
+          await settleHost();
+          const applied = `me: ${FIGURE}>${FIGURE.replace('fig:kettle', 'fig:kettle-old')}`;
+          isStored('d143-v24.tex', ['me: > all', applied], 'applied');
+          await typeInLabel('er');
+          await caretIn('After it.', 2);
+          await press('z');
+          await settleHost();
+          isStored('d143-v24.tex', [applied], '⌘Z again');
+          check(label().value === 'fig:kettle-older', `the card has ${label().value}`);
+          await press('z');
+          await settleHost();
+          isStored('d143-v24.tex', [], 'the third ⌘Z');
+          check(label().value === 'fig:kettle', `the card has ${label().value}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>
