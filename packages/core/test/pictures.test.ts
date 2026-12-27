@@ -19,6 +19,7 @@ import {
   consolidateNestedPalimtex,
   createComment,
   deleteComment,
+  detectOverlappingComments,
   emptyHeld,
   getSourceSnapshot,
   initProject,
@@ -254,6 +255,27 @@ describe('pictures in comments', () => {
     expect(refusal(() => createComment(paper, ana, { body: ' ', anchor: ON })).code).toBe(
       'EMPTY_COMMENT_BODY',
     );
+  });
+
+  it('tell two comments apart that have no words, or the same: not one comment saved twice', () => {
+    const say = (body: string, ...sizes: number[]) =>
+      createComment(paper, ana, { body, anchor: ON, pictures: sizes.map((size) => picture(size)) });
+    const twice = () =>
+      detectOverlappingComments([...readCurrentState(paper).comments.values()])
+        .filter(({ kind }) => kind === 'duplicate_comments')
+        .map(({ commentIds }) => commentIds);
+    const alone = say('', 2);
+    say('', 3);
+    const told = say('Like this.', 2, 3);
+    say('Like this.');
+    say('Like this.', 2);
+    expect(twice()).toEqual([]);
+    // Saved twice after all: the same pictures, whichever came first.
+    const [again, toldAgain] = [say('', 2), say('like  this.', 3, 2)];
+    expect(twice()).toEqual([
+      [alone.commentId, again.commentId],
+      [told.commentId, toldAgain.commentId],
+    ]);
   });
 
   it('leave an entry without pictures as it always was', () => {

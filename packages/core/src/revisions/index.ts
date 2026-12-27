@@ -2456,10 +2456,15 @@ export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] 
   return conflicts;
 }
 
-/** Two comment texts that are the same apart from spacing, line breaks and case. */
-function sameCommentText(a: string, b: string): boolean {
-  const normal = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
-  return normal(a) === normal(b);
+/** The same words, apart from spacing, line breaks and case, with the same pictures. */
+function saySame(a: Comment, b: Comment): boolean {
+  const words = ({ body }: Comment) => body.replace(/\s+/g, ' ').trim().toLowerCase();
+  const pictures = ({ pictures = [] }: Comment) =>
+    pictures
+      .map(({ sha256 }) => sha256)
+      .sort()
+      .join();
+  return words(a) === words(b) && pictures(a) === pictures(b);
 }
 
 /** Whether `body` names the comment ID `id` as a whole word (`C001`, not `C0012`). */
@@ -2484,8 +2489,8 @@ function relatedBecause(follow: Comment, about: Comment): string | undefined {
 }
 
 /**
- * Pairs of open comments on overlapping text: `duplicate_comments` when their texts are the same
- * (see `sameCommentText`); `related_comments` when one is an agent's comment about the other
+ * Pairs of open comments on overlapping text: `duplicate_comments` when they say the same
+ * (see `saySame`); `related_comments` when one is an agent's comment about the other
  * (`relatedBecause`, KF D28); else `contradictory_comments`.
  */
 export function detectOverlappingComments(comments: Comment[]): BatchConflict[] {
@@ -2513,7 +2518,7 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
         bc.to !== undefined &&
         rangesOverlap(ac.from, ac.to, bc.from, bc.to)
       ) {
-        const duplicate = sameCommentText(a.body, b.body);
+        const duplicate = saySame(a, b);
         const bAboutA = duplicate ? undefined : relatedBecause(b, a);
         const aAboutB = duplicate || bAboutA ? undefined : relatedBecause(a, b);
         const [follow, about, why] = bAboutA ? [b, a, bAboutA] : [a, b, aAboutB];
