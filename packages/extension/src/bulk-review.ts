@@ -5,6 +5,7 @@ import {
   type ProjectedState,
   type Revision,
   ShownNames,
+  TransactionError,
   acceptRevisions,
   applyRevisionOps,
   assertLettersKept,
@@ -16,6 +17,7 @@ import {
   isActiveRevision,
   isAlreadyApplied,
   isChangingRevision,
+  isOnSameWords,
   listed as named,
   plural,
   readCurrentState,
@@ -62,9 +64,51 @@ const isOrAre = (n: number) => (n === 1 ? 'is' : 'are');
 const itOrThem = (n: number) => (n === 1 ? 'it' : 'them');
 
 /** The suggestions of a paper whose files are as `root` has them now. */
-interface Waiting {
-  root: string;
-  state: ProjectedState;
+class Waiting {
+  private readonly together = new Map<Revision, Revision[]>();
+
+  constructor(
+    readonly root: string,
+    readonly state: ProjectedState,
+  ) {}
+
+  /** What is accepted with one or not at all: itself, the rest of its group, what it builds on. */
+  acceptedWith(revision: Revision): Revision[] {
+    let all = this.together.get(revision);
+    if (!all) {
+      all = revisionsToAccept(this.state, [revision.revisionId]).filter(
+        (r) => !isAlreadyApplied(r),
+      );
+      this.together.set(revision, all);
+    }
+    return all;
+  }
+
+  /** The same of several, in the order they are accepted in. */
+  acceptedWithAll(revisions: readonly Revision[]): Revision[] {
+    return [...new Set(revisions.flatMap((revision) => this.acceptedWith(revision)))];
+  }
+
+  /** Whether one is written on the text with others in it that wait as well. */
+  isOnTopOfOthers({ dependsOnRevisionIds }: Revision): boolean {
+    return dependsOnRevisionIds.some((id) => isChangingRevision(this.state.revisions.get(id)));
+  }
+
+  /** The first of these that does not go in, accepted in this order; `on`: into these files only. */
+  firstThatFails(all: Revision[], on?: ReadonlySet<string>): Revision | undefined {
+    const files = on ?? new Set(all.flatMap(({ sourceOps }) => sourceOps.map((op) => op.relPath)));
+    for (const relPath of files) {
+      const file = path.join(this.root, relPath);
+      const { failures } = applyRevisionOps(
+        fs.existsSync(file) ? readPaperText(file) : '',
+        all,
+        ({ sourceOps }) => sourceOps.filter((op) => op.relPath === relPath),
+        { onFailure: 'stop' },
+      );
+      if (failures[0]) return failures[0].revision;
+    }
+    return undefined;
+  }
 }
 
 /**
@@ -85,56 +129,107 @@ const CANNOT_GO_IN: ReadonlyArray<{
     which: (revisions, waiting) =>
       revisions
         .filter((rev) => !fitsAfterOthers(rev, waiting))
-        .flatMap((rev) => acceptedWith(waiting.state, rev)),
+        .flatMap((rev) => waiting.acceptedWith(rev)),
     says: (n) =>
       `${plural(n, 'suggestion')} made one on top of another do not fit the text as it is now and are skipped: decide on them one by one, on their cards.`,
   },
 ];
 
-/** What is accepted with a suggestion or not at all: the rest of its group, and what it builds on. */
-const acceptedWith = (state: ProjectedState, { revisionId }: Revision): Revision[] =>
-  revisionsToAccept(state, [revisionId]).filter((rev) => !isAlreadyApplied(rev));
-
 /**
  * Whether a suggestion written on the text after others fits there, as far as those do. The check
  * of the files leaves such a one alone until the others are accepted.
  */
-function fitsAfterOthers(revision: Revision, { root, state }: Waiting): boolean {
-  const isOnOthers = revision.dependsOnRevisionIds.some((id) =>
-    isChangingRevision(state.revisions.get(id)),
+function fitsAfterOthers(revision: Revision, waiting: Waiting): boolean {
+  if (!waiting.isOnTopOfOthers(revision)) return true;
+  const all = waiting.acceptedWith(revision);
+  return [...new Set(revision.sourceOps.map((op) => op.relPath))].every(
+    (relPath) => waiting.firstThatFails(all, new Set([relPath])) !== revision,
   );
-  if (!isOnOthers) return true;
-  const all = acceptedWith(state, revision);
-  return [...new Set(revision.sourceOps.map((op) => op.relPath))].every((relPath) => {
-    const file = path.join(root, relPath);
-    const { failures } = applyRevisionOps(
-      fs.existsSync(file) ? readPaperText(file) : '',
-      all,
-      ({ sourceOps }) => sourceOps.filter((op) => op.relPath === relPath),
-      { onFailure: 'stop' },
-    );
-    return failures[0]?.revision !== revision;
-  });
 }
 
-/** Which of these suggestions can be accepted now, and what is said of the others. */
+/**
+ * Those made one on top of another first, each such row together: a later step is written on the
+ * text with the earlier ones in it and nothing else, and is not found once others are in as well.
+ */
+function stepsFirst(revisions: readonly Revision[], waiting: Waiting): Revision[] {
+  const rows: Array<{ all: Set<Revision>; asked: Revision[] }> = [];
+  for (const revision of revisions) {
+    const row = { all: new Set(waiting.acceptedWith(revision)), asked: [revision] };
+    for (const other of rows.filter(({ all }) => [...all].some((rev) => row.all.has(rev)))) {
+      rows.splice(rows.indexOf(other), 1);
+      row.asked.unshift(...other.asked);
+      for (const rev of other.all) row.all.add(rev);
+    }
+    rows.push(row);
+  }
+  const isSteps = ({ all }: (typeof rows)[number]) =>
+    [...all].some((rev) => waiting.isOnTopOfOthers(rev));
+  const steps = rows.filter(isSteps).flatMap(({ asked }) => asked);
+  return [...steps, ...revisions.filter((rev) => !steps.includes(rev))];
+}
+
+/** Of two that are written on the file as it is; a later step's places are those of another text. */
+const onSameWords = (waiting: Waiting, a: Revision, b: Revision): boolean =>
+  ![a, b].some((rev) => waiting.isOnTopOfOthers(rev)) &&
+  a.sourceOps.some((op) =>
+    b.sourceOps.some((other) => other.relPath === op.relPath && isOnSameWords(op, other)),
+  );
+
+/**
+ * Which of these suggestions can be accepted now, in an order in which they all go in, and what is
+ * said of the others: what the question says is what is done.
+ */
 function whatCanGoIn(
   ids: readonly string[],
   waiting: Waiting,
-): { targets: string[]; leftOut: string[] } {
-  const { state } = waiting;
-  const listed = ids.flatMap((id) => state.revisions.get(id) ?? []).filter(isChangingRevision);
-  const together = new Map(listed.map((rev) => [rev, acceptedWith(state, rev)]));
-  const concerned = [...new Set([...together.values()].flat())];
+): { targets: Revision[]; leftOut: string[] } {
+  const listed = ids
+    .flatMap((id) => waiting.state.revisions.get(id) ?? [])
+    .filter(isChangingRevision);
+  const concerned = waiting.acceptedWithAll(listed);
   const cannot = new Set<Revision>();
-  const isHeld = (rev: Revision) =>
-    (together.get(rev) ?? acceptedWith(state, rev)).some((one) => cannot.has(one));
+  const isHeld = (rev: Revision) => waiting.acceptedWith(rev).some((one) => cannot.has(one));
   const leftOut = CANNOT_GO_IN.flatMap(({ which, says }) => {
     const before = cannot.size;
     const free = concerned.filter((rev) => !isHeld(rev));
     for (const rev of which(free, waiting)) cannot.add(rev);
     return cannot.size > before ? [says(cannot.size - before)] : [];
   });
+  let targets = listed.filter((rev) => rev.status === 'pending' && !isHeld(rev));
+
+  // Before the question: all of them or none, and these cannot be.
+  assertLettersKept(waiting.root, waiting.acceptedWithAll(targets));
+
+  // Each fits the text. Tried together: two can be on the same words.
+  const sameWords = new Set<Revision>();
+  const unfit = new Set<Revision>();
+  for (;;) {
+    if (!waiting.firstThatFails(waiting.acceptedWithAll(targets))) break;
+    targets = stepsFirst(targets, waiting);
+    const failing = waiting.firstThatFails(waiting.acceptedWithAll(targets));
+    if (!failing) break;
+    const its = new Set(waiting.acceptedWith(failing));
+    const others = concerned.filter(
+      (rev) => !its.has(rev) && !isHeld(rev) && onSameWords(waiting, rev, failing),
+    );
+    // Which of them is meant is the person's to say.
+    for (const rev of others) sameWords.add(rev);
+    (others.length > 0 ? sameWords : unfit).add(failing);
+    for (const rev of [...others, failing]) cannot.add(rev);
+    targets = targets.filter((rev) => !isHeld(rev));
+  }
+  if (sameWords.size > 0) {
+    leftOut.push(
+      `${sameWords.size} suggestions change the same words and are skipped: choose between them on their cards.`,
+    );
+  }
+  if (unfit.size > 0) {
+    const n = unfit.size;
+    leftOut.push(
+      `${plural(n, 'suggestion')} ${n === 1 ? 'does' : 'do'} not fit the text together with the others and ${isOrAre(n)} skipped: decide on ${itOrThem(n)} afterwards.`,
+    );
+  }
+
   const held = listed.filter((rev) => !cannot.has(rev) && isHeld(rev)).length;
   if (held > 0) {
     const one = cannot.size === 1 ? 'it' : 'one of them';
@@ -142,8 +237,19 @@ function whatCanGoIn(
       `${plural(held, 'suggestion')} that can only be accepted together with ${one} ${isOrAre(held)} left out too.`,
     );
   }
-  const targets = listed.filter((rev) => rev.status === 'pending' && !isHeld(rev));
-  return { targets: targets.map(({ revisionId }) => revisionId), leftOut };
+  return { targets, leftOut };
+}
+
+/** Accepts what the question named; when the text was changed while it was open, that is said. */
+function acceptAsAsked(projectRoot: string, actor: EventActor, targets: string[]) {
+  try {
+    return acceptRevisions(projectRoot, actor, targets);
+  } catch (error) {
+    if (!(error instanceof TransactionError) || error.code !== 'OP_VALIDATION_FAILED') throw error;
+    throw new Error(
+      'The text was changed while you were asked, so nothing was accepted. Accept all once more: what fits is worked out again.',
+    );
+  }
 }
 
 /**
@@ -194,16 +300,18 @@ export async function runBulkReview(
       ],
     });
     const fresh = readCurrentState(projectRoot);
-    const { targets, leftOut } = whatCanGoIn(ids, { root: projectRoot, state: fresh });
+    const waiting = new Waiting(projectRoot, fresh);
+    const going = whatCanGoIn(ids, waiting);
+    const { leftOut } = going;
+    const targets = going.targets.map(({ revisionId }) => revisionId);
     if (targets.length === 0) {
       if (leftOut.length === 0) return 0;
       throw new Error(`Nothing here can be accepted now. ${leftOut.join(' ')}`);
     }
-    // Before the question: all of them or none, and these cannot be.
-    assertLettersKept(
-      projectRoot,
-      targets.map((id) => fresh.revisions.get(id)!),
-    );
+    // Accepted with them, and not in the list the person sees: a file of another document, say.
+    const extra = waiting
+      .acceptedWithAll(going.targets)
+      .filter((rev) => !ids.includes(rev.revisionId));
     // Already in the file (KF D25): nothing to write; closed on their cards instead.
     const applied = ids.filter((id) => isAlreadyApplied(fresh.revisions.get(id))).length;
     const n = targets.length;
@@ -220,6 +328,9 @@ export async function runBulkReview(
     const ok = await confirm(
       `Accept ${plural(n, 'suggestion')}${resolving}?`,
       'This writes the changes into your .tex files (suggestions they depend on are accepted too).' +
+        (extra.length > 0
+          ? ` This includes ${plural(extra.length, 'more suggestion')} that can only be accepted together with them: ${filesOf(extra)}.`
+          : '') +
         leftOut.map((said) => ` ${said}`).join('') +
         (applied > 0
           ? ` ${plural(applied, 'suggestion')} already in the file ${applied === 1 ? 'is' : 'are'} skipped: close ${applied === 1 ? 'it' : 'them'} on ${applied === 1 ? 'its card' : 'their cards'}.`
@@ -231,7 +342,7 @@ export async function runBulkReview(
       resolving ? 'Accept and Resolve' : 'Accept',
     );
     if (!ok) return 0;
-    const { acceptedRevisionIds } = acceptRevisions(projectRoot, actor, targets);
+    const { acceptedRevisionIds } = acceptAsAsked(projectRoot, actor, targets);
     if (request.resolve) finishAnsweredComments(projectRoot, actor, acceptedRevisionIds);
     return n;
   }
