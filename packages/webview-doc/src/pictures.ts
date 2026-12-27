@@ -261,17 +261,23 @@ export class PictureTray {
     this.say(undefined);
   }
 
+  /** Whether a picture is on its way to the host. */
+  get isAdding(): boolean {
+    return this.adding > 0;
+  }
+
   /**
    * Run `send` once every picture is with the host: at once when none is on its way. Not at all
-   * when one was refused meanwhile, so that no comment leaves without it unnoticed.
+   * when one was refused meanwhile, so that no comment leaves without it unnoticed; `orElse` then.
    */
-  whenReady(send: () => void): void {
+  whenReady(send: () => void, orElse?: () => void): void {
     if (this.adding === 0) {
       send();
       return;
     }
     this.settled.push((allTaken) => {
       if (allTaken) send();
+      else orElse?.();
     });
   }
 

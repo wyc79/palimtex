@@ -1609,9 +1609,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * The pictures of the box as it is now, or of its draft once it is closed or on other words: a
    * picture still on its way then lands where it was added.
    */
-  const picturesHere = (): PicturePlace | undefined => {
-    if (!currentSelection) return undefined;
-    const at = { anchor: selectionAnchor(currentSelection) };
+  const picturesHere = (
+    at = currentSelection && { anchor: selectionAnchor(currentSelection) },
+  ): PicturePlace | undefined => {
+    if (!at) return undefined;
     const isOpen = () =>
       docBoxShown() &&
       currentSelection !== null &&
@@ -3768,53 +3769,94 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   // Popover actions
+  /**
+   * `send` the box as it is about these words now, once its pictures are with the host: the person
+   * can have another box open by then (KF D174). `orElse`: one of them was refused.
+   */
+  const whenBoxReady = (
+    selection: ResolvedSelectionRange,
+    send: (anchor: SourceDraftAnchor, pictures: readonly CommentPicture[]) => void,
+    orElse?: () => void,
+  ) => {
+    const at = { anchor: selectionAnchor(selection) };
+    const place = picturesHere(at)!;
+    awaited.add(at);
+    popPictures.whenReady(
+      () => {
+        awaited.delete(at);
+        send(at.anchor, place.get());
+      },
+      () => {
+        awaited.delete(at);
+        orElse?.();
+      },
+    );
+  };
+
   const saveDocBox = () => {
     if (!currentSelection || savingComment) return;
+    const selection = currentSelection;
     const body = popCommentBox.value.trim();
     const todo = popTodo.value();
-    if (popTodo.missingWords() || (!hasDocBoxContent() && !todo?.type)) return;
-    const action = buildCommentAction(currentSelection, body, todo, boxPictures);
-    // The box stays, saying Saving…, until the host answers (`comment.saved`).
+    const hasContent = hasDocBoxContent() || popPictures.isAdding || Boolean(todo?.type);
+    if (popTodo.missingWords() || !hasContent) return;
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    keepDocBoxDraft();
     // The draft goes to the host marked with the save before the save itself (KF D21).
-    docDrafts = markSaving(
-      docDrafts,
-      selectionAnchor(currentSelection),
-      sameSourceAnchor,
-      requestId,
-    );
+    const mark = (anchor: SourceDraftAnchor) => {
+      if (docDrafts.some(({ saving }) => saving === requestId)) return;
+      docDrafts = markSaving(docDrafts, anchor, sameSourceAnchor, requestId);
+      storeDocDrafts();
+    };
+    keepDocBoxDraft();
     sentDocSaves.add(requestId);
-    storeDocDrafts();
+    mark(selectionAnchor(selection));
+    // The box stays as it is, saying Saving…, until the host answers (`comment.saved`).
     setCommentSaving({ requestId });
-    vscode?.postMessage({
-      ...action.message,
-      ...baseOf(currentSelection.relPath),
-      requestId,
-    });
+    whenBoxReady(
+      selection,
+      (anchor, pictures) => {
+        mark(anchor);
+        const action = buildCommentAction({ ...selection, ...anchor }, body, todo, pictures);
+        vscode?.postMessage({ ...action.message, ...baseOf(anchor.relPath), requestId });
+      },
+      () => {
+        settleDocDraftSave(requestId, false);
+        if (savingComment?.requestId === requestId) setCommentSaving(null);
+      },
+    );
   };
-  popCommentBtn.addEventListener('click', () => popPictures.whenReady(saveDocBox));
+  popCommentBtn.addEventListener('click', saveDocBox);
 
   const askFromDocBox = () => {
     if (!currentSelection || savingComment) return;
-    const question = popCommentBox.value.trim();
-    vscode?.postMessage({
-      type: 'agent.ask',
-      relPath: currentSelection.relPath,
-      from: currentSelection.from,
-      ...baseOf(currentSelection.relPath),
-      quote: currentSelection.exactText,
-      words: currentWords,
-      ...(currentSuggested ? { suggested: true } : {}),
-      ...(question ? { question } : {}),
-      ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
+    const [words, isSuggested, typed] = [currentWords, currentSuggested, popCommentBox.value];
+    whenBoxReady(currentSelection, (anchor, pictures) => {
+      const isHere =
+        currentSelection !== null && sameSourceAnchor(selectionAnchor(currentSelection), anchor);
+      const question = (isHere ? popCommentBox.value : typed).trim();
+      vscode?.postMessage({
+        type: 'agent.ask',
+        relPath: anchor.relPath,
+        from: anchor.from,
+        ...baseOf(anchor.relPath),
+        quote: anchor.exactText,
+        words,
+        ...(isSuggested ? { suggested: true } : {}),
+        ...(question ? { question } : {}),
+        ...(pictures.length > 0 ? { pictures } : {}),
+      });
+      // What was typed goes along into the message: it is no comment's draft any more.
+      if (!isHere) {
+        docDrafts = dropDraft(docDrafts, anchor, sameSourceAnchor);
+        storeDocDrafts();
+        return;
+      }
+      discardDocBox();
+      // Drawn again without its mark, the text would keep more than the words asked about selected.
+      window.getSelection()?.removeAllRanges();
     });
-    // What was typed goes along into the message: it is no comment's draft any more.
-    discardDocBox();
-    // Drawn again without its mark, the text would keep more than the words asked about selected.
-    window.getSelection()?.removeAllRanges();
   };
-  popAskBtn.addEventListener('click', () => popPictures.whenReady(askFromDocBox));
+  popAskBtn.addEventListener('click', askFromDocBox);
 
   /** Where the last right-click landed, for Add To-do at a spot with no selection. */
   let lastContextPoint: { left: number; top: number } | null = null;

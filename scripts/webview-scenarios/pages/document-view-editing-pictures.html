@@ -36,6 +36,7 @@
         saveComment,
         select,
         settled,
+        textWith,
         type,
         visible,
         write,
@@ -186,6 +187,106 @@
           check(isShown() && said() === '“wall.png” is not a picture.', `it says ${said()}`);
         },
       );
+
+      /** A comment on “slow kettle” whose picture is still on its way when Save is pressed. */
+      const saveWithPictureOnItsWay = async (words) => {
+        await open(PAPER);
+        await select('slow kettle');
+        await wait(60);
+        if (words) write(words);
+        __pictures.hold = true;
+        await pasteInto(box(), [pictureFile('dial.png')]);
+        button(popover(), 'Save Comment').click();
+        await wait(40);
+        check(posted('comment.create').length === 0, 'it went without its picture');
+      };
+      /** The one comment sent: on which words, with what in it. */
+      const isSent = (words, body) => {
+        const sent = posted('comment.create');
+        check(sent.length === 1, `${sent.length} comments sent`);
+        const [{ from, to, baseSha256, requestId, pictures, ...comment }] = sent;
+        const on = textWith(baseSha256).slice(from, to);
+        check(on === words, `on ${visible(on)}`);
+        check(comment.body === body, `the words: ${visible(comment.body)}`);
+        check(names(pictures) === 'dial.png', `its pictures: ${names(pictures)}`);
+        return requestId;
+      };
+      /** What is typed in the open box thrown away. */
+      const discard = async () => {
+        button(popover(), 'Close').click();
+        button(popover(), 'Discard').click();
+        await wait(60);
+        check(drafts().length === 0, `left behind: ${visible(drafts())}`);
+      };
+      const answerSave = async (requestId) => {
+        window.postMessage({ type: 'comment.saved', requestId }, '*');
+        await wait(60);
+      };
+
+      both(
+        'KF-D174: Save pressed while a picture is on its way, then a comment begun on other words: the first is saved, the second stays open',
+        async () => {
+          for (const words of ['Too slow?', '']) {
+            await saveWithPictureOnItsWay(words);
+            await select('time down');
+            await wait(60);
+            check(isShown() && box().value === '', `the other box has ${visible(box().value)}`);
+            write('Who wa');
+            await __pictures.release();
+            await answerSave(isSent('slow kettle', words));
+            check(isShown() && box().value === 'Who wa', `then it has ${visible(box().value)}`);
+            check(!box().readOnly, 'and nothing can be typed in it');
+            check(picturesIn(popover()).length === 0, 'the picture is in the other box');
+            write('s it?');
+            check(
+              drafts()
+                .map(({ body }) => body)
+                .join() === 'Who was it?',
+              visible(drafts()),
+            );
+            await discard();
+          }
+        },
+      );
+
+      scenario('KF-D174 v1: the box stays as it was at Save, and closes once saved', async () => {
+        await saveWithPictureOnItsWay('Too slow?');
+        check(button(popover(), 'Saving…')?.disabled, 'Save can be pressed again');
+        box().focus();
+        await type(' No.');
+        check(box().value === 'Too slow?', `the box has ${visible(box().value)}`);
+        await __pictures.release();
+        check(isShown(), 'the box closed before the comment was saved');
+        await answerSave(isSent('slow kettle', 'Too slow?'));
+        check(!isShown() && drafts().length === 0, 'the box or its draft is still there');
+      });
+
+      scenario(
+        'KF-D174 v2: the text changes meanwhile, and the comment is on its words',
+        async () => {
+          await saveWithPictureOnItsWay('Too slow?');
+          await select('time down');
+          await others((text) => `A line of theirs.\n\n${text}`);
+          await __pictures.release();
+          await answerSave(isSent('slow kettle', 'Too slow?'));
+          check(drafts().length === 0, `left behind: ${visible(drafts())}`);
+        },
+      );
+
+      scenario('KF-D174 v3: the picture is refused: nothing is sent, and one goes on', async () => {
+        await saveWithPictureOnItsWay('Too slow?');
+        __pictures.refuse = '“dial.png” is not a picture.';
+        await __pictures.release();
+        check(posted('comment.create').length === 0, 'it went without its picture');
+        check(said() === '“dial.png” is not a picture.', said());
+        box().focus();
+        await type(' No.');
+        check(box().value === 'Too slow? No.', `the box has ${visible(box().value)}`);
+        button(popover(), 'Save Comment').click();
+        const { body } = posted('comment.create').at(-1);
+        check(body === 'Too slow? No.', `sent: ${visible(body)}`);
+        await answerSave(posted('comment.create').at(-1).requestId);
+      });
 
       finish();
     </script>

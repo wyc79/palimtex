@@ -276,6 +276,33 @@
       });
 
       scenario(
+        'KF-D174 v4: Ask pressed while a picture is on its way, then other words selected: it asks about the first',
+        async () => {
+          await select('Error rates');
+          await type('What is this?');
+          __pictures.hold = true;
+          await pasteInto(field, [pictureFile('quay.png')]);
+          clearPosted();
+          button(popover, 'Ask').click();
+          await select('slowest station');
+          await type('Which');
+          await __pictures.release();
+          const [asked, ...more] = posted('agent.ask');
+          check(more.length === 0, 'asked twice');
+          check(asked.quote === 'Error rates' && asked.words === 'Error rates', asked.quote);
+          check(asked.question === 'What is this?', asked.question);
+          check(
+            asked.pictures.map(({ name }) => name).join() === 'quay.png',
+            'without its picture',
+          );
+          check(boxShown() && field.value === 'Which', `the other box has “${field.value}”`);
+          const typed = drafts().flatMap(({ body }) => body || []);
+          check(typed.join() === 'Which', JSON.stringify(drafts()));
+          await discard();
+        },
+      );
+
+      scenario(
         'Pictures v21: dropped beside the open box it is the box’s, not the paper’s',
         async () => {
           await select('Error rates');
