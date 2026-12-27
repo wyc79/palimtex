@@ -198,13 +198,15 @@ window.typeKeys = async (words, gap = 0) => {
     if (gap) await window.wait(gap);
   }
 };
-const compose = async (letters, gap) => {
+const compose = async (letters, gap = 0) => {
   for (let i = 1; i <= letters.length; i++) {
     const text = letters.slice(0, i);
     await devtools('Input.imeSetComposition', { text, selectionStart: i, selectionEnd: i });
     if (gap) await window.wait(gap);
   }
 };
+/** The letters of a word from an input method, which goes on until `putIn` ends it with the word. */
+window.composeLetters = compose;
 /** Words put in without a key: dictated, or picked in the panel of emoji. */
 window.putIn = (text) => devtools('Input.insertText', { text });
 /**
