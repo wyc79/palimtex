@@ -97,10 +97,11 @@ export class Suggesting {
   }
   /** What the view does once the cursor is in another paragraph, or it lost the keys. */
   private leaves(hasLeft = false): this {
-    const signs = this.shown.dollarSigns(this.state, hasLeft);
-    if (!signs) return this;
-    this.state = this.state.apply(signs);
-    this.shown.edited(this.state.doc, { typing: false, composing: true, at: this.clock });
+    const sign = () => this.shown.dollarSign(this.state, hasLeft);
+    for (let next = sign(); next; next = sign()) {
+      this.state = this.state.apply(next);
+      this.shown.signed(this.state.doc, this.clock);
+    }
     return this;
   }
   blur = (): this => this.leaves(true);

@@ -8,7 +8,6 @@
 import type { Revision, SourceOp } from '@palimtex/core';
 import {
   EditHistory,
-  type InputKind,
   type TextChange,
   type Writer,
   applyTextChanges,
@@ -33,6 +32,7 @@ import {
 } from '@palimtex/core/browser';
 import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorState, Transaction } from 'prosemirror-state';
+import { dollarSign } from './editing.js';
 import {
   type ProjectedBlockEntry,
   type ProjectionResult,
@@ -42,7 +42,6 @@ import {
   withBlocksOf,
 } from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
-import { palimtexSchema } from './schema.js';
 import {
   type ExtractedTrackedRun,
   type HalfAlone,
@@ -1079,8 +1078,21 @@ export class SuggestedText {
     this.shown = redline;
   }
 
+  /** A `$` in `doc` was made the sign for the person: ⌘Z takes it back with what they typed. */
+  signed(doc: PMNode, at: number): void {
+    const now = this.redline(doc);
+    const changes = textChanges(this.shown, now);
+    const [{ from, removed, inserted } = { from: 0, removed: '', inserted: '' }, ...others] =
+      changes;
+    const isSign = others.length === 0 && removed + inserted === '\\';
+    this.history = isSign
+      ? this.history.into({ from, removed: '$', inserted: '\\$' })
+      : this.history.record(changes, { typing: false, composing: true, at });
+    this.shown = now;
+  }
+
   /** The person changed the text. Throws when the change cannot be read: ⌘Z then takes it off. */
-  edited(doc: PMNode, how: InputKind & { at: number }): void {
+  edited(doc: PMNode, how: { typing: boolean; at: number }): void {
     this.unread = true;
     const now = this.redline(doc);
     this.unread = false;
@@ -1243,34 +1255,17 @@ export class SuggestedText {
     };
   }
 
-  /**
-   * A `$` typed or pasted with no other in its paragraph is the sign a reader sees, `\\$` in the
-   * file, once the person has left the paragraph, or the text (`hasLeft`); while they are in it, it
-   * can begin a formula (KF D144). One another program suggests is left as it is.
-   */
-  dollarSigns({ doc, selection, tr }: EditorState, hasLeft = false): Transaction | undefined {
+  /** `dollarSign` in Suggesting: one another program suggests is left as it is. */
+  dollarSign(state: EditorState, hasLeft = false): Transaction | undefined {
     const isAsStored = (id: string) => {
       const ops = this.stored().find((rev) => rev.revisionId === id)?.sourceOps ?? [];
       return ops.some(({ replacement }) => loneDollar(replacement) !== undefined);
     };
-    const sign = palimtexSchema.nodes.escape_char.create({ raw: '\\$' });
-    doc.descendants((node, pos) => {
-      if (!node.isTextblock) return true;
-      const [start, end] = [pos + 1, pos + 1 + node.content.size];
-      if (!hasLeft && start <= selection.head && selection.head <= end) return false;
-      let words = '';
-      node.forEach((child) => {
-        const isStruck = child.marks.some(({ type }) => type.name === 'pending_delete');
-        words += child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
-      });
-      const at = loneDollar(words);
-      const typed = at === undefined ? null : doc.nodeAt(start + at);
-      const put = typed?.marks.find(({ type }) => type.name === 'pending_insert');
-      if (at !== undefined && put && !isAsStored(String(put.attrs.revisionId ?? '')))
-        tr.replaceWith(start + at, start + at + 1, sign.mark(typed!.marks));
-      return false;
-    });
-    return tr.docChanged ? tr.setMeta(trackChangesMetaKey, true) : undefined;
+    const isTyped = (_at: number, { marks }: PMNode) => {
+      const put = marks.find(({ type }) => type.name === 'pending_insert');
+      return put !== undefined && !isAsStored(String(put.attrs.revisionId ?? ''));
+    };
+    return dollarSign(state, hasLeft, isTyped)?.setMeta(trackChangesMetaKey, true);
   }
 
   /** What the host is to store for the text as it is now. */

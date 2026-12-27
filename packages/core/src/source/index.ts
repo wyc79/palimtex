@@ -8,7 +8,6 @@ export {
   placeAfter,
   textChanges,
   typedChange,
-  type InputKind,
   type TextChange,
   type TextSelectionRange,
 } from './edit-history.js';

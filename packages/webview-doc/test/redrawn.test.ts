@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { AllSelection, type Command, EditorState, TextSelection } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
-import { EditHistory, applyTextChanges, partition } from '@palimtex/core/browser';
+import { EditHistory, applyTextChanges, partition, textChanges } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
   palimtexSchema,
@@ -9,7 +9,14 @@ import {
   safeBackspace,
   safeEnterCommand,
 } from '@palimtex/webview-doc';
-import { changesMade, drawnAnew, placesAfter, textOfPage } from '../src/redrawn.js';
+import {
+  changesMade,
+  drawnAnew,
+  hadLoneDollar,
+  othersText,
+  placesAfter,
+  textOfPage,
+} from '../src/redrawn.js';
 
 /** Document View in Editing without a browser: keys, and the text drawn anew when it comes back. */
 class Page {
@@ -441,5 +448,30 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
     page.state = page.state.apply(page.state.tr.setSelection(new AllSelection(page.state.doc)));
     page.backspace().drawn();
     expect(page.type('New.').drawn().text.trim()).toBe('New.');
+  });
+});
+
+describe('which $ alone was typed here, and which the paper had (KF-D144)', () => {
+  it.each<[string, string, string, boolean]>([
+    ['typed in a paragraph', 'It sang.', 'It sang at $5.', false],
+    ['one of the paper, words typed beside it', 'It cost $5.', 'It cost me $5 more.', true],
+    ['typed before a formula', 'It is $x$.', 'It is $5, or $x$.', false],
+    ['in a new paragraph after one with its own', 'At $5.', 'At $5.\n\nOr $6.', false],
+    ['in a new paragraph before one with its own', 'At $5.', 'Or $6.\n\nAt $5.', false],
+    ['words typed over', 'It cost me five.', 'It cost me $5.', false],
+    ['another paragraph with its own', 'At $5.\n\nSo.', 'At $5.\n\nSo at $6.', false],
+  ])('v11: %s', (_name, before, now, had) => {
+    // The one that is not in the text before, or the only one.
+    const at = now.includes('$6') ? now.indexOf('$6') : now.indexOf('$');
+    expect(hadLoneDollar(before, now, at)).toBe(had);
+  });
+
+  it('v11: what others put in meanwhile is the paper’s', () => {
+    const [before, typed] = ['It sang.\n\nIt cooled.', 'It sang at $5.\n\nIt cooled.'];
+    const now = 'Once it sang at $5.\n\nIt cooled for $6.';
+    const others = othersText(before, typed, textChanges(typed, now));
+    expect(others).toBe('Once it sang.\n\nIt cooled for $6.');
+    expect(hadLoneDollar(others, now, now.indexOf('$5'))).toBe(false);
+    expect(hadLoneDollar(others, now, now.indexOf('$6'))).toBe(true);
   });
 });

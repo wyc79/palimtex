@@ -69,6 +69,7 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
+  dollarSign,
   percentInWords,
   percentSigns,
   toggleBoldCommand,
@@ -120,6 +121,8 @@ import {
   blocksAfter,
   changesMade,
   drawnAnew,
+  hadLoneDollar,
+  othersText,
   placesAfter,
   textOfPage,
 } from './redrawn.js';
@@ -1824,6 +1827,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   // same with the person's edits since, all sent to the host and not all back from it yet.
   let editHistory = new EditHistory();
   let sentText: string | null = null;
+  /** The file without what was typed in it here: which `$` were there (KF D144). */
+  let textOfOthers = '';
   let lastEditId = 0;
 
   const sendEdit = (changes: readonly TextChange[]) => {
@@ -2936,13 +2941,34 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * what was typed is stored (KF D144).
    */
   const writeDollarSigns = (hasLeft = false) => {
-    if (currentMode !== 'suggesting' || ime.composing || composedIn !== null) return;
-    const signs = suggested.dollarSigns(view.state, hasLeft);
-    if (!signs) return;
-    view.updateState(view.state.apply(signs));
-    // With what was typed before it: ⌘Z takes back both.
-    const how = { typing: false, composing: true, at: Date.now() };
-    readable(() => suggested.edited(view.state.doc, how));
+    if (currentMode === 'reviewing' || ime.composing || composedIn !== null) return;
+    if (heldWhileComposing.length > 0) return;
+    const isSuggesting = currentMode === 'suggesting';
+    // In Editing it is in the file as `$` already, as it was typed.
+    let change: TextChange | undefined;
+    const isTyped = (at: number) => {
+      const text = sentText ?? currentSource;
+      const { doc } = view.state.tr.replaceWith(at, at + 1, palimtexSchema.text('\\$'));
+      const [sign] = textChanges(text, textOfPage(currentProj, doc));
+      if (!sign || hadLoneDollar(textOfOthers, text, sign.from)) return false;
+      change = { from: sign.from, removed: '$', inserted: '\\$' };
+      return true;
+    };
+    const next = () =>
+      isSuggesting
+        ? suggested.dollarSign(view.state, hasLeft)
+        : dollarSign(view.state, hasLeft, isTyped);
+    let isWritten = false;
+    for (let sign = next(); sign; sign = next()) {
+      view.updateState(view.state.apply(sign));
+      if (isSuggesting) readable(() => suggested.signed(view.state.doc, Date.now()));
+      else if (change) {
+        editHistory = editHistory.into(change);
+        sendEdit([change]);
+      }
+      isWritten = true;
+    }
+    if (!isWritten || !isSuggesting) return;
     if (hasLeft) flushSuggestingNow();
     else suggestSoon();
   };
@@ -3950,8 +3976,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           sendTypedEdits('');
           return;
         }
-        if (!sameFile) editHistory = new EditHistory();
-        else if (theirs.length > 0) editHistory = editHistory.follow(theirs);
+        if (!sameFile) {
+          editHistory = new EditHistory();
+          textOfOthers = msg.text;
+        } else if (theirs.length > 0) {
+          editHistory = editHistory.follow(theirs);
+          textOfOthers = othersText(textOfOthers, sentText ?? currentSource, theirs);
+        }
         sentText = null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         const wordsBefore = currentSelection?.exactText;

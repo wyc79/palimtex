@@ -450,6 +450,19 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     expect(view.shown.isHeld).toBe(false);
   });
 
+  it('KF-D144 v11: each ⌘Z takes back what was done, also after Enter, and all signs of a paste at once', () => {
+    const view = new Suggesting(PLAIN).after('over.').type(' At $5.').enter().type('More.');
+    expect(view.undo().paragraphs.slice(0, 2)).toEqual(['It boiled over. At 5.', '']);
+    expect(view.undo().paragraphs.slice(0, 2)).toEqual([
+      'It boiled over. At 5.',
+      'The timer was red.',
+    ]);
+    expect(view.undo().stored().open()).toEqual([]);
+    view.after('over.').paste(' At $5.', 'Or $6.', 'So $7.').blur();
+    expect(view.stored().open()).toEqual([' >  At \\$5.\n\nOr \\$6.\n\nSo \\$7.']);
+    expect(view.undo().stored().open()).toEqual([]);
+  });
+
   it('KF-D144 v11: one key takes the dollar sign out, as any letter', () => {
     const view = new Suggesting(PLAIN).after('over.').type(' At $').blur().backspace();
     expect(view.stored().open()).toEqual([' >  At ']);

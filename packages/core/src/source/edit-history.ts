@@ -466,6 +466,40 @@ export class EditHistory {
     );
   }
 
+  /**
+   * A change made for the person in words they typed (a `$` alone made the sign, KF D144): part of
+   * the change that put those in, which ⌘Z takes back with it.
+   */
+  into(change: TextChange): EditHistory {
+    const moved = this.follow([change]);
+    const later: Step[] = [];
+    let now = change;
+    for (const [i, step] of [...this.done.entries()].reverse()) {
+      const swapped = otherOrder(step.changes, [now]);
+      if (swapped) {
+        later.unshift({ ...step, changes: swapped.first });
+        now = swapped.then[0]!;
+        continue;
+      }
+      const at = inverse(step.changes).findIndex(
+        (put) => put.from <= now.from && endOf(now) <= endOf(put),
+      );
+      if (at < 0) break;
+      const start = now.from - inverse(step.changes)[at]!.from;
+      const changes = step.changes.map((one, k) => {
+        if (k !== at) return one;
+        const [before, after] = [start, start + now.removed.length];
+        const inserted = one.inserted.slice(0, before) + now.inserted + one.inserted.slice(after);
+        return { ...one, inserted };
+      });
+      return new EditHistory(
+        [...this.done.slice(0, i), { ...step, changes }, ...later],
+        moved.undone,
+      );
+    }
+    return moved;
+  }
+
   /** What takes the newest change back, what was selected before it, and the history after. */
   undo():
     | {
