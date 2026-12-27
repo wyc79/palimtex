@@ -9,6 +9,7 @@ import type {
   SourceOp,
 } from '@palimtex/core';
 import type { CommentDraft, SourceDraftAnchor } from './comment-box.js';
+import type { HeldText } from './suggested-text.js';
 
 export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
@@ -191,6 +192,7 @@ export type HostToWebviewMessage =
 export type WebviewToHostMessage =
   | { type: 'ready' }
   | DocDraftsToHostMessage
+  | HeldTextToHostMessage
   | { type: 'mode.changed'; mode: EditorMode }
   | { type: 'viewMode.changed'; viewMode: ViewMode }
   /** Edits of the file itself (Editing), each made on the text as the one before left it. */
@@ -325,10 +327,18 @@ export interface DocDraftsToWebviewMessage {
   drafts: CommentDraft<SourceDraftAnchor>[];
   /** Saves the host has recorded (request IDs): drafts sent with them go from the view too. */
   saved?: string[];
+  /** What was typed in Suggesting and waits for the other half of a pair (KF D144). */
+  held?: HeldText[];
 }
 
 /** The view's drafts changed (the whole list). */
 export interface DocDraftsToHostMessage {
   type: 'drafts.changed';
   drafts: CommentDraft<SourceDraftAnchor>[];
+}
+
+/** What waits in Suggesting for the other half of a pair changed: all of it, kept as drafts are. */
+export interface HeldTextToHostMessage {
+  type: 'held.changed';
+  held: HeldText[];
 }

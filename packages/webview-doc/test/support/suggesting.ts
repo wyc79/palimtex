@@ -30,6 +30,7 @@ import { expect } from 'vitest';
 import {
   SuggestedText,
   createNativeEditingPlugins,
+  parseHeldTexts,
   palimtexSchema,
   patchRevisionIdsOnMarks,
   rewriteSuggestingTransaction,
@@ -59,7 +60,7 @@ export class Suggesting {
   private readonly texts = new Map<string, string>();
   /** Each decision the view asked for: the suggestion's words, and whether ⌘Z took them back. */
   settled: string[] = [];
-  readonly shown = new SuggestedText();
+  shown = new SuggestedText();
   state: EditorState;
   private clock = 0;
 
@@ -92,8 +93,17 @@ export class Suggesting {
       this.state = this.state.apply(rewriteSuggestingTransaction(this.state, tr));
       if (tr.docChanged) this.shown.edited(this.state.doc, { typing, at: this.clock });
     });
+    return this.leaves();
+  }
+  /** What the view does once the cursor is in another paragraph, or it lost the keys. */
+  private leaves(hasLeft = false): this {
+    const signs = this.shown.dollarSigns(this.state, hasLeft);
+    if (!signs) return this;
+    this.state = this.state.apply(signs);
+    this.shown.edited(this.state.doc, { typing: false, composing: true, at: this.clock });
     return this;
   }
+  blur = (): this => this.leaves(true);
   private find(words: string): number {
     let at = -1;
     this.state.doc.descendants((node, pos) => {
@@ -106,7 +116,7 @@ export class Suggesting {
   private put(from: number, to = from): this {
     const selection = TextSelection.create(this.state.doc, from, to);
     this.state = this.state.apply(this.state.tr.setSelection(selection));
-    return this;
+    return this.leaves();
   }
   select(words: string): this {
     const at = this.find(words);
@@ -276,8 +286,24 @@ export class Suggesting {
       rev.revisionId === id ? { ...rev, status: 'superseded', decision } : rev,
     );
   }
+  /** The paper is closed while `meanwhile` happens, and opened again: a view of its own. */
+  away(meanwhile: () => void = () => {}): this {
+    const held = this.shown.heldIn(this.state.doc);
+    const kept = parseHeldTexts(JSON.parse(JSON.stringify(held ? [held] : [])));
+    this.isAway = true;
+    meanwhile();
+    this.isAway = false;
+    this.shown = new SuggestedText();
+    this.shown.me = ANA;
+    this.source = this.saved;
+    this.texts.set(sha256Pure(this.source), this.source);
+    this.state = this.newState(this.shown.read({ ...this.host(), held: kept[0] })!);
+    return this;
+  }
+  private isAway = false;
   /** The view is told what the host has now. */
   private told(reply: { created?: ReadonlySet<string>; refused?: readonly number[] } = {}): this {
+    if (this.isAway) return this;
     const doc = this.shown.read({ ...this.host(), ...reply }, this.state.doc);
     if (doc) this.state = this.newState(doc);
     const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.marked());

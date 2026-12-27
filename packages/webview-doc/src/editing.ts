@@ -44,9 +44,9 @@ const ATOMIC_INLINE_NAMES = new Set([
   'escape_char',
 ]);
 
-/** A percent sign among words: one character to a reader, taken out by one key as any other. */
-const isPercentSign = (node: PMNode | null): boolean =>
-  node?.type.name === 'escape_char' && node.attrs.raw === '\\%';
+/** A percent or dollar sign among words: one character to a reader, one key takes it out. */
+const isSign = (node: PMNode | null): boolean =>
+  node?.type.name === 'escape_char' && ['\\%', '\\$'].includes(String(node.attrs.raw));
 
 const PROTECTED_BLOCK_NAMES = new Set(['raw_latex_block', 'figure_block', 'caption_block']);
 
@@ -90,7 +90,7 @@ export const safeBackspace: Command = (state, dispatch) => {
   }
 
   const nodeBefore = $cursor.nodeBefore;
-  if (isPercentSign(nodeBefore)) {
+  if (isSign(nodeBefore)) {
     dispatch?.(state.tr.delete($cursor.pos - 1, $cursor.pos).scrollIntoView());
     return true;
   }
@@ -128,7 +128,7 @@ export const safeDelete: Command = (state, dispatch) => {
   }
 
   const nodeAfter = $cursor.nodeAfter;
-  if (isPercentSign(nodeAfter)) {
+  if (isSign(nodeAfter)) {
     dispatch?.(state.tr.delete($cursor.pos, $cursor.pos + 1).scrollIntoView());
     return true;
   }

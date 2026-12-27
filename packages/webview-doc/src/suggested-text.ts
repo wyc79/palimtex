@@ -8,6 +8,7 @@
 import type { Revision, SourceOp } from '@palimtex/core';
 import {
   EditHistory,
+  type InputKind,
   type TextChange,
   type Writer,
   applyTextChanges,
@@ -16,6 +17,7 @@ import {
   isChangingRevision,
   isProposedRevision,
   isSameWriter,
+  loneDollar,
   madeFrom,
   makeOp,
   opsAfter,
@@ -30,6 +32,7 @@ import {
   writtenEdits,
 } from '@palimtex/core/browser';
 import type { Node as PMNode } from 'prosemirror-model';
+import type { EditorState, Transaction } from 'prosemirror-state';
 import {
   type ProjectedBlockEntry,
   type ProjectionResult,
@@ -39,14 +42,19 @@ import {
   withBlocksOf,
 } from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
+import { palimtexSchema } from './schema.js';
 import {
   type ExtractedTrackedRun,
+  type HalfAlone,
+  type HeldEdit,
   type SettledHow,
   type SuggestedEdit,
+  type SuggestingSyncPlan,
   apartFrom,
   awayFrom,
   endingFormats,
   extractTrackedRuns,
+  halfAlone,
   hydrateInlineRevisionsIntoDoc,
   isBeside,
   isHydratableInlineRevision,
@@ -56,6 +64,8 @@ import {
   leavesHalf,
   movedAsOne,
   planSuggestingSync,
+  redoneIn,
+  trackChangesMetaKey,
   untouchedOn,
   withEditedBlocks,
   withPairs,
@@ -139,23 +149,6 @@ function hasWordsOf(words: string, { expectedOriginal, replacement }: SourceOp):
   return left > 0 && (left === added.length || (left > 1 && left * 3 >= added.length));
 }
 
-/** The text from `from` to `to` with `edits` made in it; undefined when one is over another. */
-function redoneIn(
-  source: string,
-  from: number,
-  to: number,
-  edits: readonly SuggestedEdit[],
-): string | undefined {
-  let text = '';
-  let at = from;
-  for (const op of [...edits].sort((a, b) => a.from - b.from || a.to - b.to)) {
-    if (op.from < at) return undefined;
-    text += source.slice(at, op.from) + op.replacement;
-    at = op.to;
-  }
-  return text + source.slice(at, to);
-}
-
 /** Those that can stand together, the first ones first, in the text's order. */
 function together(edits: readonly SuggestedEdit[]): SuggestedEdit[] {
   const kept: SuggestedEdit[] = [];
@@ -175,7 +168,35 @@ export interface HostText {
   refused?: readonly number[];
   /** Whether an edit was suggested here beside the text (a citation picked): for ⌘Z too. */
   isOwn?: (op: SourceOp) => boolean;
+  /** What was typed in this file and waited when it was shown last. */
+  held?: HeldText;
 }
+
+/**
+ * What is typed in a file and is no suggestion yet: it has half of a pair (KF D144). Kept while
+ * the file is not shown, as drafts of comments are.
+ */
+export interface HeldText {
+  relPath: string;
+  /** The text of the file it was typed in. */
+  source: string;
+  edits: SuggestedEdit[];
+  /** The stored suggestions it goes on from, where they are there; `isOwn`: made here. */
+  goesOnFrom: { revisionId: string; edits: SuggestedEdit[]; isOwn: boolean }[];
+}
+
+/** What was kept as held text, without what is none. */
+export const parseHeldTexts = (kept: unknown): HeldText[] =>
+  (Array.isArray(kept) ? kept : []).filter((one: Partial<HeldText> | null): one is HeldText => {
+    const isEdit = ({ from, to, replacement }: Partial<SuggestedEdit>) =>
+      Number.isInteger(from) && Number.isInteger(to) && typeof replacement === 'string';
+    return (
+      typeof one?.relPath === 'string' &&
+      typeof one.source === 'string' &&
+      Array.isArray(one.goesOnFrom) &&
+      [one, ...one.goesOnFrom].every(({ edits }) => Array.isArray(edits) && edits.every(isEdit))
+    );
+  });
 
 /** A change read from the page, and the edits it is, as they are suggested. */
 interface ReadRun {
@@ -210,10 +231,22 @@ export class SuggestedText {
   private readonly withPicture = new Set<string>();
   /** The newest change could not be read as suggestions: it is on the page alone. */
   private unread = false;
-  /** Something typed is not stored: it leaves half of a pair without the other (KF D144). */
-  isHeld = false;
+  /** What is typed and not stored: it leaves half of a pair without the other (KF D144). */
+  private held: readonly HeldEdit[] = [];
   /** Who types here: what is suggested and not stored yet is theirs (KF D132). */
   me: Writer = { kind: 'human', name: '' };
+
+  get isHeld(): boolean {
+    return this.held.length > 0;
+  }
+
+  /** The half that is alone in what is not stored; undefined when no one half is. */
+  get halfAlone(): HalfAlone | undefined {
+    return halfAlone(
+      this.source,
+      this.held.map(({ op }) => op),
+    );
+  }
 
   private opsOf(rev: Revision): SourceOp[] {
     return rev.sourceOps.filter((op) => op.relPath === this.relPath);
@@ -802,30 +835,50 @@ export class SuggestedText {
    * Gives the text drawn anew; undefined when what is shown is right.
    */
   read(now: HostText, doc?: PMNode): PMNode | undefined {
-    if (now.relPath !== this.relPath) {
+    if (now.relPath !== this.relPath || (!doc && now.held)) {
       this.relPath = now.relPath;
       this.history = new EditHistory();
       this.dropped.clear();
       this.revisions = [];
       this.drafts = [];
-      this.source = now.source;
+      this.source = now.held?.source ?? now.source;
       this.shown = now.source;
       doc = undefined;
+      for (const { revisionId, edits, isOwn } of now.held?.goesOnFrom ?? []) {
+        const rev = now.revisions.find((one) => one.revisionId === revisionId);
+        if (!rev) continue;
+        const sourceOps = edits.map(({ from, to, replacement }) =>
+          makeOp(this.source, this.relPath, from, to, replacement, 'replace'),
+        );
+        this.revisions = [...this.revisions, { ...rev, sourceOps, status: 'pending' }];
+        this.dropped.set(revisionId, 'edited');
+        if (isOwn) this.own.add(revisionId);
+      }
     }
     if (!doc) this.inText.clear();
     // What was typed here and is not stored, and stored suggestions the text was changed from.
-    const inDoc = doc ? together(this.withBeside(doc, this.drafts)) : [];
-    const onPage = doc ? this.editsIn(doc) : [];
+    let inDoc = doc ? together(this.withBeside(doc, this.drafts)) : (now.held?.edits ?? []);
+    let onPage = doc ? this.editsIn(doc) : [];
     const known = this.open();
     const isKnown = (edit: SuggestedEdit) =>
       known.some((rev) => this.opsOf(rev).some((op) => isSameEdit(edit, op)));
-    const unstored = inDoc.filter((edit) => !isKnown(edit));
+    let unstored = inDoc.filter((edit) => !isKnown(edit));
     for (const rev of known)
       if (this.inText.has(rev.revisionId) && !this.isIn(rev, inDoc))
         this.dropped.set(rev.revisionId, 'edited');
+    const wasShown = this.source;
+    const isNewText = wasShown !== now.source;
+    for (const [id] of [...this.dropped]) {
+      const goesOn = this.afterDecision(id, now);
+      if (goesOn)
+        [unstored, inDoc, onPage] = [unstored, inDoc, onPage].map(goesOn) as [
+          SuggestedEdit[],
+          SuggestedEdit[],
+          SourceOp[],
+        ];
+    }
 
     const theirs = textChanges(this.source, now.source);
-    const isNewText = theirs.length > 0;
     const before = new Set(this.revisions.map((rev) => rev.revisionId));
     const renewed: SuggestedEdit[] = [];
     const inNewText = (edits: SuggestedEdit[], again: SuggestedEdit[]) =>
@@ -833,12 +886,13 @@ export class SuggestedText {
     const mine = inNewText(unstored, renewed);
     const typed = inNewText(inDoc, []);
     const stillOnPage = inNewText(onPage, []);
+    this.source = wasShown;
     if (now.refused) this.sent = this.sent.filter((_ops, i) => !now.refused!.includes(i));
     if (isNewText)
       this.sent = this.sent.map((suggested) =>
         suggested.map((ops) => opsAfter(ops, this.source, now.source) ?? []),
       );
-    const placed = this.placed(now, theirs);
+    const placed = this.placed(now, textChanges(wasShown, now.source));
     if (now.created) this.sent = [];
     for (const id of now.created ?? []) this.own.add(id);
     this.source = now.source;
@@ -846,7 +900,12 @@ export class SuggestedText {
     this.apart.clear();
     const stored = this.stored();
     const isStored = (id: string) => stored.some((rev) => rev.revisionId === id);
-    for (const id of [...this.dropped.keys()]) if (!isStored(id)) this.dropped.delete(id);
+    // One accepted stays until its words are in the text: then what was typed since is told apart.
+    const isToCome = (id: string) =>
+      !isNewText &&
+      this.revisions.some((rev) => rev.revisionId === id && rev.status === 'accepted');
+    for (const id of [...this.dropped.keys()])
+      if (!isStored(id) && !isToCome(id)) this.dropped.delete(id);
     for (const id of [...this.inText]) if (!isStored(id)) this.inText.delete(id);
     // Stored from the words of the text, it is in them.
     for (const rev of stored)
@@ -897,6 +956,83 @@ export class SuggestedText {
     return drawn;
   }
 
+  /**
+   * More was typed in the words of a suggestion, and it was decided since, or changed in the review
+   * list: how to go on with what was typed. Accepted, it is a change of the paper's words now;
+   * rejected, or with other words, those go and what was typed in them stays.
+   */
+  private afterDecision(
+    id: string,
+    now: HostText,
+  ): ((edits: SuggestedEdit[]) => SuggestedEdit[]) | undefined {
+    const decided = now.revisions.find((rev) => rev.revisionId === id);
+    if (!decided || isChangingRevision(decided)) return undefined;
+    const was = this.revisions.find((rev) => rev.revisionId === id) ?? decided;
+    const [own, ...more] = this.opsOf(was);
+    const op = own && (validateOp(this.source, own).ok ? own : rebaseOp(this.source, own).op);
+    if (!op || more.length > 0) return undefined;
+    const isIn = (edit: SuggestedEdit) => edit.from <= op.from && op.to <= edit.to;
+    /** The words an edit is made of, with others in the place of the suggestion's. */
+    const words = ({ from, to }: SuggestedEdit, by: string) =>
+      this.source.slice(from, op.from) + by + this.source.slice(op.to, to);
+    if (decided.status === 'accepted') {
+      if (this.source === now.source) return undefined;
+      const change = { from: op.from, removed: op.expectedOriginal, inserted: op.replacement };
+      const before = this.source;
+      this.source = applyTextChanges(before, [change]);
+      return (edits) =>
+        edits.flatMap((edit) => {
+          const { from, to, replacement } = edit;
+          const removed = before.slice(from, to);
+          const typed = isIn(edit)
+            ? textChanges(
+                before.slice(from, op.from) + op.replacement + before.slice(op.to, to),
+                replacement,
+              ).map((one) => ({ ...one, from: from + one.from }))
+            : (changesAfter([{ from, removed, inserted: replacement }], [change]) ?? []);
+          return typed.map((one) => ({
+            from: one.from,
+            to: one.from + one.removed.length,
+            replacement: one.inserted,
+          }));
+        });
+    }
+    if (decided.status === 'rejected')
+      return (edits) =>
+        edits.flatMap((edit) => {
+          if (!isIn(edit)) return [edit];
+          const typed = textChanges(words(edit, op.replacement), edit.replacement);
+          const put = typed.map(({ inserted }) => inserted).join('');
+          // Paragraphs of their own, where those rejected were.
+          const [before] = /^(?:[ \t]*\r?\n)*/.exec(op.replacement)!;
+          const [after] = /(?:\r?\n[ \t]*)*$/.exec(op.replacement)!;
+          const replacement = before || after ? before + put.trim() + after : put;
+          return put.trim() ? [{ from: op.to, to: op.to, replacement }] : [];
+        });
+    if (decided.status !== 'superseded') return undefined;
+    const next = now.revisions.filter(
+      (rev) =>
+        decided.decision?.supersededBy?.includes(rev.revisionId) &&
+        isChangingRevision(rev) &&
+        !now.created?.has(rev.revisionId),
+    );
+    const [changed, ...others] = next.flatMap((rev) => this.opsOf(rev));
+    if (!changed || others.length > 0 || changed.expectedOriginal !== op.expectedOriginal)
+      return undefined;
+    this.dropped.set(next[0]!.revisionId, this.dropped.get(id)!);
+    if (this.own.has(id)) this.own.add(next[0]!.revisionId);
+    return (edits) =>
+      edits.map((edit) => {
+        if (!isIn(edit)) return edit;
+        const [stored, given] = [op, changed].map((one) => words(edit, one.replacement));
+        const typed = changesAfter(
+          textChanges(stored!, edit.replacement),
+          textChanges(stored!, given!),
+        );
+        return typed ? { ...edit, replacement: applyTextChanges(given!, typed) } : edit;
+      });
+  }
+
   /** Whether `doc` shows `edits` already, as they would be drawn. */
   private shows(edits: readonly SuggestedEdit[], doc: PMNode | undefined): boolean {
     if (!doc) return false;
@@ -924,7 +1060,7 @@ export class SuggestedText {
   }
 
   /** The person changed the text. Throws when the change cannot be read: ⌘Z then takes it off. */
-  edited(doc: PMNode, how: { typing: boolean; at: number }): void {
+  edited(doc: PMNode, how: InputKind & { at: number }): void {
     this.unread = true;
     const now = this.redline(doc);
     this.unread = false;
@@ -1010,12 +1146,17 @@ export class SuggestedText {
         return undefined;
       }
       const others: SourceOp[] = [];
+      const isAt = (rev: Revision) => (edit: SuggestedEdit) =>
+        this.opsOf(rev).some((op) => edit.from <= op.to && op.from <= edit.to);
       for (const rev of this.stored()) {
         if (this.isIn(rev, to.edits)) this.dropped.delete(rev.revisionId);
         else if (!this.isIn(rev, from)) {
           // Typed on since it was stored: what is left of that takes its place.
           if (this.inText.has(rev.revisionId))
             this.dropped.set(rev.revisionId, this.own.has(rev.revisionId) ? 'edited' : 'taken');
+          // It was stored without what waits, and with that all of it is taken back.
+          else if (step === 'undo' && this.own.has(rev.revisionId) && !to.edits.some(isAt(rev)))
+            this.dropped.set(rev.revisionId, 'undone');
         } else if (step === 'redo')
           this.dropped.set(rev.revisionId, this.isTaken(rev, to.edits) ? 'taken' : 'edited');
         else if (this.own.has(rev.revisionId)) this.dropped.set(rev.revisionId, 'undone');
@@ -1032,10 +1173,9 @@ export class SuggestedText {
     return undefined;
   }
 
-  /** What the host is to store for the text as it is now. */
-  plan(doc: PMNode): SuggestSyncAction[] {
+  private planned(doc: PMNode): SuggestingSyncPlan {
     const runs = this.runsIn(doc).flatMap(({ run, ops }) => ops.map((op) => ({ ...run, op })));
-    const { syncOps, held } = planSuggestingSync(
+    return planSuggestingSync(
       this.source,
       this.relPath,
       this.proj,
@@ -1060,6 +1200,61 @@ export class SuggestedText {
         own: this.own,
       },
     );
+  }
+
+  /** What waits on the page for the other half of a pair, to be kept while the file is not shown. */
+  heldIn(doc: PMNode): HeldText | undefined {
+    const { held } = this.planned(doc);
+    if (held.length === 0) return undefined;
+    const only = ({ from, to, replacement }: SourceOp) => ({ from, to, replacement });
+    const ids = new Set(held.flatMap((one) => one.goesOnFrom));
+    return {
+      relPath: this.relPath,
+      source: this.source,
+      edits: held.map(({ op }) => only(op)),
+      goesOnFrom: this.stored()
+        .filter((rev) => ids.has(rev.revisionId))
+        .map((rev) => ({
+          revisionId: rev.revisionId,
+          edits: this.opsOf(rev).map(only),
+          isOwn: this.own.has(rev.revisionId),
+        })),
+    };
+  }
+
+  /**
+   * A `$` typed or pasted with no other in its paragraph is the sign a reader sees, `\\$` in the
+   * file, once the person has left the paragraph, or the text (`hasLeft`); while they are in it, it
+   * can begin a formula (KF D144). One another program suggests is left as it is.
+   */
+  dollarSigns({ doc, selection, tr }: EditorState, hasLeft = false): Transaction | undefined {
+    const isAsStored = (id: string) => {
+      const ops = this.stored().find((rev) => rev.revisionId === id)?.sourceOps ?? [];
+      return ops.some(({ replacement }) => loneDollar(replacement) !== undefined);
+    };
+    const sign = palimtexSchema.nodes.escape_char.create({ raw: '\\$' });
+    doc.descendants((node, pos) => {
+      if (!node.isTextblock) return true;
+      const [start, end] = [pos + 1, pos + 1 + node.content.size];
+      if (!hasLeft && start <= selection.head && selection.head <= end) return false;
+      let words = '';
+      node.forEach((child) => {
+        const isStruck = child.marks.some(({ type }) => type.name === 'pending_delete');
+        words += child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
+      });
+      const at = loneDollar(words);
+      const typed = at === undefined ? null : doc.nodeAt(start + at);
+      const put = typed?.marks.find(({ type }) => type.name === 'pending_insert');
+      if (at !== undefined && put && !isAsStored(String(put.attrs.revisionId ?? '')))
+        tr.replaceWith(start + at, start + at + 1, sign.mark(typed!.marks));
+      return false;
+    });
+    return tr.docChanged ? tr.setMeta(trackChangesMetaKey, true) : undefined;
+  }
+
+  /** What the host is to store for the text as it is now. */
+  plan(doc: PMNode): SuggestSyncAction[] {
+    const { syncOps, held } = this.planned(doc);
     // Another's whose words are in no edit to be stored is there still.
     const replaced = syncOps.flatMap((item) =>
       item.action === 'supersede' ? item.oldRevisionIds : [],
@@ -1067,7 +1262,7 @@ export class SuggestedText {
     for (const [id, how] of [...this.dropped])
       if (how === 'taken' && !replaced.includes(id)) this.dropped.delete(id);
     this.undoneSince = false;
-    this.isHeld = held.length > 0;
+    this.held = held;
     this.sent = syncOps.map((item) =>
       item.action === 'reject'
         ? []

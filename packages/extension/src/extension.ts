@@ -870,6 +870,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       timeHandler(`Document View ${msg.type}`, () => handle(msg)),
     );
     const draftScope = `docview:${document.uri.fsPath}`;
+    /** What waits in Suggesting for the other half of a pair (KF D144). */
+    const heldScope = `${draftScope}:held`;
     /** Refuse a change to a file whose letters it would damage, and show the text as it is. */
     const refuseChange = async (): Promise<never> => {
       await syncDocument();
@@ -883,9 +885,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.editId = undefined;
             const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
             const saved = this.commentDrafts.saved();
+            const held = this.commentDrafts.get(heldScope) as DocDraftsMessage['held'];
             void webviewPanel.webview.postMessage({
               type: 'drafts.load',
               drafts,
+              ...(held?.length ? { held } : {}),
               ...(saved.length > 0 ? { saved } : {}),
             } satisfies DocDraftsMessage);
             await syncDocument();
@@ -900,6 +904,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           }
           case 'drafts.changed':
             this.commentDrafts.set(draftScope, msg.drafts);
+            break;
+          case 'held.changed':
+            this.commentDrafts.set(heldScope, msg.held);
             break;
           case 'mode.changed':
             mode = msg.mode;

@@ -42,7 +42,14 @@ export {
   type ExtractedTrackedRun,
   type SuggestingSyncPlan,
 } from './track-changes.js';
-export { SuggestedText, readRedline, redlineOf, type HostText } from './suggested-text.js';
+export {
+  SuggestedText,
+  parseHeldTexts,
+  readRedline,
+  redlineOf,
+  type HeldText,
+  type HostText,
+} from './suggested-text.js';
 export {
   buildSuggestionDecorations,
   isDisplayEquationLatex,

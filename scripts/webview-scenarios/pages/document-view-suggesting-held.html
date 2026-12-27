@@ -1,0 +1,157 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      // The view starts as it is started again after a reload, or when the paper is opened again:
+      // its saved state holds what waited (KF D144 v17).
+      const PAPER =
+        'The first layout cut the wait in half.\n\nEach station was timed over one week.\n';
+      const from = PAPER.indexOf('\n\nEach');
+      window.__heldText = (relPath, replacement) => ({
+        relPath,
+        source: PAPER,
+        edits: [{ from, to: from, replacement }],
+        goesOnFrom: [],
+      });
+      window.__vscodeState = { heldTexts: [window.__heldText('d144-v17.tex', '\n\nCups {hot.')] };
+    </script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        caretIn,
+        deliver,
+        editor,
+        enter,
+        isStored,
+        loadDoc,
+        press,
+        settleHost,
+        snapshot,
+        text as PAPER,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // What is typed with half of a pair waits in its own paragraph alone, and is never lost; a $
+      // alone is a dollar sign once the paragraph is left (KF D144). Real keys. Invented content only.
+      await wait(300);
+      const line = () => /Not a suggestion yet[^\n]*/.exec(document.body.innerText)?.[0] ?? '';
+      const words = () => [...editor().querySelectorAll('p')].map((p) => p.innerText.trim());
+      const isShown = (expected, when) =>
+        check(
+          JSON.stringify(words()) === JSON.stringify(expected),
+          `${when} the page has ${visible(words())}`,
+        );
+      const [FIRST, SECOND] = PAPER.trim().split('\n\n');
+
+      scenario(
+        'KF-D144 v15: “$5” and two more paragraphs typed after it: all of it is stored, the $ as a dollar sign, and ⌘Z takes it back',
+        async () => {
+          await loadDoc('d144-v15.tex', PAPER);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' It costs $5 per unit.');
+          await settleHost();
+          isStored('d144-v15.tex', [], 'while the cursor is there');
+          check(line().includes('Once you leave the paragraph, it is a dollar sign'), line());
+          await enter();
+          await type('One more.');
+          await enter();
+          await type('And one.');
+          await settleHost();
+          const typed = ' It costs \\$5 per unit.\n\nOne more.\n\nAnd one.';
+          isStored('d144-v15.tex', [`me: >${typed}`], 'typed on');
+          isShown([`${FIRST} It costs $5 per unit.`, 'One more.', 'And one.', SECOND], 'then');
+          check(line() === '', `it still says: ${line()}`);
+          for (let i = 0; i < 8; i++) await press('z');
+          isShown([FIRST, SECOND], 'after ⌘Z');
+          await settleHost();
+          isStored('d144-v15.tex', [], 'after ⌘Z');
+        },
+      );
+
+      scenario(
+        'KF-D144 v15: two $ in a line are a formula as they are typed, and a $ alone is a dollar sign once the text loses the keys',
+        async () => {
+          await loadDoc('d144-v15b.tex', PAPER);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' So $x$ costs $5.');
+          await settleHost();
+          isStored('d144-v15b.tex', [], 'while the cursor is there');
+          document.querySelector('.palimtex-mode-select, select').focus();
+          await settleHost();
+          isStored('d144-v15b.tex', ['me: > So $x$ costs \\$5.'], 'the keys elsewhere');
+          check(line() === '', `it still says: ${line()}`);
+        },
+      );
+
+      scenario(
+        'KF-D144 v16: a { alone holds back its own paragraph, not those around it; another file opened and this one again, it is there, and is stored once the } is typed',
+        async () => {
+          await loadDoc('d144-v16.tex', PAPER);
+          await caretIn('in half.', 'in half.'.length);
+          for (const paragraph of ['One more.', 'Cups {hot.', 'And one.']) {
+            await enter();
+            await type(paragraph);
+          }
+          await settleHost();
+          isStored('d144-v16.tex', ['me: >\n\nOne more.\n\nAnd one.'], 'typed');
+          const page = [FIRST, 'One more.', 'Cups {hot.', 'And one.', SECOND];
+          isShown(page, 'typed,');
+          check(/the \{ before “hot\.” has no \}/.test(line()), `it says: ${line()}`);
+          const open = snapshot().filter(({ status }) => status === 'pending');
+          await loadDoc('d144-v16-other.tex', 'Another file.\n');
+          check(line() === '', `in the other file it says: ${line()}`);
+          await loadDoc('d144-v16.tex', PAPER, open);
+          isShown(page, 'opened again,');
+          await settleHost();
+          check(/the \{ before “hot\.”/.test(line()), `opened again it says: ${line()}`);
+          await caretIn('{hot', '{hot'.length);
+          await type('}');
+          await settleHost();
+          const whole = '\n\nOne more.\n\nCups {hot}.\n\nAnd one.';
+          isStored('d144-v16.tex', [`me: >${whole}`], 'the other half typed');
+          check(line() === '', `it still says: ${line()}`);
+          check(
+            posted('held.changed')
+              .at(-1)
+              .held.every((one) => one.relPath !== 'd144-v16.tex'),
+          );
+        },
+      );
+
+      scenario(
+        'KF-D144 v17: what waited is there when the view is started again, from its own state or from the host',
+        async () => {
+          await loadDoc('d144-v17.tex', PAPER);
+          isShown([FIRST, 'Cups {hot.', SECOND], 'started again,');
+          await caretIn('{hot', '{hot'.length);
+          await type('}');
+          await settleHost();
+          isStored('d144-v17.tex', ['me: >\n\nCups {hot}.'], 'the other half typed');
+          const held = [window.__heldText('d144-v17b.tex', '\n\nLids {cold.')];
+          deliver({ type: 'drafts.load', drafts: [], held });
+          await loadDoc('d144-v17b.tex', PAPER);
+          isShown([FIRST, 'Lids {cold.', SECOND], 'kept by the host,');
+          await settleHost();
+          check(/the \{ before “cold\.”/.test(line()), `it says: ${line()}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

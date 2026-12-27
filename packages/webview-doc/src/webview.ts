@@ -129,12 +129,13 @@ import {
   buildSuggestionDecorations,
   isDrawnRevision,
 } from './structural-decorations.js';
-import { type HostText, SuggestedText } from './suggested-text.js';
+import { type HeldText, type HostText, SuggestedText, parseHeldTexts } from './suggested-text.js';
 import { followColors } from './look.js';
 import { type WrittenRun, writerDecorations } from './who-wrote.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
+  type HalfAlone,
   patchRevisionIdsOnMarks,
   type SuggestedEdit,
   rewriteSuggestingTransaction,
@@ -160,8 +161,16 @@ const NOT_SAVED =
   'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
-const HALF =
-  'The last change is not stored yet: it leaves one half of a pair in the LaTeX (a brace, \\begin or \\end, or a $) without the other. It is on this page only: put the other half in, or take this one out too.';
+/** What waits on the page for the other half of a pair (KF D144): which one, and what to do. */
+const waitsFor = (alone: HalfAlone | undefined): string => {
+  if (!alone)
+    return 'Not a suggestion yet: a change leaves one half of a pair in the LaTeX without the other. It is kept here until the other half is there, or this one is taken out too.';
+  const { half, other, words, isEnd } = alone;
+  const which = `the ${half}${words && ` ${isEnd ? 'after' : 'before'} “${words}”`}`;
+  return half === '$'
+    ? `Not a suggestion yet: ${which}. A second $ makes it a formula. Once you leave the paragraph, it is a dollar sign.`
+    : `Not a suggestion yet: ${which} has no ${other}. What you typed there is kept here, and is suggested once you type the ${other}, or take the ${half} out.`;
+};
 const STAYS = ' Until then this stays in Suggesting.';
 
 /** Where the last of `changes` ends in the text they make: the cursor is put there. */
@@ -1523,7 +1532,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   // It is kept per selection in the view's saved state and by the host (`drafts.changed`),
   // marked in the text while its box is closed, and back in the box from the mark, the same
   // selection made again, or after the view (or its text) reloads.
-  const savedView = (vscode?.getState() ?? {}) as { commentDrafts?: unknown };
+  const savedView = (vscode?.getState() ?? {}) as {
+    commentDrafts?: unknown;
+    heldTexts?: unknown;
+  };
+  let heldTexts = parseHeldTexts(savedView.heldTexts);
   let docDrafts: CommentDraft<SourceDraftAnchor>[] = parseDrafts(
     savedView.commentDrafts,
     parseSourceAnchor,
@@ -2773,8 +2786,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
     let doc: PMNode;
     let cursor: number | undefined;
     if (currentMode === 'suggesting') {
-      doc = suggested.read(hostText())!;
+      const held = heldTexts.find(({ relPath }) => relPath === currentRelPath);
+      doc = suggested.read({ ...hostText(), ...(held ? { held } : {}) })!;
       currentProj = suggested.proj;
+      if (held) suggestSoon(0);
     } else {
       const isEdited = currentMode === 'editing' && editedHere === currentRelPath;
       const page = { proj: currentProj, doc: view.state.doc, cursor: view.state.selection.head };
@@ -2902,12 +2917,43 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (currentSelection) updatePopoverFromSelection(view);
   };
 
+  /**
+   * What waits for the other half of a pair, for each file: kept in the view's state and by the
+   * host, as comments' drafts are, and on the page again when the file is shown again (KF D144).
+   */
+  const keepHeld = () => {
+    if (currentMode !== 'suggesting' || !vscode) return;
+    const held = readable(() => (suggested.isHeld ? suggested.heldIn(view.state.doc) : undefined));
+    const others = heldTexts.filter(({ relPath }) => relPath !== currentRelPath);
+    if (!held && others.length === heldTexts.length) return;
+    heldTexts = held ? [...others, held] : others;
+    vscode.setState({ ...((vscode.getState() as object | undefined) ?? {}), heldTexts });
+    vscode.postMessage({ type: 'held.changed', held: heldTexts });
+  };
+
+  /**
+   * The person has left a paragraph, or the text: a `$` alone there is the sign a reader sees, and
+   * what was typed is stored (KF D144).
+   */
+  const writeDollarSigns = (hasLeft = false) => {
+    if (currentMode !== 'suggesting' || ime.composing || composedIn !== null) return;
+    const signs = suggested.dollarSigns(view.state, hasLeft);
+    if (!signs) return;
+    view.updateState(view.state.apply(signs));
+    // With what was typed before it: ⌘Z takes back both.
+    const how = { typing: false, composing: true, at: Date.now() };
+    readable(() => suggested.edited(view.state.doc, how));
+    if (hasLeft) flushSuggestingNow();
+    else suggestSoon();
+  };
+
   /** Nothing suggested is on this page alone any more, but for what cannot be read. */
   const allStored = () => {
     refusals = 0;
     draftBadge.style.display = 'none';
     if (notStored === UNREADABLE) return;
-    sayNotStored(suggested.isHeld ? HALF : null);
+    keepHeld();
+    sayNotStored(suggested.isHeld ? waitsFor(suggested.halfAlone) : null);
     if (suggested.isHeld) return;
     if (modeToCome) setMode(modeToCome);
   };
@@ -2942,6 +2988,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const flushSuggestingNow = () => {
     // Half a word is no suggestion: it is stored after it is done.
     if (ime.composing) return;
+    writeDollarSigns();
     if (suggestFlushTimer) {
       clearTimeout(suggestFlushTimer);
       suggestFlushTimer = null;
@@ -3376,6 +3423,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
         ),
     },
     handleDOMEvents: {
+      blur: () => {
+        writeDollarSigns(true);
+        return false;
+      },
       compositionstart: () => {
         composedIn ??= view.state;
         ime.start();
@@ -3424,6 +3475,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
           suggestSoon();
         }
       }
+
+      if (before.selection.$head.start() !== nextState.selection.$head.start()) writeDollarSigns();
 
       if (effectiveTr.selectionSet && !effectiveTr.docChanged) {
         if (!isPointerDraggingInEditor) {
@@ -3910,6 +3963,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const stillOn =
           isEmptyBox && currentSelection?.exactText === wordsBefore ? currentSelection : null;
         const wasSuggesting = currentMode === 'suggesting';
+        if (!sameFile) {
+          keepHeld();
+          sayNotStored(null);
+        }
         currentRelPath = msg.relPath;
         currentSource = msg.text;
         currentBaseSha256 = msg.baseSha256;
@@ -3971,6 +4028,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
           msg.saved,
         );
         storeDocDrafts();
+        const isKeptHere = ({ relPath }: HeldText) =>
+          heldTexts.some((here) => here.relPath === relPath);
+        heldTexts.push(...parseHeldTexts(msg.held).filter((held) => !isKeptHere(held)));
         if (!docBoxShown()) {
           reopenDraft ??= docDrafts.find((draft) => draft.open)?.anchor ?? null;
           if (currentRelPath) placeDocDrafts(null);
