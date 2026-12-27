@@ -954,6 +954,28 @@ describe('a reference without a DOI or arXiv number', () => {
     expect((await told('x'))[0]).toBe('No PDF found');
   });
 
+  it('believes the person who names a PDF themselves after they said it is not the paper', async () => {
+    const pdf = { pages: [['2031', HARBOUR, 'Ada Holm']], doi: '10.5555/harbour.1' };
+    const named: Array<[bib: string, name: string]> = [
+      [HOLM, 'x.pdf'],
+      [HOLM.replace(/\n}\n$/, '\n  file = {/elsewhere/K1/a.pdf},\n}\n'), 'K1/a.pdf'],
+      [HOLM.replace(/\n}\n$/, '\n  doi = {10.5555/harbour.1},\n}\n'), 'b.pdf'],
+    ];
+    for (const [bib, name] of named) {
+      paper = folder('refs-refused-paper');
+      const shelf = folder('refs-refused');
+      await putPdf(shelf, 'a.pdf', { ...pdf, pages: [[`On ${HARBOUR}`, 'Ada Holm, 2031']] });
+      paperWith(HOLM);
+      setSharedReferenceFolders([shelf]);
+      expect((await confirmReference(paper, 'x', { none: true })).inWords).toBe('No PDF found');
+      const file = path.join(paper, 'bib_pdfs', name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.renameSync(path.join(shelf, 'a.pdf'), file);
+      fs.writeFileSync(path.join(paper, 'refs.bib'), bib);
+      expect(await told('x'), name).toEqual(["In this paper's folder", `bib_pdfs/${name}`]);
+    }
+  });
+
   it('is only such a one: a DOI the entry gives has to agree, and what is missing is said', async () => {
     const bib = x(
       '  author = {Holm, Ada},\n  year = {2031},\n  doi = {10.5555/harbour.1},\n  eprint = {2131.00417},\n  archivePrefix = {arXiv},\n',

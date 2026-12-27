@@ -209,8 +209,9 @@ function row(
   const sure = chosen
     ? [chosen]
     : answers.flatMap(({ sure: pdf, signs }, index) =>
-        // That no other PDF agrees with the entry as well is known once all were read.
-        pdf && !isRefused(pdf) && (finished || !signs)
+        // By title, author and year: once all were read, as another PDF may agree as well, and
+        // never one the person refused. A PDF they name themselves is believed all the same.
+        pdf && (!signs || (finished && !isRefused(pdf)))
           ? [{ pdf, signs, state: places[index]!.state }]
           : [],
       );
