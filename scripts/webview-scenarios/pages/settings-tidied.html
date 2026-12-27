@@ -215,6 +215,32 @@
         },
       );
 
+      scenario(
+        'KF-D150 v10: a copy that took the place of a damaged PDF is under Moved, in words; one that could not be compared says why it stayed',
+        async () => {
+          clearPosted();
+          const stored = 'palimtex/build/archive/2026-11-29/BLD-000001/manuscript.pdf';
+          const mended = { from: 'rendered_main/article.pdf', to: stored, what: 'mended' };
+          show({
+            moved: [mended],
+            left: [{ path: 'rendered_main/article_old.pdf', why: 'not-compared' }],
+          });
+          check(deleted() === 'Nothing was deleted.', deleted());
+          same(rows('Moved (1 file)'), [[mended.from, stored]]);
+          const heading = section('Moved').querySelector('h3').textContent;
+          check(heading === 'Put in the Place of a Damaged File', heading);
+          const why = section('Moved').querySelector('.ptx-hint').textContent;
+          check(why.includes('damaged: empty, cut short or changed'), why);
+          section('Moved').querySelector('button').click();
+          same(
+            posted('tidied.show').map(({ path }) => path),
+            [stored],
+          );
+          const [[, stayed]] = rows('Left Where It Was');
+          check(stayed.endsWith('so this copy was not deleted.'), stayed);
+        },
+      );
+
       finish();
     </script>
   </body>

@@ -172,6 +172,61 @@ describe('Redline only when the Document View has pending changes', () => {
     expect(fs.existsSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')))).toBe(true);
   });
 
+  it('KF-D150 v8: decided the last suggestion, a copy whose stored PDF is damaged takes its place', () => {
+    const dir = makePaper();
+    const at = (rel: string) => path.join(dir, ...rel.split('/'));
+    const top = (name: string) => `rendered_pdfs/main_${name}.pdf`;
+    const damage = {
+      proposed: (file: string) => fs.truncateSync(file, 0),
+      redline: (file: string) => fs.truncateSync(file, 14),
+    };
+    const stored = (['proposed', 'redline'] as const).map((type) => {
+      const { artifacts } = publishRedline(dir, `recorded ${type}`, type);
+      const [copy, keptAt] = [top(type), artifacts.pdfRelPath!];
+      fs.mkdirSync(path.dirname(at(copy)), { recursive: true });
+      fs.copyFileSync(at(keptAt), at(copy));
+      const whole = fs.readFileSync(at(keptAt));
+      damage[type](at(keptAt));
+      return { copy, keptAt, whole };
+    });
+    const revisionId = suggest(dir, 'sections/methods.tex', 'Methodology', 'Approach');
+    rejectRevision(dir, ACTOR, revisionId);
+
+    expect(pruneStaleRenderedCopies(dir)).toEqual({
+      removed: [],
+      filed: [],
+      mended: stored.map(({ copy, keptAt }) => ({ path: copy, at: keptAt })),
+    });
+    for (const { copy, keptAt, whole } of stored) {
+      expect(fs.readFileSync(at(keptAt))).toEqual(whole);
+      expect(fs.existsSync(at(copy))).toBe(false);
+    }
+  });
+
+  it('KF-D150 v9: the same by tidying is said on its page; one that cannot be read keeps its copy', () => {
+    const dir = makePaper();
+    const { artifacts } = publishRedline(dir, 'recorded');
+    const stored = path.join(dir, ...artifacts.pdfRelPath!.split('/'));
+    const whole = fs.readFileSync(stored);
+    const top = path.join(dir, 'rendered_pdfs', 'main_redline.pdf');
+    fs.mkdirSync(path.dirname(top), { recursive: true });
+    fs.writeFileSync(top, whole);
+    fs.truncateSync(stored, 0);
+
+    fs.chmodSync(stored, 0o000);
+    expect(pruneStaleRenderedCopies(dir)).toEqual({ removed: [], filed: [] });
+    expect(fs.readFileSync(top)).toEqual(whole);
+    expect(applyProjectLayout(dir, ACTOR).applied).toEqual([]);
+    fs.chmodSync(stored, 0o644);
+
+    const { report, applied } = applyProjectLayout(dir, ACTOR);
+    const [from, to] = ['rendered_pdfs/main_redline.pdf', artifacts.pdfRelPath];
+    expect(report).toMatchObject({ moved: [{ from, to, what: 'mended' }], deleted: [] });
+    expect(applied).toMatchObject([{ kind: 'record-mended', path: from, to }]);
+    expect(fs.readFileSync(stored)).toEqual(whole);
+    expect(fs.existsSync(top)).toBe(false);
+  });
+
   it('Tidying neither writes nor keeps a Redline copy without pending changes', () => {
     const dir = makePaper();
     const build = publishRedline(dir, 'recorded');

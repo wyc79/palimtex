@@ -87,11 +87,16 @@ function runTidy(
       result.keptChangedSources.length > 0
         ? ` Kept ${result.keptChangedSources.length} file(s) that changed meanwhile.`
         : '';
+    const copies = result.notCompared.length;
+    const notCompared =
+      copies > 0
+        ? ` ${copies === 1 ? 'A copy' : `${copies} copies`} of PDFs PalimTeX keeps stayed: what it keeps could not be checked or put right just now. Tidy again later.`
+        : '';
     const { report } = result;
     // Who asked for it sees at once what was moved; who did not is told, and can open the page.
     tell(
       vscode.window.showInformationMessage,
-      `PalimTeX tidied ${path.basename(root)}: the current PDFs are in ${result.renderDir}/.${kept}${after.matches ? '' : ` ${summarizeLayoutPlan(after)}`}`,
+      `PalimTeX tidied ${path.basename(root)}: the current PDFs are in ${result.renderDir}/.${kept}${notCompared}${after.matches ? '' : ` ${summarizeLayoutPlan(after)}`}`,
       root,
       asked ? undefined : report,
     );

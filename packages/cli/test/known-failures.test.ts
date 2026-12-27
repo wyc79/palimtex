@@ -5715,3 +5715,70 @@ describe('KF-D135, KF-D136 "a comment made beside unsaved text is stored on the 
     }
   });
 });
+
+describe('KF-D150 a damaged stored PDF costs the good copy in the render folder (CLI)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const person = { kind: 'human' as const, name: 'author' };
+  const at = (dir: string, rel: string) => path.join(dir, ...rel.split('/'));
+
+  /** A paper with a suggestion and the PDF that shows it, in its record and in `copy`. */
+  function withProposed(copy: string) {
+    const dir = project({ init: true });
+    const text = fs.readFileSync(at(dir, FINDINGS), 'utf8');
+    const from = text.indexOf('second layout');
+    const op = makeOp(text, FINDINGS, from, from + 13, 'third layout', 'replace');
+    const [revision] = proposeRevisions(dir, person, {
+      revisions: [{ sourceOps: [op], explanation: 'Typed' }],
+    }).revisions;
+    const { manifest, inventory } = captureSourceSnapshot(dir, {
+      ...{ compileRoot: path.join(dir, 'src'), rootTex: 'article.tex' },
+    });
+    const pdfPath = path.join(dir, 'made.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\n% an invented page\ntrailer\n<<>>\n%%EOF\n');
+    const now = new Date().toISOString();
+    const { artifacts } = publishPdfBuild(dir, person, {
+      ...{ rootTex: 'article.tex', compileRootRelPath: 'src', buildType: 'proposed' },
+      ...{ compiledAt: now, publishedAt: now, pdfPath },
+      sourceSnapshotId: manifest.snapshotId,
+      sourceStateHash: inventory.sourceStateHash,
+      sourceInventoryRootTex: inventory.rootTex,
+      sourceInputs: inventory.inputs,
+    });
+    fs.mkdirSync(path.dirname(at(dir, copy)), { recursive: true });
+    fs.renameSync(pdfPath, at(dir, copy));
+    return { dir, copy, stored: artifacts.pdfRelPath!, revisionId: revision!.revisionId };
+  }
+
+  it('original: the last suggestion decided, its Proposed copy takes the place of the empty PDF, and the answer says so', () => {
+    const { dir, copy, stored, revisionId } = withProposed('rendered_pdfs/article_proposed.pdf');
+    const whole = fs.readFileSync(at(dir, copy));
+    fs.truncateSync(at(dir, stored), 0);
+    const answer = data<{ removedCopies?: string[]; mendedPdfs: object }>(
+      cli(dir, 'revisions', 'reject', revisionId, '--author', 'author'),
+    );
+    expect(answer).not.toHaveProperty('removedCopies');
+    expect(answer.mendedPdfs).toEqual({
+      files: [{ copy, to: stored }],
+      message: expect.stringMatching(/was damaged \(empty, cut short or changed\)/) as string,
+    });
+    expect(fs.readFileSync(at(dir, stored))).toEqual(whole);
+    expect(fs.existsSync(at(dir, copy))).toBe(false);
+  });
+
+  it('v11: `layout check` and `layout apply` say it in words', () => {
+    const { dir, copy, stored } = withProposed('rendered_main/article_proposed.pdf');
+    const whole = fs.readFileSync(at(dir, copy));
+    fs.truncateSync(at(dir, stored), 20);
+    const { summary } = data<{ summary: string }>(cli(dir, 'layout', 'check'));
+    expect(summary).toContain('put 1 whole copy in the place of a damaged PDF');
+    const { applied, report } = data<{ applied: object[]; report: { moved: object[] } }>(
+      cli(dir, 'layout', 'apply'),
+    );
+    expect(applied).toContainEqual({
+      ...{ kind: 'record-mended', path: copy, to: stored },
+      detail: 'the PDF PalimTeX keeps was damaged; this copy of it was whole and has its place now',
+    });
+    expect(report.moved).toEqual([{ from: copy, to: stored, what: 'mended' }]);
+    expect(fs.readFileSync(at(dir, stored))).toEqual(whole);
+  });
+});

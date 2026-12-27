@@ -30,6 +30,7 @@ import {
   renderPdf,
   resolveRenderDir,
   sha256,
+  summarizeLayoutPlan,
   transact,
   untrackedPdfVersionPath,
   updatePdfArchiveSettings,
@@ -87,14 +88,19 @@ function makeProject(configure?: (config: Record<string, unknown>) => void): str
   return root;
 }
 
-function publish(root: string, buildType: PdfBuildType, publishedAt: string): PdfBuildRecord {
+function publish(
+  root: string,
+  buildType: PdfBuildType,
+  publishedAt: string,
+  pdf?: Buffer,
+): PdfBuildRecord {
   counter += 1;
   const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-render-artifacts-'));
   tempDirs.push(dir);
   const pdfPath = path.join(dir, 'out.pdf');
   const synctexPath = path.join(dir, 'out.synctex.gz');
-  fs.writeFileSync(pdfPath, `%PDF-1.4\n% build ${counter}\ntrailer\n<<>>\n%%EOF\n`);
+  fs.writeFileSync(pdfPath, pdf ?? `%PDF-1.4\n% build ${counter}\ntrailer\n<<>>\n%%EOF\n`);
   fs.writeFileSync(synctexPath, `synctex ${counter}\n`);
   return publishPdfBuild(root, ACTOR, {
     rootTex: 'main.tex',
@@ -1024,6 +1030,152 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
         fs.writeFileSync(kept, text);
         expect(readTidyReport(root), text).toBeUndefined();
       }
+    });
+  });
+
+  describe('a damaged stored PDF does not cost the good copy (KF D150)', () => {
+    /** How a sync, a full disk or another program can leave a stored PDF. */
+    const DAMAGE: Record<string, (whole: Buffer) => Buffer> = {
+      empty: () => Buffer.alloc(0),
+      'cut short': (whole) => whole.subarray(0, 12),
+      'as long as before, of zeros': (whole) => Buffer.alloc(whole.length),
+      'changed by another program': (whole) =>
+        Buffer.concat([whole, Buffer.from('% a note of the person\n')]),
+    };
+    const older = (name: string) => `rendered_main/${name}`;
+
+    /** A paper whose stored PDF has a copy in an older folder, each as it was built. */
+    function withCopy(names = [older('main.pdf')]) {
+      const root = makeProject();
+      const build = publish(root, 'canonical', '2026-11-30T18:37:11.000Z');
+      const stored = build.artifacts.pdfRelPath!;
+      const whole = fs.readFileSync(abs(root, stored));
+      for (const name of [...names, 'rendered_pdfs/main.pdf']) {
+        fs.mkdirSync(path.dirname(abs(root, name)), { recursive: true });
+        fs.writeFileSync(abs(root, name), whole);
+      }
+      return { root, build, stored, whole };
+    }
+
+    it.each(Object.keys(DAMAGE))(
+      'original: %s: the copy takes its place, and that is said',
+      (how) => {
+        const { root, build, stored, whole } = withCopy();
+        const damaged = DAMAGE[how]!(whole);
+        fs.writeFileSync(abs(root, stored), damaged);
+
+        const { report, applied } = applyProjectLayout(root, ACTOR);
+        expect(fs.readFileSync(abs(root, stored))).toEqual(whole);
+        expect(getPdfBuildStatus(root, build.buildId).artifactAvailability).toBe('available');
+        expect(fs.existsSync(abs(root, older('main.pdf')))).toBe(false);
+        expect(report!.moved).toContainEqual({
+          ...{ from: older('main.pdf'), to: stored, what: 'mended' },
+        });
+        expect(report!.deleted).toEqual([]);
+        expect(applied).toContainEqual({
+          ...{ kind: 'record-mended', path: older('main.pdf'), to: stored },
+          detail:
+            'the PDF PalimTeX keeps was damaged; this copy of it was whole and has its place now',
+        });
+        expect(applied.map(({ kind }) => kind)).not.toContain('copy-removed');
+        // What another program had made of it is not thrown away; a part of the same PDF is nothing.
+        const aside = report!.moved.filter(({ what }) => what === 'set-aside');
+        const isPart = how === 'empty' || how === 'cut short';
+        expect(aside.map(({ from }) => from)).toEqual(isPart ? [] : [stored]);
+        for (const { to } of aside) expect(fs.readFileSync(abs(root, to))).toEqual(damaged);
+        expect(planProjectLayout(root).matches).toBe(true);
+      },
+    );
+
+    it('v1: the list of what tidying would do says so before, without reading the stored PDF', () => {
+      const { root, stored } = withCopy();
+      fs.truncateSync(abs(root, stored), 0);
+      const plan = planProjectLayout(root);
+      expect(plan.changes).toContainEqual({
+        ...{ kind: 'record-mended', path: older('main.pdf'), to: stored },
+        detail: 'the PDF PalimTeX keeps is damaged; this copy of it is whole and takes its place',
+      });
+      expect(summarizeLayoutPlan(plan)).toContain('put 1 whole copy in the place of a damaged PDF');
+      expect(fs.statSync(abs(root, stored)).size).toBe(0);
+    });
+
+    it('v2: of two copies the first takes the place, and the other goes as a copy of it', () => {
+      const names = [older('main_20261130-183711.pdf'), older('main.pdf')];
+      const { root, stored, whole } = withCopy(names);
+      fs.truncateSync(abs(root, stored), 0);
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(fs.readFileSync(abs(root, stored))).toEqual(whole);
+      expect(report!.moved).toEqual([{ from: names[0], to: stored, what: 'mended' }]);
+      expect(report!.deleted).toEqual([{ path: names[1], what: 'copy', keptAt: stored }]);
+    });
+
+    it('v3: one PDF stored for two builds: each damaged one gets it, a whole one stays as it is', () => {
+      const { root, build, stored, whole } = withCopy();
+      const again = publish(root, 'canonical', '2026-12-01T10:00:00.000Z', whole);
+      expect(again.pdfSha256).toBe(build.pdfSha256);
+      fs.truncateSync(abs(root, stored), 0);
+      const { report } = applyProjectLayout(root, ACTOR);
+      for (const { artifacts } of [build, again]) {
+        expect(fs.readFileSync(abs(root, artifacts.pdfRelPath!))).toEqual(whole);
+      }
+      expect(report!.moved).toEqual([{ from: older('main.pdf'), to: stored, what: 'mended' }]);
+    });
+
+    it('v4: a stored PDF that cannot be read just now: nothing goes, and the page says why', () => {
+      const { root, stored, whole } = withCopy();
+      fs.truncateSync(abs(root, stored), 0);
+      fs.chmodSync(abs(root, stored), 0o000);
+      const { report, applied, notCompared } = applyProjectLayout(root, ACTOR);
+      expect(fs.readFileSync(abs(root, older('main.pdf')))).toEqual(whole);
+      expect(notCompared).toEqual([older('main.pdf')]);
+      // Nothing was done, so the page of the last tidying is not replaced by an empty one.
+      expect(report).toBeUndefined();
+      expect(applied.map(({ kind }) => kind)).not.toContain('copy-removed');
+      // Once it can be read, the next tidying puts it right.
+      fs.chmodSync(abs(root, stored), 0o644);
+      applyProjectLayout(root, ACTOR);
+      expect(fs.readFileSync(abs(root, stored))).toEqual(whole);
+      expect(fs.existsSync(abs(root, older('main.pdf')))).toBe(false);
+    });
+
+    it('v5: a folder that cannot be written to: the copy stays, and is named with the reason', () => {
+      const { root, stored } = withCopy([older('main.pdf'), older('main_old.pdf')]);
+      fs.writeFileSync(abs(root, older('main_other.pdf')), '%PDF-1.4\nin no record\n%%EOF\n');
+      fs.truncateSync(abs(root, stored), 0);
+      const dir = path.dirname(abs(root, stored));
+      fs.chmodSync(dir, 0o555);
+      const { report } = applyProjectLayout(root, ACTOR);
+      fs.chmodSync(dir, 0o755);
+      expect(report!.left).toEqual(
+        ['main_old.pdf', 'main.pdf'].map((name) => ({
+          ...{ path: older(name), why: 'not-compared' },
+        })),
+      );
+      for (const { path: rel } of report!.left) expect(fs.existsSync(abs(root, rel))).toBe(true);
+    });
+
+    it('v6: stopped once the good copy was in its place, the next run has it in its report', () => {
+      const { root, stored, whole } = withCopy();
+      fs.truncateSync(abs(root, stored), 0);
+      expect(() => applyProjectLayout(root, ACTOR, { hooks: crashAt('mended') })).toThrow(
+        /simulated stop/,
+      );
+      expect(fs.readFileSync(abs(root, stored))).toEqual(whole);
+      expect(fs.existsSync(abs(root, older('main.pdf')))).toBe(true);
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report!.moved).toEqual([{ from: older('main.pdf'), to: stored, what: 'mended' }]);
+      expect(report!.deleted).toEqual([]);
+    });
+
+    it('v7: a damaged SyncTeX beside such a copy is put right too', () => {
+      const { root, build } = withCopy();
+      const synctex = build.artifacts.synctexRelPath!;
+      const whole = fs.readFileSync(abs(root, synctex));
+      fs.writeFileSync(abs(root, older('main.synctex.gz')), whole);
+      fs.truncateSync(abs(root, synctex), 3);
+      applyProjectLayout(root, ACTOR);
+      expect(fs.readFileSync(abs(root, synctex))).toEqual(whole);
+      expect(fs.existsSync(abs(root, older('main.synctex.gz')))).toBe(false);
     });
   });
 

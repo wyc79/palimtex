@@ -787,13 +787,30 @@ function notUtf8Status(root: string): { notUtf8?: { files: string[]; message: st
 function withCurrentCopies<T extends object>(
   root: string,
   result: T,
-): T & { removedCopies?: string[]; setAsideCopies?: string[] } {
+): T & {
+  removedCopies?: string[];
+  setAsideCopies?: string[];
+  mendedPdfs?: { files: Array<{ copy: string; to: string; aside?: string }>; message: string };
+} {
   try {
     const pruned = pruneStaleRenderedCopies(root);
     return {
       ...result,
       ...(pruned.removed.length > 0 ? { removedCopies: pruned.removed } : {}),
       ...(pruned.filed.length > 0 ? { setAsideCopies: pruned.filed } : {}),
+      ...(pruned.mended
+        ? {
+            mendedPdfs: {
+              files: pruned.mended.map(({ path: copy, at, ...rest }) => ({
+                copy,
+                to: at,
+                ...rest,
+              })),
+              message:
+                'What PalimTeX kept of these PDFs was damaged (empty, cut short or changed). The copies in the render folder were whole, so each was moved into its place instead of being removed.',
+            },
+          }
+        : {}),
     };
   } catch {
     return result; // the decision stands; tidying copies never fails it
