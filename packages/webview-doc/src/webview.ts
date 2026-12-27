@@ -267,7 +267,8 @@ interface RawBlockExtras {
   canEdit: () => boolean;
   getEditFlushMs: () => number;
   onHidePopover: () => void;
-  onEditRawBlock: (from: number, to: number, newRaw: string) => void;
+  /** `was`: the block's LaTeX that `newRaw` was typed over. */
+  onEditRawBlock: (from: number, to: number, newRaw: string, was: string) => void;
   /** Whether a block of the new text goes on in this one's drawing: a person is typing in it. */
   goesOnHere: (next: PMNode) => boolean;
   /** What sends the LaTeX typed in an equation's box, for as long as the box is there. */
@@ -576,7 +577,7 @@ function createRawBlockNodeView(
         const nextVal = ta.value;
         if (nextVal !== lastFlushed) {
           lastFlushed = nextVal;
-          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal);
+          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal, rawLatex);
         }
       };
       flushMathRaw = doFlush;
@@ -660,6 +661,8 @@ function createRawBlockNodeView(
         if (mathTimer) clearTimeout(mathTimer);
         extras.unsentLatex.delete(doFlush);
         extras.shownAsSuggested.delete(showSuggested);
+        // Taken off the page while it was typed in: what waited is not dropped without a word.
+        queueMicrotask(doFlush);
       };
 
       mathRawEditor = ta;
@@ -2404,11 +2407,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
     renderRichLatexSnippet(el, expandPreviewMacros(text));
   };
 
-  const showErrorBanner = (err: unknown) => {
-    const msgText = errorMessage(err);
-    conflictBannerMsg.textContent = `PalimTeX Webview Error: ${msgText}`;
+  /** Told over the text, until it is dismissed. */
+  const say = (words: string) => {
+    conflictBannerMsg.textContent = words;
     conflictBanner.style.display = 'flex';
   };
+  const showErrorBanner = (err: unknown) => say(`PalimTeX Webview Error: ${errorMessage(err)}`);
 
   const wireDictateButton = (btn: HTMLButtonElement, targetBox: HTMLTextAreaElement) => {
     btn.addEventListener('click', (e) => {
@@ -3589,8 +3593,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
             canEdit: () => currentMode !== 'reviewing',
             getEditFlushMs: () => (currentMode === 'editing' ? 600 : 1200),
             onHidePopover: hidePopover,
-            onEditRawBlock: (from, to, newRaw) => {
+            onEditRawBlock: (from, to, newRaw, was) => {
               if (!currentRelPath) return;
+              // Other words are there now: it is no change of those (KF D173).
+              if (currentSource.slice(from, to) !== was) {
+                const done = currentMode === 'editing' ? 'written' : 'suggested';
+                say(
+                  `The equation was changed or taken out of the paper while you typed in its box, so what you typed was not ${done}. You had written: ${newRaw}`,
+                );
+                return;
+              }
               flushSuggestingNow();
               try {
                 const kind = newRaw === '' ? 'delete' : from === to ? 'insert' : 'replace';
