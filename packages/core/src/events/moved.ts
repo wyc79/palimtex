@@ -23,7 +23,7 @@ interface MovedMarks {
   files: Array<Pick<SourceOp, 'relPath' | 'baseSha256'>>;
   /**
    * Which words each is on, `CODE` letters a mark. Another computer may have written other ones
-   * meanwhile: then the place is not of those, and they are looked for as ever.
+   * meanwhile, and that may be read first: the place is of these.
    */
   words: string;
   /** Where each is; a suggestion that changes several places has a list. */
@@ -106,26 +106,59 @@ function marksOf(payload: Record<string, unknown>, key: 'revisionIds' | 'comment
   }));
 }
 
-/** Where a waiting suggestion of a `revision.moved` entry is now; none for one on other words. */
-export function movedRevisions({ payload, unsure }: PalimtexEvent) {
+/** The entries before one, for what was written of a mark before somebody else wrote other words. */
+type Before = () => readonly PalimtexEvent[];
+
+/** `now` where that is what is meant, else the last such that the entries before have. */
+function whichIsMeant<T>(
+  now: T,
+  isMeant: (each: T) => boolean,
+  before: Before,
+  read: (event: PalimtexEvent) => T | undefined,
+): T | undefined {
+  if (isMeant(now)) return now;
+  const events = before();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const said = read(events[index]!);
+    if (said && isMeant(said)) return said;
+  }
+  return undefined;
+}
+
+/** What a whole entry says of a suggestion's changes, or of a comment's place. */
+function opsIn({ type, payload }: PalimtexEvent, id: string): SourceOp[] | undefined {
+  const said = (type === 'revision.proposed' ? payload.revision : payload) as Partial<Revision>;
+  const isWhole = ['revision.proposed', 'revision.rebased', 'revision.reactivated'].includes(type);
+  return isWhole && said?.revisionId === id ? said.sourceOps : undefined;
+}
+function placeIn({ type, payload }: PalimtexEvent, id: string): AnchorCurrent | undefined {
+  const said = (type === 'comment.created' ? payload.comment : payload) as Partial<Comment>;
+  const isWhole = type === 'comment.created' || type === 'comment.reanchored';
+  return isWhole && said?.commentId === id ? said.anchor?.current : undefined;
+}
+
+/** Where the suggestions of a `revision.moved` entry are now. */
+export function movedRevisions({ payload, unsure }: PalimtexEvent, before: Before) {
   return marksOf(payload, 'revisionIds').flatMap(({ id, code, from, files }) => {
     if (from === undefined || unsure?.[id]) return [];
-    const opsOf = ({ sourceOps }: Revision) =>
-      codeOfOps(sourceOps) === code
-        ? withCode(opsAt(sourceOps, Array.isArray(from) ? from : [from], files), code)
-        : undefined;
+    const isMeant = (ops: SourceOp[]) => codeOfOps(ops) === code;
+    const opsOf = ({ sourceOps }: Revision) => {
+      const ops = whichIsMeant(sourceOps, isMeant, before, (event) => opsIn(event, id));
+      return ops && withCode(opsAt(ops, Array.isArray(from) ? from : [from], files), code);
+    };
     return [{ id, opsOf }];
   });
 }
 
-/** The same for the comments of a `comment.moved` entry. */
-export function movedComments({ payload, unsure }: PalimtexEvent) {
+/** Where the comments of a `comment.moved` entry are now. */
+export function movedComments({ payload, unsure }: PalimtexEvent, before: Before) {
   return marksOf(payload, 'commentIds').flatMap(({ id, code, from, files }) => {
     if (from === undefined || Array.isArray(from) || unsure?.[id]) return [];
-    const placeOf = ({ anchor }: Comment) =>
-      codeOfAnchor(anchor.current) === code
-        ? withCode(anchorAt(anchor.current, from, files), code)
-        : undefined;
+    const isMeant = (place: AnchorCurrent) => codeOfAnchor(place) === code;
+    const placeOf = ({ anchor }: Comment) => {
+      const place = whichIsMeant(anchor.current, isMeant, before, (event) => placeIn(event, id));
+      return place && withCode(anchorAt(place, from, files), code);
+    };
     return [{ id, placeOf }];
   });
 }
@@ -154,6 +187,8 @@ export function anchorStandsAlone(
 class Short {
   readonly ids: string[] = [];
   readonly files = new Map<string, string>();
+  /** Which of the whole entries the last one put in it was. */
+  last = 0;
   private words = '';
   private readonly from: Array<Place | Place[]> = [];
 
@@ -217,15 +252,32 @@ export function inShort(
     return false;
   };
 
-  const whole = drafts.filter((draft) => !isPut(draft));
-  const short: EventDraft[] = [];
+  // Each is as far along as it would be with whole ones only, a short one as the last it stands
+  // for: so what two computers wrote apart is read in the order it would be.
+  const written: Array<{ at: number; draft: EventDraft }> = [];
+  let at = 0;
+  for (const draft of drafts) {
+    if (draft.payload.again !== true) at += 1;
+    if (!isPut(draft)) written.push({ at, draft });
+    else if (draft.type === 'revision.rebased') suggestions.last = at;
+    else notes.last = at;
+  }
   if (suggestions.ids.length > 0) {
     const payload = { ...suggestions.marks(), revisionIds: suggestions.ids };
-    short.push({ type: 'revision.moved', payload: payload satisfies MovedRevisions });
+    const draft = { type: 'revision.moved', payload: payload satisfies MovedRevisions };
+    written.push({ at: suggestions.last, draft });
   }
   if (notes.ids.length > 0) {
     const payload = { ...notes.marks(), commentIds: notes.ids };
-    short.push({ type: 'comment.moved', payload: payload satisfies MovedComments });
+    const draft = { type: 'comment.moved', payload: payload satisfies MovedComments };
+    written.push({ at: notes.last, draft });
   }
-  return [...whole, ...short];
+  let before = 0;
+  return written
+    .sort((a, b) => a.at - b.at)
+    .map(({ at: here, draft }) => {
+      const steps = Math.max(1, here - before);
+      before += steps;
+      return { ...draft, steps };
+    });
 }

@@ -170,7 +170,10 @@ export interface PalimtexEvent {
   seq: number;
   eventId: string;
   streamId?: string;
-  /** One more than the highest step its writer had read; not in entries of versions before 0.2. */
+  /**
+   * One more than the highest step its writer had read, or more (`EventDraft.steps`); not in
+   * entries of versions before 0.2.
+   */
   step?: number;
   /** What its writer had read of the other files since its entry before (`seen.ts`), by name. */
   seen?: Record<string, string>;
@@ -196,6 +199,8 @@ export interface EventDraft {
   /** An entry merged from an inner folder: who made it there, and which it was. */
   actor?: EventActor;
   origin?: EventOrigin;
+  /** How many steps it takes, where it is written in place of several entries (`moved.ts`). */
+  steps?: number;
 }
 
 export class LockError extends Error {
@@ -704,7 +709,12 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
   }
 }
 
-type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
+type Reducer = (
+  state: ProjectedState,
+  event: PalimtexEvent,
+  /** The entries before it. */
+  before: () => readonly PalimtexEvent[],
+) => void;
 
 /**
  * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
@@ -1104,8 +1114,8 @@ const REDUCERS: Record<string, Reducer> = {
     state.onlyMoved?.delete(commentId);
   },
   // The same for comments whose words are as they were, all in one entry (`moved.ts`).
-  'comment.moved': (state, event) => {
-    for (const { id, placeOf } of movedComments(event)) {
+  'comment.moved': (state, event, before) => {
+    for (const { id, placeOf } of movedComments(event, before)) {
       const comment = state.comments.get(id);
       if (!comment) continue;
       const current = placeOf(comment);
@@ -1336,8 +1346,8 @@ const REDUCERS: Record<string, Reducer> = {
   },
   // The same for those whose words and the text around them are as they were, all in one entry
   // (`moved.ts`).
-  'revision.moved': (state, event) => {
-    for (const { id, opsOf } of movedRevisions(event)) {
+  'revision.moved': (state, event, before) => {
+    for (const { id, opsOf } of movedRevisions(event, before)) {
       const rev = state.revisions.get(id);
       if (!rev || isSettledRevision(rev)) continue;
       const sourceOps = opsOf(rev);
@@ -1455,7 +1465,7 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   const takenBack = new Set<string>();
   const decided = new Set<string>();
   const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     const unplaced = unplacedEntry(event);
     if (unplaced) {
       leaveUnplaced(state, event, unplaced);
@@ -1463,7 +1473,7 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
     }
     const reducer = REDUCERS[event.type];
     if (reducer) {
-      reducer(state, event);
+      reducer(state, event, () => events.slice(0, index));
     }
     if (decisions.has(event.type)) {
       const { revisionId, takenBack: isTakenBack } = event.payload;
@@ -1589,7 +1599,8 @@ const startOfFile = ({ earlier }: HistoryWriter, at: string): Unwritten => {
 type Unwritten = Omit<
   PalimtexEvent,
   'schemaVersion' | 'seq' | 'eventId' | 'streamId' | 'prevHash' | 'hash'
->;
+> &
+  Pick<EventDraft, 'steps'>;
 
 /** The entries as they follow `last` in the file of `streamId`. */
 function inFile(
@@ -1674,6 +1685,7 @@ export function transact(
         actor: draft.actor ?? actor,
         payload: draft.payload,
         ...(draft.origin ? { origin: draft.origin } : {}),
+        ...(draft.steps ? { steps: draft.steps } : {}),
       });
       const now = new Date().toISOString();
       let written: string;
@@ -1726,7 +1738,7 @@ export function transact(
               dated(draft.at),
             ),
           ),
-        ].map((entry) => ({ ...entry, step: (step += 1) }));
+        ].map(({ steps = 1, ...entry }) => ({ ...entry, step: (step += steps) }));
         const seen = readSince(files, written, before);
         const [first, ...rest] = entries;
         const all = inFile([{ ...first!, seen }, ...rest], streamId, last);

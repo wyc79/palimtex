@@ -1835,7 +1835,7 @@ describe('the extension on the app layer', () => {
       }
     }, 60_000);
 
-    it('KF-D176 v11: typed above ten suggestions and ten comments, each save writes where they are in a few words', async () => {
+    it('KF-D176 v13: typed above ten suggestions and ten comments, each save writes where they are in a few words', async () => {
       const name = 'marked.tex';
       const lines = Array.from({ length: 10 }, (_, n) => `Lamp ${n} stands beside kettle ${n}.`);
       const opening = 'The opening says at some length where all of this took place, and when.';

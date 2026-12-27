@@ -1444,10 +1444,16 @@ function planDiskCheck(
         reason: `${fit.applied.replace(/\.$/, '')}, but not the figure it brings. Reject it, or suggest the change again.`,
       };
     }
+    // Its place in a whole entry, before a version that does not know the short ones (`moved.ts`)
+    // could no longer find it by its words, or would take it up again from an older place.
+    const { revisionId, sourceOps } = rev;
+    const inWhole: EventDraft[] = state.onlyMoved?.has(revisionId)
+      ? [{ type: 'revision.rebased', payload: { revisionId, sourceOps, again: true } }]
+      : [];
     if ('applied' in fit) {
       // Judged from saved files only, as closing it is: typing it in is not yet saving it.
       if (wasApplied || rev.sourceOps.some((op) => isUnsaved(op.relPath))) continue;
-      drafts.push({
+      drafts.push(...inWhole, {
         type: 'revision.already_applied',
         payload: { revisionId: rev.revisionId, reason: fit.applied },
       });
@@ -1458,7 +1464,7 @@ function planDiskCheck(
     ) {
       continue;
     } else if ('reason' in fit) {
-      drafts.push({
+      drafts.push(...inWhole, {
         type: 'revision.conflicted',
         payload: { revisionId: rev.revisionId, reason: fit.reason },
       });
@@ -1478,14 +1484,11 @@ function planDiskCheck(
       });
       result.rebasedRevisionIds.push(rev.revisionId);
     } else if (
-      state.onlyMoved?.has(rev.revisionId) &&
+      inWhole.length > 0 &&
       !rev.sourceOps.some((op) => isUnsaved(op.relPath)) &&
       !opsStandAlone(rev.sourceOps, textOf)
     ) {
-      // Its words stand twice now, say: a version that does not know where it is could no longer
-      // find it by them.
-      const { revisionId, sourceOps } = rev;
-      drafts.push({ type: 'revision.rebased', payload: { revisionId, sourceOps, again: true } });
+      drafts.push(...inWhole);
     }
   }
   const open = [...state.comments.values()].filter((comment) => {

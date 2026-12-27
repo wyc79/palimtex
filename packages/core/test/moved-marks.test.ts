@@ -28,9 +28,10 @@ import {
   recoverIncompleteTransaction,
   resolveComment,
   stateAsFilesAre,
+  validateOp,
   verifyChain,
 } from '@palimtex/core';
-import { atComputer } from './support/history.js';
+import { atComputer, fileOfTheOther } from './support/history.js';
 
 const ann = { kind: 'human', name: 'Ann' } as const;
 const bea = { kind: 'human', name: 'Bea' } as const;
@@ -276,7 +277,25 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
     ]);
   });
 
-  it('v5: a suggestion that changes two files is where it was in the one that was not saved', () => {
+  it('v5: one whose words are taken out is not taken up again from an older place', () => {
+    const made = paper();
+    const id = made.suggest(['Point 3 names', 'Item 3 is']);
+    made.typeAbove('One. ');
+    const before = count(made.dir);
+    made.save(made.read().replace('Point 3 names', 'Nobody names'));
+    expect(entriesSince(made.dir, before).map(({ type, payload }) => [type, payload.again]))
+      // Where it was last, for a version that knows only an older place.
+      .toEqual([
+        ['revision.rebased', true],
+        ['revision.conflicted', undefined],
+      ]);
+    const placeOf = (state: ProjectedState) => state.revisions.get(id)!.sourceOps[0]!.from;
+    const older = projectState(asOlder(made.dir).events);
+    expect(placeOf(older)).toBe(placeOf(readCurrentState(made.dir)));
+    expect(seenByOlder(made.dir)).toEqual(seenHere(made.dir));
+  });
+
+  it('v6: a suggestion that changes two files is where it was in the one that was not saved', () => {
     const made = paper();
     const other = path.join(made.dir, 'intro.tex');
     fs.writeFileSync(other, 'A quiet beginning, and then the noise of it all.\n');
@@ -299,7 +318,7 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
     expect(seenByOlder(made.dir)).toEqual(seenHere(made.dir));
   });
 
-  it('v6: accepted, recovered and decided on after it, each change is in its place', () => {
+  it('v7: accepted, recovered and decided on after it, each change is in its place', () => {
     const made = markedPaper(4);
     made.typeAbove('One. ');
     expect(() =>
@@ -323,7 +342,7 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
     }
   });
 
-  it('v7: written while a co-author wrote other words of a mark, that one is left to be looked for', () => {
+  it('v8: written while a co-author wrote other words of a mark, it is on those that were meant', () => {
     const made = markedPaper(3);
     const theirs = `${folder()}/paper`;
     fs.cpSync(made.dir, theirs, { recursive: true });
@@ -334,12 +353,17 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
       checkRevisionsAgainstDisk(theirs, { relPaths: [FILE], actor: saving });
       createComment(theirs, bea, { body: 'Mine.', anchor: { relPath: FILE, from: 0, to: 10 } });
     });
-    made.typeAbove('One. ');
-    fs.cpSync(path.join(theirs, 'palimtex/history'), path.join(made.dir, 'palimtex/history'), {
-      recursive: true,
-    });
-    const both = `One. ${hers}`;
-    fs.writeFileSync(made.file, both);
+    // Ann saves more often, so what she wrote is read last.
+    for (const words of ['One. ', 'Two. ', 'Three. ']) made.typeAbove(words);
+    const mine = made.read();
+    const theirFile = fileOfTheOther(theirs, made.dir);
+    fs.copyFileSync(
+      theirFile,
+      path.join(made.dir, 'palimtex/history/users', path.basename(theirFile)),
+    );
+    const second = readCurrentState(made.dir).revisions.get(made.revisionIds[1]!)!.sourceOps[0]!;
+    expect(validateOp(mine, second)).toEqual({ ok: true, stale: false });
+    fs.writeFileSync(made.file, mine.replace('Point 1 names', 'Now Point 1 names'));
     const { state } = stateAsFilesAre(made.dir, readEvents(made.dir));
     made.revisionIds.forEach((id, n) =>
       expect(wordsOf(made, state.revisions.get(id)!)).toEqual([`Point ${n} names`]),
@@ -348,7 +372,20 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
     expect(marksOf(readCurrentState(made.dir))).toEqual(marksOf(state));
   });
 
-  it('v8: a folder further down merged into the paper keeps the places, under the numbers they get', () => {
+  it('v9: a short entry is as far along as the last whole one it stands for', () => {
+    const made = markedPaper(3);
+    const stepNow = () => Math.max(...readEvents(made.dir).events.map(({ step }) => step ?? 0));
+    const before = stepNow();
+    made.typeAbove('One. ');
+    const steps = readEvents(made.dir)
+      .events.filter(isShort)
+      .map(({ step }) => step! - before);
+    expect(steps).toEqual([3, 6]);
+    // Nothing of that is in the entry.
+    expect(JSON.stringify(readEvents(made.dir).events.filter(isShort))).not.toContain('"steps"');
+  });
+
+  it('v10: a folder further down merged into the paper keeps the places, under the numbers they get', () => {
     const outer = paper('Outside.\n');
     outer.comment('Outside');
     outer.suggest(['Outside', 'Out there']);
@@ -370,7 +407,7 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
     expect(wordsAt(inner, comment)).toBe('Point 6 names');
   });
 
-  it('v9: a mark whose number nobody can tell from another’s is not moved by it', () => {
+  it('v11: a mark whose number nobody can tell from another’s is not moved by it', () => {
     const made = markedPaper(2);
     made.typeAbove('One. ');
     const { events } = readEvents(made.dir);
@@ -383,7 +420,7 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
     expect(at(second)).toBe('One. '.length + START.indexOf('Point 1 names'));
   });
 
-  it('v10: whatever is typed, copied and taken out between saves, all read what whole entries say', () => {
+  it('v12: whatever is typed, copied and taken out between saves, all read what whole entries say', () => {
     const pieces = fc.constantFrom(
       'a lamp ',
       'x',
