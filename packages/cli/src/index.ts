@@ -325,6 +325,19 @@ Who decides:
               palimtex agent-decisions allowed --human-confirm.
 `;
 
+/** What `pdf archive cleanup` says to do while the rules for what to keep are in doubt. */
+const SET_KEEP_RULES =
+  'The person decides: `palimtex pdf archive configure --recent <count> --text-days <count>` sets the rules, without any of them it takes those of the settings as they are; `palimtex checkpoint configure --automatic-keep <count>` sets how many automatic checkpoints stay.';
+
+interface ConfigureArchiveOptions {
+  recent?: string;
+  dailyDays?: string;
+  textDays?: string;
+  cleanup?: string;
+  author?: string;
+  actorKind: string;
+}
+
 interface DecisionCommandOptions {
   humanConfirm?: boolean;
   author?: string;
@@ -3076,18 +3089,32 @@ export function createProgram(): Command {
     .description('Set the automatic checkpoint taken when you come back after days away')
     .option('--automatic-after-days <count>', 'Days away before one is taken (0: never)')
     .option('--automatic-keep <count>', 'Automatic checkpoints kept (1 or more)')
-    .action((opts: { automaticAfterDays?: string; automaticKeep?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const count = (value: string | undefined) =>
-          value === undefined ? undefined : Number(value);
-        return updateCheckpointSettings(root, {
-          ...(opts.automaticAfterDays !== undefined
-            ? { automaticAfterDays: count(opts.automaticAfterDays) }
-            : {}),
-          ...(opts.automaticKeep !== undefined ? { automaticKept: count(opts.automaticKeep) } : {}),
-        });
-      }),
+    .option('--author <name>', PERSON)
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action(
+      (
+        opts: { automaticAfterDays?: string; automaticKeep?: string } & {
+          author?: string;
+          actorKind: string;
+        },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const count = (value: string | undefined) =>
+            value === undefined ? undefined : Number(value);
+          return updateCheckpointSettings(
+            root,
+            {
+              ...(opts.automaticAfterDays !== undefined
+                ? { automaticAfterDays: count(opts.automaticAfterDays) }
+                : {}),
+              ...(opts.automaticKeep !== undefined
+                ? { automaticKept: count(opts.automaticKeep) }
+                : {}),
+            },
+            { by: actorOf(root, opts) },
+          );
+        }),
     );
 
   // 12d. kept-texts
@@ -3416,7 +3443,9 @@ export function createProgram(): Command {
     );
   pdfArchiveCmd
     .command('configure')
-    .description('Update PDF archive retention settings')
+    .description(
+      'Set the rules for what to keep; without any, a person takes them as the settings have them now, also where they keep less than what was last set',
+    )
     .option('--recent <count>', 'Recent successful builds retained per stream')
     .option(
       '--daily-days <count>',
@@ -3430,7 +3459,9 @@ export function createProgram(): Command {
       '--cleanup <mode>',
       'automatic (remove unprotected archived PDFs after each render) or manual',
     )
-    .action((opts: { recent?: string; dailyDays?: string; textDays?: string; cleanup?: string }) =>
+    .option('--author <name>', PERSON)
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((opts: ConfigureArchiveOptions) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const parseCount = (value: string | undefined, label: string): number | undefined => {
@@ -3448,12 +3479,16 @@ export function createProgram(): Command {
         ) {
           throw new CliError('INVALID_RETENTION', '--cleanup must be automatic or manual');
         }
-        return updatePdfArchiveSettings(root, {
-          recentBuilds: parseCount(opts.recent, '--recent'),
-          dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
-          dailyTextVersionDays: parseCount(opts.textDays, '--text-days'),
-          ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
-        });
+        return updatePdfArchiveSettings(
+          root,
+          {
+            recentBuilds: parseCount(opts.recent, '--recent'),
+            dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
+            dailyTextVersionDays: parseCount(opts.textDays, '--text-days'),
+            ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
+          },
+          { by: actorOf(root, opts) },
+        );
       }),
     );
   pdfArchiveCmd
@@ -3479,12 +3514,15 @@ export function createProgram(): Command {
       ) =>
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          if (opts.dryRun) return planPdfArchiveCleanup(root);
-          // Thing by thing: the app or VS Code can have the same paper open (KF D139).
-          return cleanupPdfArchiveAsync(root, actorOf(root, opts), {
-            forceBuildIds: opts.force,
-            asItIs: opts.asItIs,
-          });
+          const said = opts.dryRun
+            ? planPdfArchiveCleanup(root)
+            : // Thing by thing: the app or VS Code can have the same paper open (KF D139).
+              await cleanupPdfArchiveAsync(root, actorOf(root, opts), {
+                forceBuildIds: opts.force,
+                asItIs: opts.asItIs,
+              });
+          const isLower = said.notChecked?.some(({ what }) => what === 'rules') ?? false;
+          return { ...said, ...(isLower ? { next: SET_KEEP_RULES } : {}) };
         }),
     );
   pdfArchiveCmd

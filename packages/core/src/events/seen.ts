@@ -40,6 +40,29 @@ export function lastRead(
   return at < 0 ? undefined : { at, isAsItWas };
 }
 
+/** Tells of any entry whether the writer of `entry` had it in this paper as they wrote that. */
+export function whatWasRead(
+  files: readonly HistoryFile[],
+  entry: PalimtexEvent,
+): (other: PalimtexEvent) => boolean {
+  const placeIn = ({ entries }: HistoryFile, { hash }: PalimtexEvent) =>
+    entries.findIndex((each) => each.hash === hash);
+  const own = files.find((file) => placeIn(file, entry) >= 0);
+  if (!own) return () => false;
+  const at = placeIn(own, entry);
+  const marks: Record<string, string> = {};
+  for (const { seen } of own.entries.slice(0, at + 1)) Object.assign(marks, seen);
+  return (other) =>
+    files.some((file) => {
+      const place = placeIn(file, other);
+      if (place < 0) return false;
+      if (file === own) return place < at;
+      const mark = marks[file.name];
+      const read = mark === undefined ? undefined : lastRead(mark, file.entries);
+      return read !== undefined && place <= read.at;
+    });
+}
+
 /**
  * A file of which entries had been read that are not here: how many it had then, and the mark of
  * each time it was read of which that is so.

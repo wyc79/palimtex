@@ -144,6 +144,8 @@ export interface SettingsState {
      * here: nothing is removed until a person says.
      */
     rulesInDoubt?: 'lost' | 'lower';
+    /** For lower ones: what they keep now, and what was last set, when and by whom, in sentences. */
+    rulesFound?: string;
   } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {

@@ -90,6 +90,14 @@ export const FOLDER_DAMAGE = {
   'a dead link': deadLink,
 } satisfies Record<string, Damage>;
 
+/** Other rules for what to keep, as 0.1 or a person with an editor sets them: in the file alone. */
+export function setRulesInFile(root: string, rules: object): void {
+  const file = path.join(root, 'palimtex', 'config.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8')) as { retention: object };
+  const retention = { ...settings.retention, ...rules };
+  fs.writeFileSync(file, `${JSON.stringify({ ...settings, retention }, null, 2)}\n`);
+}
+
 /** The project as the released 0.1.2 leaves it: without the notes that later versions keep. */
 export function asMadeEarlier(root: string): void {
   const palimtex = path.join(root, 'palimtex');

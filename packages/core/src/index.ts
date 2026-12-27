@@ -947,6 +947,8 @@ export {
   type PutBackResult,
   nameNotChecked,
   rememberTold,
+  describeLowerRules,
+  lowerKeepRules,
   rulesInDoubt,
   detectColumnBands,
   expandLigatures,

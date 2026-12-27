@@ -8,6 +8,7 @@ import {
   lastChoice,
   recordChoice,
 } from '../events/decision-choices.js';
+import { keepRulesOf } from '../events/keep-rules.js';
 import { recallCleanup, startMemory } from '../events/memory.js';
 import { nameHere } from '../events/names.js';
 import { assertNameIsFree } from '../events/naming.js';
@@ -1320,8 +1321,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   if (config.review) noteDecisionRule(absDir, 'off', 'made-again');
   // With every rule from the start: one missing later was lost.
   const complete = ensureProjectIdentity(absDir);
-  const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;
-  startMemory(absDir, { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup });
+  startMemory(absDir, keepRulesOf(complete));
   return { rootDir: absDir, config: complete, createdConfig: true };
 }
 

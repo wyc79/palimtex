@@ -12,17 +12,19 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { nameHere } from '../events/names.js';
 import { assertNameIsFree } from '../events/naming.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
+import { changeKeepRules, keepRulesInForce } from '../pdf/cleanup-checks.js';
 import {
   type CheckpointSettings,
   checkpointSettings,
   ensureProjectIdentity,
   hasProjectConfig,
   readProjectConfig,
+  retentionSettings,
 } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
@@ -911,6 +913,9 @@ export function takeAutomaticCheckpoint(
   if (daysAway < settings.automaticAfterDays) return null;
 
   const at = now.toISOString();
+  // Older settings that keep fewer push none out.
+  const retention = retentionSettings(absRoot, config);
+  const { automaticKept } = keepRulesInForce(absRoot, { ...config, retention });
   let checkpointId = '';
   let pruned: string[] = [];
   transact(absRoot, SYSTEM_ACTOR, (state) => {
@@ -940,7 +945,7 @@ export function takeAutomaticCheckpoint(
       checkpoint,
       ...liveCheckpoints(state).filter((item) => item.kind === 'automatic' && !item.mergedFrom),
     ].sort(newestFirst);
-    const going = automatic.slice(Math.max(1, settings.automaticKept));
+    const going = automatic.slice(Math.max(1, automaticKept));
     pruned = going.map((item) => item.checkpointId);
     if (going.length > 0) rememberDays(absRoot);
     return [
@@ -1001,8 +1006,12 @@ export function describeAutomaticCheckpoint(
 export function updateCheckpointSettings(
   root: string,
   settings: Partial<CheckpointSettings>,
+  { by }: { by?: EventActor } = {},
 ): CheckpointSettings {
   const absRoot = path.resolve(root);
+  const person: EventActor = by ?? { kind: 'human', name: nameHere(absRoot) };
+  // How many stay is a rule for what to keep, whose changes the history has too (KF D151).
+  const settles = settings.automaticKept === undefined ? [] : (['automaticKept'] as const);
   return withEventLock(
     absRoot,
     () => {
@@ -1020,9 +1029,11 @@ export function updateCheckpointSettings(
           'automaticKept must be a whole number, 1 or more',
         );
       }
-      writeFileAtomicSync(
-        path.join(absRoot, 'palimtex', 'config.json'),
-        `${JSON.stringify({ ...config, checkpoints: next }, null, 2)}\n`,
+      changeKeepRules(
+        absRoot,
+        person,
+        { from: config, to: { ...config, checkpoints: next } },
+        settles,
       );
       return next;
     },

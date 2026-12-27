@@ -9,7 +9,7 @@ import {
   readEvents,
   transact,
 } from './index.js';
-import { hashStart, lastRead, markedHash } from './seen.js';
+import { hashStart, markedHash, whatWasRead } from './seen.js';
 import { notePaths, writeNote } from './writer.js';
 import { machineDataDir } from '../util/this-computer.js';
 // Called only at run time, so this import cycle is safe.
@@ -76,29 +76,6 @@ export function foundChoice(
   if (!rule) return undefined;
   const payload = { delegatedDecisions: rule, found: true };
   return { type: AGENT_DECISIONS_SET, payload, actor: PALIMTEX };
-}
-
-/** Tells of any entry whether the writer of `entry` had it in this paper as they wrote that. */
-function whatWasRead(
-  files: readonly HistoryFile[],
-  entry: PalimtexEvent,
-): (other: PalimtexEvent) => boolean {
-  const placeIn = ({ entries }: HistoryFile, { hash }: PalimtexEvent) =>
-    entries.findIndex((each) => each.hash === hash);
-  const own = files.find((file) => placeIn(file, entry) >= 0);
-  if (!own) return () => false;
-  const at = placeIn(own, entry);
-  const marks: Record<string, string> = {};
-  for (const { seen } of own.entries.slice(0, at + 1)) Object.assign(marks, seen);
-  return (other) =>
-    files.some((file) => {
-      const place = placeIn(file, other);
-      if (place < 0) return false;
-      if (file === own) return place < at;
-      const mark = marks[file.name];
-      const read = mark === undefined ? undefined : lastRead(mark, file.entries);
-      return read !== undefined && place <= read.at;
-    });
 }
 
 const chosen = (event: PalimtexEvent): DecisionChoice => ({

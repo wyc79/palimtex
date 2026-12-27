@@ -5782,3 +5782,38 @@ describe('KF-D150 a damaged stored PDF costs the good copy in the render folder 
     expect(fs.readFileSync(at(dir, stored))).toEqual(whole);
   });
 });
+
+describe('KF-D151 older rules for what to keep come back with an older copy (CLI)', () => {
+  type Said = { removedBuildIds: string[]; note?: string; next?: string };
+  const configure = (dir: string, ...args: string[]) =>
+    data<Record<string, unknown>>(cli(dir, 'pdf', 'archive', 'configure', ...args));
+
+  it('v16: all of `palimtex/` from before: `pdf archive cleanup` removes nothing, says what was found, and how to choose', () => {
+    const dir = project({ init: true });
+    const store = path.join(dir, 'palimtex');
+    configure(dir, '--text-days', '2', '--author', 'ann');
+    const older = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-older-'));
+    tempDirs.push(older);
+    fs.cpSync(store, older, { recursive: true });
+    configure(dir, '--text-days', '60', '--author', 'ann');
+    data(cli(dir, 'checkpoint', 'configure', '--automatic-keep', '8', '--author', 'ann'));
+    fs.rmSync(store, { recursive: true });
+    fs.cpSync(older, store, { recursive: true });
+
+    for (const dryRun of [['--dry-run'], []]) {
+      const said = data<Said>(cli(dir, 'pdf', 'archive', 'cleanup', ...dryRun));
+      expect(said.note).toMatch(
+        /^This paper’s settings keep less than what was last set here: daily text versions for 2 days, not 60 \(last set by ann on [\d-]{10} at [\d:]{5}\); the 3 newest automatic checkpoints, not 8 \(last set by ann on /,
+      );
+      expect(said.next).toContain('palimtex pdf archive configure');
+    }
+    // An agent cannot say that less is right; the person does, by naming no other rule.
+    const AS_AGENT = ['--actor-kind', 'agent', '--author', 'helper'];
+    const refused = cli(dir, 'pdf', 'archive', 'configure', ...AS_AGENT);
+    expect([refused.status, refused.json.error?.code]).toEqual([2, 'people_only']);
+    expect(configure(dir, '--author', 'ann')).toMatchObject({ dailyTextVersionDays: 2 });
+    const after = data<Said>(cli(dir, 'pdf', 'archive', 'cleanup'));
+    expect(after).not.toHaveProperty('note');
+    expect(after).not.toHaveProperty('next');
+  });
+});
