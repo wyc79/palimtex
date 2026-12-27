@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   type AnchorCandidate,
@@ -64,6 +65,7 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   documentReadsFile,
+  filesChangedSince,
   formatRevisionDiff,
   isActiveRevision,
   isAlreadyApplied,
@@ -76,6 +78,7 @@ import {
   pictureLabel,
   searchHistory,
   selectCommentsForPdf,
+  sha256,
   unsentAgentItems,
   verifyProject,
   toPosix,
@@ -694,6 +697,17 @@ export function formatChangesIn(
   }
 }
 
+/** The hash of a file of the project (an absolute path), undefined where it cannot be read. */
+type HashOf = (absFile: string) => string | undefined;
+
+const readHash: HashOf = (absFile) => {
+  try {
+    return sha256(fs.readFileSync(absFile));
+  } catch {
+    return undefined;
+  }
+};
+
 /** The files that suggestions put in or replace, and which of them are drawn on the card. */
 function picturesOf(
   revisions: readonly Revision[],
@@ -711,10 +725,12 @@ function picturesOf(
   return {
     ...(files.length > 0
       ? {
-          assetFiles: files.map(({ targetRelPath, kind, waits, replaces }) => ({
+          assetFiles: files.map(({ targetRelPath, kind, waits, replaces, replacesSha256 }) => ({
             relPath: targetRelPath,
             kind,
-            ...(waits && replaces && !PICTURE.test(targetRelPath) ? { whole: true as const } : {}),
+            ...(waits && replaces && !PICTURE.test(targetRelPath)
+              ? { whole: true as const, ...(replacesSha256 ? {} : { keptFirst: true as const }) }
+              : {}),
           })),
         }
       : {}),
@@ -956,6 +972,8 @@ export function buildSidebarSnapshot(
     history?: boolean;
     /** The paper's files that are not UTF-8 (core's `listNotUtf8Files`): read, never changed. */
     notUtf8Files?: readonly string[];
+    /** Whether a file is still the one a suggestion was made to replace: read as `readText` is. */
+    hashOf?: HashOf;
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -1117,8 +1135,15 @@ export function buildSidebarSnapshot(
         );
         const check = checks.get(r.revisionId);
         const format = formatOf.get(r.revisionId);
+        const hashNow = (relPath: string) =>
+          (opts.hashOf ?? readHash)(path.join(projectRoot, ...relPath.split('/')));
+        const changedFiles = filesChangedSince(state, [r], hashNow).map((relPath) => ({
+          relPath,
+          sha256: hashNow(relPath)!,
+        }));
         return {
           ...item,
+          ...(changedFiles.length > 0 ? { changedFiles } : {}),
           ...(format
             ? formatCard(format, {
                 projectRoot,

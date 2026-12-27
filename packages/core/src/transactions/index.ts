@@ -38,9 +38,17 @@ import { type SourceOp, makeOp, transformOp, validateOp } from '../source/ops.js
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
+import { errorMessage } from '../util/format.js';
 import { checkUnsavedBuffers } from '../util/unsaved-buffers.js';
 // Called only at run time, so this import cycle with recover.ts is safe.
 import { recoverIncompleteTransaction } from './recover.js';
+import {
+  type KeptFile,
+  describeChangedSince,
+  filesChangedSince,
+  keepBeforeReplacing,
+  mayReplace,
+} from './replaced-files.js';
 import {
   type AcceptHere,
   noteAcceptBegun,
@@ -78,6 +86,14 @@ export class TransactionError extends Error {
     this.name = 'TransactionError';
     this.code = code;
     this.exitCode = exitCode;
+  }
+}
+
+/** A picture, or another whole file, is another one now than when its replacement was suggested. */
+export class ReplacedFileChangedError extends TransactionError {
+  constructor(readonly relPaths: string[]) {
+    super('REPLACED_FILE_CHANGED', describeChangedSince(relPaths));
+    this.name = 'ReplacedFileChangedError';
   }
 }
 
@@ -159,6 +175,8 @@ export interface TxUndo {
 export interface AcceptRevisionsOptions {
   failAfterStep?: 'preparing' | 'assets_copied' | 'sources_applied';
   reason?: string;
+  /** Also where a picture, or another whole file, was changed after its replacement was suggested. */
+  replaceChanged?: boolean;
 }
 
 export interface AcceptRevisionsResult {
@@ -177,6 +195,11 @@ export interface AcceptRevisionsResult {
   ambiguousCommentIds?: string[];
   /** All is accepted, but the accept's record could not be cleared away: what the person can do. */
   recordLeft?: string;
+  /**
+   * The files another one took the place of although they were changed since that was suggested, or
+   * nobody can tell: each kept as an earlier version first (KF D158); absent when none.
+   */
+  keptFiles?: KeptFile[];
 }
 
 export function journalPath(root: string): string {
@@ -192,7 +215,12 @@ export function acceptBackupsPath(root: string, txId = ''): string {
  * The history has the accept: clear up after it. Nothing that fails here takes the accept back; when
  * its record stays, which is in the way of the next accept, that is returned for the person.
  */
-function clearUp(root: string, journal: TxJournal): string | undefined {
+function clearUp(
+  root: string,
+  journal: TxJournal,
+  /** Of suggestions whose file another one of them took the place of. */
+  otherStagedCopies: readonly StagedCopy[] = [],
+): string | undefined {
   noteAcceptEnded(root, journal.txId, 'finished');
   try {
     writeJournal(root, { ...journal, state: 'committed' });
@@ -200,7 +228,7 @@ function clearUp(root: string, journal: TxJournal): string | undefined {
     // Only for a program killed before the record is gone: the history says it as well.
   }
   try {
-    removeStagedCopies(root, journal.assetTargets);
+    removeStagedCopies(root, [...journal.assetTargets, ...otherStagedCopies]);
     // First, as without it the copies mean nothing.
     fs.rmSync(journalPath(root), { force: true });
   } catch (error) {
@@ -220,12 +248,14 @@ export function writeJournal(root: string, journal: TxJournal): void {
 
 /**
  * Copy a local asset file into `palimtex/staging/assets/` without modifying canonical files.
+ * `replacesSha256`: the file it was made from, when that can be another one than is there now.
  */
 export function stageAsset(
   root: string,
   sourceFilePath: string,
   targetRelPath: string,
   kind: 'import_new' | 'replace_asset' = 'import_new',
+  replacesSha256?: string,
 ): AssetOp {
   const absSrc = path.resolve(sourceFilePath);
   if (!fs.existsSync(absSrc) || !fs.statSync(absSrc).isFile()) {
@@ -247,6 +277,9 @@ export function stageAsset(
   );
   const stagedAbs = resolveInsideStagingAssets(root, stagedRelPath);
   writeFileAtomicSync(stagedAbs, data);
+  const replaces =
+    kind === 'replace_asset' &&
+    (replacesSha256 ?? contentsOf(resolveInsideRoot(root, normalizedTarget)));
 
   return {
     assetOpId,
@@ -255,6 +288,7 @@ export function stageAsset(
     targetRelPath: normalizedTarget,
     sha256: digest,
     bytes: data.length,
+    ...(replaces ? { replacesSha256: replaces } : {}),
   };
 }
 
@@ -446,8 +480,10 @@ function carryOtherRevisions(
   return drafts;
 }
 
+type StagedCopy = Pick<TxAssetTarget, 'stagedRelPath'>;
+
 /** Remove the staged copies of pictures now in the paper, but for those another suggestion needs. */
-export function removeStagedCopies(root: string, assetTargets: TxAssetTarget[]): void {
+export function removeStagedCopies(root: string, assetTargets: readonly StagedCopy[]): void {
   const state = readCurrentState(root);
   const stillNeededStaged = new Set<string>();
   for (const rev of state.revisions.values()) {
@@ -512,6 +548,33 @@ interface AcceptProgress {
   here?: AcceptHere;
 }
 
+/** Files whose contents are kept as an earlier version, by those contents. */
+type KeptBefore = Map<string, { sha256: Contents; file: KeptFile }>;
+
+/** Not an error: files to be kept first, which waits for no lock while the history is held. */
+class KeepFirst extends Error {
+  constructor(readonly relPaths: string[]) {
+    super('Files to be kept first');
+  }
+}
+
+/** Keep each as it is now, or refuse: nothing is replaced that could not be kept. */
+function keepFirst(root: string, actor: EventActor, relPaths: string[], kept: KeptBefore): void {
+  for (const relPath of relPaths) {
+    try {
+      const sha256 = contentsOf(resolveInsideRoot(root, relPath));
+      kept.set(relPath, { sha256, file: keepBeforeReplacing(root, actor, relPath) });
+    } catch (error) {
+      const isFromSystem = (error as NodeJS.ErrnoException).syscall !== undefined;
+      const why = isFromSystem ? whyNotWritten(error) : errorMessage(error).replace(/\.$/, '');
+      throw new TransactionError(
+        'FILE_NOT_KEPT',
+        `${relPath} would be replaced by another file, and it could not be kept as an earlier version first: ${why}. Nothing was changed. Try again, or reject the suggestion.`,
+      );
+    }
+  }
+}
+
 /**
  * Accept pending suggestions and what they depend on (`acceptHoldingLocks`). Nothing is changed
  * before every lock the accept needs is held; and when it fails after it began to change files,
@@ -525,15 +588,24 @@ export function acceptRevisions(
 ): AcceptRevisionsResult {
   assertMayDecide(root, actor, 'accept');
   return acceptAlone(root, () => {
-    const progress: AcceptProgress = { written: new Set() };
-    try {
-      return withHistoryHeld(root, actor, () =>
-        acceptHoldingLocks(root, actor, revisionIds, opts, progress),
-      );
-    } catch (error) {
-      // A crash is simulated as one: nobody is there to put anything back.
-      if (error instanceof SimulatedCrashError || !progress.journal) throw error;
-      return putBackAfter(root, error, progress.journal, progress);
+    const kept: KeptBefore = new Map();
+    for (;;) {
+      const progress: AcceptProgress = { written: new Set() };
+      try {
+        const result = withHistoryHeld(root, actor, () =>
+          acceptHoldingLocks(root, actor, revisionIds, opts, progress, kept),
+        );
+        const keptFiles = [...kept.values()].map(({ file }) => file);
+        return keptFiles.length > 0 ? { ...result, keptFiles } : result;
+      } catch (error) {
+        if (error instanceof KeepFirst) {
+          keepFirst(root, actor, error.relPaths, kept);
+          continue;
+        }
+        // A crash is simulated as one: nobody is there to put anything back.
+        if (error instanceof SimulatedCrashError || !progress.journal) throw error;
+        return putBackAfter(root, error, progress.journal, progress);
+      }
     }
   });
 }
@@ -715,10 +787,19 @@ interface AcceptancePlan extends ReturnType<typeof computePatchedSources> {
     stagedAbs: string;
     targetAbs: string;
     existedBefore: boolean;
+    /** What it puts there, and what it may take the place of (`mayReplace`). */
+    sha256: string;
+    over: ReadonlySet<string> | undefined;
   }>;
 }
 
-function planAcceptance(root: string, actor: EventActor, revisionIds: string[]): AcceptancePlan {
+function planAcceptance(
+  root: string,
+  actor: EventActor,
+  revisionIds: string[],
+  { replaceChanged }: AcceptRevisionsOptions,
+  kept: KeptBefore,
+): AcceptancePlan {
   assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {
     throw new TransactionError('EMPTY_ACCEPT_LIST', 'At least one revisionId is required.');
@@ -739,7 +820,8 @@ function planAcceptance(root: string, actor: EventActor, revisionIds: string[]):
   checkRevisionsAgainstDisk(root, {
     relPaths: [...new Set(expand().flatMap((r) => r.sourceOps.map((op) => toPosix(op.relPath))))],
   });
-  const asked = expand();
+  const state = readCurrentState(root);
+  const asked = revisionsToAccept(state, revisionIds);
   const alreadyApplied = asked.filter(isAlreadyApplied);
   const expandedRevisions = asked.filter((rev) => !isAlreadyApplied(rev));
   if (expandedRevisions.length === 0) {
@@ -785,6 +867,16 @@ function planAcceptance(root: string, actor: EventActor, revisionIds: string[]):
   }
 
   const patched = computePatchedSources(root, expandedRevisions);
+
+  for (const { kind, targetRelPath } of expandedRevisions.flatMap((rev) => rev.assetOps)) {
+    if (kind !== 'replace_asset') continue;
+    const relPath = toPosix(targetRelPath);
+    planned.set(relPath, contentsOf(resolveInsideRoot(root, relPath)));
+  }
+  const changed = filesChangedSince(state, expandedRevisions, (relPath) => planned.get(relPath));
+  if (changed.length > 0 && !replaceChanged) {
+    throw new ReplacedFileChangedError(changed);
+  }
 
   const assetOpsToCopy: AcceptancePlan['assetOpsToCopy'] = [];
   const plannedTargetAssets = new Set<string>();
@@ -839,6 +931,8 @@ function planAcceptance(root: string, actor: EventActor, revisionIds: string[]):
         stagedAbs,
         targetAbs,
         existedBefore,
+        sha256: aop.sha256,
+        over: mayReplace(state, aop),
       });
     }
   }
@@ -850,12 +944,27 @@ function planAcceptance(root: string, actor: EventActor, revisionIds: string[]):
   }
   const plan = { ...patched, expandedRevisions, alreadyApplied, planned, assetOpsToCopy };
   writeOnce(root, plan);
+  // Last, so that nothing is kept for an accept that is refused.
+  const toKeep = plan.assetOpsToCopy
+    .filter(({ targetRelPath: relPath, over, sha256 }) => {
+      const now = planned.get(relPath);
+      if (!now || now === sha256 || over?.has(now) || kept.get(relPath)?.sha256 === now)
+        return false;
+      if (!kept.has(relPath)) return true;
+      throw new TransactionError(
+        'FILE_CHANGED_MEANWHILE',
+        `${relPath} was changed by another program meanwhile. Nothing was changed.`,
+      );
+    })
+    .map(({ targetRelPath }) => targetRelPath);
+  if (toKeep.length > 0) throw new KeepFirst(toKeep);
   return plan;
 }
 
 /**
- * Two names of one file, as one is a link to the other: the same change under both is made once,
- * and two different ones are refused, as the second would be made in a text it was not made for.
+ * One file changed twice in one accept. Under two names, as one is a link to the other, the same
+ * change is made once, and two different ones are refused, as the second would be made in a text it
+ * was not made for. Of two files for one place the later is taken where it was made from the other.
  */
 function writeOnce(root: string, plan: AcceptancePlan): void {
   const first = new Map<string, { relPath: string; sha256: string }>();
@@ -872,9 +981,22 @@ function writeOnce(root: string, plan: AcceptancePlan): void {
       `${before.relPath} and ${relPath} are one file under two names, as one is a link to the other, and these suggestions change it in two ways. Nothing was changed. Accept them one after the other, and look at the second once the first is in the file.`,
     );
   };
-  plan.assetOpsToCopy = plan.assetOpsToCopy.filter(
-    ({ targetRelPath, stagedAbs }) => !isThere(targetRelPath, fs.readFileSync(stagedAbs)),
-  );
+  const byPlace = new Map<string, AcceptancePlan['assetOpsToCopy'][number]>();
+  for (const item of plan.assetOpsToCopy) {
+    const place = placeOf(root, item.targetRelPath);
+    const other = byPlace.get(place);
+    if (!other || item.over?.has(other.sha256)) byPlace.set(place, item);
+    else if (!other.over?.has(item.sha256)) {
+      throw new TransactionError(
+        'SAME_FILE_TWICE',
+        `Two of these suggestions put a different file in the place of ${other.targetRelPath}. Nothing was changed. Accept the one you want, and reject the other.`,
+      );
+    }
+  }
+  plan.assetOpsToCopy = [...byPlace.values()];
+  for (const { targetRelPath, stagedAbs } of byPlace.values()) {
+    isThere(targetRelPath, fs.readFileSync(stagedAbs));
+  }
   for (const [relPath, text] of plan.patchedByFile) {
     if (isThere(relPath, text)) plan.patchedByFile.delete(relPath);
   }
@@ -913,8 +1035,9 @@ function acceptHoldingLocks(
   revisionIds: string[],
   opts: AcceptRevisionsOptions,
   progress: AcceptProgress,
+  kept: KeptBefore,
 ): AcceptRevisionsResult {
-  const plan = planAcceptance(root, actor, revisionIds);
+  const plan = planAcceptance(root, actor, revisionIds, opts, kept);
   const { expandedRevisions, alreadyApplied, planned, assetOpsToCopy } = plan;
   const { patchedByFile, markedFiles, existedBeforeByFile, stepsByFile } = plan;
 
@@ -999,7 +1122,9 @@ function acceptHoldingLocks(
   // Step 2: copy staged assets to canonical targets
   for (const [n, item] of assetOpsToCopy.entries()) {
     const bytes = fs.readFileSync(item.stagedAbs);
-    write(item.targetRelPath, bytes, assetTargets[n]!.beforeSha256 ?? null);
+    const { targetRelPath, beforeSha256 } = assetTargets[n]!;
+    const now = planned.get(targetRelPath);
+    write(targetRelPath, bytes, now === undefined ? (beforeSha256 ?? null) : now);
   }
   journal.state = 'assets_copied';
   writeJournal(root, journal);
@@ -1056,7 +1181,12 @@ function acceptHoldingLocks(
   });
 
   // Step 5: cleanup staged copies, backups, and journal
-  const recordLeft = clearUp(root, journal);
+  const staged = expandedRevisions.flatMap((rev) => rev.assetOps);
+  const recordLeft = clearUp(
+    root,
+    journal,
+    staged.flatMap(({ stagedRelPath }) => (stagedRelPath ? [{ stagedRelPath }] : [])),
+  );
 
   // Comments made on a Proposed PDF on the words just accepted go on them (KF D45). The
   // acceptance stands whatever happens here: a comment not placed stays as it was.

@@ -28,6 +28,7 @@ import {
   createComment,
   getPdfBuildStatus,
   initProject,
+  listKeptTexts,
   listNativePdfNotes,
   MACHINE_DIR_ENV,
   makeOp,
@@ -5739,6 +5740,58 @@ describe('KF-D81 "it should have some minimal capability of changing and making 
     await sidebar.send({ type: 'sidebar.ready' });
     const last = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!;
     expect(decodeURIComponent(last.projectUri!)).toContain(dir);
+  });
+
+  it('KF-D158 v10: drawn again since, Accept says so on its card, and Accept anyway keeps the newer one', async () => {
+    const { dir, revisionId, staged } = withPicture();
+    const png = path.join(dir, FIGURE);
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'sidebar.ready' });
+    const card = () => {
+      const last = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!;
+      return last.snapshot.pendingBatches
+        .flatMap((batch) => batch.revisions)
+        .find((rev) => rev.revisionId === revisionId);
+    };
+    expect(card()).not.toHaveProperty('changedFiles');
+
+    fs.writeFileSync(png, 'drawn again by the person');
+    await sidebar.send({ type: 'revision.accept', revisionIds: [revisionId], resolve: true });
+    const [refused] = sidebar.posted.filter((msg) => msg.type === 'sidebar.error');
+    expect(refused!.message).toMatch(
+      /^src\/figures\/layout\.png was changed after its replacement was suggested, .*accept it anyway/,
+    );
+    expect(fs.readFileSync(png, 'utf8')).toBe('drawn again by the person');
+    // The list was told too, so the card says it from now on, with another button.
+    await vi.waitFor(() =>
+      expect(card()?.changedFiles).toEqual([
+        { relPath: FIGURE, sha256: sha256('drawn again by the person') },
+      ]),
+    );
+
+    // Both can be looked at where the card draws neither.
+    const opened = vi.spyOn(vscode.env, 'openExternal');
+    await sidebar.send({ type: 'revision.showFiles', revisionId });
+    expect(opened.mock.calls.map(([uri]) => uri.fsPath)).toEqual([png, path.join(dir, staged)]);
+    opened.mockRestore();
+
+    vscodeState.infos.length = 0;
+    vscodeState.infoAnswers.push('Put It Back');
+    await sidebar.send({
+      type: 'revision.accept',
+      revisionIds: [revisionId],
+      resolve: true,
+      replaceChanged: true,
+    });
+    expect(readCurrentState(dir).revisions.get(revisionId)!.status).toBe('accepted');
+    expect(vscodeState.infos).toEqual([
+      expect.stringMatching(
+        /^PalimTeX: The src\/figures\/layout\.png that was replaced is kept as an earlier version, “layout\.png as it was before another file took its place, /,
+      ),
+    ]);
+    // Put back at once from that message, and the suggested one is kept in its turn.
+    await vi.waitFor(() => expect(fs.readFileSync(png, 'utf8')).toBe('drawn again by the person'));
+    expect(listKeptTexts(dir)).toHaveLength(2);
   });
 
   it('v11: once decided, it is a line in the record: no picture is drawn again', () => {

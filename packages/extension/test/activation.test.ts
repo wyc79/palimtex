@@ -14,6 +14,7 @@ import {
   initProject,
   listCheckpoints,
   keepFileText,
+  keepWholeFile,
   keptTextName,
   listDailyTextVersions,
   listNativePdfNotes,
@@ -2276,6 +2277,36 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
       }),
     ]);
     expect(vscodeState.executed.filter((id) => id.startsWith('palimtex.app.'))).toEqual([]);
+  });
+
+  it('KF-D158 v11: a picture kept before it was replaced opens as a copy and goes back, no Redline', async () => {
+    const root = makeWorkspace();
+    initProject(root, { rootTex: 'main.tex' });
+    const plot = path.join(root, 'plot.png');
+    fs.writeFileSync(plot, 'the person’s picture');
+    const now = new Date(2026, 10, 20, 9, 5);
+    const name = keptTextName('plot.png', 'replaced-file', now);
+    const me = { kind: 'human', name: 'mira' } as const;
+    keepWholeFile(root, me, { file: plot, name, now });
+    fs.writeFileSync(plot, 'the suggested picture');
+    updateCheckpointSettings(root, { automaticAfterDays: 0 });
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    vi.mocked(renderPdfAsync).mockClear();
+    const opened = vi.spyOn(vscode.env, 'openExternal');
+    vscodeState.quickPickChoices.push(name);
+    vscodeState.prompts.push('Put It Back');
+    await vscodeState.commands.get('palimtex.redlineAgainst')!(
+      vscode.Uri.file(path.join(root, 'main.tex')),
+    );
+    const [copy] = opened.mock.calls.map(([uri]) => uri.fsPath);
+    opened.mockRestore();
+    expect(path.basename(copy!)).toBe('plot.png');
+    expect(fs.readFileSync(copy!, 'utf8')).toBe('the person’s picture');
+    expect(vscodeState.infos.at(-1)).toMatch(/Put it back to have it as plot\.png again/);
+    expect(fs.readFileSync(plot, 'utf8')).toBe('the person’s picture');
+    expect(vi.mocked(renderPdfAsync)).not.toHaveBeenCalled();
+    fs.rmSync(path.dirname(copy!), { recursive: true, force: true });
   });
 
   it('lists the checkpoints and stored versions, then Original and Proposed builds (no Redline), then a folder or file', () => {

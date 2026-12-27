@@ -13,6 +13,7 @@ import { assertMayDecide, checkRevisionsAgainstDisk } from '../revisions/index.j
 import { assertWholeFileFits } from '../revisions/letters.js';
 import { keepFileText } from '../snapshots/checkpoints.js';
 import { type KeptText, keptTextName, listKeptTexts } from '../snapshots/kept-texts.js';
+import { keepBeforeReplacing } from './replaced-files.js';
 import { sha256 } from '../util/hash.js';
 import { NotUtf8Error, decodePaperText, encodePaperText } from '../util/paper-text.js';
 import {
@@ -79,6 +80,13 @@ function plan(root: string, kept: KeptText, bytes: Buffer): { before: Buffer; af
       `There is no ${file} in the paper now. To use the text, print it and make the file again.`,
     );
   }
+  // A picture, or another file as a whole, goes back as it was: nothing in it is read.
+  if (kept.from === 'replaced-file') {
+    if (bytes.equals(before)) {
+      throw refused('KEPT_TEXT_ALREADY_THERE', `${file} is that very file already.`);
+    }
+    return { before, after: bytes };
+  }
   const now = decodePaperText(before);
   if (!now.exact) throw new NotUtf8Error([file]);
   const text = decodePaperText(bytes);
@@ -118,13 +126,16 @@ export async function putKeptTextBack(
   assertFree(absRoot, file);
   const { before, after } = plan(absRoot, kept, bytes);
   const now = options.now ?? new Date();
-  const replaced = await keepFileText(absRoot, actor, {
-    file: path.join(absRoot, file),
-    data: before,
-    name: keptTextName(file, 'replaced', now),
-    note: `Put in its place: ${kept.name}`,
-    now,
-  });
+  const isWhole = kept.from === 'replaced-file';
+  const replaced = isWhole
+    ? keepBeforeReplacing(absRoot, actor, file)
+    : await keepFileText(absRoot, actor, {
+        file: path.join(absRoot, file),
+        data: before,
+        name: keptTextName(file, 'replaced', now),
+        note: `Put in its place: ${kept.name}`,
+        now,
+      });
   if (!replaced) {
     throw refused(
       'FILE_IN_NO_DOCUMENT',
@@ -145,8 +156,13 @@ export async function putKeptTextBack(
   }
   try {
     // What waits on the file goes along exactly; then what fits now that did not before.
-    const [was, is] = [before, after].map((data) => decodePaperText(data).text) as [string, string];
-    transact(absRoot, PALIMTEX, (state) => carryThroughPutBack(absRoot, state, file, was, is));
+    if (!isWhole) {
+      const [was, is] = [before, after].map((data) => decodePaperText(data).text) as [
+        string,
+        string,
+      ];
+      transact(absRoot, PALIMTEX, (state) => carryThroughPutBack(absRoot, state, file, was, is));
+    }
     checkRevisionsAgainstDisk(absRoot, { relPaths: [file], actor: PALIMTEX });
   } catch {
     // The text is back all the same; the next look at the suggestions compares them.

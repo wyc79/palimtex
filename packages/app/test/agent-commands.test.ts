@@ -281,6 +281,17 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
     expect(answered()).toContain('figures/results.png (REV-002, instead of REV-001)');
   });
 
+  it('KF-D158 v17: the same picture made once the person drew theirs anew takes the first one’s place', async () => {
+    await runOnce('cp figures/architecture.png figures/results.png');
+    await runOnce('cp figures/architecture.png figures/results.png');
+    expect(suggestion('REV-002')).toBeUndefined();
+    fs.writeFileSync(inPaper('figures/results.png'), 'drawn again by the person');
+    await runOnce('cp figures/architecture.png figures/results.png');
+    expect(suggestion('REV-001')!.status).toBe('superseded');
+    acceptRevisions(paper, { kind: 'human', name: 'ana' }, [nth(paper, 'REV-002')]);
+    expect(read('figures/results.png').equals(read('figures/architecture.png'))).toBe(true);
+  });
+
   it('a new picture is in Review beside the one its agent on another computer suggested', async () => {
     await runOnce('cp figures/architecture.png figures/results.png');
     const status = () => ['REV-001', 'REV-002', 'REV-003'].map((id) => suggestion(id)?.status);

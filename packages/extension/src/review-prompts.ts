@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AcceptRevisionsResult,
   type EventActor,
   type NewPicture,
   ReviewError,
@@ -102,6 +103,7 @@ export async function saveFilesOfSuggestions(
 /**
  * Accept suggestions from a card: their unsaved files are saved first. With `resolve`, what they
  * answer is done with too, and `instruct` becomes a new comment on the changed words (KF D86).
+ * What it kept of files it replaced (`keptFiles`) is for the caller to tell (`tellKeptFiles`).
  */
 export async function acceptRevisionsFromView(
   projectRoot: string,
@@ -112,12 +114,15 @@ export async function acceptRevisionsFromView(
     resolve?: boolean;
     instruct?: string;
     pictures?: readonly NewPicture[];
+    /** Accept anyway: also where a file was changed after its replacement was suggested. */
+    replaceChanged?: boolean;
   } = {},
-): Promise<void> {
+): Promise<AcceptRevisionsResult> {
   const { resolve, ...rest } = opts;
   await saveFilesOfSuggestions(projectRoot, revisionIds);
-  if (resolve) acceptAndSettle(projectRoot, actor, revisionIds, rest);
-  else acceptRevisions(projectRoot, actor, revisionIds, { reason: rest.reason });
+  if (resolve) return acceptAndSettle(projectRoot, actor, revisionIds, rest);
+  const { reason, replaceChanged } = rest;
+  return acceptRevisions(projectRoot, actor, revisionIds, { reason, replaceChanged });
 }
 
 /**
@@ -131,7 +136,7 @@ export async function acceptBatchFromView(
   actor: EventActor,
   batchId: string,
   opts: { reason?: string; resolve?: boolean } = {},
-): Promise<void> {
+): Promise<AcceptRevisionsResult | undefined> {
   try {
     const files = new Set(
       batchPendingRevisions(readCurrentState(projectRoot), batchId).flatMap((revision) =>
@@ -148,13 +153,14 @@ export async function acceptBatchFromView(
         `PalimTeX: ${asShown(projectRoot, applied.join(', '))} ${applied.length === 1 ? 'is' : 'are'} already in the file and ${applied.length === 1 ? 'was' : 'were'} not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`,
       );
     }
+    return accepted;
   } catch (error) {
     if (
       error instanceof ReviewError &&
       (error.code === 'NO_PENDING_REVISIONS' || error.code === 'BATCH_NOT_FOUND')
     ) {
       void vscode.window.showInformationMessage(asShown(projectRoot, `PalimTeX: ${error.message}`));
-      return;
+      return undefined;
     }
     throw error;
   }

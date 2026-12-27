@@ -36,6 +36,7 @@ import {
   replyComment,
   requestAgent,
   resolveComment,
+  stageAsset,
   takeBackFromAgent,
   sha256,
   systemTimeZone,
@@ -5649,6 +5650,63 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     );
     // Listing stays read-only.
     expect(readEvents(dir).events).toHaveLength(events);
+  });
+});
+
+describe('KF-D158 a picture drawn again after its replacement was suggested (CLI)', () => {
+  it('v13: accept says how to go on, --replace-changed keeps the newer one, kept-texts brings it back', () => {
+    const dir = project({ init: true });
+    const plot = 'src/figures/plot.png';
+    const file = path.join(dir, plot);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'the picture at first');
+    const drawn = path.join(dir, 'drawn.png');
+    fs.writeFileSync(drawn, 'by the agent');
+    const { batch, revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'helper-agent' },
+      {
+        revisions: [
+          {
+            assetOps: [stageAsset(dir, drawn, plot, 'replace_asset')],
+            explanation: 'Larger labels',
+          },
+        ],
+      },
+    );
+    fs.rmSync(drawn);
+    fs.writeFileSync(file, 'drawn again by the person');
+    const as = ['--human-confirm', '--author', 'author'];
+    for (const accept of [
+      ['revisions', 'accept', revisions[0]!.revisionId, ...as],
+      ['batch', 'accept', batch.batchId, ...as],
+    ]) {
+      const refused = cli(dir, ...accept);
+      expect(refused.json.error).toMatchObject({
+        code: 'REPLACED_FILE_CHANGED',
+        message: expect.stringMatching(
+          /^src\/figures\/plot\.png was changed after .* To accept it anyway, add --replace-changed\.$/,
+        ) as string,
+      });
+      expect(fs.readFileSync(file, 'utf8')).toBe('drawn again by the person');
+    }
+    const accepted = data<{ keptFiles: { relPath: string; name: string }[] }>(
+      cli(dir, 'revisions', 'accept', revisions[0]!.revisionId, ...as, '--replace-changed'),
+    );
+    expect(accepted.keptFiles).toMatchObject([{ relPath: plot }]);
+    expect(fs.readFileSync(file, 'utf8')).toBe('by the agent');
+
+    const { name } = accepted.keptFiles[0]!;
+    const { keptTexts } = data<{ keptTexts: { id: string }[] }>(cli(dir, 'kept-texts', 'list'));
+    expect(keptTexts).toMatchObject([
+      { name, file: plot, whose: 'as it was before another file took its place' },
+    ]);
+    const shown = data<{ bytes: number; notice: string }>(cli(dir, 'kept-texts', 'show', name));
+    expect(shown).toMatchObject({ bytes: 'drawn again by the person'.length });
+    expect(shown.notice).toContain(`palimtex kept-texts put-back ${keptTexts[0]!.id}`);
+    expect(shown).not.toHaveProperty('text');
+    data(cli(dir, 'kept-texts', 'put-back', name, '--human-confirm', '--author', 'author'));
+    expect(fs.readFileSync(file, 'utf8')).toBe('drawn again by the person');
   });
 });
 

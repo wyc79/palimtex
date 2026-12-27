@@ -336,6 +336,8 @@ export interface PaperVersionDto {
   savedAt: string;
   /** It keeps a text the person did not choose for a file (`palimtex` made it, not they). */
   isKeptText?: boolean;
+  /** It keeps a picture, or another whole file, from before another one took its place. */
+  isKeptFile?: boolean;
   /** Whose computer it was kept on, when that was another one. */
   keptBy?: string;
 }

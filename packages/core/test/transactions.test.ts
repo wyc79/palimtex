@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type EventActor,
+  ReplacedFileChangedError,
   ReviewError,
   SimulatedCrashError,
   TransactionError,
@@ -13,6 +14,7 @@ import {
   acceptBatch,
   acceptRevisions,
   applyOps,
+  captureSession,
   carryAnchor,
   checkRevisionsAgainstDisk,
   checkUnsavedBuffers,
@@ -25,12 +27,15 @@ import {
   finishAnsweredComments,
   followAnchor,
   initProject,
+  listKeptTexts,
   makeOp,
   makeTodo,
   proposeRevisions,
+  putKeptTextBack,
   readCommentThreads,
   readCurrentState,
   readEvents,
+  readKeptText,
   readUnsentAgentItems,
   reanchorComment,
   recoverIncompleteTransaction,
@@ -44,6 +49,7 @@ import {
   revisionsToAccept,
   sha256,
   stageAsset,
+  startSession,
   supersedeRevisions,
   updateReviewSettings,
 } from '@palimtex/core';
@@ -356,6 +362,234 @@ describe('asset staging, WAL transactions, and crash recovery (T1.6)', () => {
       2,
     ]);
     expect(refusal('BATCH-404')).toEqual(['BATCH_NOT_FOUND', 'Batch not found: BATCH-404', 2]);
+  });
+});
+
+describe('KF-D158 a picture drawn again after its replacement was suggested', () => {
+  const PERSON: EventActor = { kind: 'human', name: 'alice' };
+  const AGENT: EventActor = { kind: 'agent', name: 'claude' };
+  const OTHER_AGENT: EventActor = { kind: 'agent', name: 'codex' };
+  const PLOT = 'figures/architecture.png';
+
+  const put = (dir: string, rel: string, bytes: string) =>
+    fs.writeFileSync(path.join(dir, rel), bytes);
+  const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  function drawn(bytes: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-drawn-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'plot.png'), bytes);
+    return path.join(dir, 'plot.png');
+  }
+  const suggest = (dir: string, bytes: string, by = AGENT, target = PLOT) =>
+    proposeRevisions(dir, by, {
+      revisions: [
+        {
+          assetOps: [stageAsset(dir, drawn(bytes), target, 'replace_asset')],
+          explanation: 'Larger labels',
+        },
+      ],
+    }).revisions[0]!;
+  /** As a version before this one recorded it, which did not say what it replaces. */
+  const suggestAsBefore = (dir: string, bytes: string) => {
+    const { replacesSha256, ...op } = stageAsset(dir, drawn(bytes), PLOT, 'replace_asset');
+    expect(replacesSha256).toBe(sha256(fs.readFileSync(path.join(dir, PLOT))));
+    return proposeRevisions(dir, AGENT, {
+      revisions: [{ assetOps: [op], explanation: 'Larger labels' }],
+    }).revisions[0]!;
+  };
+  const refusal = (run: () => unknown): TransactionError => {
+    try {
+      run();
+    } catch (error) {
+      return error as TransactionError;
+    }
+    throw new Error('It was not refused.');
+  };
+  const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)!.status;
+
+  it('original: Accept leaves the newer one alone and says so; accepted anyway, it is kept', async () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggest(dir, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const before = readEvents(dir).events.length;
+
+    const refused = refusal(() => acceptRevisions(dir, PERSON, [revisionId]));
+    expect(refused).toBeInstanceOf(ReplacedFileChangedError);
+    expect(refused).toMatchObject({ code: 'REPLACED_FILE_CHANGED', relPaths: [PLOT] });
+    expect(refused.message).toBe(
+      `${PLOT} was changed after its replacement was suggested, so it was not replaced. Nothing was changed. Look at both, then reject the suggestion, or accept it anyway: the one there now is then kept as an earlier version of the paper.`,
+    );
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+    expect(statusOf(dir, revisionId)).toBe('pending');
+    expect(readEvents(dir).events).toHaveLength(before);
+    expect(listKeptTexts(dir)).toEqual([]);
+
+    const { keptFiles } = acceptAndSettle(dir, PERSON, [revisionId], { replaceChanged: true });
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+    expect(statusOf(dir, revisionId)).toBe('accepted');
+    const [kept, ...more] = listKeptTexts(dir, { file: PLOT });
+    expect(more).toEqual([]);
+    expect(kept).toMatchObject({ from: 'replaced-file', by: 'alice', documents: ['main.tex'] });
+    expect(kept!.name).toMatch(
+      /^architecture\.png as it was before another file took its place, \d{4}-/,
+    );
+    expect(keptFiles).toEqual([{ relPath: PLOT, checkpointId: kept!.id, name: kept!.name }]);
+    expect(readKeptText(dir, kept!.id).bytes.toString()).toBe('the person’s newer picture');
+
+    // Back again, and the agent's is kept in its turn.
+    const { replaced } = await putKeptTextBack(dir, PERSON, kept!.id);
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+    await putKeptTextBack(dir, PERSON, replaced.id);
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+    await expect(putKeptTextBack(dir, PERSON, replaced.id)).rejects.toMatchObject({
+      code: 'KEPT_TEXT_ALREADY_THERE',
+    });
+  });
+
+  it('v1: the one it was made to replace, or the suggested one put there by hand: no question', () => {
+    for (const byHand of [undefined, 'the agent’s picture']) {
+      const dir = copyBasicPaper();
+      const { revisionId } = suggest(dir, 'the agent’s picture');
+      if (byHand) put(dir, PLOT, byHand);
+      expect(acceptRevisions(dir, PERSON, [revisionId])).not.toHaveProperty('keptFiles');
+      expect(read(dir, PLOT)).toBe('the agent’s picture');
+      expect(listKeptTexts(dir)).toEqual([]);
+    }
+  });
+
+  it('v2: suggested before PalimTeX noted what it replaces: the one there now is kept first', () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggestAsBefore(dir, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const { keptFiles } = acceptRevisions(dir, PERSON, [revisionId]);
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+    expect(keptFiles).toHaveLength(1);
+    expect(readKeptText(dir, keptFiles![0]!.checkpointId).bytes.toString()).toBe(
+      'the person’s newer picture',
+    );
+
+    // The same file is not kept twice; the kept one is not replaced where that fails.
+    put(dir, PLOT, 'the person’s newer picture');
+    const again = suggestAsBefore(dir, 'another picture').revisionId;
+    expect(acceptRevisions(dir, PERSON, [again]).keptFiles).toEqual(keptFiles);
+    expect(listKeptTexts(dir)).toHaveLength(1);
+  });
+
+  it('v3: it cannot be kept: nothing is replaced, and that is said in words', () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggestAsBefore(dir, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const snapshots = path.join(dir, 'palimtex', 'snapshots');
+    fs.mkdirSync(snapshots, { recursive: true });
+    fs.chmodSync(snapshots, 0o555);
+    const refused = refusal(() => acceptRevisions(dir, PERSON, [revisionId]));
+    fs.chmodSync(snapshots, 0o755);
+    expect(refused.code).toBe('FILE_NOT_KEPT');
+    expect(refused.message).toBe(
+      `${PLOT} would be replaced by another file, and it could not be kept as an earlier version first: permission denied. Nothing was changed. Try again, or reject the suggestion.`,
+    );
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+    expect(acceptRevisions(dir, PERSON, [revisionId]).keptFiles).toHaveLength(1);
+  });
+
+  it('v4: drawn again while a session worked on it, before the capture', () => {
+    const dir = copyBasicPaper();
+    const { session, stagingDir } = startSession(dir, AGENT, { name: 'Plots' });
+    put(stagingDir, PLOT, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const { revisions } = captureSession(dir, AGENT, session.sessionId);
+    const ids = revisions.map((rev) => rev.revisionId);
+    expect(refusal(() => acceptRevisions(dir, PERSON, ids)).code).toBe('REPLACED_FILE_CHANGED');
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+  });
+
+  it('v5: a session that draws it twice: the later one, together with the first or alone', () => {
+    for (const together of [true, false]) {
+      const dir = copyBasicPaper();
+      const { session, stagingDir } = startSession(dir, AGENT, { name: 'Plots' });
+      const ids = ['a first try', 'the agent’s picture'].map((bytes) => {
+        put(stagingDir, PLOT, bytes);
+        const step = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+        return step.revisions[0]!.revisionId;
+      });
+      const accepted = together ? ids : [ids[1]!];
+      expect(acceptRevisions(dir, PERSON, accepted)).not.toHaveProperty('keptFiles');
+      expect(read(dir, PLOT)).toBe('the agent’s picture');
+      expect(accepted.map((id) => statusOf(dir, id))).toEqual(accepted.map(() => 'accepted'));
+      if (together) {
+        expect(fs.readdirSync(path.join(dir, 'palimtex/staging/assets'))).toEqual([]);
+      }
+    }
+  });
+
+  it('v6: two agents suggest one each: not both at once, and the second one after the first asks', () => {
+    const dir = copyBasicPaper();
+    const [first, second] = [
+      suggest(dir, 'one picture'),
+      suggest(dir, 'another picture', OTHER_AGENT),
+    ].map(({ revisionId }) => revisionId) as [string, string];
+    const before = read(dir, PLOT);
+    const both = refusal(() => acceptRevisions(dir, PERSON, [first, second]));
+    expect(both.code).toBe('SAME_FILE_TWICE');
+    expect(both.message).toMatch(/put a different file in the place of figures\/architecture\.png/);
+    expect(read(dir, PLOT)).toBe(before);
+    acceptRevisions(dir, PERSON, [first]);
+    expect(refusal(() => acceptRevisions(dir, PERSON, [second])).code).toBe(
+      'REPLACED_FILE_CHANGED',
+    );
+    expect(read(dir, PLOT)).toBe('one picture');
+  });
+
+  it('v7: accepted with others, all of them wait; so does a whole batch until it is said again', () => {
+    const dir = copyBasicPaper();
+    const intro = 'sections/introduction.tex';
+    const text = read(dir, intro);
+    const { batch, revisions } = proposeRevisions(dir, AGENT, {
+      revisions: [
+        { sourceOps: [makeOp(text, intro, 0, 0, '% A note.\n', 'insert')], explanation: 'A note' },
+        {
+          assetOps: [stageAsset(dir, drawn('the agent’s picture'), PLOT, 'replace_asset')],
+          explanation: 'Larger labels',
+        },
+      ],
+    });
+    put(dir, PLOT, 'the person’s newer picture');
+    const refused = refusal(() => acceptBatch(dir, PERSON, batch.batchId));
+    expect(refused.code).toBe('REPLACED_FILE_CHANGED');
+    expect(read(dir, intro)).toBe(text);
+    const accepted = acceptBatch(dir, PERSON, batch.batchId, { replaceChanged: true });
+    expect(accepted.acceptedRevisionIds).toHaveLength(revisions.length);
+    expect(accepted.keptFiles).toHaveLength(1);
+    expect(read(dir, intro)).toBe(`% A note.\n${text}`);
+  });
+
+  it('v8: a picture beside the folder of the documents that show it, and one none of them shows', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tx-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.mkdirSync(path.join(dir, 'figures'));
+    fs.writeFileSync(
+      path.join(dir, 'src/article.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\includegraphics{../figures/plot}\n\\end{document}\n',
+    );
+    for (const rel of ['figures/plot.png', 'figures/unused.png']) put(dir, rel, `${rel} at first`);
+    initProject(dir, { rootTex: 'src/article.tex' });
+    for (const rel of ['figures/plot.png', 'figures/unused.png']) {
+      const { revisionId } = suggest(dir, `${rel} by the agent`, AGENT, rel);
+      put(dir, rel, `${rel} by the person`);
+      const { keptFiles } = acceptRevisions(dir, PERSON, [revisionId], { replaceChanged: true });
+      expect(read(dir, rel)).toBe(`${rel} by the agent`);
+      await putKeptTextBack(dir, PERSON, keptFiles![0]!.name);
+      expect(read(dir, rel)).toBe(`${rel} by the person`);
+    }
+  });
+
+  it('v9: the picture is deleted since: the suggested one comes in its place, as before', () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggest(dir, 'the agent’s picture');
+    fs.rmSync(path.join(dir, PLOT));
+    acceptRevisions(dir, PERSON, [revisionId]);
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
   });
 });
 

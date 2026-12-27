@@ -30,6 +30,7 @@ import {
   initProject,
   keepFileText,
   listDailyTextVersions,
+  listKeptTexts,
   listPdfBuilds,
   listProjectRoots,
   listTextVersions,
@@ -44,6 +45,7 @@ import {
   readTidyReport,
   readPdfBuildPointer,
   readDecisionRule,
+  readKeptText,
   readProjectConfig,
   readSnapshotFile,
   recordDailyTextVersion,
@@ -56,6 +58,7 @@ import {
   restoreSnapshotFiles,
   sha256,
   startRound,
+  stageAsset,
   startSession,
   takeAutomaticCheckpoint,
   transact,
@@ -435,6 +438,48 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
 
     merged(consolidateNestedPalimtex(outer.root));
     expect(takenOut().join('')).toBe('C001 main.tex');
+  });
+
+  it('a suggested picture still knows which one it replaces, and one kept is still found (KF-D158 v12)', () => {
+    const { outer, inner } = twoFolders();
+    const folder = path.posix.dirname(inner.doc);
+    const plot = path.posix.join(folder, 'figures/plot.png');
+    const other = path.posix.join(folder, 'figures/other.png');
+    const inInner = (rel: string) => path.join(inner.root, rel);
+    fs.mkdirSync(inInner(path.posix.join(folder, 'figures')), { recursive: true });
+    for (const rel of [plot, other]) fs.writeFileSync(inInner(rel), `${rel} at first`);
+    const drawn = path.join(tempDir(), 'drawn.png');
+    fs.writeFileSync(drawn, 'by the agent');
+    const suggest = (rel: string) =>
+      proposeRevisions(inner.root, agent('reviewer'), {
+        revisions: [
+          {
+            explanation: 'Larger labels',
+            assetOps: [stageAsset(inner.root, drawn, rel, 'replace_asset')],
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    const [first] = [plot, other, plot].map(suggest);
+    fs.writeFileSync(inInner(plot), 'by the person');
+    acceptRevisions(inner.root, person('mira'), [first!], { replaceChanged: true });
+    fs.writeFileSync(inInner(plot), 'by the person again');
+
+    merged(consolidateNestedPalimtex(outer.root));
+    const [kept] = listKeptTexts(outer.root);
+    expect(kept!.file).toBe(path.posix.join(INNER, plot));
+    expect(readKeptText(outer.root, kept!.id).bytes.toString()).toBe('by the person');
+    const waiting = [...readCurrentState(outer.root).revisions.values()].filter(
+      ({ status }) => status === 'pending',
+    );
+    const waitsFor = (rel: string) =>
+      waiting.find(({ assetOps }) => assetOps[0]!.targetRelPath.endsWith(rel))!.revisionId;
+    expect(() => acceptRevisions(outer.root, person('mira'), [waitsFor(plot)])).toThrowError(
+      /plot\.png was changed after its replacement was suggested/,
+    );
+    expect(acceptRevisions(outer.root, person('mira'), [waitsFor(other)])).not.toHaveProperty(
+      'keptFiles',
+    );
+    expect(fs.readFileSync(inInner(other), 'utf8')).toBe('by the agent');
   });
 
   it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {

@@ -953,6 +953,80 @@
       );
 
       scenario(
+        'KF-D158 v15: a picture drawn again since: said on the card, Accept anyway, the newer one drawn',
+        async () => {
+          const suggested = (id, relPath, over = {}) =>
+            revision(id, {
+              relPath: undefined,
+              changes: [],
+              explanation: 'Larger labels.',
+              commentIds: [],
+              assetFiles: [{ relPath, kind: 'replace_asset' }],
+              ...over,
+            });
+          const plot = 'figures/results.png';
+          const newPictures = [
+            { relPath: plot, staged: 'figures/architecture.png', replaces: true },
+          ];
+          const show = async (revisions) => {
+            await send({
+              type: 'sidebar.snapshot',
+              projectUri: '/fixtures/basic-paper',
+              snapshot: {
+                ...base,
+                openComments: [],
+                sections: [],
+                pendingBatches: [{ ...base.pendingBatches[0], revisions }],
+              },
+            });
+            await wait(100);
+          };
+          const labels = (id) =>
+            [...revisionCard(id).querySelectorAll('.ptx-sb-actions button')].map(
+              (b) => b.textContent,
+            );
+          await show([suggested('REV-001', plot, { newPictures })]);
+          check(labels('REV-001').includes('Accept'), labels('REV-001').join());
+          check(!revisionCard('REV-001').innerText.includes('was changed'), 'said for nothing');
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept').click();
+          const [plain] = posted('revision.accept');
+          check(!('replaceChanged' in plain), 'accepted anyway without a word');
+          await send({ type: 'sidebar.done', requestId: plain.requestId });
+
+          await show([
+            suggested('REV-001', plot, {
+              newPictures,
+              changedFiles: [{ relPath: plot, sha256: 'abc123' }],
+            }),
+            suggested('REV-002', 'figures/plan.pdf', {
+              changedFiles: [{ relPath: 'figures/plan.pdf', sha256: 'def456' }],
+            }),
+          ]);
+          const card = revisionCard('REV-001');
+          check(
+            card.innerText.includes(
+              `${plot} was changed after this was suggested. Accept anyway puts the suggested file in its place, and the one there now is kept as an earlier version of the paper.`,
+            ),
+            card.innerText,
+          );
+          const now = card.querySelector('figure img');
+          check(now.src.endsWith('?v=abc123'), `an older picture can be drawn: ${now.src}`);
+          check(!labels('REV-001').includes('Show both files'), 'both are drawn already');
+          check(labels('REV-001').includes('Reject'), labels('REV-001').join());
+          clearPosted();
+          button(card, 'Accept anyway').click();
+          const [anyway] = posted('revision.accept');
+          check(anyway.replaceChanged === true, JSON.stringify(anyway));
+          await send({ type: 'sidebar.done', requestId: anyway.requestId });
+          // A page of PDF is not drawn here: both open beside.
+          await open(revisionCard('REV-002'));
+          button(revisionCard('REV-002'), 'Show both files').click();
+          check(posted('revision.showFiles')[0]?.revisionId === 'REV-002', 'not opened');
+        },
+      );
+
+      scenario(
         'T28: a table that waits as a whole file says what accepting does, a picture does not',
         async () => {
           const file = (id, assetFile) =>
@@ -980,7 +1054,7 @@
             },
           });
           const words =
-            'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+            'Accepting replaces the whole file. If it is changed before that, you are told first.';
           const says = (id) => revisionCard(id).innerText.includes(words);
           check(says('REV-001'), revisionCard('REV-001').innerText);
           check(!says('REV-002'), revisionCard('REV-002').innerText);

@@ -363,6 +363,7 @@ export {
   getCheckpoint,
   keepCheckpoint,
   keepFileText,
+  keepWholeFile,
   listCheckpoints,
   pendingCheckpointPdfs,
   recordCheckpointPdf,
@@ -682,7 +683,9 @@ export {
   type NewPicture,
   type PictureForAgent,
 } from './revisions/pictures.js';
+export { type KeptFile, filesChangedSince } from './transactions/replaced-files.js';
 export {
+  ReplacedFileChangedError,
   SimulatedCrashError,
   TransactionError,
   acceptBatch,

@@ -123,6 +123,7 @@ import {
   startDictation,
 } from './review-prompts.js';
 import { cleanUpAfterRender, cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
+import { tellKeptFiles } from './replaced-files.js';
 import { decidedTogether, formatChangesIn } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
@@ -1998,10 +1999,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               msg.revisionId,
             ) ?? [msg.revisionId];
             if (msg.action === 'accept') {
-              await acceptRevisionsFromView(entry.projectRoot, actor, ids, {
+              const { keptFiles } = await acceptRevisionsFromView(entry.projectRoot, actor, ids, {
                 reason: 'Accepted on its mark in PDF View',
               });
               await this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
+              void tellKeptFiles(entry.projectRoot, actor, keptFiles).then(async (isBack) => {
+                if (isBack) {
+                  await this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
+                }
+              });
             } else {
               for (const id of ids) {
                 rejectRevision(entry.projectRoot, actor, id, 'Rejected on its mark in PDF View');

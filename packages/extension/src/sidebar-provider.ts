@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AcceptRevisionsResult,
   type AsyncProjectFileReader,
   type Comment,
   type EventActor,
@@ -23,6 +24,7 @@ import {
   placeComments,
   promoteHighlightToComment,
   readCurrentState,
+  ReplacedFileChangedError,
   ShownNames,
   readCommentThreads,
   readingOnce,
@@ -55,6 +57,7 @@ import {
   unsavedTextsOf,
 } from './review-prompts.js';
 import { type ProjectUpdate, projectFiles } from './project-updates.js';
+import { showReplacedFiles, tellKeptFiles } from './replaced-files.js';
 import { HandledRequests } from './request-ids.js';
 import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
@@ -529,6 +532,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             ...(now ? { state: now.state } : {}),
             ...(now?.log ? { log: now.log } : {}),
             readText,
+            hashOf: files.hashOf,
             unsavedTexts: unsavedTextsOf(root),
             notUtf8Files: this.notUtf8Files.get(root) ?? [],
             // Only the Review Threads page orders files as their document reads them.
@@ -872,12 +876,19 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.locateComment(root, msg.commentId);
           break;
         case 'revision.accept':
-          await acceptRevisionsFromView(root, actor, msg.revisionIds, {
-            ...msg,
-            pictures: this.draftPictures.read(msg.pictures),
-          });
+          this.tellKept(
+            root,
+            actor,
+            await acceptRevisionsFromView(root, actor, msg.revisionIds, {
+              ...msg,
+              pictures: this.draftPictures.read(msg.pictures),
+            }),
+          );
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
+          break;
+        case 'revision.showFiles':
+          await showReplacedFiles(root, msg.revisionId);
           break;
         case 'revision.reject':
           rejectRevision(root, actor, msg.revisionId, msg.reason);
@@ -932,7 +943,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'batch.accept':
-          await acceptBatchFromView(root, actor, msg.batchId, msg);
+          this.tellKept(root, actor, await acceptBatchFromView(root, actor, msg.batchId, msg));
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
           break;
         case 'reveal.doc':
@@ -1053,8 +1064,17 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
+      // Its card says so too from now on, with Accept anyway (KF D158).
+      if (err instanceof ReplacedFileChangedError) this.refresh(root);
       fail(whyRefused(err), root);
     }
+  }
+
+  /** The files an accept kept before it replaced them; one put back again is shown in every view. */
+  private tellKept(root: string, actor: EventActor, accepted?: AcceptRevisionsResult): void {
+    void tellKeptFiles(root, actor, accepted?.keptFiles).then(async (isBack) => {
+      if (isBack) await this.callbacks.onStateMutated(root, { resyncDocs: true });
+    });
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {

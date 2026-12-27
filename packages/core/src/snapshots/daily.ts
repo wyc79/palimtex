@@ -17,6 +17,7 @@ import {
   tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, localDateKey } from '../util/format.js';
+import { sha256 } from '../util/hash.js';
 import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
@@ -527,6 +528,22 @@ export class AsyncProjectFileReader {
       if (error instanceof ProjectFileUnavailableError) return true;
       throw error;
     }
+  };
+
+  private readonly hashes = new WeakMap<Buffer, string>();
+
+  /** What tells a file from any other (a picture, say); undefined where there is none to be read. */
+  readonly hashOf = (file: string): string | undefined => {
+    let data: Buffer;
+    try {
+      ({ data } = this.read(file));
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
+      return undefined;
+    }
+    let hash = this.hashes.get(data);
+    if (hash === undefined) this.hashes.set(data, (hash = sha256(data)));
+    return hash;
   };
 
   private async load(file: string): Promise<void> {

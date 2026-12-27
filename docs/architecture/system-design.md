@@ -126,7 +126,8 @@ erDiagram
   - Validation fails closed if `liveText.slice(from, to) !== expectedOriginal` (triggering deterministic rebase or `conflicting` state).
 
 - **Asset Operation (`AssetOp`):**
-  - `{ assetOpId, kind: "import_new" | "reference_existing" | "replace_asset", stagedRelPath?, targetRelPath, sha256, bytes }`.
+  - `{ assetOpId, kind: "import_new" | "reference_existing" | "replace_asset", stagedRelPath?, targetRelPath, sha256, bytes, replacesSha256? }`.
+  - `replacesSha256` (`replace_asset`) is the file it was made to replace: accepting refuses when the paper has another one now, unless told to go on, and then keeps that one as an earlier version. Suggestions from before it was recorded have none: the file is kept in any case.
   - `reference_existing` explicitly marks pre-existing project images as **protected from deletion on rejection**.
 
 - **Revision (`Revision`) & Revision Batch (`RevisionBatch`):**

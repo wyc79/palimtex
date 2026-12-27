@@ -188,6 +188,7 @@ describe('a kept text is read beside its file', () => {
         'what it had before an accept that PalimTeX could not tell whether to undo, kept',
       'with-accept':
         'what it had when PalimTeX could not tell whether to undo an accept in it, kept',
+      'replaced-file': 'what it was before another file took its place, kept',
     };
     for (const from of Object.keys(said) as KeptTextFrom[]) {
       const kept = await read(await keep(KEPT, CHAPTER, from));
@@ -442,15 +443,30 @@ describe('in the window', () => {
         ...{ savedAt: '2026-11-18', isKeptText: true, keptBy: 'Ann' },
       },
     ];
+    // A picture is no text to be read: the extension opens it, and puts it back (KF-D158 v14).
+    const plot = 'plot.png as it was before another file took its place, 2026-11-21 10:00';
+    const picture: PaperVersionDto = {
+      kind: 'checkpoint',
+      against: 'CKP-004',
+      name: plot,
+      savedAt: '2026-11-21',
+      isKeptFile: true,
+    };
     const none = { texFiles: [], unused: [], notes: [], notesFolder: '' };
     const document = { path: 'main.tex', role: 'main', contents: [], files: [], figures: [] };
-    panel.setPaper({
-      ...none,
-      setUp: true,
-      documents: [{ ...document, bibliographies: [], versions } as PaperDto['documents'][number]],
-    });
-    const rows = (panel.element as unknown as FakeElement).querySelectorAll('.row');
-    const row = (label: string) => rows.find(({ textContent }) => textContent.startsWith(label))!;
+    const show = (listed: PaperVersionDto[]) =>
+      panel.setPaper({
+        ...none,
+        setUp: true,
+        documents: [
+          { ...document, bibliographies: [], versions: listed } as PaperDto['documents'][number],
+        ],
+      });
+    show(versions);
+    const row = (label: string) =>
+      (panel.element as unknown as FakeElement)
+        .querySelectorAll('.row')
+        .find(({ textContent }) => textContent.startsWith(label))!;
     // Not cut off, and no second day beside its own.
     expect(row('kettle.tex').textContent).toBe(name);
     expect(row('kettle.tex').classList.contains('kept-text')).toBe(true);
@@ -463,6 +479,10 @@ describe('in the window', () => {
       ['text', 'main.tex', 'CKP-002'],
       ['pdf', 'main.tex', 'CKP-001'],
     ]);
+    show([picture]);
+    expect(row('plot.png').textContent).toBe(plot);
+    row('plot.png').click();
+    expect(opened.at(-1)).toEqual(['pdf', 'main.tex', 'CKP-004']);
   });
 
   it('is no view of the paper: the switch shows none, and closing it goes back', () => {

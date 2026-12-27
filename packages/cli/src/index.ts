@@ -171,7 +171,9 @@ import {
   rejectRevision,
   restoreChange,
   type Restores,
+  type AcceptRevisionsOptions,
   type AcceptRevisionsResult,
+  ReplacedFileChangedError,
   renderPdf,
   reopenComment,
   replyComment,
@@ -332,7 +334,27 @@ interface DecisionCommandOptions {
   onBehalfOf?: string;
   instruction?: string;
   reason?: string;
+  replaceChanged?: boolean;
 }
+
+/** What an accept is asked to do, and in words how to go on where a file was changed since (KF D158). */
+function accepting(
+  { reason, replaceChanged }: DecisionCommandOptions,
+  accept: (opts: AcceptRevisionsOptions) => AcceptRevisionsResult,
+): AcceptRevisionsResult {
+  try {
+    return accept({ reason, replaceChanged });
+  } catch (error) {
+    if (!(error instanceof ReplacedFileChangedError)) throw error;
+    throw new CliError(error.code, `${error.message} To accept it anyway, add --replace-changed.`);
+  }
+}
+
+const REPLACE_CHANGED = [
+  '--replace-changed',
+  'Also where a picture or another whole file was changed after its replacement was suggested; the one there now is kept as an earlier version (see kept-texts)',
+  false,
+] as const;
 
 /** The options every decision command (accept, reject, close) takes. */
 function decisionOptions(command: Command): Command {
@@ -2213,6 +2235,7 @@ export function createProgram(): Command {
         "Accept pending revision(s) into canonical files: a person's (--human-confirm), or an agent's on the person's quoted instruction",
       )
       .option('--human-confirm', "The person's own confirmation", false)
+      .option(...REPLACE_CHANGED)
       .option('--reason <text>', 'Optional acceptance note'),
   ).action((ids: string[], opts: DecisionCommandOptions) =>
     runAction(() => {
@@ -2224,7 +2247,7 @@ export function createProgram(): Command {
       );
       return withCurrentCopies(
         root,
-        withAppliedNotice(acceptRevisions(root, actor, ids, { reason: opts.reason })),
+        withAppliedNotice(accepting(opts, (how) => acceptRevisions(root, actor, ids, how))),
       );
     }),
   );
@@ -2328,6 +2351,7 @@ export function createProgram(): Command {
         "Accept all pending revisions in a batch (ones already in the file are skipped and named): a person's (--human-confirm), or an agent's on the person's quoted instruction",
       )
       .option('--human-confirm', "The person's own confirmation", false)
+      .option(...REPLACE_CHANGED)
       .option('--reason <text>', 'Optional acceptance note'),
   ).action((id: string, opts: DecisionCommandOptions) =>
     runAction(() => {
@@ -2339,7 +2363,7 @@ export function createProgram(): Command {
       );
       return withCurrentCopies(
         root,
-        withAppliedNotice(acceptBatch(root, actor, id, { reason: opts.reason })),
+        withAppliedNotice(accepting(opts, (how) => acceptBatch(root, actor, id, how))),
       );
     }),
   );
@@ -3107,6 +3131,13 @@ export function createProgram(): Command {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const kept = findKeptText(root, { kind: 'system', name: 'palimtex' }, id);
         const { bytes, ...listed } = kept;
+        if (kept.from === 'replaced-file') {
+          return {
+            ...asListed(listed),
+            bytes: bytes.length,
+            notice: `This is a file as a whole, not a text to be read. “palimtex kept-texts put-back ${kept.id}” puts it back as ${kept.file}; the file there now is kept first.`,
+          };
+        }
         if (!opts.diff) return { ...asListed(listed), text: decodePaperText(bytes).text };
         const diff = keptTextDiff(root, kept);
         if (diff === undefined) {
