@@ -23,6 +23,7 @@ import {
   answerAgentRequest,
   answerCheck,
   anchorSpan,
+  captureSession,
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
   createComment,
@@ -48,6 +49,7 @@ import {
   setProjectRoots,
   sha256,
   stageAsset,
+  startSession,
   supersedeRevisions,
   transact,
   untrackedPdfRecordOf,
@@ -68,6 +70,7 @@ import {
   localTimeLabel,
 } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
+import { runBulkReview } from '../src/bulk-review.js';
 import { asShown } from '../src/shown.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { describeChanges, projectFiles } from '../src/project-updates.js';
@@ -734,6 +737,252 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     const state = readCurrentState(dir);
     expect(state.revisions.get(ok!)!.status).toBe('accepted');
     expect(state.revisions.get(stale!)!.status).toBe('conflicting');
+  });
+});
+
+describe('KF-D163 Accept all accepts nothing when one suggestion of a group is out of date', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  interface Change {
+    find: string;
+    instead: string;
+    group?: string;
+    after?: string;
+    file?: string;
+  }
+  /** An agent's suggestions, or somebody else's, one after the other; the numbers of all. */
+  function suggested(dir: string, changes: Change[], by: EventActor = AGENT): string[] {
+    return changes.reduce<string[]>((ids, { find, instead, group, after, file = FINDINGS }) => {
+      const text = fs.readFileSync(path.join(dir, file), 'utf8');
+      const at = text.indexOf(find);
+      const before = changes.findIndex((one) => one.find === after);
+      const { revisions } = proposeRevisions(dir, by, {
+        batchName: find,
+        revisions: [
+          {
+            sourceOps: [makeOp(text, file, at, at + find.length, instead, 'replace')],
+            explanation: find,
+            ...(group ? { groupId: group } : {}),
+            ...(after ? { dependsOnRevisionIds: [ids[before]!] } : {}),
+          },
+        ],
+      });
+      return [...ids, revisions[0]!.revisionId];
+    }, []);
+  }
+  /** The person changes these words in the file themselves: a suggestion on them is out of date. */
+  function change(dir: string, words: string, instead: string, relPath = FINDINGS) {
+    const file = path.join(dir, relPath);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(words, instead));
+  }
+  const textOf = (dir: string, relPath = FINDINGS) =>
+    fs.readFileSync(path.join(dir, relPath), 'utf8');
+  const statuses = (dir: string, ids: string[]) =>
+    ids.map((id) => readCurrentState(dir).revisions.get(id)!.status);
+  const acceptAll = async (dir: string, ids: string[]) => {
+    vscodeState.warningAnswers.push('Accept');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids });
+    return sidebar;
+  };
+  const CUT = { find: 'shortened', instead: 'cut' };
+  const GROUP = [
+    { find: 'second layout', instead: 'later layout', group: 'layouts' },
+    { find: 'slowest station', instead: 'longest station', group: 'layouts' },
+    { find: 'Error rates', instead: 'Error counts', group: 'layouts' },
+  ];
+  const REJECT_IT = '1 conflicting suggestion is skipped: reject it or suggest the change again.';
+
+  it('original: the group is left out, the question says so, and everything else is accepted', async () => {
+    const dir = project();
+    const ids = suggested(dir, [...GROUP, CUT]);
+    change(dir, 'slowest station', 'station on the left');
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${REJECT_IT} 2 suggestions that can only be accepted together with it are left out too.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'conflicting', 'pending', 'accepted']);
+    expect(textOf(dir)).toContain('second layout');
+    expect(textOf(dir)).not.toContain('shortened');
+  });
+
+  it('v1: so are those made one on top of another, when one of them is out of date', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      { find: 'second layout', instead: 'later layout' },
+      { find: 'slowest station', instead: 'longest station', after: 'second layout' },
+      { find: 'Error rates', instead: 'Error counts', after: 'slowest station' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    change(dir, 'slowest station', 'station on the left');
+    const before = textOf(dir);
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    // Whether it fits is not known before the first is in the file: it is asked of the text then.
+    expect(vscodeState.warningDetails[0]).toContain(
+      '2 suggestions made one on top of another do not fit the text as it is now and are skipped: decide on them one by one, on their cards. 1 suggestion that can only be accepted together with one of them is left out too.',
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending', 'pending', 'accepted']);
+    expect(textOf(dir)).toBe(before);
+  });
+
+  /** The steps of a staged copy, each captured on top of the one before. */
+  function steps(dir: string, ...changes: Array<[words: string, instead: string]>): string[] {
+    const { session, stagingDir } = startSession(dir, AGENT);
+    return changes.map(([words, instead]) => {
+      const staged = path.join(stagingDir, FINDINGS);
+      fs.writeFileSync(staged, fs.readFileSync(staged, 'utf8').replace(words, instead));
+      const captured = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+      return captured.revisions[0]!.revisionId;
+    });
+  }
+
+  it('v7: a longer or shorter change higher up, listed before the steps of a staged copy, goes in with them', async () => {
+    for (const instead of ['The second and by far the better', 'A']) {
+      const dir = project();
+      const above = suggested(dir, [{ find: 'The second', instead }], HUMAN);
+      const [first, second] = [
+        ['slowest station', 'longest station'],
+        ['Error rates by shift', 'Counts'],
+      ] as const;
+      const ids = [...above, ...steps(dir, [...first], [...second])];
+      vscodeState.warnings.length = 0;
+      const sidebar = await acceptAll(dir, ids);
+      expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+      expect(vscodeState.warnings).toEqual(['Accept 3 suggestions?']);
+      expect(statuses(dir, ids)).toEqual(['accepted', 'accepted', 'accepted']);
+      expect(textOf(dir)).toContain(`${instead} layout shortened the longest station`);
+      expect(textOf(dir)).toContain('Counts are reported');
+    }
+  });
+
+  it('v8: two that wait on the same words are left to the person, and the rest goes in', async () => {
+    const dir = project();
+    const ids = suggested(dir, [{ find: 'slowest station', instead: 'longest station' }, CUT]);
+    const [other] = suggested(dir, [{ find: 'slowest', instead: 'last' }], HUMAN);
+    const sidebar = await acceptAll(dir, [...ids, other!]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `2 suggestions change the same words and are skipped: ${asShown(dir, ids[0]!)} and ${asShown(dir, other!)}. Choose between them on their cards.`,
+    );
+    expect(statuses(dir, [...ids, other!])).toEqual(['pending', 'accepted', 'pending']);
+  });
+
+  it('v9: what the question says is what is done: one of a group that the list does not show is named', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      { find: 'second layout', instead: 'later layout', group: 'both' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', group: 'both', file: SUPP },
+    ]);
+    await acceptAll(dir, [ids[0]!]);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `This includes 1 more suggestion that can only be accepted together with them: ${SUPP} (1).`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('v10: text put in while the question is open: nothing goes in half, and it is said in words', async () => {
+    const dir = project();
+    const ids = steps(
+      dir,
+      ['second layout', 'later layout'],
+      ['slowest station', 'longest station'],
+    );
+    const before = 'A sentence came in first. The second layout';
+    await expect(
+      runBulkReview(dir, HUMAN, { action: 'acceptSuggestions', ids }, async (message) => {
+        expect(message).toBe('Accept 2 suggestions?');
+        change(dir, 'The second layout', before);
+        return true;
+      }),
+    ).rejects.toThrow(/^The text was changed while you were asked, so nothing was accepted\./);
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending']);
+    expect(textOf(dir)).toContain(`${before} shortened the slowest station`);
+  });
+
+  it('v6: so are the steps of a staged copy when text came in above them, and none of them is lost', async () => {
+    const dir = project();
+    const [other] = suggested(dir, [
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    const chain = steps(
+      dir,
+      ['second layout', 'later layout'],
+      ['slowest station', 'longest station'],
+    );
+    change(dir, 'The second layout', 'A sentence came in first. The second layout');
+    await acceptAll(dir, [...chain, other!]);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain('2 suggestions made one on top of another');
+    // Accepted without the second, the first could take away the words that one is found by.
+    expect(statuses(dir, [...chain, other!])).toEqual(['pending', 'pending', 'accepted']);
+    expect(textOf(dir)).toContain('first. The second layout shortened the slowest station');
+  });
+
+  it('v2: also when the list does not show the one out of date, as with one document chosen', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      { find: 'second layout', instead: 'later layout', group: 'both' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', group: 'both', file: SUPP },
+      CUT,
+    ]);
+    change(dir, 'Error rate by shift.', 'Mistakes by shift.', SUPP);
+    // The page has not heard of the change yet either.
+    const sidebar = await acceptAll(dir, [ids[0]!, ids[2]!]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${REJECT_IT} 1 suggestion that can only be accepted together with it is left out too.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'conflicting', 'accepted']);
+  });
+
+  it('v3: with nothing else to accept it is said why, and nobody is asked', async () => {
+    const dir = project();
+    const ids = suggested(dir, GROUP);
+    change(dir, 'slowest station', 'station on the left');
+    const before = textOf(dir);
+    const sidebar = await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual([]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')?.message).toBe(
+      `Nothing here can be accepted now. ${REJECT_IT} 2 suggestions that can only be accepted together with it are left out too.`,
+    );
+    expect(textOf(dir)).toBe(before);
+  });
+
+  it('v4: one of the group whose words are in the file already holds nobody back', async () => {
+    const dir = project();
+    const ids = suggested(dir, [...GROUP, CUT]);
+    change(dir, 'slowest station', 'longest station');
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual(['Accept 3 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain('1 suggestion already in the file is skipped');
+    expect(vscodeState.warningDetails[0]).not.toContain('left out');
+    expect(statuses(dir, ids)).toEqual(['accepted', 'already_applied', 'accepted', 'accepted']);
+  });
+
+  it('v5: two out of date, one of them in a group: another group goes in whole', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      ...GROUP.slice(0, 2),
+      { find: 'Error rates', instead: 'Error counts', group: 'errors' },
+      { ...CUT, group: 'errors' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    change(dir, 'slowest station', 'station on the left');
+    change(dir, 'Error rate by shift.', 'Mistakes by shift.', SUPP);
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      '2 conflicting suggestions are skipped: reject them or suggest the change again. 1 suggestion that can only be accepted together with one of them is left out too.',
+    );
+    expect(statuses(dir, ids)).toEqual([
+      ...['pending', 'conflicting', 'accepted', 'accepted'],
+      'conflicting',
+    ]);
   });
 });
 
@@ -4098,12 +4347,34 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       expect(vscodeState.warnings).toEqual([
         'Accept 2 suggestions and resolve the comment they answer?',
       ]);
+      // By its name on its card, not by its number (KF D164).
       expect(vscodeState.warningDetails[0]).toContain(
-        `${c2} stays open: the agent has not answered what you wrote there.`,
+        ` ${asShown(dir, c2)} stays open: the agent has not answered what you wrote there.`,
       );
       expect(card(dir, c1).status).toBe('resolved');
       expect(snap(dir).openComments.map((c) => c.commentId)).toEqual([c2]);
       expect(snap(dir).unsent.map((item) => item.body)).toEqual(['And by line.']);
+    });
+
+    it('KF-D164 v1: the question calls what stays open what its card calls it, and shows no number of a record', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const c3 = comment(dir, FINDINGS, 'second layout', 'Which one?');
+      suggest(dir, c3, 'second layout', 'later layout');
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'And by line.' });
+      await sidebar.send({ type: 'comment.reply', commentId: c3, body: 'The one of May.' });
+      vscodeState.warningAnswers.push(YES);
+      const ids = ['REV-001', 'REV-002', 'REV-003'].map((id) => nth(dir, id));
+      await sidebar.send({ ...acceptAll, ids });
+      const { shown } = snap(dir);
+      const [detail] = vscodeState.warningDetails;
+      expect(shown[c2]).toMatch(new RegExp(`^${HUMAN.name} · \\d+$`));
+      expect(detail).toContain(
+        ` ${shown[c2]} and ${shown[c3]} stay open: the agent has not answered what you wrote there.`,
+      );
+      expect(detail).not.toMatch(/C-?[a-z0-9]*-?\d{3}/);
+      expect(card(dir, c1).status).toBe('resolved');
     });
 
     it('v2: cancelled, nothing is accepted or resolved', async () => {

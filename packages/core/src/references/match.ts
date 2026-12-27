@@ -1,6 +1,7 @@
 /**
  * Which PDFs of a folder are a reference's, first sure hit wins: the path in the entry's `file`
- * field, its DOI or arXiv number as the PDF's own, a file named after its citation key, and for an
+ * field, its DOI or arXiv number as the PDF's own (or named under the entry's title, where nothing
+ * says that the page is an erratum's or a reply's), a file named after its citation key, and for an
  * entry without such a number the title, the first author and the year together. A wrong PDF given
  * as sure is worse than a question a person answers once, so all else is not sure: the title alone,
  * a file's name alone, a number the first page only names, a PDF whose own number is another, and
@@ -8,8 +9,18 @@
  */
 import type { BibEntry } from '../latex/commands.js';
 import type { PdfFacts } from './kept.js';
-import { beforeReferences, inOnePiece } from './pdf-facts.js';
-import { allAgree, contradicted, isInLines, numbersOf, signsOf, titleOf } from './signs.js';
+import { inOnePiece } from './pdf-facts.js';
+import {
+  allAgree,
+  contradicted,
+  isAboutIt,
+  isInLines,
+  isUnderItsTitle,
+  numbersOf,
+  numbersOfAddress,
+  signsOf,
+  titleOf,
+} from './signs.js';
 import type { FoundBy, ReferenceSigns } from './states.js';
 
 /** A PDF of a folder: its path there, with `/`, and what was read in it. */
@@ -20,13 +31,15 @@ export interface FolderPdf {
 }
 
 export interface Matches<T> {
-  /** Sure: exactly one, whichever way found it. */
-  sure?: { pdf: T; foundBy: FoundBy };
+  /** Sure: exactly one, whichever way found it; `onlyNamed`: by a number that is not its own. */
+  sure?: { pdf: T; how: { foundBy: FoundBy; onlyNamed?: true } };
   /**
    * Those whose title, first author and year all agree with an entry that gives no number: sure
    * when it is one PDF in all places together, which one folder cannot tell.
    */
   agreeing: Array<{ pdf: T; signs: ReferenceSigns }>;
+  /** Those the DOI in the entry's `url` finds: sure when it is one PDF and nothing else agrees. */
+  byAddress: T[];
   possible: Array<{ pdf: T; signs: ReferenceSigns }>;
 }
 
@@ -61,22 +74,27 @@ export class PdfMatcher<T extends FolderPdf> {
     }
   }
 
-  match(entry: BibEntry): Matches<T> {
+  /** `isRefused`: the person said that the PDF is not this paper. */
+  match(entry: BibEntry, isRefused: (pdf: T) => boolean = () => false): Matches<T> {
     const numbers = numbersOf(entry);
     const files = pathsIn(entry.file ?? '').map((file) => this.fileAt(file));
     const isAnother = ({ facts }: T) => contradicted(facts?.own ?? [], numbers) !== undefined;
     const withSigns = (pdf: T) => ({ pdf, signs: signsOf(entry, pdf) });
+    const own = this.naming(numbers).filter((pdf) => isOwnNumber(pdf, numbers));
     let several: T[] = [];
     const doubtful: T[] = [];
     const ways: Array<[FoundBy, T[]]> = [
       ['file', files.flatMap(({ byPath }) => byPath)],
-      ['number', this.withNumber(numbers, entry)],
+      ['number', [...own, ...this.underTitle(numbers, entry).filter((pdf) => !isRefused(pdf))]],
       ['key', this.byKey(entry)],
     ];
     for (const [foundBy, pdfs] of ways) {
       const sure = this.each(pdfs.filter((pdf) => !isAnother(pdf)));
       if (sure.length === 1) {
-        return { sure: { pdf: sure[0]!, foundBy }, agreeing: [], possible: [] };
+        const [pdf] = sure as [T];
+        const onlyNamed = foundBy === 'number' && !isOwnNumber(pdf, numbers);
+        const how = { foundBy, ...(onlyNamed ? { onlyNamed } : {}) };
+        return { sure: { pdf, how }, agreeing: [], byAddress: [], possible: [] };
       }
       if (sure.length > 1) {
         several = sure;
@@ -88,15 +106,20 @@ export class PdfMatcher<T extends FolderPdf> {
     const allThree =
       numbers.length > 0 ? [] : titled.filter((pdf) => allAgree(signsOf(entry, pdf)));
     const agreeing = this.each(allThree).map(withSigns);
-    if (several.length > 0) return { agreeing, possible: several.map(withSigns) };
+    if (several.length > 0) return { agreeing, byAddress: [], possible: several.map(withSigns) };
+    const inAddress = this.naming(numbersOfAddress(entry)).filter((pdf) => !isAnother(pdf));
+    const byAddress = this.each(
+      inAddress.filter((pdf) => !isRefused(pdf) && isItsAddress(entry, pdf)),
+    );
     const possible = [
       ...doubtful,
       // A name such as "Full Text.pdf" says nothing against the PDF's own number.
       ...files.flatMap(({ byName }) => byName).filter((pdf) => !isAnother(pdf)),
       ...this.naming(numbers).filter((pdf) => !isAnother(pdf)),
+      ...inAddress,
       ...titled,
     ];
-    return { agreeing, possible: this.each([...new Set(possible)]).map(withSigns) };
+    return { agreeing, byAddress, possible: this.each([...new Set(possible)]).map(withSigns) };
   }
 
   /** Copies of one paper count once, as the newest of them. */
@@ -138,16 +161,10 @@ export class PdfMatcher<T extends FolderPdf> {
     return [...new Set(numbers.flatMap((number) => this.byNumber.get(number) ?? []))];
   }
 
-  /**
-   * Those whose own number it is: they give it as theirs, or name it on a first page under the
-   * entry's title. A page can name just one number, that of a paper it cites.
-   */
-  private withNumber(numbers: readonly string[], entry: BibEntry): T[] {
-    const title = titleOf(entry);
+  /** Those that only name one of an entry's numbers, under its title. */
+  private underTitle(numbers: readonly string[], entry: BibEntry): T[] {
     return this.naming(numbers).filter(
-      ({ facts }) =>
-        facts!.own.some((number) => numbers.includes(number)) ||
-        isInLines(beforeReferences(facts!.start), title),
+      (pdf) => !isOwnNumber(pdf, numbers) && isUnderItsTitle(entry, pdf.facts!.start),
     );
   }
 
@@ -165,6 +182,21 @@ export class PdfMatcher<T extends FolderPdf> {
     const names = ['_', '-', ''].map((instead) => written.replace(/[/\\:*?"<>|]+/g, instead));
     return [...new Set([written, ...names])].flatMap((name) => this.byStem.get(name) ?? []);
   }
+}
+
+/** Whether a PDF gives one of these numbers as its own. */
+const isOwnNumber = ({ facts }: FolderPdf, numbers: readonly string[]) =>
+  facts!.own.some((number) => numbers.includes(number));
+
+/**
+ * Whether the DOI in an entry's `url` is a PDF's: it gives it as its own, or names it under the
+ * entry's title. A supplement can carry the paper's DOI in its description, so its page is asked too.
+ */
+function isItsAddress(entry: BibEntry, pdf: FolderPdf): boolean {
+  const numbers = numbersOfAddress(entry);
+  const { own, start } = pdf.facts!;
+  if (isOwnNumber(pdf, numbers)) return !isAboutIt(entry, start);
+  return contradicted(own, numbers) === undefined && isUnderItsTitle(entry, start);
 }
 
 function add<T>(map: Map<string, T[]>, name: string, value: T): void {

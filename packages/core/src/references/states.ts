@@ -48,6 +48,10 @@ export const FOUND_BY = {
 
 export type FoundBy = keyof typeof FOUND_BY;
 
+/** Whether a person can say that a reference's PDF is not the paper: not where they name it so. */
+export const canBeRefused = ({ signs, foundBy, onlyNamed }: ReferenceRow): boolean =>
+  signs !== undefined || foundBy === 'person' || onlyNamed === true;
+
 /** A PDF that may be a reference's, and what speaks for it. */
 export interface PossibleReferencePdf extends ReferencePdfName {
   signs: ReferenceSigns;
@@ -71,6 +75,11 @@ export interface ReferenceRow {
   signs?: ReferenceSigns;
   /** ...one of these. */
   foundBy?: FoundBy;
+  /**
+   * By a number that one of the two only names: the PDF's first page, under the title, or the
+   * entry in its `url` alone.
+   */
+  onlyNamed?: true;
   /** The PDFs the person said are not it, of those that would be shown otherwise. */
   refused?: ReferencePdfName[];
   /** Not sure: the PDFs it may be. */

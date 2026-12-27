@@ -4,7 +4,7 @@ import { type ProjectedState, projectState, readEvents } from '../events/index.j
 import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { isProposedRevision } from '../revisions/status.js';
 import type { Revision } from '../revisions/types.js';
-import { type SourceOp, applyOps, mapThroughOps, transformOp, validateOp } from '../source/ops.js';
+import { type SourceOp, applyOps, mapThroughOps, opFits, transformThrough } from '../source/ops.js';
 import { decodePaperText, encodePaperText, readPaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
 
@@ -72,12 +72,14 @@ export interface AppliedRevisionOps {
  * one written on the same text as an earlier one is put where that one moved its words.
  * A suggestion that does not apply is left out (`onFailure: 'skip'`, the default), or, with
  * `'stop'`, nothing is applied and the failure is returned for the caller to report or throw.
+ * `isTrial`: for one who only asks which of them apply, before a question: the same answer, quickly,
+ * without a hash of the text in the ops of `steps`.
  */
 export function applyRevisionOps(
   text: string,
   revisions: readonly Revision[],
   opsFor: (revision: Revision) => SourceOp[],
-  options: { onFailure?: 'skip' | 'stop' } = {},
+  options: { onFailure?: 'skip' | 'stop'; isTrial?: boolean } = {},
 ): AppliedRevisionOps {
   const perRevision = revisions
     .map((revision) => ({ revision, ops: opsFor(revision) }))
@@ -89,7 +91,7 @@ export function applyRevisionOps(
   const isChained = perRevision.some(({ revision }) =>
     revision.dependsOnRevisionIds?.some((id) => here.has(id)),
   );
-  if (!isChained && allOps.every((op) => validateOp(text, op).ok)) {
+  if (!isChained && allOps.every((op) => opFits(text, op))) {
     try {
       const textAfter = applyOps(text, allOps);
       return { text: textAfter, steps: [{ ops: allOps, textAfter }], failures: [] };
@@ -100,22 +102,18 @@ export function applyRevisionOps(
   let current = text;
   const steps: AppliedRevisionOps['steps'] = [];
   const failures: AppliedRevisionOps['failures'] = [];
-  const isOn = (base: string, ops: readonly SourceOp[]) =>
-    ops.every((op) => validateOp(base, op).ok);
+  const isOn = (base: string, ops: readonly SourceOp[]) => ops.every((op) => opFits(base, op));
   /** A suggestion's ops on the text now, through the steps since the text they were written on. */
   const placed = (ops: SourceOp[]): SourceOp[] => {
     if (isOn(current, ops)) return ops;
-    const texts = [text, ...steps.map((step) => step.textAfter)];
-    const written = texts.flatMap((base, i) => (isOn(base, ops) ? [i] : [])).at(-1);
-    if (written === undefined) return ops;
-    const now = ops.map((op) =>
-      steps
-        .slice(written)
-        .reduce<SourceOp | undefined>(
-          (at, step) => at && transformOp(at, step.ops, step.textAfter),
-          op,
-        ),
-    );
+    // The last text they are written on: before the first step, or after one of them.
+    let written = steps.length;
+    while (written >= 0 && !isOn(written === 0 ? text : steps[written - 1]!.textAfter, ops)) {
+      written -= 1;
+    }
+    if (written < 0) return ops;
+    const since = steps.slice(written);
+    const now = ops.map((op) => transformThrough(op, since, { isHashed: !options.isTrial }));
     return now.every((op) => op !== undefined) ? now : ops;
   };
   for (const { revision, ops: written } of perRevision) {

@@ -480,6 +480,26 @@ describe('applyRevisionOps: the one way suggestions are applied to a file', () =
     expect(applyRevisionOps(text, [first, same], opsOf).failures).toHaveLength(1);
   });
 
+  it('says the same in a trial, only without a hash of the text in its steps', () => {
+    const first = rev('R1', replace(text, 'Alpha', 'Alphabet'));
+    const later = rev('R3', replace('Alphabet beta gammas delta.\n', 'delta', 'epsilon'));
+    const all = [first, rev('R2', replace(text, 'gamma', 'gammas')), later];
+    for (const revisions of [all, [...all, stale, rev('R4', replace(text, 'Alpha', 'Beta'))]]) {
+      for (const onFailure of ['skip', 'stop'] as const) {
+        const out = applyRevisionOps(text, revisions, opsOf, { onFailure });
+        const trial = applyRevisionOps(text, revisions, opsOf, { onFailure, isTrial: true });
+        const withoutHash = ({ text: after, steps, failures }: typeof out) => ({
+          ...{ after, failures },
+          steps: steps.map(({ ops, textAfter }) => ({
+            textAfter,
+            ops: ops.map((op) => ({ ...op, baseSha256: '' })),
+          })),
+        });
+        expect(withoutHash(trial)).toEqual(withoutHash(out));
+      }
+    }
+  });
+
   it('leaves out a suggestion that no longer applies and applies the rest', () => {
     const out = applyRevisionOps(text, [stale, fits], opsOf);
     expect(out.text).toBe('Alpha beta gamma epsilon.\n');

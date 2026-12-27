@@ -10,9 +10,11 @@ import { type EventActor, withHistoryHeld } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import type { BibEntry } from '../latex/commands.js';
 import { discoverProjectBibliography } from '../latex/index.js';
+import { hasProjectConfig } from '../project/index.js';
 import { BIB_PDFS_DIR } from '../project/layout.js';
 import { listProjectRoots } from '../project/roots.js';
 import { type Comment, type CreateCommentInput, createComment } from '../revisions/index.js';
+import { historyNow } from '../revisions/shown-now.js';
 import { listed } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, resolveInsideRoot, toPosix } from '../util/paths.js';
@@ -27,12 +29,14 @@ import {
   keptAnswers,
   sharedReferenceFolders,
 } from './kept.js';
+import { PageBreaks } from './page-break.js';
 import type { PlaceAnswer, PlaceLook, PlacePdf, ReferenceText } from './places.js';
 import { findWords, passagesWith } from './quote.js';
 import {
   FOUND_BY,
   REFERENCE_STATES,
   STILL_LOOKING,
+  canBeRefused,
   type ReferenceList,
   type ReferencePdfName,
   type ReferenceRow,
@@ -75,6 +79,19 @@ export interface LookForReferencesOptions {
 
 export type TimeIsUp = () => boolean;
 
+/**
+ * How long a command reads PDFs before it answers with how far it got: `ms` from now, and at least
+ * `atLeast` from when it first asks, which is once the folders are listed: that can take long too.
+ */
+export function timeToRead(ms: number, atLeast: number, now = Date.now): TimeIsUp {
+  const end = now() + ms;
+  let endAtLeast: number | undefined;
+  return () => {
+    endAtLeast ??= now() + atLeast;
+    return now() >= Math.max(end, endAtLeast);
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Looking.
 
@@ -103,18 +120,37 @@ function entriesOf(projectRoot: string): {
 }
 
 /** The folders looked in, in order: the paper's own, then the shared ones. */
-function placesOf(projectRoot: string): FolderPlace[] {
-  const places: FolderPlace[] = [];
+const placesOf = (projectRoot: string): FolderPlace[] => [
+  ...bibPdfsFolders(projectRoot).map((folder) => new FolderPlace('paper_folder', folder)),
+  ...sharedReferenceFolders().map((folder) => new FolderPlace('shared_folder', folder)),
+];
+
+/**
+ * The paper's own folders of PDFs, as far as they are there: `bib_pdfs/`, then those of PalimTeX
+ * folders further down that were merged into this one, which a merge leaves where they are.
+ */
+export function bibPdfsFolders(projectRoot: string): string[] {
+  return ['', ...foldersMerged(projectRoot)].flatMap((folder) => {
+    try {
+      const inIt = path.posix.join(folder, BIB_PDFS_DIR);
+      const own = resolveInsideRoot(projectRoot, inIt, (message) => new Error(message));
+      return fs.existsSync(own) ? [own] : [];
+    } catch {
+      return []; // A link out of the paper's folder can come with somebody else's paper.
+    }
+  });
+}
+
+function foldersMerged(projectRoot: string): string[] {
+  if (!hasProjectConfig(projectRoot)) return [];
   try {
-    const own = resolveInsideRoot(projectRoot, BIB_PDFS_DIR, (message) => new Error(message));
-    if (fs.existsSync(own)) places.push(new FolderPlace('paper_folder', own));
+    const folders = historyNow(projectRoot).events.flatMap(({ type, payload }) =>
+      type === 'project.consolidated' && typeof payload.folder === 'string' ? [payload.folder] : [],
+    );
+    return [...new Set(folders)].sort();
   } catch {
-    // A link out of the paper's folder, which may have come with somebody else's paper.
+    return []; // The history cannot be read just now.
   }
-  for (const folder of sharedReferenceFolders()) {
-    places.push(new FolderPlace('shared_folder', folder));
-  }
-  return places;
 }
 
 /** For git: the PDFs stay out of it, this file goes in, so that they do for co-authors too. */
@@ -157,8 +193,9 @@ async function look(
   const kept = keptAnswers(root);
   if (!options.again && kept?.bib === stamp && kept.places === placesStamp) return kept;
 
+  const refused = (key: string) => confirmed[key]?.not ?? [];
   const looks: PlaceLook[] = [];
-  for (const place of places) looks.push(await place.look(entries, options));
+  for (const place of places) looks.push(await place.look(entries, { ...options, refused }));
   const read = looks.reduce((sum, one) => sum + one.read, 0);
   const of = looks.reduce((sum, one) => sum + one.of, 0);
   const finished = read === of;
@@ -196,7 +233,7 @@ export const referencesAsLastSeen = (projectRoot: string): ReferenceList | undef
 /** A reference's PDF, how it was found, and in which place. */
 interface Found {
   pdf: PlacePdf;
-  how: Pick<ReferenceRow, 'signs' | 'foundBy'>;
+  how: Pick<ReferenceRow, 'signs' | 'foundBy' | 'onlyNamed'>;
   state: FolderPlace['state'];
 }
 
@@ -214,7 +251,7 @@ function row(
   const isRefused = (pdf: PlacePdf) => confirmed.not?.includes(contentOf(pdf)) === true;
   const inState = (
     state: ReferenceState,
-    more: Pick<ReferenceRow, 'signs' | 'foundBy' | 'possible' | 'problem'> = {},
+    more: Partial<Found['how']> & Pick<ReferenceRow, 'possible' | 'problem'> = {},
     pdf?: PlacePdf,
   ): ReferenceRow => {
     const refused = new Map(
@@ -232,9 +269,13 @@ function row(
   };
   const chosen = confirmed.pdf && confirmedPdf(root, places, confirmed.pdf);
   // A PDF the person names themselves is believed, whatever they said of it before.
-  const named = answers.flatMap(({ sure: pdf }, index) =>
-    pdf ? [{ pdf, how: { foundBy: pdf.foundBy }, state: places[index]!.state }] : [],
-  );
+  const named = answers.flatMap(({ sure }, index) => {
+    if (!sure) return [];
+    const { foundBy, onlyNamed, ...pdf } = sure;
+    return [
+      { pdf, how: { foundBy, ...(onlyNamed && { onlyNamed }) }, state: places[index]!.state },
+    ];
+  });
   const agreeing = answers
     .flatMap((answer, index) =>
       answer.agreeing.map((pdf) => ({
@@ -249,7 +290,20 @@ function row(
     });
   // One alone is known to be alone once every PDF was read.
   const guessed = finished && agreeing.length === 1 ? agreeing : [];
-  const sure: Found[] = chosen ? [chosen] : [...named, ...guessed];
+  // The DOI of the entry's `url` is asked last: it takes nothing from what was found before it.
+  const addressed: Found[] = answers.flatMap(({ byAddress }, index) =>
+    byAddress.map((pdf) => ({
+      pdf,
+      how: { foundBy: 'number', onlyNamed: true },
+      state: places[index]!.state,
+    })),
+  );
+  const addressedTo = addressed.filter(({ pdf }) => !isRefused(pdf));
+  const papers = new Set(addressedTo.map(({ pdf }) => contentOf(pdf)));
+  const isAlone = finished && named.length + agreeing.length === 0 && papers.size === 1;
+  const sure: Found[] = chosen
+    ? [chosen]
+    : [...named, ...guessed, ...(isAlone ? addressedTo.slice(0, 1) : [])];
   const toRead = sure.find(({ pdf }) => pdf.readable);
   if (toRead) {
     const { pdf, state, how } = toRead;
@@ -308,7 +362,7 @@ const pdfName = (root: string, id: string): ReferencePdfName => ({
  * A person's answer about a reference: of one that is not sure, the PDF that is its own (`pdf`,
  * needed when several are possible) or `none` of them; of one that has a PDF, that it is not the
  * paper (`none`); `takeBack`, that what they said is not the paper may be it after all. A No holds
- * against what is worked out from a title, not against a PDF they name themselves.
+ * against what is worked out from a page, not against a PDF they name themselves.
  */
 export async function confirmReference(
   projectRoot: string,
@@ -317,7 +371,7 @@ export async function confirmReference(
 ): Promise<ReferenceRow> {
   const root = path.resolve(projectRoot);
   const { reference } = await answerFor(root, key);
-  const { pdf: found, signs, foundBy, inWords } = reference;
+  const { pdf: found, foundBy, inWords } = reference;
   if (answer.takeBack) {
     if (!reference.refused) {
       throw new ReferencePdfError(
@@ -328,9 +382,8 @@ export async function confirmReference(
     keepConfirmed(root, key, ({ pdf }) => (pdf ? { pdf } : {}));
     return (await answerFor(root, key)).reference;
   }
-  const mayBeWrong = found && (signs || foundBy === 'person');
   const possible: ReferencePdfName[] =
-    reference.possible ?? (answer.none && mayBeWrong ? [found] : []);
+    reference.possible ?? (answer.none && found && canBeRefused(reference) ? [found] : []);
   if (possible.length === 0) {
     throw new ReferencePdfError(
       'NOTHING_TO_CONFIRM',
@@ -391,7 +444,9 @@ async function answerFor(
   const kept = keptAnswers(root);
   // As kept while the .bib files are the same and so is its PDF: no folder is looked through.
   const known = kept?.bib === entriesOf(root).stamp ? kept.list.references.find(isIt) : undefined;
-  if (known?.pdf && known.state !== 'no_text' && !(isDecided && known.signs)) {
+  // One that is sure only while it is alone: another may have come.
+  const isWhileAlone = known?.signs !== undefined || known?.onlyNamed === true;
+  if (known?.pdf && known.state !== 'no_text' && !(isDecided && isWhileAlone)) {
     const id = fromShownPath(root, known.pdf.path);
     const stamp = kept!.stamps[key];
     if (stamp && placeOf(root, id)?.stampOf(id) === stamp) return { reference: known, stamp };
@@ -549,14 +604,15 @@ export function searchReference(
 /** What a comment quotes of a reference: its own words, and the page of its PDF they are on. */
 export interface CitedQuote {
   key: string;
+  /** Of words that run on to the next page, either of the two. */
   page: number;
   words: string;
 }
 
 /**
- * The quote as a comment gives it, once its words were found on that page; refused when they are
- * not there. Line ends, words parted over them, joined letters and the kind of quotation mark or
- * dash may differ, no word may.
+ * The quote as a comment gives it, once its words were found on that page, or from there on to the
+ * next, which names both; refused when they are not there. Line ends, words parted over them,
+ * joined letters and the kind of quotation mark or dash may differ, no word may.
  */
 export function checkCitedQuote(
   projectRoot: string,
@@ -573,18 +629,44 @@ export function checkCitedQuote(
     if (findWords(await text.page(page), words)) {
       return `${key}, page ${page} of the PDF: “${words}”`;
     }
+    const breaks = new PageBreaks(text);
+    for (const first of [page, page - 1]) {
+      if (await breaks.have(words, first)) {
+        return `${key}, pages ${first} and ${first + 1} of the PDF: “${words}”`;
+      }
+    }
     const elsewhere: number[] = [];
     for (let other = 1; other <= text.pageCount; other++) {
       if (other !== page && findWords(await text.page(other), words)) elsewhere.push(other);
     }
-    throw new ReferencePdfError(
-      'QUOTE_NOT_FOUND',
-      elsewhere.length > 0
-        ? `The comment was not saved: these words are on page ${listed(elsewhere.map(String))} of the PDF of ${key}, not on page ${page}. Give that page.`
-        : `The comment was not saved: these words are not on page ${page} of the PDF of ${key}, nor on another page. Read the page and copy one passage of it word for word, whole words, nothing left out.`,
+    if (elsewhere.length > 0) {
+      throw notThere(
+        `these words are on page ${listed(elsewhere.map(String))} of the PDF of ${key}, not on page ${page}. Give that page.`,
+      );
+    }
+    for (let first = 1; first < text.pageCount; first++) {
+      if (await breaks.have(words, first)) {
+        throw notThere(
+          `these words run from page ${first} of the PDF of ${key} on to page ${first + 1}, and are not on page ${page}. Give page ${first}.`,
+        );
+      }
+    }
+    let where = 'Of a passage that runs on to the next page, copy the part on one page.';
+    const pages = Array.from({ length: text.pageCount }, (_none, index) => index + 1);
+    for (const first of new Set([page, page - 1, ...pages])) {
+      if (await breaks.areOn(words, first)) {
+        where = `They begin on page ${first} and end on page ${first + 1}, and more than a page number stands between, such as a running head, a note, or words that were left out. Quote the part on page ${first} and the part on page ${first + 1} each on its own, with its page: one in each comment.`;
+        break;
+      }
+    }
+    throw notThere(
+      `these words are not on page ${page} of the PDF of ${key}, nor on another page. Read the page and copy one passage of it word for word, whole words, nothing left out. ${where}`,
     );
   });
 }
+
+const notThere = (why: string) =>
+  new ReferencePdfError('QUOTE_NOT_FOUND', `The comment was not saved: ${why}`);
 
 /**
  * A comment that gives a cited paper's own words: they are checked first, and nothing is saved

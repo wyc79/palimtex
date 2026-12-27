@@ -6,6 +6,40 @@ export function plainDoi(written: string | undefined): string | undefined {
   return found ? withoutTrailing(found[0]).toLowerCase() : undefined;
 }
 
+/** What a publisher puts after the DOI in the address of a paper's page, or of a file of it. */
+const AFTER_DOI =
+  /\/(?:abstract|summary|full|html|e?pdf|pdfdirect|references|citedby|figures|tables|supp(?:info|lementary|l_file|l)|assets?|media|download)(?:\/.*)?$/i;
+
+/**
+ * The DOI in a web address, where it is surely one: a resolver's (`https://doi.org/10.…`), or a
+ * publisher's page that has it after `/doi/`. What a publisher adds to it is cut off; an address
+ * with more behind it that is not known gives none. None is given for an arXiv paper's either: its
+ * number is read from the address itself (`arxivNumberOf`).
+ */
+export function doiOfAddress(written: string | undefined): string | undefined {
+  const address = (written ?? '').replace(/\\([_%&#])/g, '$1');
+  const found = /(\bdoi\.org|\/doi(?:\/[a-z]+){0,2})\/(10\.\d{4,9}(?:\/|%2F)[^\s?#{}]+)/i.exec(
+    address,
+  );
+  if (!found) return undefined;
+  const cut = decoded(found[2]!.replace(/;[a-z]+=.*$/i, ''))
+    .replace(AFTER_DOI, '')
+    .replace(/\/+$/, '');
+  const isResolver = /doi\.org$/i.test(found[1]!);
+  // `10.5555/harbour.1/v2`: a part of the DOI, or something of the publisher's.
+  if (!isResolver && cut.split('/').length > 2) return undefined;
+  const doi = plainDoi(cut);
+  return doi?.startsWith('10.48550/') ? undefined : doi;
+}
+
+function decoded(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part; // A `%` of the DOI's own.
+  }
+}
+
 /** What ends a sentence or a bracket around a DOI, not the DOI itself. */
 function withoutTrailing(doi: string): string {
   let rest = doi.replace(/[.,;:'"”’>\]}]+$/u, '');

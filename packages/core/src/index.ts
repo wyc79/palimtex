@@ -1095,6 +1095,7 @@ export {
 } from './latex/index.js';
 export {
   ReferencePdfError,
+  bibPdfsFolders,
   checkCitedQuote,
   confirmReference,
   createCommentQuoting,
@@ -1105,16 +1106,19 @@ export {
   searchReference,
   setSharedReferenceFolders,
   sharedReferenceFolders,
+  timeToRead,
   type CitedQuote,
   type LookForReferencesOptions,
   type ReferenceMatches,
   type ReferencePages,
   type ReferencePdfErrorCode,
 } from './references/index.js';
+export { wholeFolder } from './references/folder-place.js';
 export { programFoldersToOffer, type ReferenceProgram } from './references/program-folders.js';
 export {
   FOUND_BY,
   REFERENCE_STATES,
+  canBeRefused,
   type ReferenceFolder,
   type ReferenceList,
   type ReferencePdfName,
