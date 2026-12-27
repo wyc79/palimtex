@@ -156,6 +156,7 @@ describe('what was said, put in between what is written', () => {
     ['这一段', '不够清楚', '。', '不够清楚'],
     ['这一段', 'motivation', '不够', 'motivation'],
     ['Done.', 'Next one.', '', ' Next one.'],
+    ['不够清楚。', '然后再改。', '', '然后再改。'],
     ['(', 'as said', ')', 'as said'],
     ['word', '，然后', '', '，然后'],
     ['a', '  ', 'b', ''],

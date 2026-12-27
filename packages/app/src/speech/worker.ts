@@ -4,6 +4,7 @@
  * nothing else, and never the network. The runner is transcribe.cpp (`transcribe-cpp`).
  */
 import type { TranscribeModel } from 'transcribe-cpp';
+import { spaced } from '../shared/dictation.js';
 import { RpcEndpoint, type RpcMessage } from '../shared/rpc.js';
 import { speechParts } from './pauses.js';
 import { withoutList } from './put-right.js';
@@ -32,7 +33,7 @@ async function write({ file, sound, language, words, takesWords }: SpeechToWrite
   const parts = speechParts(sound);
   if (parts.length === 0) return '';
   const model = await modelOf(file);
-  const said: string[] = [];
+  let said = '';
   for (const part of parts) {
     const { text } = await model.transcribe(part, {
       timestamps: 'none',
@@ -45,9 +46,10 @@ async function write({ file, sound, language, words, takesWords }: SpeechToWrite
         ? { vocabulary: words }
         : {}),
     });
-    said.push(takesWords ? withoutList(text.trim(), words) : text.trim());
+    // As typing goes on: no space between two sentences in Chinese.
+    said += spaced(said, takesWords ? withoutList(text, words) : text, '');
   }
-  return said.filter(Boolean).join(' ');
+  return said;
 }
 
 const rpc = new RpcEndpoint({
