@@ -1,3 +1,4 @@
+import type { RevisionBatch } from '../revisions/types.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 import { isLost, mayBeNone } from './damaged-lines.js';
 import {
@@ -125,6 +126,15 @@ export function tellApart(
 const isLostOf01 = (event: PalimtexEvent): boolean =>
   isLost(event) && !/^(w|merged)-/.test(event.streamId ?? '');
 
+/**
+ * Whether an entry was lost that the next one in its file does not follow: the two were written
+ * apart, whatever their times say, in two git branches or by 0.1 from an inner folder.
+ */
+function isApart(line: readonly PalimtexEvent[], at: number): boolean {
+  const lost = line[at]!;
+  return isLostOf01(lost) && !mayBeNone(lost) && line[at + 1]?.prevHash === lost.prevHash;
+}
+
 /** Whether more than one thing was made; a PDF's reservation and its publication are one. */
 function areSeveral(entries: readonly PalimtexEvent[]): boolean {
   if (entries.length < 2) return false;
@@ -189,6 +199,8 @@ class Twice {
   private places: Map<string, Array<readonly [HistoryFile, number]>> | undefined;
   /** What stood on damaged lines, with the numbers each can have given, and whether to an added one. */
   private readonly lost = new Map<string, ReadonlyMap<string, boolean>>();
+  /** The numbers that all of what 0.1 added has. */
+  private added: ReadonlySet<string> | undefined;
   private sides: { added: Side; others: Side; early: ReadonlySet<string> } | undefined;
   /** Things by their number without a name part, for a code that is longer or shorter elsewhere. */
   private byNumber: Map<string, PalimtexEvent[]> | undefined;
@@ -200,15 +212,16 @@ class Twice {
     private readonly twice: Set<string>,
   ) {
     for (const line of lines) for (const event of line) this.byHash.set(event.hash, event);
+    const hasAdded = lines.some((line) => line.some((event) => this.isAdded(event)));
     for (const line of lines) {
       let isSinceAdded = false;
-      for (const event of line) {
+      for (const [index, event] of line.entries()) {
         const before = event.prevHash ? this.byHash.get(event.prevHash) : undefined;
         const followers = before && this.followers.get(before.hash);
         if (followers) followers.push(event);
         else if (before) this.followers.set(before.hash, [event]);
         else this.first.push(event);
-        isSinceAdded ||= this.isAdded(event);
+        isSinceAdded ||= this.isAdded(event) || (hasAdded && isApart(line, index));
         if (isSinceAdded) this.sinceAdded.add(event.hash);
       }
     }
@@ -227,9 +240,9 @@ class Twice {
 
   /** Whether anybody's file is more than one line of entries: only then was a number given twice. */
   private hasForks(): boolean {
-    const isAlone = (event: PalimtexEvent) => isLost(event) && !this.followers.has(event.hash);
-    const begun = this.first.filter((event) => !isAlone(event)).map(({ streamId }) => streamId);
-    const isForked = (next: PalimtexEvent[]) => next.filter((each) => !isAlone(each)).length > 1;
+    const isNone = (event: PalimtexEvent) => isLost(event) && mayBeNone(event);
+    const begun = this.first.filter((event) => !isNone(event)).map(({ streamId }) => streamId);
+    const isForked = (next: PalimtexEvent[]) => next.filter((each) => !isNone(each)).length > 1;
     return new Set(begun).size < begun.length || [...this.followers.values()].some(isForked);
   }
 
@@ -238,7 +251,9 @@ class Twice {
    * with whether that was one that 0.1 added. 0.1 gave no number twice along one chain: so it is
    * one that nothing on this chain gave, and that the entries after it name, or (where 0.1 added
    * nothing) that was the next. Of what 0.1 added, it is one that an added entry names and no added
-   * thing has; and the other way round. And one that somebody named before any that has it was made.
+   * thing has; and the other way round; and one left out in the numbers of what 0.1 added. And one
+   * that somebody named before any that has it was made. And a suggestion that the group written
+   * before it has, and none beside it is.
    */
   private mayHaveGiven(lost: PalimtexEvent): Map<string, boolean> {
     const before: PalimtexEvent[] = [];
@@ -255,24 +270,83 @@ class Twice {
     const highest = furthest(givenBefore, (a, b) => a > b);
     const lowest = furthest(givenAfter, (a, b) => a < b);
     const { added, others, early } = (this.sides ??= this.bySide());
+    const isLeftOut = this.leftOutOfAdded(lost);
     const isNext = (id: string, kind: IdKind) =>
       !mayBeNone(lost) &&
       added.given.size === 0 &&
       idNumberOf(id) > (highest.get(kind) ?? 0) &&
       idNumberOf(id) < (lowest.get(kind) ?? Infinity);
 
-    const numbers = new Map<string, boolean>();
+    const numbers = new Map(
+      this.leftOfGroup(lost, before)
+        .filter((id) => this.makers.has(id))
+        .map((id) => [id, false]),
+    );
     const parts = new Set([...givenBefore, ...givenAfter].map(idNamePartOf));
     for (const id of this.makers.keys()) {
       const kind = idKindOf(id);
-      if (!kind || (parts.size > 0 && !parts.has(idNamePartOf(id)))) continue;
+      if (!kind || numbers.has(id)) continue;
+      if (parts.size > 0 && !parts.has(idNamePartOf(id))) continue;
       const isAddedAlone = added.given.has(id) && !others.given.has(id);
       if (added.named.has(id) && !added.given.has(id)) numbers.set(id, true);
       else if ((others.named.has(id) && isAddedAlone) || early.has(id)) numbers.set(id, false);
+      else if (isLeftOut(id, kind)) numbers.set(id, false);
       else if (givenBefore.has(id) || givenAfter.has(id)) continue;
       else if (namedAfter.has(id) || isNext(id, kind)) numbers.set(id, false);
     }
     return numbers;
+  }
+
+  /** What 0.1 added to a file: it wrote all of that after the same entry. */
+  private addedTo(line: readonly PalimtexEvent[]): PalimtexEvent[] {
+    const first = line.find((event) => this.isAdded(event));
+    return line.filter((event) => first && !isLost(event) && event.prevHash === first.prevHash);
+  }
+
+  /**
+   * Whether a number can be the one of an entry lost among those that 0.1 added: a project had one
+   * count of each kind for everybody, so it is one that none of them has.
+   */
+  private leftOutOfAdded(lost: PalimtexEvent): (id: string, kind: IdKind) => boolean {
+    const line = this.lines.find((each) => each.includes(lost))!;
+    const added = this.addedTo(line);
+    const at = line.indexOf(lost);
+    const isAmongThem = added.length > 0 && line.indexOf(added[0]!) <= at + 1;
+    this.added ??= numbersIn(
+      this.lines.flatMap((each) => this.addedTo(each)),
+      given,
+    );
+    if (this.added.size === 0 || !(isAmongThem || isApart(line, at))) return () => false;
+    const taken = new Set([...this.added].map((id) => `${idKindOf(id)} ${idNumberOf(id)}`));
+    const last = furthest(this.added, (a, b) => a > b);
+    const isBefore = (event: PalimtexEvent) => line.indexOf(event) < at;
+    const [before, after] = [added.filter(isBefore), added.filter((event) => !isBefore(event))];
+    const above = furthest(numbersIn(before, given), (a, b) => a > b);
+    const below = furthest(numbersIn(after, given), (a, b) => a < b);
+    return (id, kind) => {
+      const number = idNumberOf(id);
+      return (
+        !taken.has(`${kind} ${number}`) &&
+        number <= (last.get(kind) ?? 0) + 1 &&
+        number > (above.get(kind) ?? 0) &&
+        number < (below.get(kind) ?? Infinity)
+      );
+    };
+  }
+
+  /** The suggestions of the group written right before a lost entry that are not beside it. */
+  private leftOfGroup(lost: PalimtexEvent, before: readonly PalimtexEvent[]): string[] {
+    const isOne = ({ type }: PalimtexEvent) => type === 'revision.proposed';
+    const group = before.findIndex((event) => !isOne(event));
+    const { batch } = (before[group]?.payload ?? {}) as { batch?: Partial<RevisionBatch> };
+    if (before[group]?.type !== 'batch.created' || !Array.isArray(batch?.revisionIds)) return [];
+    const beside = before.slice(0, group);
+    for (let at: PalimtexEvent | undefined = lost; at;) {
+      at = this.followers.get(at.hash)?.find(isOne);
+      if (at) beside.push(at);
+    }
+    const there = new Set(beside.flatMap(given));
+    return batch.revisionIds.filter((id) => typeof id === 'string' && !there.has(id));
   }
 
   /**

@@ -1082,13 +1082,99 @@ describe('any history 0.1 can have written', () => {
           { numRuns: 15, seed: 38 + part },
         );
         expect(before).toBeGreaterThan(10);
-        // Used in turns, now and then nothing at all tells that 0.1 had taken in a second thing with
-        // that number (5 of 239 replies to a lost thing in 600 papers drawn as these are; none in 600
-        // of the older kind, and none in 600 of two git branches).
-        expect(silent.length).toBeLessThanOrEqual(name === 'used in turns with it' ? 1 : 0);
+        // Used in turns with every time after the one before, nothing would tell that 0.1 had taken in
+        // a second thing with that number.
+        expect(silent).toEqual([]);
       },
     );
   }
+
+  it('KF-D154 v25: an accept of one of two suggestions with one number, any line damaged: never on the other for certain', () => {
+    const [outer, inner] = [paper(), paper()];
+    const said = nothingSaid();
+    const c: Step = { who: ann, what: 'comment', which: 0 };
+    const s: Step = { who: ben, what: 'suggestion', which: 0 };
+    const accept: Step = { who: ben, what: 'accept', which: 0 };
+    play(outer, 'per-user', [c, c, c, c, c, s], (index) => 3 * index + 1, 'outer', said);
+    play(inner, 'per-user', [c, c, c, c, c, c, s, accept], (index) => 3 * index, 'inner', said);
+    mergeAs01(outer, inner);
+    expect([...said.accepted]).toEqual(['inner6']);
+    const file = historyFile(outer, 'users/human-ben.jsonl');
+    const whole = fs.readFileSync(file);
+    const count = whole.toString('utf8').trimEnd().split('\n').length;
+    for (let number = 1; number <= count; number += 1) {
+      const lost = damageLine(file, number);
+      const { revisions } = projectState(readEvents(outer).events);
+      const other = [...revisions.values()].find(({ explanation }) => explanation === 'outer5');
+      const isTheirs = lost.includes('"explanation":"inner6"');
+      expect([number, other?.status]).toEqual([
+        number,
+        lost.includes('"explanation":"outer5"') ? undefined : 'pending',
+      ]);
+      // What happened to it is said where it may have.
+      if (isTheirs) {
+        expect(other!.unplaced).toMatchObject([{ what: 'revision.accepted', actor: ben }]);
+      }
+      fs.writeFileSync(file, whole);
+    }
+  });
+
+  const steps = (who: Step['who'], ...whats: Array<Step['what'] | number>): Step[] =>
+    whats.map((what) =>
+      typeof what === 'number' ? { who, what: 'reply', which: what } : { who, what, which: 0 },
+    );
+  it.each([
+    [
+      'the only comment of one git branch',
+      (said: Said) => {
+        const root = paper();
+        play(
+          root,
+          'per-user',
+          [...steps(ben, 'comment'), ...steps(ann, 0)],
+          (n) => n,
+          'base',
+          said,
+        );
+        const other = branchOf(root);
+        const one = [...steps(ann, 'comment'), ...steps(ben, 1)];
+        play(root, 'per-user', one, (n) => 10 + n, 'one', said);
+        play(other, 'per-user', steps(ann, 'comment'), () => 10.5, 'two', said);
+        join(root, other, 'users/human-ann.jsonl');
+        return { root, lost: 'one0', reply: 'one1', shownOn: 'two0' };
+      },
+    ],
+    [
+      'one that 0.1 added from an inner folder used in turns with the paper',
+      (said: Said) => {
+        const [root, inner] = [paper(), paper()];
+        const three = steps(ben, 'comment', 'comment', 'comment');
+        play(root, 'per-user', three, (n) => 6 * n + 1, 'outer', said);
+        play(inner, 'per-user', [...three, ...steps(ben, 2)], (n) => 6 * n, 'inner', said);
+        mergeAs01(root, inner);
+        return { root, lost: 'inner2', reply: 'inner3', shownOn: 'outer2' };
+      },
+    ],
+  ])(
+    'KF-D154 v25: %s is on the damaged line: what was said about it is on no other for certain',
+    (_name, make) => {
+      const said = nothingSaid();
+      const { root, lost, reply, shownOn } = make(said);
+      expect(said.replies).toContainEqual([reply, lost]);
+      expectNothingSilent(readCurrentState(root), said);
+      const files = fs.readdirSync(historyFile(root, 'users'));
+      for (const name of files) {
+        const file = historyFile(root, `users/${name}`);
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        const number = lines.findIndex((line) => line.includes(`"body":"${lost}"`)) + 1;
+        if (number > 0) damageLine(file, number);
+      }
+      const comments = [...readCurrentState(root).comments.values()];
+      const on = comments.find(({ replies }) => replies.some(({ body }) => body === reply))!;
+      expect(on.body).toBe(shownOn);
+      expect(on.replies.find(({ body }) => body === reply)!.mayBeOn).toHaveLength(1);
+    },
+  );
 
   it('with one person’s clock behind for a while: nothing they wrote is hidden', () => {
     fc.assert(

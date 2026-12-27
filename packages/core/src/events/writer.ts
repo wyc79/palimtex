@@ -11,7 +11,7 @@ import {
   machineDataDir,
   realFolder,
 } from '../util/this-computer.js';
-import { hasDamagedLines } from './damaged-lines.js';
+import { hasLostLines } from './damaged-lines.js';
 import { type IdKind, idKindOf, idNamePartOf, idNumberOf } from './ids.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 import { given } from './twice.js';
@@ -202,7 +202,7 @@ export function historyWriter(
   now = Date.now(),
 ): HistoryWriter {
   // Without any entry it is a new paper, whatever was in this folder before.
-  const notes = events.length > 0 || hasDamagedLines(files) ? notesNow(root) : [];
+  const notes = events.length > 0 || hasLostLines(files) ? notesNow(root) : [];
   const entriesOf = (code: string) =>
     files.find(({ name }) => name === fileOfCode(code))?.entries ?? [];
 

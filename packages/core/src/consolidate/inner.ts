@@ -10,7 +10,7 @@ import {
   projectState,
   readEvents,
 } from '../events/index.js';
-import { damagedPlaces } from '../events/damaged-lines.js';
+import { damagedPlaces, lostLines } from '../events/damaged-lines.js';
 import { historyFiles } from '../events/history-files.js';
 import { computersOf, withNamesAlone } from '../events/names.js';
 import { SCHEMA_VERSION } from '../index.js';
@@ -132,7 +132,8 @@ export function readHistory(outerRoot: string, root: string, whose: string): Pal
       `the history of ${whose} ends in the middle of an entry; it may still be arriving, or was cut off`,
     );
   }
-  const damaged = damagedPlaces(read.files, historyDir(path.relative(outerRoot, root)));
+  const lost = lostLines(read.files);
+  const damaged = damagedPlaces(lost, historyDir(path.relative(outerRoot, root)));
   if (damaged) {
     throw new NotMerged(
       `the history of ${whose} cannot be read whole, and an entry would be lost: ${damaged} is damaged. Put a whole copy of the file in its place first, from a backup, from Git, or from a co-author’s computer`,
@@ -295,7 +296,7 @@ export function copiesAmong(outerRoot: string, innerRoots: readonly string[]): M
         const log = readEvents(root, { isForAll: true });
         events = asWritten(log);
         // Damaged, it has no fewer than its copy: that one is not merged in its place.
-        unread = log.files.reduce((sum, { damaged = [] }) => sum + damaged.length, 0);
+        unread = lostLines(log.files).reduce((sum, { damaged = [] }) => sum + damaged.length, 0);
       } catch {
         // Said when it is read to be merged.
       }

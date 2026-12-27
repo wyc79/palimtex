@@ -3,7 +3,7 @@
  * Refresh button in a few words, beside it and to a screen reader in whole sentences.
  */
 import { AGENT_DECISIONS_SET } from '../events/decision-choices.js';
-import { hasDamagedLines } from '../events/damaged-lines.js';
+import { hasLostLines } from '../events/damaged-lines.js';
 import type { EventLogRead, PalimtexEvent, ProjectedState } from '../events/index.js';
 import { isPersonHere } from '../events/names.js';
 import { isAsWritten } from '../events/reader.js';
@@ -138,7 +138,7 @@ export function historyProblemIn(
   { files, truncatedTail }: EventLogRead,
   before?: EventLogRead,
 ): HistoryProblem | undefined {
-  if (hasDamagedLines(files)) return 'line';
+  if (hasLostLines(files)) return 'line';
   const here = new Set<string>();
   for (const { entries } of files) {
     if (!entries.every(isAsWritten)) return 'damaged';

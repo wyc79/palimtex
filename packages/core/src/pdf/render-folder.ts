@@ -19,6 +19,7 @@ import {
   isRenderDirInsideStore,
   renderedPdfSuffix,
 } from '../project/layout.js';
+import { hasOpenHole } from '../snapshots/held.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
@@ -832,10 +833,13 @@ export interface PrunedCopy {
  * "Only show what's current": remove a document's Proposed and Redline copies once no pending
  * suggestion changes its files. A copy identical to a recorded build is deleted (the record keeps
  * it); any other copy (e.g. a build with LaTeX errors, never recorded) is set aside in
- * `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
+ * `palimtex/build/legacy/<day>/`. None is while a pending one can be on a line of the history that
+ * cannot be read. Caller holds the publish lock.
  */
 function pruneStaleRenderedCopiesLocked(root: string, roots?: RenderRootRef[]): PrunedCopy[] {
-  const state = projectState(readEvents(root).events);
+  const { events, files } = readEvents(root);
+  if (hasOpenHole(root, files)) return [];
+  const state = projectState(events);
   const renderDir = normalizeRenderDir(root, projectRenderDir(root));
   const pruned: PrunedCopy[] = [];
   const recorded = recordedBuildsByPdf(root, state);

@@ -15,6 +15,7 @@ import {
 } from '../anchors/index.js';
 import {
   nextId,
+  readEvents,
   readState,
   stateAfter,
   transact,
@@ -90,6 +91,7 @@ import { filesNotSaved } from '../util/unsaved-buffers.js';
 import { assertLettersKept } from './letters.js';
 import { wordsWithPictures } from './picture-rules.js';
 import { type NewPicture, checkPictures, storePictures } from './pictures.js';
+import { removeStagedPictures } from './staged-pictures.js';
 import type {
   AssetOp,
   BatchConflict,
@@ -103,12 +105,7 @@ import type {
   Revision,
   RevisionBatch,
 } from './types.js';
-import {
-  readFileInsideRoot,
-  resolveInsideRoot as resolveInside,
-  stagedAssetPath,
-  toPosix,
-} from '../util/paths.js';
+import { readFileInsideRoot, resolveInsideRoot as resolveInside, toPosix } from '../util/paths.js';
 
 const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new ReviewError('PATH_OUTSIDE_ROOT', message));
@@ -2040,7 +2037,7 @@ export function rejectRevision(
   opts: { takenBack?: boolean } = {},
 ): Revision {
   assertMayDecide(root, actor, 'reject');
-  const candidateStagedPaths: string[] = [];
+  let pictures: string[] = [];
   let takenBack: Revision | undefined;
 
   transact(root, actor, (state) => {
@@ -2063,25 +2060,9 @@ export function rejectRevision(
       takenBack = { ...rev, status: 'rejected' };
     }
 
-    const stillReferencedElsewhere = new Set<string>();
-    for (const other of state.revisions.values()) {
-      if (other.revisionId === revisionId) continue;
-      if (isActiveRevision(other)) {
-        for (const aop of other.assetOps) {
-          if (aop.stagedRelPath) stillReferencedElsewhere.add(aop.stagedRelPath);
-        }
-      }
-    }
-
-    for (const aop of rev.assetOps) {
-      if (
-        (aop.kind === 'import_new' || aop.kind === 'replace_asset') &&
-        aop.stagedRelPath &&
-        !stillReferencedElsewhere.has(aop.stagedRelPath)
-      ) {
-        candidateStagedPaths.push(aop.stagedRelPath);
-      }
-    }
+    pictures = rev.assetOps.flatMap(({ kind, stagedRelPath }) =>
+      kind === 'import_new' || kind === 'replace_asset' ? (stagedRelPath ?? []) : [],
+    );
 
     return [
       {
@@ -2095,14 +2076,11 @@ export function rejectRevision(
     ];
   });
 
-  for (const rel of candidateStagedPaths) {
-    const absStaged = stagedAssetPath(root, rel);
-    if (absStaged && fs.existsSync(absStaged)) {
-      fs.rmSync(absStaged, { force: true });
-    }
-  }
-
-  return takenBack ?? readCurrentState(root).revisions.get(revisionId)!;
+  if (takenBack && pictures.length === 0) return takenBack;
+  const log = readEvents(root);
+  const state = readState(root, log);
+  removeStagedPictures(root, pictures, log, state);
+  return takenBack ?? state.revisions.get(revisionId)!;
 }
 
 /**

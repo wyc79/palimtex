@@ -6,6 +6,7 @@
  * lets nothing be written there, a version before this one), nobody can tell.
  */
 import * as fs from 'node:fs';
+import { lostLines } from '../events/damaged-lines.js';
 import type { HistoryFile } from '../events/index.js';
 import { lastRead, markOf, missingParts } from '../events/seen.js';
 import { ownFilesNotAsLeft } from '../events/writer.js';
@@ -144,7 +145,7 @@ export const damagedSince = (
   { history }: AcceptHere,
   files: readonly HistoryFile[],
 ): HistoryFile[] =>
-  files.flatMap((file) => {
+  lostLines(files).flatMap((file) => {
     const damaged = file.damaged?.filter(({ hash }) => !history?.damaged?.includes(hash));
     return damaged?.length ? [{ ...file, damaged }] : [];
   });

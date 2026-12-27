@@ -10,6 +10,7 @@ import {
   type SourceOp,
   applyRevisionOps,
   captureSourceSnapshot,
+  cleanupPdfArchive,
   eventsChangeProposedPdf,
   hasPendingRedlineChanges,
   initProject,
@@ -28,6 +29,7 @@ import {
   renderPdfAsync,
   sha256,
 } from '@palimtex/core';
+import { damageLine, ownFile } from './support/history.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const ACTOR: EventActor = { kind: 'human', name: 'reviewer' };
@@ -170,6 +172,25 @@ describe('Redline only when the Document View has pending changes', () => {
     expect(fs.existsSync(top)).toBe(false);
     expect(fs.existsSync(proposedTop)).toBe(false);
     expect(fs.existsSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')))).toBe(true);
+  });
+
+  it('KF-D154 v24: copies stay while the suggestion they show can be on a line of the history that cannot be read', () => {
+    const dir = makePaper();
+    const redline = publishRedline(dir, 'recorded');
+    const top = path.join(dir, 'rendered_pdfs', 'main_redline.pdf');
+    fs.mkdirSync(path.dirname(top), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')), top);
+    suggest(dir, 'sections/methods.tex', 'Methodology', 'Approach');
+    damageLine(ownFile(dir), -1);
+    expect(hasPendingRedlineChanges(dir)).toBe(false);
+
+    expect(pruneStaleRenderedCopies(dir)).toEqual({ removed: [], filed: [] });
+    expect(planProjectLayout(dir).matches).toBe(true);
+    expect(fs.existsSync(top)).toBe(true);
+    // The line is lost for good, and the person goes by what is here.
+    cleanupPdfArchive(dir, ACTOR, { asItIs: true });
+    expect(planProjectLayout(dir).matches).toBe(false);
+    expect(pruneStaleRenderedCopies(dir).removed).toEqual(['rendered_pdfs/main_redline.pdf']);
   });
 
   it('Tidying neither writes nor keeps a Redline copy without pending changes', () => {

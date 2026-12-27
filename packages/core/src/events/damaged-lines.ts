@@ -10,7 +10,7 @@ import { sha256 } from '../util/hash.js';
 import { toPosix } from '../util/paths.js';
 import { idKindOf, idNamePartOf } from './ids.js';
 // Called only at run time, so this import cycle with index.ts is safe.
-import { type HistoryFile, type PalimtexEvent, computeEventHash } from './index.js';
+import { type HistoryFile, type PalimtexEvent, computeEventHash, isSharedCopy } from './index.js';
 
 export interface DamagedLine {
   /** Its number in the file, from 1. */
@@ -19,6 +19,8 @@ export interface DamagedLine {
   after: number;
   /** Of its text: the same line, wherever the file has got to since. */
   hash: string;
+  /** What stands there that is no entry: all of it, but for the entries whole on the same line. */
+  text: string;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -52,13 +54,13 @@ const LOOKED_PAST = 4;
 
 /**
  * What stands on a line of a history file, in order: its entry; on a damaged one those that are
- * whole all the same, by their hash, and `undefined` for what is no entry.
+ * whole all the same, by their hash, and the text that is no entry.
  */
-export function entriesOnLine(line: string): Array<PalimtexEvent | undefined> {
+export function entriesOnLine(line: string): Array<PalimtexEvent | string> {
   const entry = entryIn(line);
   if (entry) return [entry];
   const starts = [...line.matchAll(START)].map(({ index }) => index);
-  const found: Array<PalimtexEvent | undefined> = [];
+  const found: Array<PalimtexEvent | string> = [];
   /** How far the line is told. */
   let at = 0;
   for (const [index, from] of starts.entries()) {
@@ -69,23 +71,95 @@ export function entriesOnLine(line: string): Array<PalimtexEvent | undefined> {
       if (!whole) continue;
       const { hash, ...rest } = whole;
       if (computeEventHash(rest) !== hash) continue;
-      if (from > at) found.push(undefined);
+      if (from > at) found.push(line.slice(at, from));
       found.push(whole);
       at = end;
       break;
     }
   }
-  if (line.slice(at).trim() !== '') found.push(undefined);
+  if (line.slice(at).trim() !== '') found.push(line.slice(at));
   return found;
 }
 
-export const damagedLine = (text: string, line: number, after: number): DamagedLine => ({
-  ...{ line, after, hash: sha256(text) },
-});
+/** `whole`: the line, of which `text` is no entry. */
+export const damagedLine = (
+  whole: string,
+  text: string,
+  line: number,
+  after: number,
+): DamagedLine => ({ line, after, hash: sha256(whole), text });
 
-/** Whether some line of these files cannot be read. */
-export const hasDamagedLines = (files: readonly HistoryFile[]): boolean =>
+/** What a line that cannot be read is called where a person has said to go on without it. */
+export const nameOfLine = (file: string, { hash }: DamagedLine): string => `${file} line ${hash}`;
+
+const hasDamage = (files: readonly HistoryFile[]): boolean =>
   files.some(({ damaged }) => damaged !== undefined);
+
+/** Whether what a damaged line still says is this entry: its start with the time, or both ends. */
+function wasOnLine(text: string, entry: PalimtexEvent): boolean {
+  const whole = JSON.stringify(entry);
+  if (whole.startsWith(text)) return text.includes(`"at":"${entry.at}"`);
+  const start = whole.slice(0, whole.indexOf(',"eventId"'));
+  return text.startsWith(`${start},`) && text.endsWith(`"hash":"${entry.hash}"}`);
+}
+
+/**
+ * Whether all that stood on the damaged lines of `file` after so many of its entries is in another
+ * copy of the file: at least as many entries as lines, in the same place. At the end of a file of
+ * 0.1 two computers can have written apart: there each line has to say which entry it was.
+ * `placesIn`: of each file, where each entry stands, by its hash.
+ */
+function isElsewhere(
+  file: HistoryFile,
+  after: number,
+  placesIn: ReadonlyMap<HistoryFile, ReadonlyMap<string, number>>,
+): boolean {
+  const { entries, damaged = [] } = file;
+  const [before, next] = [entries[after - 1], entries[after]];
+  const lines = damaged.filter((line) => line.after === after);
+  return [...placesIn].some(([other, places]) => {
+    if (other === file) return false;
+    const placeOf = (hash: string) => places.get(hash) ?? -1;
+    const from = before ? placeOf(before.hash) : -1;
+    if (before && from < 0) return false;
+    if (!next) {
+      const since = other.entries.slice(from + 1);
+      // Only one computer writes such a file, and always after its last entry.
+      if (/^w-/.test(before?.streamId ?? '')) return since.length >= lines.length;
+      return lines.every(({ text }) => since.some((entry) => wasOnLine(text, entry)));
+    }
+    const [follows, at] = [placeOf(next.prevHash), placeOf(next.hash)];
+    if (next.prevHash && follows < 0) return false;
+    const between = other.entries.slice(from + 1, at < 0 ? follows + 1 : at);
+    return between.filter(({ hash }) => !placesIn.get(file)!.has(hash)).length >= lines.length;
+  });
+}
+
+/**
+ * The files, each with only those of its damaged lines that can have held something nobody has
+ * here. What stood on a line of a copy that a sync made is in the file itself, or the other way
+ * round, and is read from there: nothing is lost then. Nor is it on the lines of a copy of
+ * `events.jsonl` of which nothing at all can be read, as nothing says that it is of this paper.
+ * (Cleanups wait for every line, `whole.ts`.)
+ */
+export function lostLines(files: readonly HistoryFile[]): readonly HistoryFile[] {
+  if (!hasDamage(files)) return files;
+  const placesIn = new Map(
+    files.map((file) => [file, new Map(file.entries.map(({ hash }, index) => [hash, index]))]),
+  );
+  return files.map((file) => {
+    const { damaged, ...rest } = file;
+    if (!damaged) return file;
+    if (isSharedCopy(file) && file.entries.length === 0) return rest;
+    const places = new Set(damaged.map(({ after }) => after));
+    for (const after of places) if (isElsewhere(file, after, placesIn)) places.delete(after);
+    const lost = damaged.filter(({ after }) => places.has(after));
+    return lost.length > 0 ? { ...rest, damaged: lost } : rest;
+  });
+}
+
+/** Whether something may be missing because a line of these files cannot be read. */
+export const hasLostLines = (files: readonly HistoryFile[]): boolean => hasDamage(lostLines(files));
 
 /** More line numbers than this are counted, not listed. */
 const LINES_NAMED = 5;
@@ -111,11 +185,12 @@ export function damagedPlaces(
   return places.length > 0 ? listed(places) : undefined;
 }
 
-/** Which lines cannot be read, what may be missing, and what to do; undefined when all can be. */
+/** Which lines cannot be read, what may be missing, and what to do; undefined when nothing is. */
 export function describeDamagedLines(files: readonly HistoryFile[]): string | undefined {
-  const where = damagedPlaces(files);
+  const lost = lostLines(files);
+  const where = damagedPlaces(lost);
   if (!where) return undefined;
-  const lines = files.map(({ damaged }) => numbersOf(damaged)).filter(({ length }) => length > 0);
+  const lines = lost.map(({ damaged }) => numbersOf(damaged)).filter(({ length }) => length > 0);
   const isOne = lines.length === 1 && lines[0]!.length === 1;
   const [inThem, file] = lines.length === 1 ? ['the file', 'the file'] : ['the files', 'each file'];
   return [
@@ -139,10 +214,17 @@ export const damagedLinesJustRead = (root: string): string | undefined =>
 /** What stood on a damaged line, as the entries around it tell: not known but for its place. */
 const LOST = 'lost';
 export const isLost = ({ type }: Pick<PalimtexEvent, 'type'>): boolean => type === LOST;
-/** The entry after it follows the one before it: perhaps there never was one on that line. */
+/** Perhaps there never was one: the entry after it follows the one before it, as if it were not there. */
 export const mayBeNone = ({ payload }: PalimtexEvent): boolean => payload.mayBeNone === true;
 
 const PALIMTEX = { kind: 'system', name: 'palimtex' } as const;
+
+/**
+ * Whether what is left of a line says that an entry was written there: its beginning, or as many
+ * zeros. One that 0.1 did not finish has the next entry on the same line: nobody ever read that.
+ */
+const wasEntry = ({ text, hash }: DamagedLine): boolean =>
+  /^(\{"schemaVersion":|\0+$)/.test(text) && sha256(text) === hash;
 
 /**
  * When the first entry of a file was written, by those that follow it: no later than the one. Where
@@ -187,7 +269,11 @@ export function withLost(
           ...{ schemaVersion: 0, seq: (before?.seq ?? 0) + 1, eventId: '', type: LOST },
           ...(streamId === undefined ? {} : { streamId }),
           ...{ at: before?.at ?? timeBefore(entries, hash), actor: PALIMTEX },
-          payload: { mayBeNone: next?.prevHash === (before?.hash ?? '') },
+          payload: {
+            mayBeNone:
+              next?.prevHash === (before?.hash ?? '') &&
+              !damaged.some((each) => each.after === index && wasEntry(each)),
+          },
           ...{ prevHash: before?.hash ?? '', hash },
         });
       }
@@ -218,18 +304,18 @@ function commentsNamed({ payload }: PalimtexEvent): unknown[] {
  * The entries, in their order, with one more for each comment, and for each group of suggestions,
  * that others name and that a damaged line can have held: so what was said about it is shown, and
  * not left out. It is written nowhere; with the line back, or a whole copy of the file, the thing
- * itself is there.
+ * itself is there. `lost`: the files with their {@link lostLines}.
  */
 export function withStandIns(
   events: readonly PalimtexEvent[],
-  files: readonly HistoryFile[],
+  lost: readonly HistoryFile[],
 ): PalimtexEvent[] {
   const codeOf = ({ name }: HistoryFile) => /^users\/w-([a-z0-9]+)/.exec(name)?.[1];
   const isOnDamagedLine = (id: string) => {
     // A computer's own numbers are in its file only, which can also not have arrived yet.
-    const own = files.filter((file) => codeOf(file) === idNamePartOf(id));
-    const may = own.length > 0 ? own : files.filter((file) => !codeOf(file));
-    return hasDamagedLines(may);
+    const own = lost.filter((file) => codeOf(file) === idNamePartOf(id));
+    const may = own.length > 0 ? own : lost.filter((file) => !codeOf(file));
+    return hasDamage(may);
   };
   const made = new Set<unknown>();
   for (const { type, payload } of events) {

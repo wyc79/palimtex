@@ -42,6 +42,9 @@ function whatHistorySays({ rule, last, stated }: DecisionRule): string | undefin
   if (rule === 'off') {
     return `${said}, but its settings file says Off now. ${WHERE_FROM} The stricter of the two holds. ${OFF_UNTIL_CHOSEN}`;
   }
+  if (last?.isOverlooked) {
+    return `${said}, on a line of its history that could not be read when Allowed was chosen. The line can be read again now, so Off holds. ${OFF_UNTIL_CHOSEN}`;
+  }
   if (rule === 'last-off') {
     const away = last?.isAway ? ' (that part of its history is not here now)' : '';
     return `${said}${away}, but its settings file says ${stated ? 'Allowed' : 'nothing about it'}. ${WHERE_FROM} ${OFF_UNTIL_CHOSEN}`;

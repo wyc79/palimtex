@@ -19,6 +19,7 @@ import {
   rememberForCleanup,
   splitHistories,
 } from '../events/memory.js';
+import { nameOfLine } from '../events/damaged-lines.js';
 import { putAsideSteps } from '../events/history-files.js';
 import { NameError } from '../events/names.js';
 import { type HistoryCheck, LINE_UNREAD, checkHistory, partsNotHere } from '../events/whole.js';
@@ -394,7 +395,7 @@ function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: H
       ?.marks.map((mark) => `${file} ${mark}`);
   /** By its text, however far the file has gone on since. */
   const damagedLines = (name: string) =>
-    files.find((file) => file.name === name)?.damaged?.map(({ hash }) => `${name} line ${hash}`);
+    files.find((file) => file.name === name)?.damaged?.map((line) => nameOfLine(name, line));
   return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
     try {
       if (why === LINE_UNREAD) return damagedLines(file);

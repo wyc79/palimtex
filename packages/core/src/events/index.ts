@@ -35,8 +35,9 @@ import {
   type DamagedLine,
   damagedLine,
   entriesOnLine,
-  hasDamagedLines,
+  hasLostLines,
   isLost,
+  lostLines,
   noteDamagedLines,
   withLost,
   withStandIns,
@@ -388,7 +389,8 @@ export interface ParsedEvents {
 /** The entries in the text of a history file, or in the end of one, after `linesBefore`. */
 export function parseJsonlEvents(raw: string, linesBefore = 0): ParsedEvents {
   const endsWithNewline = raw.endsWith('\n');
-  const lines = raw.split('\n');
+  // Some editors put a byte-order mark before the first line.
+  const lines = (linesBefore === 0 ? raw.replace(/^\ufeff/, '') : raw).split('\n');
   if (endsWithNewline) {
     lines.pop();
   }
@@ -403,8 +405,10 @@ export function parseJsonlEvents(raw: string, linesBefore = 0): ParsedEvents {
     if (line.trim() === '') continue;
     const isCut = truncatedTail && index === lines.length - 1;
     for (const entry of entriesOnLine(line)) {
-      if (entry) events.push(entry);
-      else if (!isCut) damaged.push(damagedLine(line, linesBefore + index + 1, events.length));
+      if (typeof entry !== 'string') events.push(entry);
+      else if (!isCut) {
+        damaged.push(damagedLine(line, entry, linesBefore + index + 1, events.length));
+      }
     }
   }
 
@@ -526,7 +530,7 @@ export function logOf(files: HistoryFile[], root?: string, { isLook = false } = 
   const log = { ...asRead(files, root), truncatedTail, files };
   if (root !== undefined) {
     rememberChoice(root, log, { isLook });
-    if (hasDamagedLines(files)) noteDamagedLines(path.resolve(root), files);
+    if (hasLostLines(files)) noteDamagedLines(path.resolve(root), files);
   }
   return log;
 }
@@ -541,7 +545,8 @@ function asRead(
     const key = hash || eventId;
     return !known.has(key) && known.add(key);
   };
-  const isWhole = !hasDamagedLines(files);
+  const lost = lostLines(files);
+  const isWhole = !lost.some(({ damaged }) => damaged);
   const all = new Set(
     isWhole ? [] : files.flatMap(({ entries }) => entries.map(({ hash }) => hash)),
   );
@@ -549,8 +554,8 @@ function asRead(
     isWhole ? file.entries : withLost(file, (hash) => all.has(hash));
   // A copy after the file it is of: only what that one does not have is the copy's own.
   const inTurn = [
-    ...files.filter((file) => !isConflictCopy(file)),
-    ...files.filter((file) => isConflictCopy(file)),
+    ...lost.filter((file) => !isConflictCopy(file)),
+    ...lost.filter((file) => isConflictCopy(file)),
   ].map((file) => ({ name: file.name, entries: linesOf(file).filter(isNew) }));
   const { lines, twice } = tellApart(
     inTurn.map(({ entries }) => entries),
@@ -562,7 +567,7 @@ function asRead(
     entries: (isWhole ? lines[index]! : lines[index]!.filter((entry) => !isLost(entry))).map(read),
   }));
   const events = inOrder(told, twice.size > 0);
-  return { events: isWhole ? events : withStandIns(events, files), twice, here };
+  return { events: isWhole ? events : withStandIns(events, lost), twice, here };
 }
 
 /** Every entry once, as it was written. */

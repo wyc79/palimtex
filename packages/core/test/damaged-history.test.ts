@@ -11,6 +11,7 @@ import {
   buildCommentThreads,
   checkRevisionsAgainstDisk,
   consolidateNestedPalimtex,
+  cleanupPdfArchive,
   createComment,
   describeArrived,
   describeDamagedLines,
@@ -21,13 +22,16 @@ import {
   readCurrentState,
   readDecisionRule,
   readEvents,
+  rejectRevision,
   replyComment,
   resolveComment,
+  stageAsset,
   updateReviewSettings,
   verifyChain,
   verifyProject,
 } from '@palimtex/core';
 import { checkHistory } from '../src/events/whole.js';
+import { makePng } from './support/images.js';
 import {
   type HistoryMode,
   LINE_DAMAGE,
@@ -429,6 +433,276 @@ describe('KF-D154 nothing goes by a history with a hole in it', () => {
       // The person decides as ever.
       expect(acceptRevisions(root, ann, [ids[1]!]).acceptedRevisionIds).toEqual([ids[1]]);
     }
+  });
+
+  const settings = (root: string) => path.join(root, 'palimtex', 'config.json');
+  const choose = (root: string, rule: 'allowed' | 'off', by = ann) =>
+    updateReviewSettings(root, { delegatedDecisions: rule }, { by });
+  /** What an agent told to accept is answered; the paper's file stays unless it may. */
+  const agentAccepts = (root: string, id: string): string => {
+    const before = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+    try {
+      acceptRevisions(root, ON_REQUEST, [id]);
+      return 'accepted';
+    } catch (error) {
+      expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toBe(before);
+      return (error as Error).message;
+    }
+  };
+
+  it.each(
+    WAYS.flatMap((how) =>
+      [0, 1, 2].flatMap((after) => [1, 2].map((lines) => ({ how, after, lines }))),
+    ),
+  )(
+    'v21: Allowed chosen while a co-author’s Off could not be read ($how, $lines lines of his, $after entries after them): with the line back, Off holds on both computers, and says why',
+    ({ how, after, lines }) => {
+      const { root, comment, suggest, atBens, files } = paper();
+      const id = suggest('noon', 'dawn');
+      choose(root, 'allowed');
+      const older = fs.readFileSync(settings(root));
+      if (lines === 2) atBens(() => comment(ben, 'Right before it'));
+      atBens(() => choose(root, 'off', ben));
+      for (let n = 0; n < after; n += 1) atBens(() => comment(ben, `After ${n}`));
+      // Ann's computer never had it: the line came damaged, and the settings are an older copy.
+      fs.writeFileSync(settings(root), older);
+      const whole = fs.readFileSync(files.ben);
+      const number = lineWith(files.ben, '"off"');
+      for (let n = 0; n < lines; n += 1) damageLine(files.ben, number - n, how);
+      const mine = tempDir();
+      const ofAnn = process.env[MACHINE_DIR_ENV]!;
+      expect(readDecisionRule(root).rule).toBe('history-away');
+      choose(root, 'allowed');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      comment(ann, 'Meanwhile');
+
+      fs.writeFileSync(files.ben, whole);
+      // Hers, his, and one that never read anything of it before.
+      for (const machine of [ofAnn, mine]) {
+        const read = atComputer(machine, () => readDecisionRule(root));
+        expect(read).toMatchObject({ rule: 'last-off', last: { rule: 'off', by: 'Ben' } });
+      }
+      expect(atBens(() => readDecisionRule(root)).rule).toBe('last-off');
+      expect(agentAccepts(root, id)).toMatch(
+        /they were turned off on a line of its history that could not be read when “allowed” was chosen \(last set to Off by Ben on .*\)\. Nothing was changed.*a person chooses Allowed/,
+      );
+      // She knows of it now.
+      choose(root, 'allowed');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      expect(atBens(() => readDecisionRule(root)).rule).toBe('allowed');
+      expect(agentAccepts(root, id)).toBe('accepted');
+    },
+  );
+
+  it('v21: an Off chosen after such an Allowed is said as any other; without damage no choice speaks of lines', () => {
+    const { root, comment, atBens, files } = paper();
+    const speaking = () => readEvents(root).events.filter(({ payload }) => 'without' in payload);
+    choose(root, 'allowed');
+    choose(root, 'off');
+    choose(root, 'allowed');
+    expect(speaking()).toEqual([]);
+    const older = fs.readFileSync(settings(root));
+    atBens(() => comment(ben, 'Not read by Ann'));
+    const line = damageLine(files.ben, -1);
+    choose(root, 'allowed');
+    expect(speaking()).toHaveLength(1);
+    atBens(() => choose(root, 'off', ben));
+    fs.writeFileSync(settings(root), older);
+    const after = fs.readFileSync(files.ben, 'utf8');
+    for (const text of [after, after.replace(LINE_DAMAGE.cut(line), () => line)]) {
+      fs.writeFileSync(files.ben, text);
+      const { rule, last } = readDecisionRule(root);
+      expect(rule).toBe('last-off');
+      expect(last).toMatchObject({ rule: 'off', by: 'Ben' });
+      expect(last).not.toHaveProperty('isOverlooked');
+    }
+    expect(describeDamagedLines(readEvents(root).files)).toBeUndefined();
+  });
+
+  it('v22: where nothing of a file can be read, one Allowed is enough', () => {
+    const kinds: Record<string, (root: string, his: string) => string> = {
+      'all of a co-author’s file': (_root, his) => his,
+      'a file with one odd line': (_root, his) => path.join(path.dirname(his), 'notes.jsonl'),
+      // Nothing says that it is of this paper: as before, only cleanups go by it.
+      'an odd copy of the one file of 0.1': (root) => historyFile(root, 'events (2).jsonl'),
+    };
+    for (const [kind, fileOf] of Object.entries(kinds)) {
+      const { root, comment, suggest, files } = paper();
+      const id = suggest('noon', 'dawn');
+      const file = fileOf(root, files.ben);
+      const lines = file === files.ben ? linesOf(file).length : 1;
+      fs.writeFileSync(file, 'not one of ours\n'.repeat(lines));
+      const isOdd = kind.startsWith('an odd');
+      expect([kind, readDecisionRule(root).rule]).toEqual([
+        kind,
+        isOdd ? 'allowed' : 'history-away',
+      ]);
+      expect(describeDamagedLines(readEvents(root).files) === undefined).toBe(isOdd);
+      expect(checkHistory(root, readEvents(root), {}).problems).not.toEqual([]);
+      if (!isOdd) choose(root, 'allowed');
+      expect([kind, readDecisionRule(root).rule]).toEqual([kind, 'allowed']);
+      comment(ann, 'Since');
+      expect(agentAccepts(root, id)).toBe('accepted');
+      if (isOdd) continue;
+      // More that cannot be read is another matter.
+      fs.appendFileSync(file, 'nor this\n');
+      expect(readDecisionRule(root).rule).toBe('history-away');
+    }
+  });
+
+  /** A paper of 0.1, whole, and a second copy of its one file beside it, as a sync makes one. */
+  function copyOf01() {
+    const { root, comment, suggest } = paper();
+    const id = suggest('noon', 'dawn');
+    const now = asMadeBy01(root, 'single');
+    const file = historyFile(root);
+    const copy = historyFile(root, 'events (Ann’s conflicted copy).jsonl');
+    fs.copyFileSync(file, copy);
+    return { root, comment, id: now(id), file, copy };
+  }
+
+  it('v23: a damaged line of a second copy, all of whose entries are in the file itself, is no loss', () => {
+    const { root, id, copy } = copyOf01();
+    const all = bodies(root);
+    const whole = fs.readFileSync(copy);
+    const count = linesOf(copy).length;
+    for (let number = 1; number <= count; number += 1) {
+      for (const how of WAYS) {
+        damageLine(copy, number, how);
+        const log = readEvents(root);
+        expect(bodies(root)).toEqual(all);
+        // Cleanups wait, as for any part that cannot be read.
+        expect(checkHistory(root, log, {}).problems.map(({ why }) => why)).toEqual([
+          'a line of it cannot be read',
+        ]);
+        // What two computers wrote apart is at the end of a copy: there it has to tell what it was.
+        const isKnown = number < count || how === 'cut' || how === 'garbled';
+        const at = `${how} ${number}`;
+        expect([at, describeDamagedLines(log.files) === undefined]).toEqual([at, isKnown]);
+        expect([at, historyProblemIn(log) === undefined]).toEqual([at, isKnown]);
+        expect([at, readDecisionRule(root).rule]).toEqual([
+          at,
+          isKnown ? 'allowed' : 'history-away',
+        ]);
+        fs.writeFileSync(copy, whole);
+      }
+    }
+    damageLine(copy, 3);
+    expect(agentAccepts(root, id)).toBe('accepted');
+  });
+
+  it('v23: the same for a copy of a computer’s file, and for the file itself beside a whole copy', () => {
+    const { root, files } = paper();
+    const all = bodies(root);
+    const copy = files.ben.replace('.jsonl', ' (conflicted copy).jsonl');
+    fs.copyFileSync(files.ben, copy);
+    const whole = fs.readFileSync(copy);
+    for (const file of [copy, files.ben]) {
+      for (let number = 1; number <= linesOf(copy).length; number += 1) {
+        damageLine(file, number);
+        expect(bodies(root)).toEqual(all);
+        expect(describeDamagedLines(readEvents(root).files)).toBeUndefined();
+        expect(readDecisionRule(root).rule).toBe('allowed');
+        fs.writeFileSync(file, whole);
+      }
+    }
+  });
+
+  it('v23: a copy that has entries of its own: they show, and a damaged line among them is told', () => {
+    const { root, file, copy } = copyOf01();
+    const other = tempDir();
+    fs.cpSync(root, other, { recursive: true });
+    fs.rmSync(path.join(other, 'palimtex', 'history', path.basename(copy)));
+    const there = old('single')(other, 600, ben);
+    for (const body of ['Only there 1', 'Only there 2', 'Only there 3']) there.comment(body);
+    old('single')(root, 601, ann).comment('Only here');
+    fs.copyFileSync(historyFile(other), copy);
+    expect(bodies(root)).toEqual(expect.arrayContaining(['Only there 2', 'Only here']));
+    // One that both have first, then one of its own.
+    damageLine(copy, 3);
+    expect(describeDamagedLines(readEvents(root).files)).toBeUndefined();
+    fs.copyFileSync(historyFile(other), copy);
+    const number = lineWith(copy, 'Only there 2');
+    damageLine(copy, number);
+    expect(bodies(root)).toEqual(
+      expect.arrayContaining(['Only there 1', 'Only there 3', 'Only here']),
+    );
+    expect(told(root)).toContain(`Line ${number} of palimtex/history/${path.basename(copy)}`);
+    expect(told(root)).not.toContain(path.basename(file));
+    expect(readDecisionRule(root).rule).toBe('history-away');
+  });
+
+  /** Two suggestions that wait with one staged picture, the second on a damaged line. */
+  function sharedPicture() {
+    const { root, files } = paper();
+    const drawn = path.join(tempDir(), 'plot.png');
+    fs.writeFileSync(drawn, makePng({ width: 4, height: 4 }));
+    const asset = stageAsset(root, drawn, 'figures/plot.png');
+    const suggest = (words: string, by: string) => {
+      const from = TEXT.indexOf(words);
+      const op = makeOp(TEXT, 'main.tex', from, from + words.length, by, 'replace');
+      return proposeRevisions(root, helper, {
+        revisions: [{ explanation: by, sourceOps: [op], assetOps: [asset] }],
+      }).revisions[0]!.revisionId;
+    };
+    const ids = [suggest('noon', 'dawn'), suggest('dusk', 'night')] as const;
+    const third = suggest('ferry', 'boat');
+    const file = fileWith(root, '"explanation":"night"');
+    const number = lineWith(file, '"explanation":"night"');
+    const line = damageLine(file, number);
+    rejectRevision(root, ann, third);
+    const staged = path.join(root, ...asset.stagedRelPath!.split('/'));
+    const back = () => {
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      lines[number - 1] = line;
+      fs.writeFileSync(file, lines.join('\n'));
+    };
+    return { root, ids, staged, back, files };
+  }
+
+  it.each(['rejected', 'accepted'] as const)(
+    'v24: a suggestion is %s whose picture another one on the damaged line needs: the picture stays, and goes once nobody needs it',
+    (how) => {
+      const { root, ids, staged, back } = sharedPicture();
+      if (how === 'accepted') acceptRevisions(root, ann, [ids[0]]);
+      else rejectRevision(root, ann, ids[0]);
+      expect(fs.existsSync(staged)).toBe(true);
+      back();
+      expect(readCurrentState(root).revisions.get(ids[1])!.status).toBe('pending');
+      if (how === 'rejected') {
+        expect(acceptRevisions(root, ann, [ids[1]]).acceptedRevisionIds).toEqual([ids[1]]);
+      } else {
+        rejectRevision(root, ann, ids[1]);
+      }
+      expect(fs.existsSync(path.join(root, 'figures', 'plot.png'))).toBe(true);
+      expect(fs.existsSync(staged)).toBe(false);
+    },
+  );
+
+  it('v24: the line never comes back: with "go by what is here" the next decision lets the picture go', () => {
+    const { root, ids, staged } = sharedPicture();
+    rejectRevision(root, ann, ids[0]);
+    const other = (words: string) => {
+      const from = TEXT.indexOf(words);
+      const op = makeOp(TEXT, 'main.tex', from, from + words.length, 'Ropes', 'replace');
+      return proposeRevisions(root, helper, {
+        revisions: [{ explanation: words, sourceOps: [op] }],
+      }).revisions[0]!.revisionId;
+    };
+    rejectRevision(root, ann, other('Nets'));
+    expect(fs.existsSync(staged)).toBe(true);
+    cleanupPdfArchive(root, ann, { asItIs: true });
+    rejectRevision(root, ann, other('Nets'));
+    expect(fs.existsSync(staged)).toBe(false);
+  });
+
+  it('v26: a byte-order mark at the start of a file is no damage', () => {
+    const { root, files } = paper();
+    const all = bodies(root);
+    fs.writeFileSync(files.ben, `\ufeff${fs.readFileSync(files.ben, 'utf8')}`);
+    expect(bodies(root)).toEqual(all);
+    expect(readEvents(root).files.flatMap(({ damaged = [] }) => damaged)).toEqual([]);
+    expect(new HistoryReader(root).now()).toEqual(readEvents(root));
   });
 
   it('v12: Off holds, whichever line is damaged', () => {

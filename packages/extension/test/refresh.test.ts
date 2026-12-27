@@ -123,7 +123,7 @@ describe('KF-D130 when PalimTeX looks for what co-authors wrote', () => {
 
   it('KF-D154 v19: a line that cannot be read: which one is said once by itself, and when asked', async () => {
     const damaged = (line: number): EventLogRead => {
-      const lines = [{ line, after: line - 1, hash: `of line ${line}` }];
+      const lines = [{ line, after: line - 1, hash: `of line ${line}`, text: 'cut' }];
       return { ...NONE, files: [{ name: 'events.jsonl', entries: [], damaged: lines }] };
     };
     let log = damaged(3);

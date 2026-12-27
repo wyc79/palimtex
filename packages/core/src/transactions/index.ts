@@ -22,7 +22,6 @@ import {
   carryCommentsThrough,
   checkRevisionsAgainstDisk,
   fitRevisionOps,
-  isActiveRevision,
   isAlreadyApplied,
   isChangingRevision,
   isProposedRevision,
@@ -30,6 +29,7 @@ import {
   revisionsToAccept,
 } from '../revisions/index.js';
 import { assertLettersKept } from '../revisions/letters.js';
+import { removeStagedPictures } from '../revisions/staged-pictures.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
 import type { TextStep } from '../anchors/index.js';
@@ -448,28 +448,9 @@ function carryOtherRevisions(
 
 /** Remove the staged copies of pictures now in the paper, but for those another suggestion needs. */
 export function removeStagedCopies(root: string, assetTargets: TxAssetTarget[]): void {
-  const state = readCurrentState(root);
-  const stillNeededStaged = new Set<string>();
-  for (const rev of state.revisions.values()) {
-    if (isActiveRevision(rev)) {
-      for (const aop of rev.assetOps) {
-        if (aop.stagedRelPath) {
-          stillNeededStaged.add(toPosix(aop.stagedRelPath));
-        }
-      }
-    }
-  }
-
-  for (const target of assetTargets) {
-    if (!stillNeededStaged.has(toPosix(target.stagedRelPath))) {
-      try {
-        const absStaged = resolveInsideStagingAssets(root, target.stagedRelPath);
-        fs.rmSync(absStaged, { force: true });
-      } catch {
-        // Ignore cleanup failures for already-removed staged files.
-      }
-    }
-  }
+  const log = readEvents(root);
+  const pictures = assetTargets.map(({ stagedRelPath }) => stagedRelPath);
+  removeStagedPictures(root, pictures, log, readCurrentState(root, log));
 }
 
 /** One accept, or the undoing of one, in a paper at a time: neither works on the other's files. */

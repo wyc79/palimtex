@@ -12,7 +12,6 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
-import { hasDamagedLines } from '../events/damaged-lines.js';
 import { assertNameIsFree } from '../events/naming.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
@@ -34,6 +33,7 @@ import {
   listDailyTextVersions,
   rememberDays,
 } from './daily.js';
+import { hasOpenHole } from './held.js';
 import {
   type ProjectFileReader,
   captureSourceSnapshot,
@@ -942,7 +942,7 @@ export function takeAutomaticCheckpoint(
       ...liveCheckpoints(state).filter((item) => item.kind === 'automatic' && !item.mergedFrom),
     ].sort(newestFirst);
     // One can have been kept by the person on a line of the history that cannot be read.
-    const going = hasDamagedLines(readEvents(absRoot).files)
+    const going = hasOpenHole(absRoot, readEvents(absRoot).files)
       ? []
       : automatic.slice(Math.max(1, settings.automaticKept));
     pruned = going.map((item) => item.checkpointId);
