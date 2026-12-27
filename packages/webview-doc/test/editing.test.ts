@@ -15,6 +15,7 @@ import {
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  wordsAsLatex,
 } from '@palimtex/webview-doc';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
@@ -484,6 +485,19 @@ describe('KF-D137 v17: a percent sign typed or pasted among words is the sign', 
     controller.typeText(` ${pasted}`);
     expect(controller.getSource()).toBe(PAPER.replace('Cups', `Cups ${written}`));
     expect(percentInWords(pasted)).toBe(written);
+  });
+
+  it.each([
+    ['costs $5, up 5%', 'costs \\$5, up 5\\%'],
+    ['so $x$ at $5', 'so $x$ at \\$5'],
+    ['so $x$ is long, at \\$5', 'so $x$ is long, at \\$5'],
+  ])('KF-D172: “%s” in a field of words is “%s”', (typed, written) => {
+    expect(wordsAsLatex(typed)).toBe(written);
+  });
+
+  it('KF-D172: a dollar sign of the words it began as is left alone', () => {
+    expect(wordsAsLatex('for $5 each', 'for $5')).toBe('for $5 each');
+    expect(wordsAsLatex('$x$ at $5', '$x$')).toBe('$x$ at \\$5');
   });
 
   it('a note already in the file stays one', () => {

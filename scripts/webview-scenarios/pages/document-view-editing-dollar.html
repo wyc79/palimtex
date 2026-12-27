@@ -180,6 +180,67 @@
         },
       );
 
+      /** What is typed in the field of a command picked in the menu, and then inserted. */
+      const inField = async (command, words) => {
+        await type(`\\${command}`, 20);
+        await pressKey('Enter');
+        await wait(60);
+        const picker = document.querySelector('.palimtex-picker');
+        picker.querySelector('input').focus();
+        await type(words);
+        picker.querySelector('.primary').click();
+      };
+
+      both(
+        'KF-D172: “It costs $5.” in a footnote’s field and a new figure’s caption is a dollar sign, and a formula stays one',
+        async () => {
+          for (const [words, written] of [
+            ['It costs $5, up 5%.', 'It costs \\$5, up 5\\%.'],
+            ['So $x$ at $5.', 'So $x$ at \\$5.'],
+            ['So $x$ is long.', 'So $x$ is long.'],
+            ['At \\$5.', 'At \\$5.'],
+          ]) {
+            await open();
+            await select('noon.', { after: true });
+            await inField('footnote', words);
+            await isFile(
+              START.replace('noon.', () => `noon.\\footnote{${written}}`),
+              words,
+            );
+            await press('z');
+            await isFile(START, '⌘Z');
+            button(document.body, '+ Figure').click();
+            const dialog = document.querySelector('.palimtex-figure-dialog');
+            const field = (label) =>
+              [...dialog.querySelectorAll('input')].find((one) => one.placeholder.includes(label));
+            field('path').value = 'kettle.png';
+            field('aption').value = '';
+            field('aption').focus();
+            await type(words);
+            button(dialog, 'Insert Figure').click();
+            const { caption } = posted('figure.insertExisting').at(-1);
+            check(caption === written, `the figure’s caption: ${visible(caption)}`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D172 v1: a new heading’s field, and a footnote made of words selected',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          await enter();
+          await inField('section', 'For $5');
+          await isFile(START.replace('noon.', 'noon.\n\n\\section{For \\$5}'), 'a heading');
+          // The paper's own is left as it is.
+          const paper = START.replace('at noon', 'for $5');
+          await open(paper);
+          await select('for $5');
+          await inField('footnote', '');
+          await isFile(paper.replace('for $5', '\\footnote{for $5}'), 'the words selected');
+        },
+      );
+
       finish();
     </script>
   </body>

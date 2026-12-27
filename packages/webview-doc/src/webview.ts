@@ -88,12 +88,12 @@ import {
   editAfterCard,
   isCardChosen,
   isEndChosen,
-  percentInWords,
   percentSigns,
   roomForWord,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  wordsAsLatex,
 } from './editing.js';
 import { copiedText, createClipboardPlugin, hasSuggestion } from './copied-text.js';
 import { makeUpdateFigureOp } from './figures.js';
@@ -2188,22 +2188,18 @@ export function mountDocumentWebview(container: HTMLElement): void {
       label: 'Label key (e.g. sec:intro, eq:loss)...',
       section: 'Heading title...',
     };
+    const chosen = anchor.hasSelection ? anchor.quote : '';
     parameterPicker.open(
       {
         kind: 'text',
         command: cmd.cmdKey,
         title: `Insert ${cmd.latexName}`,
         placeholder: placeholderMap[cmd.paramKind ?? 'footnote'] ?? 'Parameter value...',
-        initialValue:
-          typeof preservedParams?.value === 'string'
-            ? preservedParams.value
-            : anchor.quote && anchor.hasSelection
-              ? anchor.quote
-              : '',
+        initialValue: typeof preservedParams?.value === 'string' ? preservedParams.value : chosen,
         canGoBack: true,
         // A footnote's or a heading's words; a label is no words.
         formatLatex: (val) =>
-          `${cmd.latexName}{${cmd.paramKind === 'label' ? val.trim() : percentInWords(val.trim())}}`,
+          `${cmd.latexName}{${cmd.paramKind === 'label' ? val.trim() : wordsAsLatex(val.trim(), chosen)}}`,
         onConfirm: ({ latex }) => commitParamOutput(latex, `Insert ${cmd.latexName}`),
         onBack: (draft) => handleGoBack(draft),
         onCancel: cancelCommandComposition,
@@ -3992,7 +3988,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       relPath: currentRelPath,
       insertOffset: range ? range.to : currentSource.length,
       existingRelPath: imagePath,
-      caption: percentInWords(figCaptionInput.value.trim()) || 'Figure caption',
+      caption: wordsAsLatex(figCaptionInput.value.trim()) || 'Figure caption',
       ...(figLabelInput.value.trim() ? { label: figLabelInput.value.trim() } : {}),
       width: figWidthInput.value.trim() || '\\linewidth',
       placement: figPlaceInput.value.trim() || 't',

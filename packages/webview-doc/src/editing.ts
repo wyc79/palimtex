@@ -29,7 +29,7 @@ import {
   type Transaction,
 } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
-import { type SourceOp, applyOps, loneDollar } from '@palimtex/core/browser';
+import { type SourceOp, applyOps, loneDollar, withDollarSigns } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
   captionBlockId,
@@ -531,6 +531,13 @@ const isEscaped = (text: string, at: number): boolean =>
 /** Words as LaTeX has them, for a field they are typed in: a `%` is the sign, `\%`. */
 export const percentInWords = (words: string): string =>
   words.replace(/%/g, (sign, at: number) => (isEscaped(words, at) ? sign : `\\${sign}`));
+
+/**
+ * What is typed in a field of words, a footnote's or a new caption's, as LaTeX has it: a `%` is the
+ * sign, and so is a `$` with no other in its paragraph (KF D172). `was`: the LaTeX it began as.
+ */
+export const wordsAsLatex = (words: string, was = ''): string =>
+  withDollarSigns(percentInWords(words), was);
 
 /**
  * The percent signs put in at `ranges` as the sign a reader sees, `\%` in the file. LaTeX's own

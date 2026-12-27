@@ -166,6 +166,21 @@
         },
       );
 
+      scenario('KF-D172 v2: “$5” in a footnote’s field, in Suggesting', async () => {
+        await load('It sang.\n\nTwo cups.\n');
+        await caretIn('sang.', 'sang.'.length);
+        for (const key of ['\\', ...'footnote', 'Enter']) {
+          await pressKey(key);
+          await wait(40);
+        }
+        const picker = document.querySelector('.palimtex-picker');
+        picker.querySelector('input').focus();
+        await type('For $5.');
+        picker.querySelector('.primary').click();
+        const [{ sourceOps }] = posted('suggest.propose').at(-1).revisions;
+        check(sourceOps[0].replacement === '\\footnote{For \\$5.}', visible(sourceOps));
+      });
+
       finish();
     </script>
   </body>
