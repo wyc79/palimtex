@@ -865,7 +865,7 @@ describe('KF-D163 Accept all accepts nothing when one suggestion of a group is o
     expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
     expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
     expect(vscodeState.warningDetails[0]).toContain(
-      '2 suggestions change the same words and are skipped: choose between them on their cards.',
+      `2 suggestions change the same words and are skipped: ${asShown(dir, ids[0]!)} and ${asShown(dir, other!)}. Choose between them on their cards.`,
     );
     expect(statuses(dir, [...ids, other!])).toEqual(['pending', 'accepted', 'pending']);
   });

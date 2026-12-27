@@ -5,6 +5,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   OpError,
+  type SourceOp,
   applyOps,
   buildDiffSourceOps,
   invertOp,
@@ -20,6 +21,7 @@ import {
 } from '@palimtex/core';
 import { applyPatch } from 'diff';
 import { changedMiddle, linePatch } from '../src/source/line-diff.js';
+import { opFits, replacementRangesOverlap, transformThrough } from '../src/source/ops.js';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 
@@ -583,6 +585,87 @@ describe('suggestions checked against the text around them (KF-D1)', () => {
     const moved = transformOp(later, [accepted], after)!;
     expect(after.slice(moved.from, moved.to)).toBe('zeta');
     expect(validateOp(after, moved)).toEqual({ ok: true, stale: false });
+  });
+
+  it('transformThrough gives what transformOp gives step by step, and that what it always gave', () => {
+    /** As it was written before the hash was taken once: a hash of the text at every step. */
+    const stepByStep = (
+      op: SourceOp,
+      steps: ReadonlyArray<{ ops: SourceOp[]; textAfter: string }>,
+    ): SourceOp | undefined => {
+      let at: SourceOp | undefined = op;
+      for (const { ops, textAfter } of steps) {
+        if (!at) return undefined;
+        const was: SourceOp = at;
+        const others = ops.filter((one) => one.relPath === was.relPath);
+        if (others.some((o) => replacementRangesOverlap(o.from, o.to, was.from, was.to))) {
+          return undefined;
+        }
+        const delta = others
+          .filter((one) => one.to <= was.from)
+          .reduce((sum, one) => sum + one.replacement.length - (one.to - one.from), 0);
+        const [from, to] = [was.from + delta, was.to + delta];
+        if (textAfter.slice(from, to) !== was.expectedOriginal) return undefined;
+        at = {
+          ...makeOp(textAfter, was.relPath, from, to, was.replacement, was.kind),
+          opId: was.opId,
+        };
+      }
+      return at;
+    };
+    const word = fc.constantFrom('a', 'bb ', 'é', '\n', 'the same ', '');
+    const place = fc.record({ at: fc.nat(), length: fc.nat({ max: 6 }), words: word });
+    fc.assert(
+      fc.property(
+        fc.array(word, { minLength: 1, maxLength: 40 }).map((words) => `x${words.join('')}`),
+        place,
+        fc.array(fc.tuple(fc.array(place, { minLength: 1, maxLength: 3 }), fc.boolean()), {
+          maxLength: 8,
+        }),
+        (text, given, changes) => {
+          const opOn = (base: string, { at, length, words }: typeof given, relPath = 'a.tex') => {
+            const from = at % (base.length + 1);
+            return makeOp(
+              base,
+              relPath,
+              from,
+              Math.min(base.length, from + length),
+              words,
+              'replace',
+            );
+          };
+          const op = opOn(text, given);
+          let current = text;
+          const steps: Array<{ ops: SourceOp[]; textAfter: string }> = [];
+          for (const [places, isHere] of changes) {
+            const ops = places.map((one) => opOn(current, one));
+            try {
+              const textAfter = applyOps(current, ops);
+              // An edit of another file in the same step moves nothing here.
+              steps.push({
+                ops: isHere ? ops : [...ops, opOn(current, places[0]!, 'b.tex')],
+                textAfter,
+              });
+              current = textAfter;
+            } catch {
+              // Two over each other: no step.
+            }
+          }
+          const expected = stepByStep(op, steps);
+          expect(transformThrough(op, steps)).toEqual(expected);
+          let one: SourceOp | undefined = op;
+          for (const step of steps) one = one && transformOp(one, step.ops, step.textAfter);
+          expect(one).toEqual(expected);
+          expect(transformThrough(op, steps, { isHashed: false })).toEqual(
+            expected && { ...expected, baseSha256: op.baseSha256 },
+          );
+          for (const { textAfter } of steps) {
+            expect(opFits(textAfter, op)).toBe(validateOp(textAfter, op).ok);
+          }
+        },
+      ),
+      { numRuns: 1000 },
+    );
   });
 
   it('transformOp keeps a suggestion a few words away valid, and refuses one on the same words', () => {
