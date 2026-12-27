@@ -77,6 +77,22 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
     ...(id === 'darwin'
       ? { signInStoreHint: 'If macOS asks about the Keychain, choose Always Allow.' }
       : {}),
+    microphone:
+      id === 'darwin'
+        ? {
+            async mayUse(system) {
+              const status = system.getMediaAccessStatus('microphone');
+              return status === 'not-determined'
+                ? system.askForMediaAccess('microphone')
+                : status === 'granted';
+            },
+            allowIn: 'System Settings > Privacy & Security > Microphone',
+            settingsUrl:
+              'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+          }
+        : { mayUse: () => Promise.resolve(true), allowIn: 'your system’s settings' },
+    // macOS has it; a Linux system may.
+    wordList: '/usr/share/dict/words',
     async resolveShellEnv(base) {
       // Started from a terminal (`npm run start:app`): its environment is already the shell's.
       if (base.TERM && base.PATH?.includes('/usr/local/bin')) return base;

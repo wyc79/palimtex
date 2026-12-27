@@ -1041,6 +1041,82 @@
         },
       );
 
+      // 0.2 plan, "Speech recognition on this computer": the desktop app's Dictation section.
+      const dictation = () => document.getElementById('ptx-dictation');
+      const modelRow = (id) => dictation().querySelector(`[data-speech-model="${id}"]`);
+      const does = (id) =>
+        [...modelRow(id).querySelectorAll('button')].map((b) => b.textContent).join('|');
+
+      scenario(
+        'Dictation v1: marked experimental, the system’s until chosen, a row for each model',
+        async () => {
+          clearPosted();
+          show(baseState());
+          check(!dictation(), 'a Dictation section in VS Code');
+          show({ ...baseState(), dictation: settingsDictation });
+          check(
+            dictation().querySelector('h2').textContent === 'DictationExperimental',
+            dictation().querySelector('h2').textContent,
+          );
+          check(/may get words wrong, and it may change/.test(dictation().textContent), 'why');
+          const [system, own] = dictation().querySelectorAll('[name="ptx-dictation"]');
+          check(system.checked && !own.checked, 'the system’s is chosen');
+          own.click();
+          check(posted('settings.dictation').at(-1)?.change.use === 'own', 'not chosen');
+
+          check(does('small') === 'Delete', does('small'));
+          check(does('middle') === 'Cancel', does('middle'));
+          check(does('large') === 'Download', does('large'));
+          const says = (id) => modelRow(id).querySelector('.ptx-stats').textContent;
+          check(says('small') === 'Downloaded, takes 253 MB on the disk', says('small'));
+          check(says('middle') === 'Downloading: 19 % (101 MB of 528 MB)', says('middle'));
+          check(says('large') === 'Not downloaded, 851 MB', says('large'));
+          for (const id of ['small', 'middle', 'large'])
+            modelRow(id).querySelector('button').click();
+          const asked = posted('settings.speechModel').map((m) => `${m.do} ${m.id}`);
+          check(asked.join() === 'delete small,cancel middle,download large', asked.join());
+          button(dictation(), 'Show in Finder').click();
+          check(posted('settings.speechFolder').length === 1, 'the folder is not shown');
+          check(/speech-models, 354 MB together/.test(dictation().textContent), 'where and room');
+        },
+      );
+
+      scenario(
+        'Dictation v2: another model, the language and one’s own words, kept while a download goes on',
+        async () => {
+          clearPosted();
+          show({ ...baseState(), dictation: settingsDictation });
+          const choice = (id) => modelRow(id).querySelector('input[type="radio"]');
+          choice('large').click();
+          check(posted('settings.speechModel').at(-1)?.do === 'choose', 'not asked for');
+          check(choice('small').checked, 'chosen before it was downloaded');
+          const language = dictation().querySelector('select');
+          check(language.options[0].textContent === 'Automatic', 'Automatic is first');
+          change(language, 'zh');
+          check(posted('settings.dictation').at(-1).change.language === 'zh', 'language');
+          const right = [...dictation().querySelectorAll('input[type="checkbox"]')];
+          check(right.length === 1 && right[0].checked, 'the paper’s words are not put right');
+
+          const own = () => document.getElementById('ptx-own-words');
+          check(own().value === 'Quillon', own().value);
+          own().focus();
+          own().value = 'Quillon\nTidefold';
+          const more = structuredClone(settingsDictation);
+          more.models[1] = { ...more.models[1], percent: 60, onDisk: '316 MB' };
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: { type: 'settings.dictation', dictation: more },
+            }),
+          );
+          check(/60 %/.test(modelRow('middle').textContent), 'how far it is does not show');
+          check(document.activeElement === own(), 'the cursor left the words');
+          check(own().value === 'Quillon\nTidefold', 'what was typed is gone');
+          own().dispatchEvent(new Event('change'));
+          const { words } = posted('settings.dictation').at(-1).change;
+          check(words.join() === 'Quillon,Tidefold', words.join());
+        },
+      );
+
       await finish();
     </script>
   </body>

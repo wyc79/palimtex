@@ -171,7 +171,8 @@ export class PaperReader {
   }
 }
 
-async function stateOf(projectRoot: string): Promise<ProjectedState> {
+/** The project's comments and suggestions; none while its history cannot be read. */
+export async function stateOf(projectRoot: string): Promise<ProjectedState> {
   try {
     return readCurrentState(projectRoot, await historyReader(projectRoot).later());
   } catch {

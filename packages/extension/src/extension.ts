@@ -1127,7 +1127,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             await this.requestUpdate(projectRoot);
             break;
           case 'comment.dictate':
-            await startDictation();
+            await startDictation({ file: document.uri.fsPath, offset: msg.at });
             break;
           case 'sidebar.revealCard':
             await this.revealInSidebar(projectRoot, {
@@ -2151,6 +2151,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openHistoryPage(targetRoot);
     }),
+    // Dictate beside a box that is no page's of the extension: the Agent tab's (the app's).
+    vscode.commands.registerCommand('palimtex.dictate', () => startDictation()),
     // The desktop app's To-dos tab: registered, not contributed, as History is.
     vscode.commands.registerCommand('palimtex.openTodos', async () => {
       const targetRoot = resolveActiveProjectRoot();

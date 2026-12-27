@@ -254,6 +254,12 @@ body button:disabled {
   opacity: 0.5;
 }
 
+/* Dictate, as long as it listens. */
+body button[data-action='dictate'][data-dictation='listening'][aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 /* A control drawn as a line icon; its words stay for the tooltip and screen readers. */
 body
   :is(.palimtex-toolbar, .ptx-pdf-toolbar)

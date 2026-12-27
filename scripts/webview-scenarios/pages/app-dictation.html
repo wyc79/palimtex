@@ -1,0 +1,242 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module" src="app-find-kit.js"></script>
+    <script type="module">
+      // Dictation of PalimTeX's own (0.2, experimental) in the desktop app's real window, into the
+      // boxes of its real views. The microphone is a tone the page makes itself: nothing is
+      // recorded, and nobody is asked for one. What the model writes is made up.
+      const DOC = 'palimtex.documentView';
+      const REVIEW = 'palimtex.reviewSidebar';
+      const TODOS = 'palimtex.todos';
+      const TONE = 440;
+
+      /** A microphone somebody hums into: on as long as one of its tracks runs. */
+      const mic = { opened: 0, refuses: undefined, tracks: [] };
+      mic.isOn = () => mic.tracks.some((track) => track.readyState === 'live');
+      navigator.mediaDevices.getUserMedia = async ({ audio, video }) => {
+        check(audio && !video, 'asked for more than the microphone');
+        if (mic.refuses) throw new DOMException('no', mic.refuses);
+        mic.opened += 1;
+        const context = new AudioContext({ sampleRate: 48_000 });
+        const tone = context.createOscillator();
+        tone.frequency.value = TONE;
+        const { stream } = tone.connect(context.createMediaStreamDestination());
+        tone.start();
+        mic.tracks = stream.getTracks();
+        return stream;
+      };
+
+      const said = { text: 'the quillin loss', sounds: [], hold: undefined };
+      const invented = await stationPaper();
+      await appWindow({
+        ...invented,
+        dictation: {
+          write: async (sound) => {
+            said.sounds.push(sound);
+            await said.hold;
+            return { text: said.text };
+          },
+          putRight: (text) => text.replace('quillin', 'Quillon'),
+        },
+      });
+      const doc = await viewPage(DOC, '.ProseMirror p');
+      const review = await viewPage(REVIEW, '.ptx-sb-card');
+      await settled();
+
+      const toasts = () => [...document.querySelectorAll('.toast')].map((t) => t.textContent);
+      const dictateIn = (page) =>
+        [...page.document.querySelectorAll('[data-action="dictate"]')].find((button) =>
+          button.checkVisibility(),
+        );
+      const isListening = (button) =>
+        button.textContent === 'Listening… Stop' && button.getAttribute('aria-pressed') === 'true';
+      const posted = (type) =>
+        window.__asked.filter(([what, name]) => what === 'posted' && name === type).length;
+      const cardOf = (id) => review.document.querySelector(`[data-comment-id="${id}"]`);
+      const replyTo = async (id) => {
+        await clickOn(cardOf(id));
+        if (!cardOf(id).querySelector('textarea')) {
+          const buttons = [...cardOf(id).querySelectorAll('button')];
+          await clickOn(buttons.find((button) => /reply/i.test(button.textContent)));
+        }
+        await until(() => cardOf(id).querySelector('textarea'), 'no box to reply in');
+        return () => cardOf(id).querySelector('textarea');
+      };
+
+      scenario(
+        'dictation v1: a reply: listens from press to press, types at the cursor, ⌘Z takes it back',
+        async () => {
+          const box = await replyTo('C001');
+          await clickOn(box());
+          await typeWords('See and more');
+          box().setSelectionRange(3, 3);
+          const button = dictateIn(review);
+          check(button.textContent === 'Dictate', button.textContent);
+          await clickOn(button);
+          await until(() => isListening(dictateIn(review)), 'it does not say that it listens');
+          check(mic.isOn(), 'the microphone is off');
+          check(/Escape/.test(dictateIn(review).title), dictateIn(review).title);
+          await wait(1200);
+          await clickOn(dictateIn(review));
+          await until(() => box().value !== 'See and more', 'nothing typed');
+          check(box().value === 'See the Quillon loss and more', box().value);
+          check(!mic.isOn(), 'the microphone is still on');
+          check(dictateIn(review).textContent === 'Dictate', dictateIn(review).textContent);
+          check(review.document.activeElement === box(), 'the box lost the cursor');
+          check(posted('comment.reply') === 0, 'it was sent');
+          await press('z', { mod: true });
+          check(box().value === 'See and more', `after ⌘Z: ${box().value}`);
+          await press('z', { mod: true, shift: true });
+          check(box().value === 'See the Quillon loss and more', `after ⇧⌘Z: ${box().value}`);
+        },
+      );
+
+      scenario('dictation v2: the model gets the sound at 16 kHz, one channel', async () => {
+        const [sound] = said.sounds;
+        check(sound instanceof Float32Array, 'no sound');
+        const seconds = sound.length / 16_000;
+        check(seconds > 0.9 && seconds < 6, `${seconds} s of sound`);
+        const middle = sound.subarray(sound.length / 4, (sound.length * 3) / 4);
+        let ups = 0;
+        for (let i = 1; i < middle.length; i += 1)
+          if (middle[i - 1] < 0 && middle[i] >= 0) ups += 1;
+        const tone = ups / (middle.length / 16_000);
+        check(Math.abs(tone - TONE) < 15, `a tone of ${TONE} came as ${tone}`);
+      });
+
+      scenario('dictation v3: Escape stops it and leaves the box open', async () => {
+        const box = await replyTo('C001');
+        const before = box().value;
+        await clickOn(box());
+        await clickOn(dictateIn(review));
+        await until(() => isListening(dictateIn(review)), 'it does not listen');
+        await press('Escape');
+        await until(() => !mic.isOn(), 'Escape leaves the microphone on');
+        await until(() => box()?.value !== before, 'nothing typed');
+        check(box().value.split('the Quillon loss').length === 3, box().value);
+        check(!/Keep as draft/.test(cardOf('C001').innerText), 'Escape asked about the box too');
+      });
+
+      scenario('dictation v4: the list drawn again while it listens: the same box', async () => {
+        const box = await replyTo('C002');
+        await clickOn(box());
+        await clickOn(dictateIn(review));
+        await until(() => isListening(dictateIn(review)), 'it does not listen');
+        const old = box();
+        const { snapshot } = invented.views[REVIEW].load[0];
+        const id = viewId(REVIEW);
+        const next = structuredClone(snapshot);
+        next.openComments[0].body = 'Which station is the slowest now?';
+        hostTells('webview.post', { id, message: { type: 'sidebar.snapshot', snapshot: next } });
+        await until(() => box() && box() !== old, 'the list was not drawn again');
+        await until(() => isListening(dictateIn(review)), 'the new button does not say so');
+        check(mic.isOn(), 'it stopped listening');
+        await clickOn(dictateIn(review));
+        await until(() => box().value === 'the Quillon loss', 'not typed in the new box');
+      });
+
+      scenario('dictation v5: a comment in Document View; the box closed meanwhile', async () => {
+        const words = doc.document.querySelector('.ProseMirror p');
+        const range = doc.document.createRange();
+        const text = [...words.childNodes].find((node) => node.nodeType === 3 && node.length > 8);
+        range.setStart(text, 0);
+        range.setEnd(text, 4);
+        const from = placeOf(range);
+        const line = from.y + from.height / 2;
+        await dragOver(from.x + 1, line, from.x + from.width - 1, line);
+        const popover = doc.document.querySelector('.palimtex-popover');
+        await until(() => popover.style.display !== 'none', 'no comment box');
+        const box = popover.querySelector('textarea');
+        const button = dictateIn(doc);
+        check(button.textContent === 'Dictate', button.textContent);
+        await clickOn(button);
+        await until(() => isListening(button), 'it does not listen');
+        await clickOn(button);
+        await until(() => box.value === 'the Quillon loss', `in the box: ${box.value}`);
+        const sent = window.__asked.filter(([, name]) => name === 'comment.dictate').at(-1);
+        check(Number.isInteger(sent[2].at), 'the host does not know where in the paper');
+
+        // Closed while it listens: the microphone goes off, and what was said can be copied.
+        box.value = '';
+        await clickOn(button);
+        await until(() => isListening(button), 'it does not listen again');
+        popover.style.display = 'none';
+        await until(() => !mic.isOn(), 'it goes on listening for a closed box');
+        await until(() => toasts().some((t) => t.includes('is closed')), 'nothing said about it');
+        const toast = toasts().find((t) => t.includes('is closed'));
+        check(toast.includes('the Quillon loss') && toast.includes('Copy What You Said'), toast);
+        check(box.value === '', `typed into the closed box: ${box.value}`);
+      });
+
+      scenario('dictation v6: the agent’s message box, stopped when its tab goes', async () => {
+        await window.__palimtexWorkbench.run('palimtex.app.showAgent');
+        const box = document.querySelector('.agent-input');
+        await until(() => box.checkVisibility(), 'no message box');
+        await clickOn(box);
+        await typeWords('Look at');
+        const button = document.querySelector('.agent-composer [data-action="dictate"]');
+        await clickOn(button);
+        await until(() => isListening(button), 'it does not listen');
+        await press('Escape');
+        await until(() => box.value === 'Look at the Quillon loss', `in the box: ${box.value}`);
+        check(document.activeElement === box, 'the cursor is not in the box');
+        const asked = window.__asked.filter(
+          ([what, given]) => what === 'agent.call' && given.call === 'send',
+        );
+        check(asked.length === 0, 'it was sent to the agent');
+        await press('z', { mod: true });
+        check(box.value === 'Look at', `after ⌘Z: ${box.value}`);
+        // Gone from sight, nobody could stop it.
+        await clickOn(button);
+        await until(() => isListening(button), 'it does not listen again');
+        await window.__palimtexWorkbench.run('palimtex.app.showView', REVIEW);
+        await until(() => !mic.isOn(), 'it goes on listening out of sight');
+        await until(() => box.value === 'Look at the Quillon loss', 'what was said is lost');
+      });
+
+      scenario('dictation v7: a to-do typed on the To-dos page', async () => {
+        await window.__palimtexWorkbench.run('palimtex.openTodos');
+        const todos = await viewPage(TODOS, '.ptx-todo-new input');
+        const field = todos.document.querySelector('.ptx-todo-new input');
+        await clickOn(field);
+        await clickOn(dictateIn(todos));
+        await until(() => isListening(dictateIn(todos)), 'it does not listen');
+        await clickOn(dictateIn(todos));
+        await until(() => field.value === 'the Quillon loss', `in the field: ${field.value}`);
+        check(posted('todo.add') === 0, 'it was added');
+        const add = [...todos.document.querySelectorAll('.ptx-todo-add button')];
+        check(!add.find((b) => b.textContent === 'Add').disabled, 'Add does not know of it');
+      });
+
+      scenario('dictation v8: refused in words, and the button is itself again', async () => {
+        await window.__palimtexWorkbench.run('palimtex.app.showView', REVIEW);
+        const box = await replyTo('C001');
+        await clickOn(box());
+        const opened = mic.opened;
+        for (const [name, words] of [
+          ['NotFoundError', /No microphone was found/],
+          ['NotAllowedError', /may not use the microphone/],
+          ['NotReadableError', /Another program may be using it/],
+        ]) {
+          mic.refuses = name;
+          await clickOn(dictateIn(review));
+          await until(() => toasts().some((t) => words.test(t)), `${name}: ${toasts()}`);
+          check(dictateIn(review).textContent === 'Dictate', dictateIn(review).textContent);
+        }
+        check(mic.opened === opened, 'listened all the same');
+        mic.refuses = undefined;
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

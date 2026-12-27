@@ -79,6 +79,7 @@ import {
   roundName,
   threadFilterChoices,
 } from './threads-page.js';
+import { dictateButton } from './dictate-button.js';
 import { NO_TODOS, createTodoField } from './todos-page.js';
 
 interface VsCodeApiLike {
@@ -362,17 +363,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   top.className = 'ptx-sb-top';
   /** The To-dos page has the field a to-do is typed in there instead. */
   const todoField = todosPage
-    ? createTodoField(pictureDesk, (text, pictures, button) =>
-        requestOnce(
-          'todo.add',
-          (requestId) => ({
-            type: 'todo.add',
-            body: text,
-            ...(pictures.length > 0 ? { pictures } : {}),
-            requestId,
-          }),
-          button,
-        ),
+    ? createTodoField(
+        pictureDesk,
+        (text, pictures, button) =>
+          requestOnce(
+            'todo.add',
+            (requestId) => ({
+              type: 'todo.add',
+              body: text,
+              ...(pictures.length > 0 ? { pictures } : {}),
+              requestId,
+            }),
+            button,
+          ),
+        () => post({ type: 'dictate' }),
       )
     : undefined;
   if (calm) {
@@ -850,13 +854,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     submitBtn.className = 'primary';
     submitBtn.textContent = labels.submit;
     submitBtn.addEventListener('click', send);
-    const dictateBtn = document.createElement('button');
-    dictateBtn.textContent = calm ? 'Dictate' : '🎙 Dictate';
-    dictateBtn.title = 'Start OS dictation';
-    dictateBtn.addEventListener('click', () => {
-      textarea.focus();
-      post({ type: 'dictate' });
-    });
+    const { commentId } = editor;
+    const dictateBtn = dictateButton(
+      textarea,
+      () => post({ type: 'dictate', ...(commentId ? { commentId } : {}) }),
+      calm,
+    );
     const cancelBtn = document.createElement('button');
     cancelBtn.textContent = 'Cancel';
     cancelBtn.addEventListener('click', () => cancel());
@@ -2673,6 +2676,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             if (sendPanel) sendPanel.pictures = pictures;
           },
         }),
+      // The desktop app's: VS Code has the system's own key for it.
+      ...(calm ? { dictate: () => post({ type: 'dictate' }) } : {}),
       send: (items, checks, button) => {
         sendFailed = false;
         const note = panel.note.trim();

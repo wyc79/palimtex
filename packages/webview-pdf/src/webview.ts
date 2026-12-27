@@ -639,6 +639,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   if (calm) {
     popTextarea.placeholder = 'Comment, or ask the agent';
     popDictateBtn.textContent = 'Dictate';
+    popDictateBtn.title = 'Say what you would write here';
     popReplaceBtn.textContent = 'Suggest change';
   }
 

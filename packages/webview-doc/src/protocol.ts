@@ -266,7 +266,8 @@ export type WebviewToHostMessage =
       pictures?: readonly CommentPicture[];
     }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
-  | { type: 'comment.dictate' }
+  /** Dictation into the comment box; `at`: where in the source the words it is on begin. */
+  | { type: 'comment.dictate'; at?: number }
   /**
    * A highlight or suggestion clicked in the text: show its card in the review sidebar, the one
    * list of comments and suggestions (opening its Edit box for a suggestion with `edit`).

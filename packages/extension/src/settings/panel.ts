@@ -63,6 +63,7 @@ import {
   rootsFromChoices,
 } from '../root-documents.js';
 import { agentDecisions, whyNotRead } from './agent-decisions.js';
+import { DictationSection, isDictationMessage } from './dictation.js';
 import { palimtexOutputChannel } from '../render-progress.js';
 import { asShown } from '../shown.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
@@ -383,6 +384,10 @@ export function openSettingsPanel(
   const references = new ReferencesSection(projectRoot, () => {
     if (!closed) void send({ type: 'settings.references', references: references.state() });
   });
+  const dictation = new DictationSection(() => {
+    const now = dictation.state();
+    if (!closed && now) void send({ type: 'settings.dictation', dictation: now });
+  });
   /** Asked for before the page had anything to show. */
   let goTo = section;
   goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
@@ -433,6 +438,7 @@ export function openSettingsPanel(
         ...(tex ? { tex } : {}),
         ...(sideTabs ? { sideTabs } : {}),
         ...(saving ? { saving } : {}),
+        ...(dictation.state() ? { dictation: dictation.state() } : {}),
         references: references.state(),
         ...(error ? { error } : {}),
         ...(notice ? { notice } : {}),
@@ -723,6 +729,7 @@ export function openSettingsPanel(
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
     if (isReferenceMessage(msg)) return references.handle(msg);
+    if (isDictationMessage(msg)) return dictation.handle(msg);
     // What an earlier action said goes with the next one.
     const said = error !== undefined || notice !== undefined;
     error = undefined;
@@ -774,6 +781,7 @@ export function openSettingsPanel(
   });
   void showSideTabs();
   void showSaving();
+  void dictation.start().then(() => dictation.state() && show());
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();
@@ -781,6 +789,7 @@ export function openSettingsPanel(
   panel.onDidDispose(() => {
     closed = true;
     references.close();
+    dictation.close();
     counting?.abort();
     openPanels.delete(projectRoot);
     goTos.delete(projectRoot);

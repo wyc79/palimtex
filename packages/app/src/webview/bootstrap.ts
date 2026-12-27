@@ -4,15 +4,17 @@
  * setState) over postMessage with the workbench, and forwards what VS Code's own webview
  * frame would handle: shortcuts, right-clicks, focus. Host messages reach the page as ordinary
  * `message` events; the workbench's control messages never do. Find (Cmd+F on a webview)
- * searches this page only (./find-in-view.ts).
+ * searches this page only (./find-in-view.ts); what is said is typed into it by
+ * ./dictation-in-view.ts.
  */
 
 import { takeEditKey } from '../shared/edit-keys.js';
+import { dictationInView, type DictationRequest } from './dictation-in-view.js';
 import { findInView, type FindRequest } from './find-in-view.js';
 import { keepFocusWithin } from './keep-focus.js';
 
 type ControlMessage = { __palimtex: true } & (
-  { type: 'message'; data?: unknown } | { type: 'focus' } | FindRequest
+  { type: 'message'; data?: unknown } | { type: 'focus' } | FindRequest | DictationRequest
 );
 
 declare global {
@@ -46,6 +48,7 @@ interface VsCodeApi {
   window.acquireVsCodeApi = () => api;
   keepFocusWithin(window);
   const find = findInView(window, (answer) => toWorkbench({ ...answer }));
+  const dictation = dictationInView(window, (answer) => toWorkbench({ ...answer }));
 
   // First listener on window: control messages stop here; the host's messages are passed on.
   window.addEventListener(
@@ -59,7 +62,8 @@ interface VsCodeApi {
       } else if (data.type === 'focus') {
         window.focus();
         find.isBack();
-      } else find.ask(data);
+      } else if (data.type === 'dictation') dictation.ask(data);
+      else find.ask(data);
     },
     true,
   );

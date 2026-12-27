@@ -5,7 +5,8 @@
  * scenario-kit.js and before /app/workbench.js.
  *
  * A page gives the paper (`appWindow({ paper, files, texts, views, keptTexts })`), and with
- * `commands` those the extension puts above it, each run by `onCommand`; then clicks (`clickOn`) and
+ * `commands` those the extension puts above it, each run by `onCommand`; with `dictation` what is
+ * said into the window (`write(sound)`, `putRight`, `begin`); then clicks (`clickOn`) and
  * presses keys (`press`) as a person does: the page with the focus has a key first, and on a Mac
  * the menu what a view leaves.
  */
@@ -62,6 +63,7 @@ window.palimtex = {
       };
     }
     if (channel === 'webview:content') pages.set(args[0], args[1]);
+    if (channel === 'speech:write') return given.dictation.write(args[0]);
     if (channel === 'note:apps') return [{ id: 'invented', name: 'Notepad' }];
     return undefined;
   },
@@ -70,6 +72,7 @@ window.palimtex = {
     return () => undefined;
   },
   closeWaits: () => undefined,
+  spelledRight: (words) => words,
   connectHost: () => {
     const { port1, port2 } = new MessageChannel();
     host = hostOn(port2);
@@ -144,7 +147,14 @@ function hostOn(port) {
       tell('webview.reveal', { id: open[viewType], group: 'active', preserveFocus: false });
     else open[viewType] = frame(viewType, placement);
   };
+  /** Dictate, as the extension and the host pass it on once PalimTeX's own is chosen. */
+  const dictate = () => given.dictation && tell('dictation.press', {});
   const answers = {
+    'dictation.begin': () =>
+      given.dictation.begin
+        ? given.dictation.begin()
+        : { model: 'sensevoice-small', language: 'auto' },
+    'dictation.said': ({ text }) => given.dictation.putRight?.(text) ?? text,
     'host.ready': () => ({
       contributions: {
         commands: given.commands ?? [],
@@ -171,6 +181,7 @@ function hostOn(port) {
         else if (view === 'source') return openText($uri);
         else panel('palimtex.documentView', $uri);
       } else if (OPENS[id]) panel(OPENS[id]);
+      else if (id === 'palimtex.dictate') dictate();
       return given.onCommand?.(id);
     },
     'doc.attach': ({ uri: file }) => ({
@@ -218,9 +229,10 @@ function hostOn(port) {
         tell('terminal.create', { id: 'term1', name: 'zsh', cwd: FOLDER });
         tell('terminal.data', { id: 'term1', data: given.terminal });
         tell('terminal.show', { id: 'term1', preserveFocus: false });
-      } else if (message.m === 'webview.message')
+      } else if (message.m === 'webview.message') {
         window.__asked.push(['posted', message.p.message.type, message.p.message]);
-      else if (message.m === 'terminal.input') window.__asked.push(['shell', message.p.data]);
+        if (/^(?:comment\.|pdf\.)?dictate$/.test(message.p.message.type)) dictate();
+      } else if (message.m === 'terminal.input') window.__asked.push(['shell', message.p.data]);
       else if (message.m === 'editor.movedOn') movedOn();
       return;
     }

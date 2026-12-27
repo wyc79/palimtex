@@ -8,6 +8,7 @@ import {
   plural,
   putColors,
 } from '@palimtex/core/browser';
+import { dictationSection, redrawDictation } from './dictation-view.js';
 import { el } from './dom.js';
 import { referencesSection } from './references-view.js';
 import type {
@@ -959,6 +960,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       ...(state.references ? [referencesSection(state.references, send)] : []),
       userSection(state),
       colorsSection(state.colors),
+      ...(state.dictation ? [dictationSection(state.dictation, send)] : []),
       ...(state.saving ? [savingSection(state.saving)] : []),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
@@ -977,6 +979,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       document
         .getElementById('ptx-references')
         ?.replaceWith(referencesSection(msg.references, send));
+    } else if (msg?.type === 'settings.dictation') {
+      redrawDictation(msg.dictation, send);
     } else if (msg?.type === 'settings.goTo') {
       document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
     }

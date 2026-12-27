@@ -1407,8 +1407,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popCommentBtn.textContent = 'Save Comment';
   const popDictateBtn = document.createElement('button');
   popDictateBtn.type = 'button';
-  popDictateBtn.textContent = '🎙 Dictate';
-  popDictateBtn.title = 'Start OS Dictation in comment box (macOS: Fn Fn / Windows: Win+H)';
+  popDictateBtn.dataset.action = 'dictate';
+  popDictateBtn.textContent = hasCalmLook() ? 'Dictate' : '🎙 Dictate';
+  popDictateBtn.title = hasCalmLook()
+    ? 'Say what you would write here'
+    : 'Start OS Dictation in comment box (macOS: Fn Fn / Windows: Win+H)';
   const popCloseBtn = document.createElement('button');
   popCloseBtn.type = 'button';
   popCloseBtn.textContent = 'Close';
@@ -2407,10 +2410,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       targetBox.focus();
-      const end = targetBox.value.length;
-      targetBox.setSelectionRange(end, end);
+      // In the desktop app what is said goes in at the cursor.
+      if (!hasCalmLook()) {
+        const end = targetBox.value.length;
+        targetBox.setSelectionRange(end, end);
+      }
       setTimeout(() => {
-        vscode?.postMessage({ type: 'comment.dictate' });
+        vscode?.postMessage({ type: 'comment.dictate', at: currentSelection?.from });
       }, 30);
     });
   };

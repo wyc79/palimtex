@@ -11,6 +11,7 @@ Owns what must be the same on both sides of a message or in every page of a wind
 ## What is where
 
 - `agent.ts`: the Agent tab's data and `AgentCalls`, the only calls the page may make (`AGENT_CALLS`); `AgentPassage` (words asked about and where they are), `PASSAGE_LIMIT`, `PASSAGE_QUESTIONS`; `listed` (names in a sentence); `REVIEW_IDS`, `wholeId`, `idsAmong` (the shapes of the review's ids, per person too, KF-D115)
+- `dictation.ts`: PalimTeX's own dictation (0.2, experimental): `SPEECH_MODELS` (each with its fixed revision, size, SHA-256 and licence), the person's choice (`dictationChoice`, `DICTATION_SETTING`), what the parts tell each other, the words on the button, `spaced`; `dictation-box.ts`: what a box and its Dictate button do in every page (`putSaid`, `dictateButtonOf`, `showOnButton`, `sayAloud`)
 - `protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
 - `rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
 - `text-edits.ts`: `offsetAfter`, `movePlace`: where a place of a file is after unsaved changes (KF D125), for the host and the page

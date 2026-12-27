@@ -523,8 +523,8 @@ export type SidebarWebviewToHostMessage =
    * `resolve`: and resolve the comments the suggestions answer (KF D93).
    */
   | ({ type: 'bulk'; action: BulkReviewAction; ids: string[]; resolve?: true } & NoteScope)
-  /** OS dictation into the focused reply or edit box. */
-  | { type: 'dictate' }
+  /** Dictation into the focused box; `commentId`: the comment it is about. */
+  | { type: 'dictate'; commentId?: string }
   /**
    * Accept suggestions. `resolve`: and resolve the comments they answer; with `instruct`, what
    * the person wants next, as a new comment on the changed words (KF D86).

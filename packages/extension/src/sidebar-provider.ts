@@ -40,6 +40,7 @@ import {
 } from '@palimtex/core';
 import {
   canSendToAgent,
+  inApp,
   launchAgentForRequest,
   sendDestinations,
   tellTakenBack,
@@ -47,6 +48,7 @@ import {
 import { type OriginalViews, acceptBeforeSending } from './send-accept.js';
 import { runBulkReview } from './bulk-review.js';
 import {
+  type DictatedAt,
   acceptBatchFromView,
   acceptRevisionsFromView,
   confirmBulkReview,
@@ -603,6 +605,19 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     void webview.postMessage(msg);
   }
 
+  /** Where a comment is, for the words around it; only the desktop app asks for them. */
+  private placeOf(commentId: string | undefined): DictatedAt | undefined {
+    const root = this.shownRoot ?? this.callbacks.resolveProjectRoot();
+    if (!commentId || !root || !inApp()) return undefined;
+    try {
+      const comment = readCurrentState(root).comments.get(commentId);
+      const at = comment && anchorSpan(comment.anchor);
+      return at?.relPath ? { file: path.join(root, at.relPath), offset: at.from } : undefined;
+    } catch {
+      return undefined; // a history that cannot be read keeps nobody from speaking
+    }
+  }
+
   /** One message from the sidebar or the Review Threads page, run through core. */
   private async handleMessage(
     webview: vscode.Webview,
@@ -611,7 +626,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   ): Promise<void> {
     // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
     if (msg.type === 'dictate') {
-      await startDictation();
+      await startDictation(this.placeOf(msg.commentId));
       return;
     }
     if (msg.type === 'sidebar.draftsChanged') {

@@ -36,6 +36,8 @@ const appFiles = {
 const appScripts = {
   'workbench.js': path.join(appSrc, 'workbench', 'main.ts'),
   'bootstrap.js': path.join(appSrc, 'webview', 'bootstrap.ts'),
+  // Asked for by the window's page itself, beside it.
+  'microphone-worklet.js': path.join(appSrc, 'workbench', 'microphone-worklet.ts'),
 };
 const bundled = new Map();
 function appScript(name) {
@@ -188,7 +190,7 @@ async function main() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const name = path.basename(url.pathname);
-    if (url.pathname.startsWith('/app/') && name in appScripts) {
+    if (name in appScripts) {
       appScript(name).then(
         (script) => res.writeHead(200, { 'content-type': types['.js'] }).end(script),
         () => res.writeHead(500).end(),

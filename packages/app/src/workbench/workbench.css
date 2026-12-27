@@ -154,6 +154,12 @@ p {
   padding: 0 8px;
 }
 
+/* Dictate, as long as it listens. */
+.button[data-dictation='listening'] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
 .icon-button {
   flex: none;
   display: inline-grid;

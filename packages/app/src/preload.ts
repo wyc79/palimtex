@@ -3,7 +3,7 @@
  * channels in `IpcChannels`, and the host's MessagePort handed to the page. Webview iframes do
  * not get this preload.
  */
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import { IpcChannels } from './shared/protocol.js';
 
 const INVOKE = new Set<string>([
@@ -28,6 +28,8 @@ const INVOKE = new Set<string>([
   IpcChannels.setDocumentEdited,
   IpcChannels.messageBox,
   IpcChannels.closeNotSaved,
+  IpcChannels.speechPrepare,
+  IpcChannels.speechWrite,
 ]);
 
 const EVENTS = new Set<string>([IpcChannels.menuCommand, IpcChannels.hostExited]);
@@ -49,6 +51,10 @@ contextBridge.exposeInMainWorld('palimtex', {
   },
   connectHost(): void {
     ipcRenderer.send(IpcChannels.connectHost);
+  },
+  /** Those of `words` that the system's spelling accepts; all of them where it cannot say. */
+  spelledRight(words: string[]): string[] {
+    return words.filter((word) => !webFrame.isWordMisspelled(word));
   },
 });
 
