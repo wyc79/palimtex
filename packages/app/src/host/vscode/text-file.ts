@@ -529,7 +529,9 @@ async function asItIsThere(
 export const onceAllWritten = (): Promise<unknown> => Promise.all(writtenLate.values());
 
 /**
- * Where the file cannot be replaced: never emptied first, and put back when the write fails. Once
+ * Where the file cannot be replaced: never emptied first, and put back when the write fails. The
+ * end of a longer old text is cut off only once it is seen that nobody else wrote there (KF D160).
+ * Once
  * it is said that the file was not saved (`isLate`), a text that is all in the file is finished,
  * as it may be taken for the saved one by then; a half is taken back. What others have written
  * since is left as it is, but a write on its way lands where it was sent.
@@ -552,6 +554,14 @@ async function writeInPlace(
   const goOn = () => {
     if (isLate()) throw new DriveSilentError(target);
   };
+  /** What the file has now; of a longer one than the old text, one byte more than that had. */
+  const readAll = async () => {
+    const all = Buffer.alloc(seen.bytes.length + 1);
+    let size = 0;
+    for (let read = -1; read !== 0 && size < seen.bytes.length; size += read)
+      read = (await file.read(all, size, all.length - size, size)).bytesRead;
+    return all.subarray(0, size);
+  };
   const putBack = async () => {
     await put(seen.bytes);
     await file.truncate(seen.bytes.length);
@@ -566,8 +576,17 @@ async function writeInPlace(
       });
       // Not cut where it need not be: late, it would cut what somebody else has written since.
       if (seen.bytes.length > bytes.length) {
-        await file.truncate(bytes.length);
-        isCut = true;
+        const now = await readAll();
+        goOn();
+        // Another program wrote into it meanwhile: its text is not cut to the length of this one.
+        const isOurs = now.subarray(0, bytes.length).equals(bytes);
+        const behind = now.subarray(bytes.length);
+        if (!isOurs || (behind.length > 0 && !behind.equals(seen.bytes.subarray(bytes.length))))
+          return {};
+        if (behind.length > 0) {
+          await file.truncate(bytes.length);
+          isCut = true;
+        }
       }
       await file.sync();
       isFlushed = true;
