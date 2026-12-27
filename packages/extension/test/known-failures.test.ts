@@ -27,6 +27,7 @@ import {
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
   createComment,
+  createCommentQuoting,
   getPdfBuildStatus,
   initProject,
   listNativePdfNotes,
@@ -59,6 +60,7 @@ import {
 } from '@palimtex/core';
 import { idNamePartOf } from '../../core/src/events/ids.js';
 import { withoutComputer } from '../../core/src/events/names.js';
+import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { nth } from '../../core/test/support/numbers.js';
 import {
   type PdfCommentDraft,
@@ -170,6 +172,7 @@ vi.mock('../../core/src/project/index.js', async (importOriginal) => {
 });
 
 import { activate } from '../src/extension.js';
+import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
@@ -7054,5 +7057,114 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page 
     // Time enough for the event log's watcher (v11).
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(finished()).toHaveLength(before + 1);
+  });
+});
+
+describe('KF-D186 words that only look like a checked quote, on the cards and marks', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const WORDS = 'Moss grows slower in shade';
+  const QUOTE = { reference: 'rivers2019moss', pages: [1], words: WORDS };
+  const LINE = `rivers2019moss, page 1 of the PDF: “${WORDS}”`;
+  const AGENT = { kind: 'agent' as const, name: 'Test agent' };
+
+  async function moss() {
+    const dir = project();
+    fs.appendFileSync(
+      path.join(dir, 'src', 'refs.bib'),
+      '\n@article{rivers2019moss, title = {Moss in the Shade}, author = {Rivers, Bo}, year = 2019}\n',
+    );
+    await putPdf(path.join(dir, 'bib_pdfs'), 'rivers2019moss.pdf', {
+      pages: [['Moss in the Shade', `${WORDS}.`]],
+    });
+    const anchor = { relPath: FINDINGS, from: 0, to: 9 };
+    const checked = await createCommentQuoting(
+      dir,
+      AGENT,
+      () => ({ body: 'It says the opposite.', anchor }),
+      { key: 'rivers2019moss', page: 1, words: WORDS },
+    );
+    // The same text to the letter, which nobody checked.
+    const typed = createComment(dir, AGENT, { body: checked.body, anchor });
+    return { dir, checked: checked.commentId, typed: typed.commentId, body: checked.body };
+  }
+  const cardIn = (dir: string, id: string, query?: string) => {
+    const { openComments, searchHits } = buildSidebarSnapshot(dir, {
+      ...(query ? { searchQuery: query } : {}),
+    });
+    return (query ? searchHits : openComments).find((each) =>
+      'commentId' in each ? each.commentId === id : each.id === id,
+    );
+  };
+
+  it('v18: the card, a search of the history and the mark on the PDF are told what was checked, and nothing of one that was typed', async () => {
+    const { dir, checked, typed, body } = await moss();
+    expect(cardIn(dir, checked)).toMatchObject({ body, checkedQuote: QUOTE });
+    expect(cardIn(dir, typed)).toMatchObject({ body });
+    expect(cardIn(dir, typed)).not.toHaveProperty('checkedQuote');
+    expect(cardIn(dir, checked, 'opposite')).toMatchObject({
+      snippet: 'It says the opposite.',
+      checkedQuote: QUOTE,
+    });
+    expect(cardIn(dir, typed, 'opposite')).toMatchObject({
+      snippet: `It says the opposite. ${LINE}`,
+    });
+    expect(cardIn(dir, typed, 'opposite')).not.toHaveProperty('checkedQuote');
+    const pdf = { page: 1, rects: [{ x: 72, y: 72, w: 40, h: 12 }] };
+    const state = readCurrentState(dir);
+    for (const id of [checked, typed]) state.comments.get(id)!.anchor.historical.pdf = pdf;
+    const pins = await resolvePdfOverlaysForState({ projectRoot: dir, state });
+    const pin = (id: string) => pins.find((each) => each.id === id)!;
+    expect(pin(checked)).toMatchObject({ label: 'It says the opposite.', checkedQuote: QUOTE });
+    expect(pin(typed).label).toBe(body);
+    expect(pin(typed)).not.toHaveProperty('checkedQuote');
+  });
+
+  it('v19: one written anew in its place from the sidebar keeps the check with the words', async () => {
+    const { dir, checked } = await moss();
+    const anew = async (body: string) => {
+      const before = new Set(readCurrentState(dir).comments.keys());
+      await openSidebar(dir, HUMAN).send({ type: 'comment.supersede', commentId: checked, body });
+      return [...readCurrentState(dir).comments.values()].find((c) => !before.has(c.commentId))!;
+    };
+    expect((await anew(`Softer.\n\n${LINE}`)).checkedQuote).toEqual(QUOTE);
+    expect(await anew(`Softer.\n\n${LINE.replace('slower', 'faster')}`)).not.toHaveProperty(
+      'checkedQuote',
+    );
+  });
+
+  it('v20: the app has the words of comments without a record looked for once, VS Code never', async () => {
+    const { dir, checked } = await moss();
+    const looks: unknown[] = [];
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: {
+        'palimtex.app.references': (...asked: unknown[]) => {
+          looks.push(asked);
+          return { references: [], finished: true };
+        },
+      },
+    });
+    const shownAgain = async ({ provider, posted }: ReturnType<typeof openSidebar>) => {
+      const lists = () => posted.filter(({ type }) => type === 'sidebar.snapshot').length;
+      const before = lists();
+      provider.refresh(dir);
+      await vi.waitFor(() => expect(lists()).toBeGreaterThan(before));
+      await settle(20);
+    };
+    await shownAgain(openSidebar(dir, HUMAN));
+    expect(looks).toEqual([]);
+
+    vscodeState.settings['agentLaunch'] = 'app';
+    const sidebar = openSidebar(dir, HUMAN);
+    for (let time = 0; time < 3; time++) await shownAgain(sidebar);
+    await vi.waitFor(() => expect(looks).toEqual([[dir, { look: true, again: false }]]));
+    // One typed since is looked for too; one that is recorded as checked needs nothing.
+    replyComment(dir, HUMAN, checked, 'Thanks.');
+    await shownAgain(sidebar);
+    expect(looks).toHaveLength(1);
+    createComment(dir, AGENT, { body: LINE, anchor: { relPath: FINDINGS, from: 0, to: 9 } });
+    await shownAgain(sidebar);
+    await vi.waitFor(() => expect(looks).toHaveLength(2));
   });
 });

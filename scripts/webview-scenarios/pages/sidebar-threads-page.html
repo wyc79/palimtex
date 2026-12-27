@@ -324,6 +324,24 @@
         },
       );
 
+      scenario(
+        'KF-D186 v14: on the Review Threads page too, with a reply that has the line typed',
+        async () => {
+          const thread = [entry('E9', { kind: 'reply', summary: 'replied', text: QUOTED.typed })];
+          const openComments = [
+            item('C001', { relPath: INTRO, from: 1, ...QUOTED.checked }),
+            item('C002', { relPath: INTRO, from: 9, body: QUOTED.typed, thread }),
+          ];
+          window.postMessage(
+            { type: 'sidebar.snapshot', snapshot: { ...snapshot, openComments } },
+            '*',
+          );
+          await wait(40);
+          const cards = body.querySelectorAll('.ptx-sb-card[data-comment-id]');
+          checkQuotesOn(cards[0], cards[1], 'on the page');
+        },
+      );
+
       finish();
     </script>
   </body>

@@ -9,6 +9,7 @@ import {
   amendPendingRevision,
   anchorSpan,
   chooseCommentAnchorCandidate,
+  commentsWithTypedQuote,
   closeAppliedRevision,
   completeRound,
   createComment,
@@ -40,6 +41,7 @@ import {
 } from '@palimtex/core';
 import {
   canSendToAgent,
+  inApp,
   launchAgentForRequest,
   sendDestinations,
   tellTakenBack,
@@ -60,6 +62,7 @@ import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { DraftPictures, PictureArrivals, PictureLooks } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
+import { ReferencesSection } from './settings/references.js';
 import { agentAnswered } from './sidebar/calm-list.js';
 import { buildSidebarSnapshot, picturesShown } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
@@ -67,6 +70,7 @@ import { agentSaidOn, approvalWords, sidebarThread } from './sidebar/threads.js'
 import type { LitPlace } from '@palimtex/webview-doc';
 import type {
   SidebarCardRef,
+  SidebarCommentItem,
   SidebarDraftsToWebviewMessage as SidebarDraftsMessage,
   SidebarFilter,
   SidebarHostToWebviewMessage,
@@ -188,6 +192,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private wantedRoot: string | undefined;
   /** Each project's files that are not UTF-8, as last looked at. */
   private readonly notUtf8Files = new Map<string, readonly string[]>();
+  /** Comments whose quote this window had looked for in the cited paper's PDF. */
+  private readonly quotesLookedFor = new Set<string>();
   /** Unsent reply and edit text per project (KF D21), and the project last given to each view. */
   private readonly commentDrafts: CommentDraftStore;
   /** The pictures in them. */
@@ -586,6 +592,21 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       void webview.postMessage(msg);
     }
     void this.lookForNotUtf8(root, files);
+    this.lookForQuotes(root, [...snapshot.openComments, ...snapshot.historicalComments]);
+  }
+
+  /**
+   * In the app: comments quote a cited paper with no record that it was checked, as those of
+   * earlier versions do. Looking for the references checks their words too, once for each comment
+   * in a window; what is found is in the history, and so in the list (KF D186).
+   */
+  private lookForQuotes(root: string, comments: readonly SidebarCommentItem[]): void {
+    if (!inApp()) return;
+    const before = this.quotesLookedFor.size;
+    for (const { commentId } of commentsWithTypedQuote(comments)) {
+      this.quotesLookedFor.add(`${root} ${commentId}`);
+    }
+    if (this.quotesLookedFor.size > before) void new ReferencesSection(root, () => {}).look();
   }
 
   /** Tell the webview a request is done (its buttons wait for this). */

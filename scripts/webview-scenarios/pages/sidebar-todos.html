@@ -344,6 +344,17 @@
       });
 
       scenario(
+        'KF-D186 v13: a to-do has a checked quote in a box of its own, and a typed one as text',
+        async () => {
+          await show({
+            openComments: [item('C001', QUOTED.checked), item('C002', { body: QUOTED.typed })],
+          });
+          checkQuotesOn(cardOf('C001'), cardOf('C002'), 'on a to-do');
+          await show();
+        },
+      );
+
+      scenario(
         'To-dos v14: a to-do on the words of another comment says so on its card, with what that says',
         async () => {
           const clash = (kind, ...commentIds) => ({

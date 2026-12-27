@@ -14,8 +14,10 @@ import {
   parseDrafts,
   parseSourceAnchor,
   putDraft,
+  quoteInWords,
   carrySourceAnchor,
   relocateSourceAnchor,
+  saidInWords,
   sameSourceAnchor,
   settleSaving,
 } from '../src/index.js';
@@ -182,6 +184,22 @@ describe('comment box drafts (KF D21)', () => {
     expect(forgetSaved(same, undefined)).toEqual(same);
     // The mark is kept in stored state.
     expect(parseDrafts(same, parseSourceAnchor)).toEqual(same);
+  });
+
+  it('KF-D186 v17: a comment pointed at in the text says on lines of its own what was checked', () => {
+    const quote = { reference: 'rivers2019moss', pages: [4], words: 'Moss grows slower' };
+    const text = 'It says the opposite.\n\nrivers2019moss, page 4 of the PDF: “Moss grows slower”';
+    expect(saidInWords('Ann · 12', `${text}\nSo I think.`, quote)).toBe(
+      [
+        'Ann · 12: It says the opposite. So I think.',
+        'Quotes “Moss grows slower”',
+        'Checked against the PDF of rivers2019moss, page 4',
+      ].join('\n'),
+    );
+    // Typed, all of it stays on the line that begins with whose it is.
+    for (const typed of [text, `So.\n${quoteInWords(quote)}`]) {
+      expect(saidInWords('Ann · 12', typed)).toBe(`Ann · 12: ${typed.replace(/\n+/g, ' ')}`);
+    }
   });
 
   it('previews a draft by its first line', () => {

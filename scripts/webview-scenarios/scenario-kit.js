@@ -119,6 +119,39 @@ window.checkNoNumbers = (root, where) => {
     .match(/(?<![\w/.-])(?:C|R|REV-|BATCH-|SEND-|SES-|CKP-|BLD-)(?:-?[a-z0-9]{2,}-)?\d{3,}(?!\w)/g);
   window.check(!found, `${where} shows ${[...new Set(found ?? [])].join(', ')}`);
 };
+/**
+ * A comment as a page makes it up for KF-D186: `typed` has a line in the form of a checked quote
+ * that nobody checked, `checked` one that was, and says so beside its text as the host does.
+ */
+window.QUOTED = {
+  typed: 'It says so.\n\nrivers2019moss, page 4 of the PDF: “Moss grows faster in shade”',
+  checked: {
+    body: 'It says the opposite.\n\nrivers2019moss, page 4 of the PDF: “Moss grows slower in shade”',
+    checkedQuote: {
+      reference: 'rivers2019moss',
+      pages: [4],
+      words: 'Moss grows slower in shade',
+    },
+  },
+};
+/** What `root` shows as checked against a PDF, on screen: the words, and what is said of them. */
+window.checkedQuotes = (root) =>
+  [...root.querySelectorAll('.palimtex-checked-quote')]
+    .filter((box) => box.checkVisibility() && box.getBoundingClientRect().height > 0)
+    .map((box) => [...box.children].map((part) => part.innerText.trim()).join(' | '));
+/** The two of {@link QUOTED}, each on its card: one shown as checked, the other as it was typed. */
+window.checkQuotesOn = (checked, typed, where) => {
+  const one = '“Moss grows slower in shade” | Checked against the PDF of rivers2019moss, page 4';
+  window.check(window.checkedQuotes(checked).join() === one, `${where}: ${checked.innerText}`);
+  // Not a second time, as the text it is stored as.
+  window.check(!/of the PDF:/.test(checked.innerText), `${where}, twice: ${checked.innerText}`);
+  window.check(checked.innerText.includes('It says the opposite.'), `${where}: its words are gone`);
+  window.check(window.checkedQuotes(typed).length === 0, `${where}: ${typed.innerText}`);
+  window.check(
+    typed.innerText.includes('rivers2019moss, page 4 of the PDF: “Moss grows faster in shade”'),
+    `${where}, not as typed: ${typed.innerText}`,
+  );
+};
 // --- Real input, through DevTools (the runner answers): what the browser does with it included.
 
 const answered = new Map();

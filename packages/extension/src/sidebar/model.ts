@@ -344,6 +344,7 @@ function toSidebarComment(
     ...(from === undefined && page === undefined ? {} : anchorBadge(c.anchor.current)),
     ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
+    ...(c.checkedQuote ? { checkedQuote: c.checkedQuote } : {}),
     author: c.externalPdfProvenance?.externalAuthor ?? names?.who(c.author) ?? c.author.name,
     ...(c.author.kind === 'human' ? {} : { byAgent: true }),
     ...(relPath ? { relPath } : {}),

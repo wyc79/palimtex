@@ -67,6 +67,7 @@
   --vscode-button-secondaryHoverBackground: var(--chosen);
   --vscode-textLink-foreground: var(--accent);
   --vscode-textBlockQuote-background: transparent;
+  --vscode-charts-green: var(--added);
   --vscode-textPreformat-foreground: var(--text);
   --vscode-badge-background: var(--raised);
   --vscode-badge-foreground: var(--text-2);
@@ -1794,7 +1795,12 @@ body .ptx-sb-was-who {
 body
   .ptx-sb-calm
   .ptx-sb-card:not(.active)
-  > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change, .ptx-sb-thread) {
+  > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change, .ptx-sb-thread),
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active):not(.ptx-sb-has-found)
+  > .palimtex-checked-quote
+  > blockquote {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;

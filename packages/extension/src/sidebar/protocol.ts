@@ -3,6 +3,7 @@ import type {
   AnchorStatus,
   BatchConflict,
   BatchOrigin,
+  CheckedQuote,
   CommentPicture,
   CommentReply,
   HistorySearchHit,
@@ -128,6 +129,8 @@ export interface SidebarCommentItem {
    */
   anchorCandidates?: AnchorCandidate[];
   body: string;
+  /** The cited paper's words in `body` that PalimTeX found in the PDF (KF D186): nothing else is. */
+  checkedQuote?: CheckedQuote;
   author: string;
   /** An agent wrote it. */
   byAgent?: true;

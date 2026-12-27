@@ -1,4 +1,5 @@
-import { drawChange } from '@palimtex/webview-doc';
+import type { CheckedQuote } from '@palimtex/core';
+import { drawChange, drawCheckedQuote } from '@palimtex/webview-doc';
 import { pinName } from './change-marks.js';
 import type { PdfOverlayPin } from './protocol.js';
 
@@ -85,11 +86,14 @@ export function changeWords(change: NonNullable<PdfOverlayPin['change']>): HTMLE
 const AT_REST = 280;
 
 /** What is said on a mark's comment, oldest first. */
-function saidOn(pin: PdfOverlayPin): Array<{ who: string; text: string }> {
+function saidOn(pin: PdfOverlayPin): Array<{ who: string; text: string; quote?: CheckedQuote }> {
   const name = (author: string | undefined, mine: true | undefined) =>
     mine ? 'You' : (author ?? 'Comment');
   return [
-    { who: name(pin.author, pin.mine), text: pin.label },
+    {
+      ...{ who: name(pin.author, pin.mine), text: pin.label },
+      ...(pin.checkedQuote ? { quote: pin.checkedQuote } : {}),
+    },
     ...(pin.replies ?? []).map((reply) => ({
       who: name(reply.author, reply.mine),
       text: reply.text,
@@ -107,7 +111,10 @@ export function peekContent(
   pin: PdfOverlayPin,
   unfold?: { open: boolean; toggle: () => void },
 ): HTMLElement[] {
-  const words = (text: string) => (text ? [part('div', 'ptx-pdf-peek-words', text)] : []);
+  const words = (text: string, quote?: CheckedQuote) => [
+    ...(text ? [part('div', 'ptx-pdf-peek-words', text)] : []),
+    ...(quote ? [drawCheckedQuote(quote)] : []),
+  ];
   if (pin.kind === 'highlight') return words(shorten(pin.label, AT_REST));
   const head = (who: string, ...more: HTMLElement[]) => {
     const line = part('div', 'ptx-pdf-peek-head', '');
@@ -130,7 +137,9 @@ export function peekContent(
   const short = shorten(newest.text, AT_REST);
   const before = said.length - 1;
   const cut = newest.text.replace(/\s+/g, ' ').trim() !== short;
-  if (!unfold || (before === 0 && !cut)) return [head(newest.who, ...todo, id), ...words(short)];
+  if (!unfold || (before === 0 && !cut)) {
+    return [head(newest.who, ...todo, id), ...words(short, newest.quote)];
+  }
   const fold = document.createElement('button');
   fold.className = 'ptx-pdf-peek-fold';
   fold.textContent =
@@ -140,5 +149,8 @@ export function peekContent(
   const top = part('div', 'ptx-pdf-peek-head', '');
   top.append(fold, ...todo, id);
   const shown = unfold.open ? said : [{ ...newest, text: short }];
-  return [top, ...shown.flatMap(({ who, text }) => [head(who), ...words(text.trim())])];
+  return [
+    top,
+    ...shown.flatMap(({ who, text, quote }) => [head(who), ...words(text.trim(), quote)]),
+  ];
 }

@@ -1,5 +1,5 @@
 import type { CommentPicture } from '@palimtex/core';
-import { plural } from '@palimtex/core/browser';
+import { plural, typedWords } from '@palimtex/core/browser';
 import type { PictureTray } from '@palimtex/webview-doc';
 import { formatWords } from './format-card.js';
 import type {
@@ -258,7 +258,7 @@ export function renderSendPanel(
       const context = document.createElement('div');
       context.className = 'ptx-sb-send-context';
       const comment = comments.get(commentId);
-      context.textContent = `${nameOf(commentId)}${comment ? `: ${excerpt(comment.body)}` : ''}`;
+      context.textContent = `${nameOf(commentId)}${comment ? `: ${excerpt(typedWords(comment.body, comment.checkedQuote))}` : ''}`;
       block.appendChild(context);
     }
     for (const reply of group.filter((item) => item.replyId)) {

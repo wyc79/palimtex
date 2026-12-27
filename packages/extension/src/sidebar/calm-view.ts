@@ -260,6 +260,8 @@ export interface CalmCommentParts {
   actions: readonly CardAction[];
   /** A to-do's checkbox. */
   check?: HTMLElement;
+  /** What it says, drawn. */
+  said: readonly HTMLElement[];
   /** Its words being edited, in their place. */
   edit?: HTMLElement;
   /** A reply being written. */
@@ -318,9 +320,8 @@ export function drawCalmComment(
       ...(quote ? [] : [idTag(parts.number), openSign(open, parts.toggle)]),
     ],
   );
-  const words = parts.edit ?? (c.body ? el('div', 'ptx-sb-words', c.body) : undefined);
-  card.append(title, ...(words ? [words] : []));
-  if (!parts.edit) for (const message of [title, words]) if (message) parts.own?.(message);
+  card.append(title, ...(parts.edit ? [parts.edit] : parts.said));
+  if (!parts.edit) for (const message of [title, ...parts.said]) parts.own?.(message);
   if (parts.attached) card.append(parts.attached);
   if (noticed && !notice.warn) card.append(noticed);
   if (parts.todo) card.append(parts.todo);

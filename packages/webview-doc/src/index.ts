@@ -156,6 +156,7 @@ export {
 } from './change-words.js';
 export { writerClass, writerDecorations, writerTitle, type WrittenRun } from './who-wrote.js';
 export { followColors, hasCalmLook, type ColorsMessage } from './look.js';
+export { drawCheckedQuote, drawSaid, quoteInWords, saidInWords } from './checked-quote.js';
 export {
   CUSTOM_TODO_TYPE,
   createTodoToggle,

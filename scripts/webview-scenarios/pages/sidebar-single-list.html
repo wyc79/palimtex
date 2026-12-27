@@ -512,6 +512,41 @@
         },
       );
 
+      scenario(
+        'KF-D186 v12: in VS Code a quote that was checked has a box of its own on its card, among the resolved and in a search of the history; one that was typed is text',
+        async () => {
+          await resetView();
+          const checked = { author: 'claude', byAgent: true, ...QUOTED.checked };
+          await snapshot({
+            openComments: [
+              item('C201', checked),
+              item('C202', { author: 'claude', byAgent: true, body: QUOTED.typed }),
+            ],
+            historicalComments: [item('C203', { ...checked, status: 'resolved' })],
+          });
+          checkQuotesOn(cardOf('C201'), cardOf('C202'), 'on a card');
+          await setResolvedOpen(true);
+          check(checkedQuotes(cardOf('C203')).length === 1, cardOf('C203').innerText);
+          const hit = (id, over) => ({ kind: 'comment', id, status: 'open', score: 3, ...over });
+          await snapshot({
+            searchQuery: 'moss',
+            searchHits: [
+              hit('C201', {
+                snippet: 'It says the opposite.',
+                checkedQuote: checked.checkedQuote,
+              }),
+              hit('C202', { snippet: QUOTED.typed.replace(/\s+/g, ' ') }),
+            ],
+          });
+          tab('History').click();
+          await wait(20);
+          const [first, second] = body.querySelectorAll('.ptx-sb-card');
+          checkQuotesOn(first, second, 'in a search');
+          await snapshot();
+          await resetView();
+        },
+      );
+
       scenario('D5 v6: a suggestion card also jumps to its source', async () => {
         await resetView();
         clearPosted();
