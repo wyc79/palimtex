@@ -1,7 +1,7 @@
 ---
 name: app
 description: The PalimTeX desktop app (Electron, Mac first, Windows-ready) that runs the unchanged VS Code extension on its own small VS Code API layer; look here to build, start or test the app, or to find which src catalogue owns a part of it.
-depends: electron, node-pty, CodeMirror 6, xterm.js (with its search add-on), jsonc-parser, vscode-uri; the built packages/extension
+depends: electron, node-pty, transcribe-cpp (speech, with koffi), CodeMirror 6, xterm.js (with its search add-on), jsonc-parser, vscode-uri; the built packages/extension
 ---
 
 ## Owns / does not own
