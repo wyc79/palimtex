@@ -61,6 +61,17 @@ class Page {
     this.state = this.state.apply(this.state.tr.insertText(words));
     return this;
   }
+  /** The next card after the cursor chosen, as the arrow keys do. */
+  down(): this {
+    const { doc, tr, selection } = this.state;
+    let next: number | undefined;
+    doc.forEach((node, pos) => {
+      if (node.isAtom && pos >= selection.to) next ??= pos;
+    });
+    if (next !== undefined)
+      this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, next)));
+    return this;
+  }
   enter(): this {
     this.run(enterInEditing);
     return this;
@@ -155,6 +166,20 @@ describe('KF-D137: what a person writes stays where it is when the text is drawn
     for (let i = 0; i < 4; i++) page.backspace().drawn();
     expect(page.blocks).toEqual(['One.', '', 'Three.']);
     expect(page.type('New.').drawn().text).toBe('One.\n\nNew.\n\nThree.\n');
+  });
+
+  it('a paragraph taken into the list above it, and out again: nothing after it is written twice', () => {
+    const list = '\\begin{itemize}\n  \\item Lids.\n\\end{itemize}\n';
+    const rest =
+      '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}\n\nFour cups.\n';
+    // The note between them goes first, and so do the words, and then the paragraph.
+    const page = new Page(`${list}\n% A note.\n\nTwo.\n\n${rest}`).at('Lids.').down().backspace();
+    page.at('Two.');
+    for (let i = 0; i < 'Two.'.length + 1; i++) page.backspace();
+    const inList = list.replace('\\end', '  \\item \n\\end');
+    expect(page.drawn().text).toBe(`${inList}\n${rest}`);
+    page.enter().type('New.').drawn();
+    expect(page.text.replace(/\n+/g, '\n')).toBe(`${list}New.\n${rest}`.replace(/\n+/g, '\n'));
   });
 
   it('LaTeX half written stays text while the cursor is in it, and is code once it is not', () => {

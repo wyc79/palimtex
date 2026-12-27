@@ -827,7 +827,18 @@ function keptEntry(
 ): { node: PMNode; entry: ProjectedBlockEntry } {
   const offsetMap: number[] = [];
   const attrs = { ...node.attrs, blockId, sourceFrom: at, sourceTo: to };
-  const placed = node.type.create(attrs, node.content);
+  // A paragraph taken into a list has the ID of another block by now: an item's is its list's.
+  const items = node.children.map((item, i) =>
+    item.type.name === 'list_item'
+      ? item.type.create(
+          item.attrs,
+          item.children.map((words) =>
+            words.type.create({ ...words.attrs, blockId: `${blockId}-li-${i}` }, words.content),
+          ),
+        )
+      : item,
+  );
+  const placed = node.type.create(attrs, items);
   const initialSerialized = serializeBlockNode(node);
   for (let i = at; offsetMap.length < initialSerialized.length; i++) {
     offsetMap.push(i);
