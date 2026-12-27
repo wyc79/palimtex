@@ -910,8 +910,8 @@ export interface PrunedCopy {
 /**
  * "Only show what's current": remove a document's Proposed and Redline copies once no pending
  * suggestion changes its files. A copy identical to a recorded build is deleted (the record keeps
- * it, or gets it back where its own is damaged); any other copy (e.g. a build with LaTeX errors, never recorded) is set aside in
- * `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
+ * it, or gets it back where its own is damaged); any other copy (e.g. a build with LaTeX errors,
+ * never recorded) is set aside in `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
  */
 function pruneStaleRenderedCopiesLocked(root: string, roots?: RenderRootRef[]): PrunedCopy[] {
   const state = projectState(readEvents(root).events);
