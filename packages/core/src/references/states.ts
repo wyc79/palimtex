@@ -38,6 +38,16 @@ export interface ReferenceSigns {
   inWords: string;
 }
 
+/** What else a reference's PDF is found by: ways in which the person names it themselves. */
+export const FOUND_BY = {
+  file: 'The .bib file names this PDF',
+  number: 'The DOI or arXiv number agrees',
+  key: 'The PDF is named after the citation key',
+  person: 'You said it is this PDF',
+} as const;
+
+export type FoundBy = keyof typeof FOUND_BY;
+
 /** A PDF that may be a reference's, and what speaks for it. */
 export interface PossibleReferencePdf extends ReferencePdfName {
   signs: ReferenceSigns;
@@ -57,8 +67,12 @@ export interface ReferenceRow {
   inWords: string;
   /** Its PDF, also one without readable text. */
   pdf?: ReferencePdfName;
-  /** What its PDF was found by, when that was its title, first author and year. */
+  /** What its PDF was found by: its title, first author and year, or else... */
   signs?: ReferenceSigns;
+  /** ...one of these. */
+  foundBy?: FoundBy;
+  /** The PDFs the person said are not it, of those that would be shown otherwise. */
+  refused?: ReferencePdfName[];
   /** Not sure: the PDFs it may be. */
   possible?: PossibleReferencePdf[];
   /** Why its PDF has no readable text, when it is not a scan. */

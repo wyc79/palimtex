@@ -146,12 +146,16 @@ export class ReferencesSection {
           void this.look(true);
           return;
         case 'settings.confirmReference':
-          await this.ask({ confirm: msg.key, ...(msg.pdf ? { pdf: msg.pdf } : { none: true }) });
+          await this.ask({
+            confirm: msg.key,
+            ...(msg.takeBack ? { takeBack: true } : msg.pdf ? { pdf: msg.pdf } : { none: true }),
+          });
           break;
         case 'settings.openReferencePdf': {
           // Only what the page was told of.
-          const known = (this.list?.references ?? []).flatMap(({ pdf, possible = [] }) =>
-            [...(pdf ? [pdf] : []), ...possible].map((one) => one.path),
+          const known = (this.list?.references ?? []).flatMap(
+            ({ pdf, possible = [], refused = [] }) =>
+              [...(pdf ? [pdf] : []), ...possible, ...refused].map((one) => one.path),
           );
           if (!known.includes(msg.path)) return;
           await vscode.commands.executeCommand(

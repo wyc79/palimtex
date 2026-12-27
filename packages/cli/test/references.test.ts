@@ -134,6 +134,14 @@ describe('palimtex references', () => {
     expect(data).toMatchObject({
       references: { "In this paper's folder": ['lanterns', 'harbour'] },
     });
+    const confirm = (...more: string[]) =>
+      palimtex('references', 'confirm', 'harbour', '--human-confirm', ...more);
+    expect(confirm('--none').data).toMatchObject({
+      inWords: 'No PDF found',
+      refused: [{ path: 'bib_pdfs/scan 14.pdf' }],
+    });
+    expect(confirm('--none', '--take-back').error?.code).toBe('INVALID_OPTIONS');
+    expect(confirm('--take-back').data).toMatchObject({ inWords: 'Not sure' });
   });
 });
 

@@ -162,6 +162,7 @@ export {
   type ParsedReferenceCommand,
 } from './latex/commands.js';
 export {
+  FOUND_BY,
   REFERENCE_STATES,
   type ReferenceList,
   type ReferenceRow,

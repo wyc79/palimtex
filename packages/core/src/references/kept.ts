@@ -15,7 +15,7 @@ import type { ReferenceList } from './states.js';
 /** Raised when what a person said or chose changes its form: it is asked for again. */
 const SAID_VERSION = 1;
 /** Raised when what is read of PDFs, or how references are matched, changes: it is read again. */
-const READ_VERSION = 6;
+const READ_VERSION = 7;
 
 const keptDir = (...parts: string[]) => path.join(machineDataDir(), 'references', ...parts);
 const settingsFile = () => keptDir('settings.json');
@@ -133,9 +133,9 @@ export const keepFacts = (folder: string, facts: Record<string, PdfFacts>): bool
 
 /** A paper's answers, and what they were made from. */
 export interface KeptAnswers {
-  /** The `.bib` files' contents. */
+  /** The `.bib` files' contents, and what the person had said of their references. */
   bib: string;
-  /** What the places held, and what the person had confirmed. */
+  /** What the places held. */
   places: string;
   /** Each reference's PDF as it was then (`PlacePdf.stamp`), by the reference's key. */
   stamps: Record<string, string>;

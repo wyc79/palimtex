@@ -1,6 +1,12 @@
 /** The Settings page's Reference PDFs section, as drawn; what it shows is worked out in ./references.ts. */
-import type { ReferenceProgram } from '@palimtex/core';
-import { REFERENCE_STATES, plural, type ReferenceRow } from '@palimtex/core/browser';
+import type { ReferencePdfName, ReferenceProgram } from '@palimtex/core';
+import {
+  FOUND_BY,
+  REFERENCE_STATES,
+  listed,
+  plural,
+  type ReferenceRow,
+} from '@palimtex/core/browser';
 import { el } from './dom.js';
 import type { SettingsReferenceMessage, SettingsReferences } from './protocol.js';
 
@@ -124,6 +130,14 @@ function paperReferences(
     ...states
       .filter((words) => words !== unsure && inState(words).length > 0)
       .map((words) => group(words, inState(words), button)),
+    ...refusals(rows, button),
+    ...(rows.some(({ foundBy }) => foundBy && foundBy !== 'person')
+      ? [
+          hint(
+            'Is a PDF not the paper? If there is no button to say so, put the right one in bib_pdfs, named after the citation key, and take the wrong one out if it is there.',
+          ),
+        ]
+      : []),
   ];
 }
 
@@ -141,7 +155,7 @@ function unsureReference(row: ReferenceRow, words: string, button: Button): HTML
         'div',
         { className: 'ptx-row' },
         el('span', { textContent: name, title: path }),
-        button('Open', { type: 'settings.openReferencePdf', path }, `Open ${name}`),
+        openButton({ path, name }, button),
         button(
           'Yes',
           { type: 'settings.confirmReference', key, pdf: path },
@@ -165,28 +179,68 @@ function unsureReference(row: ReferenceRow, words: string, button: Button): HTML
   );
 }
 
+/** The references in one state, each with its PDF, how that was found and, where a No holds, the No. */
 function group(words: string, rows: readonly ReferenceRow[], button: Button): HTMLElement {
-  const details = el(
-    'details',
-    { className: 'ptx-references', open: opened.has(words) },
-    el('summary', { textContent: `${words} (${rows.length})` }),
-    ...rows.map((row) =>
-      el(
+  return folded(
+    words,
+    rows.map((row) => {
+      const { key, pdf, signs, foundBy, problem } = row;
+      const how = signs?.inWords ?? (foundBy && FOUND_BY[foundBy]);
+      return el(
         'div',
         { className: 'ptx-row' },
         nameOf(row),
-        ...(row.pdf
+        ...(pdf ? [openButton(pdf, button)] : []),
+        ...(pdf && (signs || foundBy === 'person')
           ? [
               button(
-                'Open',
-                { type: 'settings.openReferencePdf', path: row.pdf.path },
-                `Open ${row.pdf.name}`,
+                'This is not the paper',
+                { type: 'settings.confirmReference', key },
+                `${pdf.name} is not the paper ${key}`,
               ),
             ]
           : []),
-        ...(row.problem ? [el('span', { className: 'ptx-stats', textContent: row.problem })] : []),
+        ...[how, problem].flatMap((said) =>
+          said ? [el('span', { className: 'ptx-stats', textContent: said })] : [],
+        ),
+      );
+    }),
+  );
+}
+
+/** What the person said is not the paper, to be taken back. */
+function refusals(rows: readonly ReferenceRow[], button: Button): HTMLElement[] {
+  const refused = rows.filter((row) => row.refused);
+  if (refused.length === 0) return [];
+  const lines = refused.map((row) => {
+    const pdfs = row.refused!;
+    const names = listed(pdfs.map(({ name }) => name));
+    return el(
+      'div',
+      { className: 'ptx-row' },
+      nameOf(row),
+      el('span', { className: 'ptx-stats', textContent: `is not ${names}` }),
+      ...(pdfs.length === 1 ? [openButton(pdfs[0]!, button)] : []),
+      button(
+        'Take back',
+        { type: 'settings.confirmReference', key: row.key, takeBack: true },
+        `Take back that ${names} is not ${row.key}`,
       ),
-    ),
+    );
+  });
+  return [folded('You said it is not the paper', lines)];
+}
+
+const openButton = ({ path, name }: ReferencePdfName, button: Button) =>
+  button('Open', { type: 'settings.openReferencePdf', path }, `Open ${name}`);
+
+/** Lines under their name and number, opened by the person and kept as they left them. */
+function folded(words: string, lines: readonly HTMLElement[]): HTMLElement {
+  const details = el(
+    'details',
+    { className: 'ptx-references', open: opened.has(words) },
+    el('summary', { textContent: `${words} (${lines.length})` }),
+    ...lines,
   );
   details.addEventListener('toggle', () => {
     if (details.open) opened.add(words);

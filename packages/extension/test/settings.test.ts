@@ -2575,6 +2575,16 @@ describe('Reference PDFs', () => {
       { look: true, again: false },
       { look: true, again: true },
     ]);
+    asked.length = 0;
+    for (const more of [{}, { takeBack: true }]) {
+      answers.push({}, answer('No PDF found'));
+      await panel.send({ type: 'settings.confirmReference', key: 'a', ...more });
+      await settledPage();
+    }
+    expect(asked.filter((what) => 'confirm' in what)).toEqual([
+      { confirm: 'a', none: true },
+      { confirm: 'a', takeBack: true },
+    ]);
     ui.app.references = () => Promise.reject(new Error('It could not be read.'));
     await panel.send({ type: 'settings.lookForReferences' });
     await settledPage();

@@ -13,7 +13,7 @@ const TIMEOUT_MS = 120_000;
 type Asked =
   | { look: true; again?: boolean }
   /** A person's answer on the page, as recorded from nobody else. */
-  | { confirm: string; pdf?: string; none?: true };
+  | { confirm: string; pdf?: string; none?: true; takeBack?: true };
 
 export function registerReferences(
   { commands }: Pick<ApiServices, 'commands'>,
@@ -31,7 +31,11 @@ export function registerReferences(
         ? ['references', 'list', ...(asked.again ? ['--look-again'] : [])]
         : [
             ...['references', 'confirm', '--human-confirm'],
-            ...(asked.pdf === undefined ? ['--none'] : [`--pdf=${asked.pdf}`]),
+            asked.takeBack
+              ? '--take-back'
+              : asked.pdf === undefined
+                ? '--none'
+                : `--pdf=${asked.pdf}`,
             ...['--', asked.confirm],
           ];
     const answer = await runCli(

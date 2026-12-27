@@ -106,8 +106,11 @@ export type SettingsReferenceMessage =
   /** Made when it is not there, and shown in Finder. */
   | { type: 'settings.openBibPdfs' }
   | { type: 'settings.lookForReferences' }
-  /** The person's answer about one that is not sure; without `pdf`, none of them. */
-  | { type: 'settings.confirmReference'; key: string; pdf?: string }
+  /**
+   * The person's answer: which PDF it is; without `pdf`, none of those shown, also the one found;
+   * `takeBack`, what they said is not it may be it after all.
+   */
+  | { type: 'settings.confirmReference'; key: string; pdf?: string; takeBack?: true }
   | { type: 'settings.openReferencePdf'; path: string };
 
 /** Whether agents may decide on this paper when a person tells them to; shared with the paper. */

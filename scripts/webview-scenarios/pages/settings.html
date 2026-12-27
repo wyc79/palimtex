@@ -702,6 +702,59 @@
         },
       );
 
+      scenario(
+        'References v4: how each PDF was found, one said not to be the paper, and that taken back',
+        async () => {
+          clearPosted();
+          const found = (key, more) => ({
+            ...references.list.references[0],
+            ...{
+              key,
+              title: `The ${key} paper`,
+              pdf: { path: `/z/${key}.pdf`, name: `${key}.pdf` },
+            },
+            ...more,
+          });
+          const agree = 'The title, the first author and the year agree';
+          const shared = { state: 'shared_folder', inWords: 'In the shared folder' };
+          const rows = [
+            found('guessed', { signs: { title: true, author: true, year: true, inWords: agree } }),
+            found('confirmed', { foundBy: 'person' }),
+            found('named', { foundBy: 'key', ...shared }),
+            {
+              ...references.list.references[2],
+              refused: [{ path: '/z/review.pdf', name: 'review.pdf' }],
+            },
+          ];
+          const list = { ...references.list, references: rows };
+          show({ ...baseState(), references: { ...references, list } });
+          for (const group of referencePart().querySelectorAll('details')) group.open = true;
+          const rowOf = (key) =>
+            [...referencePart().querySelectorAll('details .ptx-row')].filter((row) =>
+              row.innerText.includes(`${key} `),
+            );
+          const [guessed] = rowOf('guessed');
+          const [confirmed] = rowOf('confirmed');
+          const [named] = rowOf('named');
+          check(guessed.innerText.includes(agree), guessed.innerText);
+          check(confirmed.innerText.includes('You said it is this PDF'), confirmed.innerText);
+          check(named.innerText.includes('named after the citation key'), named.innerText);
+          const NOT_IT = 'This is not the paper';
+          // What the person names themselves is changed there: a button would do nothing.
+          check(!button(named, NOT_IT), 'a button that does nothing');
+          check(referencePart().innerText.includes('put the right one in bib_pdfs'), 'no way out');
+          button(guessed, NOT_IT).click();
+          button(confirmed, NOT_IT).click();
+          const [, refused] = rowOf('absent');
+          check(refused.innerText.includes('review.pdf'), refused.innerText);
+          button(refused, 'Take back').click();
+          const said = posted('settings.confirmReference').map(({ key, pdf, takeBack }) =>
+            [key, pdf, takeBack].join(),
+          );
+          check(said.join('|') === 'guessed,,|confirmed,,|absent,,true', said.join('|'));
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

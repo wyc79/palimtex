@@ -128,7 +128,7 @@ export class FolderPlace implements ReferencePlace {
         return [
           entry.key,
           {
-            ...(sure ? { sure: this.placePdf(sure) } : {}),
+            ...(sure ? { sure: { ...this.placePdf(sure.pdf), foundBy: sure.foundBy } } : {}),
             agreeing: agreeing.map(shown),
             possible: possible.map(shown),
           },

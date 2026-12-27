@@ -10,7 +10,7 @@ import type { BibEntry } from '../latex/commands.js';
 import type { PdfFacts } from './kept.js';
 import { beforeReferences, inOnePiece } from './pdf-facts.js';
 import { allAgree, contradicted, isInLines, numbersOf, signsOf, titleOf } from './signs.js';
-import type { ReferenceSigns } from './states.js';
+import type { FoundBy, ReferenceSigns } from './states.js';
 
 /** A PDF of a folder: its path there, with `/`, and what was read in it. */
 export interface FolderPdf {
@@ -21,7 +21,7 @@ export interface FolderPdf {
 
 export interface Matches<T> {
   /** Sure: exactly one, whichever way found it. */
-  sure?: T;
+  sure?: { pdf: T; foundBy: FoundBy };
   /**
    * Those whose title, first author and year all agree with an entry that gives no number: sure
    * when it is one PDF in all places together, which one folder cannot tell.
@@ -68,18 +68,21 @@ export class PdfMatcher<T extends FolderPdf> {
     const withSigns = (pdf: T) => ({ pdf, signs: signsOf(entry, pdf) });
     let several: T[] = [];
     const doubtful: T[] = [];
-    for (const ways of [
-      files.flatMap(({ byPath }) => byPath),
-      this.withNumber(numbers, entry),
-      this.byKey(entry),
-    ]) {
-      const sure = this.each(ways.filter((pdf) => !isAnother(pdf)));
-      if (sure.length === 1) return { sure: sure[0]!, agreeing: [], possible: [] };
+    const ways: Array<[FoundBy, T[]]> = [
+      ['file', files.flatMap(({ byPath }) => byPath)],
+      ['number', this.withNumber(numbers, entry)],
+      ['key', this.byKey(entry)],
+    ];
+    for (const [foundBy, pdfs] of ways) {
+      const sure = this.each(pdfs.filter((pdf) => !isAnother(pdf)));
+      if (sure.length === 1) {
+        return { sure: { pdf: sure[0]!, foundBy }, agreeing: [], possible: [] };
+      }
       if (sure.length > 1) {
         several = sure;
         break;
       }
-      doubtful.push(...ways);
+      doubtful.push(...pdfs);
     }
     const titled = this.withTitle(entry);
     const allThree =

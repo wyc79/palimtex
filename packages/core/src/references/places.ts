@@ -4,7 +4,7 @@
  * another behind the same interface. No place is ever written to.
  */
 import type { BibEntry } from '../latex/commands.js';
-import type { ReferenceFolder, ReferenceSigns, ReferenceState } from './states.js';
+import type { FoundBy, ReferenceFolder, ReferenceSigns, ReferenceState } from './states.js';
 
 /** A PDF of a place. */
 export interface PlacePdf {
@@ -22,7 +22,7 @@ export interface PlacePdf {
 /** What a place has for one reference. */
 export interface PlaceAnswer {
   /** Its PDF, found by a way that leaves no doubt. */
-  sure?: PlacePdf;
+  sure?: PlacePdf & { foundBy: FoundBy };
   /** Those that agree in title, first author and year: one alone, in all places, is sure as well. */
   agreeing: Array<PlacePdf & { signs: ReferenceSigns }>;
   /** PDFs that may be it. */

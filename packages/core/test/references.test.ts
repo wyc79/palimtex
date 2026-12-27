@@ -276,6 +276,10 @@ describe('which references have a PDF', () => {
     ]);
     expect(await told('bytitle')).toEqual(['Not sure', ['bib_pdfs/five.pdf']]);
     expect(await told('missing')).toEqual(['No PDF found', undefined]);
+    const foundBy = async (key: string) => (await row(key)).foundBy;
+    expect(await Promise.all(['byfile', 'bydoi', 'byabout', 'holm:key/2031'].map(foundBy))).toEqual(
+      ['file', 'number', 'number', 'key'],
+    );
     expect((await lookForReferences(paper)).counts).toEqual({
       "In this paper's folder": 5,
       'Not sure': 1,
@@ -1030,6 +1034,44 @@ describe('a reference without a DOI or arXiv number', () => {
     expect((await confirmReference(paper, 'x', { none: true })).inWords).toBe('No PDF found');
     fs.rmSync(b);
     expect((await told('x'))[0]).toBe('No PDF found');
+  });
+
+  it('takes a person’s word that the PDF it was sure of is not the paper, and takes it back', async () => {
+    const a = await putPdf(library, 'a.pdf', { pages: [['2031', HARBOUR, 'Ada Holm']] });
+    const pdf = { path: a, name: 'a.pdf' };
+    paperWith(HOLM);
+    setSharedReferenceFolders([library]);
+    expect(await row('x')).toMatchObject({ pdf, signs: { inWords: ALL } });
+    await expect(confirmReference(paper, 'x', { takeBack: true })).rejects.toThrow(/take back/);
+
+    const refused = await confirmReference(paper, 'x', { none: true });
+    expect(refused).toMatchObject({ inWords: 'No PDF found', refused: [pdf] });
+    // At once for whoever reads it, also in a copy of the paper's folder.
+    await expect(readReferencePages(paper, 'x')).rejects.toMatchObject({ code: 'NO_PDF' });
+    expect(await confirmReference(paper, 'x', { takeBack: true })).toMatchObject({ pdf });
+    expect(await row('x')).not.toHaveProperty('refused');
+
+    // The same of one the person had said Yes to.
+    const review = await putPdf(library, 'a.pdf', { pages: [[`On ${HARBOUR}`]] });
+    expect(await confirmReference(paper, 'x', {})).toMatchObject({ foundBy: 'person' });
+    expect(await confirmReference(paper, 'x', { none: true })).toMatchObject({
+      inWords: 'No PDF found',
+      refused: [{ path: review, name: 'a.pdf' }],
+    });
+    expect((await confirmReference(paper, 'x', { takeBack: true })).inWords).toBe('Not sure');
+  });
+
+  it('says what names a PDF, when a No cannot hold against it', async () => {
+    paperWith(HOLM);
+    const pdf = { pages: [['2031', HARBOUR, 'Ada Holm']] };
+    await putPdf(library, 'x.pdf', pdf);
+    setSharedReferenceFolders([library]);
+    await expect(confirmReference(paper, 'x', { none: true })).rejects.toThrow(
+      /named after the citation key/,
+    );
+    // The way to another one: in the paper's folder, under the same name.
+    await putPdf(path.join(paper, 'bib_pdfs'), 'x.pdf', { pages: [['The right words of it']] });
+    expect(await told('x')).toEqual(["In this paper's folder", 'bib_pdfs/x.pdf']);
   });
 
   it('believes the person who names a PDF themselves after they said it is not the paper', async () => {
