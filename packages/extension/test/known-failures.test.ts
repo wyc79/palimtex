@@ -23,6 +23,7 @@ import {
   answerAgentRequest,
   answerCheck,
   anchorSpan,
+  captureSession,
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
   createComment,
@@ -47,6 +48,7 @@ import {
   setProjectRoots,
   sha256,
   stageAsset,
+  startSession,
   supersedeRevisions,
   transact,
   untrackedPdfRecordOf,
@@ -804,23 +806,48 @@ describe('KF-D163 Accept all accepts nothing when one suggestion of a group is o
     expect(textOf(dir)).not.toContain('shortened');
   });
 
-  it('v1: so is one that builds on the one out of date, and what that builds on is not', async () => {
+  it('v1: so are those made one on top of another, when one of them is out of date', async () => {
     const dir = project();
     const ids = suggested(dir, [
       { find: 'second layout', instead: 'later layout' },
       { find: 'slowest station', instead: 'longest station', after: 'second layout' },
       { find: 'Error rates', instead: 'Error counts', after: 'slowest station' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
     ]);
     change(dir, 'slowest station', 'station on the left');
+    const before = textOf(dir);
     await acceptAll(dir, ids);
     expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
     // Whether it fits is not known before the first is in the file: it is asked of the text then.
     expect(vscodeState.warningDetails[0]).toContain(
-      '1 suggestion made on top of another does not fit the text as it is now and is skipped: accept the others first, then look at it again. 1 suggestion that can only be accepted together with it is left out too.',
+      '2 suggestions made one on top of another do not fit the text as it is now and are skipped: decide on them one by one, on their cards. 1 suggestion that can only be accepted together with one of them is left out too.',
     );
-    expect(statuses(dir, ids)).toEqual(['accepted', 'conflicting', 'pending']);
-    expect(textOf(dir)).toContain('The later layout shortened the station on the left');
-    expect(textOf(dir)).toContain('Error rates');
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending', 'pending', 'accepted']);
+    expect(textOf(dir)).toBe(before);
+  });
+
+  it('v6: so are the steps of a staged copy when text came in above them, and none of them is lost', async () => {
+    const dir = project();
+    const [other] = suggested(dir, [
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    const { session, stagingDir } = startSession(dir, AGENT);
+    const steps = ['second layout', 'slowest station'].map((words, step) => {
+      const staged = path.join(stagingDir, FINDINGS);
+      fs.writeFileSync(
+        staged,
+        fs.readFileSync(staged, 'utf8').replace(words, ['later layout', 'longest station'][step]!),
+      );
+      const captured = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+      return captured.revisions[0]!.revisionId;
+    });
+    change(dir, 'The second layout', 'A sentence came in first. The second layout');
+    await acceptAll(dir, [...steps, other!]);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain('2 suggestions made one on top of another');
+    // Accepted without the second, the first could take away the words that one is found by.
+    expect(statuses(dir, [...steps, other!])).toEqual(['pending', 'pending', 'accepted']);
+    expect(textOf(dir)).toContain('first. The second layout shortened the slowest station');
   });
 
   it('v2: also when the list does not show the one out of date, as with one document chosen', async () => {

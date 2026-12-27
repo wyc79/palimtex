@@ -68,22 +68,26 @@ interface Waiting {
 }
 
 /**
- * Why a suggestion cannot go in now, and what is said of those. Another reason is another entry
+ * Why suggestions cannot go in now, and what is said of those. Another reason is another entry
  * here: whatever is accepted together with such a one is left out with it.
  */
 const CANNOT_GO_IN: ReadonlyArray<{
-  isSo: (revision: Revision, waiting: Waiting) => boolean;
+  which: (revisions: Revision[], waiting: Waiting) => Revision[];
   says: (n: number) => string;
 }> = [
   {
-    isSo: ({ status }) => status === 'conflicting',
+    which: (revisions) => revisions.filter(({ status }) => status === 'conflicting'),
     says: (n) =>
       `${plural(n, 'conflicting suggestion')} ${isOrAre(n)} skipped: reject ${itOrThem(n)} or suggest the change again.`,
   },
   {
-    isSo: (revision, waiting) => !fitsAfterOthers(revision, waiting),
+    // With what it builds on: accepted without it, that can take the words away it is found by.
+    which: (revisions, waiting) =>
+      revisions
+        .filter((rev) => !fitsAfterOthers(rev, waiting))
+        .flatMap((rev) => acceptedWith(waiting.state, rev)),
     says: (n) =>
-      `${plural(n, 'suggestion')} made on top of another ${n === 1 ? 'does' : 'do'} not fit the text as it is now and ${isOrAre(n)} skipped: accept the others first, then look at ${itOrThem(n)} again.`,
+      `${plural(n, 'suggestion')} made one on top of another do not fit the text as it is now and are skipped: decide on them one by one, on their cards.`,
   },
 ];
 
@@ -125,10 +129,11 @@ function whatCanGoIn(
   const cannot = new Set<Revision>();
   const isHeld = (rev: Revision) =>
     (together.get(rev) ?? acceptedWith(state, rev)).some((one) => cannot.has(one));
-  const leftOut = CANNOT_GO_IN.flatMap(({ isSo, says }) => {
-    const which = concerned.filter((rev) => !isHeld(rev) && isSo(rev, waiting));
-    for (const rev of which) cannot.add(rev);
-    return which.length > 0 ? [says(which.length)] : [];
+  const leftOut = CANNOT_GO_IN.flatMap(({ which, says }) => {
+    const before = cannot.size;
+    const free = concerned.filter((rev) => !isHeld(rev));
+    for (const rev of which(free, waiting)) cannot.add(rev);
+    return cannot.size > before ? [says(cannot.size - before)] : [];
   });
   const held = listed.filter((rev) => !cannot.has(rev) && isHeld(rev)).length;
   if (held > 0) {
