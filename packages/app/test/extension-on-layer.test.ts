@@ -18,6 +18,7 @@ import {
   makeOp,
   pictureFile,
   proposeRevisions,
+  readEvents,
   readCurrentState,
   readUnsentAgentItems,
   requestAgent,
@@ -1829,6 +1830,59 @@ describe('the extension on the app layer', () => {
           created[0]!.revisionId,
         )!;
         expect([status, sourceOps[0]!.from]).toEqual(['pending', at]);
+      } finally {
+        savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('KF-D176 v11: typed above ten suggestions and ten comments, each save writes where they are in a few words', async () => {
+      const name = 'marked.tex';
+      const lines = Array.from({ length: 10 }, (_, n) => `Lamp ${n} stands beside kettle ${n}.`);
+      const opening = 'The opening says at some length where all of this took place, and when.';
+      const start = `${opening}\n\n${lines.join('\n\n')}\n`;
+      const { edit, doc } = await editingView(name, start);
+      const file = path.join(folder, name);
+      const writer = { kind: 'human', name: 'A. Writer' } as const;
+      for (const n of lines.keys()) {
+        const [from, at] = [start.indexOf(`Lamp ${n}`), start.indexOf(`kettle ${n}`)];
+        const op = makeOp(start, name, from, from + 6, 'Light', 'replace');
+        proposeRevisions(folder, writer, {
+          revisions: [{ sourceOps: [op], explanation: 'Reword' }],
+        });
+        const anchor = { relPath: name, from: at, to: at + 8 };
+        createComment(folder, writer, { body: 'Which one?', anchor });
+      }
+      const entries = () => readEvents(folder).events;
+      const due: (() => void)[] = [];
+      const { later } = savingByItself;
+      savingByItself.later = (ms, act) => (ms < 1000 && due.push(act), () => undefined);
+      try {
+        let text = start;
+        for (const on of [false, true]) {
+          savingByItself.set({ on, minutes: 1 });
+          text = await edit(text, ['The opening', on ? 'So the opening' : 'And The opening']);
+          const before = entries().length;
+          if (on) {
+            workbench.notify(HostMethods.movedOn);
+            await vi.waitFor(() => expect(due.length).toBeGreaterThan(0), 10_000);
+            due.pop()!();
+          } else await services.documents.save(doc);
+          await vi.waitFor(() => expect(fs.readFileSync(file, 'utf8')).toBe(text), 10_000);
+          await vi.waitFor(() => expect(entries().length).toBeGreaterThan(before), 10_000);
+          const written = entries().slice(before);
+          expect(written.map(({ type }) => type)).toEqual(['revision.moved', 'comment.moved']);
+          expect(JSON.stringify(written).length).toBeLessThan(2_000);
+          const { revisions, comments } = readCurrentState(folder);
+          const suggested = [...revisions.values()].flatMap(({ sourceOps }) =>
+            sourceOps.filter((op) => op.relPath === name).map((op) => text.slice(op.from, op.to)),
+          );
+          const commented = [...comments.values()]
+            .map(({ anchor }) => anchorSpan(anchor))
+            .filter(({ relPath }) => relPath === name)
+            .map(({ from, to }) => text.slice(from, to));
+          expect(suggested).toEqual(lines.map((_, n) => `Lamp ${n}`));
+          expect(commented).toEqual(lines.map((_, n) => `kettle ${n}`));
+        }
       } finally {
         savingByItself.later = later;
       }

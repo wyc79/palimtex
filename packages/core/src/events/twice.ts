@@ -92,12 +92,11 @@ export function tellApart(
   }
   const twice = new Set<string>();
   for (const [id, entries] of makers) if (areSeveral(entries) && idKindOf(id)) twice.add(id);
-  const namesOne = ({ payload }: PalimtexEvent) => {
-    for (const key of ABOUT) {
-      const id = payload[key];
-      if (typeof id === 'string' && !makers.has(id) && isCoded(id)) return true;
-    }
-    return false;
+  const isOne = (id: unknown) => typeof id === 'string' && !makers.has(id) && isCoded(id);
+  const namesOne = ({ type, payload }: PalimtexEvent) => {
+    for (const key of ABOUT) if (isOne(payload[key])) return true;
+    if (type !== 'revision.moved' && type !== 'comment.moved') return false;
+    return ((payload.revisionIds ?? payload.commentIds) as unknown[]).some(isOne);
   };
   if (twice.size === 0 && !lines.some((line) => line.some(namesOne))) {
     return { lines: lines.map((line) => [...line]), twice: new Map() };

@@ -538,6 +538,7 @@ const isFromLooking = ({ type, actor }: PalimtexEvent): boolean =>
   actor.kind === 'system' &&
   [
     'revision.rebased',
+    'revision.moved',
     'revision.conflicted',
     'revision.already_applied',
     'revision.reactivated',
