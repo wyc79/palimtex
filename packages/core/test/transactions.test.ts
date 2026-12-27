@@ -1788,6 +1788,16 @@ describe('KF-D159 a long stretch written anew, with comments in it', () => {
       }
     });
 
+    it('v8: its own words kept with all around them new: on them, and as sure as before', () => {
+      const { lines: some } = prose(41);
+      const [old, anew] = [some(400), some(400)];
+      anew[180]!.splice(3, 6, ...old[200]!.slice(3, 9));
+      const before = startOf(old, 200) + old[200]!.slice(0, 3).join(' ').length + 1;
+      const from = HEAD.length + before;
+      const { status, confidence, words, was } = through(old, anew)(from, from + 35);
+      expect([status, confidence, words]).toEqual(['valid', 1, was]);
+    });
+
     it('v5: halves that changed places: on its own words, wherever they are', () => {
       const old = prose(41).lines(400);
       const carry = through(old, [...old.slice(200), ...old.slice(0, 200)]);

@@ -144,6 +144,7 @@ function countWhile<T>(list: readonly T[], before: (item: T) => boolean): number
 export class LongEdit {
   private readonly there: Word[];
   private readonly here: Word[];
+  private readonly kept: Kept[];
   private readonly sure: Kept[];
   private readonly boxes = new Map<number, Box | undefined>();
 
@@ -155,7 +156,8 @@ export class LongEdit {
     this.there = wordsIn(before, ids);
     this.here = wordsIn(after, ids);
     const [there, here] = [this.there, this.here].map((words) => words.map(({ id }) => id));
-    this.sure = sureWords(keptWords(there!, here!, ids.size + 2));
+    this.kept = keptWords(there!, here!, ids.size + 2);
+    this.sure = sureWords(this.kept);
   }
 
   /**
@@ -165,6 +167,8 @@ export class LongEdit {
   around(from: number, to: number, work: CompareWork): Replaced[] | undefined {
     const inside = [from, to].filter((at) => at > 0 && at < this.before.length);
     if (inside.length === 0) return [this.replaced(0, 0, this.before.length, this.after.length)];
+    const own = inside.length === 2 && this.keptWhole(from, to);
+    if (own) return own;
     const [first, last] = [inside[0]!, inside.at(-1)!];
     const [left, right] = [this.sureBefore(first), this.sureAfter(last)];
     // One box, or, of a long comment, one around each end of it.
@@ -186,6 +190,23 @@ export class LongEdit {
       [at, start] = [box.to, box.end];
     }
     return [...changes, this.replaced(at, start, this.before.length, this.after.length)];
+  }
+
+  /** A few words or more that are all still there, together and in order, say so themselves. */
+  private keptWhole(from: number, to: number): Replaced[] | undefined {
+    const first = countWhile(this.there, ({ at }) => at < from);
+    const count = countWhile(this.there, ({ end }) => end <= to) - first;
+    const at = countWhile(this.kept, ([i]) => i < first);
+    const own = this.kept[at];
+    const isWhole = count >= LONGEST_RUN && own?.[0] === first;
+    if (!isWhole || this.kept[at + count - 1]?.[0] !== first + count - 1) return undefined;
+    const start = this.here[own[1]]!.at - (this.there[first]!.at - from);
+    const end = start + to - from;
+    if (this.after.slice(start, end) !== this.before.slice(from, to)) return undefined;
+    return [
+      this.replaced(0, 0, from, start),
+      this.replaced(to, end, this.before.length, this.after.length),
+    ];
   }
 
   /** About where a place of the old text would be in the new one. */
