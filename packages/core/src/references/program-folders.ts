@@ -53,13 +53,17 @@ export function mendeleyFolder({ platform, home, env } = thisComputer()): string
 
 /** Those that are on this computer and that no shared folder is, or holds, yet. */
 export function programFoldersToOffer(computer = thisComputer()): ProgramFolder[] {
-  const shared = sharedReferenceFolders().map(realFolder);
+  const shared = sharedReferenceFolders();
   const all: ProgramFolder[] = [
     { program: 'zotero', folder: zoteroFolder(computer) },
     { program: 'mendeley', folder: mendeleyFolder(computer) },
   ];
   return all.filter(
-    ({ folder }) => isFolder(folder) && !shared.some((one) => isContained(one, realFolder(folder))),
+    ({ folder }) =>
+      isFolder(folder) &&
+      !shared.some((one) => isContained(one, folder)) &&
+      // By another way to it. Asked last: a shared folder can be on a drive that is slow to answer.
+      !shared.some((one) => isContained(realFolder(one), realFolder(folder))),
   );
 }
 
