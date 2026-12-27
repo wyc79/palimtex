@@ -346,15 +346,19 @@ export function createChosenCardPlugin(getMode: () => EditorMode): Plugin {
 
 /**
  * A figure or a table that is taken out goes with its caption, in the same step (KF D169): it stood
- * on the page until the text was back, and what was typed next went in it and was lost.
+ * on the page until the text was back, and what was typed next went in it and was lost. Words copied
+ * from a caption and pasted are a caption of no figure, and stay.
  */
 export function createCaptionPlugin(): Plugin {
+  const captionsOf = (doc: PMNode) =>
+    new Set(doc.children.map(({ attrs }) => captionBlockId(String(attrs.blockId))));
   return new Plugin({
-    appendTransaction(transactions, _oldState, { doc, tr }) {
+    appendTransaction(transactions, { doc: before }, { doc, tr }) {
       if (!transactions.some((one) => one.docChanged)) return null;
-      const there = new Set(doc.children.map((node) => captionBlockId(String(node.attrs.blockId))));
+      const [had, has] = [captionsOf(before), captionsOf(doc)];
       doc.forEach((node, pos) => {
-        if (node.type.name !== 'caption_block' || there.has(String(node.attrs.blockId))) return;
+        const id = String(node.attrs.blockId);
+        if (node.type.name !== 'caption_block' || !had.has(id) || has.has(id)) return;
         tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize));
       });
       return tr.docChanged ? tr : null;

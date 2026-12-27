@@ -408,6 +408,11 @@ function placesAfter(shown: PMNode, next: PMNode): (at: number) => number {
     const [block, now] = [shown.child(index), next.child(there)];
     const offset = at - startOf(shown, index);
     if (block.isLeaf || offset === 0) return startOf(next, there) + offset;
+    // One paragraph with the one above it now that what was between them is gone (KF D169).
+    const words = placesOf(block);
+    const isJoined = words !== '' && index > 0 && blockOf(index - 1) === there;
+    const joinedAt = isJoined ? placesOf(now).lastIndexOf(words) : -1;
+    if (joinedAt > 0) return startOf(next, there) + joinedAt + offset;
     const changes = textChanges(placesOf(block), placesOf(now));
     // After what it was after: what others put in right there comes behind it.
     return startOf(next, there) + 1 + placesOnceMade(offset - 1, changes)[0]!;

@@ -164,6 +164,25 @@
         }
       });
 
+      both(
+        'KF-D169 v6: a card with no blank line around it taken out, a pause, and words typed: they are where it was',
+        async () => {
+          for (const [name, card] of Object.entries(CARDS))
+            for (const isSlow of [false, true]) {
+              if (name === 'a note') continue;
+              await open(`One pot.\n${card}\nTwo cups.\n`);
+              await chooseCard();
+              await pressKey('Backspace');
+              if (isSlow) await settled();
+              await type('Now ', 30);
+              await settled();
+              const text = host.text.replace(/\n+/g, ' ').trim();
+              const when = `${name}, ${isSlow ? 'after a pause' : 'at once'}`;
+              check(text === 'One pot. Now Two cups.', `${when}: ${visible(host.text)}`);
+            }
+        },
+      );
+
       finish();
     </script>
   </body>

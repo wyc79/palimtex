@@ -1,5 +1,6 @@
 import * as fc from 'fast-check';
 import { wrapIn } from 'prosemirror-commands';
+import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
 import { AllSelection, EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import { EditHistory, applyTextChanges, partition, textChanges } from '@palimtex/core/browser';
@@ -252,6 +253,49 @@ describe('KF-D169: a figure or a table is taken out with its caption', () => {
         };
         for (const card of CARDS) expect(typed(card)).toBe(typed(EQUATION));
       }
+  });
+});
+
+describe('KF-D169: what is around a figure that is taken out', () => {
+  const FIGURE =
+    '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
+  const CARDS = [FIGURE, '\\begin{equation}\n  t = 4\n\\end{equation}'];
+
+  it('with no blank line around it, the two paragraphs are one, and the cursor stays between them', () => {
+    for (const card of CARDS)
+      for (const [first, second] of [
+        ['Opening text.', 'More text.'],
+        // They begin alike, and the second is in the first.
+        ['More text and more.', 'More text.'],
+      ]) {
+        const paper = `Some words.\n\n${first}\n${card}\n${second}\n`;
+        for (const isSlow of [false, true]) {
+          const page = new Page(paper).at(first!).down().backspace();
+          if (isSlow) page.drawn().drawn();
+          expect(page.type('New. ').drawn().text.replace(/\n+/g, ' ')).toBe(
+            `Some words. ${first} New. ${second} `,
+          );
+        }
+      }
+  });
+
+  it('a caption pasted is a caption of no figure, and stays with what is around it', () => {
+    const { caption_block: caption, paragraph } = palimtexSchema.nodes;
+    const words = (text: string) => palimtexSchema.text(text);
+    const copied = caption.create(null, words('A kettle.'));
+    const paper = `One pot.\n\n${FIGURE}\n\nQuiet tail line.\n`;
+    const paste = (page: Page, ...blocks: PMNode[]) =>
+      page.run(({ tr }, dispatch) => {
+        dispatch!(tr.replaceSelection(new Slice(Fragment.from(blocks), 1, 1)));
+        return true;
+      });
+    const last = (page: Page) => page.drawn().text.split('\\end{figure}\n\n')[1];
+    expect(last(paste(new Page(paper).at('line.').enter(), copied))).toBe(
+      'Quiet tail line.\n\nA kettle.\n',
+    );
+    expect(last(paste(new Page(paper).select('Quiet tail line.'), copied))).toBe('A kettle.\n');
+    const both = [paragraph.create(null, words('One pot.')), copied];
+    expect(last(paste(new Page(paper).at('tail'), ...both))).toContain('A kettle. line.');
   });
 });
 
