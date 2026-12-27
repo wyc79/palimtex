@@ -1,4 +1,5 @@
 import * as fc from 'fast-check';
+import { wrapIn } from 'prosemirror-commands';
 import {
   AllSelection,
   type Command,
@@ -794,6 +795,19 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
     page.backspace().drawn();
     expect(page.type('New.').drawn().text.trim()).toBe('New.');
   });
+});
+
+it('KF-D137 v27: the last paragraph made a list, or taken out after a new one: no blank lines at the file’s end', () => {
+  const list = '\\begin{itemize}\n  \\item Two.\n\\end{itemize}';
+  const proj = projectLatexToDoc('One.\n\nTwo.\n');
+  const { schema, doc, content } = { ...proj, schema: palimtexSchema, content: proj.doc.children };
+  const start = EditorState.create({ schema, doc });
+  let state = start.apply(start.tr.setSelection(TextSelection.create(doc, doc.content.size - 1)));
+  wrapIn(schema.nodes.bullet_list)(state, (tr) => (state = state.apply(tr)));
+  expect(textOfPage(proj, state.doc)).toBe(`One.\n\n${list}\n`);
+  const typed = schema.nodes.paragraph.create(null, schema.text('New.'));
+  const without = doc.type.create(doc.attrs, [content[0]!, typed]);
+  expect(textOfPage(proj, without)).toBe('One.\n\nNew.\n');
 });
 
 describe('which $ alone was typed here, and which the paper had (KF-D144)', () => {

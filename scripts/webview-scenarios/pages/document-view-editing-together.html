@@ -1,0 +1,151 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        afterCard,
+        apart,
+        bens,
+        blocks,
+        both,
+        CARDS,
+        chooseCard,
+        clickBlock,
+        compose,
+        host,
+        isFile,
+        load,
+        open,
+        others,
+        press,
+        pressBeside,
+        save,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A `$` alone that is made the dollar sign (KF D144) beside what is typed after a chosen card
+      // (KF D145), composed by an input method (KF D148), and brought by a look or a save (KF D130),
+      // and ⌘Z over all of it. Real keys. Invented content only.
+      await wait(300);
+      const SHU = '\u4e66';
+      const clickLast = () => clickBlock(blocks().length - 1);
+      const elsewhere = () =>
+        [...document.querySelectorAll('button')].find((one) => one.offsetParent).focus();
+
+      both(
+        'KF-D144 v22: “It costs $5.” typed on a chosen card: a paragraph after it, with a dollar sign once it is left, also when a look came meanwhile',
+        async () => {
+          for (const [name, card] of Object.entries(CARDS)) {
+            const text = apart(card);
+            await open(text);
+            await chooseCard();
+            await type('It costs $5.');
+            await isFile(afterCard(text, 'It costs $5.'), `${name}, the cursor there`);
+            // A look and a save meanwhile: the cursor is in the paragraph still.
+            await others(bens);
+            await save();
+            await isFile(bens(afterCard(text, 'It costs $5.')), `${name}, after a look`);
+            await type(' Or more.');
+            await clickLast();
+            const now = bens(afterCard(text, 'It costs \\$5. Or more.'));
+            await isFile(now, `${name}, a click elsewhere`);
+            await press('z');
+            await isFile(now.replace(' Or more.', ''), `⌘Z on ${name}`);
+            await press('z');
+            await isFile(bens(text), `the second ⌘Z on ${name}`);
+            await press('y');
+            await press('y');
+            await isFile(now, `⌘Y on ${name}`);
+          }
+        },
+      );
+
+      both(
+        'KF-D144 v23: a word composed after the $, and the text left while it is composed: the whole word, and the dollar sign',
+        async () => {
+          for (const isLeft of [false, true]) {
+            const text = 'One pot sang.\n\nTwo cups.\n';
+            await open(text);
+            await select('One pot sang.', { after: true });
+            await type(' At $');
+            const composing = compose([['shu', SHU]], 50);
+            await wait(80);
+            await others(bens);
+            load();
+            if (isLeft) window.addEventListener('compositionend', elsewhere, { once: true });
+            await composing;
+            if (!isLeft) await isFile(bens(text.replace('sang.', `sang. At $${SHU}`)), 'composed');
+            if (!isLeft) elsewhere();
+            const now = bens(text.replace('sang.', `sang. At \\$${SHU}`));
+            await isFile(now, `the keys elsewhere, ${isLeft ? 'as' : 'after'} the word ended`);
+            check(blocks()[2] === `One pot sang. At $${SHU}`, `the page has ${visible(blocks())}`);
+          }
+        },
+      );
+
+      both(
+        'KF-D144 v24: ⌘Z over a paragraph after a card, a composed word, a chosen formula typed over and a dollar sign: each step, and only one’s own',
+        async () => {
+          const card = CARDS['a displayed equation'];
+          const text = `One pot $t = 4$ sang.\n\n${card}\n\nTwo cups.\n`;
+          await open(text);
+          const steps = [text];
+          const step = async (words, by, when) => {
+            steps.push(steps.at(-1).replace(words, () => by));
+            await isFile(steps.at(-1), when);
+            await wait(560);
+          };
+          await pressBeside('Backspace');
+          await compose([['shu', SHU]], 35);
+          await step('$t = 4$', SHU, 'composed over the formula');
+          await select('sang.', { after: true });
+          await pressKey('ArrowDown');
+          await wait(60);
+          await type('At $5.');
+          await clickLast();
+          await step('\n\nTwo', '\n\nAt \\$5.\n\nTwo', 'typed after the card, and left');
+          await select('Two cups.', { after: true });
+          await type(' More.');
+          await step('cups.', 'cups. More.', 'typed on');
+          await others((file) => `Ben adds a line.\n\n${file}`);
+          const isAt = async (i, when) => isFile(`Ben adds a line.\n\n${steps[i]}`, when);
+          for (let i = steps.length - 2; i >= 0; i--) {
+            await press('z');
+            await isAt(i, `⌘Z, ${i} left`);
+          }
+          await press('z');
+          await isAt(0, 'one ⌘Z more');
+          for (let i = 1; i < steps.length; i++) {
+            await press('y');
+            await isAt(i, `⌘Y, ${i} back`);
+          }
+          await settled();
+          check(host.refused === 0, `${host.refused} edits refused`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

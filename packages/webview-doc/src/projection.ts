@@ -1421,8 +1421,14 @@ export function diffProjectedBlocksToSourceOps(
         continue;
       }
       const prevBefore = prevResult.entries[prevIdx - 1];
-      // A paragraph just put in before it stays.
-      const isBeside = ops.at(-1)?.to === prevEntry.contentFrom;
+      const last = ops.at(-1);
+      const isBeside = last?.to === prevEntry.contentFrom;
+      if (isBeside && last?.from === last?.to) {
+        // A block just put in before it stays, and is the last one now: no blank line comes after.
+        const { from, replacement, kind } = last!;
+        const words = replacement.replace(/\n\n$/, '');
+        ops[ops.length - 1] = makeOp(originalSource, relPath, from, from, words, kind);
+      }
       const delFrom = prevBefore && !isBeside ? endInFile(prevBefore) : prevEntry.contentFrom;
       deletedRanges.push([delFrom, prevEntry.contentTo]);
       ops.push(makeOp(originalSource, relPath, delFrom, prevEntry.contentTo, '', 'delete'));

@@ -1146,6 +1146,43 @@ describe('KF-D147 a record nobody can tell is the latest one', () => {
     }
   });
 
+  it('v16: after a recovery that only tells, accepting again puts nothing in twice, also at a file’s ends', () => {
+    // At the start and at the end, in a file that ends with a line break or without one.
+    for (const isAtEnd of [true, false])
+      for (const end of ['\n', '']) {
+        const { dir } = newPaper((paper) => {
+          const file = path.join(paper, INTRO);
+          fs.writeFileSync(file, `${read(paper, INTRO).trimEnd()}${end}`);
+        });
+        const words = isAtEnd ? '\nThe cups were counted twice.\n' : 'Cups are counted here.\n\n';
+        const text = read(dir, INTRO);
+        const at = isAtEnd ? text.length : 0;
+        const id = suggest(dir, makeOp(text, INTRO, at, at, words, 'insert'), SECOND_AGENT);
+        stopAccept(dir, [id], 'sources_applied');
+        const older = copyAll(dir);
+        checkRevisionsAgainstDisk(dir);
+        closeAppliedRevision(dir, PERSON, id);
+        older();
+        expect(recoverLeavingAlone(dir, 'may-be-older').leftStanding).toEqual([INTRO]);
+        const accepted = read(dir, INTRO);
+        expect(accepted.split(words.trim())).toHaveLength(2);
+
+        expect(statusOf(dir, id)).toBe('pending');
+        const said = failure(() => acceptRevisions(dir, PERSON, [id]));
+        expect(said).toMatchObject({ code: 'REVISION_ALREADY_APPLIED' });
+        expect(said.message).toMatch(
+          /is already in the file .*Nothing was changed; close it instead/,
+        );
+        expect(read(dir, INTRO)).toBe(accepted);
+        expect(readCurrentState(dir).revisions.get(id)).toMatchObject({
+          ...{ status: 'already_applied', appliedReason: `Its insertion is already in ${INTRO}.` },
+        });
+        // The way out it names.
+        expect(closeAppliedRevision(dir, PERSON, id).status).toBe('closed_as_applied');
+        expect(read(dir, INTRO)).toBe(accepted);
+      }
+  });
+
   it('keeps the two texts once, however often the older copy comes back', async () => {
     const { dir, ids } = newPaper();
     const before = read(dir, INTRO);

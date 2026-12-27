@@ -3176,6 +3176,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
     for (const msg of heldWhileComposing.splice(0)) receive(msg);
     if (currentMode === 'editing') sendTypedEdits('');
+    // The paragraph, or the text, may have been left as the word ended (KF D144).
+    writeDollarSigns(!view.hasFocus());
   };
 
   const flushSuggestingNow = () => {

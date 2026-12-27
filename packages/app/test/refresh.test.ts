@@ -528,6 +528,55 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     }
   });
 
+  it('v41: Ben types the words a suggestion puts at a file’s end: its card says they are there, and Accept puts nothing in twice', async () => {
+    const tides = path.join(folder, 'sections', 'tides.tex');
+    const text = fs.readFileSync(tides, 'utf8');
+    const words = 'The last tide of the day is not noted.\n';
+    const relPath = 'sections/tides.tex';
+    const { revisionId } = proposeRevisions(
+      folder,
+      { kind: 'agent', name: 'helper-agent' },
+      {
+        revisions: [
+          {
+            explanation: 'What is left out.',
+            sourceOps: [makeOp(text, relPath, text.length, text.length, words, 'insert')],
+          },
+        ],
+      },
+    ).revisions[0]!;
+    await refresh();
+    const card = () =>
+      cards()
+        .pendingBatches.flatMap(({ revisions }) => revisions)
+        .find((rev) => rev.revisionId === revisionId);
+    const recorded = () => readCurrentState(folder).revisions.get(revisionId)!.status;
+    expect(card()).toMatchObject({ status: 'pending' });
+
+    fs.writeFileSync(tides, text + words);
+    const before = everyFile();
+    expect(await refresh()).toMatchObject({ short: 'tides.tex changed' });
+    const isThere = { status: 'already_applied', appliedReason: expect.any(String) as string };
+    expect(card()).toMatchObject(isThere);
+    expect([everyFile(), recorded()]).toEqual([before, 'pending']);
+
+    workbench.notify(HostMethods.webviewMessage, {
+      id: sidebar,
+      message: { type: 'revision.accept', revisionIds: [revisionId], requestId: 'accept-there' },
+    });
+    await vi.waitFor(() => expect(recorded()).toBe('already_applied'), 10_000);
+    expect(fs.readFileSync(tides, 'utf8')).toBe(text + words);
+    // What the accept had drawn again is over.
+    await refresh();
+    expect(card()).toMatchObject(isThere);
+
+    // Taken out again, it waits as before.
+    fs.writeFileSync(tides, text);
+    expect(await refresh()).toMatchObject({ short: 'tides.tex changed' });
+    expect(card()).toMatchObject({ status: 'pending' });
+    rejectRevision(folder, me(), revisionId);
+  });
+
   it('v11: a comment cut short on its way, then whole; an older copy that came back', async () => {
     asBen(() => say('Half of it.', 'horn'));
     const file = filesOfComputers(folder).find((name) =>
