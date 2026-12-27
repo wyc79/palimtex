@@ -31,6 +31,7 @@ import {
   computeEventHash,
   fileOfStream,
   historyDir,
+  historyFile,
   isSharedCopy,
   logOf,
   parseJsonlEvents,
@@ -218,8 +219,9 @@ export class HistoryReader {
     known: KeptFile | undefined,
   ): FileSteps<KeptFile> {
     const hasGrown = known?.end && now.size > known.stamp.size && this.isOneFile(known.stamp, now);
-    // One with a damaged entry may have been put right.
-    if (hasGrown && !(known.read instanceof Error) && known.read.entries.every(isAsWritten)) {
+    // One with a damaged entry or line may have been put right.
+    const isWhole = ({ entries, damaged }: HistoryFile) => !damaged && entries.every(isAsWritten);
+    if (hasGrown && !(known.read instanceof Error) && isWhole(known.read)) {
       const { at, line } = known.end!;
       const { bytes, stamp } = yield* this.bytesFrom(file, at);
       // The hash of its last entry covers all before it: with that one in its place, so are they.
@@ -266,18 +268,20 @@ function entriesIn(name: string, bytes: Buffer, stamp: Stamp, known?: KeptFile):
   const isCut = rest !== '' || start + bytes.length === 0;
   try {
     const added = bytes.toString('utf8', skipped, Math.max(skipped, wholeTo));
-    const { events } = added === '' ? { events: [] } : parseJsonlEvents(added, from?.lines);
-    const entries = [...before.slice(0, from?.entries), ...events];
+    const { events, damaged } =
+      added === '' ? { events: [], damaged: [] } : parseJsonlEvents(added, from?.lines);
+    const kept = before.slice(0, from?.entries);
+    const entries = [...kept, ...events];
     const lineAt = wholeTo > 1 ? bytes.lastIndexOf(0x0a, wholeTo - 2) + 1 : 0;
     const line = Buffer.from(bytes.subarray(lineAt, wholeTo));
     const lines = (from?.lines ?? 0) + added.split('\n').length - 1;
     return {
       stamp: { size, mtimeMs, ino, mode },
-      read: {
-        name,
-        entries: isCut ? [...entries, ...parseJsonlEvents(rest).events] : entries,
-        ...(isCut ? { isCut } : {}),
-      },
+      read: historyFile(name, {
+        events: isCut ? [...entries, ...parseJsonlEvents(rest).events] : entries,
+        truncatedTail: isCut,
+        damaged: damaged.map((line) => ({ ...line, after: kept.length + line.after })),
+      }),
       ...(line.toString('utf8').trim()
         ? { end: { at: start + lineAt, line, lines, entries: entries.length } }
         : {}),

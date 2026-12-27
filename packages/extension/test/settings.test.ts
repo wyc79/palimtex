@@ -50,7 +50,7 @@ import {
 import { withoutComputer } from '../../core/src/events/names.js';
 import { mendeleyFolder, zoteroFolder } from '../../core/src/references/program-folders.js';
 import { authorIn } from '../src/author-name.js';
-import { ownFile } from '../../core/test/support/history.js';
+import { atComputer, damageLine, ownFile, person } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
@@ -1873,6 +1873,42 @@ describe('Agents’ Decisions on the Settings page (0.2)', () => {
       expect(state().agentDecisions).toEqual({ chosen: choice });
       expect(accept()).toBe(choice === 'off' ? 'DELEGATED_DECISIONS_OFF' : 'accepted');
     }
+  });
+
+  it('KF-D154 v21: Allowed was chosen while the line with a co-author’s Off could not be read: with the line back the page says that Off holds, and why', async () => {
+    const { dir, accept } = withSuggestion();
+    updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
+    const allowing = fs.readFileSync(settingsFile(dir));
+    const his = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-'));
+    tempDirs.push(his);
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    const mine = fs.readdirSync(users);
+    atComputer(his, () =>
+      updateReviewSettings(dir, { delegatedDecisions: 'off' }, { by: person('Ben') }),
+    );
+    const file = path.join(
+      users,
+      fs.readdirSync(users).find((name) => !mine.includes(name))!,
+    );
+    const whole = fs.readFileSync(file);
+    fs.writeFileSync(settingsFile(dir), allowing);
+    damageLine(file, -1);
+
+    const { state, send } = await open(dir);
+    expect(state().agentDecisions.why).toContain('or a line in it is damaged');
+    await send({ type: 'settings.agentDecisions', value: 'allowed' });
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+    fs.writeFileSync(file, whole);
+    refreshSettingsPanel(dir);
+    expect(state().agentDecisions).toEqual({
+      why: expect.stringMatching(
+        /^This paper was last set to Off by Ben on \S+ at \S+, on a line of its history that could not be read when Allowed was chosen\. The line can be read again now, so Off holds\. Until you choose, agents decide nothing here\.$/,
+      ) as string,
+    });
+    expect(accept()).toBe('DELEGATED_DECISIONS_UNKNOWN');
+    await send({ type: 'settings.agentDecisions', value: 'allowed' });
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+    expect(accept()).toBe('accepted');
   });
 
   it('KF-D146 v15: whoever chose last is called what they are called now, also beside Reference PDFs', async () => {

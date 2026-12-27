@@ -9,7 +9,17 @@ import {
   readEvents,
   transact,
 } from './index.js';
-import { hashStart, markedHash, whatWasRead } from './seen.js';
+import { hasLostLines } from './damaged-lines.js';
+import {
+  type Gap,
+  gapsIn,
+  gapsSaidIn,
+  hashStart,
+  isSameGap,
+  markedHash,
+  saidGaps,
+  whatWasRead,
+} from './seen.js';
 import { notePaths, writeNote } from './writer.js';
 import { machineDataDir } from '../util/this-computer.js';
 // Called only at run time, so this import cycle is safe.
@@ -23,9 +33,12 @@ import { readProjectConfig, statedDecisionRule } from '../project/index.js';
  * Which choice is the last does not depend on clocks, nor on the order the files are read in. Off
  * holds until somebody allows agents who had read that very entry: of two chosen apart, neither
  * knowing of the other, Off is the one that counts, on every computer. And agents are allowed only
- * while nothing that could turn them off is known to be missing (an older copy of a computer's file,
- * or one that has not arrived). What PalimTeX found in the settings, and nobody chose, stands only
- * until a person chooses.
+ * while nothing that could turn them off is known to be missing (an older copy of a computer's
+ * file, one that has not arrived, or a line that cannot be read). A person can allow them all the
+ * same; the entry then says where lines could not be read (`without`). It settles those and no
+ * others: agents wait again once any other line cannot be read, and an Off that turns out to stand
+ * on one of those holds, until a person who has read it allows them again. What PalimTeX found in
+ * the settings, and nobody chose, stands only until a person chooses.
  */
 
 export type AgentDecisions = 'allowed' | 'off';
@@ -42,12 +55,16 @@ export interface DecisionChoice {
   hash: string;
   /** Seen on this computer before, and in no file of the history now. */
   isAway?: true;
+  /** An Off that somebody has allowed agents after, when the line with it could not be read. */
+  isOverlooked?: true;
 }
 
 export interface ChoiceRead {
   last?: DecisionChoice;
   /** Something is missing that could have turned agents off since. */
   isUnsure: boolean;
+  /** A line of the history cannot be read: also in a paper where nobody is known to have chosen. */
+  isDamaged?: true;
 }
 
 const ruleOf = ({ payload }: PalimtexEvent): AgentDecisions | undefined =>
@@ -110,24 +127,39 @@ export function readChoice({ events, files }: Pick<EventLogRead, 'events' | 'fil
   const chosenHere = allowing
     .filter((event) => !isFound(event))
     .map((event) => ({ event, hadRead: whatWasRead(files, event) }));
+  // One that came with a merge says no longer where: the entries have other hashes here.
+  const isOfItsFolder = ({ origin, payload }: PalimtexEvent, off: PalimtexEvent) =>
+    !origin || (origin.folder === off.origin?.folder && payload.without === undefined);
   const answers = ({ event, hadRead }: (typeof chosenHere)[number], off: PalimtexEvent) =>
     event.payload.inPlaceOf === off.hash ||
     (isFound(off) && !off.origin && !event.origin) ||
-    ((!event.origin || event.origin.folder === off.origin?.folder) && hadRead(off));
+    (isOfItsFolder(event, off) && hadRead.entry(off));
   const standsOff = choices.filter(
     (off) => ruleOf(off) === 'off' && !chosenHere.some((choice) => answers(choice, off)),
   );
-  if (standsOff.length > 0) return { last: chosen(standsOff.at(-1)!), isUnsure: false };
+  const off = standsOff.at(-1);
+  if (off) {
+    const isOverlooked = chosenHere.some(({ hadRead }) => hadRead.isInGap(off));
+    const last = { ...chosen(off), ...(isOverlooked ? { isOverlooked } : {}) };
+    return { last, isUnsure: false };
+  }
 
   // What the person knew to be missing when they allowed agents is no reason to ask them again.
+  const lost = gapsIn(files);
+  const isKnown = (gap: Gap, event: PalimtexEvent) =>
+    gapsSaidIn(event).some((said) => isSameGap(said, gap));
   const sure = chosenHere.filter(
     ({ event, hadRead }) =>
-      !event.origin && missing.every((tells) => tells.hash === event.hash || hadRead(tells)),
+      !event.origin &&
+      missing.every((tells) => tells.hash === event.hash || hadRead.entry(tells)) &&
+      lost.every((gap) => isKnown(gap, event)),
   );
   const last = sure.at(-1)?.event ?? allowing.filter(({ origin }) => !origin).at(-1);
+  const isDamaged = sure.length === 0 && lost.length > 0;
   return {
     ...(last ? { last: chosen(last) } : {}),
-    isUnsure: sure.length === 0 && missing.length > 0,
+    isUnsure: isDamaged || (sure.length === 0 && missing.length > 0),
+    ...(isDamaged ? { isDamaged } : {}),
   };
 }
 
@@ -268,7 +300,7 @@ export function lastChoice(
     return { ...(seen?.rule === 'off' ? { last: asAway(seen) } : {}), isUnsure: true };
   }
   // Without any entry it is a new paper, whatever was in this folder before.
-  return log.events.length === 0
+  return log.events.length === 0 && !hasLostLines(log.files)
     ? { isUnsure: false }
     : weighed(root, log, readChoice(log), projectId);
 }
@@ -298,11 +330,14 @@ export function recordChoice(
   const { last, isUnsure } = lastChoice(root, projectId);
   const isThere = last?.rule === rule && last.by !== undefined && !last.isAway && !isUnsure;
   if (rule === 'allowed' && isThere) return;
-  transact(root, person, () => [
-    {
-      type: AGENT_DECISIONS_SET,
+  transact(root, person, () => {
+    const without = rule === 'allowed' ? saidGaps(readEvents(root).files) : [];
+    const payload = {
+      delegatedDecisions: rule,
       // The page has told them of it, though the history does not have it here.
-      payload: { delegatedDecisions: rule, ...(last?.isAway ? { inPlaceOf: last.hash } : {}) },
-    },
-  ]);
+      ...(last?.isAway ? { inPlaceOf: last.hash } : {}),
+      ...(without.length > 0 ? { without } : {}),
+    };
+    return [{ type: AGENT_DECISIONS_SET, payload }];
+  });
 }

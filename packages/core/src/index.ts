@@ -132,6 +132,11 @@ export {
   type RoundRecord,
   type StateOf,
 } from './events/index.js';
+export {
+  damagedLinesJustRead,
+  describeDamagedLines,
+  type DamagedLine,
+} from './events/damaged-lines.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   DriveNotAnsweringError,

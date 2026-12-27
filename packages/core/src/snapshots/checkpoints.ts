@@ -39,6 +39,7 @@ import {
   rememberDays,
   stalledFileError,
 } from './daily.js';
+import { hasOpenHole } from './held.js';
 import {
   type CaptureSourceSnapshotOptions,
   type ProjectFileReader,
@@ -1049,7 +1050,10 @@ export function takeAutomaticCheckpoint(
       checkpoint,
       ...liveCheckpoints(state).filter((item) => item.kind === 'automatic' && !item.mergedFrom),
     ].sort(newestFirst);
-    const going = automatic.slice(Math.max(1, automaticKept));
+    // One can have been kept by the person on a line of the history that cannot be read.
+    const going = hasOpenHole(absRoot, readEvents(absRoot).files)
+      ? []
+      : automatic.slice(Math.max(1, automaticKept));
     pruned = going.map((item) => item.checkpointId);
     if (going.length > 0) rememberDays(absRoot);
     return [

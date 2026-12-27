@@ -9,7 +9,7 @@ import {
   transact,
 } from './index.js';
 import { type KeepRules, type SeenRules } from './memory.js';
-import { whatWasRead } from './seen.js';
+import { type WasRead, whatWasRead } from './seen.js';
 import { writeNote } from './writer.js';
 // Called only at run time, so this import cycle is safe.
 import {
@@ -110,11 +110,11 @@ type Log = Pick<EventLogRead, 'events' | 'files'>;
 /** What the history says was last set of each rule. */
 function chosenIn({ events, files }: Log): Partial<Record<RuleName, RuleChoice>> {
   const changes = events.filter(isChange);
-  const readings = new Map<PalimtexEvent, (other: PalimtexEvent) => boolean>();
+  const readings = new Map<PalimtexEvent, WasRead>();
   const hadRead = (entry: PalimtexEvent, other: PalimtexEvent): boolean => {
     let reading = readings.get(entry);
     if (!reading) readings.set(entry, (reading = whatWasRead(files, entry)));
-    return inPlaceOf(entry).includes(other.hash) || reading(other);
+    return inPlaceOf(entry).includes(other.hash) || reading.entry(other);
   };
   const chosen: Partial<Record<RuleName, RuleChoice>> = {};
   for (const rule of RULE_NAMES) {

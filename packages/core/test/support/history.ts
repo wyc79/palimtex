@@ -230,6 +230,28 @@ const linesOf = (file: string): PalimtexEvent[] =>
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line) as PalimtexEvent);
 
+/** Ways a line of a history file is no entry any more; its line end stays. */
+export const LINE_DAMAGE = {
+  cut: (line: string) => line.slice(0, Math.floor(line.length / 2)),
+  garbled: (line: string) => `${line.slice(0, 40)}\u0000\u0007}{"${line.slice(48)}`,
+  'as many zeros': (line: string) => '\0'.repeat(line.length),
+  'of something else': () => '{"note":"not one of ours","seq":7}',
+} satisfies Record<string, (line: string) => string>;
+
+/** Damages a line of a history file, counted from 1, or from its end; returns it as it was. */
+export function damageLine(
+  file: string,
+  number: number,
+  how: keyof typeof LINE_DAMAGE = 'cut',
+): string {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const index = number > 0 ? number - 1 : lines.length - 1 + number;
+  const was = lines[index]!;
+  lines[index] = LINE_DAMAGE[how](was);
+  fs.writeFileSync(file, lines.join('\n'));
+  return was;
+}
+
 /** What 0.1 reads: one entry of each number, all files' entries by their time. */
 export function readAs01(root: string): PalimtexEvent[] {
   const shared = path.join(historyDir(root), 'events.jsonl');

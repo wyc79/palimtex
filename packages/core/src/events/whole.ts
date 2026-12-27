@@ -12,7 +12,7 @@ import {
   parseJsonlEventsFile,
 } from './index.js';
 import { byFile, inOrder } from './order.js';
-import { missingParts } from './seen.js';
+import { type MissingPart, markedCount, markedHash, missingParts } from './seen.js';
 
 export interface HistoryCheck {
   /** Why something it says may be missing; empty when it is all there. */
@@ -35,6 +35,36 @@ export interface HistoryCheck {
 
 const MISSING = 'entries are missing';
 const UNREAD = 'a part of it could not be read';
+/** Of a file with lines that are no entry; each has a name of its own (`cleanup-checks.ts`). */
+export const LINE_UNREAD = 'a line of it cannot be read';
+
+/** The entries that stood on damaged lines, as the one after each says, where no more are missing. */
+function onDamagedLines(files: readonly HistoryFile[]): Set<string> {
+  return new Set(
+    files.flatMap(({ entries, damaged = [] }) =>
+      damaged.flatMap(({ after }) => {
+        const next = entries[after];
+        const gone = (next?.seq ?? 0) - (entries[after - 1]?.seq ?? 0) - 1;
+        const lines = damaged.filter((line) => line.after === after).length;
+        return next?.prevHash && gone <= lines ? [next.prevHash] : [];
+      }),
+    ),
+  );
+}
+
+/** {@link missingParts}, without what stood on a line that is there and cannot be read. */
+export function partsNotHere(files: readonly HistoryFile[]): MissingPart[] {
+  const known = [...onDamagedLines(files)];
+  return missingParts(files).flatMap((part) => {
+    const { damaged = [] } = files.find(({ name }) => name === part.file) ?? {};
+    const places = damaged.map(({ after }, index) => after + index + 1);
+    const isOnOne = (mark: string) =>
+      places.includes(markedCount(mark)) ||
+      known.some((hash) => hash.startsWith(markedHash(mark) ?? hash));
+    const marks = part.marks.filter((mark) => !isOnOne(mark));
+    return marks.length > 0 ? [{ ...part, marks }] : [];
+  });
+}
 
 /** The checkpoint or PDFs an entry is about, made by an earlier one. */
 function subjectsOf({ type, payload }: PalimtexEvent): unknown[] {
@@ -86,8 +116,11 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
   };
   for (const name of namesOf('').filter((entry) => /jsonl/i.test(entry) && !read.has(entry))) {
     try {
-      const { events, truncatedTail } = parseJsonlEventsFile(path.join(historyDir(root), name));
+      const { events, truncatedTail, damaged } = parseJsonlEventsFile(
+        path.join(historyDir(root), name),
+      );
       more.push(...events);
+      if (damaged.length > 0) problems.push({ path: name, why: UNREAD });
       if (truncatedTail) problems.push({ path: name, why: 'its end is missing' });
     } catch {
       problems.push({ path: name, why: UNREAD });
@@ -116,13 +149,18 @@ export function checkHistory(
 ): HistoryCheck {
   const { problems, more } = besides(root, files, isPerPerson);
   if (truncatedTail) problems.push({ path: '', why: 'its end is missing' });
-  for (const { file } of missingParts(files)) problems.push({ path: file, why: MISSING });
+  for (const { file } of partsNotHere(files)) problems.push({ path: file, why: MISSING });
+  // After those: of several about one file a cleanup says the last, and this one says why.
+  for (const { name, damaged } of files) {
+    if (damaged) problems.push({ path: name, why: LINE_UNREAD });
+  }
 
   const entries = new Map<string, PalimtexEvent>();
   for (const entry of [...files.flatMap((file) => file.entries), ...more]) {
     entries.set(entry.hash, entry);
   }
   const missing = new Set<string>();
+  const unread = onDamagedLines(files);
   const damaged: string[] = [];
   /** Where more than one entry follows the same one, by stream: not one line. */
   const followed = new Set<string>();
@@ -133,7 +171,9 @@ export function checkHistory(
       if (computeEventHash(rest) === hash) verified.add(hash);
       else damaged.push(hash);
     }
-    if (entry.prevHash && !entries.has(entry.prevHash)) missing.add(entry.prevHash);
+    if (entry.prevHash && !entries.has(entry.prevHash) && !unread.has(entry.prevHash)) {
+      missing.add(entry.prevHash);
+    }
     const after = `${entry.streamId ?? ''}\0${entry.prevHash}`;
     if (followed.has(after)) isOneLine = false;
     followed.add(after);

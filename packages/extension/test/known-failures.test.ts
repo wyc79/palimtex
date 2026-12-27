@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  describeDamagedLines,
   type Comment,
   type EventActor,
   type PdfBuildRecord,
@@ -60,6 +61,7 @@ import {
 } from '@palimtex/core';
 import { idNamePartOf } from '../../core/src/events/ids.js';
 import { withoutComputer } from '../../core/src/events/names.js';
+import { atComputer, damageLine, filesOfComputers } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
 import {
   type PdfCommentDraft,
@@ -7323,5 +7325,111 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page 
     // Time enough for the event log's watcher (v11).
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(finished()).toHaveLength(before + 1);
+  });
+});
+
+describe('KF-D154 one damaged line in the history no longer empties the views', () => {
+  const BEN = { kind: 'human' as const, name: 'Ben' };
+  type Panel = (typeof vscodeState.panels)[number];
+  const snapshotOf = (sidebar: Panel) =>
+    (
+      (sidebar.posted as unknown as Array<{ type: string }>)
+        .filter(({ type }) => type === 'sidebar.snapshot')
+        .at(-1) as unknown as { snapshot: SidebarSnapshot }
+    ).snapshot;
+
+  /** The extension activated on the project, with a file of it open and the sidebar. */
+  async function opened(dir: string): Promise<Panel> {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, MAIN);
+    create('palimtex.documentView', 'article.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() =>
+      expect(sidebar.posted.map(({ type }) => type)).toContain('sidebar.snapshot'),
+    );
+    return sidebar;
+  }
+
+  it('v18: the cards are there, what was said on the lost comment too, and the person is told once', async () => {
+    const dir = project();
+    const mine = comment(dir, MAIN, 'Harbor');
+    const his = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-ben-'));
+    tempDirs.push(his);
+    const anchor = { relPath: MAIN, from: 0, to: 9 };
+    const lost = atComputer(his, () => {
+      const { commentId } = createComment(dir, BEN, { body: 'Which harbor?', anchor });
+      createComment(dir, BEN, { body: 'And which boats?', anchor });
+      return commentId;
+    });
+    replyComment(dir, HUMAN, lost, 'The northern one.');
+    const file = filesOfComputers(dir).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('Which harbor?'),
+    )!;
+    const number =
+      fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .findIndex((line) => line.includes('Which harbor?')) + 1;
+    damageLine(file, number);
+
+    const sidebar = await opened(dir);
+    const cards = () => snapshotOf(sidebar).openComments;
+    expect(cards().map(({ body }) => body)).toEqual(
+      expect.arrayContaining(['About: Harbor', 'And which boats?']),
+    );
+    const card = cards().find(({ commentId }) => commentId === lost)!;
+    expect(card.body).toMatch(/^This comment cannot be read/);
+    expect(card.thread!.map(({ text }) => text)).toContain('The northern one.');
+    expect(card).not.toHaveProperty('anchorLabel');
+    const told = () => vscodeState.warnings.filter((text) => text.includes('cannot be read'));
+    expect(told()).toEqual([`PalimTeX: ${describeDamagedLines(readEvents(dir).files)}`]);
+    expect(told()[0]).toContain(`Line ${number} of palimtex/history/users/${path.basename(file)}`);
+
+    // The person writes on, and is not told again.
+    await sidebar.send({ type: 'comment.reply', commentId: mine, body: 'Agreed.' } as never);
+    await vi.waitFor(() =>
+      expect(
+        cards()
+          .find(({ commentId }) => commentId === mine)!
+          .thread!.map(({ text }) => text),
+      ).toContain('Agreed.'),
+    );
+    expect(told()).toHaveLength(1);
+    expect(vscodeState.errors).toEqual([]);
   });
 });

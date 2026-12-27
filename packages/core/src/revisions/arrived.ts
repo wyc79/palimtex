@@ -3,6 +3,7 @@
  * Refresh button in a few words, beside it and to a screen reader in whole sentences.
  */
 import { AGENT_DECISIONS_SET } from '../events/decision-choices.js';
+import { hasLostLines } from '../events/damaged-lines.js';
 import type { EventLogRead, PalimtexEvent, ProjectedState } from '../events/index.js';
 import { isPersonHere } from '../events/names.js';
 import { isAsWritten } from '../events/reader.js';
@@ -127,7 +128,7 @@ function kindOf(
 }
 
 /** Why something of the history may not show. */
-export type HistoryProblem = 'arriving' | 'missing' | 'damaged' | 'unread' | 'silent';
+export type HistoryProblem = 'arriving' | 'missing' | 'line' | 'damaged' | 'unread' | 'silent';
 
 /**
  * What of the history is not here or not as it was written, as far as its entries tell: what
@@ -137,6 +138,7 @@ export function historyProblemIn(
   { files, truncatedTail }: EventLogRead,
   before?: EventLogRead,
 ): HistoryProblem | undefined {
+  if (hasLostLines(files)) return 'line';
   const here = new Set<string>();
   for (const { entries } of files) {
     if (!entries.every(isAsWritten)) return 'damaged';
@@ -156,6 +158,10 @@ const PROBLEMS: Record<HistoryProblem, { short: string; full: string }> = {
   missing: {
     short: 'Some comments may be missing',
     full: 'Entries are missing from the history of this paper: a part of it has not arrived on this computer yet, or was lost. Some comments and decisions may not show.',
+  },
+  line: {
+    short: 'A comment may be missing',
+    full: 'A line of the history of this paper is damaged and cannot be read. What stood on it may be missing here.',
   },
   damaged: {
     short: 'A comment may be damaged',
@@ -179,15 +185,15 @@ export interface Arrived {
   /** Pictures of comments that were on their way. */
   pictures?: number;
   problem?: HistoryProblem;
+  /** For `line`: which one, in which file, and what to do (`describeDamagedLines`). */
+  damagedLines?: string;
 }
 
 export const NOTHING_NEW = 'Nothing new';
 
 /** What a look found, in words: the first of it for a button, all of it to be read. */
-export function describeArrived({ entries, texts = [], pictures = 0, problem }: Arrived): {
-  short: string;
-  full: string;
-} {
+export function describeArrived(arrived: Arrived): { short: string; full: string } {
+  const { entries, texts = [], pictures = 0, problem, damagedLines } = arrived;
   const count = (kind: Kind, one: string, more: string) => {
     const number = entries?.[kind] ?? 0;
     return number === 0 ? [] : [`${number} ${number === 1 ? one : more}`];
@@ -217,7 +223,10 @@ export function describeArrived({ entries, texts = [], pictures = 0, problem }: 
     ...(pictures > 0 ? [`${plural(pictures, 'picture')} arrived`] : []),
   ];
   const all = [...chosen, ...added, ...done, ...files];
-  const why = problem && PROBLEMS[problem];
+  const why =
+    problem === 'line' && damagedLines
+      ? { ...PROBLEMS.line, full: damagedLines }
+      : problem && PROBLEMS[problem];
   if (all.length === 0) return why ?? { short: NOTHING_NEW, full: `${NOTHING_NEW}.` };
   const sentence = (parts: readonly string[], who = '') =>
     parts.length > 0 ? [`${listed(parts)}${who}.`] : [];

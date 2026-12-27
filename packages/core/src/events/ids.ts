@@ -91,7 +91,8 @@ export const PLAIN: ReadonlySet<string> = new Set([
   ...['canonicalParentSourceStateHash', 'proposedParentSourceStateHash', 'sourceSnapshotId'],
   ...['proposedParentSnapshotId', 'canonicalParentSnapshotId', 'buildAssociation', 'fileId'],
   ...['opId', 'assetOpId', 'replyId', 'txId', 'moveId', 'reviewSessionId', 'taskId'],
-  ...['logicalPath', 'sourceInventoryRootTex', 'delegatedDecisions', 'inPlaceOf', 'cleanup'],
+  ...['logicalPath', 'sourceInventoryRootTex', 'delegatedDecisions', 'inPlaceOf', 'without'],
+  'cleanup',
 ]);
 /** Paths as the project sees them. */
 export const PATHS: ReadonlySet<string> = new Set([

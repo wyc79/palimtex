@@ -70,6 +70,7 @@ import {
   suggestionsPendingFor,
   writeJournal,
 } from './render-folder.js';
+import { hasOpenHole } from '../snapshots/held.js';
 import {
   type TidyReport,
   hasTidied,
@@ -304,7 +305,8 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
   const renderDir =
     configured && !isRenderDirInsideStore(configured) ? configured : DEFAULT_RENDER_DIR;
   const setsRenderDir = configured !== renderDir;
-  const state = projectState(readEvents(absRoot).events);
+  const log = readEvents(absRoot);
+  const state = projectState(log.events);
   const changes: LayoutChange[] = [];
   const keptFiles: string[] = [];
   const files: RenderMoveFile[] = [];
@@ -556,7 +558,8 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
       detail: `the newest ${build.buildType === 'canonical' ? 'Original' : build.buildType === 'proposed' ? 'Proposed PDF' : 'Redline'} (${build.buildId})`,
     });
   }
-  if (isDirectory(absRoot, renderDir) && !isInnerFolders(renderDir)) {
+  const mayBeStale = isDirectory(absRoot, renderDir) && !isInnerFolders(renderDir);
+  if (mayBeStale && !hasOpenHole(absRoot, log.files)) {
     for (const rel of staleRenderedCopyPaths(absRoot, state, renderDir, roots)) {
       if (replaced.has(rel)) continue;
       changes.push({

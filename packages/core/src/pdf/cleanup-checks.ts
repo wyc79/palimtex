@@ -30,10 +30,10 @@ import {
   rememberForCleanup,
   splitHistories,
 } from '../events/memory.js';
+import { nameOfLine } from '../events/damaged-lines.js';
 import { putAsideSteps } from '../events/history-files.js';
 import { NameError } from '../events/names.js';
-import { missingParts } from '../events/seen.js';
-import { type HistoryCheck, checkHistory } from '../events/whole.js';
+import { type HistoryCheck, LINE_UNREAD, checkHistory, partsNotHere } from '../events/whole.js';
 import { type PalimtexConfig, ProjectError, ensureProjectIdentity } from '../project/index.js';
 import { historyNow } from '../revisions/shown-now.js';
 import { whyUnread } from '../snapshots/daily.js';
@@ -479,8 +479,8 @@ function missedMemory(
 /**
  * Names for each part of the history that a problem says is missing or damaged, so that a person
  * who goes on without it does so without this part, and not without what goes missing later: the
- * entry that others follow, the entry that is damaged, the PDF or checkpoint whose first entry is
- * gone, what others had read of a computer's file, and one that is cut short or away with what is
+ * entry that others follow, the entry or the line that is damaged, the PDF or checkpoint whose first
+ * entry is gone, what others had read of a computer's file, and one that is cut short or away with what is
  * there of it now. Undefined when a file only could not be opened now, or all of them are gone.
  */
 function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: HistoryCheck) {
@@ -498,11 +498,15 @@ function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: H
   };
   /** By what others had read of it and is not here, however far the file has gone on since. */
   const readBefore = (file: string) =>
-    missingParts(files)
+    partsNotHere(files)
       .find((part) => part.file === file)
       ?.marks.map((mark) => `${file} ${mark}`);
+  /** By its text, however far the file has gone on since. */
+  const damagedLines = (name: string) =>
+    files.find((file) => file.name === name)?.damaged?.map((line) => nameOfLine(name, line));
   return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
     try {
+      if (why === LINE_UNREAD) return damagedLines(file);
       if (/entries/.test(why)) return file ? readBefore(file) : missing;
       if (file) return [nameOfFile(file)];
       if (/damaged/.test(why)) return damaged;

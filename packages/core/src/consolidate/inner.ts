@@ -4,16 +4,20 @@ import {
   LockError,
   type PalimtexEvent,
   type ProjectedState,
+  asWritten,
+  historyDir,
   knowsEventType,
   projectState,
   readEvents,
 } from '../events/index.js';
+import { damagedPlaces, lostLines } from '../events/damaged-lines.js';
 import { historyFiles } from '../events/history-files.js';
 import { computersOf, withNamesAlone } from '../events/names.js';
 import { SCHEMA_VERSION } from '../index.js';
 import { isStoredUnderItsNumber } from '../pdf/builds.js';
 import { type PaperNote, readPaperInstructions, readPaperNotes } from '../project/agent-notes.js';
 import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
+import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import { hasSessionCopy } from '../sessions/index.js';
 import { listDailyTextVersions } from '../snapshots/daily.js';
 import { errorMessage, listed, localDateKey, plural } from '../util/format.js';
@@ -113,7 +117,7 @@ export function readDir(dir: string): string[] {
 }
 
 /** A history read whole, or why it cannot be. */
-export function readHistory(root: string, whose: string): PalimtexEvent[] {
+export function readHistory(outerRoot: string, root: string, whose: string): PalimtexEvent[] {
   let read: ReturnType<typeof readEvents>;
   try {
     // Looked at before: a folder that cannot be opened must not pass for an empty history.
@@ -126,6 +130,13 @@ export function readHistory(root: string, whose: string): PalimtexEvent[] {
   if (read.truncatedTail) {
     throw new NotMerged(
       `the history of ${whose} ends in the middle of an entry; it may still be arriving, or was cut off`,
+    );
+  }
+  const lost = lostLines(read.files);
+  const damaged = damagedPlaces(lost, historyDir(path.relative(outerRoot, root)));
+  if (damaged) {
+    throw new NotMerged(
+      `the history of ${whose} cannot be read whole, and an entry would be lost: ${damaged} is damaged. Put a whole copy of the file in its place first, from a backup, from Git, or from a co-author’s computer`,
     );
   }
   return read.events;
@@ -167,7 +178,7 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
     throw new NotMerged(`${its}${toPosix(notHere)} is not downloaded to this computer`);
   }
 
-  const read = readHistory(innerRoot, its);
+  const read = readHistory(outerRoot, innerRoot, its);
   const events = read.map(withNamesAlone(computersOf(read)));
   const unknown = events.find(
     (event) => event.schemaVersion > SCHEMA_VERSION || !knowsEventType(event.type),
@@ -254,24 +265,55 @@ export function refuseCopy(outerEvents: readonly PalimtexEvent[], inner: Inner):
   }
 }
 
+/** A name that says so of a copy: `a backup`, `paper (copy)`, beside those builds leave out. */
+const isCalledCopy = (folder: string): boolean =>
+  isBackupLikeDir(folder) || /(^|[^a-z])(backups?|bak|copy|copies)([^a-z]|$)/i.test(folder);
+
+/** The project's documents, as far as it has any by now. */
+function documentsOf(outerRoot: string): string[] {
+  try {
+    return listProjectRoots(outerRoot).map((root) => root.path);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Which inner folders are copies of another one, by folder: the one with the most entries is the
- * paper, the others are its copies (one that cannot be read is told why when its turn comes).
+ * paper, the others are its copies (one that cannot be read is told why when its turn comes). Of
+ * several with as many, one that is not called a copy or a backup, then one that a document of the
+ * project is in, then the first by its path.
  */
 export function copiesAmong(outerRoot: string, innerRoots: readonly string[]): Map<string, CopyOf> {
   const copies = new Map<string, CopyOf>();
   if (innerRoots.length < 2) return copies;
+  const documents = documentsOf(outerRoot);
   const papers = innerRoots
     .map((root) => {
       let events: PalimtexEvent[] = [];
+      let unread = 0;
       try {
-        events = readEvents(root).events;
+        const log = readEvents(root, { isForAll: true });
+        events = asWritten(log);
+        // Damaged, it has no fewer than its copy: that one is not merged in its place.
+        unread = lostLines(log.files).reduce((sum, { damaged = [] }) => sum + damaged.length, 0);
       } catch {
         // Said when it is read to be merged.
       }
-      return { folder: toPosix(path.relative(outerRoot, root)), events };
+      const folder = toPosix(path.relative(outerRoot, root));
+      return {
+        ...{ folder, events, count: ofPaper(events).length + unread },
+        isCalledCopy: isCalledCopy(folder),
+        hasDocument: documents.some((document) => document.startsWith(`${folder}/`)),
+      };
     })
-    .sort((a, b) => ofPaper(b.events).length - ofPaper(a.events).length);
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        Number(a.isCalledCopy) - Number(b.isCalledCopy) ||
+        Number(b.hasDocument) - Number(a.hasDocument) ||
+        (a.folder < b.folder ? -1 : 1),
+    );
   const found: Array<{ folder: string; hashes: Set<string> }> = [];
   for (const { folder, events } of papers) {
     const hashes = new Set(ofPaper(events).map((event) => event.hash));

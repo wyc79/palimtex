@@ -8,7 +8,9 @@ import {
   HISTORY_STALL_MS,
   type HistoryProblem,
   describeArrived,
+  describeDamagedLines,
   historyProblemIn,
+  historyReader,
   saysAgentsMayDecide,
   toPosix,
   whatArrived,
@@ -69,8 +71,8 @@ export class Refresher {
   private looking: Promise<Arrived> | undefined;
   private isInFront = false;
   private callOff: (() => void) | undefined;
-  /** What of each history was last said not to be right. */
-  private readonly told = new Map<string, HistoryProblem | undefined>();
+  /** What of each history was last said not to be right; `lines`: which cannot be read. */
+  private readonly told = new Map<string, { problem?: HistoryProblem; lines?: string }>();
   /** What this window saved itself since the last look, by file: no news while the file has it. */
   private readonly savedHere = new Map<string, string | undefined>();
 
@@ -143,19 +145,25 @@ export class Refresher {
     const answered = new Map<string, boolean>();
     for (const root of projects) {
       let taken: TakenEvents | undefined;
+      const before = this.told.get(root) ?? {};
       let problem: HistoryProblem | undefined;
+      let lines: string | undefined;
       try {
         taken = await updates.look(root);
         const log = updates.lastHistory(root);
         if (log && (taken || isAsked)) problem = historyProblemIn(log, taken?.before);
-        else problem = this.told.get(root);
+        else ({ problem, lines } = before);
+        if (problem === 'line' && log) lines = describeDamagedLines(log.files);
         answered.set(root, taken?.newEvents.some(({ type }) => !/^comment\./.test(type)) ?? false);
       } catch (error) {
         problem = error instanceof DriveNotAnsweringError ? 'silent' : 'unread';
         if (problem === 'unread') answered.set(root, false);
       }
-      if (problem && (isAsked || this.told.get(root) !== problem)) found.problem = problem;
-      this.told.set(root, problem);
+      if (problem && (isAsked || before.problem !== problem || before.lines !== lines)) {
+        found.problem = problem;
+        if (lines) found.damagedLines = lines;
+      }
+      this.told.set(root, { problem, lines });
       if (taken) {
         const { newEvents, state, log } = taken;
         const arrived = whatArrived(newEvents, state, me(root), () =>
@@ -259,6 +267,25 @@ export class Refresher {
     this.isInFront = false;
     this.callOff?.();
   }
+}
+
+/** What was said of each paper's lines that cannot be read. */
+const linesTold = new Map<string, string | undefined>();
+
+/**
+ * Says that lines of a paper's history cannot be read, which file they are in and what to do: when
+ * the paper is opened, and again when there are others. Everything else of it is shown meanwhile.
+ */
+export function tellOfDamagedLines(projectRoot: string): void {
+  let said: string | undefined;
+  try {
+    said = describeDamagedLines(historyReader(projectRoot).now().files);
+  } catch {
+    return; // Not readable at all just now: each view says so itself.
+  }
+  if (linesTold.get(projectRoot) === said) return;
+  linesTold.set(projectRoot, said);
+  if (said) void vscode.window.showWarningMessage(`PalimTeX: ${said}`);
 }
 
 /** What a file of the paper has now; undefined where that cannot be read. */

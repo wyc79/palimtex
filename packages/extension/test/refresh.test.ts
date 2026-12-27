@@ -121,6 +121,37 @@ describe('KF-D130 when PalimTeX looks for what co-authors wrote', () => {
     refresher.dispose();
   });
 
+  it('KF-D154 v19: a line that cannot be read: which one is said once by itself, and when asked', async () => {
+    const damaged = (line: number): EventLogRead => {
+      const lines = [{ line, after: line - 1, hash: `of line ${line}`, text: 'cut' }];
+      return { ...NONE, files: [{ name: 'events.jsonl', entries: [], damaged: lines }] };
+    };
+    let log = damaged(3);
+    const updates: RefresherOptions['updates'] = {
+      look: () => Promise.resolve({ ...comments(0), log }),
+      showRest: () => Promise.resolve(),
+      lastHistory: () => log,
+      whileReloading: (reload) => reload(),
+    };
+    const { refresher, waiting, settle, said } = window({ updates });
+    refresher.inFront(true);
+    await settle();
+    expect(said).toEqual(['PalimTeX: A comment may be missing']);
+    waiting.shift()!.fn();
+    await settle();
+    expect(said).toHaveLength(1);
+    expect((await refresher.refresh()).full).toMatch(
+      /^Line 3 of palimtex\/history\/events\.jsonl cannot be read/,
+    );
+    // Another line is said again.
+    const before = said.length;
+    log = damaged(5);
+    waiting.shift()!.fn();
+    await settle();
+    expect(said).toHaveLength(before + 1);
+    refresher.dispose();
+  });
+
   it('v18: a drive that does not answer: said when asked, and by itself once, until it answers', async () => {
     const { refresher, looks, waiting, settle, said } = window();
     refresher.inFront(true);
