@@ -985,34 +985,44 @@ describe('any history 0.1 can have written', () => {
     which: fc.nat(100),
   }) as typeof step;
 
+  /**
+   * 150 double papers for each, a few in a test: how long a test takes hangs on the computer, and
+   * all of them in one came near the limit on a busy one.
+   */
+  const PARTS = Array.from({ length: 10 }, (_part, index) => index + 1);
   for (const [name, outerAt, innerAt] of [
     ['the older of the two', (index: number) => 50 + index, (index: number) => index],
     ['used in turns with it', (index: number) => 3 * index + 1, (index: number) => 3 * index],
   ] as const) {
-    it(`after 0.1 took in an inner folder, ${name}: every reply is under a comment`, () => {
-      const steps = fc.array(talk, { minLength: 6, maxLength: 10 });
-      let before = 0;
-      fc.assert(
-        fc.property(steps, steps, (outside, inside) => {
-          const [outer, inner] = [paper(), paper()];
-          const said = nothingSaid();
-          play(outer, 'per-user', outside, outerAt, 'outer', said);
-          play(inner, 'per-user', inside, innerAt, 'inner', said);
-          mergeAs01(outer, inner);
-          expectSaid(outer, said, false);
-          const { comments } = projectState(readEvents(outer).events);
-          const after = [...comments.values()].flatMap(({ replies }) => replies.map((r) => r.body));
-          const known = repliesBefore(outer);
-          before += known.length;
-          expect(after).toEqual(expect.arrayContaining(known));
-          for (let n = 0; n < 2; n += 1) {
-            fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-          }
-        }),
-        { numRuns: 150, seed: 38 },
-      );
-      expect(before).toBeGreaterThan(100);
-    });
+    it.each(PARTS)(
+      `after 0.1 took in an inner folder, ${name}: every reply is under a comment (%i of ${PARTS.length})`,
+      (part) => {
+        const steps = fc.array(talk, { minLength: 6, maxLength: 10 });
+        let before = 0;
+        fc.assert(
+          fc.property(steps, steps, (outside, inside) => {
+            const [outer, inner] = [paper(), paper()];
+            const said = nothingSaid();
+            play(outer, 'per-user', outside, outerAt, 'outer', said);
+            play(inner, 'per-user', inside, innerAt, 'inner', said);
+            mergeAs01(outer, inner);
+            expectSaid(outer, said, false);
+            const { comments } = projectState(readEvents(outer).events);
+            const after = [...comments.values()].flatMap(({ replies }) =>
+              replies.map((r) => r.body),
+            );
+            const known = repliesBefore(outer);
+            before += known.length;
+            expect(after).toEqual(expect.arrayContaining(known));
+            for (let n = 0; n < 2; n += 1) {
+              fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+            }
+          }),
+          { numRuns: 15, seed: 38 + part },
+        );
+        expect(before).toBeGreaterThan(10);
+      },
+    );
   }
 
   it('with one person’s clock behind for a while: nothing they wrote is hidden', () => {
