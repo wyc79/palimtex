@@ -4,7 +4,12 @@ import { LEGACY_FILES_DIR, NOTES_BACKUPS_DIR } from '../project/layout.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { fromProjectRel } from '../util/paths.js';
 import type { PdfBuildType } from './builds.js';
-import type { RenderMoveJournal, RenderMoveResult } from './render-folder.js';
+import {
+  type MendedRecord,
+  type RenderMoveJournal,
+  type RenderMoveResult,
+  mendedIn,
+} from './render-folder.js';
 
 /** A file tidying moved. */
 export interface TidiedMove {
@@ -12,9 +17,10 @@ export interface TidiedMove {
   to: string;
   /**
    * `stored-pdf`: a recorded build's PDF, now beside its record; `notes-backup`: a PDF as it was
-   * before notes were saved in it; `set-aside`: made by PalimTeX, but no record names it.
+   * before notes were saved in it; `set-aside`: made by PalimTeX, but no record names it; `mended`:
+   * a copy that took the place of a damaged stored file (KF D150).
    */
-  what: 'stored-pdf' | 'notes-backup' | 'set-aside';
+  what: 'stored-pdf' | 'notes-backup' | 'set-aside' | 'mended';
 }
 
 /** A file or folder tidying deleted; all of them PalimTeX had made. */
@@ -31,9 +37,10 @@ export interface TidiedLeft {
   path: string;
   /**
    * `not-palimtex`: PalimTeX did not make it; `other-pdf`: a backup of a PDF outside the project;
-   * `changed`: written while tidying ran; `inner-folder`: a PalimTeX folder further down.
+   * `changed`: written while tidying ran; `not-compared`: a copy of a stored file that could not be
+   * compared with it, or not be put right by it; `inner-folder`: a PalimTeX folder further down.
    */
-  why: 'not-palimtex' | 'other-pdf' | 'changed' | 'inner-folder';
+  why: 'not-palimtex' | 'other-pdf' | 'changed' | 'not-compared' | 'inner-folder';
   /** Where its copy from before it changed is. */
   copy?: string;
   /** Why an inner folder cannot be merged; without it, nobody was asked. */
@@ -91,6 +98,14 @@ export function hasTidied(report: TidyReport): boolean {
   );
 }
 
+/** Add what a copy put right of the stored files, and where what had stood there went. */
+export function reportMended(report: TidyReport, mended: readonly MendedRecord[]): void {
+  for (const { path: from, at, aside } of mended) {
+    if (aside) report.moved.push({ from: at, to: aside, what: 'set-aside' });
+    report.moved.push({ from, to: at, what: 'mended' });
+  }
+}
+
 /**
  * Add what a tidying journal moved and removed. Without `result` it stopped while it deleted: then
  * only what is gone from its old place.
@@ -111,9 +126,14 @@ export function reportJournal(
     if (changed.has(from)) report.left.push({ path: from, why: 'changed', copy: to });
     else if (isDone(from)) report.moved.push({ from, to, what: whatMoved(to) });
   }
+  const mended = (result?.mended ?? mendedIn(journal)).filter((copy) => isDone(copy.path));
+  reportMended(report, mended);
+  const isMended = new Set(mended.map((copy) => copy.path));
+  const notCompared = new Set(result?.notCompared);
   for (const { path: rel, keptAt } of journal.removeFiles ?? []) {
     if (changed.has(rel)) report.left.push({ path: rel, why: 'changed' });
-    else if (isDone(rel)) {
+    else if (notCompared.has(rel)) report.left.push({ path: rel, why: 'not-compared' });
+    else if (isDone(rel) && !isMended.has(rel)) {
       report.deleted.push({
         path: rel,
         what: rel.endsWith('.pdf') ? 'copy' : 'synctex',

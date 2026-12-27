@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   acquireViewerLease,
   addCheckpoint,
@@ -30,6 +30,7 @@ import {
 } from '@palimtex/core';
 import { readHeld } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
+import { startClock, stopClock } from './support/clock.js';
 import { FILE_DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
 
 /**
@@ -59,7 +60,12 @@ const PEOPLE: EventActor[] = [
 ];
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sweep-'));
-afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+// A day of its own: its papers take minutes, and midnight can fall during them.
+beforeAll(() => startClock());
+afterAll(() => {
+  stopClock();
+  fs.rmSync(base, { recursive: true, force: true });
+});
 
 /** Numbers that are the same each time for a seed. */
 function numbers(seed: number) {
@@ -92,8 +98,9 @@ function setUp(seed: number, { below, one }: Numbers): string {
   return dir;
 }
 
-/** What this computer notes of the versions it stored itself, in its user's folder. */
-const ownNotes = () => path.join(process.env.PALIMTEX_MACHINE_DIR!, 'stored-versions');
+/** What this computer notes in its user's folder: the versions it stored itself, the keep rules. */
+const NOTES = ['stored-versions', 'keep-rules'];
+const ownNotes = (name: string) => path.join(process.env.PALIMTEX_MACHINE_DIR!, name);
 
 /** A paper at one time, with what this computer had noted then. */
 interface Kept {
@@ -108,17 +115,17 @@ interface Kept {
 function keepAside(dir: string, name: string): Kept {
   const kept = { paper: `${dir}-${name}`, own: `${dir}-${name}-own` };
   fs.cpSync(dir, kept.paper, { recursive: true, preserveTimestamps: true });
-  fs.cpSync(ownNotes(), kept.own, { recursive: true });
+  for (const name of NOTES.filter((each) => fs.existsSync(ownNotes(each)))) {
+    fs.cpSync(ownNotes(name), path.join(kept.own, name), { recursive: true });
+  }
   return kept;
 }
 
 function putBack(dir: string, { paper, own }: Kept): void {
-  for (const [from, to] of [
-    [paper, dir],
-    [own, ownNotes()],
-  ] as const) {
+  const notes = NOTES.map((name) => [path.join(own, name), ownNotes(name)] as const);
+  for (const [from, to] of [[paper, dir] as const, ...notes]) {
     fs.rmSync(to, { recursive: true, force: true });
-    fs.cpSync(from, to, { recursive: true, preserveTimestamps: true });
+    if (fs.existsSync(from)) fs.cpSync(from, to, { recursive: true, preserveTimestamps: true });
   }
 }
 
@@ -304,6 +311,27 @@ function casesOf(dir: string, copies: OlderCopies): Case[] {
     if (!fs.existsSync(path.join(dir, record))) continue;
     for (const [at, copy] of older.slice(0, -1).entries()) {
       cases.push(change(record, `older copy ${at + 1} of ${older.length}`, () => copy));
+    }
+  }
+  // The settings with what the paper's own notes knew of them: only the history and this computer
+  // can tell that the rules in them are older ones (KF-D151).
+  const [settingsFile, notesFile] = ['config.json', path.join('state', 'cleanup-memory.json')].map(
+    (name) => path.join('palimtex', name),
+  ) as [string, string];
+  const olderOf = (record: string) => copies.get(record)?.slice(0, -1) ?? [];
+  const notes = fs.existsSync(path.join(dir, notesFile)) ? olderOf(notesFile).slice(-1) : [];
+  for (const [at, older] of olderOf(settingsFile).entries()) {
+    for (const known of notes) {
+      cases.push({
+        name: `older copy ${at + 1} of the settings and the notes`,
+        damage: (copy) => {
+          const undo = [
+            rewrite(path.join(copy, settingsFile), () => older),
+            rewrite(path.join(copy, notesFile), () => known),
+          ];
+          return () => undo.forEach((back) => back());
+        },
+      });
     }
   }
   for (const file of entriesIn(dir, 'history').filter((name) => name.endsWith('.jsonl'))) {
@@ -495,6 +523,7 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
       const keep = keptIn(asItWas);
       putBack(project, asItWas);
       asMadeEarlier(project);
+      fs.rmSync(ownNotes('keep-rules'), { recursive: true, force: true });
       const earlier = keepAside(project, 'earlier');
       const { one, below } = numbers(seed * 7919);
       for (const [paper, single, pair] of [
@@ -505,8 +534,11 @@ describe('nothing kept is removed, whatever cannot be read or has not arrived (s
         // Set aside before: it stays there while something is in doubt.
         const wasAway = new Set(goneFrom(project, keep));
         const all = casesOf(project, copies);
-        // Always the records that say which text or PDF is in use, as they were before.
-        const inUse = all.filter(({ name }) => /(daily|viewers).*: older copy/.test(name));
+        // Always the records that say which text or PDF is in use, as they were before, and the
+        // rules with the notes.
+        const inUse = all.filter(({ name }) =>
+          /(daily|viewers).*: older copy|settings and the notes/.test(name),
+        );
         const singles =
           SINGLES === 0 ? all : [...inUse, ...Array.from({ length: SINGLES! }, () => one(all))];
         const pairs = Array.from({ length: PAIRS! }, () => [one(all), one(all)]);

@@ -914,6 +914,17 @@
             /keep less than the ones last set here\. Nothing is removed/.test(group()),
             group(),
           );
+          // With what was found, and what was last set (KF-D151).
+          state.archive.rulesFound =
+            'This paper’s settings keep less than what was last set here: daily text versions for 2 days, not 60 (last set by Ann on 2026-12-03 at 14:05). They can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX.';
+          show(state);
+          check(
+            /days, not 60 \(last set by Ann on 2026-12-03 at 14:05\)\..*outside PalimTeX\. Nothing is removed until you set what you want to keep, or press Clean Up Now\./.test(
+              group(),
+            ),
+            group(),
+          );
+          delete state.archive.rulesFound;
           state.archive.rulesInDoubt = 'lost';
           show(state);
           check(/rules for what to keep were lost/.test(group()), group());

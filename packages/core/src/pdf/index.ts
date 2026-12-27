@@ -62,6 +62,8 @@ export {
   describeStopped,
   nameNotChecked,
   rememberTold,
+  describeLowerRules,
+  lowerKeepRules,
   rulesInDoubt,
 } from './cleanup-checks.js';
 export {

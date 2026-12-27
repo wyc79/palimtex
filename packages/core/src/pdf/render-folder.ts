@@ -42,7 +42,7 @@ export const JOURNAL_SCHEMA_VERSION = 1;
 export const STALE_BUILD_DIRS = ['canonical', 'proposed', 'redline'];
 export const BUILD_PUBLISH_LOCK = { lockName: 'build-publish.lock', timeoutMs: 10_000 } as const;
 
-export type RenderMoveStep = 'copied' | 'event_appended' | 'committed' | 'deleted';
+export type RenderMoveStep = 'copied' | 'event_appended' | 'committed' | 'deleted' | 'mended';
 /** A render folder move, or tidying (`layout`; `organize` from versions before 2026-12-08). */
 export type RenderJournalKind = 'move' | 'organize' | 'layout';
 
@@ -87,6 +87,10 @@ export interface RenderMoveResult {
   restoredLatestCopies: string[];
   /** Stale top-level Redline copies removed (or filed into archive/) by Organize. */
   removedStaleRedlineCopies?: string[];
+  /** Copies that took the place of a damaged stored file instead of being removed. */
+  mended: MendedRecord[];
+  /** Copies left where they were: the stored file could not be compared, or not be put right. */
+  notCompared: string[];
 }
 
 export interface RenderRootRef {
@@ -96,11 +100,24 @@ export interface RenderRootRef {
   rootTex: string;
 }
 
+/** A damaged stored file (empty, cut short, changed) that a copy of it has put right (KF D150). */
+export interface MendedRecord {
+  /** The copy; what it held is at `at` now. */
+  path: string;
+  at: string;
+  /** Where what stood there went; undefined where that was only a part of the same file. */
+  aside?: string;
+}
+
 /** A copy tidying removes, and where the same file stays (a SyncTeX may have no other). */
 export interface RemovedCopy {
   path: string;
   sha256: string;
   keptAt?: string;
+  /** Where else records keep the same file. */
+  alsoAt?: string[];
+  /** Noted while it is done: the damaged stored files it took the place of. */
+  mended?: MendedRecord[];
 }
 
 export interface RenderMoveJournal {
@@ -342,6 +359,8 @@ function emptyResult(journal: RenderMoveJournal): RenderMoveResult {
     removedStaleDirs: [],
     removedEmptyDirs: [],
     restoredLatestCopies: [],
+    mended: [],
+    notCompared: [],
   };
 }
 
@@ -373,6 +392,43 @@ export function copyVerified(
   return 'copied';
 }
 
+/** Copy a file into tidying's folder for what no record keeps ({@link legacyFileTarget}). */
+function copyAside(root: string, rel: string, hash: string): string {
+  const { mtime, size } = fs.statSync(fromProjectRel(root, rel));
+  const { date } = localRenderStamp(mtime.toISOString());
+  const target = legacyFileTarget(root, rel, date, new Set(), hash);
+  if (!fs.existsSync(fromProjectRel(root, target))) {
+    copyVerified(root, { from: rel, to: target, sha256: hash, size }, randomUUID());
+  }
+  return target;
+}
+
+/**
+ * Before a copy goes, each stored file it is a copy of is compared with it: a damaged one (empty,
+ * cut short, changed by another program) gets what the copy holds, as nobody could open that
+ * version again otherwise (KF D150). Answers which were put right; undefined when one cannot be
+ * read or written now, and the copy has to stay.
+ */
+function mendByCopy(root: string, copy: RemovedCopy): MendedRecord[] | undefined {
+  const mended: MendedRecord[] = [];
+  try {
+    for (const at of [...(copy.keptAt ? [copy.keptAt] : []), ...(copy.alsoAt ?? [])]) {
+      const file = fromProjectRel(root, at);
+      const there = fs.readFileSync(file);
+      const hash = sha256(there);
+      if (hash === copy.sha256) continue;
+      const whole = fs.readFileSync(fromProjectRel(root, copy.path));
+      const isPart = whole.subarray(0, there.length).equals(there);
+      const aside = isPart ? {} : { aside: copyAside(root, at, hash) };
+      writeFileAtomicSync(file, whole);
+      mended.push({ path: copy.path, at, ...aside });
+    }
+    return mended;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Remove `startRel` and its parents up to `stopRel` while each is empty (Finder's `.DS_Store` aside). */
 export function pruneEmptyDirs(root: string, startRel: string, stopRel: string): void {
   let current = startRel;
@@ -395,6 +451,10 @@ function assertStaleDir(rel: string): void {
     throw new Error(`Refusing to remove unexpected build folder: ${rel}`);
   }
 }
+
+/** The stored files a tidying has put right so far, also before it was stopped. */
+export const mendedIn = ({ removeFiles = [] }: RenderMoveJournal): MendedRecord[] =>
+  removeFiles.flatMap(({ mended = [] }) => mended);
 
 /** Run (or resume) a journaled copy → verify → commit → delete. Caller holds the publish lock. */
 export function executeJournal(
@@ -452,9 +512,24 @@ export function executeJournal(
   for (const file of journal.removeFiles ?? []) {
     const abs = fromProjectRel(root, file.path);
     if (!fs.existsSync(abs)) continue;
-    if (hashFile(abs) === file.sha256) fs.rmSync(abs, { force: true });
-    else result.keptChangedSources.push(file.path);
+    if (hashFile(abs) !== file.sha256) {
+      result.keptChangedSources.push(file.path);
+      continue;
+    }
+    const mended = mendByCopy(root, file);
+    if (!mended) {
+      result.notCompared.push(file.path);
+      continue;
+    }
+    if (mended.length > 0) {
+      // A run that goes on after a stop finds the stored file whole: the journal knows why.
+      file.mended = mended;
+      writeJournal(root, journal);
+      hooks.onStep?.('mended');
+    }
+    fs.rmSync(abs, { force: true });
   }
+  result.mended = mendedIn(journal);
   for (const staleDir of journal.staleDirs) {
     assertStaleDir(staleDir);
     const absDir = fromProjectRel(root, staleDir);
@@ -802,37 +877,41 @@ export function legacyFileTarget(
 }
 
 /**
- * Every recorded build whose PDF is still on disk, by the PDF's SHA-256 (a copy of one may be
- * removed).
+ * The recorded builds whose PDF is still on disk, by the PDF's SHA-256, the last one first. A copy
+ * of one may be removed once the stored file is compared with it ({@link mendByCopy}): the record
+ * says what the PDF was, not whether the file is whole.
  */
 export function recordedBuildsByPdf(
   root: string,
   state: ProjectedState,
-): Map<string, PdfBuildRecord> {
-  return new Map(
-    [...state.pdfBuilds.values()]
-      .filter(
-        (build) =>
-          build.artifactLifecycle === 'retained' &&
-          build.artifacts.pdfRelPath &&
-          fs.existsSync(fromProjectRel(root, build.artifacts.pdfRelPath)),
-      )
-      .map((build) => [build.pdfSha256, build]),
-  );
+): Map<string, PdfBuildRecord[]> {
+  const builds = new Map<string, PdfBuildRecord[]>();
+  for (const build of state.pdfBuilds.values()) {
+    const { pdfRelPath } = build.artifacts;
+    if (build.artifactLifecycle !== 'retained' || !pdfRelPath) continue;
+    if (!fs.existsSync(fromProjectRel(root, pdfRelPath))) continue;
+    builds.set(build.pdfSha256, [build, ...(builds.get(build.pdfSha256) ?? [])]);
+  }
+  return builds;
 }
 
-/** A copy gone from the render folder: its PDF stays at `keptAt`, or it was moved to `setAside`. */
+/**
+ * A copy gone from the render folder: its PDF stays at `keptAt`, it was moved to `setAside`, or it
+ * took the place of damaged stored files (`mended`). One that `stays` could not be compared.
+ */
 export interface PrunedCopy {
   path: string;
   keptAt?: string;
   setAside?: string;
+  mended?: MendedRecord[];
+  stays?: true;
 }
 
 /**
  * "Only show what's current": remove a document's Proposed and Redline copies once no pending
  * suggestion changes its files. A copy identical to a recorded build is deleted (the record keeps
- * it); any other copy (e.g. a build with LaTeX errors, never recorded) is set aside in
- * `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
+ * it, or gets it back where its own is damaged); any other copy (e.g. a build with LaTeX errors,
+ * never recorded) is set aside in `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
  */
 function pruneStaleRenderedCopiesLocked(root: string, roots?: RenderRootRef[]): PrunedCopy[] {
   const state = projectState(readEvents(root).events);
@@ -847,22 +926,15 @@ function pruneStaleRenderedCopiesLocked(root: string, roots?: RenderRootRef[]): 
   )) {
     const abs = fromProjectRel(root, rel);
     const hash = hashFile(abs);
-    const build = recorded.get(hash);
-    if (build) {
-      fs.rmSync(abs, { force: true });
-      pruned.push({ path: rel, keptAt: build.artifacts.pdfRelPath });
+    const [keptAt, ...alsoAt] = (recorded.get(hash) ?? []).map((b) => b.artifacts.pdfRelPath!);
+    if (keptAt) {
+      const mended = mendByCopy(root, { path: rel, sha256: hash, keptAt, alsoAt });
+      if (mended) fs.rmSync(abs, { force: true });
+      if (!mended) pruned.push({ path: rel, stays: true });
+      else pruned.push({ path: rel, ...(mended.length > 0 ? { mended } : { keptAt }) });
       continue;
     }
-    const { date } = localRenderStamp(fs.statSync(abs).mtime.toISOString());
-    const target = legacyFileTarget(root, rel, date, new Set(), hash);
-    const targetAbs = fromProjectRel(root, target);
-    if (!fs.existsSync(targetAbs)) {
-      copyVerified(
-        root,
-        { from: rel, to: target, sha256: hash, size: fs.statSync(abs).size },
-        randomUUID(),
-      );
-    }
+    const target = copyAside(root, rel, hash);
     fs.rmSync(abs, { force: true }); // identical content is already set aside
     pruned.push({ path: rel, setAside: target });
   }
@@ -871,21 +943,24 @@ function pruneStaleRenderedCopiesLocked(root: string, roots?: RenderRootRef[]): 
 
 /**
  * Remove the Proposed and Redline copies of documents with no pending suggestion left (all
- * decided, or made the Original); `roots` limits it to some documents.
+ * decided, or made the Original); `roots` limits it to some documents. `mended`: copies that took
+ * the place of a damaged stored PDF.
  */
 export function pruneStaleRenderedCopies(
   root: string,
   options: { roots?: RenderRootRef[] } = {},
-): { removed: string[]; filed: string[] } {
+): { removed: string[]; filed: string[]; mended?: MendedRecord[] } {
   const absRoot = path.resolve(root);
   const pruned = withEventLock(
     absRoot,
     () => pruneStaleRenderedCopiesLocked(absRoot, options.roots),
     BUILD_PUBLISH_LOCK,
   );
+  const mended = pruned.flatMap((copy) => copy.mended ?? []);
   return {
-    removed: pruned.filter(({ setAside }) => !setAside).map((copy) => copy.path),
+    removed: pruned.filter(({ keptAt }) => keptAt).map((copy) => copy.path),
     filed: pruned.flatMap(({ setAside }) => setAside ?? []),
+    ...(mended.length > 0 ? { mended } : {}),
   };
 }
 

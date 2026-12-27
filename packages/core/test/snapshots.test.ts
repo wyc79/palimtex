@@ -475,3 +475,97 @@ function writeLegacySnapshot(
 function toRelative(from: string, target: string): string {
   return path.relative(from, target);
 }
+
+describe('KF-D152 a version’s folder without its list of files does not keep the text from being stored', () => {
+  const noted = (at: string) => `${JSON.stringify({ at })}\n`;
+  /** The text as it is now, stored before, with only `left` in its folder. */
+  function withLeft(left: (dir: string, manifest: Buffer) => void) {
+    const root = makeProject();
+    const { manifest, snapshotDir } = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    const whole = fs.readFileSync(path.join(snapshotDir, 'manifest.json'));
+    fs.rmSync(blobsDir(root), { recursive: true });
+    for (const name of fs.readdirSync(snapshotDir)) fs.rmSync(path.join(snapshotDir, name));
+    left(snapshotDir, whole);
+    return { root, dir: snapshotDir, id: manifest.snapshotId };
+  }
+  const store = (root: string) => captureSourceSnapshot(root, { rootTex: 'main.tex' });
+  const put = (name: string, data: string | Buffer) => (dir: string) =>
+    fs.writeFileSync(path.join(dir, name), data);
+  const manifestOf = (dir: string) => path.join(dir, 'manifest.json');
+
+  const LEFT: Record<string, (dir: string, whole: Buffer) => void> = {
+    'only the note that it was stored again (original)': put(
+      'again.json',
+      noted('2026-12-20T09:00:00.000Z'),
+    ),
+    'only the note of a day': put(
+      'day-main-2026-12-20.json',
+      JSON.stringify({ at: '2026-12-20T09:00:00.000Z', savedAt: '2026-12-20T09:00:00.000Z' }),
+    ),
+    'nothing at all': () => undefined,
+    'an empty list': put('manifest.json', ''),
+    'a list cut short': (dir, whole) =>
+      put('manifest.json', whole.subarray(0, whole.length >> 1))(dir),
+    'a list of something else': put('manifest.json', '{"files":[]}\n'),
+  };
+  it.each(Object.keys(LEFT))('v1: %s: the text is stored, and can be opened again', (left) => {
+    const { root, dir, id } = withLeft(LEFT[left]!);
+    const besides = fs.readdirSync(dir).filter((name) => name !== 'manifest.json');
+    const stored = store(root);
+    expect(stored).toMatchObject({ deduplicated: false, manifest: { snapshotId: id } });
+    expect(getSourceSnapshot(root, id)).toEqual(stored.manifest);
+    expect(readSnapshotSource(root, id, 'sections/intro.tex')).toContain('Original.');
+    const target = makeTempDir('palimtex-restored-');
+    expect(restoreSnapshotFiles(root, id, target).unreadable).toEqual([]);
+    // The notes beside it tell of other computers, and stay.
+    expect(fs.readdirSync(dir)).toEqual([...besides, 'manifest.json'].sort());
+    expect(store(root)).toMatchObject({ deduplicated: true });
+  });
+
+  it('v2: a list that cannot be opened, or a folder that cannot be written to: said in words, and nothing is written', () => {
+    const cannot: Array<[string, (dir: string) => () => void, RegExp]> = [
+      [
+        'the list',
+        (dir) => {
+          fs.chmodSync(manifestOf(dir), 0o000);
+          return () => fs.chmodSync(manifestOf(dir), 0o644);
+        },
+        /cannot be opened \(no permission\)\. Make sure that you may open and change the files in palimtex\/snapshots, then try again\.$/,
+      ],
+      [
+        'the folder',
+        (dir) => {
+          fs.rmSync(manifestOf(dir));
+          fs.chmodSync(dir, 0o555);
+          return () => fs.chmodSync(dir, 0o755);
+        },
+        /cannot be completed \(.+\)\. Make sure that you may open and change the files in palimtex\/snapshots, then try again\.$/,
+      ],
+    ];
+    for (const [what, damage, words] of cannot) {
+      const { root, dir, id } = withLeft((at, whole) => fs.writeFileSync(manifestOf(at), whole));
+      const undo = damage(dir);
+      let message = '';
+      try {
+        store(root);
+      } catch (error) {
+        ({ message } = error as Error);
+      }
+      undo();
+      expect([what, message]).toEqual([what, expect.stringMatching(words)]);
+      expect(message).toMatch(/^This text could not be stored: what PalimTeX stored of it before /);
+      expect(message).not.toContain(root);
+      expect(message).not.toContain('SRC-');
+      expect(store(root).manifest.snapshotId).toBe(id);
+    }
+  });
+
+  it('v3: a list that a newer PalimTeX wrote is not written over', () => {
+    const newer = `${JSON.stringify({ schemaVersion: 9, files: 'as it has them' })}\n`;
+    const { root, dir } = withLeft(put('manifest.json', newer));
+    expect(() => store(root)).toThrowError(
+      /^This text could not be stored: a newer PalimTeX stored it before\. Update PalimTeX on this computer, then try again\.$/,
+    );
+    expect(fs.readFileSync(manifestOf(dir), 'utf8')).toBe(newer);
+  });
+});

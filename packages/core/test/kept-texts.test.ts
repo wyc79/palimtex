@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MACHINE_DIR_ENV,
   acceptRevisions,
@@ -44,6 +44,7 @@ import {
   type KeptTextFrom,
 } from '@palimtex/core';
 import { idNamePartOf } from '../src/events/ids.js';
+import { startClock, stopClock } from './support/clock.js';
 import { ownFile } from './support/history.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -546,6 +547,8 @@ describe('a kept text is put back', () => {
 });
 
 describe('a kept text and what cleanups remove', () => {
+  beforeEach(() => startClock());
+  afterEach(stopClock);
   const later = (days = 0) => new Date(Date.now() + days * 86_400_000 + 7_200_000).toISOString();
   /** `goesByWhatIsHere`: the person who says that what is missing of the history will not come. */
   const cleanUp = (dir: string, goesByWhatIsHere?: EventActor) =>

@@ -20,6 +20,7 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
+  describeLowerRules,
   describeStopped,
   keepCheckpoint,
   listCheckpoints,
@@ -31,6 +32,7 @@ import {
   projectState,
   readEvents,
   readTidyReport,
+  lowerKeepRules,
   rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
@@ -215,6 +217,7 @@ function buildState(projectRoot: string): SettingsState {
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
   const doubt = rulesInDoubt(projectRoot);
+  const rulesFound = doubt === 'lower' && describeLowerRules(lowerKeepRules(projectRoot));
   const tidied = readTidyReport(projectRoot);
   return {
     projectName: path.basename(projectRoot),
@@ -235,6 +238,7 @@ function buildState(projectRoot: string): SettingsState {
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
       ...(doubt ? { rulesInDoubt: doubt } : {}),
+      ...(rulesFound ? { rulesFound } : {}),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -490,7 +494,10 @@ export function openSettingsPanel(
             void put({ ...stored, counting: true });
           },
         });
-        const keptFor = [plan.note, describeKept(plan)].filter(Boolean);
+        // The rules in doubt stand above the rules on the page.
+        const above = plan.notChecked?.find(({ said }) => said !== undefined)?.said ?? '';
+        const note = plan.note?.replace(above, '').trim();
+        const keptFor = [note, describeKept(plan)].filter(Boolean);
         await put({
           ...stored,
           removableBuilds: plan.eligibleBuilds.length,
@@ -560,12 +567,17 @@ export function openSettingsPanel(
             return;
           }
         }
-        updatePdfArchiveSettings(projectRoot, { [msg.key]: value });
+        const by = deps.resolveAuthor(projectRoot);
+        updatePdfArchiveSettings(projectRoot, { [msg.key]: value }, { by });
         await followExplicitArchiveSetting(msg.key, value);
         return;
       }
       case 'settings.checkpointSetting':
-        updateCheckpointSettings(projectRoot, { [msg.key]: Number(msg.value) });
+        updateCheckpointSettings(
+          projectRoot,
+          { [msg.key]: Number(msg.value) },
+          { by: deps.resolveAuthor(projectRoot) },
+        );
         return;
       case 'settings.renameCheckpoint':
         renameCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), msg.checkpointId, msg.name);

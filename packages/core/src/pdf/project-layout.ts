@@ -74,6 +74,7 @@ import {
   type TidyReport,
   hasTidied,
   reportJournal,
+  reportMended,
   saveTidyReport,
   startTidyReport,
 } from './tidy-report.js';
@@ -86,6 +87,7 @@ export interface LayoutChange {
     | 'render-folder'
     | 'record-moved'
     | 'copy-removed'
+    | 'record-mended'
     | 'set-aside'
     | 'copy-written'
     | 'stale-copy-removed'
@@ -133,6 +135,8 @@ export interface ProjectLayoutResult {
   keptFiles: string[];
   /** Sources that changed after they were copied, kept where they were. */
   keptChangedSources: string[];
+  /** Copies left because the stored file could not be compared with them, or not be put right. */
+  notCompared: string[];
   /** PalimTeX folders further down that were merged into the project's, and those left alone. */
   mergedFolders: MergedInnerFolder[];
   innerFoldersLeft: ConsolidateResult['refused'];
@@ -210,6 +214,26 @@ function fileDay(root: string, rel: string): string {
 function recordedPdfHome(build: PdfBuildRecord): string | undefined {
   const manifest = build.artifacts.manifestRelPath;
   return manifest ? `${path.posix.dirname(manifest)}/manuscript.pdf` : undefined;
+}
+
+/** By size alone: a list of what tidying would do reads no stored PDF, which can be online only. */
+function isOfSize(root: string, rel: string, size: number): boolean {
+  return fs.statSync(fromProjectRel(root, rel), { throwIfNoEntry: false })?.size === size;
+}
+
+/** What becomes of a copy of a stored file: it goes, or takes the place of each damaged one. */
+function copyChanges(rel: string, damaged: readonly string[], isDone = false): LayoutChange[] {
+  if (damaged.length === 0) {
+    const detail = rel.endsWith('.pdf')
+      ? 'a copy of a recorded build (its record keeps the PDF)'
+      : 'the SyncTeX of a removed copy';
+    return [{ kind: 'copy-removed', path: rel, detail }];
+  }
+  const what = rel.endsWith('.pdf') ? 'the PDF' : 'the SyncTeX';
+  const detail = isDone
+    ? `${what} PalimTeX keeps was damaged; this copy of it was whole and has its place now`
+    : `${what} PalimTeX keeps is damaged; this copy of it is whole and takes its place`;
+  return damaged.map((to) => ({ kind: 'record-mended', path: rel, to, detail }));
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -364,8 +388,10 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
   }
 
   const stems = documentStems(absRoot, state);
-  /** Each copy to remove, and the build whose PDF it is. */
-  const removedPdfs = new Map<string, PdfBuildRecord>();
+  /** Each copy to remove, and the builds whose PDF it is. */
+  const removedPdfs = new Map<string, PdfBuildRecord[]>();
+  /** Damaged stored files that a copy found earlier puts right. */
+  const mended = new Set<string>();
   // A record's own PDF is never removed as a copy, even one that cannot move in with it.
   const recordPdfs = new Set(
     [...state.pdfBuilds.values()]
@@ -384,23 +410,26 @@ function planLayout(absRoot: string, options: PlanLayoutOptions = {}): LayoutWor
     }
     const hash = hashFile(abs);
     const pairedPdf = name.endsWith(SYNCTEX) ? `${rel.slice(0, -SYNCTEX.length)}.pdf` : undefined;
-    const build = pairedPdf ? removedPdfs.get(pairedPdf) : recorded.get(hash);
-    if (build) {
-      if (!pairedPdf) removedPdfs.set(rel, build);
-      const { pdfRelPath, synctexRelPath } = build.artifacts;
-      const keptAt = !pairedPdf
-        ? (movedFrom.get(pdfRelPath!) ?? pdfRelPath)
-        : synctexRelPath && build.synctexSha256 === hash && exists(absRoot, synctexRelPath)
-          ? synctexRelPath
-          : undefined;
-      removeFiles.push({ path: rel, sha256: hash, ...(keptAt ? { keptAt } : {}) });
-      changes.push({
-        kind: 'copy-removed',
-        path: rel,
-        detail: name.endsWith('.pdf')
-          ? 'a copy of a recorded build (its record keeps the PDF)'
-          : 'the SyncTeX of a removed copy',
+    const builds = pairedPdf ? removedPdfs.get(pairedPdf) : recorded.get(hash);
+    if (builds) {
+      if (!pairedPdf) removedPdfs.set(rel, builds);
+      const stored = pairedPdf
+        ? builds
+            .filter((build) => build.synctexSha256 === hash)
+            .flatMap((build) => build.artifacts.synctexRelPath ?? [])
+            .filter((at) => exists(absRoot, at))
+        : builds.map((build) => build.artifacts.pdfRelPath!);
+      const { size } = fs.statSync(abs);
+      const home = (at: string) => movedFrom.get(at) ?? at;
+      const damaged = stored.filter((at) => !mended.has(at) && !isOfSize(absRoot, at, size));
+      for (const at of damaged) mended.add(at);
+      const [keptAt, ...alsoAt] = stored.map(home);
+      removeFiles.push({
+        ...{ path: rel, sha256: hash },
+        ...(keptAt ? { keptAt } : {}),
+        ...(alsoAt.length > 0 ? { alsoAt } : {}),
       });
+      changes.push(...copyChanges(rel, damaged.map(home)));
       return;
     }
     const to = legacyFileTarget(absRoot, rel, fileDay(absRoot, rel), taken, hash);
@@ -602,6 +631,9 @@ export function summarizeLayoutPlan(plan: ProjectLayoutPlan): string {
     count('copy-removed') > 0
       ? `remove ${plural(count('copy-removed'), 'older copy', 'older copies')} of recorded builds`
       : '',
+    count('record-mended') > 0
+      ? `put ${plural(count('record-mended'), 'whole copy', 'whole copies')} in the place of ${count('record-mended') === 1 ? 'a damaged PDF' : 'damaged PDFs'}`
+      : '',
     count('set-aside') > 0
       ? `set aside ${plural(count('set-aside'), 'older file')} in ${LEGACY_FILES_DIR}/`
       : '',
@@ -703,6 +735,7 @@ function tidy(
         applied,
         keptFiles: work.plan.keptFiles,
         keptChangedSources: [],
+        notCompared: [],
         mergedFolders: inner.merged,
         innerFoldersLeft: inner.refused,
         copiedFiles: 0,
@@ -712,7 +745,6 @@ function tidy(
       const journaled = new Set<LayoutChange['kind']>([
         'render-folder',
         'record-moved',
-        'copy-removed',
         'set-aside',
       ]);
       if (
@@ -742,6 +774,7 @@ function tidy(
         result.copiedFiles = moved.copiedFiles;
         result.bytes = moved.bytes;
         result.keptChangedSources = moved.keptChangedSources;
+        result.notCompared = moved.notCompared;
         applied.push(
           ...work.plan.changes.filter(
             (change) =>
@@ -749,6 +782,17 @@ function tidy(
               (change.kind === 'old-folder-removed' && work.staleDirs.includes(change.path)) ||
               (change.kind === 'empty-folder-removed' && work.pruneRoots.includes(change.path)),
           ),
+          // By what was found when each was compared, not by the sizes that were planned with.
+          ...work.removeFiles
+            .filter(({ path: rel }) => !moved.notCompared.includes(rel))
+            .flatMap(({ path: rel }) => {
+              const placed = moved.mended.filter((copy) => copy.path === rel);
+              return copyChanges(
+                rel,
+                placed.map(({ at }) => at),
+                true,
+              );
+            }),
         );
       }
       if (work.plan.changes.some((change) => change.kind === 'old-folder-removed')) {
@@ -764,10 +808,17 @@ function tidy(
       }
       applied.push(...writeCurrentCopies(absRoot, report));
       const pruned = work.sharesRenderDir ? [] : pruneStaleRenderedCopiesLocked(absRoot);
-      for (const { path: rel, keptAt, setAside: to } of pruned) {
-        if (to) {
+      for (const { path: rel, keptAt, setAside: to, mended = [], stays } of pruned) {
+        if (stays) {
+          result.notCompared.push(rel);
+          report.left.push({ path: rel, why: 'not-compared' });
+        } else if (to) {
           applied.push({ kind: 'set-aside', path: rel, to, detail: 'a copy with nothing pending' });
           report.moved.push({ from: rel, to, what: 'set-aside' });
+        } else if (mended.length > 0) {
+          const placed = mended.map(({ at }) => at);
+          applied.push(...copyChanges(rel, placed, true));
+          reportMended(report, mended);
         } else {
           applied.push({ kind: 'stale-copy-removed', path: rel, detail: 'nothing pending' });
           report.deleted.push({ path: rel, what: 'copy', ...(keptAt ? { keptAt } : {}) });
@@ -795,7 +846,8 @@ function noted<T extends RenderMoveResult | null>(
     return result;
   } catch (error) {
     // Before it is committed everything is still in its old place.
-    if (readJournal(absRoot)?.phase === 'committed') reportJournal(report, absRoot, journal);
+    const now = readJournal(absRoot);
+    if (now?.phase === 'committed') reportJournal(report, absRoot, now);
     throw error;
   }
 }

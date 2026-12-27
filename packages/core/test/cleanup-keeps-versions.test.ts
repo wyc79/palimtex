@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as fc from 'fast-check';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MACHINE_DIR_ENV,
   acquireViewerLease,
@@ -40,6 +40,7 @@ import {
 import { type CleanupMemory, cleanupMemoryPath } from '../src/events/memory.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
+import { startClock, stopClock } from './support/clock.js';
 import { FILE_DAMAGE as DAMAGE, FOLDER_DAMAGE, asMadeEarlier, rewrite } from './support/damage.js';
 import { asMadeBy01, ownFile } from './support/history.js';
 import {
@@ -69,7 +70,11 @@ import {
 type Damage = keyof typeof DAMAGE;
 const DAMAGES = Object.keys(DAMAGE) as Damage[];
 
-afterEach(removeTempDirs);
+beforeEach(() => startClock());
+afterEach(() => {
+  stopClock();
+  removeTempDirs();
+});
 
 describe('a cleanup never removes the text of a version it keeps', () => {
   const OLD = 'Text that only the kept version has.';
@@ -699,7 +704,6 @@ describe('a cleanup removes nothing the history might name while the history is 
   /** Ben's checkpoint, made on his computer, with its PDF recorded on this one. */
   function withBen(madeBy01: boolean) {
     const dir = paper();
-    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
     const ben: EventActor = { kind: 'human', name: 'Ben' };
     write(dir, "Ben's text.");
     const here = process.env[MACHINE_DIR_ENV]!;
@@ -707,6 +711,8 @@ describe('a cleanup removes nothing the history might name while the history is 
     const checkpoint = addCheckpoint(dir, ben, { name: 'Sent out' });
     process.env[MACHINE_DIR_ENV] = here;
     const his = path.basename(ownFile(dir));
+    // Written down in my file, which begins with it.
+    updatePdfArchiveSettings(dir, { recentBuilds: 0, dailyCanonicalDays: 0 });
     const build = publish(dir);
     recordCheckpointPdf(dir, SYSTEM, {
       checkpointId: checkpoint.checkpointId,

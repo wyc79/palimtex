@@ -43,6 +43,7 @@ import {
   setProjectRoots,
   setSharedReferenceFolders,
   takeAutomaticCheckpoint,
+  updateCheckpointSettings,
   updatePdfArchiveSettings,
   updateReviewSettings,
 } from '@palimtex/core';
@@ -736,6 +737,52 @@ describe('PalimTeX Settings page', () => {
     await send({ type: 'settings.cleanUpNow' });
     expect(state().notice).toMatch(/^Removed 2 PDFs/);
     expect(state().archive).not.toHaveProperty('rulesInDoubt');
+  });
+
+  it('KF-D151 v17: all of `palimtex/` from before: what was found and last set, on the page and in the question; set again, nothing is asked', async () => {
+    const dir = project();
+    const store = path.join(dir, 'palimtex');
+    updatePdfArchiveSettings(dir, { recentBuilds: 2 });
+    const older = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-older-'));
+    tempDirs.push(older);
+    fs.cpSync(store, older, { recursive: true });
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    updateCheckpointSettings(dir, { automaticKept: 9 });
+    const putBack = () => {
+      fs.rmSync(store, { recursive: true });
+      fs.cpSync(older, store, { recursive: true });
+    };
+    putBack();
+    const { state, send, count } = await open(dir);
+    const ON = '\\(last set by \\S+ on \\d{4}-\\d\\d-\\d\\d at \\d\\d:\\d\\d\\)';
+    const found = new RegExp(
+      `^This paper’s settings keep less than what was last set here: the 2 newest PDFs of each document, not 50 ${ON}; the 3 newest automatic checkpoints, not 9 ${ON}\\. They can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX\\.`,
+    );
+    expect(state().archive).toMatchObject({ recentBuilds: 2, rulesInDoubt: 'lower' });
+    expect(state().archive.rulesFound).toMatch(found);
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.details.at(-1)).toMatch(found);
+    expect(ui.details.at(-1)).toMatch(
+      / To keep what was set before, cancel this and set it in Settings\. Nothing is removed until then\.$/,
+    );
+    // One set again: the other one is still asked for.
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 50 });
+    expect(state().archive.rulesFound).toMatch(/last set here: the 3 newest automatic checkpoints/);
+    await send({ type: 'settings.checkpointSetting', key: 'automaticKept', value: 9 });
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+    expect(state().archive).not.toHaveProperty('rulesFound');
+    expect(ensureProjectIdentity(dir)).toMatchObject({
+      retention: { recentBuilds: 50 },
+      checkpoints: { automaticKept: 9 },
+    });
+    // Once more: beside the numbers it is not said a second time.
+    putBack();
+    await send({ type: 'settings.ready' });
+    expect(state().archive.rulesFound).toMatch(found);
+    await count();
+    expect(state().archive).toMatchObject({ removableBuilds: 0 });
+    expect(state().archive).not.toHaveProperty('keptFor');
   });
 
   it('Clean Up Now of a paper made earlier says that old text versions go from the next time on', async () => {

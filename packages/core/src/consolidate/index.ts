@@ -13,7 +13,7 @@ import { memoryFiles } from '../events/memory.js';
 import { assertNameIsFree } from '../events/naming.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
-import { noteForCleanup, seenRules } from '../pdf/cleanup-checks.js';
+import { noteRulesNow } from '../pdf/cleanup-checks.js';
 import { CleanupRunningError, isCleanupRunning } from '../pdf/cleanup-parts.js';
 import {
   readPaperNotes,
@@ -431,12 +431,8 @@ function mergeOne(
   const ctx = drafted.ctx!;
   carrier.keep();
   // As set here: found lower later, they are an older copy, and the folder's versions still stay.
-  const rules = readProjectConfig(outerRoot)?.retention;
-  if (rules && !rules.madeAnew) {
-    noteForCleanup(outerRoot, (memory) => {
-      memory.rules = seenRules(rules);
-    });
-  }
+  const settingsNow = readProjectConfig(outerRoot);
+  if (settingsNow?.retention) noteRulesNow(outerRoot, settingsNow);
 
   const merged: MergedInnerFolder = {
     folder: inner.folder,

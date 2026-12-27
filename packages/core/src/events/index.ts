@@ -32,6 +32,7 @@ import { computerName } from '../util/this-computer.js';
 // Called only at run time, so this import cycle with the project's settings is safe.
 import { statedDecisionRule } from '../project/index.js';
 import { AGENT_DECISIONS_SET, foundChoice, rememberChoice } from './decision-choices.js';
+import { KEEP_RULES_SET, rememberKeepRules } from './keep-rules.js';
 import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
   type IdKind,
@@ -112,7 +113,8 @@ export type EventType =
   | 'agent.check_answered'
   | 'writer.started'
   | 'writer.named'
-  | typeof AGENT_DECISIONS_SET;
+  | typeof AGENT_DECISIONS_SET
+  | typeof KEEP_RULES_SET;
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -505,14 +507,18 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
 
 /**
  * What `readEvents` gives, of files that were read already (`reader.ts`), in its order; with `root`,
- * as on this computer, which knows of the last choice on agents' decisions from then on.
+ * as on this computer, which knows of the last choice on agents' decisions, and of the rules for
+ * what to keep, from then on.
  * `isLook`: nothing is written into the paper's folder for that.
  */
 export function logOf(files: HistoryFile[], root?: string, { isLook = false } = {}): EventLogRead {
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
   const log = { ...asRead(files, root), truncatedTail, files };
-  if (root !== undefined) rememberChoice(root, log, { isLook });
+  if (root !== undefined) {
+    rememberChoice(root, log, { isLook });
+    rememberKeepRules(root, log);
+  }
   return log;
 }
 
@@ -1469,8 +1475,8 @@ export function stateAfter(
 }
 
 const OF_THE_FILE: ReadonlySet<string> = new Set(['writer.started', 'writer.named']);
-/** Read by themselves, not into the state (`decision-choices.ts`). */
-const OF_THE_SETTINGS: ReadonlySet<string> = new Set([AGENT_DECISIONS_SET]);
+/** Read by themselves, not into the state (`decision-choices.ts`, `keep-rules.ts`). */
+const OF_THE_SETTINGS: ReadonlySet<string> = new Set([AGENT_DECISIONS_SET, KEEP_RULES_SET]);
 
 /** Whether this version knows an entry's type; a newer one may write others. */
 export function knowsEventType(type: string): boolean {
@@ -1640,7 +1646,7 @@ export function transact(
       let written: string;
       let before: readonly PalimtexEvent[] = [];
       let created: PalimtexEvent[];
-      const isChoice = ({ type }: PalimtexEvent) => type === AGENT_DECISIONS_SET;
+      const isChoice = ({ type }: PalimtexEvent) => OF_THE_SETTINGS.has(type);
       let hasChoice = false;
 
       if (opts.ownFile) {
@@ -1709,7 +1715,9 @@ export function transact(
       rememberForCleanup(root, (memory) => noteHistory(memory, after, isStored));
       if (hasChoice) {
         // Before anybody reads it: an older copy of the folder can come back first.
-        rememberChoice(root, { ...asRead(after, root), truncatedTail: false, files: after });
+        const read = { ...asRead(after, root), truncatedTail: false, files: after };
+        rememberChoice(root, read);
+        rememberKeepRules(root, read);
       }
       return created;
     },

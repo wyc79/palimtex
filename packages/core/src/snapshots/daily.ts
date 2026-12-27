@@ -20,7 +20,9 @@ import { errorMessage, localDateKey } from '../util/format.js';
 import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
+import { wasSeenToKeepMore } from '../events/keep-rules.js';
 import { type SeenDay, rememberForCleanup } from '../events/memory.js';
+import { keepRulesInForce } from '../pdf/cleanup-checks.js';
 import {
   DEFAULT_COPY_STALL_MS,
   isCloudPlaceholderError,
@@ -329,7 +331,13 @@ function takeDailyTextVersion(
   readFile?: ProjectFileReader,
 ): DailyTextVersionResult {
   const date = localDateKey(now);
-  if (ensureProjectIdentity(absRoot).retention!.dailyTextVersionDays <= 0) {
+  const config = ensureProjectIdentity(absRoot);
+  if (
+    config.retention!.dailyTextVersionDays <= 0 &&
+    // Older settings that take none do not count where they were turned on since.
+    (!wasSeenToKeepMore(absRoot, config, 'dailyTextVersionDays') ||
+      keepRulesInForce(absRoot, config).dailyTextVersionDays <= 0)
+  ) {
     return { rootTex: relRootTex, date, outcome: 'off' };
   }
   const absTex = path.resolve(absRoot, relRootTex);

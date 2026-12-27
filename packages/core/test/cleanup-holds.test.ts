@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TextVersionError,
   acquireViewerLease,
@@ -42,7 +42,8 @@ import { readHeld, sizeOnDisk } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
 import { computerName } from '../src/util/this-computer.js';
-import { asMadeEarlier } from './support/damage.js';
+import { startClock, stopClock } from './support/clock.js';
+import { asMadeEarlier, setRulesInFile } from './support/damage.js';
 import {
   asMadeBy01,
   fileOfTheOther,
@@ -73,7 +74,11 @@ import {
  * is needed after all, and is deleted for good about a month later.
  */
 
-afterEach(removeTempDirs);
+beforeEach(() => startClock());
+afterEach(() => {
+  stopClock();
+  removeTempDirs();
+});
 
 /** Every file of what the paper stores, in its place, with its content. */
 function inPlace(dir: string): Record<string, string> {
@@ -591,10 +596,11 @@ describe('the cases in which a cleanup is known to remove what is needed', () =>
 
   it('2: PDFs, then their texts, at the first cleanups by an older copy of the settings', () => {
     const dir = paper();
-    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    // Set by a version whose history has nothing of it: else it is noticed (KF-D151).
+    setRulesInFile(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
     const config = storeFile(dir, 'config.json');
     const older = fs.readFileSync(config);
-    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    setRulesInFile(dir, { recentBuilds: 50 });
     const right = fs.readFileSync(config);
     const builds = ['One.', 'Two.', 'Three.'].map((text) => {
       write(dir, text);
@@ -722,12 +728,13 @@ describe('the cases in which a cleanup is known to remove what is needed', () =>
     },
   );
 
-  it('8: the settings and the notes both put back as older copies', () => {
+  it('8: the settings and the notes both put back as older copies, the rule raised by hand', () => {
     const dir = paper();
     updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
     const records = [storeFile(dir, 'config.json'), cleanupMemoryPath(dir)];
     const older = records.map((file) => fs.readFileSync(file));
-    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    // In the file, and no cleanup since: raised in Settings it is noticed (KF-D151).
+    setRulesInFile(dir, { recentBuilds: 50 });
     for (const text of ['One.', 'Two.', 'Three.']) {
       write(dir, text);
       publish(dir);

@@ -109,12 +109,12 @@ import {
 import {
   type CleanupBasis,
   type CleanupNotChecked,
+  OF_NOBODY,
+  changeKeepRules,
   cleanupBasis,
   isMissed,
-  noteForCleanup,
   notChecked,
   saidNotChecked,
-  seenRules,
 } from './cleanup-checks.js';
 import { goAsItIsSteps, mayGoAsItIs } from './as-it-is.js';
 import {
@@ -157,11 +157,12 @@ import {
   noteHistory,
   openPdfMemoryPath,
   recallOpenPdfs,
-  type SeenRules,
   rememberForCleanup,
   rememberOpenPdfs,
   takeInMemoryCopies,
 } from '../events/memory.js';
+import { RULE_NAMES, noteKeepRules } from '../events/keep-rules.js';
+import { nameHere } from '../events/names.js';
 import { assertNameIsFree } from '../events/naming.js';
 import { fromProjectRel, isContained, rootStorageKey, toPosix } from '../util/paths.js';
 
@@ -1374,16 +1375,24 @@ export function setPdfBuildPinned(
 }
 
 /**
- * Set the rules for what to keep. A person set them, so they are no longer the usual ones in place
- * of lost ones (`madeAnew`), unless `byPerson` is false (VS Code settings copied before a render:
- * a word about those rules only).
+ * Set the rules for what to keep; what changes is an entry of the history too (KF D151), by `by`
+ * (the person on this computer). A person set them, so they are no longer the usual ones in place
+ * of lost ones (`madeAnew`), unless `byPerson` is false (VS Code settings copied before a render).
+ * It is a word about the rules in `settings`; a person who names none takes all as they are, also
+ * where they keep less than what was last set.
  */
 export function updatePdfArchiveSettings(
   root: string,
   settings: Partial<ArchiveRetentionSettings>,
-  { byPerson = true }: { byPerson?: boolean } = {},
+  { byPerson = true, by }: { byPerson?: boolean; by?: EventActor } = {},
 ): ArchiveRetentionSettings {
   const absRoot = path.resolve(root);
+  const person: EventActor = by ?? { kind: 'human', name: nameHere(absRoot) };
+  const actor = byPerson ? person : OF_NOBODY;
+  const given = new Set(
+    Object.entries(settings).flatMap(([name, value]) => (value === undefined ? [] : [name])),
+  );
+  const named = RULE_NAMES.filter((rule) => given.has(rule));
   return withEventLock(
     absRoot,
     () => {
@@ -1411,20 +1420,13 @@ export function updatePdfArchiveSettings(
       if (!Number.isInteger(next.dailyTextVersionDays) || next.dailyTextVersionDays < 0) {
         throw new Error('dailyTextVersionDays must be a non-negative integer');
       }
-      writeFileAtomicSync(
-        path.join(absRoot, 'palimtex', 'config.json'),
-        `${JSON.stringify({ ...config, retention: next }, null, 2)}\n`,
+      const settles = named.length === 0 && byPerson ? RULE_NAMES : named;
+      changeKeepRules(
+        absRoot,
+        actor,
+        { from: config, to: { ...config, retention: next } },
+        settles,
       );
-      // As set here: found lower later, they are an older copy or someone else's choice.
-      const rules = seenRules(next);
-      noteForCleanup(absRoot, (memory) => {
-        if (byPerson) memory.rules = rules;
-        else {
-          for (const key of Object.keys(settings) as Array<keyof SeenRules>) {
-            if (memory.rules && key in rules) Object.assign(memory.rules, { [key]: rules[key] });
-          }
-        }
-      });
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
@@ -2464,7 +2466,7 @@ function rememberCleanup(
       }
     }
     if (held.length > 0) return;
-    memory.rules = seenRules(config.retention!);
+    noteKeepRules(root, log, config, (change) => change(memory));
     noteHistory(memory, log.files, [
       ...named.needed,
       ...[...named.perhaps].filter((id) => stored.includes(id)),

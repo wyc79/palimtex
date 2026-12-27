@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AsyncProjectFileReader,
   type Comment,
@@ -42,6 +42,7 @@ import {
 } from '@palimtex/core';
 import { blobListSteps, blobsDir } from '../src/snapshots/blobs.js';
 import { keepsUnreadDailyVersion, keptFrom } from '../src/snapshots/daily.js';
+import { startClock, stopClock } from './support/clock.js';
 
 /** Every file read whole, so a test can tell whether a check read a file again. */
 const reads = vi.hoisted(() => [] as string[]);
@@ -56,6 +57,8 @@ const stallReads = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   const { Readable } = await import('node:stream');
+  const { timesByClock } = await import('./support/clock.js');
+  const byClock = { ...actual, ...timesByClock() };
   const readFileSync = ((file: fs.PathOrFileDescriptor, options?: unknown) => {
     reads.push(String(file));
     return actual.readFileSync(file, options as Parameters<typeof actual.readFileSync>[1]);
@@ -70,7 +73,7 @@ vi.mock('node:fs', async (importOriginal) => {
   const looks = Object.fromEntries(
     (['existsSync', 'statSync', 'lstatSync', 'readdirSync', 'realpathSync'] as const).map(
       (name) => {
-        const look = actual[name] as (...args: unknown[]) => unknown;
+        const look = byClock[name] as (...args: unknown[]) => unknown;
         const recorded = (...args: unknown[]) => {
           syncLooks.push(String(args[0]));
           return look(...args);
@@ -83,8 +86,9 @@ vi.mock('node:fs', async (importOriginal) => {
     await heldReads.hold?.(String(file));
     return actual.promises.readFile(file, options as 'utf8');
   }) as typeof actual.promises.readFile;
-  const promises = { ...actual.promises, readFile };
-  const patched = { ...looks, readFileSync, createReadStream, promises };
+  // Asked for at each call: a test's clock replaces two of them.
+  const promises = Object.assign(Object.create(actual.promises) as object, { readFile });
+  const patched = { ...timesByClock(), ...looks, readFileSync, createReadStream, promises };
   return { ...actual, ...patched, default: { ...actual, ...patched } };
 });
 
@@ -139,7 +143,10 @@ function storeListing(dir: string): Map<string, string> {
   return out;
 }
 
+// After every day that the tests write on.
+beforeEach(() => startClock(new Date(2026, 11, 1, 12)));
 afterEach(() => {
+  stopClock();
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 

@@ -21,6 +21,10 @@ const MOVED: Record<TidiedMove['what'], [string, string]> = {
     'Set Aside',
     'Made by PalimTeX, but in none of its records. They were not deleted; they have a folder of their own now.',
   ],
+  mended: [
+    'Put in the Place of a Damaged File',
+    'What PalimTeX kept of these PDFs was damaged: empty, cut short or changed. These copies were whole, so each was moved into its place.',
+  ],
 };
 
 const PDF_NAMES = { canonical: 'Original', proposed: 'Proposed PDF', redline: 'Redline' };
@@ -64,6 +68,9 @@ function whyLeft({ why, copy, reason }: TidiedLeft): string {
   }
   if (why === 'changed') {
     return `It changed while the folders were being tidied.${copy ? ` As it was before, it is in ${copy}.` : ''}`;
+  }
+  if (why === 'not-compared') {
+    return 'A copy of a PDF PalimTeX keeps. The one it keeps could not be checked or put right just now, so this copy was not deleted.';
   }
   return reason
     ? `It cannot be merged into this project: ${reason}.`

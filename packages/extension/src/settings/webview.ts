@@ -233,10 +233,11 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
-  const RULES_IN_DOUBT = {
-    lost: 'The rules for what to keep were lost, and these are the usual ones.',
-    lower: 'These rules keep less than the ones last set here.',
-  };
+  /** Why nothing is removed just now, and how to choose; `rulesFound` says it for this paper. */
+  const rulesInDoubtText = ({ rulesInDoubt, rulesFound }: SettingsState['archive']): string =>
+    rulesInDoubt === 'lost'
+      ? 'The rules for what to keep were lost, and these are the usual ones. Nothing is removed until you change one of them or press Clean Up Now.'
+      : `${rulesFound ?? 'These rules keep less than the ones last set here.'} Nothing is removed until you set what you want to keep, or press Clean Up Now.`;
 
   const countsText = (counts: SettingsArchiveCounts): string => {
     const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
@@ -299,7 +300,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         ? [
             el('p', {
               className: 'ptx-hint',
-              textContent: `${RULES_IN_DOUBT[archive.rulesInDoubt]} Nothing is removed until you change one of them or press Clean Up Now.`,
+              textContent: rulesInDoubtText(archive),
             }),
           ]
         : []),

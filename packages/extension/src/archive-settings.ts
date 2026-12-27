@@ -12,12 +12,14 @@ import {
   cleanupPdfArchiveAsync,
   type RenderPdfResult,
   LockError,
+  describeLowerRules,
   describeOtherHistory,
   describeStopped,
   ensureProjectIdentity,
   formatBytes,
   isCleanupRunning,
   listed,
+  lowerKeepRules,
   nameNotChecked,
   planPdfArchiveCleanupAsync,
   plural,
@@ -324,7 +326,7 @@ export function describeKept(plan: PdfArchiveCleanupPlan): string {
 }
 
 /** The rules for what to keep were lost, or found lower than set here: only a person can say so. */
-async function confirmRules(projectRoot: string): Promise<boolean> {
+async function confirmRules(projectRoot: string, actor: EventActor): Promise<boolean> {
   const doubt = rulesInDoubt(projectRoot);
   if (!doubt) return true;
   const { recentBuilds, dailyTextVersionDays } = ensureProjectIdentity(projectRoot).retention!;
@@ -334,12 +336,15 @@ async function confirmRules(projectRoot: string): Promise<boolean> {
       : 'The rules for what to keep now keep less than the ones last set here. Use them?',
     {
       modal: true,
-      detail: `They keep the ${recentBuilds} newest versions of each document and its daily text versions for ${dailyTextVersionDays} days. If yours kept more, set them in Settings first. Nothing is removed until then.`,
+      detail:
+        doubt === 'lost'
+          ? `They keep the ${recentBuilds} newest versions of each document and its daily text versions for ${dailyTextVersionDays} days. If yours kept more, set them in Settings first. Nothing is removed until then.`
+          : `${describeLowerRules(lowerKeepRules(projectRoot))} To keep what was set before, cancel this and set it in Settings. Nothing is removed until then.`,
     },
     USE_THESE,
   );
   if (choice !== USE_THESE) return false;
-  updatePdfArchiveSettings(projectRoot, {});
+  updatePdfArchiveSettings(projectRoot, {}, { by: actor });
   return true;
 }
 
@@ -407,7 +412,7 @@ async function askAndCleanUp(
   surface: ArchiveCleanupSurface,
 ): Promise<{ notice: string; cleaned: boolean } | undefined> {
   const words = CLEANUP_WORDS[surface];
-  if (!(await confirmRules(projectRoot))) return undefined;
+  if (!(await confirmRules(projectRoot, actor))) return undefined;
   const retention = syncArchiveSettings(projectRoot);
   const { done: plan } = await saidMeanwhile(
     'Looking for old versions that can go',
