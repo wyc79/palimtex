@@ -151,6 +151,13 @@ describe('the Settings page in the app', () => {
     expect(await ask({ confirm: 'harbour', pdf: 'bib_pdfs/scan 14.pdf' })).toMatchObject({
       inWords: "In this paper's folder",
     });
+    expect(await ask({ confirm: 'harbour', none: true })).toMatchObject({
+      inWords: 'No PDF found',
+    });
+    expect(await ask({ confirm: 'harbour', takeBack: true })).toMatchObject({
+      inWords: 'Not sure',
+    });
+    await ask({ confirm: 'harbour', pdf: 'bib_pdfs/scan 14.pdf' });
     expect(await ask({ look: true, again: true })).toMatchObject({
       counts: { "In this paper's folder": 2, 'No PDF found': 1 },
     });

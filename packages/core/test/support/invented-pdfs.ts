@@ -8,13 +8,21 @@ export interface InventedPdf {
   pages?: string[][];
   /** A DOI in the PDF's own description. */
   doi?: string;
+  /** The day it was made, in its own description (`2031-01-04`). */
+  made?: string;
   /** Pages that are a picture only, as a scanner makes them. */
   scannedPages?: number;
   /** A highlight on the first page, as a reader app puts one in. */
   highlight?: boolean;
 }
 
-export async function inventedPdf({ pages = [], doi, scannedPages = 0, highlight }: InventedPdf) {
+export async function inventedPdf({
+  pages = [],
+  doi,
+  made,
+  scannedPages = 0,
+  highlight,
+}: InventedPdf) {
   // The same bytes for the same paper: nothing in them of when they were made.
   const pdf = await PDFDocument.create({ updateMetadata: false });
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -44,6 +52,7 @@ export async function inventedPdf({ pages = [], doi, scannedPages = 0, highlight
     info.set(PDFName.of('doi'), PDFString.of(doi));
     pdf.context.trailerInfo.Info = pdf.context.register(info);
   }
+  if (made) pdf.setCreationDate(new Date(`${made}T12:00:00Z`));
   return pdf.save({ useObjectStreams: false });
 }
 

@@ -41,11 +41,13 @@ import {
   readProjectConfig,
   recordDailyTextVersions,
   setProjectRoots,
+  setSharedReferenceFolders,
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
   updateReviewSettings,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
+import { mendeleyFolder, zoteroFolder } from '../../core/src/references/program-folders.js';
 import { authorIn } from '../src/author-name.js';
 import { ownFile } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
@@ -2549,6 +2551,51 @@ describe('Reference PDFs', () => {
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
   };
 
+  /** The person's own folder on this computer: an empty one, never that of whoever runs this. */
+  let home: string;
+  beforeEach(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-home-')));
+    tempDirs.push(home);
+    for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, home);
+    vi.stubEnv('APPDATA', undefined);
+    vi.stubEnv('XDG_CONFIG_HOME', undefined);
+    expect(os.homedir()).toBe(home);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    setSharedReferenceFolders([]);
+  });
+
+  it('offers the folders of Zotero and Mendeley where they are, and uses one only when asked', async () => {
+    const zotero = zoteroFolder();
+    fs.mkdirSync(zotero, { recursive: true });
+    fs.mkdirSync(mendeleyFolder(), { recursive: true });
+    const { panel } = await open(project());
+    expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero', 'mendeley'] });
+    await panel.send({ type: 'settings.useProgramFolder', program: 'zotero' });
+    expect(shown(panel)).toEqual({ sharedFolders: [zotero], offers: ['mendeley'] });
+    // Of a page drawn before: there is nothing to add twice, nor from a folder that is gone.
+    await panel.send({ type: 'settings.useProgramFolder', program: 'zotero' });
+    fs.rmSync(mendeleyFolder(), { recursive: true });
+    await panel.send({ type: 'settings.useProgramFolder', program: 'mendeley' });
+    expect(shown(panel)).toEqual({ sharedFolders: [zotero] });
+    await panel.send({ type: 'settings.removeReferenceFolder', folder: zotero });
+    expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero'] });
+  });
+
+  it('draws the page without asking the drive a shared folder is on, whatever is offered', async () => {
+    fs.mkdirSync(zoteroFolder(), { recursive: true });
+    fs.mkdirSync(mendeleyFolder(), { recursive: true });
+    const drive = path.join(home, 'Network', 'papers');
+    setSharedReferenceFolders([zoteroFolder(), drive]);
+    const page = await open(project());
+    files.log.length = 0;
+    await page.panel.send({ type: 'settings.ready' });
+    expect(shown(page.panel)).toMatchObject({ offers: ['mendeley'] });
+    expect(files.log.some(({ file }) => file === mendeleyFolder())).toBe(true);
+    expect(files.log.filter(({ file }) => file.startsWith(drive))).toEqual([]);
+  });
+
   it('keeps the shared folders for every paper on this computer, and in VS Code only those', async () => {
     const dir = project();
     const before = fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8');
@@ -2602,6 +2649,16 @@ describe('Reference PDFs', () => {
       { confirm: 'a', pdf: 'bib_pdfs/a.pdf' },
       { look: true, again: false },
       { look: true, again: true },
+    ]);
+    asked.length = 0;
+    for (const more of [{}, { takeBack: true }]) {
+      answers.push({}, answer('No PDF found'));
+      await panel.send({ type: 'settings.confirmReference', key: 'a', ...more });
+      await settledPage();
+    }
+    expect(asked.filter((what) => 'confirm' in what)).toEqual([
+      { confirm: 'a', none: true },
+      { confirm: 'a', takeBack: true },
     ]);
     ui.app.references = () => Promise.reject(new Error('It could not be read.'));
     await panel.send({ type: 'settings.lookForReferences' });

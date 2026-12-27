@@ -1104,11 +1104,14 @@ export {
   type ReferencePages,
   type ReferencePdfErrorCode,
 } from './references/index.js';
+export { programFoldersToOffer, type ReferenceProgram } from './references/program-folders.js';
 export {
+  FOUND_BY,
   REFERENCE_STATES,
   type ReferenceFolder,
   type ReferenceList,
   type ReferencePdfName,
   type ReferenceRow,
+  type ReferenceSigns,
   type ReferenceState,
 } from './references/states.js';

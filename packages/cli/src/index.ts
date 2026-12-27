@@ -611,6 +611,13 @@ function timeLimit(ms = READING_MS): () => boolean {
   return () => Date.now() >= end;
 }
 
+interface ConfirmOptions {
+  pdf?: string;
+  none: boolean;
+  takeBack: boolean;
+  humanConfirm: boolean;
+}
+
 /** The references as `--brief` lists them, for agents: each state once, with its citation keys. */
 function briefReferences({ references, folders, finished, read }: ReferenceList) {
   const byState: Record<string, string[]> = {};
@@ -1846,7 +1853,7 @@ export function createProgram(): Command {
   const referencesCmd = program
     .command('references')
     .description(
-      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings. PalimTeX reads them and downloads nothing",
+      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings, which can be the folder a reference manager keeps its PDFs in (Zotero's storage, Mendeley's downloads). PalimTeX reads them and downloads nothing",
     );
   /** A paper that was never set up for review has references too. */
   const paperRoot = () => {
@@ -1877,12 +1884,13 @@ export function createProgram(): Command {
   referencesCmd
     .command('confirm <key>')
     .description(
-      "The person's answer about a reference that is Not sure, asked for once: which PDF it is, or none of them. An agent asks the person and never answers for them",
+      "The person's answer about a reference: which PDF it is when that is Not sure, or that a PDF is not the paper (--none), also one that was found by its title, first author and year. An agent asks the person and never answers for them",
     )
     .option('--pdf <path>', 'The PDF it is; needed when several are possible')
-    .option('--none', 'None of the possible PDFs is this reference', false)
+    .option('--none', 'None of the possible PDFs is this reference, nor the one found', false)
+    .option('--take-back', 'Take back every earlier --none about this reference', false)
     .option('--human-confirm', "This is the person's own answer", false)
-    .action((key: string, opts: { pdf?: string; none: boolean; humanConfirm: boolean }) =>
+    .action((key: string, opts: ConfirmOptions) =>
       runAsyncAction(async () => {
         if (!opts.humanConfirm) {
           throw new CliError(
@@ -1891,8 +1899,8 @@ export function createProgram(): Command {
             EXIT_CODES.VALIDATION,
           );
         }
-        if (opts.pdf !== undefined && opts.none) {
-          throw new CliError('INVALID_OPTIONS', 'Give --pdf or --none, not both.');
+        if ([opts.pdf !== undefined, opts.none, opts.takeBack].filter(Boolean).length > 1) {
+          throw new CliError('INVALID_OPTIONS', 'Give one of --pdf, --none and --take-back.');
         }
         return confirmReference(paperRoot(), key, opts);
       }),

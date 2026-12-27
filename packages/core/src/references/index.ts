@@ -30,6 +30,7 @@ import {
 import type { PlaceAnswer, PlaceLook, PlacePdf, ReferenceText } from './places.js';
 import { findWords, passagesWith } from './quote.js';
 import {
+  FOUND_BY,
   REFERENCE_STATES,
   STILL_LOOKING,
   type ReferenceList,
@@ -77,8 +78,12 @@ export type TimeIsUp = () => boolean;
 // ---------------------------------------------------------------------------------------------
 // Looking.
 
-/** The entries of the `.bib` files the paper's documents read, each key once. */
-function entriesOf(projectRoot: string): { entries: BibEntry[]; stamp: string } {
+/** The entries of the `.bib` files the paper's documents read, each key once, and what was said of them. */
+function entriesOf(projectRoot: string): {
+  entries: BibEntry[];
+  confirmed: Record<string, Confirmed>;
+  stamp: string;
+} {
   let documents: string[] = [];
   try {
     documents = listProjectRoots(projectRoot).map((root) => root.path);
@@ -93,7 +98,8 @@ function entriesOf(projectRoot: string): { entries: BibEntry[]; stamp: string } 
   const byKey = new Map<string, BibEntry>();
   for (const entry of all) if (!byKey.has(entry.key)) byKey.set(entry.key, entry);
   const entries = [...byKey.values()];
-  return { entries, stamp: sha256(JSON.stringify(entries)) };
+  const confirmed = confirmedPdfs(projectRoot);
+  return { entries, confirmed, stamp: sha256(JSON.stringify([entries, confirmed])) };
 }
 
 /** The folders looked in, in order: the paper's own, then the shared ones. */
@@ -143,11 +149,10 @@ async function look(
   root: string,
   options: LookForReferencesOptions,
 ): Promise<Pick<KeptAnswers, 'list' | 'stamps'>> {
-  const { entries, stamp } = entriesOf(root);
+  const { entries, confirmed, stamp } = entriesOf(root);
   const places = placesOf(root);
-  const confirmed = confirmedPdfs(root);
   const placesStamp = sha256(
-    JSON.stringify([confirmed, ...(await Promise.all(places.map((place) => place.stamp())))]),
+    JSON.stringify(await Promise.all(places.map((place) => place.stamp()))),
   );
   const kept = keptAnswers(root);
   if (!options.again && kept?.bib === stamp && kept.places === placesStamp) return kept;
@@ -188,6 +193,13 @@ async function look(
 export const referencesAsLastSeen = (projectRoot: string): ReferenceList | undefined =>
   keptAnswers(path.resolve(projectRoot))?.list;
 
+/** A reference's PDF, how it was found, and in which place. */
+interface Found {
+  pdf: PlacePdf;
+  how: Pick<ReferenceRow, 'signs' | 'foundBy'>;
+  state: FolderPlace['state'];
+}
+
 /** A reference as listed, and its PDF when it has one. */
 function row(
   root: string,
@@ -198,36 +210,63 @@ function row(
   finished: boolean,
 ): [reference: ReferenceRow, pdf?: PlacePdf] {
   const about = { key, title, authors: shortAuthor, year, bibFile };
+  const contentOf = ({ id, words }: PlacePdf) => words ?? shownPath(root, id);
+  const isRefused = (pdf: PlacePdf) => confirmed.not?.includes(contentOf(pdf)) === true;
   const inState = (
     state: ReferenceState,
-    more: Pick<ReferenceRow, 'pdf' | 'possible' | 'problem'> = {},
-  ): ReferenceRow => ({ ...about, state, inWords: REFERENCE_STATES[state], ...more });
-
+    more: Pick<ReferenceRow, 'signs' | 'foundBy' | 'possible' | 'problem'> = {},
+    pdf?: PlacePdf,
+  ): ReferenceRow => {
+    const refused = new Map(
+      answers
+        .flatMap((answer) => [...answer.agreeing, ...answer.possible])
+        .filter((one) => isRefused(one) && !(pdf && contentOf(one) === contentOf(pdf)))
+        .map((one) => [contentOf(one), pdfName(root, one.id)]),
+    );
+    return {
+      ...{ ...about, state, inWords: REFERENCE_STATES[state] },
+      ...(pdf ? { pdf: pdfName(root, pdf.id) } : {}),
+      ...more,
+      ...(refused.size > 0 ? { refused: [...refused.values()] } : {}),
+    };
+  };
   const chosen = confirmed.pdf && confirmedPdf(root, places, confirmed.pdf);
-  const sure = chosen
-    ? [chosen]
-    : answers.flatMap((answer, index) =>
-        answer.sure ? [{ pdf: answer.sure, state: places[index]!.state }] : [],
-      );
+  // A PDF the person names themselves is believed, whatever they said of it before.
+  const named = answers.flatMap(({ sure: pdf }, index) =>
+    pdf ? [{ pdf, how: { foundBy: pdf.foundBy }, state: places[index]!.state }] : [],
+  );
+  const agreeing = answers
+    .flatMap((answer, index) =>
+      answer.agreeing.map((pdf) => ({
+        pdf,
+        how: { signs: pdf.signs },
+        state: places[index]!.state,
+      })),
+    )
+    .filter(({ pdf }, index, all) => {
+      const isCopy = all.slice(0, index).some((one) => one.pdf.words === pdf.words);
+      return !isCopy && !isRefused(pdf);
+    });
+  // One alone is known to be alone once every PDF was read.
+  const guessed = finished && agreeing.length === 1 ? agreeing : [];
+  const sure: Found[] = chosen ? [chosen] : [...named, ...guessed];
   const toRead = sure.find(({ pdf }) => pdf.readable);
   if (toRead) {
-    return [inState(toRead.state, { pdf: pdfName(root, toRead.pdf.id) }), toRead.pdf];
+    const { pdf, state, how } = toRead;
+    return [inState(state, how, pdf), pdf];
   }
   if (!finished) return [{ ...about, inWords: STILL_LOOKING }];
   if (sure[0]) {
-    const { pdf } = sure[0];
+    const { pdf, how } = sure[0];
     const { problem } = pdf;
-    const shown = pdfName(root, pdf.id);
-    return [inState('no_text', { pdf: shown, ...(problem ? { problem } : {}) }), pdf];
+    return [inState('no_text', { ...how, ...(problem ? { problem } : {}) }, pdf), pdf];
   }
-  // One place at a time, in order: the next one's are asked about when the person says no.
-  const possible = answers
-    .map((answer) =>
-      answer.possible
-        .map(({ id }) => pdfName(root, id))
-        .filter(({ path: shown }) => !confirmed.not?.includes(shown)),
-    )
-    .find((ofPlace) => ofPlace.length > 0);
+  // Several that agree are asked about together, wherever they are. Else one place at a time, in
+  // order: the next one's are asked about when the person says no.
+  const asked = [agreeing.map(({ pdf }) => pdf), ...answers.map((answer) => answer.possible)]
+    .map((pdfs) => pdfs.filter((pdf) => !isRefused(pdf)))
+    .find((pdfs) => pdfs.length > 0);
+  const possible = asked?.map(({ id, signs }) => ({ ...pdfName(root, id), signs }));
   return [possible ? inState('not_sure', { possible }) : inState('no_pdf')];
 }
 
@@ -236,11 +275,11 @@ function confirmedPdf(
   root: string,
   places: readonly FolderPlace[],
   { path: shown, ...content }: NonNullable<Confirmed['pdf']>,
-): { pdf: PlacePdf; state: FolderPlace['state'] } | undefined {
+): Found | undefined {
   for (const id of [fromShownPath(root, shown), undefined]) {
     for (const place of places) {
       const pdf = place.withContent(content, id);
-      if (pdf) return { pdf, state: place.state };
+      if (pdf) return { pdf, how: { foundBy: 'person' }, state: place.state };
     }
   }
   return undefined;
@@ -266,27 +305,51 @@ const pdfName = (root: string, id: string): ReferencePdfName => ({
 // Confirming.
 
 /**
- * A person's answer about a reference nobody was sure of, asked for once: the PDF that is its own
- * (`pdf`, needed when several are possible), or `none` of them.
+ * A person's answer about a reference: of one that is not sure, the PDF that is its own (`pdf`,
+ * needed when several are possible) or `none` of them; of one that has a PDF, that it is not the
+ * paper (`none`); `takeBack`, that what they said is not the paper may be it after all. A No holds
+ * against what is worked out from a title, not against a PDF they name themselves.
  */
 export async function confirmReference(
   projectRoot: string,
   key: string,
-  answer: { pdf?: string; none?: boolean },
+  answer: { pdf?: string; none?: boolean; takeBack?: boolean },
 ): Promise<ReferenceRow> {
   const root = path.resolve(projectRoot);
-  const { possible = [], inWords } = (await answerFor(root, key)).reference;
+  const { reference } = await answerFor(root, key);
+  const { pdf: found, signs, foundBy, inWords } = reference;
+  if (answer.takeBack) {
+    if (!reference.refused) {
+      throw new ReferencePdfError(
+        'NOTHING_TO_CONFIRM',
+        `There is no PDF of ${key} you said no to, so there is nothing to take back.`,
+      );
+    }
+    keepConfirmed(root, key, ({ pdf }) => (pdf ? { pdf } : {}));
+    return (await answerFor(root, key)).reference;
+  }
+  const mayBeWrong = found && (signs || foundBy === 'person');
+  const possible: ReferencePdfName[] =
+    reference.possible ?? (answer.none && mayBeWrong ? [found] : []);
   if (possible.length === 0) {
     throw new ReferencePdfError(
       'NOTHING_TO_CONFIRM',
-      `There is nothing to confirm for ${key}: ${inWords}.`,
+      answer.none && found && foundBy
+        ? `${found.name} stays the PDF of ${key}: ${uncapitalized(FOUND_BY[foundBy])}. If it is not the paper, change that, or put the right PDF in ${BIB_PDFS_DIR}/, named after the citation key.`
+        : `There is nothing to confirm for ${key}: ${inWords}.`,
     );
   }
   const names = listed(possible.map((pdf) => pdf.path));
   if (answer.none) {
-    keepConfirmed(root, key, (earlier) => ({
-      ...earlier,
-      not: [...new Set([...(earlier.not ?? []), ...possible.map((pdf) => pdf.path)])],
+    // Of what they hold: a copy is not asked about again, another PDF in the same place is.
+    const refused = possible.map(({ path: shown }) => {
+      const id = fromShownPath(root, shown);
+      return placeOf(root, id)?.wordsOf(id) ?? shown;
+    });
+    keepConfirmed(root, key, ({ pdf, not = [] }) => ({
+      // An earlier Yes stays when it was about another PDF, which is not there now.
+      ...(pdf && !found ? { pdf } : {}),
+      not: [...new Set([...not, ...refused])],
     }));
   } else {
     const chosen =
@@ -309,6 +372,8 @@ export async function confirmReference(
   }
   return (await answerFor(root, key)).reference;
 }
+
+const uncapitalized = (text: string) => `${text[0]!.toLowerCase()}${text.slice(1)}`;
 
 // ---------------------------------------------------------------------------------------------
 // Reading.

@@ -180,23 +180,31 @@ function cleanBibFieldValue(raw: string): string {
   return collapsed.replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
 }
 
-function formatShortAuthorName(authorField: string): string {
-  const cleaned = authorField.trim();
-  if (!cleaned) return '';
-  const parts = cleaned
+/** The people an `author` field names, each as written. */
+const peopleIn = (authorField: string): string[] =>
+  authorField
     .split(/\s+and\s+/i)
     .map((p) => p.trim())
     .filter(Boolean);
-  if (parts.length === 0) return '';
 
-  const surname = (person: string): string => {
-    const commaIdx = person.indexOf(',');
-    if (commaIdx !== -1) {
-      return person.slice(0, commaIdx).trim();
-    }
-    const tokens = person.split(/\s+/).filter(Boolean);
-    return tokens[tokens.length - 1] ?? person;
-  };
+function surname(person: string): string {
+  const commaIdx = person.indexOf(',');
+  if (commaIdx !== -1) {
+    return person.slice(0, commaIdx).trim();
+  }
+  const tokens = person.split(/\s+/).filter(Boolean);
+  return tokens[tokens.length - 1] ?? person;
+}
+
+/** The first author's surname, as an `author` field has it; '' when it names nobody. */
+export function firstSurname(authorField: string): string {
+  const [first] = peopleIn(authorField);
+  return first ? surname(first) : '';
+}
+
+function formatShortAuthorName(authorField: string): string {
+  const parts = peopleIn(authorField);
+  if (parts.length === 0) return '';
 
   if (parts.length === 1) {
     return surname(parts[0]!);
@@ -357,7 +365,8 @@ export function parseBibtexEntries(
     const venue =
       fields.booktitle ?? fields.journal ?? fields.organization ?? fields.publisher ?? '';
     const title = fields.title ?? '';
-    const year = fields.year ?? '';
+    // biblatex has a date (`2031-05-12`) in its place.
+    const year = fields.year ?? /\d{4}/.exec(fields.date ?? '')?.[0] ?? '';
     const doi = fields.doi || undefined;
     const arxiv = arxivNumberOf(fields);
 

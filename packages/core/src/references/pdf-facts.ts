@@ -2,6 +2,7 @@
 import { arxivNumbersIn, arxivStamp, doisIn, plainDoi } from '../latex/identifiers.js';
 import { PdfNotReadError, openPdf } from '../pdf/page-text.js';
 import { expandLigatures } from '../pdf/text-utils.js';
+import { sha256 } from '../util/hash.js';
 import type { PdfFacts } from './kept.js';
 
 /** A page with fewer letters than this has no text to speak of. */
@@ -34,14 +35,25 @@ const SPECIAL_COMMANDS: Record<string, string> = {
   AA: 'a',
 };
 
-/** A text's letters and digits alone, without accents: a title as compared. */
-export function lettersOf(text: string): string {
-  return expandLigatures(text)
+/** An accent some PDFs have as a letter of its own, before the one it is on. */
+const ACCENTS = /[´¨ˆ˜¯˘˙¸˝ˇ˚]/g;
+
+/** A text's words in lower case, without accents and signs: a name as compared. */
+export const wordsOf = (text: string): string =>
+  expandLigatures(text)
+    .replace(ACCENTS, '')
     .toLowerCase()
     .replace(/[øłđıßæœ]/g, (letter) => SPECIAL_LETTERS[letter]!)
     .normalize('NFKD')
-    .replace(/[^\p{L}\p{N}]/gu, '');
-}
+    .replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Words as {@link wordsOf} gives them, in one piece. */
+export const inOnePiece = (words: string): string => words.replaceAll(' ', '');
+
+/** A text's letters and digits alone: a title as compared. */
+export const lettersOf = (text: string): string => inOnePiece(wordsOf(text));
 
 /** Commands around words of a title. An entry's braces are gone: `\emph{Measuring}` is `\emphMeasuring`. */
 const AROUND_WORDS =
@@ -58,12 +70,63 @@ export const lettersOfLatex = (title: string): string =>
       ),
   );
 
+/**
+ * A person's name in LaTeX. Its braces are gone, so that a command runs into the letters after it:
+ * `Garc{\'\i}a` is `Garc\'\ia`, `Kova{\v{c}}ek` is `Kova\vcek`.
+ */
+export const wordsOfName = (name: string): string =>
+  wordsOf(
+    name
+      .replace(/\\[^A-Za-z]/g, '')
+      .replace(
+        /\\(ss|ae|AE|oe|OE|aa|AA|[oOlLij])\s*/g,
+        (_all, one: string) => SPECIAL_COMMANDS[one]!,
+      )
+      .replace(/\\[cvuHtdbkr]\s*/g, ''),
+  );
+
+/** What has digits that are not a paper's year. */
+const NO_YEARS = [
+  // When this copy was fetched; such a line can go on with "on 3 March 2031" on the next.
+  /^.*\b(?:downloaded|accessed|retrieved)\b.*(?:\n(?:on|at|by)\b.*)?$/gim,
+  // A link, a DOI.
+  /(?:https?:\/\/|\b10\.\d{4,}\/)\S+/gi,
+  // Pages, and other numbers in pairs, such as an ISSN.
+  /\b(?:pp?|pages?)\b\.?\s*\d+(?:\s*[-‐‑–—]{1,2}\s*\d+)?/gi,
+  /\d{3,}(?:-{1,2}|\s*[‐‑–—]\s*)\d{3,}/g,
+];
+
+/** The years in a text, each a number of its own: not in a longer one, nor in an id. */
+export function yearsIn(text: string): string[] {
+  const rest = NO_YEARS.reduce((left, kind) => left.replace(kind, ' '), text);
+  const years = rest.match(/(?<![\d.]|\d[A-Za-z]+)(?:1[5-9]|2[01])\d{2}(?!\d|\.\d|[A-Za-z]+\d)/g);
+  return [...new Set(years)];
+}
+
+/** A page's lines up to its list of references, when a short paper has it there already. */
+export function beforeReferences(lines: readonly string[]): readonly string[] {
+  const at = lines.findIndex((line) =>
+    /^\d*(references|bibliography|literaturecited)$/.test(lettersOf(line)),
+  );
+  return at < 0 ? lines : lines.slice(0, at);
+}
+
+/** Of a PDF that was not read, or has no words. */
+export const NOTHING_READ = {
+  readable: false,
+  pages: 0,
+  own: [],
+  named: [],
+  start: [],
+  years: [],
+  text: '',
+} satisfies Omit<PdfFacts, 'size' | 'mtimeMs'>;
+
 /** Reads what matching needs of a PDF; fails when nothing here reads PDFs. `file`: its bytes' own. */
 export async function readPdfFacts(
   bytes: Uint8Array,
   file: string,
 ): Promise<Omit<PdfFacts, 'size' | 'mtimeMs'>> {
-  const nothing = { readable: false, pages: 0, own: [], named: [], start: [] };
   try {
     const pdf = await openPdf(bytes, file);
     try {
@@ -72,24 +135,32 @@ export async function readPdfFacts(
         const { text } = await pdf.page(number);
         if (lettersOf(text).length < FEWEST_LETTERS) continue;
         const stamp = arxivStamp(text);
+        const made = yearMade(pdf.about);
         return {
           readable: true,
           pages: pdf.pageCount,
           own: [...new Set([...own, ...(stamp ? [`arxiv:${stamp}`] : [])])],
           named: numbersNamed(text),
-          start: text.slice(0, START_CHARACTERS).split('\n').map(lettersOf).filter(Boolean),
+          start: text.slice(0, START_CHARACTERS).split('\n').map(wordsOf).filter(Boolean),
+          years: yearsIn(beforeReferences(text.split('\n')).join('\n')),
+          ...(made ? { made } : {}),
+          text: sha256(text.replace(/\s+/g, ' ').trim()),
         };
       }
-      return { ...nothing, pages: pdf.pageCount, own };
+      return { ...NOTHING_READ, pages: pdf.pageCount, own };
     } finally {
       await pdf.close();
     }
   } catch (error) {
     const why = error instanceof PdfNotReadError ? error.why : 'damaged';
     if (why === 'no-reader') throw error;
-    return { ...nothing, problem: why };
+    return { ...NOTHING_READ, problem: why };
   }
 }
+
+/** The year of a PDF's own date: `D:20310104…`, or `2031-01-04…` where it is written newly. */
+const yearMade = (about: Readonly<Record<string, string>>): string | undefined =>
+  /^(?:D:)?(\d{4})/.exec(about.CreationDate ?? about['xmp:createdate'] ?? '')?.[1];
 
 /** The DOI and arXiv number a PDF's own description gives. */
 function ownNumbers(about: Readonly<Record<string, string>>): string[] {

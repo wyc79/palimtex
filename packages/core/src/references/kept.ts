@@ -15,7 +15,7 @@ import type { ReferenceList } from './states.js';
 /** Raised when what a person said or chose changes its form: it is asked for again. */
 const SAID_VERSION = 1;
 /** Raised when what is read of PDFs, or how references are matched, changes: it is read again. */
-const READ_VERSION = 2;
+const READ_VERSION = 7;
 
 const keptDir = (...parts: string[]) => path.join(machineDataDir(), 'references', ...parts);
 const settingsFile = () => keptDir('settings.json');
@@ -109,8 +109,14 @@ export interface PdfFacts {
   own: string[];
   /** Those on its first page, each as it may read (a line's end can cut one). */
   named: string[][];
-  /** The start of its first page with text: each line's letters and digits. */
+  /** The start of its first page with text: each line's words, as compared. */
   start: string[];
+  /** The years on that page. */
+  years: string[];
+  /** The year it says it was made in. */
+  made?: string;
+  /** All of that page's text, as a hash: copies of one paper have the same. */
+  text: string;
   /** Why it could not be read. */
   problem?: 'damaged' | 'locked' | 'not-here';
 }
@@ -127,9 +133,9 @@ export const keepFacts = (folder: string, facts: Record<string, PdfFacts>): bool
 
 /** A paper's answers, and what they were made from. */
 export interface KeptAnswers {
-  /** The `.bib` files' contents. */
+  /** The `.bib` files' contents, and what the person had said of their references. */
   bib: string;
-  /** What the places held, and what the person had confirmed. */
+  /** What the places held. */
   places: string;
   /** Each reference's PDF as it was then (`PlacePdf.stamp`), by the reference's key. */
   stamps: Record<string, string>;
@@ -146,7 +152,7 @@ export const keepAnswers = (projectRoot: string, answers: KeptAnswers): boolean 
 export interface PdfContent {
   size: number;
   sha256: string;
-  /** Its first page's words and how many pages it has: the same after a note is put in it. */
+  /** Its first page's words and how many pages it has: the same in every copy, also with notes in it. */
   words?: string;
 }
 
@@ -154,7 +160,7 @@ export interface PdfContent {
 export interface Confirmed {
   /** This is its PDF: said of what it holds; `path` is where it was, in the paper's folder from there. */
   pdf?: PdfContent & { path: string };
-  /** These are not. */
+  /** These are not: each by its {@link PdfContent.words}, or by its path when it has none. */
   not?: string[];
 }
 

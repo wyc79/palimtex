@@ -14,8 +14,8 @@ import { isContained, toPosix } from '../util/paths.js';
 import { realFolder } from '../util/this-computer.js';
 import { readFileWatched } from '../verify/shadow-tree.js';
 import { type PdfContent, type PdfFacts, keepFacts, keptFacts } from './kept.js';
-import { type FolderPdf, PdfMatcher } from './match.js';
-import { readPdfFacts } from './pdf-facts.js';
+import { type FolderPdf, PdfMatcher, newestFirst } from './match.js';
+import { NOTHING_READ, readPdfFacts } from './pdf-facts.js';
 import type {
   LookOptions,
   PlaceAnswer,
@@ -46,13 +46,12 @@ class NoAnswer extends Error {}
 
 const stampOf = ({ size, mtimeMs }: Pick<fs.Stats, 'size' | 'mtimeMs'>) => `${size} ${mtimeMs}`;
 
-/** What of a PDF stays the same when a reader app puts a highlight in it. */
+/** What every copy of a paper has in common, also one with a highlight in it. */
 const wordsOf = (facts: PdfFacts | undefined): string | undefined =>
-  facts?.readable ? sha256(JSON.stringify([facts.pages, facts.start, facts.named])) : undefined;
+  facts?.readable ? `${facts.pages} ${facts.text}` : undefined;
 
 interface PdfFile extends FolderPdf {
   size: number;
-  mtimeMs: number;
 }
 
 export class FolderPlace implements ReferencePlace {
@@ -121,12 +120,17 @@ export class FolderPlace implements ReferencePlace {
     const matcher = new PdfMatcher(this.folder, files, (a, b) => this.same(a, b));
     const answers = new Map(
       entries.map((entry): [string, PlaceAnswer] => {
-        const { sure, possible } = matcher.match(entry);
+        const { sure, agreeing, possible } = matcher.match(entry);
+        const shown = ({ pdf, signs }: (typeof possible)[number]) => ({
+          ...this.placePdf(pdf),
+          signs,
+        });
         return [
           entry.key,
           {
-            ...(sure ? { sure: this.placePdf(sure) } : {}),
-            possible: possible.map((pdf) => this.placePdf(pdf)),
+            ...(sure ? { sure: { ...this.placePdf(sure.pdf), foundBy: sure.foundBy } } : {}),
+            agreeing: agreeing.map(shown),
+            possible: possible.map(shown),
           },
         ];
       }),
@@ -174,10 +178,7 @@ export class FolderPlace implements ReferencePlace {
     } catch (error) {
       if (error instanceof PdfNotReadError) throw error;
       if (error instanceof NoAnswer) this.silent += 1;
-      return {
-        ...{ size, mtimeMs, readable: false, pages: 0, own: [], named: [], start: [] },
-        problem: 'not-here',
-      };
+      return { size, mtimeMs, ...NOTHING_READ, problem: 'not-here' };
     }
   }
 
@@ -185,7 +186,10 @@ export class FolderPlace implements ReferencePlace {
     return path.join(this.root, ...relPath.split('/'));
   }
 
+  /** Two downloads of one paper differ in some bytes, such as a date. */
   private same(a: PdfFile, b: PdfFile): boolean {
+    const words = wordsOf(a.facts);
+    if (words !== undefined && words === wordsOf(b.facts)) return true;
     if (a.size !== b.size || a.facts?.problem === 'not-here') return false;
     try {
       const [first, second] = [a, b].map(({ relPath }) => fs.readFileSync(this.absolute(relPath)));
@@ -197,9 +201,11 @@ export class FolderPlace implements ReferencePlace {
 
   private placePdf(file: PdfFile): PlacePdf {
     const problem = file.facts ? file.facts.problem : 'not-here';
+    const words = wordsOf(file.facts);
     return {
       id: this.absolute(file.relPath),
       stamp: stampOf(file),
+      ...(words ? { words } : {}),
       readable: file.facts?.readable ?? false,
       ...(problem ? { problem: PROBLEMS[problem] } : {}),
     };
@@ -208,21 +214,24 @@ export class FolderPlace implements ReferencePlace {
   /** What the PDF at `id` holds, as far as it was read when last looked at. */
   contentOf(id: string): PdfContent {
     const bytes = fs.readFileSync(id);
-    const relPath = toPosix(path.relative(this.root, id));
-    const facts = keptFacts(this.folder)[relPath];
-    const words = facts && stampOf(facts) === this.stampOf(id) ? wordsOf(facts) : undefined;
+    const words = this.wordsOf(id);
     return { size: bytes.length, sha256: sha256(bytes), ...(words ? { words } : {}) };
   }
 
+  wordsOf(id: string): string | undefined {
+    const facts = keptFacts(this.folder)[toPosix(path.relative(this.root, id))];
+    return facts && stampOf(facts) === this.stampOf(id) ? wordsOf(facts) : undefined;
+  }
+
   /**
-   * The PDF with this content: at `id`, there also with notes put in it since, or without one
-   * anywhere. Another PDF at the same path is not it.
+   * The PDF with this content, or a copy of the same paper: at `id`, or without one anywhere, the
+   * newest. Another PDF at the same path is not it.
    */
   withContent(content: PdfContent, id?: string): PlacePdf | undefined {
-    const file = this.files().find((one) => {
+    const files = this.files().filter((one) => {
       const isThere = this.absolute(one.relPath) === id;
       if (id !== undefined && !isThere) return false;
-      if (isThere && content.words && wordsOf(one.facts) === content.words) return true;
+      if (content.words && wordsOf(one.facts) === content.words) return true;
       if (one.size !== content.size) return false;
       // It cannot be read now, so nothing else can be read for it either.
       if (one.facts?.problem === 'not-here') return isThere;
@@ -232,6 +241,7 @@ export class FolderPlace implements ReferencePlace {
         return false;
       }
     });
+    const [file] = files.sort(newestFirst);
     return file && this.placePdf(file);
   }
 

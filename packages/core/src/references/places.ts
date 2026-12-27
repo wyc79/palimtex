@@ -4,7 +4,7 @@
  * another behind the same interface. No place is ever written to.
  */
 import type { BibEntry } from '../latex/commands.js';
-import type { ReferenceFolder, ReferenceState } from './states.js';
+import type { FoundBy, ReferenceFolder, ReferenceSigns, ReferenceState } from './states.js';
 
 /** A PDF of a place. */
 export interface PlacePdf {
@@ -12,6 +12,8 @@ export interface PlacePdf {
   id: string;
   /** Changes when another PDF, or another version, is put in its place. */
   stamp: string;
+  /** The same in every copy of the paper; none when it has no words to go by. */
+  words?: string;
   /** Whether any of it can be read as text, and why not when it is not a scan. */
   readable: boolean;
   problem?: string;
@@ -20,9 +22,11 @@ export interface PlacePdf {
 /** What a place has for one reference. */
 export interface PlaceAnswer {
   /** Its PDF, found by a way that leaves no doubt. */
-  sure?: PlacePdf;
+  sure?: PlacePdf & { foundBy: FoundBy };
+  /** Those that agree in title, first author and year: one alone, in all places, is sure as well. */
+  agreeing: Array<PlacePdf & { signs: ReferenceSigns }>;
   /** PDFs that may be it. */
-  possible: PlacePdf[];
+  possible: Array<PlacePdf & { signs: ReferenceSigns }>;
 }
 
 export interface LookOptions {
