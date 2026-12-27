@@ -25,9 +25,15 @@ const TOP_LINES = 15;
 /** What follows a title and its authors: a heading of its own, or one its text runs on from. */
 const HEADING = /^(\d|[ivx])*(abstract|summary|introduction)$/;
 const RUN_IN_HEADING = /^(abstract|key ?words?|index terms)\b/;
-/** A line right before or after a title that makes the page a supplement's, or about that paper. */
-const NOT_THE_PAPER =
-  /^(online )?(supplement\w*|supporting|appendix)( \w+)?( (to|of|for))?$|\b(reply|response|comments?|commentary|review|corrections?|corrigendum|erratum) (to|on|of)$/;
+/** Lines above a title, or right below it, that make the page a supplement's or about that paper. */
+const NOT_THE_PAPER = [
+  /^(\w+ )?(supplement(s|al|ary)?|appendi(x|ces))( [a-z]+){0,4}$/,
+  /^supporting (information|materials?|text|data)( [a-z]+){0,3}$/,
+  /^(\w+ )?(errat(um|a)|corrigend(um|a)|corrections?|retraction)( (notice|note))?$/,
+  /^(\w+ )?(rejoinder|reply|response|comments?|commentary|discussion)$/,
+  /^book reviews?$|^reviewed by /,
+  /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|note) (to|on|of|for)$/,
+];
 
 /** A file named by a number drawn at random, as Mendeley does: digits in it are no year. */
 const DRAWN_NAME = /^[\da-f-]{32,}$/i;
@@ -87,10 +93,10 @@ function titleProblem(entry: BibEntry, start: readonly string[]): string | undef
   const before = beforeReferences(start);
   const at = linesOf(topOf(before, title), title);
   if (at) {
-    const isItsOwn = ![before[at[0] - 1], before[at[1] + 1]].some(
-      (line) => line && NOT_THE_PAPER.test(line),
+    const other = [...before.slice(0, at[0]), ...before.slice(at[1] + 1, at[1] + 2)].find((line) =>
+      NOT_THE_PAPER.some((kind) => kind.test(line)),
     );
-    return isItsOwn ? undefined : 'the title is on the first page only among other words';
+    return other && `the first page also says “${other}”, so it may not be the paper itself`;
   }
   if (isInLines(start, title)) return 'the title is on the first page, but not at its top';
   return inOnePiece(start.join('')).includes(title)

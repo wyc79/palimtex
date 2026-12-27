@@ -801,14 +801,14 @@ describe('a reference without a DOI or arXiv number', () => {
       HOLM,
       '0a1b.pdf',
       { pages: [['A Reply to', HARBOUR, 'Bo Rivers answers Ada Holm (2031)']] },
-      'The first author and the year agree; the title is on the first page only among other words',
+      'The first author and the year agree; the first page also says “a reply to”, so it may not be the paper itself',
     ],
     [
       'its supplement',
       HOLM,
       '0a1b.pdf',
       { pages: [[HARBOUR, 'Supplementary Material', 'Ada Holm and Bo Rivers, 2031']] },
-      'The first author and the year agree; the title is on the first page only among other words',
+      'The first author and the year agree; the first page also says “supplementary material”, so it may not be the paper itself',
     ],
     [
       'a list of references that has it',
@@ -882,6 +882,43 @@ describe('a reference without a DOI or arXiv number', () => {
       shared,
       ['x.pdf', ALL],
     ]);
+  });
+
+  it.each([
+    ...[
+      'Erratum',
+      'Corrigendum',
+      'CORRECTION',
+      'Author Correction',
+      'Retraction Note',
+      'Rejoinder',
+    ],
+    ...['Reply', 'Response', 'Comment', 'Comment on', 'Discussion', 'Discussion of', 'Book Review'],
+    ...['Supplementary Information', 'Electronic Supplementary Information', 'Appendix'],
+    ...['Supplementary Online Content', 'Supplementary Material for the Paper', 'Supplement to'],
+    ...[
+      'Supporting Information',
+      'Supporting Information for',
+      'Internet Appendix for',
+      'Web Appendix',
+    ],
+  ])('is not sure of a PDF with “%s” above the title, and says so', async (line) => {
+    const says = `so it may not be the paper itself`;
+    const why = `The first author and the year agree; the first page also says “${line.toLowerCase()}”, ${says}`;
+    const rest = [HARBOUR, 'Ada Holm. Tidewater Press, 2031', 'Bo Rivers'];
+    for (const first of [[line], [line, 'Harbour Studies 12']]) {
+      const pdf = { pages: [[...first, ...rest]] };
+      expect(await found(HOLM, { 'a.pdf': pdf })).toEqual(['Not sure', ['a.pdf', why]]);
+    }
+  });
+
+  it('is sure of a paper that is itself of such a kind, and of one that discusses', async () => {
+    for (const line of ['Review', 'Original article', 'Supplement 3, May 2031, pages 1 to 9']) {
+      const pdf = {
+        pages: [[line, HARBOUR, 'Ada Holm, 2031', 'Abstract', 'A discussion of tides.']],
+      };
+      expect(await found(HOLM, { 'a.pdf': pdf }), line).toEqual([shared, ['a.pdf', ALL]]);
+    }
   });
 
   it('takes a title that begins as a heading does for the title', async () => {
