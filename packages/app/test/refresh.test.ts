@@ -29,7 +29,13 @@ import { watchFileCalls } from '../../core/test/support/file-calls.js';
 import { buildSidebarSnapshot } from '../../extension/src/sidebar/model.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
-import { Position, Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
+import {
+  ConfigurationTarget,
+  Position,
+  Uri,
+  WorkspaceEdit,
+  uriToDto,
+} from '../src/host/vscode/types.js';
 import { HostMethods, WorkbenchMethods, type RefreshSaysDto } from '../src/shared/protocol.js';
 import {
   folder,
@@ -48,12 +54,20 @@ vi.mock('vscode', async () => (await import('./support/app-host.js')).api);
 const extension = await import('../../extension/src/extension.js');
 const context = createExtensionContext(init, manifest);
 const main = path.join(folder, 'main.tex');
+/** What a person does on a card once a look has shown it in another place, each in its own file. */
+const ACTS = ['instruct', 'amend', 'note', 'supersede', 'reply', 'todo', 'send'] as const;
+type Act = (typeof ACTS)[number];
+/** The word twice: the one meant, and the one that comes in above it. */
+const BELL = 'At six the old bell is rung, and the boats come home.\n';
+const ABOVE =
+  'The bell was bought at a sale, and the keeper of that time hung it on the north wall himself.\n\n';
 const TEXT = [
   '\\documentclass{article}',
   '\\begin{document}',
   'The lamp is lit at dusk. The keeper writes the hour down.',
   'Fog comes in from the north, and the horn is sounded.',
   '\\input{sections/tides}',
+  ...ACTS.map((act) => `\\input{sections/${act}}`),
   '\\end{document}',
   '',
 ].join('\n');
@@ -96,6 +110,7 @@ const wordsAt = (words: string) => {
 };
 const say = (body: string, words = 'lamp') =>
   createComment(folder, ben, { body, anchor: wordsAt(words) }).commentId;
+const fileOf = (act: Act) => path.join(folder, 'sections', `${act}.tex`);
 /** Every file under the paper's folder, with what can be seen of it from outside. */
 const everyFile = () =>
   (fs.readdirSync(folder, { recursive: true }) as string[])
@@ -108,6 +123,7 @@ beforeAll(async () => {
   fs.writeFileSync(main, TEXT);
   fs.mkdirSync(path.join(folder, 'sections'), { recursive: true });
   fs.writeFileSync(path.join(folder, 'sections', 'tides.tex'), 'Tides are noted twice a day.\n');
+  for (const act of ACTS) fs.writeFileSync(fileOf(act), BELL);
   initProject(folder, { rootTex: 'main.tex' });
   createComment(folder, me(), { body: 'My own point.', anchor: wordsAt('keeper') });
   asBen(() => say('Which lamp?'));
@@ -245,6 +261,99 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     workbench.notify(HostMethods.webviewMessage, { id: sidebar, message: reply });
     await vi.waitFor(() => expect(recorded()).toBe(moved), 10_000);
     rejectRevision(folder, me(), revisionId);
+  });
+
+  describe('what a person does on a card after a look moved it goes by the place they see', () => {
+    const was = BELL.indexOf('bell');
+    const is = ABOVE.length + was;
+    /** A comment or a change of the person's own on the bell, then Ben's text above it, seen. */
+    const moved = async (act: Act, on: 'comment' | 'suggestion') => {
+      const relPath = `sections/${act}.tex`;
+      const id =
+        on === 'comment'
+          ? createComment(folder, me(), {
+              body: `Which bell, for ${act}?`,
+              anchor: { relPath, from: was, to: was + 4 },
+            }).commentId
+          : proposeRevisions(folder, me(), {
+              revisions: [
+                {
+                  explanation: 'x',
+                  sourceOps: [makeOp(BELL, relPath, was, was + 4, 'gong', 'replace')],
+                },
+              ],
+            }).revisions[0]!.revisionId;
+      await refresh();
+      fs.writeFileSync(fileOf(act), ABOVE + BELL);
+      expect(await refresh()).toMatchObject({ short: `${act}.tex changed` });
+      const shown = [
+        ...cards().openComments,
+        ...cards().pendingBatches.flatMap(({ revisions }) => revisions),
+      ].find((card) => ('commentId' in card ? card.commentId : card.revisionId) === id)!;
+      expect(shown.from).toBe(is);
+      return id;
+    };
+    const does = (message: Message) =>
+      workbench.notify(HostMethods.webviewMessage, {
+        id: sidebar,
+        message: { ...message, requestId: `act-${message.type}` },
+      });
+    const state = () => readCurrentState(folder);
+    const own = (explanation: string) =>
+      [...state().revisions.values()].find(
+        (rev) => rev.status === 'pending' && rev.explanation === explanation,
+      );
+    const commentSaying = (body: string) =>
+      [...state().comments.values()].find((comment) => comment.body === body);
+
+    it('v25: Reject and instruct', async () => {
+      const id = await moved('instruct', 'suggestion');
+      does({ type: 'revision.rejectAndInstruct', revisionIds: [id], instruct: 'Say which one.' });
+      await vi.waitFor(() => expect(commentSaying('Say which one.')).toBeDefined(), 10_000);
+      expect(commentSaying('Say which one.')!.anchor.current).toMatchObject({ from: is });
+    });
+
+    it('v25: Edit, and Add a note', async () => {
+      const edited = await moved('amend', 'suggestion');
+      does({
+        ...{ type: 'revision.amend', revisionId: edited },
+        ...{ replacement: 'chime', explanation: 'It chimes.' },
+      });
+      await vi.waitFor(() => expect(own('It chimes.')).toBeDefined(), 10_000);
+      expect(own('It chimes.')!.sourceOps[0]).toMatchObject({ from: is, replacement: 'chime' });
+      const noted = await moved('note', 'suggestion');
+      does({ type: 'revision.note', revisionId: noted, note: 'It is louder.' });
+      await vi.waitFor(() => expect(own('It is louder.')).toBeDefined(), 10_000);
+      expect(own('It is louder.')!.sourceOps[0]).toMatchObject({ from: is });
+      expect(lastOf(sidebar, 'sidebar.error')).toBeUndefined();
+    });
+
+    it('v25: a new instruction in the place of a comment, a reply, a to-do and Send to Agent', async () => {
+      const placeOf = (id: string) => state().comments.get(id)!.anchor.current.from;
+      const old = await moved('supersede', 'comment');
+      does({ type: 'comment.supersede', commentId: old, body: 'The one that is rung?' });
+      await vi.waitFor(() => expect(commentSaying('The one that is rung?')).toBeDefined(), 10_000);
+      expect(commentSaying('The one that is rung?')!.anchor.current).toMatchObject({ from: is });
+      // What the person wrote on it says no place; the comment's own is recorded with that.
+      const answered = await moved('reply', 'comment');
+      does({ type: 'comment.reply', commentId: answered, body: 'The old one.' });
+      await vi.waitFor(() => expect(placeOf(answered)).toBe(is), 10_000);
+      const todo = await moved('todo', 'comment');
+      does({ type: 'comment.makeTodo', commentId: todo });
+      await vi.waitFor(() => expect(placeOf(todo)).toBe(is), 10_000);
+
+      // An agent reads the places there are when it is started.
+      const { commands, configuration } = services;
+      const setting = 'palimtex.agentLaunch';
+      await configuration.update(setting, 'app', ConfigurationTarget.Global);
+      const started: (number | undefined)[] = [];
+      commands.registerBuiltin('palimtex.app.agentReady', () => true);
+      commands.registerBuiltin('palimtex.app.sendToAgent', () => void started.push(placeOf(sent)));
+      const sent = await moved('send', 'comment');
+      does({ type: 'agent.send', items: [{ commentId: sent }] });
+      await vi.waitFor(() => expect(started).toEqual([is]), 10_000);
+      await configuration.update(setting, undefined, ConfigurationTarget.Global);
+    });
   });
 
   it('v8: the system told of the change after all: it is shown once, not twice', async () => {
