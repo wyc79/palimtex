@@ -133,6 +133,7 @@ describe('a history read on from where it was read to', () => {
     };
     /** As a program that writes into the file, or one that puts another in its place. */
     const put = (name: string, bytes: Buffer, isReplaced: boolean) => {
+      if (fs.existsSync(at(name))) fs.chmodSync(at(name), 0o644);
       if (!isReplaced) return fs.writeFileSync(at(name), bytes);
       fs.writeFileSync(`${at(name)}.part`, bytes);
       fs.renameSync(`${at(name)}.part`, at(name));
@@ -140,7 +141,8 @@ describe('a history read on from where it was read to', () => {
     const step = fc.record({
       file: fc.nat(names.length - 1),
       what: fc.constantFrom(
-        ...(['lines', 'cut', 'copy', 'gone', 'letter', 'line', 'touch', 'empty', 'other'] as const),
+        ...(['lines', 'cut', 'copy', 'gone', 'letter', 'line', 'touch', 'empty'] as const),
+        ...(['other', 'locked'] as const),
       ),
       size: fc.nat(1_000),
       isReplaced: fc.boolean(),
@@ -165,7 +167,10 @@ describe('a history read on from where it was read to', () => {
             put(name, whole.get(names[(file + 1) % names.length]!)!, isReplaced);
           } else if (what === 'gone') fs.rmSync(at(name), { force: true });
           else if (what === 'empty') put(name, Buffer.alloc(0), isReplaced);
-          else if (fs.existsSync(at(name))) {
+          else if (what === 'locked') {
+            if (fs.existsSync(at(name))) fs.chmodSync(at(name), size % 3 === 0 ? 0o644 : 0);
+          } else if (fs.existsSync(at(name))) {
+            fs.chmodSync(at(name), 0o644);
             const there = fs.readFileSync(at(name));
             // Another letter, or a line that is no entry, with the length as it was.
             const from = there.length > 0 ? size % there.length : 0;

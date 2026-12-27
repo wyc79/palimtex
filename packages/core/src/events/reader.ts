@@ -37,7 +37,7 @@ import {
 import { earlierNames, nameHere } from './names.js';
 
 /** Which state of a file was read. */
-type Stamp = Pick<fs.Stats, 'size' | 'mtimeMs' | 'ino'>;
+type Stamp = Pick<fs.Stats, 'size' | 'mtimeMs' | 'ino' | 'mode'>;
 
 /** A file as it was read. */
 interface KeptFile {
@@ -193,14 +193,16 @@ export class HistoryReader {
         if (yield* isGone(fileOf(name), error)) continue;
         // Not kept by its date: another try may read it.
         const read = error instanceof Error ? error : new Error(String(error));
-        files.set(name, { stamp: { size: -1, mtimeMs: 0, ino: 0 }, read });
+        files.set(name, { stamp: { size: -1, mtimeMs: 0, ino: 0, mode: 0 }, read });
       }
     }
     return files;
   }
 
   private isSame(a: Stamp, b: Stamp): boolean {
-    return a.size === b.size && a.mtimeMs === b.mtimeMs && this.isOneFile(a, b);
+    // With other rights it may not be opened any more, or be opened again.
+    const isAlike = a.size === b.size && a.mtimeMs === b.mtimeMs && a.mode === b.mode;
+    return isAlike && this.isOneFile(a, b);
   }
 
   private isOneFile(a: Stamp, b: Stamp): boolean {
@@ -226,8 +228,8 @@ export class HistoryReader {
     const whole = entriesIn(name, bytes, stamp);
     if (!known || !isDeepStrictEqual(whole.read, known.read)) return whole;
     // The same text under another date or inode: as before for whoever has it.
-    const { size, mtimeMs } = known.stamp;
-    if (size === now.size && mtimeMs === now.mtimeMs) this.inodesTell = false;
+    const { ino } = now;
+    if (this.isSame({ ...known.stamp, ino }, now)) this.inodesTell = false;
     return { ...whole, read: known.read };
   }
 
@@ -253,7 +255,7 @@ export class HistoryReader {
 
 /** What a file holds: `bytes` is all of it, or its end from the last whole line `known` has on. */
 function entriesIn(name: string, bytes: Buffer, stamp: Stamp, known?: KeptFile): KeptFile {
-  const { size, mtimeMs, ino } = stamp;
+  const { size, mtimeMs, ino, mode } = stamp;
   const from = known?.end;
   const skipped = from?.line.length ?? 0;
   const start = from?.at ?? 0;
@@ -269,7 +271,7 @@ function entriesIn(name: string, bytes: Buffer, stamp: Stamp, known?: KeptFile):
     const line = Buffer.from(bytes.subarray(lineAt, wholeTo));
     const lines = (from?.lines ?? 0) + added.split('\n').length - 1;
     return {
-      stamp: { size, mtimeMs, ino },
+      stamp: { size, mtimeMs, ino, mode },
       read: {
         name,
         entries: isCut ? [...entries, ...parseJsonlEvents(rest).events] : entries,
@@ -280,7 +282,7 @@ function entriesIn(name: string, bytes: Buffer, stamp: Stamp, known?: KeptFile):
         : {}),
     };
   } catch (error) {
-    return { stamp: { size, mtimeMs, ino }, read: error as Error };
+    return { stamp: { size, mtimeMs, ino, mode }, read: error as Error };
   }
 }
 
