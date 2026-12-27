@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import process from 'node:process';
-import { URL, fileURLToPath } from 'node:url';
+import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 import { CLI_FILES } from './cli-bundle.mjs';
 
 const require = createRequire(import.meta.url);
@@ -107,7 +107,7 @@ const config = {
     '!**/*.map',
     // koffi's sources, which only a build of it needs.
     '!**/node_modules/koffi/{doc,lib,vendor}/**',
-    '!**/node_modules/koffi/src/**/!(*.js|*.cjs)',
+    '!**/node_modules/koffi/src/**/*.{S,asm,cc,def,hh,inc,txt}',
   ],
   // The system loads these as files; the speech process is started from there too, so that it
   // finds its runner beside it as any Node program does.
@@ -158,5 +158,21 @@ const artifacts = await builder.build({
   publish: 'never',
 });
 fs.rmSync(STAGE, { recursive: true, force: true });
+
+// A file of the speech runner that is left out shows only here, not when the app runs from the
+// repository: the packed app loads it once, as Node, without a model.
+const contents = path.join(appDir, 'PalimTeX.app', 'Contents');
+const runner = path.join(
+  ...[contents, 'Resources', 'app.asar.unpacked', 'node_modules'],
+  ...['transcribe-cpp', 'dist', 'index.js'],
+);
+const loaded = spawnSync(
+  path.join(contents, 'MacOS', 'PalimTeX'),
+  ['-e', `import(${JSON.stringify(pathToFileURL(runner).href)}).then((t) => t.version())`],
+  { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' },
+);
+if (loaded.status !== 0)
+  fail(`The speech runner does not load in the packed app:\n${loaded.stderr}`);
+
 console.log(`PalimTeX.app: ${path.relative(process.cwd(), path.join(appDir, 'PalimTeX.app'))}`);
 for (const file of artifacts) console.log(`artifact: ${path.relative(process.cwd(), file)}`);

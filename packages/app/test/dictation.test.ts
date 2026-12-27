@@ -417,6 +417,8 @@ describe('a press on Dictate', () => {
     expect(await begin()).toBeUndefined();
     await vi.waitFor(() => expect(messages).toHaveLength(1));
     expect(messages[0]!.message).toBe('PalimTeX may not use the microphone');
+    // Not the app's own Settings, which has a button of that name.
+    if (process.platform !== 'linux') expect(messages[0]!.items).toEqual(['Open System Settings']);
     expect(messages[0]!.detail).toMatch(/^Allow it in .+, then press Dictate again\./);
     if (process.platform === 'darwin')
       await vi.waitFor(() => expect(jobs).toEqual(['microphone settings']));

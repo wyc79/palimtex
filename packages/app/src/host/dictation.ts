@@ -179,7 +179,7 @@ export class HostDictation {
 
   private async tellNotAllowed(): Promise<void> {
     const { allowIn, settingsUrl } = currentPlatform().microphone;
-    const open = 'Open Settings';
+    const open = 'Open System Settings';
     const pressed = await showMessage('warning', 'PalimTeX may not use the microphone', [
       {
         detail: `Allow it in ${allowIn}, then press Dictate again. The system may want to open PalimTeX anew first.`,

@@ -155,10 +155,12 @@ export function putWordsRight(text: string, asked: PutRightAsked): string {
       const same = wanted.find(({ key }) => key.length > 4 && key === keyOf(said));
       if (same && same.written !== said && !asked.isOrdinary(same.written, true))
         return { written: same.written, to, count };
-      // A name nobody has heard, as two: "but Oy Elerin" is "but Oyelaran".
+      // A name nobody has heard, as two: "but Oy Elerin" is "but Oyelaran"; or with its number:
+      // "on Haldin 3" is "on HALDEN-3".
       const [first, second] = parts.map(([word]) => word);
-      const areNames = isNameLike(first!, beforeOf(from)) && /^\p{Lu}/u.test(second!);
-      if (count === 2 && areNames && !stays(first!, true) && !stays(second!, true)) {
+      const goesOn = /^\d+$/.test(second!) || (/^\p{Lu}/u.test(second!) && !stays(second!, true));
+      const isName = isNameLike(first!, beforeOf(from)) && !stays(first!, true);
+      if (count === 2 && isName && goesOn) {
         const found = closest(second!, wanted) ? undefined : closest(said, wanted);
         if (found) return { written: found, to, count };
       }

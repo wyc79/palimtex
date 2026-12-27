@@ -41,6 +41,8 @@ describe('the paper’s words put right in what was said', () => {
     ['Oyelaren’s data', 'Oyelaran’s data'],
     // A name nobody has heard, heard as two.
     ['loss, but Oy Elerin said', 'loss, but Oyelaran said'],
+    // With its number, which has to be the same.
+    ['the loss on Haldin 3, but', 'the loss on HALDEN-3, but'],
     // In the middle of Chinese.
     ['这一段的quillan loss不够清楚', '这一段的Quillon loss不够清楚'],
   ])('%s', (said, meant) => {
@@ -68,6 +70,8 @@ describe('the paper’s words put right in what was said', () => {
     'but Ann Elerin said',
     'Oy Elerin said',
     'against the Elerin loss',
+    'the loss on Haldin 4, but',
+    'as Holm 3 said',
     // Two letters off in a short name.
     'but Vagar said',
     '12 of 30',
