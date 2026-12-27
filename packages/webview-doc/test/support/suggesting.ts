@@ -402,7 +402,9 @@ export class Suggesting {
     if (status === 'rejected') return this.told();
     // Core carries the others through what it puts in the file.
     const after = applyOps(this.saved, rev.sourceOps);
-    this.move((op) => opsAfter([op], this.saved, after)?.[0]);
+    // One in conflict can have its old place past the file's end.
+    const isIn = (op: SourceOp) => op.to <= this.saved.length;
+    this.move((op) => (isIn(op) ? opsAfter([op], this.saved, after)?.[0] : undefined));
     this.saved = after;
     this.told();
     meanwhile();

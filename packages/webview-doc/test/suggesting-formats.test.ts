@@ -562,6 +562,19 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
     expect(agents.settled).toEqual([]);
   });
 
+  it('KF-D144 v13: of two changes stored together, one typed in while the host answers, the other stays', () => {
+    const view = new Suggesting(PLAIN).before('It').type('{').after('over').type('}').stored();
+    expect(view.revisions).toHaveLength(1);
+    view
+      .after('timer')
+      .type('s')
+      .stored(() => void view.after('{').type('so '));
+    expect(view.paragraphs[0]).toBe('{so It boiled over}.');
+    view.arrives(['red', 'blue']).stored();
+    expect(view.paragraphs[0]).toBe('{so It boiled over}.');
+    expect(view.open()).toContain(' > }');
+  });
+
   const decisions: [string, (view: Suggesting) => Suggesting, string[], string[]][] = [
     ['accepted', (v) => v.decide('\n\nOne.\n\nTwo.', 'accepted'), waiting, [' > \n\nCups {hot}.']],
     [

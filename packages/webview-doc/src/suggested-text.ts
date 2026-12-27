@@ -880,13 +880,12 @@ export class SuggestedText {
     // What was typed here and is not stored, and stored suggestions the text was changed from.
     let inDoc = doc ? together(this.withBeside(doc, this.drafts)) : (now.held?.edits ?? []);
     let onPage = doc ? this.editsIn(doc) : [];
-    const known = this.open();
-    const isKnown = (edit: SuggestedEdit) =>
-      known.some((rev) => this.opsOf(rev).some((op) => isSameEdit(edit, op)));
-    let unstored = inDoc.filter((edit) => !isKnown(edit));
-    for (const rev of known)
+    for (const rev of this.open())
       if (this.inText.has(rev.revisionId) && !this.isIn(rev, inDoc))
         this.dropped.set(rev.revisionId, 'edited');
+    // Of one with several changes, those as they were are not stored any more either.
+    const known = this.open().flatMap((rev) => this.opsOf(rev));
+    let unstored = inDoc.filter((edit) => !known.some((op) => isSameEdit(edit, op)));
     const wasShown = this.source;
     const isNewText = wasShown !== now.source;
     for (const [id] of [...this.dropped]) {
