@@ -15,7 +15,7 @@ import type { ReferenceList } from './states.js';
 /** Raised when what a person said or chose changes its form: it is asked for again. */
 const SAID_VERSION = 1;
 /** Raised when what is read of PDFs, or how references are matched, changes: it is read again. */
-const READ_VERSION = 4;
+const READ_VERSION = 5;
 
 const keptDir = (...parts: string[]) => path.join(machineDataDir(), 'references', ...parts);
 const settingsFile = () => keptDir('settings.json');

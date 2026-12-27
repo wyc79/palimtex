@@ -20,6 +20,11 @@ import type { ReferenceSigns } from './states.js';
 
 /** Lines a title may be broken over. */
 const TITLE_LINES = 6;
+/** Where nothing says that the title and the authors are over, a title is in one of so many lines. */
+const TOP_LINES = 15;
+/** What follows a title and its authors: a heading of its own, or one its text runs on from. */
+const HEADING = /^(\d|[ivx])*(abstract|summary|introduction)$/;
+const RUN_IN_HEADING = /^(abstract|key ?words?|index terms)\b/;
 /** A line right before or after a title that makes the page a supplement's, or about that paper. */
 const NOT_THE_PAPER =
   /^(online )?(supplement\w*|supporting|appendix)( \w+)?( (to|of|for))?$|\b(reply|response|comments?|commentary|review|corrections?|corrigendum|erratum) (to|on|of)$/;
@@ -66,12 +71,31 @@ function linesOf(
 export const isInLines = (start: readonly string[], title: string): boolean =>
   linesOf(start, title) !== undefined;
 
-function isItsTitle(start: readonly string[], title: string): boolean {
-  const at = linesOf(start, title);
-  return (
-    at !== undefined &&
-    ![start[at[0] - 1], start[at[1] + 1]].some((line) => line && NOT_THE_PAPER.test(line))
-  );
+/** The top of a page, where its own title is: further down, a title is a keyword or a heading. */
+function topOf(start: readonly string[], title: string): readonly string[] {
+  const at = start.findIndex((words) => {
+    const line = inOnePiece(words);
+    return HEADING.test(line) || (RUN_IN_HEADING.test(words) && !title.startsWith(line));
+  });
+  return start.slice(0, at < 0 ? TOP_LINES : at);
+}
+
+/** Why the title is not the PDF's own; undefined when it is. */
+function titleProblem(entry: BibEntry, start: readonly string[]): string | undefined {
+  const title = titleOf(entry);
+  if (!title) return 'the .bib file gives no title';
+  const before = beforeReferences(start);
+  const at = linesOf(topOf(before, title), title);
+  if (at) {
+    const isItsOwn = ![before[at[0] - 1], before[at[1] + 1]].some(
+      (line) => line && NOT_THE_PAPER.test(line),
+    );
+    return isItsOwn ? undefined : 'the title is on the first page only among other words';
+  }
+  if (isInLines(start, title)) return 'the title is on the first page, but not at its top';
+  return inOnePiece(start.join('')).includes(title)
+    ? 'the title is on the first page only among other words'
+    : 'the title is not on the first page';
 }
 
 /** Whether a name is among some words, whole; a note's number can stand right after it. */
@@ -88,11 +112,12 @@ export function signsOf(
   const name = path.posix.basename(relPath).replace(/\.pdf$/i, '');
   const fileName = DRAWN_NAME.test(name) ? '' : name;
   const start = beforeReferences(facts?.start ?? []);
+  const noTitle = titleProblem(entry, facts?.start ?? []);
   const surname = wordsOfName(firstSurname(entry.author));
   const [year] = yearsIn(entry.year);
   const inName = yearsIn(fileName);
   const signs = {
-    title: isItsTitle(start, titleOf(entry)),
+    title: noTitle === undefined,
     author:
       surname !== '' &&
       [start.join(' '), wordsOf(fileName)].some((words) => hasName(words, surname)),
@@ -106,7 +131,7 @@ export function signsOf(
   ];
   const not: Array<string | false> = facts?.readable
     ? [
-        !signs.title && titleInWords(entry, facts),
+        noTitle ?? false,
         !signs.author &&
           (surname
             ? 'the first author is neither on the first page nor in the file name'
@@ -124,14 +149,6 @@ export function signsOf(
   ].filter(Boolean);
   const inWords = said.join('; ');
   return { ...signs, inWords: `${inWords[0]!.toUpperCase()}${inWords.slice(1)}` };
-}
-
-function titleInWords(entry: BibEntry, { start }: PdfFacts): string {
-  const title = titleOf(entry);
-  if (!title) return 'the .bib file gives no title';
-  return inOnePiece(start.join('')).includes(title)
-    ? 'the title is on the first page only among other words'
-    : 'the title is not on the first page';
 }
 
 /** Why an entry's own number does not settle it. */

@@ -712,6 +712,25 @@ describe('a reference without a DOI or arXiv number', () => {
       `storage/QX81TT0A/Holm et al. - 2031 - ${HARBOUR}.pdf`,
       { pages: [['HARBOUR CLOCKS AND THE', 'PATIENCE OF TIDES']] },
     ],
+    [
+      'above a spaced heading, under what a journal prints first',
+      '0a1b.pdf',
+      {
+        pages: [
+          [
+            ...['Harbour Studies 12 (2031) 1', 'Contents lists available at Tidewater'],
+            ...[
+              'Original article',
+              HARBOUR,
+              'Ada Holm',
+              'a r t i c l e  i n f o',
+              'A B S T R A C T',
+            ],
+            'The clocks were slow.',
+          ],
+        ],
+      },
+    ],
     ['in the PDF’s own date', '0a1b.pdf', { pages: [[HARBOUR, 'A. HOLM']], made: '2031-04-02' }],
   ])(
     'is sure when the title, the first author and the year agree: %s',
@@ -796,7 +815,48 @@ describe('a reference without a DOI or arXiv number', () => {
       HOLM,
       '0a1b.pdf',
       { pages: [['A Short Note on Bridges', 'References', 'Holm, A. (2031)', HARBOUR]] },
-      'The title is on the first page only among other words; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page',
+      'The title is on the first page, but not at its top; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page',
+    ],
+    [
+      'a paper that cites it and has its title for a keyword',
+      HOLM,
+      '0a1b.pdf',
+      {
+        pages: [
+          [
+            ...['Ferries in Fog', 'Bo Rivers, 2036', 'Keywords:', HARBOUR, 'Ferries'],
+            ...['1 Introduction', 'Tides can wait (Holm and Rivers, 2031).'],
+          ],
+        ],
+      },
+      'The first author and the year agree; the title is on the first page, but not at its top',
+    ],
+    [
+      'a paper that cites it and has its title for a heading',
+      HOLM.replace(HARBOUR, 'Introduction'),
+      '0a1b.pdf',
+      {
+        pages: [['Ferries in Fog', 'Bo Rivers', 'Introduction', 'As Holm (2031) says, they wait.']],
+      },
+      'The first author and the year agree; the title is on the first page, but not at its top',
+    ],
+    [
+      'its title far down a page without an abstract',
+      HOLM,
+      '0a1b.pdf',
+      {
+        pages: [
+          [
+            ...['Ferries in Fog', 'Bo Rivers'],
+            ...Array.from(
+              { length: 13 },
+              (_none, line) => `Ferries wait for nobody in fog ${line}.`,
+            ),
+            ...[HARBOUR, 'Holm asked this in 2031.'],
+          ],
+        ],
+      },
+      'The first author and the year agree; the title is on the first page, but not at its top',
     ],
   ])('is not sure, and says why: %s', async (_what, bib, name, pdf, why) => {
     expect(await found(bib, { [name]: pdf })).toEqual(['Not sure', [path.basename(name), why]]);
@@ -821,6 +881,15 @@ describe('a reference without a DOI or arXiv number', () => {
     expect(await found(HOLM, { 'A/x.pdf': other, 'B/x.pdf': first })).toEqual([
       shared,
       ['x.pdf', ALL],
+    ]);
+  });
+
+  it('takes a title that begins as a heading does for the title', async () => {
+    const title = 'Abstract Tides and Other Clocks';
+    const pdf = { pages: [[title, 'Ada Holm, 2031', 'Abstract. The clocks were slow.']] };
+    expect(await found(HOLM.replace(HARBOUR, title), { 'a.pdf': pdf })).toEqual([
+      shared,
+      ['a.pdf', ALL],
     ]);
   });
 
