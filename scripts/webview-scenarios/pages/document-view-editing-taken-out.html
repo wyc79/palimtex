@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        CARDS,
+        apart,
+        both,
+        chooseCard,
+        holdAnswers,
+        isFile,
+        open,
+        press,
+        settled,
+        shownText,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A card taken out with Backspace or Delete, and what is typed next (KF D169). Real keys.
+      // Invented content only.
+      await wait(300);
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const isQuiet = (when) =>
+        check(!banner.offsetParent, `${when}: “${banner.querySelector('span').textContent}”`);
+      const FIGURE = CARDS['a figure'];
+
+      both(
+        'KF-D169: ↓ onto a figure, Backspace, and words typed before the text is back: all of them are in the file',
+        async () => {
+          await open(apart(FIGURE));
+          await chooseCard();
+          const answer = holdAnswers();
+          await pressKey('Backspace');
+          check(!shownText().includes('A kettle.'), `the page has ${visible(shownText())}`);
+          await type('Now ');
+          answer();
+          const gone = 'One pot.\n\n\nTwo cups.\n';
+          await isFile(gone.replace('Two', 'Now Two'), 'typed');
+          isQuiet('typed');
+          await press('z');
+          await isFile(gone, '⌘Z');
+          await press('z');
+          await isFile(apart(FIGURE), 'the second ⌘Z');
+          check(shownText().includes('A kettle.'), `the page has ${visible(shownText())}`);
+        },
+      );
+
+      scenario('KF-D169 v1: every card, with Delete too, the answer after any letter', async () => {
+        const table = CARDS['a table'].replace(
+          '\\end{table}',
+          '  \\caption{All cups.}\n\\end{table}',
+        );
+        for (const card of [FIGURE, table, CARDS['a displayed equation']])
+          for (const key of ['Backspace', 'Delete'])
+            for (const at of [0, 1]) {
+              await open(apart(card));
+              await chooseCard();
+              const answer = holdAnswers();
+              await pressKey(key);
+              if (at === 1) await type('N');
+              answer();
+              await settled();
+              await type(at === 1 ? 'ow ' : 'Now ');
+              const when = `${key}, the answer after ${at} letters`;
+              await isFile(
+                `One pot.\n\n${card.includes('caption') ? '\n' : ''}Now Two cups.\n`,
+                when,
+              );
+              isQuiet(when);
+            }
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -36,3 +36,31 @@ describe('KF-D168: Enter beside a chosen formula leaves it where it is', () => {
     expect(accepted(view)).toBe(listOf('One pot by ', '$t = 4$ again sang.'));
   });
 });
+
+describe('KF-D169: a figure or a table is taken out with its caption', () => {
+  const EQUATION = '\\begin{equation}\n  t = 4\n\\end{equation}';
+  const FIGURE =
+    '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
+  const TABLE =
+    '\\begin{table}\n  \\begin{tabular}{l}\n    Cups \\\\\n  \\end{tabular}\n  \\caption{All cups.}\n\\end{table}';
+  it.each([
+    ['between two paragraphs', (card: string) => `One pot.\n\n${card}\n\nTwo cups.\n`],
+    ['as the last', (card: string) => `One pot.\n\n${card}\n`],
+    ['as the first', (card: string) => `${card}\n\nTwo cups.\n`],
+  ])('%s: what is typed next is stored as it is after an equation', (_where, paper) => {
+    const typed = (card: string, isSlow: boolean) => {
+      const view = new Suggesting(paper(card)).choose(card.slice(0, 12)).backspace();
+      if (isSlow) view.stored();
+      const text = accepted(view.type('abc'))
+        .replace(/\n{3,}/g, '\n\n')
+        .trimStart();
+      expect(view.settled).toEqual([]);
+      for (let i = 0; i < 4; i++) view.undo().stored();
+      expect(view.pending()).toEqual([]);
+      expect(view.text).toBe(new Suggesting(paper(card)).text);
+      return text;
+    };
+    for (const isSlow of [false, true])
+      for (const card of [FIGURE, TABLE]) expect(typed(card, isSlow)).toBe(typed(EQUATION, isSlow));
+  });
+});

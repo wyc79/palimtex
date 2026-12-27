@@ -72,14 +72,12 @@ export const load = () => {
 };
 let read = 0;
 let queue = Promise.resolve();
-/** The host answers nothing until the function given back is called. */
+let held;
+let answer = () => undefined;
+/** The host answers nothing until the function given back is called, or another paper is opened. */
 export const holdAnswers = () => {
-  let answer;
-  host.held = new Promise((resolve) => (answer = resolve));
-  return () => {
-    host.held = undefined;
-    answer();
-  };
+  held = new Promise((resolve) => (answer = resolve));
+  return answer;
 };
 /** The host reads each edit in turn, around what others did; one whose words they changed is refused. */
 const serve = () => {
@@ -88,7 +86,7 @@ const serve = () => {
     const { ops, editId } = edits[read];
     queue = queue.then(async () => {
       await wait(host.delay);
-      await host.held;
+      await held;
       const made = texts.get(ops[0].baseSha256) ?? host.text;
       keep(applyOps(made, ops));
       const now = host.refuse ? undefined : opsAfter(ops, made, host.text);
@@ -129,6 +127,7 @@ export const others = async (change) => {
 export const editor = () => document.querySelector('.ProseMirror');
 export const shownText = () => editor().textContent;
 export const open = async (text = START) => {
+  answer();
   await settled();
   clearPosted();
   read = 0;

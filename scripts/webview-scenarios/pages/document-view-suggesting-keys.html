@@ -31,8 +31,8 @@
         whose,
       } from './suggesting-host.js';
 
-      // In Suggesting: what a key pressed beside a formula stores (KF D168). Real keys. Invented
-      // content only.
+      // In Suggesting: what a key pressed beside a formula or a card stores (KF D168, D169). Real
+      // keys. Invented content only.
       await wait(300);
       let docs = 0;
       const load = async (text) => {
@@ -45,6 +45,11 @@
         await settleHost();
         const text = await acceptAll(relPath);
         check(text === expected, `${when}: accepted, the file has ${visible(text)}`);
+      };
+      /** What the banner over the text says; nothing while it is not shown. */
+      const notice = () => {
+        const banner = document.querySelector('.palimtex-banner-conflict');
+        return banner.offsetParent ? banner.querySelector('span').textContent : '';
       };
       const chosen = () => editor().querySelectorAll('.ProseMirror-selectednode').length;
       const listOf = (...items) =>
@@ -72,9 +77,17 @@
         },
       );
 
+      const FIGURE =
+        '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
+      /** The card after “One pot.” chosen with an arrow key. */
+      const chooseCard = async () => {
+        await caretIn('One pot.', 'One pot.'.length);
+        await pressKey('ArrowDown');
+        await wait(60);
+        check(chosen() === 1, 'the card is not chosen');
+      };
+
       scenario('KF-D168 v1: Enter on a chosen figure, and on the end of the paper', async () => {
-        const FIGURE =
-          '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
         for (const [text, now] of [
           [`One pot.\n\n${FIGURE}\n`, `One pot.\n\n${FIGURE}\n\nNow\n`],
           [
@@ -83,16 +96,33 @@
           ],
         ]) {
           const relPath = await load(text);
-          await caretIn('One pot.', 'One pot.'.length);
-          await pressKey('ArrowDown');
-          await wait(60);
-          check(chosen() === 1, 'the card is not chosen');
+          await chooseCard();
           await enter();
           await type('Now');
           await settleHost();
           await isAccepted(relPath, now, visible(whose(relPath)));
         }
       });
+
+      scenario(
+        'KF-D169 v2: a figure taken out in Suggesting, and words typed at once: all of them are stored, apart from it',
+        async () => {
+          for (const key of ['Backspace', 'Delete']) {
+            const relPath = await load(`One pot.\n\n${FIGURE}\n\nTwo cups.\n`);
+            const before = drawn();
+            await chooseCard();
+            await pressKey(key);
+            check(!drawn().includes('A kettle.'), `the page has ${visible(drawn())}`);
+            await type('Now ');
+            await settleHost();
+            check(notice() === '', notice());
+            for (let i = 0; i < 2; i++) await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+            for (let i = 0; i < 2; i++) await press('y');
+            await isAccepted(relPath, 'One pot.\n\n\nNow Two cups.\n', key);
+          }
+        },
+      );
 
       finish();
     </script>

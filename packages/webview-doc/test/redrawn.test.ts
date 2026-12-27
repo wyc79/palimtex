@@ -17,7 +17,7 @@ import {
   safeDelete,
   safeEnterCommand,
 } from '@palimtex/webview-doc';
-import { editAfterCard, roomForWord } from '../src/editing.js';
+import { createCaptionPlugin, editAfterCard, roomForWord } from '../src/editing.js';
 import {
   changesMade,
   drawnAnew,
@@ -35,7 +35,10 @@ class Page {
 
   constructor(source: string) {
     this.proj = projectLatexToDoc(source);
-    this.state = EditorState.create({ schema: palimtexSchema, doc: this.proj.doc });
+    this.state = this.newState();
+  }
+  private newState(): EditorState {
+    return EditorState.create({ doc: this.proj.doc, plugins: [createCaptionPlugin()] });
   }
   get text(): string {
     return textOfPage(this.proj, this.state.doc);
@@ -84,6 +87,11 @@ class Page {
       this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, next)));
     return this;
   }
+  choose(at: number): this {
+    const { doc, tr } = this.state;
+    this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, at)));
+    return this;
+  }
   enter(): this {
     this.run(safeEnterCommand);
     return this;
@@ -92,26 +100,15 @@ class Page {
     const { $from, from, empty } = this.state.selection;
     if (empty && $from.parentOffset > 0 && $from.nodeBefore?.isText)
       this.state = this.state.apply(this.state.tr.delete(from - 1, from));
-    else this.takeOut(safeBackspace);
+    else this.run(safeBackspace);
     return this;
   }
   delete(): this {
     const { $from, from, empty } = this.state.selection;
     if (empty && $from.nodeAfter?.isText)
       this.state = this.state.apply(this.state.tr.delete(from, from + 1));
-    else this.takeOut(safeDelete);
+    else this.run(safeDelete);
     return this;
-  }
-  get isFigureChosen(): boolean {
-    const { doc, selection } = this.state;
-    const next = doc.nodeAt(selection.to);
-    return selection instanceof NodeSelection && next?.type.name === 'caption_block';
-  }
-  /** A figure's caption is gone from the page once the text without the figure is back. */
-  private takeOut(command: Command): void {
-    const isFigure = this.isFigureChosen;
-    this.run(command);
-    if (isFigure) this.drawn();
   }
   /** The text is back from the host, or is `text`, changed by others or by `made` here. */
   drawn(text = this.text, made?: Parameters<typeof drawnAnew>[2]): this {
@@ -119,7 +116,7 @@ class Page {
     const next = drawnAnew({ proj: this.proj, doc, cursor: selection.head }, text, made);
     const now = selectionAfter(this.state, next.proj.doc, next.cursor);
     this.proj = next.proj;
-    this.state = EditorState.create({ schema: palimtexSchema, doc: next.proj.doc });
+    this.state = this.newState();
     if (now) this.state = this.state.apply(this.state.tr.setSelection(now));
     return this;
   }
@@ -335,6 +332,38 @@ const spotsIn = (papers: readonly string[]) =>
     return { paper, places };
   });
 
+describe('KF-D169: a figure or a table is taken out with its caption', () => {
+  const EQUATION = '\\begin{equation}\n  t = 4\n\\end{equation}';
+  const CARDS = [
+    '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}',
+    '\\begin{table}\n  \\begin{tabular}{l}\n    Cups \\\\\n  \\end{tabular}\n  \\caption{All cups.}\n\\end{table}',
+  ];
+  it.each([
+    ['between two paragraphs', 'One pot.\n\n\ue000\n\nTwo cups.\n'],
+    ['as the last', 'One pot.\n\n\ue000\n'],
+    ['as the first', '\ue000\n\nTwo cups.\n'],
+    ['alone', '\ue000\n'],
+    ['above another', `One pot.\n\n\ue000\n\n${CARDS[0]}\n\nTwo cups.\n`],
+  ])('%s: what is typed next is where it is after an equation', (_where, paper) => {
+    for (const key of ['backspace', 'delete'] as const)
+      for (const pauses of [[], [0], [0, 1, 2], [2]]) {
+        const typed = (card: string) => {
+          const page = new Page(paper.replace('\ue000', () => card));
+          page.choose(paper.startsWith('\ue000') ? 0 : 'One pot.'.length + 2)[key]();
+          for (const [i, letter] of [...'abc'].entries()) {
+            if (pauses.includes(i)) page.drawn();
+            page.type(letter);
+          }
+          return page
+            .drawn()
+            .text.replace(/\n{3,}/g, '\n\n')
+            .trim();
+        };
+        for (const card of CARDS) expect(typed(card)).toBe(typed(EQUATION));
+      }
+  });
+});
+
 describe('KF-D137: a pause between keys changes nothing', () => {
   const papers = [PAPER, PAPER.replace(/\n/g, '\r\n'), TEXT, 'Alone.', ''];
   // A `%` typed where a line of the file starts makes a note of that line: not tried here.
@@ -359,8 +388,6 @@ describe('KF-D137: a pause between keys changes nothing', () => {
           const quick = new Page(paper).cursor(at);
           const slow = new Page(paper).cursor(at);
           for (const key of keys) {
-            // The text is back in between then, also on the quick page.
-            if (quick.isFigureChosen && (key === 'back' || key === 'del')) break;
             press(quick, key);
             press(slow, key).drawn();
           }

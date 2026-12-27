@@ -32,6 +32,7 @@ import type { EditorView } from 'prosemirror-view';
 import { type SourceOp, applyOps, loneDollar } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
+  captionBlockId,
   diffProjectedBlocksToSourceOps,
   projectLatexToDoc,
 } from './projection.js';
@@ -267,6 +268,24 @@ export function createChosenCardPlugin(getMode: () => EditorMode): Plugin {
           return true;
         },
       },
+    },
+  });
+}
+
+/**
+ * A figure or a table that is taken out goes with its caption, in the same step (KF D169): it stood
+ * on the page until the text was back, and what was typed next went in it and was lost.
+ */
+export function createCaptionPlugin(): Plugin {
+  return new Plugin({
+    appendTransaction(transactions, _oldState, { doc, tr }) {
+      if (!transactions.some((one) => one.docChanged)) return null;
+      const there = new Set(doc.children.map((node) => captionBlockId(String(node.attrs.blockId))));
+      doc.forEach((node, pos) => {
+        if (node.type.name !== 'caption_block' || there.has(String(node.attrs.blockId))) return;
+        tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize));
+      });
+      return tr.docChanged ? tr : null;
     },
   });
 }
@@ -534,6 +553,7 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
     createTypedSpacePlugin(),
     createPercentSignPlugin(),
     createChosenCardPlugin(getMode),
+    createCaptionPlugin(),
     inputRules({ rules: createPalimtexInputRules() }),
     history(),
     keymap({
