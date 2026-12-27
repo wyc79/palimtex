@@ -93,6 +93,7 @@ import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
 import {
+  TextNotStoredError,
   captureSourceSnapshot,
   computeBuildInputInventory,
   getSourceSnapshot,
@@ -2684,7 +2685,10 @@ function finalizeRenderResult(
             : {}),
         };
       } catch (error) {
-        archiveFailure = `Managed PDF publication failed: ${errorMessage(error)}`;
+        archiveFailure =
+          error instanceof TextNotStoredError
+            ? `The PDF was built, but it is not among the recorded ones. ${error.message}`
+            : `Managed PDF publication failed: ${errorMessage(error)}`;
         warningsSummary = archiveFailure;
       }
       if (archiveRecord && !extra.withoutCleanup) {

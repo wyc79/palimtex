@@ -5817,3 +5817,31 @@ describe('KF-D151 older rules for what to keep come back with an older copy (CLI
     expect(after).not.toHaveProperty('next');
   });
 });
+
+describe('KF-D152 a stored version’s folder that holds only its small note keeps a PDF from being recorded (CLI)', () => {
+  type Rendered = RenderData & { sourceSnapshotId?: string; warningsSummary?: string };
+
+  it('original, v4: the text is stored and the PDF recorded; where that cannot be done, it says why and what to do', async () => {
+    const dir = project({ init: true });
+    const render = async () => data<Rendered>(await cliBuild(dir, 'render', '--root', MAIN));
+    const first = await render();
+    expect(first.recorded).toBe(true);
+    const folder = path.join(dir, 'palimtex', 'snapshots', first.sourceSnapshotId!);
+    const list = path.join(folder, 'manifest.json');
+    // As when a co-author's note arrives after the version went.
+    fs.rmSync(list);
+    fs.writeFileSync(path.join(folder, 'again.json'), '{"at":"2026-12-20T09:00:00.000Z"}\n');
+    const again = await render();
+    expect(again).toMatchObject({ recorded: true, sourceSnapshotId: first.sourceSnapshotId });
+    expect(fs.existsSync(list)).toBe(true);
+
+    fs.chmodSync(list, 0o000);
+    const refused = await cliBuild(dir, 'render', '--root', MAIN);
+    fs.chmodSync(list, 0o644);
+    const { recorded, warningsSummary } = refused.json.data as Rendered;
+    expect(recorded).toBe(false);
+    expect(warningsSummary).toMatch(
+      /^The PDF was built, but it is not among the recorded ones\. This text could not be stored: what PalimTeX stored of it before cannot be opened \(no permission\)\. Make sure that you may open and change the files in palimtex\/snapshots, then try again\.$/,
+    );
+  });
+});
