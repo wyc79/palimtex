@@ -17,6 +17,7 @@ import {
   readEvents,
   transact,
 } from '../events/index.js';
+import { damagedPlaces } from '../events/damaged-lines.js';
 import { readEveryHistoryEntry } from '../events/history-files.js';
 import { EXIT_CODES } from '../index.js';
 import { applyRevisionOps } from '../pdf/proposed-changes.js';
@@ -50,6 +51,7 @@ import {
 import {
   type AcceptHere,
   acceptsHere,
+  damagedSince,
   isHistoryOlder,
   noteAcceptEnded,
   writtenAgain,
@@ -165,6 +167,10 @@ function recoverHoldingLock(root: string, own?: AcceptHere): RecoveryResult {
 
   const { events, files, state } = readHistory(root);
   const revisions = found.revisionIds.flatMap((id) => state.revisions.get(id) ?? []);
+  const isIn = ({ status }: Revision) => status === 'accepted' || status === 'closed_as_applied';
+  if (!own && !(revisions.length === found.revisionIds.length && revisions.every(isIn))) {
+    refuseWhileDamaged(root, found, files);
+  }
   const start = events.findIndex((event) => event.hash === found.historyEnd);
   if (
     revisions.length < found.revisionIds.length ||
@@ -178,9 +184,7 @@ function recoverHoldingLock(root: string, own?: AcceptHere): RecoveryResult {
     return [each, undoSoFar(root, found, each, revisions)] as const;
   });
   const journal: TxJournal = { ...found, ...(undoing ? { undo: undoing } : {}) };
-  const inTheFile = revisions.filter(
-    ({ status }) => status === 'accepted' || status === 'closed_as_applied',
-  );
+  const inTheFile = revisions.filter(isIn);
   if (inTheFile.length === revisions.length) {
     const asItLeftThem = targets.every(({ now, after }) => now === after);
     if (journal.state === 'committed' || (journal.state === 'sources_applied' && asItLeftThem)) {
@@ -255,6 +259,25 @@ function recoverHoldingLock(root: string, own?: AcceptHere): RecoveryResult {
     );
   }
   return undo(root, journal, left, toRestore);
+}
+
+/**
+ * An accept begun here that may have to be undone waits while a line of the history cannot be read
+ * that could be when it began: its own entry can stand there.
+ */
+function refuseWhileDamaged(
+  root: string,
+  { txId }: TxJournal,
+  files: readonly HistoryFile[],
+): void {
+  const here = acceptsHere(root).at(-1);
+  if (here?.txId !== txId || here.ended) return;
+  const where = damagedPlaces(damagedSince(here, files));
+  if (!where) return;
+  throw new TransactionError(
+    'RECOVERY_CANNOT_TELL',
+    `A part of the history of the paper was damaged since that accept began (${where}), so it cannot be told whether it should be undone. Nothing was changed. Put a whole copy of the file in its place, from a backup, from Git, or from a co-author’s computer, and run “palimtex recover” again. If there is none, keep a copy of the file, take what is damaged out of it, and run it again: then nothing in the paper is changed, and the next accept can go on.`,
+  );
 }
 
 /**

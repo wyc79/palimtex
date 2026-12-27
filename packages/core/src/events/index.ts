@@ -31,6 +31,16 @@ import { isProcessAlive } from '../util/program.js';
 import { computerName } from '../util/this-computer.js';
 // Called only at run time, so this import cycle with the project's settings is safe.
 import { statedDecisionRule } from '../project/index.js';
+import {
+  type DamagedLine,
+  damagedLine,
+  entriesOnLine,
+  hasDamagedLines,
+  isLost,
+  noteDamagedLines,
+  withLost,
+  withStandIns,
+} from './damaged-lines.js';
 import { AGENT_DECISIONS_SET, foundChoice, rememberChoice } from './decision-choices.js';
 import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
@@ -371,6 +381,8 @@ export const parseJsonlEventsFile = (filePath: string): ParsedEvents =>
 export interface ParsedEvents {
   events: PalimtexEvent[];
   truncatedTail: boolean;
+  /** Lines with their end that are no entry, or not only entries (`damaged-lines.ts`). */
+  damaged: DamagedLine[];
 }
 
 /** The entries in the text of a history file, or in the end of one, after `linesBefore`. */
@@ -382,32 +394,21 @@ export function parseJsonlEvents(raw: string, linesBefore = 0): ParsedEvents {
   }
 
   const events: PalimtexEvent[] = [];
+  const damaged: DamagedLine[] = [];
   // The file is made with its first entry, and every entry is written with its line end. So one
   // that is empty, or does not end with a line end, is cut short, whatever its last line holds.
   const truncatedTail = !endsWithNewline;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === '') {
-      continue;
-    }
-    const isLastLine = i === lines.length - 1;
-    try {
-      const parsed = JSON.parse(line) as PalimtexEvent;
-      if (typeof parsed !== 'object' || parsed === null || typeof parsed.seq !== 'number') {
-        throw new Error('Malformed event object');
-      }
-      events.push(parsed);
-    } catch (err) {
-      if (isLastLine && truncatedTail) break;
-      throw new EventLogError(
-        'CORRUPT_EVENT_LOG',
-        `Failed to parse event log line ${linesBefore + i + 1}: ${(err as Error).message}`,
-      );
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === '') continue;
+    const isCut = truncatedTail && index === lines.length - 1;
+    for (const entry of entriesOnLine(line)) {
+      if (entry) events.push(entry);
+      else if (!isCut) damaged.push(damagedLine(line, linesBefore + index + 1, events.length));
     }
   }
 
-  return { events, truncatedTail };
+  return { events, truncatedTail, damaged };
 }
 
 /**
@@ -433,7 +434,19 @@ export interface HistoryFile {
   entries: PalimtexEvent[];
   /** Its last line is not whole. */
   isCut?: true;
+  /** Its lines that cannot be read, when there are any: what they held is missing. */
+  damaged?: DamagedLine[];
 }
+
+/** A file as it was parsed. */
+export const historyFile = (
+  name: string,
+  { events: entries, truncatedTail, damaged }: ParsedEvents,
+): HistoryFile => ({
+  ...{ name, entries },
+  ...(truncatedTail ? { isCut: true } : {}),
+  ...(damaged.length > 0 ? { damaged } : {}),
+});
 
 export interface EventLogRead {
   /**
@@ -470,7 +483,8 @@ export const isSharedCopy = ({ name }: HistoryFile): boolean =>
 /**
  * Read `palimtex/history/events.jsonl` plus all per-user stream files in
  * `palimtex/history/users/*.jsonl`, and cloud-sync conflict copies of either. Fails when one that
- * is there cannot be read: what it holds is never left out as if nothing had happened. (A conflict
+ * is there cannot be read: what it holds is never left out as if nothing had happened. A line that
+ * is no entry is told of its file (`damaged`), and the entries around it are read. (A conflict
  * copy of `events.jsonl` that cannot be read is left out, as versions before 0.2 left out all of
  * them; `checkHistory` tells of it.)
  *
@@ -482,9 +496,7 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
   const read = (name: string) => {
     const file = path.join(historyDir(root), ...name.split('/'));
     const found = ifThere(file, () => parseJsonlEventsFile(file), undefined);
-    if (!found) return;
-    const { events: entries, truncatedTail: isCut } = found;
-    files.push({ name, entries, ...(isCut ? { isCut } : {}) });
+    if (found) files.push(historyFile(name, found));
   };
   const namesIn = (dir: string) =>
     ifThere(dir, () => fs.readdirSync(dir), [])
@@ -512,7 +524,10 @@ export function logOf(files: HistoryFile[], root?: string, { isLook = false } = 
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
   const log = { ...asRead(files, root), truncatedTail, files };
-  if (root !== undefined) rememberChoice(root, log, { isLook });
+  if (root !== undefined) {
+    rememberChoice(root, log, { isLook });
+    if (hasDamagedLines(files)) noteDamagedLines(path.resolve(root), files);
+  }
   return log;
 }
 
@@ -526,18 +541,28 @@ function asRead(
     const key = hash || eventId;
     return !known.has(key) && known.add(key);
   };
+  const isWhole = !hasDamagedLines(files);
+  const all = new Set(
+    isWhole ? [] : files.flatMap(({ entries }) => entries.map(({ hash }) => hash)),
+  );
+  const linesOf = (file: HistoryFile) =>
+    isWhole ? file.entries : withLost(file, (hash) => all.has(hash));
   // A copy after the file it is of: only what that one does not have is the copy's own.
   const inTurn = [
     ...files.filter((file) => !isConflictCopy(file)),
     ...files.filter((file) => isConflictCopy(file)),
-  ].map(({ name, entries }) => ({ name, entries: entries.filter(isNew) }));
+  ].map((file) => ({ name: file.name, entries: linesOf(file).filter(isNew) }));
   const { lines, twice } = tellApart(
     inTurn.map(({ entries }) => entries),
     files,
   );
   const { read, here } = readAsNamedNow(files, root);
-  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]!.map(read) }));
-  return { events: inOrder(told, twice.size > 0), twice, here };
+  const told = inTurn.map(({ name }, index) => ({
+    name,
+    entries: (isWhole ? lines[index]! : lines[index]!.filter((entry) => !isLost(entry))).map(read),
+  }));
+  const events = inOrder(told, twice.size > 0);
+  return { events: isWhole ? events : withStandIns(events, files), twice, here };
 }
 
 /** Every entry once, as it was written. */
@@ -553,12 +578,17 @@ export function asWritten({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent
  * Verify that each entry is as it was written and follows one that is there, with the number after
  * its. More than one may follow the same one: the lines of two git branches, or entries of versions
  * before 0.2 while a clock was behind. It takes the log, as its `events` are not all as they were
- * written.
+ * written. `isAtDamagedLines`: nothing is wrong but that lines cannot be read, which stood right
+ * before the entries that follow none.
  */
 export function verifyChain(
   log: Pick<EventLogRead, 'files'>,
-): { ok: true } | { ok: false; badSeq: number } {
+): { ok: true } | { ok: false; badSeq: number; isAtDamagedLines?: true } {
   const entries = asWritten(log);
+  const afterDamaged = new Set(
+    log.files.flatMap(({ entries: its, damaged = [] }) => damaged.map(({ after }) => its[after])),
+  );
+  let atDamagedLines: { ok: false; badSeq: number; isAtDamagedLines: true } | undefined;
   const byHash = new Map(entries.map((entry) => [entry.hash, entry]));
   for (const entry of entries) {
     const { hash, ...withoutHash } = entry;
@@ -571,9 +601,13 @@ export function verifyChain(
     const earlier = entries
       .filter(({ streamId, seq }) => streamId === entry.streamId && seq < entry.seq)
       .map(({ seq }) => seq);
-    return { ok: false, badSeq: follows ? entry.seq : Math.max(0, ...earlier) + 1 };
+    const badSeq = follows ? entry.seq : Math.max(0, ...earlier) + 1;
+    const isAfterDamaged =
+      !before && afterDamaged.has(entry) && computeEventHash(withoutHash) === hash;
+    if (!isAfterDamaged) return { ok: false, badSeq };
+    atDamagedLines ??= { ok: false, badSeq, isAtDamagedLines: true };
   }
-  return { ok: true };
+  return atDamagedLines ?? { ok: true };
 }
 
 /** The strings of a payload's list; none for anything else. */
@@ -1589,8 +1623,8 @@ function readSince(
   const said: Record<string, string> = {};
   for (const { seen } of before) Object.assign(said, seen);
   const seen: Record<string, string> = {};
-  for (const { name, entries } of files) {
-    const mark = name === own ? undefined : markOf(entries);
+  for (const { name, entries, damaged } of files) {
+    const mark = name === own ? undefined : markOf(entries, damaged);
     if (mark && mark !== said[name]) seen[name] = mark;
   }
   return seen;
@@ -1700,8 +1734,10 @@ export function transact(
         before = [...before, ...all.slice(0, all.length - created.length)];
       }
 
+      const { damaged } = files.find(({ name }) => name === written) ?? {};
       const after = files.filter(({ name }) => name !== written);
-      after.push({ name: written, entries: [...before, ...created] });
+      const entries = [...before, ...created];
+      after.push({ name: written, entries, ...(damaged ? { damaged } : {}) });
       // In its place, or removed by a cleanup and not deleted yet.
       const places = [root, ...bundleNames(root).map((name) => path.join(heldDir(root), name))];
       const isStored = (snapshotId: string) =>

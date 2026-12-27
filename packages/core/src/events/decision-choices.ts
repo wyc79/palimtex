@@ -9,7 +9,8 @@ import {
   readEvents,
   transact,
 } from './index.js';
-import { hashStart, lastRead, markedHash } from './seen.js';
+import { type DamagedLine, hasDamagedLines } from './damaged-lines.js';
+import { hashStart, lastRead, markedCount, markedHash } from './seen.js';
 import { notePaths, writeNote } from './writer.js';
 import { machineDataDir } from '../util/this-computer.js';
 // Called only at run time, so this import cycle is safe.
@@ -23,9 +24,9 @@ import { readProjectConfig, statedDecisionRule } from '../project/index.js';
  * Which choice is the last does not depend on clocks, nor on the order the files are read in. Off
  * holds until somebody allows agents who had read that very entry: of two chosen apart, neither
  * knowing of the other, Off is the one that counts, on every computer. And agents are allowed only
- * while nothing that could turn them off is known to be missing (an older copy of a computer's file,
- * or one that has not arrived). What PalimTeX found in the settings, and nobody chose, stands only
- * until a person chooses.
+ * while nothing that could turn them off is known to be missing (an older copy of a computer's
+ * file, one that has not arrived, or a line that cannot be read). What PalimTeX found in the
+ * settings, and nobody chose, stands only until a person chooses.
  */
 
 export type AgentDecisions = 'allowed' | 'off';
@@ -48,6 +49,8 @@ export interface ChoiceRead {
   last?: DecisionChoice;
   /** Something is missing that could have turned agents off since. */
   isUnsure: boolean;
+  /** A line of the history cannot be read: also in a paper where nobody is known to have chosen. */
+  isDamaged?: true;
 }
 
 const ruleOf = ({ payload }: PalimtexEvent): AgentDecisions | undefined =>
@@ -78,27 +81,38 @@ export function foundChoice(
   return { type: AGENT_DECISIONS_SET, payload, actor: PALIMTEX };
 }
 
-/** Tells of any entry whether the writer of `entry` had it in this paper as they wrote that. */
-function whatWasRead(
-  files: readonly HistoryFile[],
-  entry: PalimtexEvent,
-): (other: PalimtexEvent) => boolean {
+/** What the writer of an entry had read in this paper as they wrote it. */
+interface WasRead {
+  entry: (other: PalimtexEvent) => boolean;
+  /** One of the lines of `file` that cannot be read: whole then, or damaged as it is. */
+  line: (file: HistoryFile, line: DamagedLine) => boolean;
+}
+
+function whatWasRead(files: readonly HistoryFile[], entry: PalimtexEvent): WasRead {
   const placeIn = ({ entries }: HistoryFile, { hash }: PalimtexEvent) =>
     entries.findIndex((each) => each.hash === hash);
   const own = files.find((file) => placeIn(file, entry) >= 0);
-  if (!own) return () => false;
+  if (!own) return { entry: () => false, line: () => false };
   const at = placeIn(own, entry);
   const marks: Record<string, string> = {};
   for (const { seen } of own.entries.slice(0, at + 1)) Object.assign(marks, seen);
-  return (other) =>
-    files.some((file) => {
-      const place = placeIn(file, other);
-      if (place < 0) return false;
-      if (file === own) return place < at;
+  return {
+    entry: (other) =>
+      files.some((file) => {
+        const place = placeIn(file, other);
+        if (place < 0) return false;
+        if (file === own) return place < at;
+        const mark = marks[file.name];
+        const read = mark === undefined ? undefined : lastRead(mark, file.entries, file.damaged);
+        return read !== undefined && place <= read.at;
+      }),
+    line: (file, line) => {
+      if (file === own) return line.after <= at;
       const mark = marks[file.name];
-      const read = mark === undefined ? undefined : lastRead(mark, file.entries);
-      return read !== undefined && place <= read.at;
-    });
+      const place = line.after + file.damaged!.indexOf(line) + 1;
+      return mark !== undefined && place <= markedCount(mark);
+    },
+  };
 }
 
 const chosen = (event: PalimtexEvent): DecisionChoice => ({
@@ -136,7 +150,7 @@ export function readChoice({ events, files }: Pick<EventLogRead, 'events' | 'fil
   const answers = ({ event, hadRead }: (typeof chosenHere)[number], off: PalimtexEvent) =>
     event.payload.inPlaceOf === off.hash ||
     (isFound(off) && !off.origin && !event.origin) ||
-    ((!event.origin || event.origin.folder === off.origin?.folder) && hadRead(off));
+    ((!event.origin || event.origin.folder === off.origin?.folder) && hadRead.entry(off));
   const standsOff = choices.filter(
     (off) => ruleOf(off) === 'off' && !chosenHere.some((choice) => answers(choice, off)),
   );
@@ -145,12 +159,16 @@ export function readChoice({ events, files }: Pick<EventLogRead, 'events' | 'fil
   // What the person knew to be missing when they allowed agents is no reason to ask them again.
   const sure = chosenHere.filter(
     ({ event, hadRead }) =>
-      !event.origin && missing.every((tells) => tells.hash === event.hash || hadRead(tells)),
+      !event.origin &&
+      missing.every((tells) => tells.hash === event.hash || hadRead.entry(tells)) &&
+      files.every((file) => (file.damaged ?? []).every((line) => hadRead.line(file, line))),
   );
   const last = sure.at(-1)?.event ?? allowing.filter(({ origin }) => !origin).at(-1);
+  const isDamaged = sure.length === 0 && hasDamagedLines(files);
   return {
     ...(last ? { last: chosen(last) } : {}),
-    isUnsure: sure.length === 0 && missing.length > 0,
+    isUnsure: isDamaged || (sure.length === 0 && missing.length > 0),
+    ...(isDamaged ? { isDamaged } : {}),
   };
 }
 
@@ -291,7 +309,7 @@ export function lastChoice(
     return { ...(seen?.rule === 'off' ? { last: asAway(seen) } : {}), isUnsure: true };
   }
   // Without any entry it is a new paper, whatever was in this folder before.
-  return log.events.length === 0
+  return log.events.length === 0 && !hasDamagedLines(log.files)
     ? { isUnsure: false }
     : weighed(root, log, readChoice(log), projectId);
 }

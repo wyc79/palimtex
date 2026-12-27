@@ -81,7 +81,7 @@ import {
   tree,
   writePdf,
 } from './support/inner-folder.js';
-import { type HistoryMode, asMadeBy01, writeAs01 } from './support/history.js';
+import { type HistoryMode, asMadeBy01, damageLine, writeAs01 } from './support/history.js';
 import { plain, plainIds } from './support/numbers.js';
 import { keepUnrecordedBuildOutput } from '../src/pdf/archive.js';
 import { tempStagingDir } from '../src/sessions/index.js';
@@ -1938,6 +1938,23 @@ describe('folders as people have them', () => {
     fs.cpSync(inner.root, path.join(root, 'a backup'), { recursive: true });
     expect(consolidateNestedPalimtex(root).consolidatedDirs).toEqual(['paper']);
     expect(listProjectRoots(root).map((each) => each.path)).toEqual(['paper/main.tex']);
+  });
+
+  it('KF-D155 v5: a line of the paper’s history is damaged: its backup is not merged for it', () => {
+    const pair = twoFolders();
+    fill(pair.outer, ['comment']);
+    fill(pair.inner, ['comment', 'comment']);
+    copiedTo(pair, 'a backup');
+    const history = path.join(pair.inner.root, 'palimtex', 'history', 'events.jsonl');
+    const whole = fs.readFileSync(history);
+    damageLine(history, -1);
+    const { consolidatedDirs, refused } = consolidateNestedPalimtex(pair.outer.root);
+    expect(consolidatedDirs).toEqual([]);
+    expect(refused.find(({ folder }) => folder === INNER)!.reason).toMatch(
+      /^the history of papers\/harbour\/palimtex\/ cannot be read whole/,
+    );
+    fs.writeFileSync(history, whole);
+    expect(consolidateNestedPalimtex(pair.outer.root).consolidatedDirs).toEqual([INNER]);
   });
 
   it('a copy of an inner folder does not stop a project from being set up around both', () => {

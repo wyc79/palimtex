@@ -5,10 +5,12 @@ import {
   type PalimtexEvent,
   type ProjectedState,
   asWritten,
+  historyDir,
   knowsEventType,
   projectState,
   readEvents,
 } from '../events/index.js';
+import { damagedPlaces } from '../events/damaged-lines.js';
 import { historyFiles } from '../events/history-files.js';
 import { computersOf, withNamesAlone } from '../events/names.js';
 import { SCHEMA_VERSION } from '../index.js';
@@ -115,7 +117,7 @@ export function readDir(dir: string): string[] {
 }
 
 /** A history read whole, or why it cannot be. */
-export function readHistory(root: string, whose: string): PalimtexEvent[] {
+export function readHistory(outerRoot: string, root: string, whose: string): PalimtexEvent[] {
   let read: ReturnType<typeof readEvents>;
   try {
     // Looked at before: a folder that cannot be opened must not pass for an empty history.
@@ -128,6 +130,12 @@ export function readHistory(root: string, whose: string): PalimtexEvent[] {
   if (read.truncatedTail) {
     throw new NotMerged(
       `the history of ${whose} ends in the middle of an entry; it may still be arriving, or was cut off`,
+    );
+  }
+  const damaged = damagedPlaces(read.files, historyDir(path.relative(outerRoot, root)));
+  if (damaged) {
+    throw new NotMerged(
+      `the history of ${whose} cannot be read whole, and an entry would be lost: ${damaged} is damaged. Put a whole copy of the file in its place first, from a backup, from Git, or from a co-author’s computer`,
     );
   }
   return read.events;
@@ -169,7 +177,7 @@ export function readInner(outerRoot: string, innerRoot: string): Inner {
     throw new NotMerged(`${its}${toPosix(notHere)} is not downloaded to this computer`);
   }
 
-  const read = readHistory(innerRoot, its);
+  const read = readHistory(outerRoot, innerRoot, its);
   const events = read.map(withNamesAlone(computersOf(read)));
   const unknown = events.find(
     (event) => event.schemaVersion > SCHEMA_VERSION || !knowsEventType(event.type),
@@ -282,14 +290,18 @@ export function copiesAmong(outerRoot: string, innerRoots: readonly string[]): M
   const papers = innerRoots
     .map((root) => {
       let events: PalimtexEvent[] = [];
+      let unread = 0;
       try {
-        events = asWritten(readEvents(root, { isForAll: true }));
+        const log = readEvents(root, { isForAll: true });
+        events = asWritten(log);
+        // Damaged, it has no fewer than its copy: that one is not merged in its place.
+        unread = log.files.reduce((sum, { damaged = [] }) => sum + damaged.length, 0);
       } catch {
         // Said when it is read to be merged.
       }
       const folder = toPosix(path.relative(outerRoot, root));
       return {
-        ...{ folder, events, count: ofPaper(events).length },
+        ...{ folder, events, count: ofPaper(events).length + unread },
         isCalledCopy: isCalledCopy(folder),
         hasDocument: documents.some((document) => document.startsWith(`${folder}/`)),
       };

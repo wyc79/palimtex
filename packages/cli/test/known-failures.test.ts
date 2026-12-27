@@ -42,7 +42,14 @@ import {
   transact,
   untrackedPdfRecordOf,
 } from '@palimtex/core';
-import { ownFile, writeAs01 } from '../../core/test/support/history.js';
+import {
+  asMadeBy01,
+  atComputer,
+  damageLine,
+  filesOfComputers,
+  ownFile,
+  writeAs01,
+} from '../../core/test/support/history.js';
 import { full, plain, plainIds } from '../../core/test/support/numbers.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -5713,5 +5720,113 @@ describe('KF-D135, KF-D136 "a comment made beside unsaved text is stored on the 
         `${shown.slice(0, from)}station nine${shown.slice(to)}`,
       );
     }
+  });
+});
+
+describe('KF-D154 one damaged line in the history locks all of it', () => {
+  const WHERE = ['--file', MAIN, '--line', '1', '--author', 'sam', '--body'];
+  const add = (dir: string, body: string) =>
+    data<{ commentId: string }>(cli(dir, 'comments', 'add', ...WHERE, body)).commentId;
+  const bodiesIn = (dir: string) =>
+    data<{ comments: Array<{ body: string }> }>(cli(dir, 'comments', 'list')).comments.map(
+      ({ body }) => body,
+    );
+
+  it.each(['cut', 'garbled', 'as many zeros', 'of something else'] as const)(
+    'original: a line in the middle, %s: every command goes on, and says which line it is',
+    (how) => {
+      const dir = project({ init: true });
+      for (const body of ['First.', 'Second.', 'Third.']) add(dir, body);
+      const file = ownFile(dir);
+      const number =
+        fs
+          .readFileSync(file, 'utf8')
+          .split('\n')
+          .findIndex((line) => line.includes('Second.')) + 1;
+      damageLine(file, number, how);
+      const before = fs.readFileSync(file);
+
+      const said = new RegExp(
+        `^Line ${number} of palimtex/history/users/${path.basename(file)} cannot be read: the line is damaged\\. The other entries of this paper’s history are untouched.*put a whole copy of the file in its place`,
+      );
+      expect(bodiesIn(dir)).toEqual(['First.', 'Third.']);
+      const status = data<Record<string, unknown>>(cli(dir, 'status'));
+      expect(status).toMatchObject({
+        historyProblem: expect.stringMatching(said) as string,
+        chainValid: false,
+        counts: { commentsOpen: 2 },
+      });
+      const { findings } = data<{ findings: Array<Finding & { message: string }> }>(
+        cli(dir, 'verify'),
+      );
+      expect(findings).toContainEqual({
+        ...{ severity: 'warning', code: 'DAMAGED_HISTORY_LINE', message: status.historyProblem },
+      });
+      expect(codes(findings)).not.toContain('BAD_EVENT_CHAIN');
+      // The answer of every command says so: whoever asks reads no other.
+      for (const args of [
+        ['comments', 'list'],
+        ['recover'],
+        ['comments', 'add', ...WHERE, 'Fourth.'],
+      ]) {
+        expect(data(cli(dir, ...args)), args.join(' ')).toMatchObject({
+          historyProblem: status.historyProblem,
+        });
+      }
+      expect(bodiesIn(dir)).toEqual(['First.', 'Third.', 'Fourth.']);
+      expect(fs.readFileSync(file).equals(before)).toBe(true);
+    },
+  );
+
+  it('v20: a co-author’s file, or one of 0.1: the same, and an agent decides nothing meanwhile', () => {
+    const dir = project({ init: true });
+    add(dir, 'First.');
+    const his = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-ben-'));
+    tempDirs.push(his);
+    const ben = { kind: 'human', name: 'Ben' } as const;
+    const anchor = { relPath: MAIN, from: 0, to: 9 };
+    atComputer(his, () => createComment(dir, ben, { body: 'His.', anchor }));
+    const text = fs.readFileSync(path.join(dir, MAIN), 'utf8');
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'helper' },
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(text, MAIN, text.length, text.length, '% More.\n', 'insert')],
+            explanation: 'A line',
+          },
+        ],
+      },
+    );
+    const file = filesOfComputers(dir).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('His.'),
+    )!;
+    damageLine(file, -1);
+    expect(bodiesIn(dir)).toEqual(['First.']);
+    const accept = cli(
+      dir,
+      ...['revisions', 'accept', revisions[0]!.revisionId, '--actor-kind', 'agent'],
+      ...['--author', 'helper', '--on-behalf-of', 'sam', '--instruction', 'accept it'],
+    );
+    expect(accept.json).toMatchObject({
+      ok: false,
+      error: {
+        code: 'DELEGATED_DECISIONS_UNKNOWN',
+        message: expect.stringMatching(/cannot be read.*Nothing was changed/) as string,
+      },
+    });
+    expect(fs.readFileSync(path.join(dir, MAIN), 'utf8')).toBe(text);
+    fs.rmSync(file);
+
+    asMadeBy01(dir, 'single');
+    const old = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    damageLine(old, 1);
+    expect(bodiesIn(dir)).toEqual(['First.']);
+    add(dir, 'Second.');
+    expect(bodiesIn(dir)).toEqual(['First.', 'Second.']);
+    expect(data<Record<string, unknown>>(cli(dir, 'status')).historyProblem).toMatch(
+      /^Line 1 of palimtex\/history\/events\.jsonl cannot be read/,
+    );
   });
 });

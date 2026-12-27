@@ -52,6 +52,7 @@ import {
   type RenderPdfResult,
 } from '@palimtex/core';
 import { withoutComputer } from '../src/events/names.js';
+import { damageLine, ownFile } from './support/history.js';
 import { plain, plainIds } from './support/numbers.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -539,6 +540,21 @@ describe('the automatic return checkpoint (decision 4)', () => {
       ['CKP-003', 'manual'],
       ['CKP-002', 'manual'],
     ]);
+  });
+
+  it('KF-D154 v17: none goes for the cap while a line of the history cannot be read', () => {
+    const dir = twoDocProject();
+    updateCheckpointSettings(dir, { automaticKept: 1 });
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 1 });
+    recordDailyTextVersions(dir, { now: onDay(1) });
+    const first = takeAutomaticCheckpoint(dir, { now: onDay(9) })!.checkpoint;
+    // On that line the person kept the first one for good.
+    keepCheckpoint(dir, PERSON, first.checkpointId);
+    damageLine(ownFile(dir), -1);
+    appendToSupplement(dir, 'Later work.');
+    recordDailyTextVersions(dir, { now: onDay(9, 12) });
+    expect(takeAutomaticCheckpoint(dir, { now: onDay(20) })!.pruned).toEqual([]);
+    expect(listCheckpoints(dir)).toHaveLength(2);
   });
 
   it("a pruned checkpoint's snapshots go only when nothing else uses them", () => {

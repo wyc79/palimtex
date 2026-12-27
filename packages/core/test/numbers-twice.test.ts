@@ -40,6 +40,7 @@ import {
   MINUTE,
   START,
   asMadeBy01,
+  damageLine,
   entryAfter,
   mergeAs01,
   nextIdAs01,
@@ -943,29 +944,87 @@ describe('any history 0.1 can have written', () => {
     it(`from two git branches joined, everything is there and on what it was on (${mode})`, () => {
       const steps = fc.array(step, { minLength: 1, maxLength: 12 });
       fc.assert(
-        fc.property(steps, steps, steps, fc.nat(20), (base, one, two, later) => {
-          const root = paper();
-          const said = nothingSaid();
-          play(root, mode, base, (index) => index, 'base', said);
-          const other = branchOf(root);
-          play(root, mode, one, (index) => 100 + index, 'one', said);
-          play(other, mode, two, (index) => 100.5 + index + later, 'two', said);
-          const before = (each: string) =>
-            fs.existsSync(historyFile(each, 'users'))
-              ? fs.readdirSync(historyFile(each, 'users')).map((name) => `users/${name}`)
-              : ['events.jsonl'];
-          for (const name of before(other)) {
-            if (fs.existsSync(historyFile(root, name))) join(root, other, name);
-            else fs.copyFileSync(historyFile(other, name), historyFile(root, name));
-          }
-          expectSaid(root, said, mode === 'single' || later >= 12);
-          for (let n = 0; n < 2; n += 1) {
-            fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-          }
-        }),
+        fc.property(
+          steps,
+          steps,
+          steps,
+          fc.nat(20),
+          fc.nat(1000),
+          (base, one, two, later, pick) => {
+            const root = paper();
+            const said = nothingSaid();
+            play(root, mode, base, (index) => index, 'base', said);
+            const other = branchOf(root);
+            play(root, mode, one, (index) => 100 + index, 'one', said);
+            play(other, mode, two, (index) => 100.5 + index + later, 'two', said);
+            const before = (each: string) =>
+              fs.existsSync(historyFile(each, 'users'))
+                ? fs.readdirSync(historyFile(each, 'users')).map((name) => `users/${name}`)
+                : ['events.jsonl'];
+            for (const name of before(other)) {
+              if (fs.existsSync(historyFile(root, name))) join(root, other, name);
+              else fs.copyFileSync(historyFile(other, name), historyFile(root, name));
+            }
+            expectSaid(root, said, mode === 'single' || later >= 12);
+            expect(silentWithout(root, said, pick)).toEqual([]);
+            for (let n = 0; n < 2; n += 1) {
+              fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+            }
+          },
+        ),
         { numRuns: 60, seed: 37 },
       );
     });
+  }
+
+  /**
+   * With one line of its files damaged (KF-D154): every reply is there, on what it was meant for, or
+   * on a card in the place of that, or it says where else it may be. Returned: those that stand on
+   * another thing for certain.
+   */
+  function silentWithout(root: string, said: Said, pick: number): string[] {
+    const files = fs
+      .readdirSync(historyFile(root, ''), { recursive: true })
+      .map((name) => historyFile(root, String(name).split(path.sep).join('/')))
+      .filter((name) => name.endsWith('.jsonl'))
+      .sort();
+    const all = files.flatMap((file) => {
+      const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+      return lines.map((_line, index) => [file, index + 1] as const);
+    });
+    const [file, number] = all[pick % all.length]!;
+    const whole = fs.readFileSync(file);
+    const lost = damageLine(file, number);
+    const { events, files: read } = readEvents(root);
+    expect(read.flatMap(({ damaged = [] }) => damaged)).toHaveLength(1);
+    const { comments, revisions } = projectState(events);
+    const isLost = (text: string) => lost.includes(`"${text}"`);
+    /** Whether it may be on what it was meant for, or on what is lost, among `ids`. */
+    const isFair = (ids: readonly string[], meant: string) =>
+      ids.some((id) => {
+        const body = comments.get(id)?.body;
+        return isLost(meant) ? body === undefined || !bodiesSaid.has(body) : body === meant;
+      });
+    const bodiesSaid = new Set(said.comments);
+    const on = new Map(said.replies);
+    const shownReplies: string[] = [];
+    const silent: string[] = [];
+    for (const { commentId, replies } of comments.values()) {
+      for (const { body, mayBeOn = [] } of replies) {
+        shownReplies.push(body);
+        if (!isFair([commentId, ...mayBeOn], on.get(body)!)) silent.push(`${body} in ${commentId}`);
+      }
+    }
+    const written = said.replies.map(([text]) => text).filter((text) => !isLost(text));
+    expect(shownReplies.sort()).toEqual(written.sort());
+    for (const { explanation, status, unplaced = [] } of revisions.values()) {
+      if (status === 'accepted') expect(said.accepted).toContain(explanation);
+      else if (said.accepted.has(explanation) && !lost.includes('"revision.accepted"')) {
+        expect(unplaced.map(({ what }) => what)).toContain('revision.accepted');
+      }
+    }
+    fs.writeFileSync(file, whole);
+    return silent;
   }
 
   /** What was shown before this version: one entry of each number, in the same order. */
@@ -999,8 +1058,9 @@ describe('any history 0.1 can have written', () => {
       (part) => {
         const steps = fc.array(talk, { minLength: 6, maxLength: 10 });
         let before = 0;
+        const silent: string[] = [];
         fc.assert(
-          fc.property(steps, steps, (outside, inside) => {
+          fc.property(steps, steps, fc.nat(1000), (outside, inside, pick) => {
             const [outer, inner] = [paper(), paper()];
             const said = nothingSaid();
             play(outer, 'per-user', outside, outerAt, 'outer', said);
@@ -1014,6 +1074,7 @@ describe('any history 0.1 can have written', () => {
             const known = repliesBefore(outer);
             before += known.length;
             expect(after).toEqual(expect.arrayContaining(known));
+            silent.push(...silentWithout(outer, said, pick));
             for (let n = 0; n < 2; n += 1) {
               fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
             }
@@ -1021,6 +1082,10 @@ describe('any history 0.1 can have written', () => {
           { numRuns: 15, seed: 38 + part },
         );
         expect(before).toBeGreaterThan(10);
+        // Used in turns, now and then nothing at all tells that 0.1 had taken in a second thing with
+        // that number (5 of 239 replies to a lost thing in 600 papers drawn as these are; none in 600
+        // of the older kind, and none in 600 of two git branches).
+        expect(silent.length).toBeLessThanOrEqual(name === 'used in turns with it' ? 1 : 0);
       },
     );
   }

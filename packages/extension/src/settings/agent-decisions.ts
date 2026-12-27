@@ -47,7 +47,7 @@ function whatHistorySays({ rule, last, stated }: DecisionRule): string | undefin
     return `${said}${away}, but its settings file says ${stated ? 'Allowed' : 'nothing about it'}. ${WHERE_FROM} ${OFF_UNTIL_CHOSEN}`;
   }
   if (rule === 'history-away') {
-    return `${said}, but a part of this paper’s history is not here, or cannot be read: it has not arrived yet, or an older copy of it was put back. Agents may have been turned off in that part. Until it is here or you choose, agents decide nothing here.`;
+    return `${said}, but a part of this paper’s history is not here, or cannot be read: it has not arrived yet, an older copy of it was put back, or a line in it is damaged. Agents may have been turned off in that part. Until it is here or you choose, agents decide nothing here.`;
   }
   return undefined;
 }

@@ -380,14 +380,15 @@ export function readDecisionRule(root: string, { isToShow = false } = {}): Decis
     };
   }
   // The settings can be an older copy, or changed outside PalimTeX: the stricter of the two holds.
-  const { last, isUnsure } = lastChoice(absRoot, projectIdOf(config), readLog);
+  const { last, isUnsure, isDamaged } = lastChoice(absRoot, projectIdOf(config), readLog);
   const isNotedOff = fs.existsSync(decisionsOffNote(absRoot));
   if (last?.rule === 'off') {
     if (rule === 'allowed') return { rule: 'last-off', stated: rule, last };
     return { rule: isNotedOff ? 'older' : 'last-off', last };
   }
-  // A paper in which nobody ever chose has nothing that could be missing.
-  if (isUnsure && (last || rule === 'allowed')) {
+  // A paper in which nobody ever chose has nothing that could be missing; a damaged line can have
+  // been the only choice there was.
+  if (isUnsure && (last || rule === 'allowed' || isDamaged)) {
     return { rule: 'history-away', ...(last ? { last } : {}) };
   }
   if (rule === 'allowed') {

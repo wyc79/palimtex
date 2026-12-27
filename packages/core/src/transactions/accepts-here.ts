@@ -23,6 +23,8 @@ interface HistoryThen {
   /** What was missing of it already, and which of this computer's files were (a git branch's). */
   missing: string[];
   away: string[];
+  /** Its lines that could not be read already, by their hash. */
+  damaged?: string[];
 }
 
 /** An accept begun here. */
@@ -83,13 +85,14 @@ export function noteAcceptBegun(
     txId,
     history: {
       read: Object.fromEntries(
-        files.flatMap(({ name, entries }) => {
-          const mark = markOf(entries);
+        files.flatMap(({ name, entries, damaged }) => {
+          const mark = markOf(entries, damaged);
           return mark ? [[name, mark]] : [];
         }),
       ),
       missing: missingParts(files).flatMap(({ marks }) => marks),
       away: ownFilesNotAsLeft(root, files),
+      damaged: files.flatMap(({ damaged = [] }) => damaged.map(({ hash }) => hash)),
     },
     wrote: {},
   };
@@ -132,6 +135,19 @@ export function noteAcceptEnded(root: string, txId: string, ended: AcceptEnd): v
     // As above.
   }
 }
+
+/**
+ * The files of the history with a line that cannot be read since the accept began: it can have been
+ * the very entry of the accept.
+ */
+export const damagedSince = (
+  { history }: AcceptHere,
+  files: readonly HistoryFile[],
+): HistoryFile[] =>
+  files.flatMap((file) => {
+    const damaged = file.damaged?.filter(({ hash }) => !history?.damaged?.includes(hash));
+    return damaged?.length ? [{ ...file, damaged }] : [];
+  });
 
 /** Whether the history has less than when the accept began, or than this computer wrote since. */
 export function isHistoryOlder(

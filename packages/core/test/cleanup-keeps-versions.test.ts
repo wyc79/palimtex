@@ -546,6 +546,15 @@ describe('a cleanup removes nothing the history might name while the history is 
         ),
       held: true,
     },
+    'with a line that cannot be read': {
+      damage: (dir) =>
+        rewrite(eventsFile(dir), (data) => {
+          const lines = linesOf(data);
+          lines[toCheckpoint(lines)] = lines[toCheckpoint(lines)]!.slice(0, 90);
+          return joined(lines);
+        }),
+      held: true,
+    },
     'cut short in its last line': {
       damage: (dir) => rewrite(eventsFile(dir), (data) => data.subarray(0, data.length - 20)),
       held: true,

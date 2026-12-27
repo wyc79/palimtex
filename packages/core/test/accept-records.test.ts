@@ -52,6 +52,7 @@ import { writeAsAccept } from './support/accepts.js';
 import {
   type HistoryMode,
   asMadeBy01,
+  damageLine,
   historyNow,
   ownFile,
   withHeldReading,
@@ -613,11 +614,41 @@ describe('an accept that stopped half way', () => {
     };
     fs.writeFileSync(history, `{"cut\n${whole}`);
     expect(refused()).toBe('RECOVERY_CANNOT_TELL');
+    // Its last entry can be the accept's own.
+    fs.writeFileSync(history, whole);
+    damageLine(history, -1);
+    expect(refused()).toBe('RECOVERY_CANNOT_TELL');
     fs.rmSync(history);
     expect(refused()).toBe('RECOVERY_CANNOT_TELL');
     fs.writeFileSync(history, whole);
     expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
     expect(paperFiles(dir)).toEqual(before);
+  });
+
+  it('KF-D154 v14: a line that was damaged before it began is no reason not to undo it', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    damageLine(ownFile(dir), 2);
+    stopAccept(dir, ids, 'sources_applied');
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+  });
+
+  it('KF-D154 v15: with no whole copy of a file damaged since, the line taken out: nothing is undone', () => {
+    const { dir, ids } = newPaper();
+    stopAccept(dir, ids, 'sources_applied');
+    const history = ownFile(dir);
+    damageLine(history, -1);
+    expect(() => recoverIncompleteTransaction(dir)).toThrowError(
+      /damaged since that accept began \(line \d+ of palimtex\/history\/users\/w-\w+\.jsonl\).*Nothing was changed\. Put a whole copy .*take what is damaged out of it, and run it again/,
+    );
+    const lines = fs.readFileSync(history, 'utf8').split('\n');
+    fs.writeFileSync(history, `${lines.slice(0, -2).join('\n')}\n`);
+    // The accept began at that very entry.
+    recoverLeavingAlone(dir, 'not-of-this-paper');
+    expect(
+      acceptRevisions(dir, PERSON, [suggest(dir, replaceOp(dir, METHODS, 'the', 'this'))]),
+    ).toMatchObject({ acceptedRevisionIds: [expect.any(String)] });
   });
 
   it('recorded by 0.1 on files another suggestion was accepted on before: undone', () => {
@@ -1344,8 +1375,18 @@ describe('an accept that only some file of the history knows of', () => {
     expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
     expect(paperFiles(dir)).toEqual(now);
 
-    // With a line that cannot be read, the copy is no part of the history; it is looked at still.
-    fs.writeFileSync(copy, `not an entry\n${fs.readFileSync(copy, 'utf8')}`);
+    // A line that cannot be read takes nothing from its other entries (KF-D154).
+    const whole = fs.readFileSync(copy, 'utf8');
+    fs.writeFileSync(copy, `not an entry\n${whole}`);
+    putStateBack(dir, older);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'finalized_cleanup' });
+    expect(paperFiles(dir)).toEqual(now);
+    // The accept itself is on such lines: no part of the history, and looked at still.
+    const lines = whole.split('\n');
+    const damaged = lines.map((line) =>
+      line.includes('"revision.accepted"') ? line.replace('"hash":', '"hush":') : line,
+    );
+    fs.writeFileSync(copy, damaged.join('\n'));
     expect(statusOf(dir, ids[0]!)).not.toBe('accepted');
     putStateBack(dir, older);
     const { message } = recoverLeavingAlone(dir, 'accepted-in-another-copy');

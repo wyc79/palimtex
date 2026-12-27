@@ -1,7 +1,16 @@
 import type { HistoryFile, PalimtexEvent } from './index.js';
-import { formatId, idKindOf, idNamePartOf, idNumberOf, renameIds } from './ids.js';
+import { isLost, mayBeNone } from './damaged-lines.js';
+import {
+  type IdKind,
+  formatId,
+  idKindOf,
+  idNamePartOf,
+  idNumberOf,
+  idsNamedIn,
+  renameIds,
+} from './ids.js';
 import { MAKES, madeBy } from './order.js';
-import { lastRead } from './seen.js';
+import { lastRead, markedCount } from './seen.js';
 
 /**
  * Two things with one number, told apart. Versions before 0.2 gave a number twice when a clock was
@@ -20,6 +29,10 @@ import { lastRead } from './seen.js';
  *
  * Where that leaves more than one, the entry says so (`unsure`): it goes with the likeliest, and
  * nobody is told that it is certain, nor does it decide anything (`projectState`).
+ *
+ * A damaged line can have held one of the two. Then nothing here says that the number was given
+ * twice, and what was said about the lost one must not pass for being about the other
+ * (`mayHaveGiven`).
  */
 
 /** A thing whose number another one has too. */
@@ -33,6 +46,8 @@ interface Thing {
   id: string;
   /** Added by 0.1 from an inner folder, after what its writer had written here. */
   isAdded: boolean;
+  /** It may have been on a damaged line: that is all that is known of it. */
+  isLost?: true;
 }
 
 /** What an entry means by a number that several things had. */
@@ -99,17 +114,55 @@ export function tellApart(
     }
     return false;
   };
-  if (twice.size === 0 && !lines.some((line) => line.some(namesOne))) {
+  const isToldApart = (event: PalimtexEvent) => namesOne(event) || isLostOf01(event);
+  if (twice.size === 0 && !lines.some((line) => line.some(isToldApart))) {
     return { lines: lines.map((line) => [...line]), twice: new Map() };
   }
   return new Twice(lines, files, makers, twice).toldApart();
 }
+
+/** What stood on a damaged line of a file of 0.1: what 0.2 numbers has a number of its own. */
+const isLostOf01 = (event: PalimtexEvent): boolean =>
+  isLost(event) && !/^(w|merged)-/.test(event.streamId ?? '');
 
 /** Whether more than one thing was made; a PDF's reservation and its publication are one. */
 function areSeveral(entries: readonly PalimtexEvent[]): boolean {
   if (entries.length < 2) return false;
   const published = entries.filter(({ type }) => type === PUBLISHED).length;
   return !(entries.length === 2 && published === 1);
+}
+
+const isOld = ({ step }: PalimtexEvent): boolean => step === undefined;
+const named = ({ payload }: PalimtexEvent): Iterable<string> => idsNamedIn(payload);
+
+/** The numbers of things that `of` finds in the entries. */
+function numbersIn(
+  events: readonly PalimtexEvent[],
+  of: (event: PalimtexEvent) => Iterable<string>,
+): Set<string> {
+  const found = new Set<string>();
+  for (const event of events) for (const id of of(event)) if (idKindOf(id)) found.add(id);
+  return found;
+}
+
+/** Of each kind the number that is further than every other. */
+function furthest(
+  ids: Iterable<string>,
+  isFurther: (a: number, b: number) => boolean,
+): Map<IdKind, number> {
+  const found = new Map<IdKind, number>();
+  for (const id of ids) {
+    const kind = idKindOf(id)!;
+    const known = found.get(kind);
+    if (known === undefined || isFurther(idNumberOf(id), known)) found.set(kind, idNumberOf(id));
+  }
+  return found;
+}
+
+/** The numbers that entries give, and those they name. */
+interface Side {
+  given: ReadonlySet<string>;
+  named: ReadonlySet<string>;
 }
 
 /** So far a clock can be off, and another person's entry still be about a thing made after it. */
@@ -134,6 +187,9 @@ class Twice {
   /** Entries that stand after one that 0.1 added to their file: added too, or written since. */
   private readonly sinceAdded = new Set<string>();
   private places: Map<string, Array<readonly [HistoryFile, number]>> | undefined;
+  /** What stood on damaged lines, with the numbers each can have given, and whether to an added one. */
+  private readonly lost = new Map<string, ReadonlyMap<string, boolean>>();
+  private sides: { added: Side; others: Side; early: ReadonlySet<string> } | undefined;
   /** Things by their number without a name part, for a code that is longer or shorter elsewhere. */
   private byNumber: Map<string, PalimtexEvent[]> | undefined;
 
@@ -141,7 +197,7 @@ class Twice {
     private readonly lines: readonly PalimtexEvent[][],
     private readonly files: readonly HistoryFile[],
     private readonly makers: ReadonlyMap<string, readonly PalimtexEvent[]>,
-    private readonly twice: ReadonlySet<string>,
+    private readonly twice: Set<string>,
   ) {
     for (const line of lines) for (const event of line) this.byHash.set(event.hash, event);
     for (const line of lines) {
@@ -156,10 +212,89 @@ class Twice {
         if (isSinceAdded) this.sinceAdded.add(event.hash);
       }
     }
+    if (twice.size > 0 || this.hasForks()) {
+      for (const event of [...this.byHash.values()].filter(isLostOf01)) {
+        const numbers = this.mayHaveGiven(event);
+        if (numbers.size > 0) this.lost.set(event.hash, numbers);
+        for (const id of numbers.keys()) twice.add(id);
+      }
+    }
     const alone: Thing[] = [];
     this.alongChains((event, near) => this.make(event, near, alone));
     this.publishReserved(alone);
     this.nameThem();
+  }
+
+  /** Whether anybody's file is more than one line of entries: only then was a number given twice. */
+  private hasForks(): boolean {
+    const isAlone = (event: PalimtexEvent) => isLost(event) && !this.followers.has(event.hash);
+    const begun = this.first.filter((event) => !isAlone(event)).map(({ streamId }) => streamId);
+    const isForked = (next: PalimtexEvent[]) => next.filter((each) => !isAlone(each)).length > 1;
+    return new Set(begun).size < begun.length || [...this.followers.values()].some(isForked);
+  }
+
+  /**
+   * The numbers that what stood on a damaged line can have given and another thing has too, each
+   * with whether that was one that 0.1 added. 0.1 gave no number twice along one chain: so it is
+   * one that nothing on this chain gave, and that the entries after it name, or (where 0.1 added
+   * nothing) that was the next. Of what 0.1 added, it is one that an added entry names and no added
+   * thing has; and the other way round. And one that somebody named before any that has it was made.
+   */
+  private mayHaveGiven(lost: PalimtexEvent): Map<string, boolean> {
+    const before: PalimtexEvent[] = [];
+    for (let at = this.byHash.get(lost.prevHash); at; at = this.byHash.get(at.prevHash)) {
+      before.push(at);
+    }
+    const after = [...(this.followers.get(lost.hash) ?? [])];
+    for (const event of after) after.push(...(this.followers.get(event.hash) ?? []));
+    // What 0.1 added had its numbers already.
+    const isOwn = ({ hash }: PalimtexEvent) => !this.sinceAdded.has(hash);
+    const givenBefore = numbersIn(before.filter(isOwn), given);
+    const givenAfter = numbersIn(after.filter(isOwn), given);
+    const namedAfter = numbersIn(after.filter(isOld), named);
+    const highest = furthest(givenBefore, (a, b) => a > b);
+    const lowest = furthest(givenAfter, (a, b) => a < b);
+    const { added, others, early } = (this.sides ??= this.bySide());
+    const isNext = (id: string, kind: IdKind) =>
+      !mayBeNone(lost) &&
+      added.given.size === 0 &&
+      idNumberOf(id) > (highest.get(kind) ?? 0) &&
+      idNumberOf(id) < (lowest.get(kind) ?? Infinity);
+
+    const numbers = new Map<string, boolean>();
+    const parts = new Set([...givenBefore, ...givenAfter].map(idNamePartOf));
+    for (const id of this.makers.keys()) {
+      const kind = idKindOf(id);
+      if (!kind || (parts.size > 0 && !parts.has(idNamePartOf(id)))) continue;
+      const isAddedAlone = added.given.has(id) && !others.given.has(id);
+      if (added.named.has(id) && !added.given.has(id)) numbers.set(id, true);
+      else if ((others.named.has(id) && isAddedAlone) || early.has(id)) numbers.set(id, false);
+      else if (givenBefore.has(id) || givenAfter.has(id)) continue;
+      else if (namedAfter.has(id) || isNext(id, kind)) numbers.set(id, false);
+    }
+    return numbers;
+  }
+
+  /**
+   * The numbers given and named by what 0.1 added from an inner folder, and by the others; and
+   * those named by an entry dated before all that give them.
+   */
+  private bySide(): NonNullable<Twice['sides']> {
+    const old = [...this.byHash.values()].filter(isOld);
+    const isEarly = (id: string, at: string) => {
+      const makers = this.makers.get(id);
+      return makers !== undefined && makers.every((maker) => at < maker.at);
+    };
+    const namedEarly = (event: PalimtexEvent) =>
+      [...named(event)].filter((id) => isEarly(id, event.at));
+    const added = old.filter((event) => this.isAdded(event));
+    // Without any there is nothing to tell apart.
+    const others = added.length === 0 ? [] : old.filter((event) => !this.isAdded(event));
+    const side = (events: PalimtexEvent[]): Side => ({
+      given: numbersIn(events, given),
+      named: numbersIn(events, named),
+    });
+    return { added: side(added), others: side(others), early: numbersIn(old, namedEarly) };
   }
 
   /**
@@ -208,6 +343,16 @@ class Twice {
       const earlier = this.read.get(event.prevHash) ?? {};
       this.read.set(event.hash, event.seen ? { ...earlier, ...event.seen } : earlier);
     }
+    if (isLost(event)) {
+      const things = [...(this.lost.get(event.hash) ?? [])].map(([number, isAdded]): Thing => {
+        return { entry: event, isPublished: false, number, id: number, isAdded, isLost: true };
+      });
+      for (const thing of things) {
+        this.things.set(thing.number, [...(this.things.get(thing.number) ?? []), thing]);
+      }
+      this.madeIn.set(event.hash, things);
+      return things;
+    }
     const isPublished = event.type === PUBLISHED;
     const made = given(event).flatMap((number) => {
       if (!this.twice.has(number)) return [];
@@ -232,7 +377,7 @@ class Twice {
   private publishReserved(alone: readonly Thing[]): void {
     for (const published of alone) {
       const things = this.things.get(published.number)!;
-      const reserved = inOrderMade(things).find((thing) => !thing.isPublished);
+      const reserved = inOrderMade(things).find((thing) => !thing.isPublished && !thing.isLost);
       if (!reserved) continue;
       reserved.isPublished = true;
       things.splice(things.indexOf(published), 1);
@@ -268,7 +413,7 @@ class Twice {
       const made = this.madeIn.get(event.hash) ?? [];
       const unsure: Record<string, string[]> = {};
       const payload = renameIds(event.payload, (id) => {
-        const meant = this.meantBy(event, id, made, near);
+        const meant = this.certainly(this.meantBy(event, id, made, near), id);
         if (meant.or.length > 0) unsure[meant.id] = meant.or;
         return meant.id;
       });
@@ -278,6 +423,17 @@ class Twice {
     });
     const lines = this.lines.map((line) => line.map((event) => read.get(event.hash) ?? event));
     return { lines, twice: this.others };
+  }
+
+  /**
+   * What stood on a damaged line is never known to be what is meant: but for the group a suggestion
+   * is in, which was written right before it.
+   */
+  private certainly(meant: Meant, id: string): Meant {
+    const things = idKindOf(id) === 'batch' ? [] : (this.things.get(id) ?? []);
+    if (!things.some((thing) => thing.isLost && thing.id === meant.id)) return meant;
+    const others = things.map((thing) => thing.id).filter((each) => each !== meant.id);
+    return { id: meant.id, or: others };
   }
 
   /** What an entry means by `id`. */
@@ -354,8 +510,18 @@ class Twice {
   private hadRead(event: PalimtexEvent, other: PalimtexEvent): boolean {
     if (other.streamId === event.streamId) return this.isBefore(other, event);
     const read = this.read.get(event.hash) ?? {};
-    return this.placesOf(other).some(([{ name, entries }, at]) => {
-      const last = read[name] && lastRead(read[name], entries);
+    // Where it stood nobody can look up: anything after it, or as many entries, tell of it.
+    if (isLost(other)) {
+      return this.files.some(({ name, entries, damaged }) => {
+        const mark = read[name];
+        const line = damaged?.find(({ hash, after }) => {
+          return hash === other.hash || entries[after]?.prevHash === other.hash;
+        });
+        return mark !== undefined && line !== undefined && markedCount(mark) > line.after;
+      });
+    }
+    return this.placesOf(other).some(([{ name, entries, damaged }, at]) => {
+      const last = read[name] && lastRead(read[name], entries, damaged);
       if (!last) return false;
       // With more before it than there were, the lines of another git branch are among them.
       return last.isAsItWas ? at <= last.at : this.isBefore(other, entries[last.at]!);

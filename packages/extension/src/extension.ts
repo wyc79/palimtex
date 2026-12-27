@@ -135,7 +135,7 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { inApp, launchAgentForRequest } from './agent-launch.js';
-import { Refresher } from './refresh.js';
+import { Refresher, tellOfDamagedLines } from './refresh.js';
 import {
   type ShownWords,
   ViewTexts,
@@ -1609,6 +1609,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!hasProjectConfig(root)) return;
     setUpRoots.add(root);
     void tellOfSameName(root);
+    tellOfDamagedLines(root);
   };
   /** Projects known to be set up, without asking a slow drive again. */
   const setUpRoots = new Set<string>();
@@ -1668,6 +1669,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const putAside = putAsideJustNow();
       if (putAside) void vscode.window.showWarningMessage(`PalimTeX: ${putAside}`);
       void tellOfSameName(update.projectRoot);
+      tellOfDamagedLines(update.projectRoot);
     },
   });
   const provider = new PalimtexDocumentEditorProvider(

@@ -12,6 +12,7 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { hasDamagedLines } from '../events/damaged-lines.js';
 import { assertNameIsFree } from '../events/naming.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
@@ -940,7 +941,10 @@ export function takeAutomaticCheckpoint(
       checkpoint,
       ...liveCheckpoints(state).filter((item) => item.kind === 'automatic' && !item.mergedFrom),
     ].sort(newestFirst);
-    const going = automatic.slice(Math.max(1, settings.automaticKept));
+    // One can have been kept by the person on a line of the history that cannot be read.
+    const going = hasDamagedLines(readEvents(absRoot).files)
+      ? []
+      : automatic.slice(Math.max(1, settings.automaticKept));
     pruned = going.map((item) => item.checkpointId);
     if (going.length > 0) rememberDays(absRoot);
     return [

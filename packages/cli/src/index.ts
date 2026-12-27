@@ -97,6 +97,8 @@ import {
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
+  damagedLinesJustRead,
+  describeDamagedLines,
   putAsideFromHistory,
   putAsideJustNow,
   settingsNotMadeAgain,
@@ -204,6 +206,7 @@ import {
   checkSubmissionCopy,
   exportSubmission,
   type EventActor,
+  type EventLogRead,
   type RenderPdfResult,
   addCheckpoint,
   buildCheckpointPdfs,
@@ -933,6 +936,19 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
   };
 }
 
+/** What of the paper's history cannot be read, or was put aside, for the person. */
+const historyProblemOf = (root: string, files: EventLogRead['files']): string =>
+  [putAsideFromHistory(root), describeDamagedLines(files)].filter(Boolean).join(' ');
+
+/** The files of the history; none where they cannot be opened just now. */
+function historyFilesOf(root: string): EventLogRead['files'] {
+  try {
+    return readEvents(root).files;
+  } catch {
+    return [];
+  }
+}
+
 export function createProgram(): Command {
   const program = new Command();
   program
@@ -963,9 +979,10 @@ export function createProgram(): Command {
     numbers && numbers.notes.length > 0 ? { ...envelope, numberNotes: numbers.notes } : envelope;
   // Stored times stay UTC; each object with one also gets its local day (`localDates`).
   const printData = (data: unknown): void => {
-    const historyProblem = putAsideJustNow();
+    const damaged = projectRoot && damagedLinesJustRead(path.resolve(projectRoot));
+    const historyProblem = [putAsideJustNow(), damaged].filter(Boolean).join(' ');
     const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
-    const answer = historyProblem && isRecord ? { ...data, historyProblem } : data;
+    const answer = historyProblem && isRecord ? { historyProblem, ...data } : data;
     // Each picture as a file of this computer, wherever a comment or reply is given.
     const root =
       projectRoot ??
@@ -1264,7 +1281,7 @@ export function createProgram(): Command {
           // Keep the recorded root when discovery cannot decide.
         }
 
-        const historyProblem = putAsideFromHistory(root);
+        const historyProblem = historyProblemOf(root, log.files);
         const nameTaken = nameProblemIn(root, log.files);
         const missing = missingParts(log.files);
 
@@ -2676,8 +2693,11 @@ export function createProgram(): Command {
       runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const { keptTexts, ...recovered } = await recoverAccept(root);
+        // What it does not put right is said here too: this is where a person looks for it.
+        const historyProblem = historyProblemOf(root, historyFilesOf(root));
         const transaction = {
           ...recovered,
+          ...(historyProblem ? { historyProblem } : {}),
           ...(keptTexts ? { keptTexts: keptTexts.map(asListed) } : {}),
         };
         try {
