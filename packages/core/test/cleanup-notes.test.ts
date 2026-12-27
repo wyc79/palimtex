@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initProject,
   listDailyTextVersions,
@@ -12,6 +12,7 @@ import {
 import { cleanupMemoryPath, markMemory, openPdfMemoryPath } from '../src/events/memory.js';
 import { captureSourceSnapshotLocked } from '../src/snapshots/index.js';
 import { rootStorageKey } from '../src/util/paths.js';
+import { startClock, stopClock } from './support/clock.js';
 
 /** What another process does in the middle of what this one does: before one of its file calls. */
 const files = vi.hoisted(() => ({
@@ -20,9 +21,10 @@ const files = vi.hoisted(() => ({
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
+  const { timesByClock } = await import('./support/clock.js');
   type Call = (...args: unknown[]) => unknown;
   const watched = Object.fromEntries(
-    Object.entries(actual)
+    Object.entries({ ...actual, ...timesByClock() })
       .filter(([name, fn]) => typeof fn === 'function' && /Sync$/.test(name))
       .map(([op, fn]) => [
         op,
@@ -47,7 +49,9 @@ function paper(): string {
 const write = (dir: string, text: string) =>
   fs.writeFileSync(path.join(dir, MAIN), `\\documentclass{article}\n${text}\n`);
 
+beforeEach(() => startClock());
 afterEach(() => {
+  stopClock();
   files.before = undefined;
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });

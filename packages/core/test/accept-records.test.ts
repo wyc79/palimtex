@@ -1691,7 +1691,15 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
     };
   }
 
+  /** Whoever waits for a lock from here on is told that the time has passed, and does not sleep. */
+  function waitAtOnce(): void {
+    let clock = 0;
+    vi.spyOn(surroundings, 'now').mockImplementation(() => clock);
+    vi.spyOn(surroundings, 'sleep').mockImplementation((ms) => void (clock += ms));
+  }
+
   it('the history locked, in a new paper and in one of 0.1: nothing is changed', () => {
+    waitAtOnce();
     for (const madeBy01 of [undefined, 'per-user'] as const) {
       const { dir, batchId, ids } = newPaper(undefined, madeBy01);
       const before = paperFiles(dir);
@@ -1706,9 +1714,11 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
       fs.rmSync(lock);
       expect(acceptBatch(dir, PERSON, batchId).acceptedRevisionIds).toEqual(ids);
     }
+    vi.restoreAllMocks();
   });
 
   it('again right after an undo, the lock of the killed one still there: not half accepted', () => {
+    waitAtOnce();
     const { dir, ids } = newPaper();
     const before = paperFiles(dir);
     stopAccept(dir, ids, 'sources_applied');
@@ -1721,9 +1731,6 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
     }
     // Left empty, as by one killed while it made it: in the way for a moment only (KF-D141).
     fs.writeFileSync(lock, '');
-    let clock = 0;
-    vi.spyOn(surroundings, 'now').mockImplementation(() => clock);
-    vi.spyOn(surroundings, 'sleep').mockImplementation((ms) => void (clock += ms));
     expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
     vi.restoreAllMocks();
   });

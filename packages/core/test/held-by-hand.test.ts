@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
   changeDisplayName,
@@ -29,6 +29,7 @@ import { writePointer } from '../src/pdf/archive.js';
 import { readHeld, saidSteps, sizeOnDisk } from '../src/snapshots/held.js';
 import { runFileSteps } from '../src/util/file-steps.js';
 import { rootStorageKey } from '../src/util/paths.js';
+import { startClock, stopClock } from './support/clock.js';
 import { asMadeEarlier } from './support/damage.js';
 import {
   asMadeBy01,
@@ -60,7 +61,11 @@ import {
 const AGENT: EventActor = { kind: 'agent', name: 'helper' };
 const said = (dir: string) => runFileSteps(saidSteps(dir));
 
-afterEach(removeTempDirs);
+beforeEach(() => startClock());
+afterEach(() => {
+  stopClock();
+  removeTempDirs();
+});
 
 /** An older PDF with its text, a day of its own and a text replaced the same day: all set aside. */
 function withHeld() {

@@ -1681,7 +1681,8 @@ describe('what the merge does that shows only later', () => {
       'random projects with wrong clocks, used after the merge (seed %i)',
       (seed) => {
         const random = randomNumbers(seed * 131);
-        const [from, minute, day] = [Date.now() - 5 * 86_400_000, 60_000, 86_400_000];
+        const from = new Date(2026, 10, 15, 12).getTime();
+        const [minute, day] = [60_000, 86_400_000];
         vi.useFakeTimers({ toFake: ['Date'] });
         let now = 0;
         const clock = (off = 0) => vi.setSystemTime(from + now + off);
