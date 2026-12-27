@@ -104,6 +104,7 @@ import {
   discoverRootTex,
   createComment,
   createCommentQuoting,
+  checkEarlierQuotes,
   lookForReferences,
   confirmReference,
   readReferencePages,
@@ -182,9 +183,11 @@ import {
   supersedeRevisions,
   startSession,
   timeToRead,
+  toldQuotes,
   transact,
   updatePdfArchiveSettings,
   validateProposalInputs,
+  withToldQuotes,
   verifyChain,
   verifyProject,
   withLocalDates,
@@ -464,11 +467,14 @@ function readProjectText(root: string, relPath: string): string | undefined {
   return fs.existsSync(abs) ? readPaperText(abs) : undefined;
 }
 
-/** A comment as listed: with its location and, when an agent suggested one, its to-do type. */
+/**
+ * A comment as listed: with its location, what is known of its quotes and, when an agent suggested
+ * one, its to-do type.
+ */
 function withLocation(c: Comment) {
   const suggestedTodoType = suggestedTodoTypeOf(c);
   return {
-    ...c,
+    ...withToldQuotes(c),
     ...(suggestedTodoType ? { suggestedTodoType } : {}),
     location: describeAnchorLocation(c.anchor),
   };
@@ -494,10 +500,12 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
     ...(pdf ? { page: pdf.page } : {}),
     ...(quote ? { quote } : pdf?.nearbyText ? { nearbyText: pdf.nearbyText } : {}),
     body: c.body,
+    ...toldQuotes(c.body, c.checkedQuote),
     ...(c.pictures ? { pictures: c.pictures } : {}),
     replies: c.replies.map((reply) => ({
       author: reply.actor.name,
       body: reply.body,
+      ...toldQuotes(reply.body),
       ...(reply.pictures ? { pictures: reply.pictures } : {}),
     })),
     ...(c.linkedRevisionIds.length > 0
@@ -730,8 +738,15 @@ function threadForCli(
     const isNew =
       (original.kind === 'comment' && newComment) ||
       (original.kind === 'reply' && newReplies?.has(original.replyId));
+    const quotes =
+      original.kind === 'comment'
+        ? toldQuotes(original.body, original.checkedQuote)
+        : original.kind === 'reply' || original.kind === 'proposed'
+          ? toldQuotes(original.kind === 'reply' ? original.body : original.explanation)
+          : {};
     const out: Record<string, unknown> = {
       ...entry,
+      ...quotes,
       by: actor.name,
       byKind: actor.kind,
       ...(actor.onBehalfOf ? { onBehalfOf: actor.onBehalfOf, instruction: actor.instruction } : {}),
@@ -1546,7 +1561,14 @@ export function createProgram(): Command {
                       follows: {
                         comments: comment.follows.commentIds.flatMap((earlier) => {
                           const asked = state.comments.get(earlier);
-                          return asked ? [{ id: earlier, body: asked.body }] : [];
+                          return asked
+                            ? [
+                                {
+                                  ...{ id: earlier, body: asked.body },
+                                  ...toldQuotes(asked.body, asked.checkedQuote),
+                                },
+                              ]
+                            : [];
                         }),
                         [followsRejected(state, comment) ? 'rejected' : 'accepted']:
                           comment.follows.revisionIds,
@@ -1638,7 +1660,7 @@ export function createProgram(): Command {
     )
     .option(
       '--cites <key>',
-      "The comment gives a cited paper's own words: its citation key, with --cited-page and --cited-words. PalimTeX checks that the words are on that page, refuses the comment when they are not, and puts them with the page at its end",
+      "The comment gives a cited paper's own words: its citation key, with --cited-page and --cited-words. PalimTeX checks that the words are on that page, refuses the comment when they are not, and puts them with the page at its end, recorded as checked (`checkedQuote`)",
     )
     .option(
       '--cited-page <n>',
@@ -1692,14 +1714,19 @@ export function createProgram(): Command {
             suggestedTodoType: opts.suggestTodo,
             pictures,
           });
-          if (!quote) return createComment(root, actor, input(placeOfComment(opts, readSource())));
+          if (!quote) {
+            const anchor = placeOfComment(opts, readSource());
+            return withToldQuotes(createComment(root, actor, input(anchor)));
+          }
 
           // Refused before a PDF is read when there is no such place, and worked out again after:
           // the file may have been saved meanwhile.
           const asked = readSource();
           placeOfComment(opts, asked);
           const comment = () => input(placeOfComment(opts, asked, readSource()));
-          return createCommentQuoting(root, actor, comment, quote(), timeLimit());
+          return createCommentQuoting(root, actor, comment, quote(), timeLimit()).then(
+            withToldQuotes,
+          );
         };
         // Reading a PDF takes a moment; any other comment is added as ever, at once.
         return quote ? runAsyncAction(async () => prepare()) : runAction(prepare);
@@ -1735,11 +1762,13 @@ export function createProgram(): Command {
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
             throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
           }
-          return replyComment(root, by(root, opts), id, opts.body, {
-            markNeedsClarification: opts.needsClarification,
-            ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
-            pictures: readPictures(opts.picture),
-          });
+          return withToldQuotes(
+            replyComment(root, by(root, opts), id, opts.body, {
+              markNeedsClarification: opts.needsClarification,
+              ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
+              pictures: readPictures(opts.picture),
+            }),
+          );
         }),
     );
 
@@ -1871,10 +1900,10 @@ export function createProgram(): Command {
     )
     .action((opts: { brief: boolean; lookAgain: boolean }) =>
       runAsyncAction(async () => {
-        const list = await lookForReferences(paperRoot(), {
-          again: opts.lookAgain,
-          timeIsUp: timeLimit(),
-        });
+        const [root, timeIsUp] = [paperRoot(), timeLimit()];
+        const list = await lookForReferences(root, { again: opts.lookAgain, timeIsUp });
+        // What cannot be recorded now (another program holds the history) is by a later look.
+        if (list.finished) await checkEarlierQuotes(root, timeIsUp).catch(() => undefined);
         if (opts.brief) return briefReferences(list);
         return list.finished ? list : { ...list, next: STILL_READING };
       }),

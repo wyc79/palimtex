@@ -6,13 +6,19 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type EventActor, withHistoryHeld } from '../events/index.js';
+import { type EventActor, readState, transact, withHistoryHeld } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import type { BibEntry } from '../latex/commands.js';
 import { discoverProjectBibliography } from '../latex/index.js';
 import { hasProjectConfig } from '../project/index.js';
 import { BIB_PDFS_DIR } from '../project/layout.js';
 import { listProjectRoots } from '../project/roots.js';
+import {
+  type CheckedQuote,
+  checkedQuoteIn,
+  quoteLine,
+  typedQuoteIn,
+} from '../revisions/checked-quote.js';
 import { type Comment, type CreateCommentInput, createComment } from '../revisions/index.js';
 import { historyNow } from '../revisions/shown-now.js';
 import { listed } from '../util/format.js';
@@ -609,16 +615,37 @@ export interface CitedQuote {
   words: string;
 }
 
-/**
- * The quote as a comment gives it, once its words were found on that page, or from there on to the
- * next, which names both; refused when they are not there. Line ends, words parted over them,
- * joined letters and the kind of quotation mark or dash may differ, no word may.
- */
-export function checkCitedQuote(
+/** The page some words are on, or the two they run over from this page or the one before it. */
+async function pagesOf(
+  text: ReferenceText,
+  words: string,
+  page: number,
+): Promise<number[] | undefined> {
+  if (findWords(await text.page(page), words)) return [page];
+  const breaks = new PageBreaks(text);
+  for (const first of [page, page - 1]) {
+    if (await breaks.have(words, first)) return [first, first + 1];
+  }
+  return undefined;
+}
+
+/** The quote as a comment gives it, once it was found ({@link foundQuote}). */
+export const checkCitedQuote = async (
   projectRoot: string,
   quote: CitedQuote,
   timeIsUp?: TimeIsUp,
-): Promise<string> {
+): Promise<string> => quoteLine(await foundQuote(projectRoot, quote, timeIsUp));
+
+/**
+ * The quote once its words were found on that page, or from there on to the next, which names both;
+ * refused when they are not there. Line ends, words parted over them, joined letters and the kind
+ * of quotation mark or dash may differ, no word may.
+ */
+function foundQuote(
+  projectRoot: string,
+  quote: CitedQuote,
+  timeIsUp?: TimeIsUp,
+): Promise<CheckedQuote> {
   const { key, page } = quote;
   const words = quote.words.replace(/\s+/g, ' ').trim();
   return withText(projectRoot, key, { timeIsUp, isDecided: true }, async (text) => {
@@ -626,15 +653,9 @@ export function checkCitedQuote(
       throw new ReferencePdfError('QUOTE_NOT_FOUND', `Give the words you quote from ${key}.`);
     }
     assertPage(text, key, page);
-    if (findWords(await text.page(page), words)) {
-      return `${key}, page ${page} of the PDF: “${words}”`;
-    }
+    const found = await pagesOf(text, words, page);
+    if (found) return { reference: key, pages: found, words };
     const breaks = new PageBreaks(text);
-    for (const first of [page, page - 1]) {
-      if (await breaks.have(words, first)) {
-        return `${key}, pages ${first} and ${first + 1} of the PDF: “${words}”`;
-      }
-    }
     const elsewhere: number[] = [];
     for (let other = 1; other <= text.pageCount; other++) {
       if (other !== page && findWords(await text.page(other), words)) elsewhere.push(other);
@@ -670,7 +691,8 @@ const notThere = (why: string) =>
 
 /**
  * A comment that gives a cited paper's own words: they are checked first, and nothing is saved
- * when they are not on that page. The words, the reference and the page end the comment.
+ * when they are not on that page. The words, the reference and the page end the comment, and that
+ * they were checked is recorded with it (`Comment.checkedQuote`), which nothing else can say.
  * `input` is asked for once they were checked, as the comment is written: reading a PDF takes a
  * while, and the person writes on, so a place in the text worked out before may be another by then.
  */
@@ -681,12 +703,54 @@ export async function createCommentQuoting(
   quote: CitedQuote,
   timeIsUp?: TimeIsUp,
 ): Promise<Comment> {
-  const cited = await checkCitedQuote(projectRoot, quote, timeIsUp);
+  const checked = await foundQuote(projectRoot, quote, timeIsUp);
   return withHistoryHeld(projectRoot, actor, () => {
     const comment = input();
-    return createComment(projectRoot, actor, {
-      ...comment,
-      body: `${comment.body.trimEnd()}\n\n${cited}`,
-    });
+    const body = `${comment.body.trimEnd()}\n\n${quoteLine(checked)}`;
+    return createComment(projectRoot, actor, { ...comment, body }, checked);
   });
+}
+
+/** Comments that end in a quote and have no record that it was checked. */
+export const commentsWithTypedQuote = (
+  comments: Iterable<Pick<Comment, 'commentId' | 'body' | 'checkedQuote'> & { status: string }>,
+): Array<{ commentId: string; quote: CheckedQuote }> =>
+  [...comments].flatMap(({ commentId, status, body, checkedQuote }) => {
+    const quote = status === 'deleted' || checkedQuote ? undefined : typedQuoteIn(body);
+    return quote ? [{ commentId, quote }] : [];
+  });
+
+/**
+ * A comment saved before its check was recorded looks like one whose quote was typed, and only the
+ * PDF tells them apart (KF D186): the words are looked for again, and it is recorded where they are
+ * found. Any other stays the text it is, as does one whose PDF is not to be read here.
+ */
+export async function checkEarlierQuotes(
+  projectRoot: string,
+  timeIsUp: TimeIsUp = () => false,
+): Promise<void> {
+  const root = path.resolve(projectRoot);
+  if (!hasProjectConfig(root)) return;
+  const found = new Map<string, CheckedQuote>();
+  for (const { commentId, quote } of commentsWithTypedQuote(readState(root).comments.values())) {
+    if (timeIsUp()) break;
+    const { reference, pages, words } = quote;
+    const has = async (text: ReferenceText) =>
+      pages[0]! >= 1 && pages[0]! <= text.pageCount ? pagesOf(text, words, pages[0]!) : undefined;
+    try {
+      const there = await withText(root, reference, { timeIsUp, isDecided: true }, has);
+      if (there?.join() === pages.join()) found.set(commentId, quote);
+    } catch (error) {
+      if (!(error instanceof ReferencePdfError)) throw error;
+    }
+  }
+  if (found.size === 0) return;
+  transact(root, { kind: 'system', name: 'palimtex' }, ({ comments }) =>
+    [...found].flatMap(([commentId, quote]) => {
+      const { body = '', checkedQuote } = comments.get(commentId) ?? {};
+      return !checkedQuote && checkedQuoteIn(quote, body)
+        ? [{ type: 'comment.quote_checked' as const, payload: { commentId, checkedQuote: quote } }]
+        : [];
+    }),
+  );
 }

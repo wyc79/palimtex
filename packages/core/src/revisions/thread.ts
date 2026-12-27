@@ -8,6 +8,7 @@ import {
   unplacedEntry,
 } from '../events/index.js';
 import { inReadingOrder } from '../events/order.js';
+import type { CheckedQuote } from './checked-quote.js';
 import { type CommentPicture, picturesIn } from './picture-rules.js';
 import { replyIn } from './status.js';
 import type {
@@ -45,6 +46,8 @@ export type ThreadEntry =
   | (ThreadEntryBase & {
       kind: 'comment';
       body: string;
+      /** `Comment.checkedQuote`: of `body`, what was checked. */
+      checkedQuote?: CheckedQuote;
       quote?: string;
       pictures?: CommentPicture[];
     })
@@ -140,11 +143,13 @@ export function buildCommentThreads(
       const comment = p.comment as Comment | undefined;
       if (!comment) continue;
       const quote = comment.anchor ? anchorSpan(comment.anchor).quote : undefined;
+      const checkedQuote = state.comments.get(comment.commentId)?.checkedQuote;
       push(comment.commentId, {
         ...base,
         entryId: eventKey,
         kind: 'comment',
         body: comment.body,
+        ...(checkedQuote ? { checkedQuote } : {}),
         ...(quote ? { quote } : {}),
         ...picturesOf(comment),
       });

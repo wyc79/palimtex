@@ -88,6 +88,7 @@ import { sha256 } from '../util/hash.js';
 import { type PaperText, decodePaperText, readPaperText } from '../util/paper-text.js';
 import { filesNotSaved } from '../util/unsaved-buffers.js';
 import { assertLettersKept } from './letters.js';
+import { type CheckedQuote, checkedQuoteIn } from './checked-quote.js';
 import { wordsWithPictures } from './picture-rules.js';
 import { type NewPicture, checkPictures, storePictures } from './pictures.js';
 import type {
@@ -396,7 +397,16 @@ function refuseAgentTodo(actor: EventActor, code: string, action: string): void 
   }
 }
 
-export function createComment(root: string, actor: EventActor, input: CreateCommentInput): Comment {
+/**
+ * `checked`: the quote at the end of `body`, from `createCommentQuoting` alone, which has found it
+ * in the cited paper's PDF. Whatever else is given is what somebody typed.
+ */
+export function createComment(
+  root: string,
+  actor: EventActor,
+  input: CreateCommentInput,
+  checked?: CheckedQuote,
+): Comment {
   const annotationKind: CommentAnnotationKind = input.annotationKind ?? 'comment';
   const isTodo = annotationKind === 'todo';
   if (isTodo) refuseAgentTodo(actor, 'AGENT_CANNOT_CREATE_TODO', 'create');
@@ -493,6 +503,11 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
           : createUnsavedAnchor(anchorId, relPath, { shown, saved }, from, to, how);
     }
 
+    // Written anew in the place of another, it can still have the words that were checked there.
+    const checkedQuote = [checked, ...supersedes.map((id) => state.comments.get(id)!.checkedQuote)]
+      .map((quote) => checkedQuoteIn(quote, body))
+      .find((quote) => quote !== undefined);
+
     createdComment = {
       commentId,
       roundId,
@@ -501,6 +516,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       ...(suggestedTodoType ? { suggestedTodoType } : {}),
       anchor,
       body: annotationKind === 'highlight' ? (body ?? '') : body,
+      ...(checkedQuote ? { checkedQuote } : {}),
       author: actor,
       status: 'open',
       replies: [],

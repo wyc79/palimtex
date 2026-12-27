@@ -9,6 +9,12 @@ import {
 } from '../events/index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
+  type CheckedQuote,
+  toldQuotes,
+  typedWords,
+  withToldQuotes,
+} from '../revisions/checked-quote.js';
+import {
   type BatchConflict,
   type Comment,
   type Revision,
@@ -99,6 +105,9 @@ export interface HistorySearchHit {
   relPath?: string;
   score: number;
   snippet: string;
+  /** Of a comment, what it quotes: `snippet` has the words that were typed. */
+  checkedQuote?: CheckedQuote;
+  quotesNotChecked?: string[];
   /** A settled revision's decision as people read it (`accepted by claude on behalf of alice: "…"`). */
   decided?: string;
 }
@@ -194,7 +203,8 @@ export function searchHistory(
         sectionId,
         relPath,
         score,
-        snippet: truncateSnippet(comment.body),
+        snippet: truncateSnippet(typedWords(comment.body, comment.checkedQuote)),
+        ...toldQuotes(comment.body, comment.checkedQuote),
       });
     }
   }
@@ -830,10 +840,10 @@ export function buildContextBundle(
       kind: 'comment',
       dataPolicy: UNTRUSTED_DATA_POLICY,
       wrappedPassage: wrapUntrustedData(rawPassage),
-      comment: withoutAnchor as Omit<Comment, 'anchor'>,
+      comment: withToldQuotes(withoutAnchor as Omit<Comment, 'anchor'>),
       wrappedCommentBody: wrapUntrustedData(comment.body),
       rebasedAnchor,
-      sameSectionHistoricalComments,
+      sameSectionHistoricalComments: sameSectionHistoricalComments.map(withToldQuotes),
       rejectedRevisions,
       relatedHistoryHits,
       conflicts: [...commentConflicts, ...revConflicts],
@@ -862,7 +872,7 @@ export function buildContextBundle(
       exists: liveText !== null,
       blocks,
       wrappedContent: wrapUntrustedData(liveText ?? ''),
-      comments,
+      comments: comments.map(withToldQuotes),
       rejectedRevisions,
     };
   }
@@ -908,10 +918,13 @@ export function buildContextBundle(
     kind: 'round',
     dataPolicy: UNTRUSTED_DATA_POLICY,
     round,
-    comments: roundComments.map((c) => ({ ...c, wrappedBody: wrapUntrustedData(c.body) })),
+    comments: roundComments.map((c) => ({
+      ...withToldQuotes(c),
+      wrappedBody: wrapUntrustedData(c.body),
+    })),
     pendingBatches,
     pendingRevisions,
-    historicalComments,
+    historicalComments: historicalComments.map(withToldQuotes),
     rejectedRevisions,
     conflicts,
   };

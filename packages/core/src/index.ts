@@ -650,6 +650,15 @@ export type {
 } from './revisions/types.js';
 export { describeMayBeOn, describeUnplaced } from './revisions/unplaced.js';
 export {
+  checkedAgainst,
+  partsSaid,
+  toldQuotes,
+  typedWords,
+  withToldQuotes,
+  type CheckedQuote,
+  type ToldQuotes,
+} from './revisions/checked-quote.js';
+export {
   MAX_PICTURES,
   MAX_PICTURE_BYTES,
   MAX_PICTURE_PIXELS,
@@ -1092,6 +1101,8 @@ export {
   ReferencePdfError,
   bibPdfsFolders,
   checkCitedQuote,
+  checkEarlierQuotes,
+  commentsWithTypedQuote,
   confirmReference,
   createCommentQuoting,
   lookForReferences,

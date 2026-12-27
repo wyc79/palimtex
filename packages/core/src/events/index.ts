@@ -15,6 +15,7 @@ import type {
   SessionRecord,
   UnplacedEntry,
 } from '../revisions/types.js';
+import { type CheckedQuote, checkedQuoteIn } from '../revisions/checked-quote.js';
 import { type CommentPicture, picturesIn } from '../revisions/picture-rules.js';
 import {
   isActiveRevision,
@@ -77,6 +78,7 @@ export type EventType =
   | 'comment.edited'
   | 'comment.reply_edited'
   | 'comment.todo_set'
+  | 'comment.quote_checked'
   | 'comment.reanchored'
   | 'comment.pdf_document_inferred'
   | 'comment.deleted'
@@ -1077,6 +1079,11 @@ const REDUCERS: Record<string, Reducer> = {
     }
     comment.updatedAt = event.at;
   },
+  // The words a comment of an earlier version quotes were looked for again, and found.
+  'comment.quote_checked': (state, event) => {
+    const comment = state.comments.get(String(event.payload.commentId));
+    if (comment) comment.checkedQuote = event.payload.checkedQuote as CheckedQuote;
+  },
   'comment.reanchored': (state, event) => {
     const commentId = event.payload.commentId;
     const rawAnchor = event.payload.anchor as Anchor | undefined;
@@ -1437,6 +1444,13 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
       state,
       [...takenBack].filter((id) => !decided.has(id)),
     );
+  // By each comment's words as they are in the end, in whatever order they were changed.
+  for (const comment of state.comments.values()) {
+    if (!('checkedQuote' in comment)) continue;
+    const quote = checkedQuoteIn(comment.checkedQuote, comment.body);
+    if (quote) comment.checkedQuote = quote;
+    else delete comment.checkedQuote;
+  }
   state.computers = computersOf(events);
   return state;
 }
