@@ -9,6 +9,7 @@ import {
   type HistoryProblem,
   describeArrived,
   historyProblemIn,
+  saysAgentsMayDecide,
   toPosix,
   whatArrived,
 } from '@palimtex/core';
@@ -70,8 +71,8 @@ export class Refresher {
   private callOff: (() => void) | undefined;
   /** What of each history was last said not to be right. */
   private readonly told = new Map<string, HistoryProblem | undefined>();
-  /** Files this window saved itself since the last look: no news. */
-  private readonly savedHere = new Set<string>();
+  /** What this window saved itself since the last look, by file: no news while the file has it. */
+  private readonly savedHere = new Map<string, string | undefined>();
 
   constructor(private readonly options: RefresherOptions) {}
 
@@ -156,7 +157,10 @@ export class Refresher {
       if (problem && (isAsked || this.told.get(root) !== problem)) found.problem = problem;
       this.told.set(root, problem);
       if (taken) {
-        const arrived = whatArrived(taken.newEvents, taken.state, me(root));
+        const { newEvents, state, log } = taken;
+        const arrived = whatArrived(newEvents, state, me(root), () =>
+          saysAgentsMayDecide(root, log),
+        );
         found.entries = found.entries ? added(found.entries, arrived) : arrived;
       }
     }
@@ -193,12 +197,18 @@ export class Refresher {
           .filter((name) => name !== '' && !name.startsWith('..') && !path.isAbsolute(name));
         return relPath === undefined ? [] : [toPosix(relPath)];
       };
-      const own = new Set([...savedBefore, ...this.savedHere].flatMap(inProject));
+      // Somebody else can have written to it right after it was saved here.
+      const isOwn = (relPath: string, now: string | undefined) =>
+        [...savedBefore, ...this.savedHere].some(
+          ([file, text]) => inProject(file)[0] === relPath && isSameText(text ?? now, now ?? text),
+        );
       const taken = new Set(reloaded.flatMap(inProject));
       const relPaths = [...taken];
       for (const relPath of files.flatMap(inProject)) {
-        if (own.has(relPath) || taken.has(relPath)) continue;
-        const inEditor = await this.inEditor(root, relPath, inProject);
+        if (taken.has(relPath)) continue;
+        const text = await textNow(root, relPath);
+        if (isOwn(relPath, text)) continue;
+        const inEditor = this.inEditor(relPath, text, inProject);
         // On the screen already, it is no news; the lists beside it still go by the older text.
         if (inEditor !== 'as it is now') names.add(path.posix.basename(relPath));
         if (inEditor !== 'as it was') relPaths.push(relPath);
@@ -211,32 +221,29 @@ export class Refresher {
   }
 
   /**
-   * Whether an editor with nothing unsaved shows a changed file as it is now, or still as it was
-   * (VS Code reloads its files itself, when it notices): the views go by the editor's text, so what
-   * is in such a file is placed in it once that is the new one. Undefined when none shows it so.
+   * Whether an editor shows a changed file as it is now (also one whose save, perhaps by itself, is
+   * not over yet), or with nothing unsaved still as it was (VS Code reloads its files itself, when
+   * it notices): the views go by the editor's text, so what is in such a file is placed in it once
+   * that is the new one. Undefined when none shows it so.
    */
-  private async inEditor(
-    root: string,
+  private inEditor(
     relPath: string,
+    text: string | undefined,
     inProject: (file: string) => string[],
-  ): Promise<'as it is now' | 'as it was' | undefined> {
+  ): 'as it is now' | 'as it was' | undefined {
     const document = vscode.workspace.textDocuments.find(
-      ({ uri, isDirty }) =>
-        uri.scheme === 'file' && !isDirty && inProject(uri.fsPath)[0] === relPath,
+      ({ uri }) => uri.scheme === 'file' && inProject(uri.fsPath)[0] === relPath,
     );
     if (!document) return undefined;
-    const file = path.join(root, ...relPath.split('/'));
-    const text = await projectFiles(root)
-      .runText((readText) => readText(file))
-      .catch(() => undefined);
-    const lines = (of: string) => of.replace(/\r\n?/g, '\n');
-    const isNow = text !== undefined && lines(text) === lines(document.getText());
-    return isNow ? 'as it is now' : 'as it was';
+    if (isSameText(text, document.getText())) return 'as it is now';
+    return document.isDirty ? undefined : 'as it was';
   }
 
-  /** This window saved a file. */
-  saved(file: string): void {
-    this.savedHere.add(file);
+  /** This window saved a file, perhaps by itself. */
+  saved(document: Pick<vscode.TextDocument, 'uri' | 'isDirty' | 'getText'>): void {
+    // Typed in since the save began, it is not the text that was saved.
+    const text = document.isDirty ? undefined : document.getText();
+    this.savedHere.set(document.uri.fsPath, text);
   }
 
   private say(says: RefreshSays): void {
@@ -254,9 +261,22 @@ export class Refresher {
   }
 }
 
+/** What a file of the paper has now; undefined where that cannot be read. */
+const textNow = (root: string, relPath: string): Promise<string | undefined> =>
+  projectFiles(root)
+    .runText((readText) => readText(path.join(root, ...relPath.split('/'))))
+    .catch(() => undefined);
+
+/** Editors have one line end for all of a text. */
+function isSameText(a: string | undefined, b: string | undefined): boolean {
+  const lines = (text?: string) => text?.replace(/\r\n?/g, '\n');
+  return a === b || lines(a) === lines(b);
+}
+
 /** What came in two papers of one window. */
 function added(a: ArrivedEntries, b: ArrivedEntries): ArrivedEntries {
-  const both = { ...a, from: union(a.from, b.from), doneBy: union(a.doneBy, b.doneBy) };
+  const both = { ...b, ...a, from: union(a.from, b.from), doneBy: union(a.doneBy, b.doneBy) };
+  if (b.agents?.mayDecide === false) both.agents = b.agents;
   for (const [kind, count] of Object.entries(b)) {
     if (typeof count === 'number') (both as unknown as Record<string, number>)[kind]! += count;
   }

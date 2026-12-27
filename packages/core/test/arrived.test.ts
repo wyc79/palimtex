@@ -19,7 +19,9 @@ import {
   rejectRevision,
   replyComment,
   resolveComment,
+  saysAgentsMayDecide,
   stateAsFilesAre,
+  updateReviewSettings,
   whatArrived,
 } from '@palimtex/core';
 import { atComputer, filesOfComputers, person } from './support/history.js';
@@ -63,10 +65,11 @@ function paper() {
   let seen = new Set(readEvents(root).events.map(({ hash }) => hash));
   /** What came since the last time, as Ann's window says it. */
   const arrived = () => {
-    const { events } = readEvents(root);
-    const added = events.filter(({ hash }) => !seen.has(hash));
-    seen = new Set(events.map(({ hash }) => hash));
-    return whatArrived(added, readCurrentState(root), 'Ann');
+    const log = readEvents(root);
+    const added = log.events.filter(({ hash }) => !seen.has(hash));
+    seen = new Set(log.events.map(({ hash }) => hash));
+    const mayDecide = () => saysAgentsMayDecide(root, log);
+    return whatArrived(added, readCurrentState(root), 'Ann', mayDecide);
   };
   return {
     root,
@@ -113,6 +116,32 @@ describe('what a refresh found', () => {
       short: '1 suggestion accepted, 1 suggestion rejected',
       full: '1 suggestion accepted, 1 suggestion rejected and 1 comment resolved by Ben. main.tex changed.',
     });
+  });
+
+  it('tells whether agents may decide now, and who chose that, only as it holds', () => {
+    const { root, comment, arrived, atBens } = paper();
+    const choose = (by: EventActor, rule: 'allowed' | 'off') =>
+      updateReviewSettings(root, { delegatedDecisions: rule }, { by });
+    const says = () => describeArrived({ entries: arrived() });
+    choose(ann, 'allowed');
+    expect(says().short).toBe(NOTHING_NEW);
+    atBens(() => [choose(ben, 'off'), comment(ben, 'One.')]);
+    expect(says()).toEqual({
+      short: 'Agents may not decide now, 1 new comment',
+      full: 'Agents may not decide now (Ben chose that). 1 new comment from Ben.',
+    });
+    atBens(() => choose(ben, 'allowed'));
+    expect(says()).toEqual({
+      short: 'Agents may decide now',
+      full: 'Agents may decide now (Ben chose that).',
+    });
+    // Allowed, and the settings that say so are still on their way: agents may not yet.
+    choose(ann, 'off');
+    const settings = path.join(root, 'palimtex', 'config.json');
+    const off = fs.readFileSync(settings);
+    atBens(() => choose(ben, 'allowed'));
+    fs.writeFileSync(settings, off);
+    expect(says()).toEqual({ short: '1 change', full: '1 change by Ben.' });
   });
 
   it('says nothing of what was taken back before it was seen', () => {

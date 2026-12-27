@@ -21,6 +21,7 @@ import {
   replyComment,
   setDisplayName,
   stateAsFilesAre,
+  updateReviewSettings,
 } from '@palimtex/core';
 import { hearAgain, systemTells } from './support/silent-drive.js';
 import { atComputer, filesOfComputers } from '../../core/test/support/history.js';
@@ -441,6 +442,57 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
       { isLooking: false, short: 'Nothing new', full: 'Nothing new.' },
     ]);
     expect([...postedTo(sidebar, from), ...postedTo(view, from)]).toEqual([]);
+  });
+
+  it('v31: with saving by itself: what is saved here is no news, and nobody’s text is written over', async () => {
+    const tides = path.join(folder, 'sections', 'tides.tex');
+    const doc = await services.documents.open(Uri.file(tides));
+    services.documents.retain(doc);
+    const type = async (words: string) => {
+      const edit = new WorkspaceEdit();
+      edit.insert(doc.uri, new Position(0, 0), words);
+      await services.documents.applyEdit(edit);
+    };
+    const byItself = () => services.documents.save(doc, { unasked: true });
+    await type('Now and then. ');
+    expect(await byItself()).toBe(true);
+    expect(await refresh()).toMatchObject({ short: 'Nothing new' });
+    // The file has it, and the save is not over: a click on Refresh is one that saves, too.
+    await type('Twice. ');
+    fs.writeFileSync(tides, doc.getText());
+    doc.saving += 1;
+    const meanwhile = await refresh();
+    doc.saving -= 1;
+    expect(meanwhile).toMatchObject({ short: 'Nothing new' });
+    expect(await byItself()).toBe(true);
+
+    // Ben's text comes under words that are not saved, and only the look notices.
+    await type('Typed here. ');
+    const [mine, his] = [doc.getText(), 'Ben’s tides.\n'];
+    fs.writeFileSync(tides, his);
+    expect(await refresh()).toMatchObject({ short: 'tides.tex changed' });
+    expect(await byItself()).toBe(false);
+    expect([doc.getText(), doc.isDirty]).toEqual([mine, true]);
+    expect(fs.readFileSync(tides, 'utf8')).toBe(his);
+    await services.documents.revert(doc);
+    expect(doc.getText()).toBe(his);
+    services.documents.release(doc);
+  });
+
+  it('v32: Ben chose whether agents may decide: said with his name, and nothing written for it', async () => {
+    const choose = (delegatedDecisions: 'allowed' | 'off') =>
+      asBen(() => updateReviewSettings(folder, { delegatedDecisions }, { by: ben }));
+    choose('off');
+    const before = everyFile();
+    expect(await refresh()).toMatchObject({
+      ...{
+        short: 'Agents may not decide now',
+        full: 'Agents may not decide now (Ben chose that).',
+      },
+    });
+    expect(everyFile()).toEqual(before);
+    choose('allowed');
+    expect(await refresh()).toMatchObject({ short: 'Agents may decide now' });
   });
 
   it('v11: a comment cut short on its way, then whole; an older copy that came back', async () => {

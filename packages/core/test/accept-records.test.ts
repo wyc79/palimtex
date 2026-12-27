@@ -3,7 +3,7 @@
  * damaged, an older copy or another paper's: the record an accept keeps while it works
  * (`palimtex recover` undoes one that stopped half way), and the paper's rule on agents' decisions.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import nodeFs, * as fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
@@ -49,7 +49,13 @@ import {
 } from '@palimtex/core';
 import { stampOf } from '../src/transactions/index.js';
 import { writeAsAccept } from './support/accepts.js';
-import { type HistoryMode, asMadeBy01, historyNow, ownFile } from './support/history.js';
+import {
+  type HistoryMode,
+  asMadeBy01,
+  historyNow,
+  ownFile,
+  withHeldReading,
+} from './support/history.js';
 import { surroundings } from '../src/util/lock-file.js';
 
 const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
@@ -1168,6 +1174,87 @@ describe('KF-D147 a record nobody can tell is the latest one', () => {
       }
     } finally {
       process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+});
+
+describe('KF-D130 a window that still shows the paper as it read it before', () => {
+  /** What another program on this computer does meanwhile, with the same PalimTeX. */
+  const elsewhere = (dir: string, does: string) => () => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        ...['--input-type=module', '-e'],
+        `import * as core from ${JSON.stringify(CORE_DIST)}; const dir = process.argv[1]; ${does}`,
+        dir,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect([run.status, run.stderr]).toEqual([0, '']);
+  };
+  const person = JSON.stringify(PERSON);
+
+  it('v28: accepted elsewhere: not decided once more; of its batch the rest is accepted', async () => {
+    const { dir, batchId, ids } = newPaper();
+    const [first, ...rest] = ids as [string, string, string];
+    const accept = elsewhere(dir, `core.acceptRevisions(dir, ${person}, ['${first}']);`);
+    const decisions = {
+      accept: () => acceptRevisions(dir, PERSON, [first]),
+      'accept and instruct': () => acceptAndSettle(dir, PERSON, [first], { instruct: 'Shorter.' }),
+      reject: () => rejectRevision(dir, PERSON, first),
+      'reject and instruct': () =>
+        rejectAndInstruct(dir, PERSON, [first], { instruct: 'Shorter.' }),
+      close: () => closeAppliedRevision(dir, PERSON, first),
+      'accept its batch': () => acceptBatch(dir, PERSON, batchId),
+    };
+    const answers: Record<string, unknown> = {};
+    await withHeldReading(dir, accept, async () => {
+      const accepted = paperFiles(dir);
+      for (const [what, decide] of Object.entries(decisions)) {
+        try {
+          answers[what] = await decide();
+        } catch (error) {
+          answers[what] = (error as TransactionError).code;
+          expect([what, paperFiles(dir)]).toEqual([what, accepted]);
+        }
+      }
+    });
+    expect(answers).toMatchObject({
+      accept: 'INVALID_REVISION_STATE',
+      'accept and instruct': 'INVALID_REVISION_STATE',
+      reject: 'INVALID_REVISION_STATE',
+      'reject and instruct': 'INVALID_REVISION_STATE',
+      close: 'REVISION_NOT_ALREADY_APPLIED',
+      'accept its batch': { acceptedRevisionIds: rest },
+    });
+    expect(ids.map((id) => statusOf(dir, id))).toEqual(['accepted', 'accepted', 'accepted']);
+  });
+
+  it('v29: `recover` goes by an accept recorded since, also when the history from before is back', async () => {
+    for (const isBack of [false, true]) {
+      const { dir, ids } = newPaper();
+      stopAccept(dir, ids, 'sources_applied');
+      const stopped = paperFiles(dir);
+      const back = historyNow(dir);
+      const { txId } = readRecord(dir);
+      const record = elsewhere(
+        dir,
+        `core.transact(dir, ${person}, () => ${JSON.stringify(ids)}.map((revisionId) => ({
+           type: 'revision.accepted', payload: { revisionId, txId: '${txId}' },
+         })));`,
+      );
+      const change = () => {
+        record();
+        // A sync puts the history back that this window had read.
+        if (isBack) back();
+      };
+      const { action, reason } = await withHeldReading(dir, change, () =>
+        recoverIncompleteTransaction(dir),
+      );
+      expect([action, reason]).toEqual(
+        isBack ? ['set_aside', 'may-be-older'] : ['finalized_cleanup', undefined],
+      );
+      expect(paperFiles(dir)).toEqual(stopped);
     }
   });
 });

@@ -503,12 +503,16 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
   return logOf(files, isForAll ? undefined : root);
 }
 
-/** What `readEvents` gives, of files that were read already (`reader.ts`), in its order. */
-export function logOf(files: HistoryFile[], root?: string): EventLogRead {
+/**
+ * What `readEvents` gives, of files that were read already (`reader.ts`), in its order; with `root`,
+ * as on this computer, which knows of the last choice on agents' decisions from then on.
+ * `isLook`: nothing is written into the paper's folder for that.
+ */
+export function logOf(files: HistoryFile[], root?: string, { isLook = false } = {}): EventLogRead {
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
   const log = { ...asRead(files, root), truncatedTail, files };
-  if (root !== undefined) rememberChoice(root, log);
+  if (root !== undefined) rememberChoice(root, log, { isLook });
   return log;
 }
 

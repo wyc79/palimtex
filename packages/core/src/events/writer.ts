@@ -125,7 +125,10 @@ const isLeftFile = (value: unknown): value is LeftFile =>
   typeof value.entries === 'number' &&
   typeof value.hash === 'string';
 
-/** Every copy of the note that can be read. */
+/**
+ * Every copy of the note that can be read; for what only shows something, read once with the other
+ * small files of a list. Nothing is written or decided by it: that takes `notesNow`.
+ */
 const readNotes = (root: string): WriterNote[] =>
   once(`writer ${path.resolve(root)} ${machineDataDir()}`, () => notesNow(root));
 
@@ -168,12 +171,14 @@ function filesLeft(notes: readonly WriterNote[]): LeftFile[][] {
   return [...byCode.values()];
 }
 
+const codesIn = (notes: readonly WriterNote[]): string[] =>
+  filesLeft(notes).map(([file]) => file!.code);
+
 /** The codes of the files this computer has written here. */
-export const ownCodes = (root: string): string[] =>
-  filesLeft(readNotes(root)).map(([file]) => file!.code);
+export const ownCodes = (root: string): string[] => codesIn(readNotes(root));
 
 /** The names of this computer's files here, before the history is read: to be made whole first. */
-export const ownHistoryFiles = (root: string): string[] => ownCodes(root).map(fileOfCode);
+export const ownHistoryFiles = (root: string): string[] => codesIn(notesNow(root)).map(fileOfCode);
 
 /** Whether a file holds what was left there. */
 const isAsLeft = (left: readonly LeftFile[], entries: readonly PalimtexEvent[]): boolean =>
@@ -196,7 +201,7 @@ export function historyWriter(
   now = Date.now(),
 ): HistoryWriter {
   // Without any entry it is a new paper, whatever was in this folder before.
-  const notes = events.length > 0 ? readNotes(root) : [];
+  const notes = events.length > 0 ? notesNow(root) : [];
   const entriesOf = (code: string) =>
     files.find(({ name }) => name === fileOfCode(code))?.entries ?? [];
 
@@ -318,7 +323,7 @@ export function noteNameOnlyHere(root: string, name: string | undefined): void {
 
 /** What every readable copy knows goes into both. */
 function changeNote(root: string, change: (note: WriterNote) => void): void {
-  const notes = readNotes(root).filter(isOfFolder(root));
+  const notes = notesNow(root).filter(isOfFolder(root));
   const note: WriterNote = {
     ...{ schemaVersion: SCHEMA, folder: folderMark(root), files: [], numbers: {} },
   };
@@ -342,7 +347,7 @@ function changeNote(root: string, change: (note: WriterNote) => void): void {
  * back, or they are another git branch's.
  */
 export function ownFilesNotAsLeft(root: string, files: readonly HistoryFile[]): string[] {
-  return filesLeft(readNotes(root).filter(isOfFolder(root))).flatMap((left) => {
+  return filesLeft(notesNow(root).filter(isOfFolder(root))).flatMap((left) => {
     const name = fileOfCode(left[0]!.code);
     const entries = files.find((file) => file.name === name)?.entries ?? [];
     return isAsLeft(left, entries) ? [] : [name];

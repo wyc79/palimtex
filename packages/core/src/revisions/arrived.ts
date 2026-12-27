@@ -2,6 +2,7 @@
  * What a look at a paper's files found that was not here before, and how that is said: on the
  * Refresh button in a few words, beside it and to a screen reader in whole sentences.
  */
+import { AGENT_DECISIONS_SET } from '../events/decision-choices.js';
 import type { EventLogRead, PalimtexEvent, ProjectedState } from '../events/index.js';
 import { isPersonHere } from '../events/names.js';
 import { isAsWritten } from '../events/reader.js';
@@ -25,23 +26,35 @@ export interface ArrivedEntries {
   /** Whose the new things are, by the names on screen, and who decided or changed something. */
   from: string[];
   doneBy: string[];
+  /** Somebody chose whether agents may decide in this paper, and that is how it is now. */
+  agents?: { mayDecide: boolean; by: string };
 }
 
-type Kind = Exclude<keyof ArrivedEntries, 'from' | 'doneBy'>;
+type Kind = Exclude<keyof ArrivedEntries, 'from' | 'doneBy' | 'agents'>;
 const NEW: ReadonlySet<Kind> = new Set(['comments', 'todos', 'replies', 'suggestions', 'pdfs']);
 
 /**
  * What new entries bring, by kind and by whom. Not what the person at this computer did, nor what
  * PalimTeX noted by itself, nor what the same entries took back again. `me`: what they write as.
+ * `agentsMayDecide`: whether they may now, asked for only when somebody chose that
+ * (`saysAgentsMayDecide`): of two choices the stricter one holds, whichever came last.
  */
 export function whatArrived(
   entries: readonly PalimtexEvent[],
   state: ProjectedState,
   me: string,
+  agentsMayDecide: () => boolean = () => false,
 ): ArrivedEntries {
   const found = new Map<Kind, Set<string>>();
   const [from, doneBy] = [new Set<string>(), new Set<string>()];
   const names = new ShownNames(state);
+  const isOthers = ({ actor }: PalimtexEvent) =>
+    actor.kind !== 'system' && !isPersonHere(state, actor, me);
+  const choices = entries.filter((entry) => entry.type === AGENT_DECISIONS_SET && isOthers(entry));
+  const mayDecide = choices.length > 0 && agentsMayDecide();
+  const chosen = choices
+    .filter(({ payload }) => payload.delegatedDecisions === (mayDecide ? 'allowed' : 'off'))
+    .at(-1);
   for (const { type, actor, payload, hash } of entries) {
     if (actor.kind === 'system' && type !== 'pdf.build_published') continue;
     if (type.startsWith('writer.') || type.startsWith('batch.') || type === 'pdf.build_reserved')
@@ -50,7 +63,9 @@ export function whatArrived(
     const kind = kindOf(type, payload, state);
     if (!kind) continue;
     found.set(kind.is, (found.get(kind.is) ?? new Set()).add(kind.id ?? hash));
-    if (actor.kind !== 'system') (NEW.has(kind.is) ? from : doneBy).add(names.who(actor));
+    // That one is told with who chose it.
+    if (actor.kind !== 'system' && hash !== chosen?.hash)
+      (NEW.has(kind.is) ? from : doneBy).add(names.who(actor));
   }
   const count = (kind: Kind) => found.get(kind)?.size ?? 0;
   return {
@@ -58,6 +73,7 @@ export function whatArrived(
     ...{ suggestions: count('suggestions'), accepted: count('accepted') },
     ...{ rejected: count('rejected'), resolved: count('resolved'), pdfs: count('pdfs') },
     ...{ others: count('others'), from: [...from], doneBy: [...doneBy] },
+    ...(chosen ? { agents: { mayDecide, by: names.who(chosen.actor) } } : {}),
   };
 }
 
@@ -188,14 +204,19 @@ export function describeArrived({ entries, texts = [], pictures = 0, problem }: 
     ...count('rejected', 'suggestion rejected', 'suggestions rejected'),
     ...count('resolved', 'comment resolved', 'comments resolved'),
   ];
-  if (added.length + done.length === 0) done.push(...count('others', 'change', 'changes'));
+  const agents = entries?.agents;
+  const chosen = agents
+    ? [agents.mayDecide ? 'Agents may decide now' : 'Agents may not decide now']
+    : [];
+  if (added.length + done.length + chosen.length === 0)
+    done.push(...count('others', 'change', 'changes'));
   const files = [
     ...(texts.length > 1
       ? [`${texts.length} files changed`]
       : texts.map((name) => `${name} changed`)),
     ...(pictures > 0 ? [`${plural(pictures, 'picture')} arrived`] : []),
   ];
-  const all = [...added, ...done, ...files];
+  const all = [...chosen, ...added, ...done, ...files];
   const why = problem && PROBLEMS[problem];
   if (all.length === 0) return why ?? { short: NOTHING_NEW, full: `${NOTHING_NEW}.` };
   const sentence = (parts: readonly string[], who = '') =>
@@ -203,6 +224,7 @@ export function describeArrived({ entries, texts = [], pictures = 0, problem }: 
   const whose = (word: string, names: readonly string[] = []) =>
     names.length > 0 ? ` ${word} ${listed(names)}` : '';
   const sentences = [
+    ...sentence(chosen, agents && ` (${agents.by} chose that)`),
     ...sentence(added, whose('from', entries?.from)),
     ...sentence(done, whose('by', entries?.doneBy)),
     ...sentence(files),

@@ -3,7 +3,8 @@
  * every file whole; for one that asks again and again, over a slow drive too, this asks for the
  * files' sizes and dates first and reads only what is new: the end of a file that grew, the whole
  * of one that shrank or was replaced. Both give the same (`logOf`). It keeps that in memory, writes
- * nothing and takes no lock.
+ * nothing into the paper's folder and takes no lock. It is for showing: whatever writes to the paper
+ * or decides on it (accept, reject, recover, whether agents may) goes by `readEvents`.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -156,7 +157,7 @@ export class HistoryReader {
       const names = namesNow ?? this.names;
       if (this.log && isAsBefore && names === this.names) return this.log;
       this.names = names;
-      return (this.log = logOf(files, this.root));
+      return (this.log = logOf(files, this.root, { isLook: true }));
     }
   }
 

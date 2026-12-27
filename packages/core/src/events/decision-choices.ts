@@ -13,7 +13,7 @@ import { hashStart, lastRead, markedHash } from './seen.js';
 import { notePaths, writeNote } from './writer.js';
 import { machineDataDir } from '../util/this-computer.js';
 // Called only at run time, so this import cycle is safe.
-import { readProjectConfig } from '../project/index.js';
+import { readProjectConfig, statedDecisionRule } from '../project/index.js';
 
 /**
  * Whether agents may decide in a paper, as people chose it: each choice is an entry of the history,
@@ -163,6 +163,8 @@ interface SeenChoice extends DecisionChoice {
   schemaVersion: number;
   /** The paper it is of, by its settings: another one can be in this folder since. */
   projectId?: string;
+  /** Found by a look, which writes nothing into the paper's folder: its copy there is owed. */
+  isOwed?: true;
 }
 
 const SCHEMA = 1;
@@ -193,6 +195,20 @@ const asAway = ({ rule, at, by, hash }: SeenChoice): DecisionChoice => ({
   ...(by === undefined ? {} : { by }),
 });
 
+/** An Off this computer read before that is in no file of the history now, and holds all the same. */
+function offAway(
+  events: readonly PalimtexEvent[],
+  last: DecisionChoice | undefined,
+  seen: SeenChoice | undefined,
+): DecisionChoice | undefined {
+  if (seen?.rule !== 'off' || seen.hash === last?.hash) return undefined;
+  const isKnownHere = ({ hash, payload }: PalimtexEvent) =>
+    hash === seen.hash || payload.inPlaceOf === seen.hash;
+  // One that nobody chose gives way to what a person did.
+  const holds = seen.by !== undefined || last?.by === undefined;
+  return holds && !events.some(isKnownHere) ? asAway(seen) : undefined;
+}
+
 /**
  * The last choice, by the history as it was read just now (`read`) and by what this computer read
  * before. Notes the one there is, unless an Off that has gone since still holds.
@@ -202,18 +218,18 @@ function weighed(
   { events }: EventLogRead,
   read: ChoiceRead,
   projectId: string | undefined,
+  { isLook = false } = {},
 ): ChoiceRead {
   const seen = choiceSeen(root, projectId);
-  if (seen?.rule === 'off' && seen.hash !== read.last?.hash) {
-    const isKnownHere = ({ hash, payload }: PalimtexEvent) =>
-      hash === seen.hash || payload.inPlaceOf === seen.hash;
-    // One that nobody chose gives way to what a person did.
-    const holds = seen.by !== undefined || read.last?.by === undefined;
-    if (holds && !events.some(isKnownHere)) return { last: asAway(seen), isUnsure: false };
-  }
-  if (read.last && read.last.hash !== seen?.hash) {
+  const away = offAway(events, read.last, seen);
+  if (away) return { last: away, isUnsure: false };
+  if (read.last && (read.last.hash !== seen?.hash || (seen.isOwed && !isLook))) {
     const note = { schemaVersion: SCHEMA, ...read.last, ...(projectId ? { projectId } : {}) };
-    for (const file of notePaths(root, 'choice')) writeNote(file, note);
+    const [own, ...inPaper] = notePaths(root, 'choice');
+    // Without a folder of this computer's own there is only the paper's, which a look leaves alone.
+    if (isLook) {
+      if (inPaper.length > 0) writeNote(own!, { ...note, isOwed: true });
+    } else for (const file of [own!, ...inPaper]) writeNote(file, note);
   }
   return read;
 }
@@ -224,9 +240,14 @@ const noted = new Map<string, string>();
 /**
  * Remember the last choice in a history that was just read: whoever read it, for whatever, this
  * computer knows of an Off from then on, also when an older copy of the folder comes back. Never
- * throws, and costs nothing in a paper where nobody chose.
+ * throws, and costs nothing in a paper where nobody chose. `isLook`: only in this computer's own
+ * folder; whatever reads the history afresh next writes the copy in the paper's.
  */
-export function rememberChoice(root: string, log: EventLogRead): void {
+export function rememberChoice(
+  root: string,
+  log: EventLogRead,
+  { isLook = false }: { isLook?: boolean } = {},
+): void {
   if (!log.events.some(({ type }) => type === AGENT_DECISIONS_SET)) return;
   try {
     const read = readChoice(log);
@@ -235,8 +256,8 @@ export function rememberChoice(root: string, log: EventLogRead): void {
     if (!last || (last.rule === 'allowed' && noted.get(at) === last.hash)) return;
     // The usual case, for which the paper's own folder is not asked anything.
     const [seen] = choicesSeen(root);
-    if (seen?.hash === last.hash) {
-      if (last.rule === 'allowed') noted.set(at, last.hash);
+    if (seen?.hash === last.hash && (isLook || !seen.isOwed)) {
+      if (last.rule === 'allowed' && !seen.isOwed) noted.set(at, last.hash);
       return;
     }
     let projectId: string | undefined;
@@ -245,7 +266,7 @@ export function rememberChoice(root: string, log: EventLogRead): void {
     } catch {
       // Damaged just now: it holds for whichever paper is here.
     }
-    weighed(root, log, read, projectId);
+    weighed(root, log, read, projectId, { isLook });
   } catch {
     // Remembered the next time.
   }
@@ -273,6 +294,17 @@ export function lastChoice(
   return log.events.length === 0
     ? { isUnsure: false }
     : weighed(root, log, readChoice(log), projectId);
+}
+
+/**
+ * Whether agents may decide, as far as a history that was read already and the settings file say:
+ * for words about it (`../revisions/arrived.ts`), as it notes nothing. Nothing is decided by it.
+ */
+export function saysAgentsMayDecide(root: string, log: EventLogRead): boolean {
+  const { last, isUnsure } = readChoice(log);
+  if (last?.rule !== 'allowed' || isUnsure) return false;
+  const isAway = offAway(log.events, last, choiceSeen(root, undefined)) !== undefined;
+  return !isAway && statedDecisionRule(root) === 'allowed';
 }
 
 /**

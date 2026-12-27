@@ -1825,7 +1825,7 @@ export function activate(context: vscode.ExtensionContext): void {
     refresher,
     ...[
       vscode.window.onDidChangeWindowState?.(({ focused }) => refresher.inFront(focused)),
-      vscode.workspace.onDidSaveTextDocument((doc) => refresher.saved(doc.uri.fsPath)),
+      vscode.workspace.onDidSaveTextDocument((doc) => refresher.saved(doc)),
     ].filter((item) => item !== undefined),
     vscode.commands.registerCommand('palimtex.refresh', () => refresher.refresh()),
   );

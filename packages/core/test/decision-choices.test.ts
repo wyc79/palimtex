@@ -31,13 +31,24 @@ import {
   readEvents,
   rejectAndInstruct,
   rejectRevision,
+  historyReader,
   reviewSettings,
+  saysAgentsMayDecide,
   setDisplayName,
+  thisProgram,
   updateReviewSettings,
 } from '@palimtex/core';
 import { AGENT_DECISIONS_SET, readChoice } from '../src/events/decision-choices.js';
+import { notePaths } from '../src/events/writer.js';
 import { makePng } from './support/images.js';
-import { asMadeBy01, atComputer, fileOfTheOther, historyNow, readAs01 } from './support/history.js';
+import {
+  asMadeBy01,
+  atComputer,
+  fileOfTheOther,
+  historyNow,
+  readAs01,
+  withHeldReading,
+} from './support/history.js';
 
 const CORE_DIST = new URL('../dist/index.js', import.meta.url).href;
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -124,8 +135,8 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
     );
   });
 
-  it('v14: whatever an agent decides goes by the same answer, and what is no decision goes on', async () => {
-    const { dir } = paper();
+  /** Everything an agent can be told to decide in a paper, and what it answers. */
+  async function everyDecision(dir: string) {
     const suggest = (file: string) => {
       const text = fs.readFileSync(path.join(dir, file), 'utf8');
       const op = makeOp(text, file, text.length, text.length, '% Seen.\n', 'insert');
@@ -150,11 +161,6 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
     const kept = await keepFileText(dir, ANN, {
       ...{ file: path.join(dir, INTRO), data: Buffer.from('Another text.\n'), name: 'Another' },
     });
-    choose(dir, 'allowed');
-    const older = fs.readFileSync(settingsFile(dir));
-    choose(dir, 'off');
-    fs.writeFileSync(settingsFile(dir), older);
-
     const pictures = [{ data: makePng({ width: 3, height: 2 }) }];
     const next = { instruct: 'Shorter.', pictures };
     const decisions: Record<string, () => unknown> = {
@@ -166,12 +172,30 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
       'close one already there': () => closeAppliedRevision(dir, ON_REQUEST, there!.revisionId),
       'put a kept text back': () => putKeptTextBack(dir, ON_REQUEST, kept!.checkpointId),
     };
+    return Object.entries(decisions).map(([what, decide]) => ({
+      what,
+      answer: async () => {
+        try {
+          await decide();
+          return 'done';
+        } catch (error) {
+          return (error as { code?: string }).code;
+        }
+      },
+    }));
+  }
+
+  it('v14: whatever an agent decides goes by the same answer, and what is no decision goes on', async () => {
+    const { dir } = paper();
+    const decisions = await everyDecision(dir);
+    choose(dir, 'allowed');
+    const older = fs.readFileSync(settingsFile(dir));
+    choose(dir, 'off');
+    fs.writeFileSync(settingsFile(dir), older);
+
     const before = readEvents(dir).events.length;
-    for (const [what, decide] of Object.entries(decisions)) {
-      const answer = await Promise.resolve()
-        .then(decide)
-        .catch((error: { code?: string }) => error.code);
-      expect([what, answer]).toEqual([what, 'DELEGATED_DECISIONS_UNKNOWN']);
+    for (const { what, answer } of decisions) {
+      expect([what, await answer()]).toEqual([what, 'DELEGATED_DECISIONS_UNKNOWN']);
     }
     // What the desktop app asks before its agent runs a command the person allowed in advance.
     expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'off' });
@@ -179,6 +203,97 @@ describe('KF-D146 an older copy of the settings does not let agents decide again
     expect(fs.existsSync(store(dir, 'attachments'))).toBe(false);
     // A comment decides nothing.
     expect(comment(dir, AGENT).author.name).toBe('helper-agent');
+  });
+
+  it('KF-D130 v27: turned off after a window read the paper: each decision goes by the files', async () => {
+    const { dir } = paper();
+    const decisions = await everyDecision(dir);
+    const [memory] = notePaths(dir, 'choice');
+    /** The paper as it is now, with what this computer remembers of it; returned: puts it back. */
+    const asNow = () => {
+      const [back, remembered] = [copyOf(store(dir)), fs.readFileSync(memory!)];
+      return () => {
+        back();
+        fs.writeFileSync(memory!, remembered);
+      };
+    };
+    /** Ben, who has read all there is here, chooses in his copy; returned: it arrives here. */
+    const chosenByBen = (rule: AgentDecisions) => {
+      const his = tempDir();
+      fs.cpSync(dir, his, { recursive: true });
+      atComputer(tempDir(), () => choose(his, rule, BEN));
+      const [file, settings] = [fileOfTheOther(his, dir), fs.readFileSync(settingsFile(his))];
+      return {
+        entry: () => fs.copyFileSync(file, store(dir, `history/users/${path.basename(file)}`)),
+        settings: () => fs.writeFileSync(settingsFile(dir), settings),
+      };
+    };
+    choose(dir, 'allowed');
+    const allowed = asNow();
+    const older = fs.readFileSync(settingsFile(dir));
+    const off = chosenByBen('off');
+    choose(dir, 'off');
+    const turnedOff = asNow();
+    const again = chosenByBen('allowed');
+
+    const cases = {
+      'the entry, the settings on their way': [allowed, off.entry, 'DELEGATED_DECISIONS_UNKNOWN'],
+      'the settings, the entry on its way': [allowed, off.settings, 'DELEGATED_DECISIONS_OFF'],
+      'settings from before': [
+        turnedOff,
+        () => fs.writeFileSync(settingsFile(dir), older),
+        'DELEGATED_DECISIONS_UNKNOWN',
+      ],
+    } as const;
+    for (const [what, [before, change, expected]] of Object.entries(cases)) {
+      for (const { what: decision, answer } of decisions) {
+        before();
+        expect([what, decision, await withHeldReading(dir, change, answer)]).toEqual([
+          ...[what, decision, expected],
+        ]);
+      }
+    }
+    turnedOff();
+    const arrives = () => [again.entry(), again.settings()];
+    expect(await withHeldReading(dir, () => void arrives(), decisions[0]!.answer)).toBe('done');
+  });
+
+  it('KF-D130 v30: a look writes nothing into the paper; an Off it read holds all the same', async () => {
+    const { dir } = paper();
+    choose(dir, 'allowed');
+    const older = copyOf(store(dir));
+    const reader = historyReader(dir);
+    reader.now();
+    const his = tempDir();
+    fs.cpSync(dir, his, { recursive: true });
+    atComputer(tempDir(), () => choose(his, 'off', BEN));
+    const file = fileOfTheOther(his, dir);
+    fs.copyFileSync(file, store(dir, `history/users/${path.basename(file)}`));
+    // Somebody is writing to it just then: a look neither waits for that nor ends it.
+    fs.writeFileSync(store(dir, 'state/events.lock'), JSON.stringify(thisProgram()));
+    const inPaper = () =>
+      (fs.readdirSync(store(dir), { recursive: true }) as string[])
+        .sort()
+        .map((name) => [name, fs.statSync(store(dir, name))] as const)
+        .map(([name, { mtimeMs, ino }]) => [name, mtimeMs, ino]);
+    const before = inPaper();
+    expect((await reader.later()).events.at(-1)?.actor.name).toBe('ben');
+    reader.now();
+    expect(saysAgentsMayDecide(dir, reader.now())).toBe(false);
+    expect(inPaper()).toEqual(before);
+
+    const newer = copyOf(store(dir));
+    older();
+    const away = { rule: 'last-off', last: { by: 'ben', isAway: true } };
+    expect(readDecisionRule(dir)).toMatchObject(away);
+    // Read for anything else, the paper gets its own note, which goes with a folder that is moved.
+    newer();
+    fs.rmSync(store(dir, 'state/events.lock'));
+    listKeptTexts(dir);
+    fs.rmSync(store(dir, `history/users/${path.basename(file)}`));
+    const moved = path.join(tempDir(), 'moved');
+    fs.renameSync(dir, moved);
+    expect(readDecisionRule(moved)).toMatchObject(away);
   });
 
   it('v3: settings that say off beside an earlier Allowed: off, and that is told', () => {
@@ -511,7 +626,7 @@ describe('KF-D146 the last choice is the same on every computer', () => {
   );
 
   it('whatever order its files are read in; with any of them older, agents are not allowed again', () => {
-    let [off, older] = [0, 0];
+    let [off, older, allowed] = [0, 0, 0];
     const start = paper().dir;
     comment(start);
     fc.assert(
@@ -581,6 +696,15 @@ describe('KF-D146 the last choice is the same on every computer', () => {
           expect(readChoice(turned)).toEqual(reads[0]);
           const isOff = [...offs].some((one) => !answered.has(one));
           expect(reads[0]!.last?.rule === 'off').toBe(isOff);
+          for (const { dir, machine } of people.slice(1)) {
+            atComputer(machine, () => {
+              // What a refresh says of it is never more than what holds.
+              const says = saysAgentsMayDecide(dir, readEvents(dir));
+              if (says) expect(readDecisionRule(dir)).toEqual({ rule: 'allowed' });
+              if (isOff) expect(says).toBe(false);
+              else if (says) allowed += 1;
+            });
+          }
           if (!isOff) return;
           off += 1;
 
@@ -602,6 +726,7 @@ describe('KF-D146 the last choice is the same on every computer', () => {
             if (left.length === 0) fs.rmSync(file);
             else fs.writeFileSync(file, `${left.join('\n')}\n`);
             if (left.length < lines.length) older += 1;
+            expect(saysAgentsMayDecide(dir, readEvents(dir))).toBe(false);
             expect(['last-off', 'history-away']).toContain(readDecisionRule(dir).rule);
             // Then everything does, with the settings as they were then.
             fs.rmSync(store(dir), { recursive: true });
@@ -615,6 +740,7 @@ describe('KF-D146 the last choice is the same on every computer', () => {
       { numRuns: 40 },
     );
     expect(off).toBeGreaterThan(0);
+    expect(allowed).toBeGreaterThan(0);
     expect(older).toBeGreaterThan(0);
   });
 });
