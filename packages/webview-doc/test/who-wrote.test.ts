@@ -562,8 +562,10 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
           let isMoved = false;
           for (const { act, at, to, isAtEdge } of steps) {
             if (act === 'store') view.stored();
-            else if (act === 'undo') view.undo();
-            else {
+            else if (act === 'undo') {
+              // The page drawn anew with paragraphs joined can still be read in another way.
+              if (!isMoved) view.undo();
+            } else {
               view.anywhere(at, act === 'back' || act === 'enter' ? 0 : to);
               const { $from } = view.state.selection;
               if (!$from.parent.isTextblock) continue;

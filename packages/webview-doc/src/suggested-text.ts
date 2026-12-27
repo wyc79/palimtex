@@ -667,12 +667,17 @@ export class SuggestedText {
         continue;
       }
       for (const rev of typed) {
-        const [op] = this.opsOf(rev);
+        const ops = this.opsOf(rev);
         // Words only taken out are struck.
-        if (this.isIn(rev, given) || isStruck(op!)) continue;
-        const made = withEditedBlocks(this.source, this.proj, doc, op!, rev.revisionId);
-        const now = made ? this.editsOfDrawn(made, [op!, ...given]) : [];
-        if (!made || ![op!, ...given].every((edit) => now.some((other) => isSameEdit(edit, other))))
+        if (this.isIn(rev, given) || isStruck(ops[0]!)) continue;
+        // All of its changes or none: one alone would be there twice, in the text and over it.
+        const made = ops.reduce<PMNode | undefined>(
+          (page, op) => page && withEditedBlocks(this.source, this.proj, page, op, rev.revisionId),
+          doc,
+        );
+        const wanted = [...ops, ...given];
+        const now = made ? this.editsOfDrawn(made, wanted) : [];
+        if (!made || !wanted.every((edit) => now.some((other) => isSameEdit(edit, other))))
           continue;
         doc = made;
         given = now;
@@ -1146,6 +1151,8 @@ export class SuggestedText {
         return undefined;
       }
       const others: SourceOp[] = [];
+      const isGoneOnFrom = ({ revisionId }: Revision) =>
+        this.own.has(revisionId) && this.dropped.get(revisionId) === 'edited';
       const isAt = (rev: Revision) => (edit: SuggestedEdit) =>
         this.opsOf(rev).some((op) => edit.from <= op.to && op.from <= edit.to);
       for (const rev of this.stored()) {
@@ -1155,7 +1162,7 @@ export class SuggestedText {
           if (this.inText.has(rev.revisionId))
             this.dropped.set(rev.revisionId, this.own.has(rev.revisionId) ? 'edited' : 'taken');
           // It was stored without what waits, and with that all of it is taken back.
-          else if (step === 'undo' && this.own.has(rev.revisionId) && !to.edits.some(isAt(rev)))
+          else if (step === 'undo' && isGoneOnFrom(rev) && !to.edits.some(isAt(rev)))
             this.dropped.set(rev.revisionId, 'undone');
         } else if (step === 'redo')
           this.dropped.set(rev.revisionId, this.isTaken(rev, to.edits) ? 'taken' : 'edited');
