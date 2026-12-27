@@ -35,14 +35,25 @@ const SPECIAL_COMMANDS: Record<string, string> = {
   AA: 'a',
 };
 
-/** A text's letters and digits alone, without accents: a title as compared. */
-export function lettersOf(text: string): string {
-  return expandLigatures(text)
+/** An accent some PDFs have as a letter of its own, before the one it is on. */
+const ACCENTS = /[´¨ˆ˜¯˘˙¸˝ˇ˚]/g;
+
+/** A text's words in lower case, without accents and signs: a name as compared. */
+export const wordsOf = (text: string): string =>
+  expandLigatures(text)
+    .replace(ACCENTS, '')
     .toLowerCase()
     .replace(/[øłđıßæœ]/g, (letter) => SPECIAL_LETTERS[letter]!)
     .normalize('NFKD')
-    .replace(/[^\p{L}\p{N}]/gu, '');
-}
+    .replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Words as {@link wordsOf} gives them, in one piece. */
+export const inOnePiece = (words: string): string => words.replaceAll(' ', '');
+
+/** A text's letters and digits alone: a title as compared. */
+export const lettersOf = (text: string): string => inOnePiece(wordsOf(text));
 
 /** Commands around words of a title. An entry's braces are gone: `\emph{Measuring}` is `\emphMeasuring`. */
 const AROUND_WORDS =
@@ -59,6 +70,34 @@ export const lettersOfLatex = (title: string): string =>
       ),
   );
 
+/**
+ * A person's name in LaTeX. Its braces are gone, so that a command runs into the letters after it:
+ * `Garc{\'\i}a` is `Garc\'\ia`, `Kova{\v{c}}ek` is `Kova\vcek`.
+ */
+export const wordsOfName = (name: string): string =>
+  wordsOf(
+    name
+      .replace(/\\[^A-Za-z]/g, '')
+      .replace(
+        /\\(ss|ae|AE|oe|OE|aa|AA|[oOlLij])\s*/g,
+        (_all, one: string) => SPECIAL_COMMANDS[one]!,
+      )
+      .replace(/\\[cvuHtdbkr]\s*/g, ''),
+  );
+
+/** The years in a text: not a part of a longer number, a DOI or an arXiv number. */
+export const yearsIn = (text: string): string[] => [
+  ...new Set(text.match(/(?<![\d.])(?:1[5-9]|2[01])\d{2}(?!\d|\.\d)/g)),
+];
+
+/** A page's lines up to its list of references, when a short paper has it there already. */
+export function beforeReferences(lines: readonly string[]): readonly string[] {
+  const at = lines.findIndex((line) =>
+    /^\d*(references|bibliography|literaturecited)$/.test(lettersOf(line)),
+  );
+  return at < 0 ? lines : lines.slice(0, at);
+}
+
 /** Of a PDF that was not read, or has no words. */
 export const NOTHING_READ = {
   readable: false,
@@ -66,6 +105,7 @@ export const NOTHING_READ = {
   own: [],
   named: [],
   start: [],
+  years: [],
   text: '',
 } satisfies Omit<PdfFacts, 'size' | 'mtimeMs'>;
 
@@ -82,12 +122,15 @@ export async function readPdfFacts(
         const { text } = await pdf.page(number);
         if (lettersOf(text).length < FEWEST_LETTERS) continue;
         const stamp = arxivStamp(text);
+        const made = yearMade(pdf.about);
         return {
           readable: true,
           pages: pdf.pageCount,
           own: [...new Set([...own, ...(stamp ? [`arxiv:${stamp}`] : [])])],
           named: numbersNamed(text),
-          start: text.slice(0, START_CHARACTERS).split('\n').map(lettersOf).filter(Boolean),
+          start: text.slice(0, START_CHARACTERS).split('\n').map(wordsOf).filter(Boolean),
+          years: yearsIn(beforeReferences(text.split('\n')).join('\n')),
+          ...(made ? { made } : {}),
           text: sha256(text.replace(/\s+/g, ' ').trim()),
         };
       }
@@ -101,6 +144,10 @@ export async function readPdfFacts(
     return { ...NOTHING_READ, problem: why };
   }
 }
+
+/** The year of a PDF's own date: `D:20310104…`, or `2031-01-04…` where it is written newly. */
+const yearMade = (about: Readonly<Record<string, string>>): string | undefined =>
+  /^(?:D:)?(\d{4})/.exec(about.CreationDate ?? about['xmp:createdate'] ?? '')?.[1];
 
 /** The DOI and arXiv number a PDF's own description gives. */
 function ownNumbers(about: Readonly<Record<string, string>>): string[] {

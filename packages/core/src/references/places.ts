@@ -4,7 +4,7 @@
  * another behind the same interface. No place is ever written to.
  */
 import type { BibEntry } from '../latex/commands.js';
-import type { ReferenceFolder, ReferenceState } from './states.js';
+import type { ReferenceFolder, ReferenceSigns, ReferenceState } from './states.js';
 
 /** A PDF of a place. */
 export interface PlacePdf {
@@ -23,8 +23,10 @@ export interface PlacePdf {
 export interface PlaceAnswer {
   /** Its PDF, found by a way that leaves no doubt. */
   sure?: PlacePdf;
+  /** That way was the title, the first author and the year. */
+  signs?: ReferenceSigns;
   /** PDFs that may be it. */
-  possible: PlacePdf[];
+  possible: Array<PlacePdf & { signs: ReferenceSigns }>;
 }
 
 export interface LookOptions {

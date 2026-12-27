@@ -81,6 +81,19 @@ describe('palimtex references', () => {
       ['harbour', 'Not sure'],
       ['absent', 'No PDF found'],
     ]);
+    // Why nobody is sure, for the agent to tell the person; `--brief` stays brief.
+    expect(data.references[1]).toMatchObject({
+      possible: [
+        {
+          path: 'bib_pdfs/scan 14.pdf',
+          signs: {
+            ...{ title: true, author: false, year: false },
+            inWords:
+              'The title agrees; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page',
+          },
+        },
+      ],
+    });
     expect(palimtex('references', 'list', '--brief').data).toEqual({
       finished: true,
       references: {

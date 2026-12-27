@@ -15,7 +15,7 @@ import type { ReferenceList } from './states.js';
 /** Raised when what a person said or chose changes its form: it is asked for again. */
 const SAID_VERSION = 1;
 /** Raised when what is read of PDFs, or how references are matched, changes: it is read again. */
-const READ_VERSION = 3;
+const READ_VERSION = 4;
 
 const keptDir = (...parts: string[]) => path.join(machineDataDir(), 'references', ...parts);
 const settingsFile = () => keptDir('settings.json');
@@ -109,8 +109,12 @@ export interface PdfFacts {
   own: string[];
   /** Those on its first page, each as it may read (a line's end can cut one). */
   named: string[][];
-  /** The start of its first page with text: each line's letters and digits. */
+  /** The start of its first page with text: each line's words, as compared. */
   start: string[];
+  /** The years on that page. */
+  years: string[];
+  /** The year it says it was made in. */
+  made?: string;
   /** All of that page's text, as a hash: copies of one paper have the same. */
   text: string;
   /** Why it could not be read. */

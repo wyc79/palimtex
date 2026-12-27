@@ -23,6 +23,26 @@ export interface ReferencePdfName {
   name: string;
 }
 
+/**
+ * What of a PDF agrees with a reference's entry. All three make it sure when the entry gives no
+ * DOI or arXiv number and no other PDF agrees as well.
+ */
+export interface ReferenceSigns {
+  /** On lines of its own on the first page. */
+  title: boolean;
+  /** The first author's surname, on the first page or in the file's name. */
+  author: boolean;
+  /** On the first page, in the file's name, or in the PDF's own date. */
+  year: boolean;
+  /** Which agree and which do not, for the person who is asked. */
+  inWords: string;
+}
+
+/** A PDF that may be a reference's, and what speaks for it. */
+export interface PossibleReferencePdf extends ReferencePdfName {
+  signs: ReferenceSigns;
+}
+
 /** One reference of the paper, and whether it has a PDF. */
 export interface ReferenceRow {
   key: string;
@@ -37,8 +57,10 @@ export interface ReferenceRow {
   inWords: string;
   /** Its PDF, also one without readable text. */
   pdf?: ReferencePdfName;
+  /** What its PDF was found by, when that was its title, first author and year. */
+  signs?: ReferenceSigns;
   /** Not sure: the PDFs it may be. */
-  possible?: ReferencePdfName[];
+  possible?: PossibleReferencePdf[];
   /** Why its PDF has no readable text, when it is not a scan. */
   problem?: string;
 }

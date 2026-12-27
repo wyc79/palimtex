@@ -136,7 +136,7 @@ function unsureReference(row: ReferenceRow, words: string, button: Button): HTML
     'div',
     { className: 'ptx-reference' },
     el('div', {}, el('strong', { textContent: words }), ': is this the PDF of ', nameOf(row), '?'),
-    ...possible.map(({ path, name }) =>
+    ...possible.flatMap(({ path, name, signs }) => [
       el(
         'div',
         { className: 'ptx-row' },
@@ -151,7 +151,8 @@ function unsureReference(row: ReferenceRow, words: string, button: Button): HTML
           ? [button('No', { type: 'settings.confirmReference', key }, `No, ${name} is not ${key}`)]
           : []),
       ),
-    ),
+      el('p', { className: 'ptx-hint', textContent: `${signs.inWords}.` }),
+    ]),
     ...(possible.length > 1
       ? [
           el(

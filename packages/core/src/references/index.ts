@@ -200,18 +200,25 @@ function row(
   const about = { key, title, authors: shortAuthor, year, bibFile };
   const inState = (
     state: ReferenceState,
-    more: Pick<ReferenceRow, 'pdf' | 'possible' | 'problem'> = {},
+    more: Pick<ReferenceRow, 'pdf' | 'signs' | 'possible' | 'problem'> = {},
   ): ReferenceRow => ({ ...about, state, inWords: REFERENCE_STATES[state], ...more });
 
+  const isRefused = ({ id, words }: PlacePdf) =>
+    confirmed.not?.includes(words ?? shownPath(root, id)) === true;
   const chosen = confirmed.pdf && confirmedPdf(root, places, confirmed.pdf);
   const sure = chosen
     ? [chosen]
-    : answers.flatMap((answer, index) =>
-        answer.sure ? [{ pdf: answer.sure, state: places[index]!.state }] : [],
+    : answers.flatMap(({ sure: pdf, signs }, index) =>
+        // That no other PDF agrees with the entry as well is known once all were read.
+        pdf && !isRefused(pdf) && (finished || !signs)
+          ? [{ pdf, signs, state: places[index]!.state }]
+          : [],
       );
   const toRead = sure.find(({ pdf }) => pdf.readable);
   if (toRead) {
-    return [inState(toRead.state, { pdf: pdfName(root, toRead.pdf.id) }), toRead.pdf];
+    const { pdf, signs } = toRead;
+    const more = { pdf: pdfName(root, pdf.id), ...(signs ? { signs } : {}) };
+    return [inState(toRead.state, more), pdf];
   }
   if (!finished) return [{ ...about, inWords: STILL_LOOKING }];
   if (sure[0]) {
@@ -224,8 +231,8 @@ function row(
   const possible = answers
     .map((answer) =>
       answer.possible
-        .filter(({ id, words }) => !confirmed.not?.includes(words ?? shownPath(root, id)))
-        .map(({ id }) => pdfName(root, id)),
+        .filter((pdf) => !isRefused(pdf))
+        .map(({ id, signs }) => ({ ...pdfName(root, id), signs })),
     )
     .find((ofPlace) => ofPlace.length > 0);
   return [possible ? inState('not_sure', { possible }) : inState('no_pdf')];
@@ -236,7 +243,7 @@ function confirmedPdf(
   root: string,
   places: readonly FolderPlace[],
   { path: shown, ...content }: NonNullable<Confirmed['pdf']>,
-): { pdf: PlacePdf; state: FolderPlace['state'] } | undefined {
+): { pdf: PlacePdf; signs?: undefined; state: FolderPlace['state'] } | undefined {
   for (const id of [fromShownPath(root, shown), undefined]) {
     for (const place of places) {
       const pdf = place.withContent(content, id);

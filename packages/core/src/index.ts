@@ -1082,5 +1082,6 @@ export {
   type ReferenceList,
   type ReferencePdfName,
   type ReferenceRow,
+  type ReferenceSigns,
   type ReferenceState,
 } from './references/states.js';

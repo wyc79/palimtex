@@ -149,7 +149,19 @@ window.settingsReferences = {
       state,
       inWords,
       ...(state === 'not_sure'
-        ? { possible: [{ path: 'bib_pdfs/scan 14.pdf', name: 'scan 14.pdf' }] }
+        ? {
+            possible: [
+              {
+                path: 'bib_pdfs/scan 14.pdf',
+                name: 'scan 14.pdf',
+                signs: {
+                  ...{ title: true, author: true, year: false },
+                  inWords:
+                    'The title and the first author agree; the year 2031 is not on the first page',
+                },
+              },
+            ],
+          }
         : state === 'no_pdf'
           ? {}
           : { pdf: { path: `bib_pdfs/${key}.pdf`, name: `${key}.pdf` } }),
