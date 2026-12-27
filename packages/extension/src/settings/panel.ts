@@ -96,7 +96,7 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
 const WRITES: ReadonlySet<SettingsWebviewToHostMessage['type']> = new Set([
   ...(['settings.connectBib', 'settings.renameCheckpoint', 'settings.keepCheckpoint'] as const),
   ...(['settings.deleteCheckpoint', 'settings.cleanUpNow', 'settings.putBack'] as const),
-  ...(['settings.emptyHeld', 'settings.changeRenderFolder'] as const),
+  ...(['settings.emptyHeld', 'settings.changeRenderFolder', 'settings.agentDecisions'] as const),
 ]);
 
 /** The desktop app's answer to whether TeX is missing (KF D119); VS Code has no such command. */
@@ -666,7 +666,7 @@ export function openSettingsPanel(
         updateReviewSettings(
           projectRoot,
           { delegatedDecisions: msg.value },
-          { removing: msg.removes },
+          { removing: msg.removes, by: deps.resolveAuthor(projectRoot) },
         );
         return;
       case 'settings.personal': {

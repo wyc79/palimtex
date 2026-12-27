@@ -1767,6 +1767,64 @@ describe('Agents’ Decisions on the Settings page (0.2)', () => {
     expect(accept()).toBe('accepted');
   });
 
+  it('KF-D146 v9: the settings and the last choice differ: who chose what and when, and both to choose', async () => {
+    const ON = '\\d{4}-\\d\\d-\\d\\d at \\d\\d:\\d\\d';
+    const FROM =
+      'It can be an older copy, put back by a sync or a backup, or a co-author changed it outside PalimTeX\\.';
+    for (const choice of ['allowed', 'off'] as const) {
+      const { dir, accept } = withSuggestion();
+      const { state, send } = await open(dir);
+      const says = (rule: 'allowed' | 'off') => {
+        const text = fs.readFileSync(settingsFile(dir), 'utf8');
+        fs.writeFileSync(
+          settingsFile(dir),
+          text.replace(/("delegatedDecisions": )"\w+"/, `$1"${rule}"`),
+        );
+        refreshSettingsPanel(dir);
+      };
+      await send({ type: 'settings.agentDecisions', value: 'off' });
+      says('allowed');
+      expect(state().agentDecisions).toEqual({
+        why: expect.stringMatching(
+          new RegExp(
+            `^This paper was last set to Off by \\S+ on ${ON}, but its settings file says Allowed\\. ${FROM} Until you choose, agents decide nothing here\\.$`,
+          ),
+        ) as string,
+      });
+      expect(accept()).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      await send({ type: 'settings.agentDecisions', value: choice });
+      expect(state().agentDecisions).toEqual({ chosen: choice });
+      expect(readProjectConfig(dir)!.review).toEqual({ delegatedDecisions: choice });
+
+      // The other way round: off in the file is off.
+      await send({ type: 'settings.agentDecisions', value: 'allowed' });
+      says('off');
+      expect(state().agentDecisions).toEqual({
+        why: expect.stringMatching(
+          new RegExp(
+            `^This paper was last set to Allowed by \\S+ on ${ON}, but its settings file says Off now\\. ${FROM} The stricter of the two holds\\. Until you choose, agents decide nothing here\\.$`,
+          ),
+        ) as string,
+      });
+      expect(accept()).toBe('DELEGATED_DECISIONS_OFF');
+      // Lost and made again: what was chosen before that is known now.
+      if (choice === 'off') {
+        await send({ type: 'settings.agentDecisions', value: 'allowed' });
+        fs.rmSync(settingsFile(dir));
+        initProject(dir, { rootTex: 'src/article.tex' });
+        refreshSettingsPanel(dir);
+        expect(state().agentDecisions.why).toMatch(
+          new RegExp(
+            `^PalimTeX turned this off by itself: this paper’s settings were lost and had to be made again\\. It was last set to Allowed by \\S+ on ${ON} before that\\. Until you choose`,
+          ),
+        );
+      }
+      await send({ type: 'settings.agentDecisions', value: choice });
+      expect(state().agentDecisions).toEqual({ chosen: choice });
+      expect(accept()).toBe(choice === 'off' ? 'DELEGATED_DECISIONS_OFF' : 'accepted');
+    }
+  });
+
   it('settings that cannot be read are said on the page, with what to do, and shown once they can', async () => {
     const { dir, accept } = withSuggestion();
     const whole = fs.readFileSync(settingsFile(dir), 'utf8');

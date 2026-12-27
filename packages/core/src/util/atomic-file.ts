@@ -51,12 +51,13 @@ export function writerOfTemporary(name: string): number | undefined {
 
 /**
  * Write `data` to a sibling temp file, fsync it, then rename it over `targetPath`. `beforeRename`
- * has the last look at what is there, and leaves it by throwing.
+ * has the last look at what is there, and leaves it by throwing; it is given the temp file, which
+ * keeps its number and time under the new name.
  */
 export function writeFileAtomicSync(
   targetPath: string,
   data: string | Uint8Array,
-  beforeRename?: () => void,
+  beforeRename?: (tempPath: string) => void,
 ): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const tempPath = temporaryName(targetPath);
@@ -69,7 +70,7 @@ export function writeFileAtomicSync(
     } finally {
       fs.closeSync(fd);
     }
-    beforeRename?.();
+    beforeRename?.(tempPath);
     renameWithWindowsRetrySync(tempPath, targetPath);
   } catch (error) {
     fs.rmSync(tempPath, { force: true });

@@ -87,13 +87,16 @@ function folderName(root: string): string {
   return `here-${sha256(known.join(' ')).slice(0, 12)}`;
 }
 
-/** Where the note is kept, the computer's own folder first; not there for one without a number. */
-function notePaths(root: string): string[] {
+/**
+ * Where the note is kept, the computer's own folder first; not there for one without a number.
+ * (`what`: another note kept so, of which this computer has one for each folder.)
+ */
+export function notePaths(root: string, what = 'writer'): string[] {
   const computer = computerName();
   const state = path.join(path.resolve(root), 'palimtex', 'state');
   return computer
-    ? [fileAboutFolder(root, 'writers', '.json'), path.join(state, `writer.${computer}.json`)]
-    : [path.join(state, `writer.${folderName(path.resolve(root))}.json`)];
+    ? [fileAboutFolder(root, `${what}s`, '.json'), path.join(state, `${what}.${computer}.json`)]
+    : [path.join(state, `${what}.${folderName(path.resolve(root))}.json`)];
 }
 
 /**
@@ -140,7 +143,7 @@ function readNotes(root: string): WriterNote[] {
 }
 
 /** Written whole or not at all; not forced to disk: an older one only knows of fewer entries. */
-function writeNote(file: string, note: WriterNote): void {
+export function writeNote(file: string, note: object): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const temporary = temporaryName(file);
@@ -167,13 +170,14 @@ export const ownCodes = (root: string): string[] =>
 /** The names of this computer's files here, before the history is read: to be made whole first. */
 export const ownHistoryFiles = (root: string): string[] => ownCodes(root).map(fileOfCode);
 
+/** Whether a file holds what was left there. */
+const isAsLeft = (left: readonly LeftFile[], entries: readonly PalimtexEvent[]): boolean =>
+  left.every(({ entries: count, hash }) => count === 0 || entries[count - 1]?.hash === hash);
+
 /** Whether a file can be gone on with: it holds what was left there, and time went on since. */
 function goesOn(left: readonly LeftFile[], entries: readonly PalimtexEvent[], now: number) {
-  const isAsLeft = left.every(
-    ({ entries: count, hash }) => count === 0 || entries[count - 1]?.hash === hash,
-  );
   const last = entries.at(-1);
-  return isAsLeft && (!last || now >= Date.parse(last.at) - MAY_BE_BEHIND_MS);
+  return isAsLeft(left, entries) && (!last || now >= Date.parse(last.at) - MAY_BE_BEHIND_MS);
 }
 
 /**
@@ -326,4 +330,16 @@ function changeNote(root: string, change: (note: WriterNote) => void): void {
   }
   change(note);
   for (const file of notePaths(root)) writeNote(file, note);
+}
+
+/**
+ * This computer's files in this folder that are not as far on as it left them: an older copy came
+ * back, or they are another git branch's.
+ */
+export function ownFilesNotAsLeft(root: string, files: readonly HistoryFile[]): string[] {
+  return filesLeft(readNotes(root).filter(isOfFolder(root))).flatMap((left) => {
+    const name = fileOfCode(left[0]!.code);
+    const entries = files.find((file) => file.name === name)?.entries ?? [];
+    return isAsLeft(left, entries) ? [] : [name];
+  });
 }

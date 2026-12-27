@@ -35,6 +35,10 @@ const WHOSE: Record<KeptTextFrom, (kept: KeptText) => string> = {
     by
       ? `what it had before ${by} put a kept text back,`
       : `what it had before a kept text was put back${isElsewhere ? ' on another computer' : ''},`,
+  'before-accept': () =>
+    'what it had before an accept that PalimTeX could not tell whether to undo, kept',
+  'with-accept': () =>
+    'what it had when PalimTeX could not tell whether to undo an accept in it, kept',
 };
 
 const whereKept = ({ by, isElsewhere }: KeptText): string | undefined =>

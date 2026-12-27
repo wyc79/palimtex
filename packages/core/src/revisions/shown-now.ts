@@ -24,7 +24,12 @@ const stampOf = (root: string): string =>
     ...[nameHere(root), ...earlierNames()],
   ].join('\n');
 
-/** Read again only when the history has changed. */
+/**
+ * The history as it is now, read again only when its files say that they have changed: to show
+ * something, never to decide by.
+ */
+export const historyNow = (root: string): EventLogRead => readNow(root).log;
+
 function readNow(root: string): Read {
   const stamp = stampOf(root);
   const known = kept.get(root);
