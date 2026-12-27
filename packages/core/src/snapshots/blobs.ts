@@ -97,20 +97,36 @@ export function readBlob(root: string, digest: string): Buffer | null {
   }
 }
 
+const isGzipped = (file: string): boolean => file.endsWith('.gz');
+
 /** The original bytes in the stored file `file`; null when they are not those of `digest`. */
-function contentOf(file: string, digest: string): Buffer | null {
-  const raw = fs.readFileSync(file);
-  const data = file.endsWith('.gz') ? gunzipSync(raw) : raw;
+function contentOf(
+  file: string,
+  digest: string,
+  raw: Buffer = fs.readFileSync(file),
+): Buffer | null {
+  const data = isGzipped(file) ? gunzipSync(raw) : raw;
   return sha256(data) === digest ? data : null;
 }
 
-/** Whether a stored file, wherever it lies, is whole: its content is what its name says. */
-export function isWholeBlob(file: string): boolean {
+/**
+ * Whether a stored file, wherever it lies, is whole: its content is what its name says. `raw`: what
+ * it holds, where that was read already.
+ */
+export function isWholeBlob(file: string, raw?: Buffer): boolean {
   try {
-    return contentOf(file, blobDigest(path.basename(file))) !== null;
+    return contentOf(file, blobDigest(path.basename(file)), raw) !== null;
   } catch {
     return false;
   }
+}
+
+/**
+ * Give a damaged stored file its content again: for a text or a picture whose last other copy is
+ * about to go (KF D150).
+ */
+export function mendBlob(file: string, data: Buffer): void {
+  writeFileAtomicSync(file, isGzipped(file) ? gzipSync(data) : data);
 }
 
 /** The hash in a stored file's name; empty for a name that is none. */

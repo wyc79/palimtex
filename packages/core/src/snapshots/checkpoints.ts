@@ -27,13 +27,17 @@ import {
 import { listProjectRoots } from '../project/roots.js';
 import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
+import { DEFAULT_COPY_STALL_MS, readFileWatched } from '../verify/shadow-tree.js';
+import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 import { localDateKey } from '../util/format.js';
+import { findBlob, isWholeBlob, mendBlob } from './blobs.js';
 import {
   AsyncProjectFileReader,
   type DailyTextVersion,
   listDailyTextVersions,
   rememberDays,
+  stalledFileError,
 } from './daily.js';
 import {
   type ProjectFileReader,
@@ -507,6 +511,16 @@ export async function keepFileText(
     throw new CheckpointError('CHECKPOINT_TOO_SLOW', 'It took too long to keep the text.');
   };
   const reader = new AsyncProjectFileReader(absRoot, limitMs);
+  const stored = findBlob(absRoot, sha256(input.data));
+  if (stored) {
+    // One that does not download soon is stored again too: its content is here.
+    const stallMs = (limitMs ?? DEFAULT_COPY_STALL_MS) / 4;
+    const raw = await readFileWatched(stored, stallMs, () =>
+      stalledFileError(absRoot, stored, stallMs),
+    ).catch(() => Buffer.alloc(0));
+    timeLeft();
+    if (!isWholeBlob(stored, raw)) mendBlob(stored, input.data);
+  }
   const documents: Array<{ rootTex: string; snapshotId: string }> = [];
   for (const rootTex of await documentsOfFile(absRoot, file, reader)) {
     const real = fs.realpathSync(file);
@@ -566,6 +580,9 @@ export function keepWholeFile(
   const { file } = input;
   const all = checkpointDocuments(absRoot);
   const readFile: ProjectFileReader = (absPath) => ({ data: fs.readFileSync(absPath) });
+  const { data } = readFile(file);
+  const stored = findBlob(absRoot, sha256(data));
+  if (stored && !isWholeBlob(stored)) mendBlob(stored, data);
   const showing = all.filter((rootTex) => {
     try {
       return isInVersionsOf(file, { ...compiledAt(absRoot, rootTex), readFile, figures: true });

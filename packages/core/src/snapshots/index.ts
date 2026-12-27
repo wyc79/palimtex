@@ -949,7 +949,10 @@ function noteAgain(root: string, snapshotDir: string, day: VersionDay | undefine
 
 /** A text could not be stored, in words for the person: what is wrong and what they can do. */
 export class TextNotStoredError extends Error {
-  constructor(why: string, next: string) {
+  constructor(
+    readonly why: string,
+    readonly next: string,
+  ) {
     super(`This text could not be stored: ${why}. ${next}, then try again.`);
     this.name = 'TextNotStoredError';
   }

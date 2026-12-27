@@ -14,7 +14,7 @@ import { linePatch } from '../source/line-diff.js';
 import { decodePaperText, readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 import { CheckpointError, type CheckpointRecord, findCheckpoint } from './checkpoints.js';
-import { readSnapshotFile } from './index.js';
+import { getSourceSnapshot, readSnapshotFile } from './index.js';
 
 /**
  * Kept texts: a text of one file that the file did not get, or that made room for another one, each
@@ -178,12 +178,13 @@ export function readKeptText(root: string, idOrName: string): KeptText & { bytes
   }
   const kept = keptTextOf(checkpoint, howMade(state, log.events));
   for (const { rootTex, snapshotId } of checkpoint.documents) {
-    // A version names its files as seen from its document's folder; a picture kept from outside
-    // that, as seen from the project's (`keepWholeFile`).
-    const relPath = path.posix.relative(path.posix.dirname(rootTex), kept.file);
-    const bytes =
-      readSnapshotFile(absRoot, snapshotId, relPath) ??
-      readSnapshotFile(absRoot, snapshotId, kept.file);
+    // A version names its files as seen from one folder: its document's, or, with a picture from
+    // outside that, the project's then (`keepWholeFile`), which can be merged into another since.
+    // What the document itself is called there tells which.
+    const named = getSourceSnapshot(absRoot, snapshotId)?.rootTex;
+    if (!named || !rootTex.endsWith(named)) continue;
+    const relPath = path.posix.relative(rootTex.slice(0, -named.length), kept.file);
+    const bytes = readSnapshotFile(absRoot, snapshotId, relPath);
     if (bytes) return { ...kept, bytes };
   }
   throw new CheckpointError(

@@ -20,6 +20,7 @@ import {
   consolidateNestedPalimtex,
   createComment,
   delegatedDecisionRule,
+  deleteCheckpoint,
   ensureProjectIdentity,
   describeInnerFolder,
   describeMergedFolder,
@@ -30,6 +31,7 @@ import {
   initProject,
   keepFileText,
   listDailyTextVersions,
+  listHeld,
   listKeptTexts,
   listPdfBuilds,
   listProjectRoots,
@@ -40,6 +42,7 @@ import {
   planPdfArchiveCleanup,
   planProjectLayout,
   proposeRevisions,
+  putBackHeld,
   readCurrentState,
   readEvents,
   readTidyReport,
@@ -480,6 +483,46 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
       'keptFiles',
     );
     expect(fs.readFileSync(inInner(other), 'utf8')).toBe('by the agent');
+  });
+
+  it('a picture kept from beside its document’s folder is still found, also once deleted and put back (KF-D158 v29)', () => {
+    const { outer } = twoFolders();
+    const root = path.join(outer.root, 'papers/annex');
+    copyFixture('basic-paper', path.join(root, 'text'));
+    const section = 'text/sections/introduction.tex';
+    const inner = setUpProject(root, { label: 'Annex', doc: 'text/main.tex', section });
+    const plot = 'plots/plot.png';
+    const inInner = path.join(root, plot);
+    fs.mkdirSync(path.dirname(inInner), { recursive: true });
+    fs.writeFileSync(inInner, 'at first');
+    const drawn = path.join(tempDir(), 'drawn.png');
+    fs.writeFileSync(drawn, 'by the agent');
+    const { revisions } = proposeRevisions(inner.root, agent('reviewer'), {
+      revisions: [
+        {
+          explanation: 'Larger labels',
+          assetOps: [stageAsset(inner.root, drawn, plot, 'replace_asset')],
+        },
+      ],
+    });
+    fs.writeFileSync(inInner, 'by the person');
+    const ids = [revisions[0]!.revisionId];
+    acceptRevisions(inner.root, person('mira'), ids, { replaceChanged: true });
+
+    merged(consolidateNestedPalimtex(outer.root));
+    const [kept] = listKeptTexts(outer.root);
+    expect(kept!.file).toBe(`papers/annex/${plot}`);
+    expect(readKeptText(outer.root, kept!.id).bytes.toString()).toBe('by the person');
+
+    deleteCheckpoint(outer.root, person('mira'), kept!.id);
+    // What came with a folder waits a month from the first cleanup that finds it unused.
+    for (const days of [1, 40]) {
+      const now = new Date(Date.now() + days * 86_400_000).toISOString();
+      cleanupPdfArchive(outer.root, person('mira'), { now });
+    }
+    const item = listHeld(outer.root).find(({ keptText }) => keptText?.name === kept!.name)!;
+    putBackHeld(outer.root, person('mira'), { ids: [item.snapshotId] });
+    expect(readKeptText(outer.root, kept!.name).bytes.toString()).toBe('by the person');
   });
 
   it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {

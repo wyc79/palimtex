@@ -33,6 +33,7 @@ import { assertLettersKept } from '../revisions/letters.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
 import type { TextStep } from '../anchors/index.js';
+import { TextNotStoredError } from '../snapshots/index.js';
 import { textChanges } from '../source/edit-history.js';
 import { type SourceOp, makeOp, transformOp, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
@@ -566,10 +567,16 @@ function keepFirst(root: string, actor: EventActor, relPaths: string[], kept: Ke
       kept.set(relPath, { sha256, file: keepBeforeReplacing(root, actor, relPath) });
     } catch (error) {
       const isFromSystem = (error as NodeJS.ErrnoException).syscall !== undefined;
-      const why = isFromSystem ? whyNotWritten(error) : errorMessage(error).replace(/\.$/, '');
+      const { why, next } =
+        error instanceof TextNotStoredError
+          ? { why: error.why, next: `${error.next}, then accept again` }
+          : {
+              why: isFromSystem ? whyNotWritten(error) : errorMessage(error).replace(/\.$/, ''),
+              next: 'Try again',
+            };
       throw new TransactionError(
         'FILE_NOT_KEPT',
-        `${relPath} would be replaced by another file, and it could not be kept as an earlier version first: ${why}. Nothing was changed. Try again, or reject the suggestion.`,
+        `${relPath} would be replaced by another file, and it could not be kept as an earlier version first: ${why}. Nothing was changed. ${next}, or reject the suggestion.`,
       );
     }
   }

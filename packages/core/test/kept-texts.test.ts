@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MACHINE_DIR_ENV,
@@ -35,8 +36,11 @@ import {
   rejectRevision,
   renameCheckpoint,
   reviewSettings,
+  rulesInDoubt,
   setDisplayName,
   setProjectRoots,
+  sha256,
+  stageAsset,
   updatePdfArchiveSettings,
   updateReviewSettings,
   type EventActor,
@@ -44,7 +48,9 @@ import {
   type KeptTextFrom,
 } from '@palimtex/core';
 import { idNamePartOf } from '../src/events/ids.js';
+import { findBlob } from '../src/snapshots/blobs.js';
 import { startClock, stopClock } from './support/clock.js';
+import { setRulesInFile } from './support/damage.js';
 import { ownFile } from './support/history.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -174,6 +180,23 @@ describe('a kept text is read', () => {
     fs.rmSync(path.join(dir, 'palimtex/snapshots/blobs'), { recursive: true });
     expect(() => readKeptText(dir, id)).toThrow(/cannot be read here\. It may still be on its way/);
   });
+
+  it('never as another file’s, while its own text is not here', async () => {
+    const dir = paper();
+    // Named from the document's folder, the second is called what the first is from the project's.
+    const [own, other] = ['src/part.tex', 'src/src/part.tex'];
+    fs.mkdirSync(path.join(dir, 'src/src'));
+    fs.writeFileSync(path.join(dir, own), 'Own.\n');
+    fs.writeFileSync(path.join(dir, other), 'Other.\n');
+    const article = path.join(dir, 'src/article.tex');
+    const end = '\\end{document}';
+    const text = fs.readFileSync(article, 'utf8');
+    fs.writeFileSync(article, text.replace(end, `\\input{part}\n\\input{src/part}\n${end}`));
+    const id = await keep(dir, own, 'Mine.\n', 'typed');
+    expect(readKeptText(dir, id).bytes.toString()).toBe('Mine.\n');
+    fs.rmSync(findBlob(dir, sha256('Mine.\n'))!);
+    expect(() => readKeptText(dir, id)).toThrow(/cannot be read here/);
+  });
 });
 
 describe('kept texts on two computers', () => {
@@ -297,6 +320,22 @@ describe('a kept text is put back', () => {
     expect(fs.lstatSync(intro).isSymbolicLink()).toBe(true);
     expect(textOf(dir, 'src/common/shared.tex')).toBe('Their words.\n');
     expect(fs.statSync(intro).mode & 0o777).toBe(0o664);
+  });
+
+  it('the text it replaces kept whole, also where what was stored of that before is damaged (KF-D150 v12)', async () => {
+    const now = textOf(paper(), INTRO);
+    for (const damaged of ['', gzipSync(now).subarray(0, 20), gzipSync('Something else.\n')]) {
+      const dir = paper();
+      const mine = await keep(dir, INTRO, 'Mine.\n', 'typed');
+      const { replaced } = await putKeptTextBack(dir, PERSON, mine);
+      await putKeptTextBack(dir, PERSON, replaced.id);
+      fs.writeFileSync(findBlob(dir, sha256(now))!, damaged);
+      const again = await putKeptTextBack(dir, PERSON, mine);
+      expect(textOf(dir, INTRO)).toBe('Mine.\n');
+      expect(readKeptText(dir, again.replaced.id).bytes.toString()).toBe(now);
+      await putKeptTextBack(dir, PERSON, again.replaced.id);
+      expect(textOf(dir, INTRO)).toBe(now);
+    }
   });
 
   it('by an agent only on the person’s quoted words, recorded as the agent’s on their behalf', async () => {
@@ -606,6 +645,51 @@ describe('a kept text and what cleanups remove', () => {
     expect(listHeld(dir)).toEqual([]);
     await putKeptTextBack(dir, PERSON, id);
     expect(textOf(dir, INTRO)).toBe('Mine.\n');
+  });
+
+  it('a picture kept before it was replaced stays too, also while the rules are in doubt; deleted, it can come back (KF-D158 v28)', async () => {
+    const dir = paper();
+    const plot = 'src/figures/plot.png';
+    fs.mkdirSync(path.join(dir, 'src/figures'), { recursive: true });
+    fs.writeFileSync(path.join(dir, plot), 'at first');
+    const drawn = path.join(dir, '..', `${path.basename(dir)}-drawn.png`);
+    tempDirs.push(drawn);
+    fs.writeFileSync(drawn, 'by the agent');
+    const { revisions } = proposeRevisions(dir, ON_REQUEST, {
+      revisions: [
+        {
+          assetOps: [stageAsset(dir, drawn, plot, 'replace_asset')],
+          explanation: 'Larger labels',
+        },
+      ],
+    });
+    fs.writeFileSync(path.join(dir, plot), 'by the person');
+    const few = { recentBuilds: 1, dailyCanonicalDays: 0, dailyTextVersionDays: 1 };
+    updatePdfArchiveSettings(dir, few);
+    const { keptFiles } = acceptRevisions(dir, PERSON, [revisions[0]!.revisionId], {
+      replaceChanged: true,
+    });
+    const { checkpointId, name } = keptFiles![0]!;
+    cleanUp(dir);
+    cleanupPdfArchive(dir, SYSTEM, { now: later(400) });
+    expect(listHeld(dir)).toEqual([]);
+    expect(readKeptText(dir, checkpointId).bytes.toString()).toBe('by the person');
+
+    deleteCheckpoint(dir, PERSON, checkpointId);
+    updatePdfArchiveSettings(dir, { dailyTextVersionDays: 60 });
+    setRulesInFile(dir, few);
+    expect(rulesInDoubt(dir)).toBe('lower');
+    cleanUp(dir);
+    expect(listHeld(dir)).toEqual([]);
+    updatePdfArchiveSettings(dir, {});
+    cleanUp(dir);
+    const [item, ...others] = listHeld(dir);
+    expect(others).toEqual([]);
+    expect(item).toMatchObject({ what: 'text', keptText: { name, file: plot } });
+    putBackHeld(dir, PERSON, { ids: [item!.snapshotId] });
+    expect(listKeptTexts(dir)).toMatchObject([{ name, file: plot, from: 'replaced-file' }]);
+    await putKeptTextBack(dir, PERSON, name);
+    expect(textOf(dir, plot)).toBe('by the person');
   });
 
   it('one a person deleted is listed there as what it is, and is a kept text again once put back', async () => {

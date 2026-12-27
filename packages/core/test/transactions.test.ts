@@ -24,6 +24,7 @@ import {
   commentThread,
   createComment,
   createSourceAnchor,
+  deleteCheckpoint,
   describeDecision,
   detectOverlappingComments,
   finishAnsweredComments,
@@ -57,6 +58,7 @@ import {
 } from '@palimtex/core';
 import { placingWork } from '../src/anchors/index.js';
 import { withoutComputer } from '../src/events/names.js';
+import { findBlob } from '../src/snapshots/blobs.js';
 import { ownFile } from './support/history.js';
 
 /**
@@ -620,6 +622,56 @@ describe('KF-D158 a picture drawn again after its replacement was suggested', ()
     fs.rmSync(path.join(dir, PLOT));
     acceptRevisions(dir, PERSON, [revisionId]);
     expect(read(dir, PLOT)).toBe('the agent’s picture');
+  });
+
+  it('v26: what was stored of it before is damaged: it is stored whole again, then replaced', () => {
+    const whole = 'the person’s newer picture';
+    for (const damaged of ['', whole.slice(0, 5), ' '.repeat(Buffer.byteLength(whole))]) {
+      const dir = copyBasicPaper();
+      const acceptOver = (bytes: string) => {
+        const { revisionId } = suggest(dir, bytes);
+        put(dir, PLOT, whole);
+        return acceptRevisions(dir, PERSON, [revisionId], { replaceChanged: true }).keptFiles![0]!;
+      };
+      const first = acceptOver('the agent’s picture');
+      fs.writeFileSync(findBlob(dir, sha256(whole))!, damaged);
+      const kept = acceptOver('another picture');
+      expect(read(dir, PLOT)).toBe('another picture');
+      for (const { checkpointId } of [first, kept]) {
+        expect(readKeptText(dir, checkpointId).bytes.toString()).toBe(whole);
+      }
+    }
+  });
+
+  it('v27: its version cannot be stored: what is wrong and what to do, said once', () => {
+    const dir = copyBasicPaper();
+    const newer = 'the person’s newer picture';
+    const suggestOver = (bytes: string) => {
+      const { revisionId } = suggest(dir, bytes);
+      put(dir, PLOT, newer);
+      return revisionId;
+    };
+    const first = suggestOver('the agent’s picture');
+    const { keptFiles } = acceptRevisions(dir, PERSON, [first], { replaceChanged: true });
+    const { checkpointId, documents } = readCurrentState(dir).checkpoints.get(
+      keptFiles![0]!.checkpointId,
+    )!;
+    deleteCheckpoint(dir, PERSON, checkpointId);
+    const second = suggestOver('another picture');
+    const stored = path.join(dir, 'palimtex/snapshots', documents[0]!.snapshotId, 'manifest.json');
+    fs.chmodSync(stored, 0o000);
+    const refused = refusal(() => acceptRevisions(dir, PERSON, [second], { replaceChanged: true }));
+    fs.chmodSync(stored, 0o644);
+    expect(refused.code).toBe('FILE_NOT_KEPT');
+    expect(refused.message).toBe(
+      `${PLOT} would be replaced by another file, and it could not be kept as an earlier version first: what PalimTeX stored of it before cannot be opened (no permission). Nothing was changed. Make sure that you may open and change the files in palimtex/snapshots, then accept again, or reject the suggestion.`,
+    );
+    expect(read(dir, PLOT)).toBe(newer);
+    // Only its list of files is damaged (KF D152): it is written again.
+    fs.writeFileSync(stored, '');
+    acceptRevisions(dir, PERSON, [second], { replaceChanged: true });
+    expect(read(dir, PLOT)).toBe('another picture');
+    expect(readKeptText(dir, listKeptTexts(dir)[0]!.id).bytes.toString()).toBe(newer);
   });
 
   describe('after an earlier one was accepted (found by the review)', () => {

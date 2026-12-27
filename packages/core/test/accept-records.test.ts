@@ -34,7 +34,9 @@ import {
   proposeRevisions,
   readCurrentState,
   readDecisionRule,
+  readEvents,
   readKeptText,
+  readProjectConfig,
   recoverAccept,
   recoverIncompleteTransaction,
   rejectAndInstruct,
@@ -45,8 +47,10 @@ import {
   stageAsset,
   thisProgram,
   transact,
+  updatePdfArchiveSettings,
   updateReviewSettings,
 } from '@palimtex/core';
+import { KEEP_RULES_SET } from '../src/events/keep-rules.js';
 import { stampOf } from '../src/transactions/index.js';
 import { writeAsAccept } from './support/accepts.js';
 import {
@@ -436,6 +440,18 @@ describe('an accept that stopped half way', () => {
       });
     }
   }
+
+  it('a rule for what to keep set since, which the history has too, is in nobody’s way (KF-D151 v18)', () => {
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    stopAccept(dir, ids, 'sources_applied');
+    updatePdfArchiveSettings(dir, { recentBuilds: 17 });
+    expect(readEvents(dir).events.at(-1)!.type).toBe(KEEP_RULES_SET);
+    expect(recoverIncompleteTransaction(dir)).toMatchObject({ action: 'rolled_back' });
+    expect(paperFiles(dir)).toEqual(before);
+    expect(readProjectConfig(dir)!.retention!.recentBuilds).toBe(17);
+    expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+  });
 
   it('between two files of one step: the ones it had written are undone', () => {
     const { dir, ids } = newPaper();
