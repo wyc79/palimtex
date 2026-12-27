@@ -2,13 +2,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type Change, diffWordsWithSpace } from 'diff';
 import fc from 'fast-check';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
   ReplacedFileChangedError,
   ReviewError,
   SimulatedCrashError,
+  type SourceOp,
   TransactionError,
   acceptAndSettle,
   acceptBatch,
@@ -55,6 +57,27 @@ import {
 } from '@palimtex/core';
 import { withoutComputer } from '../src/events/names.js';
 import { ownFile } from './support/history.js';
+
+/** Each time two texts were compared word by word: with which limit, and whether that was reached. */
+const { compared } = vi.hoisted(() => ({
+  compared: [] as { most: number | undefined; isGivenUp: boolean }[],
+}));
+vi.mock('diff', async (load) => {
+  const diff = await load<typeof import('diff')>();
+  const compare = diff.diffWordsWithSpace as (
+    before: string,
+    after: string,
+    options?: { maxEditLength?: number },
+  ) => Change[] | undefined;
+  return {
+    ...diff,
+    diffWordsWithSpace: (...asked: Parameters<typeof compare>) => {
+      const parts = compare(...asked);
+      compared.push({ most: asked[2]?.maxEditLength, isGivenUp: parts === undefined });
+      return parts;
+    },
+  };
+});
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PNG_BYTES = Buffer.from(
@@ -1462,6 +1485,118 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
           expect(textAfter.slice(now.from, now.to)).toBe(text.slice(...mine!));
         },
       ),
+    );
+  });
+});
+
+describe('KF-D159 a long stretch written anew, with comments in it', () => {
+  const PERSON: EventActor = { kind: 'human', name: 'alice' };
+  const NAMES = 'lantern harbour granite willow copper meadow signal thicket orchard ribbon'.split(
+    ' ',
+  );
+  /** So many invented lines, each with a number of its own; `anew`: every line in other words. */
+  const lines = (count: number, anew: boolean) =>
+    Array.from({ length: count }, (_, i) => {
+      const words = Array.from(
+        { length: 12 },
+        (_word, k) => NAMES[(i * 7 + k * k * (anew ? 3 : 1) + k * 3) % NAMES.length],
+      );
+      return `${words.join(' ')} ${i}.\n`;
+    }).join('');
+
+  /** Accepts all of `before` written anew as one edit; where each comment is then, and the work. */
+  function accept(before: string, after: string, quotes: readonly string[]) {
+    const dir = copyBasicPaper();
+    const rel = 'sections/results.tex';
+    fs.writeFileSync(path.join(dir, rel), before);
+    const ids = quotes.map((quote) => {
+      const from = before.indexOf(quote);
+      expect(from).toBeGreaterThanOrEqual(0);
+      const anchor = { relPath: rel, from, to: from + quote.length };
+      return createComment(dir, PERSON, { body: 'Why?', anchor }).commentId;
+    });
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'claude' },
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(before, rel, 0, before.length, after, 'replace')],
+            explanation: 'Anew',
+          },
+        ],
+      },
+    );
+    compared.length = 0;
+    acceptRevisions(dir, PERSON, [revisions[0]!.revisionId]);
+    const { comments } = readCurrentState(dir);
+    const on = ids.map((id) => {
+      const { from, to } = comments.get(id)!.anchor.current as { from: number; to: number };
+      return { from, to, words: after.slice(from, to) };
+    });
+    return { on, asked: [...compared] };
+  }
+
+  it('original: the words are compared once, however many comments are in them', () => {
+    const [before, after] = [lines(60, false), lines(60, true)];
+    const quotes = [5, 20, 35, 50, 59].map((n) => ` ${n}.`);
+    const { on, asked } = accept(before, after, quotes);
+    expect(asked).toHaveLength(1);
+    expect(on.map(({ words }) => ` ${words.split(' ').at(-1)}`)).toEqual(quotes);
+  });
+
+  it('v1: more than can be compared while a person waits: given up, and each is still on its line', () => {
+    const [before, after] = [lines(500, false), lines(500, true)];
+    const numbers = [50, 150, 250, 350, 499];
+    const { on, asked } = accept(
+      before,
+      after,
+      numbers.map((n) => ` ${n}.`),
+    );
+    // Nothing is compared for longer than a limit says, whatever the computer.
+    expect(asked[0]).toEqual({ most: 4000, isGivenUp: true });
+    for (const { most, isGivenUp } of asked.slice(1)) {
+      expect(isGivenUp).toBe(false);
+      expect(most).toBeUndefined();
+    }
+    const lineOf = (from: number) => after.slice(0, from).split('\n').length - 1;
+    expect(on.map(({ from }) => lineOf(from))).toEqual(numbers);
+  });
+
+  it('v2: up to that, every comment is where comparing it alone and to the end puts it', () => {
+    const word = fc.constantFrom(...NAMES.slice(0, 5), 'a', 'the', '\n', '\\cite{one}', '7');
+    const texts = fc.array(word, { minLength: 4, maxLength: 60 }).map((words) => words.join(' '));
+    fc.assert(
+      fc.property(
+        texts,
+        texts,
+        fc.nat(),
+        fc.integer({ min: 1, max: 30 }),
+        (old, anew, at, long) => {
+          const before = `Before it. ${old} After it.`;
+          const from = at % (before.length - 1);
+          const to = Math.min(before.length, from + long);
+          const op = makeOp(before, 'a.tex', 11, 11 + old.length, anew, 'replace');
+          const anchor = createSourceAnchor('ANC-0001', 'a.tex', before, from, to);
+          const step = { ops: [op], textAfter: applyOps(before, [op]) };
+          // Each stretch that differs as an edit of its own: in those no word is the same.
+          const alone: SourceOp[] = [];
+          let now = op.from;
+          for (const { added, removed, value } of diffWordsWithSpace(old, anew)) {
+            const end = added ? now : now + value.length;
+            if (added || removed) {
+              const last = alone.at(-1)?.to === now ? alone.pop() : undefined;
+              const put = (last?.replacement ?? '') + (added ? value : '');
+              alone.push(makeOp(before, 'a.tex', last?.from ?? now, end, put, 'replace'));
+            }
+            now = end;
+          }
+          const isIn = op.from < to && op.to > from;
+          const slow = { ops: isIn ? alone : [op], textAfter: step.textAfter };
+          expect(carryAnchor(anchor, before, [step])).toEqual(carryAnchor(anchor, before, [slow]));
+        },
+      ),
+      { numRuns: 300 },
     );
   });
 });

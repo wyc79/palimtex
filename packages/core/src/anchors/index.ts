@@ -4,7 +4,7 @@ import {
   locateTextAnchor,
   mapThroughOps,
 } from '../source/ops.js';
-import { wordChanges } from '../source/edit-history.js';
+import { textChanges, wordChanges } from '../source/edit-history.js';
 import { partition } from '../source/partition.js';
 import { BYTE_ORDER_MARK, comparableLetters, withoutMark } from '../util/encoding.js';
 import { sha256 } from '../util/hash.js';
@@ -592,14 +592,30 @@ export function carryAnchor(
     : lostAt(start, from);
 }
 
+type ChangedWords = ReadonlyArray<Pick<SourceOp, 'from' | 'to' | 'replacement'>>;
+
+/** Each edit is compared once, however many comments are in it (KF D159). */
+const comparedOps = new WeakMap<SourceOp, ChangedWords>();
+/**
+ * So many words may differ in one edit to be compared one by one: up to about a second. Past that,
+ * the lines and words that both texts have once say what became of what.
+ */
+const MOST_COMPARED = 4000;
+
 /** A replacement as the words that differ, so what stays the same in it keeps its place. */
-function changedWords(op: SourceOp): Array<Pick<SourceOp, 'from' | 'to' | 'replacement'>> {
-  if (!op.expectedOriginal || !op.replacement) return [op];
-  return wordChanges(op.expectedOriginal, op.replacement).map(({ from, removed, inserted }) => ({
+function changedWords(op: SourceOp): ChangedWords {
+  const { expectedOriginal: before, replacement: after } = op;
+  if (!before || !after) return [op];
+  const known = comparedOps.get(op);
+  if (known) return known;
+  const changes = wordChanges(before, after, MOST_COMPARED) ?? textChanges(before, after);
+  const words = changes.map(({ from, removed, inserted }) => ({
     from: op.from + from,
     to: op.from + from + removed.length,
     replacement: inserted,
   }));
+  comparedOps.set(op, words);
+  return words;
 }
 
 /** `from..to` without the white space at its ends. */

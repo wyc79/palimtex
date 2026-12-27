@@ -22,9 +22,13 @@ const splitsPair = (text: string, at: number): boolean => {
   return /[\uD800-\uDBFF]/.test(text[at - 1]!) && /[\uDC00-\uDFFF]/.test(text[at]!);
 };
 
-/** `before` as the words that differ in `after`. */
-export function wordChanges(before: string, after: string): TextChange[] {
-  return changesOf(diffWordsWithSpace(before, after));
+/**
+ * `before` as the words that differ in `after`; undefined when more than `most` of them do, spaces
+ * counted too, as the time that takes grows with their square.
+ */
+export function wordChanges(before: string, after: string, most: number): TextChange[] | undefined {
+  const parts = diffWordsWithSpace(before, after, { maxEditLength: most });
+  return parts && changesOf(parts);
 }
 
 function changesOf(parts: ReturnType<typeof diffWordsWithSpace>): TextChange[] {
