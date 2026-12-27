@@ -1534,6 +1534,23 @@ body .ptx-sb-calm .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card) > :first-ch
   background: var(--card);
 }
 
+/* Where that line is whoever wrote it, they and their arrow stay in their columns (KF D178). */
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card)
+  > .ptx-sb-card-head:first-child {
+  padding-left: 30px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card)
+  > .ptx-sb-card-head:first-child
+  > .ptx-sb-from {
+  top: 8px;
+  left: 10px;
+}
+
 /* Lit from the paper, its first line lets the light through. */
 body .ptx-sb-calm .ptx-sb-card.active.ptx-sb-flash:not(.ptx-sb-card .ptx-sb-card) > :first-child {
   background: transparent;
