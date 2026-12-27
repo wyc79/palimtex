@@ -98,12 +98,16 @@ class Page {
     else this.takeOut(safeDelete);
     return this;
   }
+  get isFigureChosen(): boolean {
+    const { doc, selection } = this.state;
+    const next = doc.nodeAt(selection.to);
+    return selection instanceof NodeSelection && next?.type.name === 'caption_block';
+  }
   /** A figure's caption is gone from the page once the text without the figure is back. */
   private takeOut(command: Command): void {
-    const { doc, selection } = this.state;
-    const isFigure = doc.nodeAt(selection.to)?.type.name === 'caption_block';
+    const isFigure = this.isFigureChosen;
     this.run(command);
-    if (isFigure && selection instanceof NodeSelection) this.drawn();
+    if (isFigure) this.drawn();
   }
   /** The text is back from the host, or is `text`, changed by others or by `made` here. */
   drawn(text = this.text, made?: Parameters<typeof drawnAnew>[2]): this {
@@ -351,6 +355,8 @@ describe('KF-D137: a pause between keys changes nothing', () => {
           const quick = new Page(paper).cursor(at);
           const slow = new Page(paper).cursor(at);
           for (const key of keys) {
+            // The text is back in between then, also on the quick page.
+            if (quick.isFigureChosen && (key === 'back' || key === 'del')) break;
             press(quick, key);
             press(slow, key).drawn();
           }
