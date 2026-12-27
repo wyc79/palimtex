@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { agentRequestPrompt, type TakenBack } from '@palimtex/core';
+import type { SettingsState } from './settings/protocol.js';
 import type { SendDestination } from './sidebar/protocol.js';
 
 /**
@@ -63,21 +64,31 @@ const DESTINATIONS: Record<AgentLaunchMode, string> = {
   none: 'No agent: the request is only recorded',
 };
 
+/** Where one send can go: first where Settings say, then the others Send to Agent's list has. */
+function placesToSend(): [AgentLaunchMode, ...AgentLaunchMode[]] {
+  const claudeCode = vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION) !== undefined;
+  const mode = launchMode();
+  // Without Claude Code the terminal takes what would go to it.
+  const usual = mode === 'claudeCode' && !claudeCode ? 'terminal' : mode;
+  const own: AgentLaunchMode[] = inApp() ? ['app'] : claudeCode ? ['claudeCode'] : [];
+  const others = new Set([...own, 'terminal' as const]);
+  others.delete(usual);
+  return [usual, ...others];
+}
+
 /** What the Settings page's Agent section shows (KF D128). */
-export function agentSettings(): {
-  launch: AgentLaunchMode;
-  choices: Array<{ id: AgentLaunchMode; name: string }>;
-  command: string;
-  newSession?: boolean;
-} {
+export function agentSettings(): SettingsState['agent'] {
   const app = inApp();
   const launch = launchMode();
+  const [usual, ...others] = placesToSend();
   const ids: AgentLaunchMode[] = app
     ? ['app', 'terminal']
     : ['claudeCode', 'terminal', 'clipboard', 'none'];
   return {
     launch,
     choices: [...new Set([...ids, launch])].map((id) => ({ id, name: DESTINATIONS[id] })),
+    forOneSend: others.map((id) => DESTINATIONS[id]),
+    ...(usual === launch ? {} : { claudeCodeMissing: true }),
     command: terminalCommand(),
     ...(app ? { newSession: newSessions() } : {}),
   };
@@ -96,12 +107,7 @@ function programName(command: string): string {
  * where there is one to go on with (KF D101): Claude Code opens a new chat each time.
  */
 export function sendDestinations(projectRoot: string): SendDestination[] {
-  const claudeCode = vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION) !== undefined;
-  const mode = launchMode();
-  // Without Claude Code the terminal takes what would go to it.
-  const usual = mode === 'claudeCode' && !claudeCode ? 'terminal' : mode;
-  const own: AgentLaunchMode[] = inApp() ? ['app'] : claudeCode ? ['claudeCode'] : [];
-  return [...new Set([usual, ...own, 'terminal' as const])].map((id) => {
+  return placesToSend().map((id) => {
     const goesOn =
       id === 'app' || (id === 'terminal' && openAgentTerminal(path.resolve(projectRoot)));
     return {

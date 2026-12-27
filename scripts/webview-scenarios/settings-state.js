@@ -113,6 +113,7 @@ window.settingsState = () => ({
       { id: 'app', name: 'PalimTeX’s agent' },
       { id: 'terminal', name: 'An agent in the Terminal' },
     ],
+    forOneSend: ['An agent in the Terminal'],
     command: 'claude',
     newSession: false,
   },

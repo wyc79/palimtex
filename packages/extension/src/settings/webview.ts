@@ -93,6 +93,24 @@ function toggle(label: string, box: HTMLInputElement, hint?: string): HTMLElemen
   );
 }
 
+/** What is so of where a send goes, beside the choice itself: nothing where there is one place. */
+function whereItGoes({
+  forOneSend,
+  claudeCodeMissing,
+}: SettingsState['agent']): string | undefined {
+  const said = [
+    ...(claudeCodeMissing
+      ? ['Claude Code is not installed here, so what you send goes to an agent in the Terminal.']
+      : []),
+    ...(forOneSend.length > 0
+      ? [
+          `In Send to Agent’s list you can choose another place for a single send: ${forOneSend.map((name) => `“${name}”`).join(' or ')}.`,
+        ]
+      : []),
+  ];
+  return said.join(' ') || undefined;
+}
+
 /** PalimTeX Settings page: renders the host's state; every control saves on change. */
 export function mountSettingsWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
@@ -719,7 +737,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         checkbox('allowShellEscape', personal.allowShellEscape),
         'LaTeX Workshop recipes in trusted workspaces only. Lets LaTeX run external programs.',
       ),
-      el('div', { className: 'ptx-row' }, openAll),
+      // The app has no other page of settings to open.
+      ...(state.inApp ? [] : [el('div', { className: 'ptx-row' }, openAll)]),
     );
   };
 
@@ -755,7 +774,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
           'Send to Agent goes to',
           (value) => send({ type: 'settings.personal', key: 'agentLaunch', value }),
         ),
-        'You can choose the other one for a single send in Send to Agent’s list.',
+        whereItGoes(agent),
       ),
       field(
         'Command that starts an agent in the Terminal',

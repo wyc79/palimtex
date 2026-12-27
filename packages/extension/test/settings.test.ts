@@ -115,6 +115,8 @@ const ui = vi.hoisted(() => ({
   /** Names offered to the person, and what they answer. */
   namesOffered: [] as Array<string | undefined>,
   names: [] as string[],
+  /** Claude Code is installed in this window. */
+  claudeCode: false,
 }));
 
 const archive = vi.hoisted(() => ({
@@ -323,6 +325,10 @@ vi.mock('vscode', () => {
         throw new Error('The settings page uses no pop-ups');
       },
     },
+    extensions: {
+      getExtension: (id: string) =>
+        ui.claudeCode && id === 'anthropic.claude-code' ? { id } : undefined,
+    },
     commands: {
       executeCommand: async (command: string, ...args: unknown[]) => {
         // The desktop app's command; VS Code has none, and says so as it does.
@@ -358,6 +364,7 @@ import {
   refreshSettingsPanel,
 } from '../src/settings/panel.js';
 import { openTidiedPage } from '../src/settings/tidied-page.js';
+import { sendDestinations } from '../src/agent-launch.js';
 import { describeKept } from '../src/archive-settings.js';
 import { keepColors } from '../src/change-colors.js';
 
@@ -394,6 +401,7 @@ beforeEach(() => {
   ui.pickAnswers.length = 0;
   ui.namesOffered.length = 0;
   ui.names.length = 0;
+  ui.claudeCode = false;
   ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
@@ -912,7 +920,10 @@ describe('PalimTeX Settings page', () => {
       { id: 'app', name: 'PalimTeX’s agent' },
       { id: 'terminal', name: 'An agent in the Terminal' },
     ];
-    expect(state().agent).toEqual({ launch: 'app', choices, command: 'claude', newSession: false });
+    const terminal = ['An agent in the Terminal'];
+    expect(state().agent).toEqual({
+      ...{ launch: 'app', choices, forOneSend: terminal, command: 'claude', newSession: false },
+    });
     await send({ type: 'settings.personal', key: 'agentLaunch', value: 'terminal' });
     await send({ type: 'settings.personal', key: 'agentCommand', value: 'codex --full-auto' });
     await send({ type: 'settings.personal', key: 'app.agentRounds', value: 'new' });
@@ -924,6 +935,7 @@ describe('PalimTeX Settings page', () => {
     expect(state().agent).toEqual({
       launch: 'terminal',
       choices,
+      forOneSend: ['PalimTeX’s agent'],
       command: 'codex --full-auto',
       newSession: true,
     });
@@ -1000,6 +1012,42 @@ describe('PalimTeX Settings page', () => {
     await send({ type: 'settings.personal', key: 'agentLaunch', value: 'elsewhere' });
     expect(state().error).toContain('agentLaunch must be one of');
     expect(ui.updates).toEqual([]);
+  });
+
+  it('names where else a single send can go, as Send to Agent’s list has it, with Claude Code installed or not', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    const inList = () => sendDestinations(dir).map(({ name }) => name.replace(' (claude)', ''));
+    const goTo = (value: string) => send({ type: 'settings.personal', key: 'agentLaunch', value });
+    const terminal = 'An agent in the Terminal';
+    const claude = 'Claude Code, in a new chat';
+    // Chosen or not, Claude Code is not there to take it.
+    expect(state().agent).toMatchObject({ launch: 'claudeCode', claudeCodeMissing: true });
+    expect([state().agent.forOneSend, inList()]).toEqual([[], [terminal]]);
+    await goTo('clipboard');
+    expect(state().agent.claudeCodeMissing).toBeUndefined();
+    expect(state().agent.forOneSend).toEqual([terminal]);
+    expect(inList().slice(1)).toEqual([terminal]);
+    ui.claudeCode = true;
+    for (const [mode, others] of [
+      ['claudeCode', [terminal]],
+      ['terminal', [claude]],
+      ['clipboard', [claude, terminal]],
+      ['none', [claude, terminal]],
+    ] as const) {
+      await goTo(mode);
+      expect(state().agent.claudeCodeMissing).toBeUndefined();
+      expect([state().agent.forOneSend, inList().slice(1)]).toEqual([others, others]);
+    }
+  });
+
+  it('says whether it is the app’s, which has no other page of settings to open', async () => {
+    const dir = project();
+    const vsCode = await open(dir);
+    expect(vsCode.state().inApp).toBeUndefined();
+    vsCode.panel.close();
+    ui.app = {};
+    expect((await open(dir)).state().inApp).toBe(true);
   });
 
   it('KF-D128 v8: opened from the Agent tab, the page goes to its Agent section, also when it is open already', async () => {

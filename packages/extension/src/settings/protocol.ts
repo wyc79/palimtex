@@ -125,6 +125,8 @@ export interface SettingsAgentDecisions {
 
 export interface SettingsState {
   projectName: string;
+  /** This is the desktop app, not VS Code. */
+  inApp?: true;
   documents: SettingsDocumentRow[];
   /** Project-relative render folder. */
   renderDir: string;
@@ -176,6 +178,10 @@ export interface SettingsState {
     launch: AgentLaunchMode;
     /** Where it can go here, by name. */
     choices: Array<{ id: AgentLaunchMode; name: string }>;
+    /** Where else a single send can go, as Send to Agent's list names them. */
+    forOneSend: string[];
+    /** It is to go to Claude Code, which this window does not have: the Terminal takes it. */
+    claudeCodeMissing?: true;
     /** What starts the agent in the Terminal. */
     command: string;
     /** Each send starts a new session; asked only in the desktop app, which has one to go on with. */

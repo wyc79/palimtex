@@ -228,7 +228,7 @@ function buildState(projectRoot: string): SettingsState {
     })),
     renderDir: projectRenderDir(projectRoot),
     ...(tidied ? { tidiedAt: tidied.at } : {}),
-    ...(inApp() ? { notesFolder: config.notesDir ?? '' } : {}),
+    ...(inApp() ? { inApp: true, notesFolder: config.notesDir ?? '' } : {}),
     archive: {
       recentBuilds: retention.recentBuilds,
       dailyCanonicalDays: retention.dailyCanonicalDays,
