@@ -21,6 +21,8 @@ export interface CommandAnchorSnapshot {
   relPath: string;
   baseSha256: string;
   hasSelection: boolean;
+  /** Typed with a card chosen: the command goes in a paragraph after it, and the card stays. */
+  isAfterCard?: boolean;
   atBlockStart: boolean;
   insideHeadingOrCaption: boolean;
   blockId: string;

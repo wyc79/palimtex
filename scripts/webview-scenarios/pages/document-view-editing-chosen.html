@@ -21,8 +21,12 @@
     <script type="module" src="webview-doc.js"></script>
     <script type="module">
       import {
+        CARDS,
+        apart,
+        chooseCard,
         editor,
         host,
+        inWords,
         isChosen,
         isFile,
         open,
@@ -40,15 +44,6 @@
       // cursor is beside one (KF D145). Real keys. Invented content only.
       await wait(300);
 
-      const CARDS = {
-        'a displayed equation': '\\begin{equation}\n  t = 4\n\\end{equation}',
-        'a figure': '\\begin{figure}\n  \\includegraphics{kettle}\n\\end{figure}',
-        'a table':
-          '\\begin{table}\n  \\begin{tabular}{l}\n    Cups \\\\\n  \\end{tabular}\n\\end{table}',
-        'a note': '% Counted twice.',
-      };
-      const inWords = (unit) => `One pot ${unit} sang.\n\nTwo cups.\n`;
-      const apart = (card) => `One pot.\n\n${card}\n\nTwo cups.\n`;
       const KEYS = ['Backspace', 'Delete'];
 
       scenario(
@@ -118,10 +113,7 @@
         for (const name of ['a displayed equation', 'a figure', 'a note']) {
           for (const key of KEYS) {
             await open(apart(CARDS[name]));
-            await select('One pot.', { after: true });
-            await pressKey('ArrowDown');
-            await wait(60);
-            isChosen(`ArrowDown to ${name}`);
+            await chooseCard();
             await save();
             isChosen(`${name} after a pause`);
             check(document.activeElement === editor(), `${name}: the text has lost the keys`);

@@ -15,7 +15,7 @@ import {
   safeBackspace,
   safeDelete,
 } from '@palimtex/webview-doc';
-import { enterInEditing } from '../src/editing.js';
+import { editAfterCard, enterInEditing } from '../src/editing.js';
 import {
   changesMade,
   drawnAnew,
@@ -58,7 +58,8 @@ class Page {
     return command(this.state, (tr) => (this.state = this.state.apply(tr)));
   }
   type(words: string): this {
-    this.state = this.state.apply(this.state.tr.insertText(words));
+    const typed = ({ tr }: EditorState) => tr.insertText(words);
+    this.state = this.state.apply(editAfterCard(this.state, typed) ?? typed(this.state));
     return this;
   }
   /** The next card after the cursor chosen, as the arrow keys do. */
@@ -80,15 +81,22 @@ class Page {
     const { $from, from, empty } = this.state.selection;
     if (empty && $from.parentOffset > 0 && $from.nodeBefore?.isText)
       this.state = this.state.apply(this.state.tr.delete(from - 1, from));
-    else this.run(safeBackspace);
+    else this.takeOut(safeBackspace);
     return this;
   }
   delete(): this {
     const { $from, from, empty } = this.state.selection;
     if (empty && $from.nodeAfter?.isText)
       this.state = this.state.apply(this.state.tr.delete(from, from + 1));
-    else this.run(safeDelete);
+    else this.takeOut(safeDelete);
     return this;
+  }
+  /** A figure's caption is gone from the page once the text without the figure is back. */
+  private takeOut(command: Command): void {
+    const { doc, selection } = this.state;
+    const isFigure = doc.nodeAt(selection.to)?.type.name === 'caption_block';
+    this.run(command);
+    if (isFigure && selection instanceof NodeSelection) this.drawn();
   }
   /** The text is back from the host, or is `text`, changed by others or by `made` here. */
   drawn(text = this.text, made?: Parameters<typeof drawnAnew>[2]): this {
@@ -247,11 +255,13 @@ describe('KF-D137: what is written right after a figure or a table', () => {
 });
 
 /** The keys a person presses, and between which the text comes back. */
-type Key = 'enter' | 'back' | 'del' | string;
+type Key = 'enter' | 'back' | 'del' | 'down' | string;
 const press = (page: Page, key: Key) => {
   if (key === 'enter') return page.enter();
   if (key === 'back') return page.backspace();
-  return key === 'del' ? page.delete() : page.type(key);
+  if (key === 'del') return page.delete();
+  if (key === 'down') return page.down();
+  return page.type(key);
 };
 const keysOf = (...keys: Key[]) =>
   fc.array(
@@ -317,7 +327,7 @@ describe('KF-D137: a pause between keys changes nothing', () => {
 
   // Backspace right under what became LaTeX code does nothing: the two are tried apart.
   it.each([
-    ['Enter and Backspace', papers, keysOf('enter', 'enter', 'back', 'back', 'del')],
+    ['Enter and Backspace', papers, keysOf('enter', 'enter', 'back', 'back', 'del', 'down')],
     ['Enter and LaTeX half written', inOneLine, keysOf('enter', 'enter', '%', '{')],
   ])('for any letters, %s at any place, the file has the same words', (_which, tried, keysArb) => {
     fc.assert(
@@ -408,6 +418,40 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
     expect(page.backspace().text.replace(/\n+/g, '\n')).toBe('A line more.\nOne pot.\nTwo cups.\n');
   });
 
+  it.each(CARDS)('what is typed on %s is a paragraph after it', (card) => {
+    const text = `One pot.\n\n${card}\n\nTwo cups.\n`;
+    for (const key of ['x']) {
+      const on = () => press(new Page(text).cursor(1).down(), key);
+      expect(on().text).toBe(`One pot.\n\n${card}\n\n${key}\n\nTwo cups.\n`);
+      expect(on().drawn().type('y').text).toBe(on().type('y').text);
+    }
+  });
+
+  it('typed on the end of the document, it is a paragraph before that', () => {
+    const paper = (last: string) =>
+      `\\documentclass{article}\n\\begin{document}\nOne pot.${last}\n\\end{document}\n`;
+    for (const key of ['x', 'enter']) {
+      const page = press(new Page(paper('')).at('One pot.').down(), key);
+      if (key === 'enter') press(page.drawn(), 'x');
+      expect(page.text.replace(/\n+(?=\\end)/, '\n')).toBe(
+        paper(`\n\n${key === 'enter' ? 'x' : key}`),
+      );
+    }
+  });
+
+  it('Enter on a figure puts the new paragraph after its caption, and not between the two', () => {
+    const figure = CARDS[1]!.replace('\n\\end', '\n  \\caption{A kettle.}\n\\end');
+    const page = new Page(`One pot.\n\n${figure}\n\nTwo cups.\n`).cursor(1).down().enter();
+    expect(page.blocks).toEqual(['One pot.', '', 'A kettle.', '', 'Two cups.']);
+    expect(page.type('x').drawn().blocks).toEqual(['One pot.', '', 'A kettle.', 'x', 'Two cups.']);
+  });
+
+  it('typed on a card, and the last card after it taken out before the text is back', () => {
+    const card = CARDS[0]!;
+    const page = new Page(`One pot.\n\n${card}\n% A note.\n`).cursor(1).down().type('x').down();
+    expect(page.backspace().text.trimEnd()).toBe(`One pot.\n\n${card}\n\nx`);
+  });
+
   it('what others make of it is not chosen in its place, and what they put beside it neither', () => {
     const after = (made: string) => {
       const page = chosen('$t = 4$', 'backspace').drawn(TWICE.replace('\ue000', () => made));
@@ -482,9 +526,12 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
           }
           page.drawn(written());
           const { selection } = page.state;
+          // Alone in the paper before and after, it is the same one whatever its paragraph says.
+          const isAlone =
+            count === 1 && paper.flat().filter((part) => part.includes('$')).length === 1;
           if (selection instanceof NodeSelection) {
             kept += 1;
-            expect(selection.$from.nodeBefore!.text!.endsWith(word)).toBe(true);
+            if (!isAlone) expect(selection.$from.nodeBefore!.text!.endsWith(word)).toBe(true);
           } else expect(selection.empty).toBe(true);
         },
       ),
@@ -508,26 +555,38 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
       '  t = 6',
       '\\end{equation}',
       '\\LaTeX{}',
+      '\\begin{figure}',
+      '  \\includegraphics{kettle}',
+      '  \\caption{A $t = 7$ kettle.}',
+      '\\end{figure}',
+      '% A note on $t = 8$.',
       '',
     ].join('\n');
     const unitsIn = (text: string): string[] =>
       text.match(/\$[^$]*\$|\\(?:cite|ref|label|footnote|LaTeX)\{.*?\}|~|\\&|t = 6/g) ?? [];
     const [{ places }] = spotsIn([paper]) as [ReturnType<typeof spotsIn>[number]];
+    /** A key in the place of a unit takes it; a card only goes with Backspace and Delete. */
+    const takenBy = (key: Key, { doc, selection }: EditorState): string[] => {
+      if (!(selection instanceof NodeSelection) || key === 'enter' || key === 'down') return [];
+      const { node, to } = selection;
+      if (node.isInline) return [String(node.attrs.raw)];
+      if (key !== 'back' && key !== 'del') return [];
+      const caption = doc.nodeAt(to);
+      if (caption?.type.name !== 'caption_block') return unitsIn(String(node.attrs.rawLatex));
+      return caption.children.flatMap(({ attrs }) => (attrs.raw ? [String(attrs.raw)] : []));
+    };
     fc.assert(
       fc.property(
         fc.nat(),
-        fc.array(fc.tuple(fc.constantFrom('a', 'b ', 'enter', 'back', 'del'), fc.boolean()), {
-          minLength: 1,
-          maxLength: 14,
-        }),
+        fc.array(
+          fc.tuple(fc.constantFrom('a', 'b ', 'enter', 'back', 'del', 'down'), fc.boolean()),
+          { minLength: 1, maxLength: 14 },
+        ),
         (spot, keys) => {
           const page = new Page(paper).cursor(places[spot % places.length]!);
           let units = unitsIn(paper);
           for (const [key, isSlow] of keys) {
-            const { selection } = page.state;
-            const taken =
-              selection instanceof NodeSelection && key !== 'enter' && selection.node.attrs.raw;
-            if (taken) units.splice(units.indexOf(String(taken)), 1);
+            for (const unit of takenBy(key, page.state)) units.splice(units.indexOf(unit), 1);
             press(page, key);
             if (isSlow) page.drawn();
             const now = unitsIn(page.text);
@@ -618,10 +677,13 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
       fc.property(
         fc.constantFrom(...papers),
         fc.nat(),
-        fc.array(fc.tuple(fc.constantFrom('Q', 'X ', 'enter', 'back', 'del'), fc.boolean()), {
-          minLength: 1,
-          maxLength: 12,
-        }),
+        fc.array(
+          fc.tuple(fc.constantFrom('Q', 'X ', 'enter', 'back', 'del', 'down'), fc.boolean()),
+          {
+            minLength: 1,
+            maxLength: 12,
+          },
+        ),
         (paper, spot, keys) => {
           const page = new Page(paper);
           const places: number[] = [];
@@ -637,7 +699,7 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
             const { $head } = page.state.selection;
             const isAtEnd = $head.parentOffset === $head.parent.content.size;
             press(page, key);
-            const typed = ['enter', 'back', 'del'].includes(key) ? '' : key;
+            const typed = ['enter', 'back', 'del', 'down'].includes(key) ? '' : key;
             const changes = changesMade(before, page.text, typed, isAtEnd);
             expect(applyTextChanges(before, changes)).toBe(page.text);
             // Each a step of its own: half a second and more apart.

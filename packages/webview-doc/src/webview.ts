@@ -70,6 +70,7 @@ import {
   settleSaving,
 } from './comment-box.js';
 import {
+  type CommandAnchorSnapshot,
   CommandCompositionController,
   createCommandCompositionPlugin,
   setCommandCompositionPreedit,
@@ -83,6 +84,8 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
+  isCardChosen,
+  isEndChosen,
   percentInWords,
   percentSigns,
   toggleBoldCommand,
@@ -119,7 +122,7 @@ import {
   isFoldedBlock,
   tableInBlock,
 } from './preview.js';
-import { type ProjectionResult, projectLatexToDoc } from './projection.js';
+import { type ProjectionResult, missingBreaks, projectLatexToDoc } from './projection.js';
 import type {
   EditorCommandName,
   EditorMode,
@@ -1972,6 +1975,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
+  /** A command typed in the text goes where it was typed: on a chosen card, in a paragraph after it. */
+  const commitCommand = (
+    { isAfterCard }: CommandAnchorSnapshot,
+    { from, to }: { from: number; to: number },
+    latex: string,
+    explanation: string,
+  ) => {
+    const missing = isAfterCard && missingBreaks(currentSource, currentProj.blocks, to);
+    const isAtLineStart = currentSource[to - 1] === '\n';
+    const words = missing
+      ? `${isAtLineStart ? missing.before : '\n\n'}${latex}${missing.after}`
+      : latex;
+    commitSourceRangeCommand(from, to, words, explanation);
+  };
+
   const openCommandParameterEditor = (
     cmd: LatexCommandDef,
     anchor: NonNullable<ReturnType<CommandCompositionController['getState']>['anchor']>,
@@ -1992,7 +2010,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         showErrorBanner(reval.reason);
         return;
       }
-      commitSourceRangeCommand(reval.from, reval.to, latex, explanation);
+      commitCommand(anchor, reval, latex, explanation);
     };
 
     const handleGoBack = (draft?: Record<string, unknown>) => {
@@ -2125,7 +2143,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           showErrorBanner(reval.reason);
           return;
         }
-        commitSourceRangeCommand(reval.from, reval.to, '\\', 'Insert backslash');
+        commitCommand(anchor, reval, '\\', 'Insert backslash');
         return;
       }
       if (command.id === 'textbf') toggleBoldCommand(targetView.state, targetView.dispatch);
@@ -2355,6 +2373,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       }
     }
+    const isAfterCard = isCardChosen(targetView.state);
+    if (isEndChosen(targetView.state)) sourceTo = sourceFrom;
+    else if (isAfterCard) sourceFrom = sourceTo;
     const $from = targetView.state.doc.resolve(from);
     const parentType = $from.parent.type.name;
     return {
@@ -2367,7 +2388,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       suffix: sourceText.slice(sourceTo, Math.min(sourceText.length, sourceTo + 40)),
       relPath,
       baseSha256: baseSha,
-      hasSelection: to > from,
+      hasSelection: to > from && !isAfterCard,
+      isAfterCard,
       atBlockStart: $from.parentOffset === 0,
       insideHeadingOrCaption: parentType === 'heading' || parentType === 'caption_block',
       blockId,

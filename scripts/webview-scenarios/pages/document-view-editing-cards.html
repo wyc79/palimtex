@@ -1,0 +1,189 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        CARDS,
+        apart,
+        both,
+        chooseCard,
+        clipboard,
+        host,
+        isChosen,
+        isFile,
+        open,
+        pause,
+        press,
+        pressBeside,
+        save,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // What is typed or pasted while a card is chosen has a paragraph after it, and the card stays
+      // (KF D145). Real keys. Invented content only.
+      await wait(300);
+      const after = (text, words) => text.replace('Two', () => `${words}\n\nTwo`);
+
+      both('KF-D145 v8: \u2193 onto a figure, then a letter: the figure stays', async () => {
+        const text = apart(CARDS['a figure']);
+        for (const isSlow of [false, true]) {
+          await open(text);
+          await select('One pot.', { after: true });
+          await type(' It sang.');
+          await pressKey('ArrowDown');
+          if (isSlow) await save();
+          await wait(60);
+          isChosen('ArrowDown');
+          await type('Now');
+          const now = after(text.replace('pot.', 'pot. It sang.'), 'Now');
+          await isFile(now, isSlow ? 'after a pause' : 'at once');
+          await pause(550);
+          await type('.');
+          await isFile(now.replace('Now', 'Now.'), 'typed on');
+        }
+      });
+
+      scenario('KF-D145 v9: a letter, words pasted and put in, on every card', async () => {
+        const NEXT = {
+          x: () => type('x'),
+          '\\%': () => type('%'),
+          'pasted words': () => clipboard('paste', 'pasted words'),
+          'one\n\ntwo': () => clipboard('paste', 'one\n\ntwo'),
+          '\u263a': () => putIn('\u263a'),
+        };
+        for (const [name, card] of Object.entries(CARDS))
+          for (const [words, act] of Object.entries(NEXT)) {
+            await open(apart(card));
+            await chooseCard();
+            await act();
+            await isFile(after(apart(card), words), `${visible(words)} on ${name}`);
+            await press('z');
+            await isFile(apart(card), `⌘Z of ${visible(words)} on ${name}`);
+          }
+      });
+
+      scenario(
+        'KF-D145 v10: a card clicked, the last of the paper, or right above words',
+        async () => {
+          const card = CARDS['a displayed equation'];
+          for (const [text, now] of [
+            [`${card}\n`, `${card}\n\nx\n`],
+            [`One pot.\n\n${card}\nTwo cups.\n`, `One pot.\n\n${card}\n\nx\n\nTwo cups.\n`],
+            [
+              `One pot.\n\n${card}\n\n${CARDS['a note']}\n`,
+              `One pot.\n\n${card}\n\nx\n\n${CARDS['a note']}\n`,
+            ],
+          ]) {
+            await open(text);
+            const box = document.querySelector('.palimtex-math-block').getBoundingClientRect();
+            await clickAt(box.left + box.width / 2, box.top + box.height / 2);
+            await wait(60);
+            isChosen('clicked');
+            await type('x');
+            await settled();
+            check(
+              host.text.replace(/\n{3,}/g, '\n\n') === now,
+              `the file has ${visible(host.text)}`,
+            );
+          }
+        },
+      );
+
+      scenario('KF-D145 v11: a command typed on a chosen card goes after it', async () => {
+        for (const [name, card] of Object.entries(CARDS)) {
+          await open(apart(card));
+          await chooseCard();
+          for (const key of ['\\', ...'label', 'Enter']) {
+            await pressKey(key);
+            await wait(60);
+          }
+          const picker = document.querySelector('.palimtex-picker');
+          picker.querySelector('input').focus();
+          await type('par:two');
+          picker.querySelector('.primary').click();
+          await isFile(after(apart(card), '\\label{par:two}'), name);
+          await press('z');
+          await isFile(apart(card), `⌘Z on ${name}`);
+        }
+      });
+
+      scenario(
+        'KF-D145 v14: on the end of the document in front of that, on the preamble after it',
+        async () => {
+          const paper = (last) =>
+            `\\documentclass{article}\n\\begin{document}\nOne pot.\n${last}\\end{document}\n`;
+          for (const [now, act] of [
+            ['\nx\n', () => type('x')],
+            ['\npasted words\n', () => clipboard('paste', 'pasted words')],
+            [
+              '\n\\label{par:two}\n',
+              async () => {
+                for (const key of ['\\', ...'label', 'Enter']) {
+                  await pressKey(key);
+                  await wait(60);
+                }
+                const picker = document.querySelector('.palimtex-picker');
+                picker.querySelector('input').focus();
+                await type('par:two');
+                picker.querySelector('.primary').click();
+              },
+            ],
+          ]) {
+            await open(paper(''));
+            await chooseCard();
+            await act();
+            await isFile(paper(now), visible(now));
+            await press('z');
+            await isFile(paper(''), `⌘Z of ${visible(now)}`);
+          }
+          // And on the folded preamble, after that.
+          await open(paper(''));
+          await select('One pot.');
+          getSelection().collapseToStart();
+          await pressKey('ArrowLeft');
+          await wait(60);
+          isChosen('ArrowLeft');
+          await type('x');
+          await isFile(paper('').replace('One', '\nx\n\nOne'), 'on the preamble');
+        },
+      );
+
+      scenario('KF-D145 v12: over a formula in a line they take its place, as before', async () => {
+        const text = 'One pot $t = 4$ sang.\n\nTwo cups.\n';
+        for (const [words, act] of [
+          ['x', () => type('x')],
+          ['pasted words', () => clipboard('paste', 'pasted words')],
+          ['\u263a', () => putIn('\u263a')],
+        ]) {
+          await open(text);
+          await pressBeside('Backspace');
+          await act();
+          await isFile(text.replace('$t = 4$', words), words);
+        }
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

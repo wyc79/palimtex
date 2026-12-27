@@ -198,19 +198,23 @@ window.typeKeys = async (words, gap = 0) => {
     if (gap) await window.wait(gap);
   }
 };
-/**
- * One word from an input method (Chinese, Japanese): its letters shown in the text while it is
- * composed, then the word put in for them.
- */
-window.composeWord = async (letters, word, gap = 0) => {
+const compose = async (letters, gap) => {
   for (let i = 1; i <= letters.length; i++) {
     const text = letters.slice(0, i);
     await devtools('Input.imeSetComposition', { text, selectionStart: i, selectionEnd: i });
     if (gap) await window.wait(gap);
   }
-  await devtools('Input.insertText', { text: word });
 };
-
+/** Words put in without a key: dictated, or picked in the panel of emoji. */
+window.putIn = (text) => devtools('Input.insertText', { text });
+/**
+ * One word from an input method (Chinese, Japanese): its letters shown in the text while it is
+ * composed, then the word put in for them.
+ */
+window.composeWord = async (letters, word, gap = 0) => {
+  await compose(letters, gap);
+  await window.putIn(word);
+};
 window.finish = async () => {
   for (const { name, fn } of queue) {
     try {

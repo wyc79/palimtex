@@ -254,6 +254,26 @@ export const saveComment = async () => {
 
 // --- For the pages about what Backspace or Delete beside a formula chose (KF D145).
 
+/** What Document View shows as one unit in a line. */
+export const UNITS = [
+  '$t = 4$',
+  '\\cite{amber2020kettle}',
+  '\\ref{sec:boiling}',
+  '\\label{par:one}',
+  '\\LaTeX{}',
+  '\\footnote{Twice.}',
+  '~',
+  '\\&',
+];
+export const inWords = (unit) => `One pot ${unit} sang.\n\nTwo cups.\n`;
+/** What it shows as a card of its own, by name. */
+export const CARDS = {
+  'a displayed equation': '\\begin{equation}\n  t = 4\n\\end{equation}',
+  'a figure': '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}',
+  'a table': '\\begin{table}\n  \\begin{tabular}{l}\n    Cups \\\\\n  \\end{tabular}\n\\end{table}',
+  'a note': '% Counted twice.',
+};
+export const apart = (card) => `One pot.\n\n${card}\n\nTwo cups.\n`;
 /** One unit is chosen on the page, whatever has been drawn anew. */
 export const isChosen = (when) => {
   const chosen = editor().querySelectorAll('.ProseMirror-selectednode');
@@ -266,4 +286,11 @@ export const pressBeside = async (key, before = 'One pot ', after = ' sang.') =>
   await wait(60);
   await pressKey(key);
   isChosen(key);
+};
+/** Choose the card between these paragraphs with an arrow key. */
+export const chooseCard = async () => {
+  await select('One pot.', { after: true });
+  await pressKey('ArrowDown');
+  await wait(60);
+  isChosen('ArrowDown');
 };

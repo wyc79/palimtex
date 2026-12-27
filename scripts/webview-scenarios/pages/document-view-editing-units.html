@@ -21,11 +21,13 @@
     <script type="module" src="webview-doc.js"></script>
     <script type="module">
       import {
+        UNITS,
         blocks,
         both,
         clipboard,
         enter,
         host,
+        inWords,
         isFile,
         open,
         pause,
@@ -40,17 +42,6 @@
       // one unit, a pause, and the next key (KF D145). Real keys. Invented content only.
       await wait(300);
 
-      const UNITS = [
-        '$t = 4$',
-        '\\cite{amber2020kettle}',
-        '\\ref{sec:boiling}',
-        '\\label{par:one}',
-        '\\LaTeX{}',
-        '\\footnote{Twice.}',
-        '~',
-        '\\&',
-      ];
-      const inWords = (unit) => `One pot ${unit} sang.\n\nTwo cups.\n`;
       const KEYS = ['Backspace', 'Delete'];
 
       both(

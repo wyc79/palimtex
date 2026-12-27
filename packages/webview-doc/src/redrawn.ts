@@ -90,7 +90,12 @@ export function changesMade(
   // Enter at the end of a paragraph puts lines in right there, and not before the next one, which
   // makes the same text: ⌘Z then puts the cursor back where it was.
   const isLines = change.every(({ removed, inserted }) => /^[\r\n]+$/.test(removed + inserted));
-  return isAtEnd && isLines ? textChanges(before, after) : change;
+  // A paragraph put in after a card has its line breaks before it for the same reason: ⌘Y puts the
+  // cursor after its words, and not in the next one.
+  const isParagraph = change.every(
+    ({ removed, inserted }) => !removed && /\S[ \t]*[\r\n]+$/.test(inserted),
+  );
+  return (isAtEnd && isLines) || isParagraph ? textChanges(before, after) : change;
 }
 
 /** A block of the page, and where the cursor is, counted from the block's start, when in it. */
