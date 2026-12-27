@@ -614,6 +614,122 @@ describe('KF-D158 a picture drawn again after its replacement was suggested', ()
     acceptRevisions(dir, PERSON, [revisionId]);
     expect(read(dir, PLOT)).toBe('the agent’s picture');
   });
+
+  describe('after an earlier one was accepted (found by the review)', () => {
+    const OWN = 'the person’s own picture';
+    const paper = () => {
+      const dir = copyBasicPaper();
+      put(dir, PLOT, OWN);
+      return dir;
+    };
+    /** Asked first, with nothing changed; accepted anyway, what was there is kept. */
+    const asksFirst = (dir: string, id: string, there: string, after: string) => {
+      put(dir, PLOT, there);
+      const kept = listKeptTexts(dir).length;
+      expect(refusal(() => acceptRevisions(dir, PERSON, [id])).code).toBe('REPLACED_FILE_CHANGED');
+      expect([read(dir, PLOT), statusOf(dir, id)]).toEqual([there, 'pending']);
+      expect(listKeptTexts(dir)).toHaveLength(kept);
+      const { keptFiles } = acceptRevisions(dir, PERSON, [id], { replaceChanged: true });
+      expect(read(dir, PLOT)).toBe(after);
+      expect(readKeptText(dir, keptFiles![0]!.checkpointId).bytes.toString()).toBe(there);
+    };
+    const goesIn = (dir: string, id: string, after: string) => {
+      expect(acceptRevisions(dir, PERSON, [id])).not.toHaveProperty('keptFiles');
+      expect(read(dir, PLOT)).toBe(after);
+    };
+    /** A session that draws the picture again and again: a suggestion each time. */
+    const drawing = (dir: string) => {
+      const { session, stagingDir } = startSession(dir, AGENT, { name: 'Plots' });
+      return (bytes: string) => {
+        put(stagingDir, PLOT, bytes);
+        const step = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+        return step.revisions[0]!.revisionId;
+      };
+    };
+
+    it('v19: the person puts their own back by hand: the next one, made from the first, asks', () => {
+      const dir = paper();
+      acceptRevisions(dir, PERSON, [suggest(dir, 'first').revisionId]);
+      asksFirst(dir, suggest(dir, 'second').revisionId, OWN, 'second');
+      // The same with a session that goes on.
+      const other = paper();
+      const draw = drawing(other);
+      const first = draw('first');
+      const second = draw('second');
+      goesIn(other, first, 'first');
+      asksFirst(other, second, OWN, 'second');
+    });
+
+    it('v20 (guard): made from the file an accepted one wrote, it goes in without a question', () => {
+      const dir = paper();
+      goesIn(dir, suggest(dir, 'first').revisionId, 'first');
+      goesIn(dir, suggest(dir, 'second').revisionId, 'second');
+      const session = paper();
+      const draw = drawing(session);
+      const ids = ['first', 'second', 'third'].map(draw);
+      goesIn(session, ids[0]!, 'first');
+      // The one in between is still waiting, and the third is made from it.
+      goesIn(session, ids[2]!, 'third');
+    });
+
+    it('v21: of three, the first of the agent’s put back, or the person’s own', () => {
+      for (const back of ['first', OWN]) {
+        const dir = paper();
+        const draw = drawing(dir);
+        const [first, second, third] = ['first', 'second', 'third'].map(draw);
+        goesIn(dir, first!, 'first');
+        goesIn(dir, second!, 'second');
+        asksFirst(dir, third!, back, 'third');
+      }
+      // Only the first is in: over that the third goes, over the person’s own it asks.
+      const dir = paper();
+      const [first, , third] = ['first', 'second', 'third'].map(drawing(dir));
+      goesIn(dir, first!, 'first');
+      asksFirst(dir, third!, OWN, 'third');
+    });
+
+    it('v22 (guard): the earlier one was rejected, or its accept undone: the person’s own was never away', () => {
+      const dir = paper();
+      const [first, second] = ['first', 'second'].map(drawing(dir));
+      rejectRevision(dir, PERSON, first!);
+      goesIn(dir, second!, 'second');
+
+      const undone = paper();
+      const [one, two] = ['first', 'second'].map(drawing(undone));
+      expect(() =>
+        acceptRevisions(undone, PERSON, [one!], { failAfterStep: 'assets_copied' }),
+      ).toThrowError(SimulatedCrashError);
+      expect(recoverIncompleteTransaction(undone).action).toBe('rolled_back');
+      expect(read(undone, PLOT)).toBe(OWN);
+      goesIn(undone, two!, 'second');
+    });
+
+    it('v23: the first was accepted and then taken back: what is there since is asked about', () => {
+      const dir = paper();
+      const draw = drawing(dir);
+      const [first, second] = ['first', 'second'].map(draw);
+      goesIn(dir, first!, 'first');
+      // As an agent asked to revert it does: the old picture suggested again.
+      goesIn(dir, suggest(dir, OWN).revisionId, OWN);
+      asksFirst(dir, second!, OWN, 'second');
+    });
+
+    it('v25: an earlier one nobody accepted, put in by hand and taken out again: it asks', () => {
+      const dir = paper();
+      suggest(dir, 'first');
+      put(dir, PLOT, 'first');
+      const { revisionId } = suggest(dir, 'second', OTHER_AGENT);
+      asksFirst(dir, revisionId, OWN, 'second');
+    });
+
+    it('v24 (guard): the first suggested again after that, and a second from it, by one session', () => {
+      const dir = paper();
+      goesIn(dir, suggest(dir, 'first').revisionId, 'first');
+      put(dir, PLOT, OWN);
+      const [, second] = ['first', 'second'].map(drawing(dir));
+      goesIn(dir, second!, 'second');
+    });
+  });
 });
 
 describe("D24: an agent accepts or rejects on the person's instruction, recorded as that", () => {

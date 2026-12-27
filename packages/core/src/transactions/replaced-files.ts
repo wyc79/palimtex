@@ -20,25 +20,54 @@ export interface KeptFile {
   name: string;
 }
 
+/** A file suggested for the same place, and whether the paper has had it. */
+interface Drawn {
+  op: AssetOp;
+  wasIn: boolean;
+}
+
+/**
+ * What the session that made `op` had suggested for the same place before, the newest first. Only
+ * a session goes on from a file that nobody accepted; any other suggestion is made from the paper.
+ */
+function drawnBefore({ batches, revisions }: ProjectedState, op: AssetOp): Drawn[] {
+  const all = [...revisions.values()];
+  const sessionOf = (rev?: Revision) => rev && batches.get(rev.batchId)?.provenance.sessionId;
+  const isIt = ({ assetOpId }: AssetOp) => assetOpId === op.assetOpId;
+  const session = sessionOf(all.find((rev) => rev.assetOps.some(isIt)));
+  if (session === undefined) return [];
+  // Once each: a suggestion whose words were edited is another one with the same file.
+  const drawn = new Map<string, Drawn>();
+  for (const rev of all) {
+    if (sessionOf(rev) !== session) continue;
+    for (const each of rev.assetOps) {
+      if (toPosix(each.targetRelPath) !== toPosix(op.targetRelPath)) continue;
+      const wasIn = rev.status === 'accepted' || drawn.get(each.assetOpId)?.wasIn === true;
+      drawn.set(each.assetOpId, { op: each, wasIn });
+    }
+  }
+  const inOrder = [...drawn.values()];
+  const own = inOrder.findIndex((each) => isIt(each.op));
+  return inOrder.slice(0, own).reverse();
+}
+
 /**
  * The files one of these may take the place of, by their hashes: the one it was made to replace,
- * and what that one was suggested for, when it is a suggested file itself (a session that draws a
- * picture twice). Undefined: made before PalimTeX noted it.
+ * and, where a session had suggested that one itself and nobody accepted it, the one that was to
+ * be replaced by it (a session that draws a picture twice). Once it was accepted the paper had it,
+ * and whoever put an older one back did so since. Undefined: made before PalimTeX noted it.
  */
 export function mayReplace(state: ProjectedState, op: AssetOp): Set<string> | undefined {
   if (!op.replacesSha256) return undefined;
-  const target = toPosix(op.targetRelPath);
-  const others = [...state.revisions.values()]
-    .flatMap((rev) => rev.assetOps)
-    .filter((other) => toPosix(other.targetRelPath) === target);
-  const hashes = new Set<string>([op.replacesSha256]);
-  for (const hash of hashes) {
-    for (const { sha256, replacesSha256 } of others) {
-      if (sha256 === hash && replacesSha256) hashes.add(replacesSha256);
-    }
+  let from = op.replacesSha256;
+  const hashes = new Set<string>([op.sha256, from]);
+  for (const { op: before, wasIn } of drawnBefore(state, op)) {
+    if (before.sha256 !== from) continue;
+    if (wasIn || !before.replacesSha256) break;
+    from = before.replacesSha256;
+    hashes.add(from);
   }
-  // It is there already.
-  return hashes.add(op.sha256);
+  return hashes;
 }
 
 /**
