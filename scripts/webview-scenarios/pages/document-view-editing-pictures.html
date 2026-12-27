@@ -313,6 +313,49 @@
               .join() === 'dial.png',
             'no draft',
           );
+          await select('slow kettle');
+          await wait(60);
+          await discard();
+        },
+      );
+
+      scenario(
+        'KF-D174 v6: Save, other words, and back while the picture is on its way: the box is still being saved',
+        async () => {
+          await saveWithPictureOnItsWay('Too slow?');
+          await select('time down');
+          await wait(60);
+          await select('slow kettle');
+          await wait(60);
+          check(button(popover(), 'Saving…')?.disabled && box().readOnly, 'it can be typed in');
+          box().focus();
+          await type(' And too hot.');
+          check(box().value === 'Too slow?', `the box has ${visible(box().value)}`);
+          await __pictures.release();
+          await answerSave(isSent('slow kettle', 'Too slow?'));
+          check(!isShown() && drafts().length === 0, `left behind: ${visible(drafts())}`);
+        },
+      );
+
+      scenario(
+        'KF-D174 v7: a picture alone saved, and words typed there before it is in: they stay a draft',
+        async () => {
+          await saveWithPictureOnItsWay('');
+          await select('time down');
+          await wait(60);
+          await select('slow kettle');
+          await wait(60);
+          if (!box().readOnly) write('Too hot.');
+          await select('time down');
+          await wait(60);
+          await __pictures.release();
+          await answerSave(isSent('slow kettle', ''));
+          const left = drafts().map(({ body }) => body);
+          check(left.join() === 'Too hot.', `left: ${visible(drafts())}`);
+          await select('slow kettle');
+          await wait(60);
+          check(box().value === 'Too hot.', `the box has ${visible(box().value)}`);
+          await discard();
         },
       );
 

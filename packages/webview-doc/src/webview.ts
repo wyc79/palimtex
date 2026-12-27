@@ -1453,17 +1453,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
     commentLabel = on ? 'Save To-do' : 'Save Comment';
     if (!savingComment) popCommentBtn.textContent = commentLabel;
   });
+  /** What a box was sent as: a comment to be saved, or a question to the agent. */
+  interface SentBox {
+    requestId: string;
+    isAsk?: boolean;
+  }
   /**
-   * The save the host has not answered yet: the box says Saving… and further Save clicks do
-   * nothing until the host answers (a repeated click made a second comment, KF D8).
+   * The save the host has not answered yet, or the question whose picture is still on its way: the
+   * box says Saving… or Asking…, takes nothing more, and further clicks do nothing until then (a
+   * repeated click made a second comment, KF D8, and asked twice, D174).
    */
-  let savingComment: { requestId: string } | null = null;
-  const setCommentSaving = (saving: { requestId: string } | null) => {
+  let savingComment: SentBox | null = null;
+  const setCommentSaving = (saving: SentBox | null) => {
     savingComment = saving;
     popCommentBtn.disabled = saving !== null;
+    popAskBtn.disabled = saving !== null;
     popCommentBox.readOnly = saving !== null;
     popPictures.lock(saving !== null);
-    popCommentBtn.textContent = saving ? 'Saving…' : commentLabel;
+    popCommentBtn.textContent = saving && !saving.isAsk ? 'Saving…' : commentLabel;
+    popAskBtn.textContent = saving?.isAsk ? 'Asking…' : 'Ask';
     popover.classList.toggle('palimtex-saving', saving !== null);
   };
   // What else the comment can be or have, over the row of what is done with it.
@@ -1590,7 +1598,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * Saves this view sent and has not heard back about. Their drafts carry the save's request ID
    * (`saving`): the host forgets them once it records the comment, even if this view closes first.
    */
-  const sentDocSaves = new Set<string>();
+  const sentDocSaves = new Map<string, SentBox>();
   const docDiscardPrompt = createDiscardPrompt();
   popBtnRow.after(docDiscardPrompt.element);
   keepEditHistoryInTextFields(popover);
@@ -1667,7 +1675,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (!currentSelection || !docBoxShown()) return;
     const anchor = selectionAnchor(currentSelection);
     const todo = popTodo.value();
-    const others = docBoxAnchor ? dropDraft(docDrafts, docBoxAnchor, sameSourceAnchor) : docDrafts;
+    // Its draft of before, when that was on other words; one here keeps the mark of its save.
+    const isElsewhere = docBoxAnchor && !sameSourceAnchor(docBoxAnchor, anchor);
+    const others = isElsewhere ? dropDraft(docDrafts, docBoxAnchor!, sameSourceAnchor) : docDrafts;
     docDrafts = putDraft(
       others,
       {
@@ -1694,6 +1704,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     docBoxAnchor = draft?.anchor ?? null;
     setDocBox(draft?.body ?? '', draft?.pictures);
     popTodo.set(Boolean(draft?.todo), draft?.todo?.type);
+    // On its way already: the box says so, as it did when it was sent.
+    const sent = draft?.saving === undefined ? undefined : sentDocSaves.get(draft.saving);
+    if (sent) setCommentSaving(sent);
     docDrafts = markOpenDraft(docDrafts, docBoxAnchor, sameSourceAnchor);
     storeDocDrafts();
   }
@@ -3779,28 +3792,48 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   // Popover actions
   /**
-   * `send` the box as it is about these words now, once its pictures are with the host: the person
-   * can have another box open by then (KF D174). `orElse`: one of them was refused.
+   * The box goes out as it is now, once its pictures are with the host: until then it says so, and
+   * the person can have another box open (KF D174). Its draft is marked with `sent` before it goes
+   * (KF D21). `send` says whether it went; it is given where the words are by then.
    */
-  const whenBoxReady = (
-    selection: ResolvedSelectionRange,
-    send: (anchor: SourceDraftAnchor, pictures: readonly CommentPicture[]) => void,
-    orElse?: () => void,
+  const sendDocBox = (
+    sent: SentBox,
+    send: (anchor: SourceDraftAnchor, pictures: readonly CommentPicture[]) => boolean,
   ) => {
-    const at = { anchor: selectionAnchor(selection) };
+    const { requestId } = sent;
+    const [body, todo] = [popCommentBox.value, popTodo.value()];
+    const at = { anchor: selectionAnchor(currentSelection!) };
     const place = picturesHere(at)!;
+    const mark = () => {
+      const isMarked = docDrafts.some(({ saving }) => saving === requestId);
+      const now = { body, ...(todo ? { todo } : {}), pictures: place.get() };
+      if (isMarked) return;
+      docDrafts = markSaving(docDrafts, at.anchor, sameSourceAnchor, requestId, now);
+      storeDocDrafts();
+    };
+    const letGo = () => {
+      settleDocDraftSave(requestId, false);
+      if (savingComment?.requestId === requestId) setCommentSaving(null);
+    };
+    keepDocBoxDraft();
+    sentDocSaves.set(requestId, sent);
+    mark();
+    setCommentSaving(sent);
     awaited.add(at);
     popPictures.whenReady(
       () => {
         awaited.delete(at);
-        send(at.anchor, place.get());
+        mark();
+        if (!send(at.anchor, place.get())) letGo();
       },
       () => {
         awaited.delete(at);
-        orElse?.();
+        letGo();
       },
     );
   };
+  const newRequest = (kind: string) =>
+    `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
   const saveDocBox = () => {
     if (!currentSelection || savingComment) return;
@@ -3809,46 +3842,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const todo = popTodo.value();
     const hasContent = hasDocBoxContent() || popPictures.isAdding || Boolean(todo?.type);
     if (popTodo.missingWords() || !hasContent) return;
-    const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    // The draft goes to the host marked with the save before the save itself (KF D21).
-    const mark = (anchor: SourceDraftAnchor) => {
-      if (docDrafts.some(({ saving }) => saving === requestId)) return;
-      docDrafts = markSaving(docDrafts, anchor, sameSourceAnchor, requestId);
-      storeDocDrafts();
-    };
-    keepDocBoxDraft();
-    sentDocSaves.add(requestId);
-    mark(selectionAnchor(selection));
-    // The box stays as it is, saying Saving…, until the host answers (`comment.saved`).
-    setCommentSaving({ requestId });
-    const letGo = () => {
-      settleDocDraftSave(requestId, false);
-      if (savingComment?.requestId === requestId) setCommentSaving(null);
-    };
-    whenBoxReady(
-      selection,
-      (anchor, pictures) => {
-        // The picture that was on its way was another box's.
-        if (!hasDraftContent({ body, pictures }) && !todo?.type) {
-          letGo();
-          return;
-        }
-        mark(anchor);
-        const action = buildCommentAction({ ...selection, ...anchor }, body, todo, pictures);
-        vscode?.postMessage({ ...action.message, ...baseOf(anchor.relPath), requestId });
-      },
-      letGo,
-    );
+    const requestId = newRequest('comment');
+    // It stays, saying Saving…, until the host answers (`comment.saved`).
+    sendDocBox({ requestId }, (anchor, pictures) => {
+      // The picture that was on its way was another box's.
+      if (!hasDraftContent({ body, pictures }) && !todo?.type) return false;
+      const action = buildCommentAction({ ...selection, ...anchor }, body, todo, pictures);
+      vscode?.postMessage({ ...action.message, ...baseOf(anchor.relPath), requestId });
+      return true;
+    });
   };
   popCommentBtn.addEventListener('click', saveDocBox);
 
   const askFromDocBox = () => {
     if (!currentSelection || savingComment) return;
-    const [words, isSuggested, typed] = [currentWords, currentSuggested, popCommentBox.value];
-    whenBoxReady(currentSelection, (anchor, pictures) => {
-      const isHere =
-        currentSelection !== null && sameSourceAnchor(selectionAnchor(currentSelection), anchor);
-      const question = (isHere ? popCommentBox.value : typed).trim();
+    const requestId = newRequest('ask');
+    const [words, isSuggested] = [currentWords, currentSuggested];
+    const question = popCommentBox.value.trim();
+    sendDocBox({ requestId, isAsk: true }, (anchor, pictures) => {
       vscode?.postMessage({
         type: 'agent.ask',
         relPath: anchor.relPath,
@@ -3860,15 +3871,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
         ...(question ? { question } : {}),
         ...(pictures.length > 0 ? { pictures } : {}),
       });
+      const isHere = savingComment?.requestId === requestId;
       // What was typed goes along into the message: it is no comment's draft any more.
-      if (!isHere) {
-        docDrafts = dropDraft(docDrafts, anchor, sameSourceAnchor);
-        storeDocDrafts();
-        return;
-      }
+      settleDocDraftSave(requestId, true);
+      if (!isHere) return true;
+      setCommentSaving(null);
       discardDocBox();
       // Drawn again without its mark, the text would keep more than the words asked about selected.
       window.getSelection()?.removeAllRanges();
+      return true;
     });
   };
   popAskBtn.addEventListener('click', askFromDocBox);

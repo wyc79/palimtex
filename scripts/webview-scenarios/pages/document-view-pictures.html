@@ -302,6 +302,70 @@
         },
       );
 
+      const isAskedOnce = (question) => {
+        const asked = posted('agent.ask');
+        check(asked.length === 1, `asked ${asked.length} times`);
+        check(asked[0].question === question, asked[0].question);
+        check(
+          asked[0].pictures?.map(({ name }) => name).join() === 'quay.png',
+          'without its picture',
+        );
+        check(posted('comment.create').length === 0, 'a comment was made of it');
+      };
+      const askWithPictureOnItsWay = async () => {
+        await select('Error rates');
+        await type('What is this?');
+        __pictures.hold = true;
+        await pasteInto(field, [pictureFile('quay.png')]);
+        clearPosted();
+        button(popover, 'Ask').click();
+      };
+
+      scenario(
+        'KF-D174 v8: Ask pressed twice, then Save, while a picture is on its way: asked once, and the box says so',
+        async () => {
+          await askWithPictureOnItsWay();
+          check(button(popover, 'Asking…')?.disabled, 'the box does not say that it asks');
+          check(field.readOnly, 'the box can be typed in');
+          button(popover, 'Asking…').click();
+          button(popover, 'Save Comment').click();
+          await __pictures.release();
+          isAskedOnce('What is this?');
+          check(!boxShown(), 'the box stayed');
+          await select('Error rates');
+          check(!field.readOnly && field.value === '', `the next box has “${field.value}”`);
+          check(Boolean(button(popover, 'Ask')), 'it still asks');
+        },
+      );
+
+      scenario(
+        'KF-D174 v9: Ask, other words, and back: it still asks, and takes no words',
+        async () => {
+          await askWithPictureOnItsWay();
+          await select('slowest station');
+          check(!field.readOnly, 'the other box cannot be typed in');
+          await select('Error rates');
+          check(field.readOnly && Boolean(button(popover, 'Asking…')), 'it can be typed in');
+          await __pictures.release();
+          isAskedOnce('What is this?');
+          check(!boxShown(), 'the box stayed');
+          const typed = drafts().flatMap(({ body }) => body || []);
+          check(typed.length === 0, JSON.stringify(drafts()));
+        },
+      );
+
+      scenario(
+        'KF-D174 v10: Ask with a picture that is refused: nothing is asked, and one goes on',
+        async () => {
+          await askWithPictureOnItsWay();
+          __pictures.refuse = '“quay.png” is not a picture.';
+          await __pictures.release();
+          check(posted('agent.ask').length === 0, 'asked without its picture');
+          check(!field.readOnly && field.value === 'What is this?', `the box has “${field.value}”`);
+          await discard();
+        },
+      );
+
       scenario(
         'Pictures v21: dropped beside the open box it is the box’s, not the paper’s',
         async () => {

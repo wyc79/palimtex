@@ -50,7 +50,9 @@ export function findDraft<A>(
   return drafts.find((draft) => same(draft.anchor, anchor));
 }
 
-const sameText = <A>(a: CommentDraft<A>, b: CommentDraft<A>): boolean =>
+type DraftContent = Pick<CommentDraft<unknown>, 'body' | 'todo' | 'pictures'>;
+
+const sameText = (a: DraftContent, b: DraftContent): boolean =>
   a.body === b.body &&
   Boolean(a.todo) === Boolean(b.todo) &&
   a.todo?.type === b.todo?.type &&
@@ -75,16 +77,20 @@ export function putDraft<A>(
   return [...others, kept];
 }
 
-/** The draft at `anchor` marked as sent with the save `requestId`. */
+/**
+ * The draft at `anchor` marked as sent with the save `requestId`. One that has more than was `sent`
+ * is not that one: it stays when the save is answered (KF D174).
+ */
 export function markSaving<A>(
   drafts: readonly CommentDraft<A>[],
   anchor: A,
   same: SameAnchor<A>,
   requestId: string,
+  sent?: DraftContent,
 ): CommentDraft<A>[] {
-  return drafts.map((draft) =>
-    same(draft.anchor, anchor) ? { ...draft, saving: requestId } : draft,
-  );
+  const isSent = (draft: CommentDraft<A>) =>
+    same(draft.anchor, anchor) && (!sent || sameText(draft, sent));
+  return drafts.map((draft) => (isSent(draft) ? { ...draft, saving: requestId } : draft));
 }
 
 /**
