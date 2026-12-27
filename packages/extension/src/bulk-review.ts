@@ -1,7 +1,12 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
   type EventActor,
+  type ProjectedState,
   type Revision,
+  ShownNames,
   acceptRevisions,
+  applyRevisionOps,
   assertLettersKept,
   checkRevisionsAgainstDisk,
   commentsAnsweredBy,
@@ -10,10 +15,14 @@ import {
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
+  isChangingRevision,
+  listed as named,
   plural,
   readCurrentState,
+  readPaperText,
   rejectRevision,
   resolveComment,
+  revisionsToAccept,
 } from '@palimtex/core';
 import { decidedTogether } from './sidebar/model.js';
 
@@ -47,6 +56,89 @@ function filesOf(revisions: readonly Revision[]): string {
     for (const file of files) counts.set(file, (counts.get(file) ?? 0) + 1);
   }
   return [...counts].map(([file, n]) => `${file} (${n})`).join(', ');
+}
+
+const isOrAre = (n: number) => (n === 1 ? 'is' : 'are');
+const itOrThem = (n: number) => (n === 1 ? 'it' : 'them');
+
+/** The suggestions of a paper whose files are as `root` has them now. */
+interface Waiting {
+  root: string;
+  state: ProjectedState;
+}
+
+/**
+ * Why a suggestion cannot go in now, and what is said of those. Another reason is another entry
+ * here: whatever is accepted together with such a one is left out with it.
+ */
+const CANNOT_GO_IN: ReadonlyArray<{
+  isSo: (revision: Revision, waiting: Waiting) => boolean;
+  says: (n: number) => string;
+}> = [
+  {
+    isSo: ({ status }) => status === 'conflicting',
+    says: (n) =>
+      `${plural(n, 'conflicting suggestion')} ${isOrAre(n)} skipped: reject ${itOrThem(n)} or suggest the change again.`,
+  },
+  {
+    isSo: (revision, waiting) => !fitsAfterOthers(revision, waiting),
+    says: (n) =>
+      `${plural(n, 'suggestion')} made on top of another ${n === 1 ? 'does' : 'do'} not fit the text as it is now and ${isOrAre(n)} skipped: accept the others first, then look at ${itOrThem(n)} again.`,
+  },
+];
+
+/** What is accepted with a suggestion or not at all: the rest of its group, and what it builds on. */
+const acceptedWith = (state: ProjectedState, { revisionId }: Revision): Revision[] =>
+  revisionsToAccept(state, [revisionId]).filter((rev) => !isAlreadyApplied(rev));
+
+/**
+ * Whether a suggestion written on the text after others fits there, as far as those do. The check
+ * of the files leaves such a one alone until the others are accepted.
+ */
+function fitsAfterOthers(revision: Revision, { root, state }: Waiting): boolean {
+  const isOnOthers = revision.dependsOnRevisionIds.some((id) =>
+    isChangingRevision(state.revisions.get(id)),
+  );
+  if (!isOnOthers) return true;
+  const all = acceptedWith(state, revision);
+  return [...new Set(revision.sourceOps.map((op) => op.relPath))].every((relPath) => {
+    const file = path.join(root, relPath);
+    const { failures } = applyRevisionOps(
+      fs.existsSync(file) ? readPaperText(file) : '',
+      all,
+      ({ sourceOps }) => sourceOps.filter((op) => op.relPath === relPath),
+      { onFailure: 'stop' },
+    );
+    return failures[0]?.revision !== revision;
+  });
+}
+
+/** Which of these suggestions can be accepted now, and what is said of the others. */
+function whatCanGoIn(
+  ids: readonly string[],
+  waiting: Waiting,
+): { targets: string[]; leftOut: string[] } {
+  const { state } = waiting;
+  const listed = ids.flatMap((id) => state.revisions.get(id) ?? []).filter(isChangingRevision);
+  const together = new Map(listed.map((rev) => [rev, acceptedWith(state, rev)]));
+  const concerned = [...new Set([...together.values()].flat())];
+  const cannot = new Set<Revision>();
+  const isHeld = (rev: Revision) =>
+    (together.get(rev) ?? acceptedWith(state, rev)).some((one) => cannot.has(one));
+  const leftOut = CANNOT_GO_IN.flatMap(({ isSo, says }) => {
+    const which = concerned.filter((rev) => !isHeld(rev) && isSo(rev, waiting));
+    for (const rev of which) cannot.add(rev);
+    return which.length > 0 ? [says(which.length)] : [];
+  });
+  const held = listed.filter((rev) => !cannot.has(rev) && isHeld(rev)).length;
+  if (held > 0) {
+    const one = cannot.size === 1 ? 'it' : 'one of them';
+    leftOut.push(
+      `${plural(held, 'suggestion')} that can only be accepted together with ${one} ${isOrAre(held)} left out too.`,
+    );
+  }
+  const targets = listed.filter((rev) => rev.status === 'pending' && !isHeld(rev));
+  return { targets: targets.map(({ revisionId }) => revisionId), leftOut };
 }
 
 /**
@@ -87,29 +179,34 @@ export async function runBulkReview(
 
   if (request.action === 'acceptSuggestions') {
     // Check against the files first, so a suggestion whose text changed is skipped (and shown
-    // as conflicting) instead of failing the whole accept.
+    // as conflicting), with what is accepted together with it, instead of failing all of them.
+    const known = ids.filter((id) => state.revisions.has(id));
     checkRevisionsAgainstDisk(projectRoot, {
       relPaths: [
         ...new Set(
-          ids.flatMap((id) => state.revisions.get(id)?.sourceOps.map((op) => op.relPath) ?? []),
+          revisionsToAccept(state, known).flatMap((rev) => rev.sourceOps.map((op) => op.relPath)),
         ),
       ],
     });
     const fresh = readCurrentState(projectRoot);
-    const targets = ids.filter((id) => fresh.revisions.get(id)?.status === 'pending');
-    if (targets.length === 0) return 0;
+    const { targets, leftOut } = whatCanGoIn(ids, { root: projectRoot, state: fresh });
+    if (targets.length === 0) {
+      if (leftOut.length === 0) return 0;
+      throw new Error(`Nothing here can be accepted now. ${leftOut.join(' ')}`);
+    }
     // Before the question: all of them or none, and these cannot be.
     assertLettersKept(
       projectRoot,
       targets.map((id) => fresh.revisions.get(id)!),
     );
-    const skipped = ids.filter((id) => fresh.revisions.get(id)?.status === 'conflicting').length;
     // Already in the file (KF D25): nothing to write; closed on their cards instead.
     const applied = ids.filter((id) => isAlreadyApplied(fresh.revisions.get(id))).length;
     const n = targets.length;
     const { finished, unanswered } = request.resolve
       ? commentsAnsweredBy(projectRoot, targets)
       : { finished: [], unanswered: [] };
+    // By their names on their cards, never by their numbers (KF D164).
+    const names = new ShownNames(fresh);
     const comments = finished.length === 1 ? 'comment' : `${finished.length} comments`;
     const resolving =
       finished.length > 0
@@ -118,15 +215,13 @@ export async function runBulkReview(
     const ok = await confirm(
       `Accept ${plural(n, 'suggestion')}${resolving}?`,
       'This writes the changes into your .tex files (suggestions they depend on are accepted too).' +
-        (skipped > 0
-          ? ` ${plural(skipped, 'conflicting suggestion')} ${skipped === 1 ? 'is' : 'are'} skipped: reject ${skipped === 1 ? 'it' : 'them'} or suggest the change again.`
-          : '') +
+        leftOut.map((said) => ` ${said}`).join('') +
         (applied > 0
           ? ` ${plural(applied, 'suggestion')} already in the file ${applied === 1 ? 'is' : 'are'} skipped: close ${applied === 1 ? 'it' : 'them'} on ${applied === 1 ? 'its card' : 'their cards'}.`
           : '') +
         (resolving ? ' Resolved comments are kept under Resolved, at the end of the list.' : '') +
         (unanswered.length > 0
-          ? ` ${unanswered.join(', ')} ${unanswered.length === 1 ? 'stays' : 'stay'} open: the agent has not answered what you wrote there.`
+          ? ` ${named(unanswered.map((id) => names.of(id)))} ${unanswered.length === 1 ? 'stays' : 'stay'} open: the agent has not answered what you wrote there.`
           : ''),
       resolving ? 'Accept and Resolve' : 'Accept',
     );
