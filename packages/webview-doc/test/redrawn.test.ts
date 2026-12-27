@@ -255,6 +255,48 @@ describe('KF-D169: a figure or a table is taken out with its caption', () => {
   });
 });
 
+describe('KF-D175: no Backspace or Delete takes out the folded preamble or the end of the paper', () => {
+  const paper = (words: string) =>
+    `\\documentclass{article}\n\\begin{document}\n${words}\\end{document}\n`;
+  const WORDS = 'One pot.\n\nTwo cups.\n';
+  const KEYS = ['backspace', 'delete'] as const;
+
+  it('chosen as a whole, or with the cursor right beside them', () => {
+    const last = (page: Page) => page.state.doc.content.size - 1;
+    for (const key of KEYS)
+      for (const at of [
+        (page: Page) => page.choose(0),
+        (page: Page) => page.choose(last(page)),
+        (page: Page) => page.at(key === 'delete' ? 'cups.' : 'One', key === 'delete'),
+      ]) {
+        const page = at(new Page(paper(WORDS)));
+        page[key]()[key]().drawn()[key]();
+        expect(page.text).toBe(paper(WORDS));
+      }
+  });
+
+  it('⌘A and Backspace take out the words between them, and one goes on typing there', () => {
+    for (const key of KEYS)
+      for (const isSlow of [false, true])
+        for (const words of [WORDS, `${WORDS}\n\\begin{equation}\n  t = 4\n\\end{equation}\n`]) {
+          const page = new Page(paper(words)).all()[key]();
+          if (isSlow) page.drawn();
+          expect(page.text.replace(/\n+/g, '\n')).toBe(paper(''));
+          page.type('New.').drawn();
+          expect(page.text.replace(/\n+/g, '\n')).toBe(paper('New.\n'));
+        }
+    expect(new Page(WORDS).all().backspace().type('New.').text.trim()).toBe('New.');
+  });
+
+  it('the last figure goes, and one Backspace too many takes nothing more', () => {
+    const figure =
+      '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}\n';
+    const page = new Page(paper(`One pot.\n\n${figure}`)).at('One pot.').down();
+    page.backspace().backspace().backspace();
+    expect(page.text.replace(/\n+/g, '\n')).toBe(paper('One pot.\n'));
+  });
+});
+
 describe('KF-D137: a pause between keys changes nothing', () => {
   const papers = [PAPER, PAPER.replace(/\n/g, '\r\n'), TEXT, 'Alone.', ''];
   // A `%` typed where a line of the file starts makes a note of that line: not tried here.

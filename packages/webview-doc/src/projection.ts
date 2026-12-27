@@ -516,7 +516,7 @@ function makeRawNode(block: Block, blockId: string): PMNode {
 }
 
 /**
- * What keeps words after a command apart from its name, which a letter would go on: `\\LaTeX{}x`
+ * What keeps words after a command apart from its name, which a letter would go on: `\LaTeX{}x`
  * (KF D170). `last`: what stands before them; `before`: the LaTeX up to there, when it is known.
  */
 export function afterCommand(last: PMNode | undefined, words: string, before?: string): string {

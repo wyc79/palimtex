@@ -148,7 +148,7 @@ const VIRTUAL = {
 };
 /**
  * Press a key as a person does, on whatever has the focus; `mods`: `mod` (⌘, or Ctrl elsewhere),
- * `shift`. True when the page took it (nothing else gets it then).
+ * `shift`, `alt` (⌥). True when the page took it (nothing else gets it then).
  */
 window.pressKey = async (key, mods = {}) => {
   const mac = /Mac/.test(navigator.platform);
@@ -158,7 +158,7 @@ window.pressKey = async (key, mods = {}) => {
     code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key,
     windowsVirtualKeyCode:
       VIRTUAL[key] ?? (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0),
-    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0),
+    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0) | (mods.alt ? 1 : 0),
   };
   const text = mods.mod ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
   const command = mods.mod && MENU[(shift ? 'shift+' : '') + key.toLowerCase()];

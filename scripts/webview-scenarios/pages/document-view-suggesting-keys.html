@@ -181,6 +181,27 @@
         check(sourceOps[0].replacement === '\\footnote{For \\$5.}', visible(sourceOps));
       });
 
+      scenario(
+        'KF-D175 v4: no Backspace suggests taking out the end of the paper; ⌘A and Backspace suggest the words',
+        async () => {
+          const paper = (words) =>
+            `\\documentclass{article}\n\\begin{document}\n${words}\\end{document}\n`;
+          const words = 'Two cups.\n\nOne pot.\n';
+          const relPath = await load(paper(words));
+          await chooseCard();
+          for (const key of ['Backspace', 'Delete']) await pressKey(key);
+          await settleHost();
+          check(whose(relPath).length === 0, visible(whose(relPath)));
+          await press('a');
+          await pressKey('Backspace');
+          await type('New.');
+          await settleHost();
+          await settleHost();
+          const text = (await acceptAll(relPath)).replace(/\n+/g, '\n');
+          check(text === paper('New.\n'), `accepted, the file has ${visible(text)}`);
+        },
+      );
+
       finish();
     </script>
   </body>

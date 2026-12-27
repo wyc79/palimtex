@@ -36,6 +36,7 @@ import {
   diffProjectedBlocksToSourceOps,
   projectLatexToDoc,
 } from './projection.js';
+import { isFoldedBlock } from './preview.js';
 import type { EditorMode } from './protocol.js';
 import { palimtexSchema } from './schema.js';
 import { rewriteSuggestingTransaction } from './track-changes.js';
@@ -72,25 +73,53 @@ function findBlockAfterPos(doc: PMNode, pos: number): PMNode | null {
 }
 
 /**
+ * What is selected taken out, but for the folded preamble and `\end{document}`: without them the
+ * paper does not build, and one Backspace too many at its end took them (KF D175). With all of the
+ * paper selected, what is between them goes, and the cursor is there.
+ */
+const takeOutSelected: Command = (state, dispatch) => {
+  const { doc, selection, tr } = state;
+  if (selection.empty) return false;
+  let { from, to } = selection;
+  doc.forEach((node, pos) => {
+    const end = pos + node.nodeSize;
+    if (!isFoldedBlock(node) || end <= from || to <= pos) return;
+    if (pos <= from) from = end;
+    else to = pos;
+  });
+  if (from === selection.from && to === selection.to) return deleteSelection(state, dispatch);
+  if (from < to) {
+    tr.replaceWith(from, to, palimtexSchema.nodes.paragraph.create());
+    dispatch?.(tr.setSelection(TextSelection.create(tr.doc, from + 1)).scrollIntoView());
+  }
+  return true;
+};
+
+const isCard = (node: PMNode | null): boolean =>
+  node !== null && PROTECTED_BLOCK_NAMES.has(node.type.name);
+
+/** Whether the cursor is at the start of its words with a card before them, or of a caption. */
+const isRightAfterCard = ({ doc, selection: { $from, empty } }: EditorState): boolean =>
+  empty &&
+  $from.parentOffset === 0 &&
+  ($from.parent.type.name === 'caption_block' || isCard(findBlockBeforePos(doc, $from.pos)));
+
+/** Whether it is at their end with a card after them, or at that of a caption. */
+const isRightBeforeCard = ({ doc, selection: { $from, empty } }: EditorState): boolean =>
+  empty &&
+  $from.parentOffset === $from.parent.content.size &&
+  ($from.parent.type.name === 'caption_block' || isCard(findBlockAfterPos(doc, $from.pos)));
+
+/**
  * Atomic-macro-safe Backspace:
  * - Never deletes an atomic inline macro/math/cite chip without first selecting it via NodeSelection.
  * - Never merges backwards into a `raw_latex_block` or `figure_block`.
  */
 export const safeBackspace: Command = (state, dispatch) => {
-  const { selection } = state;
-  if (!selection.empty) {
-    return deleteSelection(state, dispatch);
-  }
+  if (takeOutSelected(state, dispatch) || isRightAfterCard(state)) return true;
 
-  const $cursor = selection.$from;
+  const $cursor = state.selection.$from;
   if ($cursor.parentOffset === 0) {
-    if ($cursor.parent.type.name === 'caption_block') {
-      return true;
-    }
-    const prevBlock = findBlockBeforePos(state.doc, $cursor.pos);
-    if (prevBlock && PROTECTED_BLOCK_NAMES.has(prevBlock.type.name)) {
-      return true;
-    }
     return chainCommands(joinBackward, selectNodeBackward)(state, dispatch);
   }
 
@@ -116,22 +145,9 @@ export const safeBackspace: Command = (state, dispatch) => {
  * - Never merges forward into a `raw_latex_block` or `figure_block`.
  */
 export const safeDelete: Command = (state, dispatch) => {
-  const { selection } = state;
-  if (!selection.empty) {
-    return deleteSelection(state, dispatch);
-  }
+  if (takeOutSelected(state, dispatch) || isRightBeforeCard(state)) return true;
 
-  const $cursor = selection.$from;
-  if ($cursor.parentOffset === $cursor.parent.content.size) {
-    if ($cursor.parent.type.name === 'caption_block') {
-      return true;
-    }
-    const nextBlock = findBlockAfterPos(state.doc, $cursor.pos);
-    if (nextBlock && PROTECTED_BLOCK_NAMES.has(nextBlock.type.name)) {
-      return true;
-    }
-  }
-
+  const $cursor = state.selection.$from;
   const nodeAfter = $cursor.nodeAfter;
   if (isSign(nodeAfter)) {
     dispatch?.(state.tr.delete($cursor.pos, $cursor.pos + 1).scrollIntoView());
@@ -609,6 +625,18 @@ export function createPercentSignPlugin(): Plugin {
   });
 }
 
+/**
+ * The keys for a word or a line (⌥⌫, ⌘⌫) and others that are Backspace or Delete to the editor (⌃H):
+ * they leave the card beside them too, and the end of the paper (KF D175).
+ */
+const otherDeleteKeys: Record<string, Command> = Object.fromEntries(
+  Object.entries(baseKeymap).flatMap(([key, command]): [string, Command][] => {
+    if (command !== baseKeymap['Backspace'] && command !== baseKeymap['Delete']) return [];
+    const isBeside = command === baseKeymap['Backspace'] ? isRightAfterCard : isRightBeforeCard;
+    return [[key, chainCommands(takeOutSelected, isBeside, command)]];
+  }),
+);
+
 export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } = {}): Plugin[] {
   const getMode = opts.getMode ?? (() => 'editing');
   return [
@@ -621,6 +649,7 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
     history(),
     keymap({
       ...baseKeymap,
+      ...otherDeleteKeys,
       Backspace: safeBackspace,
       Delete: safeDelete,
       Enter: safeEnterCommand,

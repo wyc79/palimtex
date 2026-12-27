@@ -1,5 +1,11 @@
 /** Document View in Editing without a browser (KF D137). */
-import { type Command, EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
+import {
+  AllSelection,
+  type Command,
+  EditorState,
+  NodeSelection,
+  TextSelection,
+} from 'prosemirror-state';
 import {
   type ProjectionResult,
   projectLatexToDoc,
@@ -88,6 +94,10 @@ export class Page {
   choose(at: number): this {
     const { doc, tr } = this.state;
     this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, at)));
+    return this;
+  }
+  all(): this {
+    this.state = this.state.apply(this.state.tr.setSelection(new AllSelection(this.state.doc)));
     return this;
   }
   enter(): this {
