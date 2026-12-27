@@ -3812,17 +3812,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
     mark(selectionAnchor(selection));
     // The box stays as it is, saying Saving…, until the host answers (`comment.saved`).
     setCommentSaving({ requestId });
+    const letGo = () => {
+      settleDocDraftSave(requestId, false);
+      if (savingComment?.requestId === requestId) setCommentSaving(null);
+    };
     whenBoxReady(
       selection,
       (anchor, pictures) => {
+        // The picture that was on its way was another box's.
+        if (!hasDraftContent({ body, pictures }) && !todo?.type) {
+          letGo();
+          return;
+        }
         mark(anchor);
         const action = buildCommentAction({ ...selection, ...anchor }, body, todo, pictures);
         vscode?.postMessage({ ...action.message, ...baseOf(anchor.relPath), requestId });
       },
-      () => {
-        settleDocDraftSave(requestId, false);
-        if (savingComment?.requestId === requestId) setCommentSaving(null);
-      },
+      letGo,
     );
   };
   popCommentBtn.addEventListener('click', saveDocBox);

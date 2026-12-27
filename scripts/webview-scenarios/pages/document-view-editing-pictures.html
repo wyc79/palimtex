@@ -288,6 +288,34 @@
         await answerSave(posted('comment.create').at(-1).requestId);
       });
 
+      scenario(
+        'KF-D174 v5: Save on an empty box while another’s picture is on its way',
+        async () => {
+          await open(PAPER);
+          await select('slow kettle');
+          await wait(60);
+          write('Too slow?');
+          __pictures.hold = true;
+          await pasteInto(box(), [pictureFile('dial.png')]);
+          await select('time down');
+          await wait(60);
+          button(popover(), 'Save Comment').click();
+          await __pictures.release();
+          check(posted('comment.create').length === 0, 'an empty comment was sent');
+          write('Who?');
+          check(box().value === 'Who?', `the box has ${visible(box().value)}`);
+          await saveComment();
+          const { body, pictures } = posted('comment.create').at(-1);
+          check(body === 'Who?' && names(pictures) === '', `sent: ${visible([body, pictures])}`);
+          check(
+            drafts()
+              .map((draft) => names(draft.pictures))
+              .join() === 'dial.png',
+            'no draft',
+          );
+        },
+      );
+
       finish();
     </script>
   </body>
