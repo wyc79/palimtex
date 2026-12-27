@@ -84,10 +84,12 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
+  editAfterCard,
   isCardChosen,
   isEndChosen,
   percentInWords,
   percentSigns,
+  roomForWord,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
@@ -2954,12 +2956,50 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   /** Words an input method put in `before`: suggested as if they had been typed there. */
   const suggestComposed = (before: EditorState) => {
-    const { from, to } = before.selection;
-    const words = view.state.doc.slice(from, Math.max(from, view.state.selection.to)).content;
-    const typed = rewriteSuggestingTransaction(before, before.tr.replaceWith(from, to, words));
+    const { from: start } = (roomForWord(before) ?? before).selection;
+    const words = view.state.doc.slice(start, Math.max(start, view.state.selection.to)).content;
+    const put = (state: EditorState) => {
+      const { from, to } = state.selection;
+      return rewriteSuggestingTransaction(state, state.tr.replaceWith(from, to, words));
+    };
+    const typed = editAfterCard(before, put) ?? put(before);
     showDoc(typed.doc, typed.selection.head);
     readable(() => suggested.edited(typed.doc, { typing: true, at: Date.now() }));
     suggestSoon();
+  };
+
+  /**
+   * A word begun in the paragraph just made for it: the browser puts the cursor after its first
+   * letter by the place the card had, in another paragraph, and would end the word there.
+   */
+  const keepInParagraph = () => {
+    const { node } = view.domAtPos(view.state.selection.from);
+    const stay = () => {
+      const letters = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+      if (letters && ime.composing) getSelection()?.collapse(letters, letters.nodeValue!.length);
+    };
+    window.addEventListener('input', stay, { capture: true, once: true });
+  };
+
+  /** What an input method has put in, once it is done with a word. */
+  const readComposed = () => {
+    // The next word has begun: both are sent when that one is done.
+    if (ime.composing || composedIn === null) return;
+    const before = composedIn;
+    composedIn = null;
+    const room = roomForWord(before) ?? before.tr.deleteSelection();
+    if (!before.selection.empty && room.doc.eq(view.state.doc)) {
+      // Given up with Escape: what was selected is there again.
+      view.updateState(before);
+      updatePopoverFromSelection(view);
+    } else {
+      const composed = [room.selection.from, view.state.selection.to] as const;
+      const signs = percentSigns(view.state, [composed]);
+      if (signs) view.updateState(view.state.apply(signs));
+      if (currentMode === 'suggesting') suggestComposed(before);
+    }
+    for (const msg of heldWhileComposing.splice(0)) receive(msg);
+    if (currentMode === 'editing') sendTypedEdits('');
   };
 
   const flushSuggestingNow = () => {
@@ -3405,23 +3445,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
       compositionstart: () => {
         composedIn ??= view.state;
         ime.start();
+        const isAfterCard = isCardChosen(view.state);
+        const room = roomForWord(view.state);
+        if (room) view.dispatch(room);
+        if (isAfterCard) keepInParagraph();
         return false;
       },
       compositionend: () => {
         ime.end();
         // Once the word is in the text: it is sent, and what the host said meanwhile is read.
-        setTimeout(() => {
-          // The next word has begun: both are sent when that one is done.
-          if (ime.composing || composedIn === null) return;
-          const before = composedIn;
-          composedIn = null;
-          const composed = [before.selection.from, view.state.selection.to] as const;
-          const signs = percentSigns(view.state, [composed]);
-          if (signs) view.updateState(view.state.apply(signs));
-          if (currentMode === 'suggesting') suggestComposed(before);
-          for (const msg of heldWhileComposing.splice(0)) receive(msg);
-          if (currentMode === 'editing') sendTypedEdits('');
-        });
+        setTimeout(readComposed);
+        return false;
+      },
+      // A key that is not a word's: the browser gave the word up without saying so. What there is of
+      // it is read, or nothing typed after it would be sent (KF D148).
+      keydown: (_view, event) => {
+        if (!ime.composing || event.isComposing) return false;
+        ime.end();
+        readComposed();
         return false;
       },
     },

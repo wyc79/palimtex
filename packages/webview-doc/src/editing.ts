@@ -275,6 +275,27 @@ export function createChosenCardPlugin(getMode: () => EditorMode): Plugin {
   });
 }
 
+/**
+ * What is selected taken out before a word of an input method begins, when a formula, a citation or
+ * other unit is among it (KF D148). The browser would put the word's first letter in the unit,
+ * which nothing can be written in, and stop there. A card stays, and the word has a paragraph after
+ * it. Null when only words are selected: the browser takes those out itself.
+ */
+export function roomForWord(state: EditorState): Transaction | null {
+  if (isCardChosen(state)) return paragraphAfterCard(state);
+  const { doc, selection, tr } = state;
+  const { $from, $to } = selection;
+  let hasUnit = false;
+  doc.nodesBetween($from.pos, $to.pos, (node) => {
+    hasUnit ||= node.isInline && !node.isText;
+  });
+  if (!hasUnit) return null;
+  // The word has the formatting a letter typed there has.
+  const marks = $from.marksAcross($to);
+  tr.deleteSelection();
+  return marks ? tr.ensureMarks(marks) : tr;
+}
+
 export function createPalimtexInputRules(): InputRule[] {
   const headingRule = textblockTypeInputRule(/^(#{1,3})\s$/, palimtexSchema.nodes.heading, (m) => {
     const level = m[1]!.length;

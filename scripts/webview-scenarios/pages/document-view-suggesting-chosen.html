@@ -21,16 +21,19 @@
         activeOn,
         caretIn,
         changeText,
+        drawn,
         editor,
         loadDoc,
+        press,
         settleHost,
         type,
         visible,
       } from './suggesting-host.js';
 
-      // What is typed or pasted on a chosen card in Suggesting (KF D145). Real keys. Invented
-      // content only.
+      // In Suggesting: words from an input method where a formula or a card is chosen (KF D148), and
+      // what is typed or pasted on a card (KF D145). Invented content only.
       await wait(300);
+      const SHU = '\u4e66';
       const EQUATION = '\\begin{equation}\n  t = 4\n\\end{equation}';
       const FIGURE =
         '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
@@ -40,6 +43,11 @@
           rev.sourceOps.map(({ from, to, replacement }) => [from, to, replacement]),
         );
       const chosen = () => editor().querySelectorAll('.ProseMirror-selectednode').length;
+      const chooseUnit = async () => {
+        await caretIn('One pot ', 'One pot '.length);
+        await pressKey('Delete');
+        check(chosen() === 1, 'the formula is not chosen');
+      };
       const chooseCard = async () => {
         await caretIn('One pot.', 'One pot.'.length);
         await pressKey('ArrowDown');
@@ -58,6 +66,48 @@
         await loadDoc(`chosen-${docs}.tex`, text);
         return `chosen-${docs}.tex`;
       };
+
+      scenario('KF-D148 v7: a composed word stores what a typed one stores', async () => {
+        for (const [text, choose] of [
+          ['One pot $t = 4$ sang.\n', chooseUnit],
+          ['\\begin{itemize}\n  \\item One pot $t = 4$ sang.\n\\end{itemize}\n', chooseUnit],
+          ['\\section{One pot $t = 4$ sang.}\n', chooseUnit],
+          [apart(EQUATION), chooseCard],
+          [apart(FIGURE), chooseCard],
+        ]) {
+          const stored = [];
+          const pages = [];
+          for (const put of [() => composeWord('shu', SHU, 35), () => putIn(SHU)]) {
+            const relPath = await load(text);
+            await choose();
+            const before = drawn();
+            await put();
+            await settleHost();
+            stored.push(visible(ops(relPath)));
+            pages.push(drawn());
+            await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+          }
+          check(stored[0] === stored[1], `composed ${stored[0]}, typed ${stored[1]}`);
+          check(stored[0].includes(SHU), `stored: ${stored[0]}`);
+          check(pages[0] === pages[1], `composed ${visible(pages[0])}, typed ${visible(pages[1])}`);
+        }
+      });
+
+      scenario('KF-D148 v8: a word given up stores nothing', async () => {
+        for (const [text, choose] of [
+          ['One pot $t = 4$ sang.\n', chooseUnit],
+          [apart(EQUATION), chooseCard],
+        ]) {
+          const relPath = await load(text);
+          await choose();
+          const before = drawn();
+          await giveUpWord('shu', 35);
+          await settleHost();
+          check(ops(relPath).length === 0, `stored: ${visible(ops(relPath))}`);
+          check(drawn() === before && chosen() === 1, `the page has ${visible(drawn())}`);
+        }
+      });
 
       scenario(
         'KF-D145 v13: what is typed or pasted on a card is a new paragraph after it, and the card stays',

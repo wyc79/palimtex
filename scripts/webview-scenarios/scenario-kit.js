@@ -215,6 +215,12 @@ window.composeWord = async (letters, word, gap = 0) => {
   await compose(letters, gap);
   await window.putIn(word);
 };
+/** The same, given up with Escape before a word is picked. */
+window.giveUpWord = async (letters, gap = 0) => {
+  await compose(letters, gap);
+  await devtools('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+};
+
 window.finish = async () => {
   for (const { name, fn } of queue) {
     try {

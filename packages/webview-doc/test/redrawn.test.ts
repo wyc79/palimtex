@@ -15,7 +15,7 @@ import {
   safeBackspace,
   safeDelete,
 } from '@palimtex/webview-doc';
-import { editAfterCard, enterInEditing } from '../src/editing.js';
+import { editAfterCard, enterInEditing, roomForWord } from '../src/editing.js';
 import {
   changesMade,
   drawnAnew,
@@ -60,6 +60,13 @@ class Page {
   type(words: string): this {
     const typed = ({ tr }: EditorState) => tr.insertText(words);
     this.state = this.state.apply(editAfterCard(this.state, typed) ?? typed(this.state));
+    return this;
+  }
+  /** A word from an input method: the browser writes it where there is room for it. */
+  compose(word: string): this {
+    const room = roomForWord(this.state);
+    if (room) this.state = this.state.apply(room);
+    this.state = this.state.apply(this.state.tr.insertText(word));
     return this;
   }
   /** The next card after the cursor chosen, as the arrow keys do. */
@@ -255,13 +262,13 @@ describe('KF-D137: what is written right after a figure or a table', () => {
 });
 
 /** The keys a person presses, and between which the text comes back. */
-type Key = 'enter' | 'back' | 'del' | 'down' | string;
+type Key = 'enter' | 'back' | 'del' | 'down' | '\u4e66' | string;
 const press = (page: Page, key: Key) => {
   if (key === 'enter') return page.enter();
   if (key === 'back') return page.backspace();
   if (key === 'del') return page.delete();
   if (key === 'down') return page.down();
-  return page.type(key);
+  return key === '\u4e66' ? page.compose(key) : page.type(key);
 };
 const keysOf = (...keys: Key[]) =>
   fc.array(
@@ -327,7 +334,11 @@ describe('KF-D137: a pause between keys changes nothing', () => {
 
   // Backspace right under what became LaTeX code does nothing: the two are tried apart.
   it.each([
-    ['Enter and Backspace', papers, keysOf('enter', 'enter', 'back', 'back', 'del', 'down')],
+    [
+      'Enter and Backspace',
+      papers,
+      keysOf('enter', 'enter', 'back', 'back', 'del', 'down', '\u4e66'),
+    ],
     ['Enter and LaTeX half written', inOneLine, keysOf('enter', 'enter', '%', '{')],
   ])('for any letters, %s at any place, the file has the same words', (_which, tried, keysArb) => {
     fc.assert(
@@ -418,9 +429,9 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
     expect(page.backspace().text.replace(/\n+/g, '\n')).toBe('A line more.\nOne pot.\nTwo cups.\n');
   });
 
-  it.each(CARDS)('what is typed on %s is a paragraph after it', (card) => {
+  it.each(CARDS)('what is typed or composed on %s is a paragraph after it', (card) => {
     const text = `One pot.\n\n${card}\n\nTwo cups.\n`;
-    for (const key of ['x']) {
+    for (const key of ['x', '\u4e66']) {
       const on = () => press(new Page(text).cursor(1).down(), key);
       expect(on().text).toBe(`One pot.\n\n${card}\n\n${key}\n\nTwo cups.\n`);
       expect(on().drawn().type('y').text).toBe(on().type('y').text);
@@ -430,7 +441,7 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
   it('typed on the end of the document, it is a paragraph before that', () => {
     const paper = (last: string) =>
       `\\documentclass{article}\n\\begin{document}\nOne pot.${last}\n\\end{document}\n`;
-    for (const key of ['x', 'enter']) {
+    for (const key of ['x', '\u4e66', 'enter']) {
       const page = press(new Page(paper('')).at('One pot.').down(), key);
       if (key === 'enter') press(page.drawn(), 'x');
       expect(page.text.replace(/\n+(?=\\end)/, '\n')).toBe(
@@ -579,7 +590,10 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
       fc.property(
         fc.nat(),
         fc.array(
-          fc.tuple(fc.constantFrom('a', 'b ', 'enter', 'back', 'del', 'down'), fc.boolean()),
+          fc.tuple(
+            fc.constantFrom('a', 'b ', 'enter', 'back', 'del', 'down', '\u4e66'),
+            fc.boolean(),
+          ),
           { minLength: 1, maxLength: 14 },
         ),
         (spot, keys) => {
@@ -678,7 +692,10 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
         fc.constantFrom(...papers),
         fc.nat(),
         fc.array(
-          fc.tuple(fc.constantFrom('Q', 'X ', 'enter', 'back', 'del', 'down'), fc.boolean()),
+          fc.tuple(
+            fc.constantFrom('Q', 'X ', 'enter', 'back', 'del', 'down', '\u4e66'),
+            fc.boolean(),
+          ),
           {
             minLength: 1,
             maxLength: 12,
@@ -722,7 +739,7 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
           // of a line of the file is that line's break.
           const [last] = keys.at(-1)!;
           if (last.trim().length === 1)
-            expect(page.type('ZZ').text).toMatch(last === 'X ' ? /X\s?ZZ/ : /Q ?ZZ/);
+            expect(page.type('ZZ').text).toMatch(last === 'X ' ? /X\s?ZZ/ : /[Q\u4e66] ?ZZ/);
         },
       ),
       { numRuns: 1500 },

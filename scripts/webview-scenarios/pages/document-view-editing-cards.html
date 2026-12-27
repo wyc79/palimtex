@@ -26,6 +26,7 @@
         both,
         chooseCard,
         clipboard,
+        compose,
         host,
         isChosen,
         isFile,
@@ -135,6 +136,7 @@
             `\\documentclass{article}\n\\begin{document}\nOne pot.\n${last}\\end{document}\n`;
           for (const [now, act] of [
             ['\nx\n', () => type('x')],
+            ['\n\u4e66\n', () => compose([['shu', '\u4e66']], 35)],
             ['\npasted words\n', () => clipboard('paste', 'pasted words')],
             [
               '\n\\label{par:two}\n',
