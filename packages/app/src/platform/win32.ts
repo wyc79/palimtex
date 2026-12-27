@@ -32,6 +32,7 @@ const powershell = (env: NodeJS.ProcessEnv) =>
 
 export const win32Platform: PlatformServices = {
   id: 'win32',
+  settingsPages: [],
   async resolveShellEnv(base) {
     return base;
   },

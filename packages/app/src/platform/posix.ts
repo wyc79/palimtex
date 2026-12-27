@@ -77,6 +77,11 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
     ...(id === 'darwin'
       ? { signInStoreHint: 'If macOS asks about the Keychain, choose Always Allow.' }
       : {}),
+    settingsPages:
+      id === 'darwin'
+        ? // Where the person allows PalimTeX to start the Mac's dictation (KF D185).
+          ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']
+        : [],
     async resolveShellEnv(base) {
       // Started from a terminal (`npm run start:app`): its environment is already the shell's.
       if (base.TERM && base.PATH?.includes('/usr/local/bin')) return base;

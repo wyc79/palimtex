@@ -25,7 +25,7 @@ import { decidedTogether } from './sidebar/model.js';
 
 /** Start OS dictation for the focused comment box (Document View and PDF View). */
 export async function startDictation(): Promise<void> {
-  const res = await triggerOsDictation();
+  const res = await triggerOsDictation(process.platform, vscode.env.appName);
   if (res.ok || !res.hint) return;
   if (process.platform !== 'darwin') {
     void vscode.window.showInformationMessage(res.hint);

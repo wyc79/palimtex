@@ -26,7 +26,7 @@ import {
 import { makePng } from '../../core/test/support/images.js';
 import type { TidiedState } from '../../extension/src/settings/protocol.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
-import { currentPlatform } from '../src/platform/index.js';
+import { currentPlatform, platformFor } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
@@ -67,6 +67,7 @@ import {
   hostEnds,
   init,
   manifest,
+  messageAnswers,
   messages,
   notes,
   opened,
