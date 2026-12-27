@@ -134,6 +134,23 @@
         },
       );
 
+      scenario(
+        'KF-D183 original: tidying that stopped before its end is said first, with what to do; one that ended says nothing of it',
+        async () => {
+          show({ moved, stopped: true });
+          const first = app.querySelector('h1 + p + *');
+          check(
+            first.textContent ===
+              'Tidying stopped before its end. This page lists what was done until then; everything else is still where it was. To go on, run PalimTeX: Tidy Project Folders.',
+            first.textContent,
+          );
+          check(first.getAttribute('role') === 'status', 'not told to a screen reader');
+          check(deleted() === 'Nothing was deleted.', deleted());
+          show({ moved });
+          check(!app.textContent.includes('stopped'), app.textContent);
+        },
+      );
+
       scenario('KF-D129 v16: what was left where it was, with the reason in words', async () => {
         clearPosted();
         show({

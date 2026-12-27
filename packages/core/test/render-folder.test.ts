@@ -996,6 +996,38 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
       expect(readTidyReport(root)).toBeUndefined();
     });
 
+    it('KF-D183 v1: a report of tidying that stopped before its end says so, until it is run to the end', () => {
+      const { root } = olderProject();
+      const stop = { hooks: crashAt('committed') };
+      expect(() => applyProjectLayout(root, ACTOR, stop)).toThrow(/simulated stop/);
+      // Nothing had gone from its old place yet, so there is no report to say it.
+      expect(readTidyReport(root)).toBeUndefined();
+      const held = path.join(root, 'palimtex', 'build', 'proposed', 'sections');
+      whileLocked(held, () => {
+        for (const run of ['first', 'again']) {
+          expect(() => applyProjectLayout(root, ACTOR), run).toThrow(/proposed/);
+          expect(readTidyReport(root), run).toMatchObject({ stopped: true });
+        }
+      });
+      const { report } = applyProjectLayout(root, ACTOR);
+      expect(report!.stopped).toBeUndefined();
+      expect(readTidyReport(root)).toEqual(report);
+    });
+
+    it('KF-D183 v2: so does one that failed after the moves, and not one that a render finished', () => {
+      const { root } = olderProject();
+      fs.writeFileSync(path.join(root, 'rendered_pdfs'), 'a list of PDFs\n');
+      expect(() => applyProjectLayout(root, ACTOR)).toThrow(/rendered_pdfs/);
+      expect(readTidyReport(root)).toMatchObject({ stopped: true });
+
+      const other = olderProject().root;
+      const stop = { hooks: crashAt('committed') };
+      expect(() => applyProjectLayout(other, ACTOR, stop)).toThrow(/simulated stop/);
+      publish(other, 'canonical', '2026-12-02T10:00:00.000Z');
+      expect(readTidyReport(other)!.moved).toHaveLength(6);
+      expect(readTidyReport(other)!.stopped).toBeUndefined();
+    });
+
     it('KF-D129 v24: run again after a stop, the working folders the stopped run deleted are in the report too', () => {
       const { root } = olderProject();
       const build = path.join(root, 'palimtex', 'build');

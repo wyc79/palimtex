@@ -120,6 +120,16 @@ export function mountTidiedPage(
     mountEl.replaceChildren(
       el('h1', { textContent: `What Tidying Moved · ${projectName}` }),
       hint(`Tidied ${new Date(report.at).toLocaleString()}.`),
+      ...(report.stopped
+        ? [
+            el('div', {
+              className: 'ptx-error',
+              role: 'status',
+              textContent:
+                'Tidying stopped before its end. This page lists what was done until then; everything else is still where it was. To go on, run PalimTeX: Tidy Project Folders.',
+            }),
+          ]
+        : []),
       el(
         'div',
         { className: 'ptx-notice' },

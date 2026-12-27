@@ -62,6 +62,8 @@ export interface TidyReport {
   left: TidiedLeft[];
   /** Folders removed because nothing was left in them (the topmost of each). */
   emptyFolders: string[];
+  /** It stopped before its end: the rest is still where it was (KF D183). */
+  stopped?: true;
 }
 
 const reportPath = (root: string): string =>
