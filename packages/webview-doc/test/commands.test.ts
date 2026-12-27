@@ -225,6 +225,20 @@ describe('KF-D170: a format does not begin or end inside a command', () => {
     expect(between.text).toBe('One line\\x\\ and two.\n');
   });
 
+  it('with nothing selected it is for what is typed next, also right after a command’s own space', () => {
+    for (const [source, before] of [
+      ['We use \\LaTeX\\ and more.\n', 'and more'],
+      ['One line\\\\ and more.\n', 'and more'],
+      ['One line and more.\n', 'and more'],
+      ['Four\\, and more.\n', ' and more'],
+    ] as const)
+      both(
+        source,
+        (keys) => keys.before(before).bold().type('red'),
+        source.replace(before, () => `\\textbf{red}${before}`),
+      );
+  });
+
   it('bold taken off a part of it, and other formats', () => {
     const source = 'One \\textbf{line\\\\ and} two.\n';
     both(

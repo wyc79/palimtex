@@ -208,6 +208,30 @@
         await isFile(START.replace('noon.', 'noon. \\LaTeX too.'), 'by hand');
       });
 
+      const FORMATS = [
+        ['b', 'textbf'],
+        ['i', 'emph'],
+        ['u', 'underline'],
+      ];
+      both(
+        'KF-D170 v4: ⌘B, ⌘I and ⌘U with nothing selected, also right after a backslash and its space: what is typed next has the format',
+        async () => {
+          for (const [key, command] of FORMATS)
+            for (const [text, words] of [
+              ['We use \\LaTeX\\ and more.\n', 'and more'],
+              ['One line\\\\ and more.\n', 'and more'],
+              ['One line and more.\n', 'and more'],
+            ]) {
+              await open(text);
+              await before(words);
+              await press(key);
+              await type('red', 20);
+              const now = text.replace('and', () => `\\${command}{red}and`);
+              await isFile(now, `⌘${key.toUpperCase()} in ${visible(text)}`);
+            }
+        },
+      );
+
       finish();
     </script>
   </body>

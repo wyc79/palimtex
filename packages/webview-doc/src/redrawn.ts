@@ -3,7 +3,7 @@
  * sent it back or others changed it (KF-D137): the cursor's place, told block by block, the
  * paragraphs that have no words yet, words that are LaTeX only half written, and what is selected.
  */
-import { Fragment, type Node as PMNode } from 'prosemirror-model';
+import { Fragment, Mark, type Node as PMNode } from 'prosemirror-model';
 import { type EditorState, NodeSelection, type Selection, TextSelection } from 'prosemirror-state';
 import { Transform } from 'prosemirror-transform';
 import {
@@ -520,6 +520,35 @@ function unitAfter(shown: PMNode, next: PMNode, at: number): number | undefined 
   // By where it ends: others can have put words in right before it.
   const there = placeOf(at + unit.nodeSize) - unit.nodeSize;
   return isOnly && isThere(there) ? there : undefined;
+}
+
+const formatsOf = (marks: readonly Mark[]): readonly Mark[] =>
+  marks.filter(({ type }) => ['bold', 'italic', 'underline'].includes(type.name));
+
+/** Formats a person switched on or off for what they type next; others are left by what they deleted. */
+const chosenFormats = new WeakSet<readonly Mark[]>();
+export const chooseFormats = (formats: readonly Mark[]): readonly Mark[] => {
+  chosenFormats.add(formats);
+  return formats;
+};
+export const formatsChosen = ({ storedMarks }: EditorState): readonly Mark[] | null =>
+  storedMarks && chosenFormats.has(storedMarks) ? storedMarks : null;
+
+/**
+ * The formats of what is typed next, where the page is drawn anew around the cursor: those switched
+ * on or off there (KF D170), and none more where LaTeX written by hand has become formatted words
+ * right before it, `\\textbf{red}`. Undefined: those of the words there.
+ */
+export function formatsAfter(shown: EditorState, now: EditorState): readonly Mark[] | undefined {
+  const { selection } = shown;
+  if (!selection.empty || !now.selection.empty) return undefined;
+  const chosen = formatsChosen(shown);
+  if (chosen) return chosen;
+  const { nodeBefore } = selection.$from;
+  if (!nodeBefore?.isText || !nodeBefore.text!.endsWith('}')) return undefined;
+  const [here, there] = [selection.$from, now.selection.$from].map(($at) => formatsOf($at.marks()));
+  const isAtEnd = Mark.sameSet(here!, formatsOf(now.selection.$from.nodeAfter?.marks ?? []));
+  return isAtEnd && !Mark.sameSet(here!, there!) ? chooseFormats(here!) : undefined;
 }
 
 /** What is between two places selected: one unit or card is chosen, and not selected as words. */

@@ -141,6 +141,8 @@ import {
   changesMade,
   drawnAnew,
   endOfChanges,
+  formatsAfter,
+  formatsChosen,
   hadLoneDollar,
   othersText,
   selectionAfter,
@@ -2894,8 +2896,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
     };
   };
 
-  /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
-  const showDoc = (doc: PMNode, cursor?: number) => {
+  /**
+   * Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words, and with
+   * the formats of what is typed next, but where it `isMoved`.
+   */
+  const showDoc = (doc: PMNode, cursor?: number, isMoved = cursor !== undefined) => {
     const prevScrollTop = editorPane.scrollTop;
     const readOn = keepReading(doc);
     const hadFocus = view.hasFocus();
@@ -2908,7 +2913,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       goesOnAs = doc.child(next);
     }
     const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
-    view.updateState(selection ? plain.apply(plain.tr.setSelection(selection)) : plain);
+    const now = selection ? plain.apply(plain.tr.setSelection(selection)) : plain;
+    const formats = isMoved ? undefined : formatsAfter(view.state, now);
+    view.updateState(formats ? now.apply(now.tr.setStoredMarks(formats)) : now);
     goesOnAs = undefined;
     const { stage, anchor, query } = cmdController.getState();
     if (stage === 'composing' && anchor)
@@ -2950,7 +2957,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     editedHere = currentMode === 'editing' ? currentRelPath : null;
     if (offset !== undefined)
       cursor ??= resolveSourceRangeToPmRange(currentProj, offset, offset, doc)?.from;
-    showDoc(doc, cursor);
+    showDoc(doc, cursor, offset !== undefined);
   };
 
   const suggested = new SuggestedText();
@@ -2993,7 +3000,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       if (doc) showDoc(doc);
       const marked = suggested.marked();
       const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, marked);
-      if (patch) view.updateState(view.state.apply(patch));
+      if (patch)
+        view.updateState(view.state.apply(patch.setStoredMarks(formatsChosen(view.state))));
     });
   };
 

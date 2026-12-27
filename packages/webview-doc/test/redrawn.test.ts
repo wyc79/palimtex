@@ -4,7 +4,7 @@ import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
 import { AllSelection, EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import { EditHistory, applyTextChanges, partition, textChanges } from '@palimtex/core/browser';
-import { palimtexSchema, projectLatexToDoc } from '@palimtex/webview-doc';
+import { palimtexSchema, projectLatexToDoc, toggleBoldCommand } from '@palimtex/webview-doc';
 import { dollarSign } from '../src/editing.js';
 import {
   changesMade,
@@ -348,6 +348,47 @@ describe('KF-D144: a $ typed beside a formula', () => {
     const page = new Page(PAPER).at('words').type(' $5').drawn();
     expect(page.drawn(PAPER).blocks).toEqual(new Page(PAPER).blocks);
     expect(formulas(page)).toEqual(['$t = 4$', '$x$']);
+  });
+});
+
+describe('KF-D170: what is typed next, when the text comes back before it', () => {
+  it('a command written by hand goes on when others change its paragraph', () => {
+    const paper = 'Opening words of $t$ pots.\n';
+    for (const [typed, more] of [
+      ['\\TeX', 't '],
+      ['\\textbf{a', '} cup of '],
+    ] as const) {
+      const page = new Page(paper).at('Opening', false).type(typed);
+      page.drawn(page.text.replace('words', 'more words')).type(more).drawn();
+      expect(page.text).toBe(`${typed}${more}${paper}`.replace('words', 'more words'));
+      expect(page.state.doc.firstChild!.lastChild!.text).toBe(' pots.');
+    }
+  });
+
+  it('stays switched when the text comes back before the next letter', () => {
+    const page = new Page(TEXT).at('sang.').type(' ').run(toggleBoldCommand).drawn();
+    page.type('red').drawn().run(toggleBoldCommand).drawn().type(' pot.');
+    expect(page.text).toBe(TEXT.replace('sang.', 'sang. \\textbf{red} pot.'));
+    const blank = new Page(TEXT).at('sang.').enter().run(toggleBoldCommand).drawn().type('red');
+    expect(blank.text).toContain('\n\\textbf{red}\n');
+  });
+
+  it('only one that was chosen: what is typed for a bold letter deleted is as the word before it', () => {
+    const paper = 'One \\textbf{pot} sang.\n';
+    const page = new Page(paper).at('One ').delete().drawn().type('hot ');
+    expect(page.text).toBe('One hot \\textbf{ot} sang.\n');
+  });
+
+  it('formatted words written by hand end at their brace, whatever comes back after it', () => {
+    for (const isSlow of [false, true])
+      for (const words of [' \\textbf{red cup} and on.', ' \\emph{a \\textbf{red} cup} on.']) {
+        const page = new Page(TEXT).at('sang.');
+        for (const letter of words) {
+          page.type(letter);
+          if (isSlow) page.drawn();
+        }
+        expect(page.text).toBe(TEXT.replace('sang.', () => `sang.${words}`));
+      }
   });
 });
 

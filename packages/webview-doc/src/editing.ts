@@ -38,6 +38,7 @@ import {
 } from './projection.js';
 import { isFoldedBlock } from './preview.js';
 import type { EditorMode } from './protocol.js';
+import { chooseFormats } from './redrawn.js';
 import { palimtexSchema } from './schema.js';
 import { rewriteSuggestingTransaction } from './track-changes.js';
 
@@ -199,16 +200,22 @@ function formatEnd($to: ResolvedPos): number {
 
 /**
  * A format put on the words selected, or taken off them, but for half of a command at their edges:
- * the format's own brace would come right after a backslash, and end nothing (KF D170).
+ * the format's own brace would come right after a backslash, and end nothing (KF D170). With none
+ * selected it is for what is typed next, but inside a command.
  */
 const toggleFormat = (mark: MarkType, attrs?: Attrs): Command => {
   const toggle = toggleMark(mark, attrs);
   return (state, dispatch, view) => {
     const { doc, selection, tr } = state;
     if (!(selection instanceof TextSelection)) return toggle(state, dispatch, view);
-    const { $from, $to } = selection;
-    const [from, to] = [formatStart($from), formatEnd($to)];
-    if (from === $from.pos && to === $to.pos) return toggle(state, dispatch, view);
+    const { $from, $to, empty } = selection;
+    const from = formatStart($from);
+    const to = empty ? $to.pos : formatEnd($to);
+    const choose = (made: Transaction) => {
+      if (empty && made.storedMarks) chooseFormats(made.storedMarks);
+      dispatch!(made);
+    };
+    if (from === $from.pos && to === $to.pos) return toggle(state, dispatch && choose, view);
     // Nothing but a part of one.
     if (from >= to) return true;
     return toggle(

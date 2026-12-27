@@ -14,7 +14,7 @@ import {
   safeEnterCommand,
 } from '@palimtex/webview-doc';
 import { createCaptionPlugin, editAfterCard, roomForWord } from '../../src/editing.js';
-import { drawnAnew, selectionAfter, textOfPage } from '../../src/redrawn.js';
+import { drawnAnew, formatsAfter, selectionAfter, textOfPage } from '../../src/redrawn.js';
 
 /** Document View in Editing without a browser: keys, and the text drawn anew when it comes back. */
 export class Page {
@@ -123,9 +123,12 @@ export class Page {
     const { doc, selection } = this.state;
     const next = drawnAnew({ proj: this.proj, doc, cursor: selection.head }, text, made);
     const now = selectionAfter(this.state, next.proj.doc, next.cursor);
+    const shown = this.state;
     this.proj = next.proj;
     this.state = this.newState();
     if (now) this.state = this.state.apply(this.state.tr.setSelection(now));
+    const formats = made ? undefined : formatsAfter(shown, this.state);
+    if (formats) this.state = this.state.apply(this.state.tr.setStoredMarks(formats));
     return this;
   }
 }
