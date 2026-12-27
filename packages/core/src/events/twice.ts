@@ -175,6 +175,11 @@ interface Side {
   named: ReadonlySet<string>;
 }
 
+const sideOf = (events: readonly PalimtexEvent[]): Side => ({
+  given: numbersIn(events, given),
+  named: numbersIn(events, named),
+});
+
 /** So far a clock can be off, and another person's entry still be about a thing made after it. */
 const CLOCKS_DIFFER_MS = 60 * 60_000;
 
@@ -199,8 +204,8 @@ class Twice {
   private places: Map<string, Array<readonly [HistoryFile, number]>> | undefined;
   /** What stood on damaged lines, with the numbers each can have given, and whether to an added one. */
   private readonly lost = new Map<string, ReadonlyMap<string, boolean>>();
-  /** The numbers that all of what 0.1 added has. */
-  private added: ReadonlySet<string> | undefined;
+  /** Those of all that 0.1 added. */
+  private added: Side | undefined;
   private sides: { added: Side; others: Side; early: ReadonlySet<string> } | undefined;
   /** Things by their number without a name part, for a code that is longer or shorter elsewhere. */
   private byNumber: Map<string, PalimtexEvent[]> | undefined;
@@ -305,20 +310,20 @@ class Twice {
 
   /**
    * Whether a number can be the one of an entry lost among those that 0.1 added: a project had one
-   * count of each kind for everybody, so it is one that none of them has.
+   * count of each kind for everybody, so it is one that none of them has, nor names as another
+   * person's.
    */
   private leftOutOfAdded(lost: PalimtexEvent): (id: string, kind: IdKind) => boolean {
     const line = this.lines.find((each) => each.includes(lost))!;
     const added = this.addedTo(line);
     const at = line.indexOf(lost);
     const isAmongThem = added.length > 0 && line.indexOf(added[0]!) <= at + 1;
-    this.added ??= numbersIn(
-      this.lines.flatMap((each) => this.addedTo(each)),
-      given,
-    );
-    if (this.added.size === 0 || !(isAmongThem || isApart(line, at))) return () => false;
-    const taken = new Set([...this.added].map((id) => `${idKindOf(id)} ${idNumberOf(id)}`));
-    const last = furthest(this.added, (a, b) => a > b);
+    this.added ??= sideOf(this.lines.flatMap((each) => this.addedTo(each)));
+    const all = this.added;
+    if (all.named.size === 0 || !(isAmongThem || isApart(line, at))) return () => false;
+    const countOf = (id: string) => `${idKindOf(id)} ${idNumberOf(id)}`;
+    const [taken, spoken] = [all.given, all.named].map((ids) => new Set([...ids].map(countOf)));
+    const last = furthest(all.named, (a, b) => a > b);
     const isBefore = (event: PalimtexEvent) => line.indexOf(event) < at;
     const [before, after] = [added.filter(isBefore), added.filter((event) => !isBefore(event))];
     const above = furthest(numbersIn(before, given), (a, b) => a > b);
@@ -326,7 +331,8 @@ class Twice {
     return (id, kind) => {
       const number = idNumberOf(id);
       return (
-        !taken.has(`${kind} ${number}`) &&
+        !taken!.has(countOf(id)) &&
+        (all.named.has(id) || !spoken!.has(countOf(id))) &&
         number <= (last.get(kind) ?? 0) + 1 &&
         number > (above.get(kind) ?? 0) &&
         number < (below.get(kind) ?? Infinity)
@@ -364,11 +370,7 @@ class Twice {
     const added = old.filter((event) => this.isAdded(event));
     // Without any there is nothing to tell apart.
     const others = added.length === 0 ? [] : old.filter((event) => !this.isAdded(event));
-    const side = (events: PalimtexEvent[]): Side => ({
-      given: numbersIn(events, given),
-      named: numbersIn(events, named),
-    });
-    return { added: side(added), others: side(others), early: numbersIn(old, namedEarly) };
+    return { added: sideOf(added), others: sideOf(others), early: numbersIn(old, namedEarly) };
   }
 
   /**

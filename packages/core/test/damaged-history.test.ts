@@ -240,7 +240,7 @@ describe('KF-D154 one damaged line does not lock the history', () => {
     damageLine(files.ben, number, 'garbled');
     const said = told(root);
     expect(said).toBe(
-      `Line ${number} of palimtex/history/users/${path.basename(files.ben)} cannot be read: the line is damaged. The other entries of this paper’s history are untouched, and PalimTeX changed nothing in the file. What stood on that line may be missing here: a comment, a reply, a suggestion or a decision. To get it back, put a whole copy of the file in its place: from a backup, from Git, or from a co-author’s computer. Without one, write again what is missing.`,
+      `Line ${number} of palimtex/history/users/${path.basename(files.ben)} cannot be read: the line is damaged. The other entries of this paper’s history are untouched, and PalimTeX changed nothing in the file. What stood on that line may be missing here: a comment, a reply, a suggestion or a decision. Until the line is whole again, a Proposed or Redline PDF can stay in its folder after its last suggestion was decided; it is out of date then. To get it back, put a whole copy of the file in its place: from a backup, from Git, or from a co-author’s computer. Without one, write again what is missing.`,
     );
     expect(said).not.toMatch(/JSON|parse|token|EVT-|C-\w+-\d|CORRUPT/);
     // Refresh says it so too.
@@ -519,6 +519,89 @@ describe('KF-D154 nothing goes by a history with a hole in it', () => {
     expect(describeDamagedLines(readEvents(root).files)).toBeUndefined();
   });
 
+  /** What a person has seen of a history file when they choose Allowed, before it is whole again. */
+  const SEEN_AS: Record<string, (lines: string[]) => string[]> = {
+    'with one line garbled into three': ([first, , ...rest]) => [
+      ...[first!, '\u0001 a', '\u0001 b', '\u0001 c', ...rest],
+    ],
+    'with git’s merge marks around two entries': ([first, second, third, ...rest]) => [
+      ...[first!, '<<<<<<< ours', second!, '=======', third!, '>>>>>>> theirs', ...rest],
+    ],
+    'with another line damaged': ([first, second, ...rest]) => [
+      ...[first!, LINE_DAMAGE.cut(second!), ...rest],
+    ],
+    'with nothing in it that can be read': (lines) => lines.flatMap(() => ['<br>', '<br>']),
+    whole: (lines) => lines,
+  };
+  it.each(
+    Object.keys(SEEN_AS).flatMap((seenAs) =>
+      (['ben', 'ann'] as const).flatMap((whose) =>
+        (['cut', 'as many zeros'] as const).map((how) => ({ seenAs, whose, how })),
+      ),
+    ),
+  )(
+    'v27: Allowed chosen with a file $seenAs, which is whole again; then the next Off in it is damaged ($whose, $how): agents decide nothing until a person allows them again',
+    ({ seenAs, whose, how }) => {
+      const { root, comment, suggest, atBens, files } = paper();
+      const id = suggest('noon', 'dawn');
+      choose(root, 'allowed');
+      const older = fs.readFileSync(settings(root));
+      const ofAnn = process.env[MACHINE_DIR_ENV]!;
+      const [who, act] = whose === 'ben' ? [ben, atBens] : [ann, (work: () => unknown) => work()];
+      const whole = fs.readFileSync(files[whose]);
+      fs.writeFileSync(files[whose], `${SEEN_AS[seenAs]!(linesOf(files[whose])).join('\n')}\n`);
+      if (seenAs !== 'whole') expect(readDecisionRule(root).rule).toBe('history-away');
+      choose(root, 'allowed');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      fs.writeFileSync(files[whose], whole);
+      expect(readDecisionRule(root).rule).toBe('allowed');
+
+      act(() => choose(root, 'off', who));
+      act(() => comment(who, 'After it'));
+      fs.writeFileSync(settings(root), older);
+      const file = fileWith(root, '"off"');
+      const [number, withOff] = [lineWith(file, '"off"'), fs.readFileSync(file)];
+      damageLine(file, number, how);
+      expect(describeDamagedLines(readEvents(root).files)).toContain(
+        `Line ${number} of palimtex/history/users/`,
+      );
+      // Whoever has not read it: a new computer, and Ann's where it is Ben's.
+      const others = [tempDir(), ...(whose === 'ben' ? [ofAnn] : [])];
+      for (const machine of others) {
+        atComputer(machine, () => {
+          expect(readDecisionRule(root).rule).toBe('history-away');
+          expect(agentAccepts(root, id)).toMatch(
+            /a part of its history is not here or cannot be read, and agents may have been turned off in it \(last set to Allowed by Ann on .*Nothing was changed.*a person chooses Allowed/,
+          );
+        });
+      }
+      if (whose === 'ann') expect(readDecisionRule(root).rule).toBe('last-off');
+      // Asked once, and with the line back as in v21.
+      choose(root, 'allowed');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      comment(ann, 'Since');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      fs.writeFileSync(file, withOff);
+      if (whose === 'ben') expect(readDecisionRule(root).rule).toBe('last-off');
+    },
+  );
+
+  it('v27: a line is damaged that was whole when Allowed was chosen: asked once more, whoever wrote it', () => {
+    const { root, comment, suggest, files } = paper();
+    const id = suggest('noon', 'dawn');
+    choose(root, 'allowed');
+    for (const file of [files.ben, files.ann]) {
+      damageLine(file, 2);
+      expect(readDecisionRule(root).rule).toBe('history-away');
+      expect(agentAccepts(root, id)).toContain('cannot be read');
+      choose(root, 'allowed');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      comment(ann, 'Since');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+    }
+    expect(agentAccepts(root, id)).toBe('accepted');
+  });
+
   it('v22: where nothing of a file can be read, one Allowed is enough', () => {
     const kinds: Record<string, (root: string, his: string) => string> = {
       'all of a co-author’s file': (_root, his) => his,
@@ -679,12 +762,13 @@ describe('KF-D154 nothing goes by a history with a hole in it', () => {
     },
   );
 
-  it('v24: the line never comes back: with "go by what is here" the next decision lets the picture go', () => {
-    const { root, ids, staged } = sharedPicture();
+  it('v24: a person goes by what is here for cleanups: no decision on another suggestion lets the picture go while the line is damaged', () => {
+    const { root, ids, staged, back } = sharedPicture();
     rejectRevision(root, ann, ids[0]);
     const other = (words: string) => {
-      const from = TEXT.indexOf(words);
-      const op = makeOp(TEXT, 'main.tex', from, from + words.length, 'Ropes', 'replace');
+      const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+      const from = text.indexOf(words);
+      const op = makeOp(text, 'main.tex', from, from + words.length, 'Ropes', 'replace');
       return proposeRevisions(root, helper, {
         revisions: [{ explanation: words, sourceOps: [op] }],
       }).revisions[0]!.revisionId;
@@ -692,7 +776,26 @@ describe('KF-D154 nothing goes by a history with a hole in it', () => {
     rejectRevision(root, ann, other('Nets'));
     expect(fs.existsSync(staged)).toBe(true);
     cleanupPdfArchive(root, ann, { asItIs: true });
+    expect(checkHistory(root, readEvents(root), {}).problems).not.toEqual([]);
     rejectRevision(root, ann, other('Nets'));
+    acceptRevisions(root, ann, [other('Nets')]);
+    expect(fs.existsSync(staged)).toBe(true);
+    back();
+    rejectRevision(root, ann, other('leaves'));
+    expect(fs.existsSync(staged)).toBe(true);
+    // As one from a co-author that comes after others were accepted, it is suggested again.
+    rejectRevision(root, ann, ids[1]);
+    expect(fs.existsSync(staged)).toBe(false);
+  });
+
+  it('v24: the same, and with the line back the suggestion is accepted: its picture is there', () => {
+    const { root, ids, staged, back } = sharedPicture();
+    cleanupPdfArchive(root, ann, { asItIs: true });
+    rejectRevision(root, ann, ids[0]);
+    expect(fs.existsSync(staged)).toBe(true);
+    back();
+    expect(acceptRevisions(root, ann, [ids[1]]).acceptedRevisionIds).toEqual([ids[1]]);
+    expect(fs.existsSync(path.join(root, 'figures', 'plot.png'))).toBe(true);
     expect(fs.existsSync(staged)).toBe(false);
   });
 

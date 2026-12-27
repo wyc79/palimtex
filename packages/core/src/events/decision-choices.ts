@@ -9,8 +9,8 @@ import {
   readEvents,
   transact,
 } from './index.js';
-import { type DamagedLine, hasLostLines, lostLines } from './damaged-lines.js';
-import { hashStart, lastRead, markedCount, markedHash } from './seen.js';
+import { hasLostLines, lostLines } from './damaged-lines.js';
+import { hashStart, lastRead, markedHash } from './seen.js';
 import { notePaths, writeNote } from './writer.js';
 import { sha256 } from '../util/hash.js';
 import { machineDataDir } from '../util/this-computer.js';
@@ -27,9 +27,10 @@ import { readProjectConfig, statedDecisionRule } from '../project/index.js';
  * knowing of the other, Off is the one that counts, on every computer. And agents are allowed only
  * while nothing that could turn them off is known to be missing (an older copy of a computer's
  * file, one that has not arrived, or a line that cannot be read). A person can allow them all the
- * same; the entry then says where lines could not be read (`without`), and an Off that turns out to
- * stand there holds, until a person who has read it allows them again. What PalimTeX found in the
- * settings, and nobody chose, stands only until a person chooses.
+ * same; the entry then says where lines could not be read (`without`). It settles those and no
+ * others: agents wait again once any other line cannot be read, and an Off that turns out to stand
+ * on one of those holds, until a person who has read it allows them again. What PalimTeX found in
+ * the settings, and nobody chose, stands only until a person chooses.
  */
 
 export type AgentDecisions = 'allowed' | 'off';
@@ -106,14 +107,18 @@ const gapAt = ({ name, entries, damaged = [] }: HistoryFile, after: number): Gap
   };
 };
 
-/** Where something may be missing because lines cannot be read, as an entry says it. */
-const saidGaps = (files: readonly HistoryFile[]): string[] =>
+/** Where something may be missing because lines cannot be read. */
+const gapsIn = (files: readonly HistoryFile[]): Gap[] =>
   lostLines(files).flatMap((file) =>
-    [...new Set((file.damaged ?? []).map(({ after }) => after))].map((after) => {
-      const { from, to, lines, text } = gapAt(file, after);
-      return `${from} ${to} ${lines} ${text} ${file.name}`;
-    }),
+    [...new Set((file.damaged ?? []).map(({ after }) => after))].map((after) => gapAt(file, after)),
   );
+
+/** The same lines after the same entry, whatever has been written after them since. */
+const isSame = (a: Gap, b: Gap): boolean =>
+  a.file === b.file && a.from === b.from && a.text === b.text;
+
+const asSaid = ({ from, to, lines, text, file }: Gap): string =>
+  `${from} ${to} ${lines} ${text} ${file}`;
 
 function gapsSaidIn({ payload: { without } }: PalimtexEvent): Gap[] {
   const said = Array.isArray(without) ? without.map(String) : [];
@@ -128,15 +133,13 @@ interface WasRead {
   entry: (other: PalimtexEvent) => boolean;
   /** It stood where nothing could be read, as they said themselves. */
   isInGap: (other: PalimtexEvent) => boolean;
-  /** One of the lines of `file` that cannot be read: whole then, or damaged as it is. */
-  line: (file: HistoryFile, line: DamagedLine) => boolean;
 }
 
 function whatWasRead(files: readonly HistoryFile[], entry: PalimtexEvent): WasRead {
   const placeIn = ({ entries }: HistoryFile, { hash }: PalimtexEvent) =>
     entries.findIndex((each) => each.hash === hash);
   const own = files.find((file) => placeIn(file, entry) >= 0);
-  if (!own) return { entry: () => false, isInGap: () => false, line: () => false };
+  if (!own) return { entry: () => false, isInGap: () => false };
   const at = placeIn(own, entry);
   const marks: Record<string, string> = {};
   for (const { seen } of own.entries.slice(0, at + 1)) Object.assign(marks, seen);
@@ -167,15 +170,6 @@ function whatWasRead(files: readonly HistoryFile[], entry: PalimtexEvent): WasRe
         const place = placeIn(file, other);
         return place >= 0 && isUnread(file, place);
       }),
-    line: (file, line) => {
-      if (file === own) return line.after <= at;
-      const now = gapAt(file, line.after);
-      const isSaid = ({ from, text, file: name }: Gap) =>
-        name === file.name && from === now.from && text === now.text;
-      const mark = marks[file.name];
-      const place = line.after + file.damaged!.indexOf(line) + 1;
-      return gaps.some(isSaid) || (mark !== undefined && place <= markedCount(mark));
-    },
   };
 }
 
@@ -229,17 +223,17 @@ export function readChoice({ events, files }: Pick<EventLogRead, 'events' | 'fil
   }
 
   // What the person knew to be missing when they allowed agents is no reason to ask them again.
-  const lost = lostLines(files);
+  const lost = gapsIn(files);
+  const isKnown = (gap: Gap, event: PalimtexEvent) =>
+    gapsSaidIn(event).some((said) => isSame(said, gap));
   const sure = chosenHere.filter(
     ({ event, hadRead }) =>
       !event.origin &&
       missing.every((tells) => tells.hash === event.hash || hadRead.entry(tells)) &&
-      files.every((file, index) =>
-        (lost[index]!.damaged ?? []).every((line) => hadRead.line(file, line)),
-      ),
+      lost.every((gap) => isKnown(gap, event)),
   );
   const last = sure.at(-1)?.event ?? allowing.filter(({ origin }) => !origin).at(-1);
-  const isDamaged = sure.length === 0 && lost.some(({ damaged }) => damaged);
+  const isDamaged = sure.length === 0 && lost.length > 0;
   return {
     ...(last ? { last: chosen(last) } : {}),
     isUnsure: isDamaged || (sure.length === 0 && missing.length > 0),
@@ -415,7 +409,7 @@ export function recordChoice(
   const isThere = last?.rule === rule && last.by !== undefined && !last.isAway && !isUnsure;
   if (rule === 'allowed' && isThere) return;
   transact(root, person, () => {
-    const without = rule === 'allowed' ? saidGaps(readEvents(root).files) : [];
+    const without = rule === 'allowed' ? gapsIn(readEvents(root).files).map(asSaid) : [];
     const payload = {
       delegatedDecisions: rule,
       // The page has told them of it, though the history does not have it here.

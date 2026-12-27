@@ -2,12 +2,13 @@
  * The staged copies of the pictures that suggestions bring (`palimtex/staging/assets/`): removed
  * once no suggestion waits for them. While a line of the history cannot be read, one on it may:
  * then they stay where they are, and a note says which. They go with the first decision after the
- * line is back, or after a person has said to go by what is here.
+ * line is back. A person who goes by what is here lets cleanups set PDFs and versions aside, which
+ * can be put back; a picture could not be, so it stays then too.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { hasLostLines } from '../events/damaged-lines.js';
 import { type EventLogRead, type ProjectedState, withEventLock } from '../events/index.js';
-import { hasOpenHole } from '../snapshots/held.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { stagedAssetPath, toPosix } from '../util/paths.js';
 import { isActiveRevision } from './status.js';
@@ -60,7 +61,7 @@ export function removeStagedPictures(
       }
     }
   };
-  const isHeld = hasOpenHole(root, log.files);
+  const isHeld = hasLostLines(log.files);
   if (!isHeld && !isNoted) return remove(free);
   try {
     withEventLock(root, () => {

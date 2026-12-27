@@ -1155,6 +1155,21 @@ describe('any history 0.1 can have written', () => {
         return { root, lost: 'inner2', reply: 'inner3', shownOn: 'outer2' };
       },
     ],
+    [
+      'the only comment that 0.1 added to that file, where the other person had written nothing outside',
+      (said: Said) => {
+        const [root, inner] = [paper(), paper()];
+        const three = steps(ann, 'comment', 'comment', 'comment');
+        play(root, 'per-user', three, (n) => [1, 2, 13][n]!, 'outer', said);
+        const inside = [
+          ...[...steps(ben, 'comment'), ...steps(ann, 'comment')],
+          ...[...steps(ben, 1), ...steps(ann, 0)],
+        ];
+        play(inner, 'per-user', inside, (n) => 4 * n, 'inner', said);
+        mergeAs01(root, inner);
+        return { root, lost: 'inner1', reply: 'inner2', shownOn: 'outer1' };
+      },
+    ],
   ])(
     'KF-D154 v25: %s is on the damaged line: what was said about it is on no other for certain',
     (_name, make) => {
