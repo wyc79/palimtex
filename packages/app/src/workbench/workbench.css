@@ -1623,6 +1623,19 @@ select {
   overflow-wrap: anywhere;
 }
 
+/* A message written while nobody could take it. */
+.agent-kept {
+  margin: 0 4px 8px;
+}
+
+.agent-kept-words {
+  overflow-y: auto;
+  max-height: 160px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .agent-attached {
   display: grid;
   gap: 8px;

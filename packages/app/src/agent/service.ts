@@ -63,6 +63,7 @@ import {
   type AgentSignInDto,
   type AgentSkillDto,
   type AgentStateDto,
+  type AgentUnsent,
   type AgentWaiting,
 } from '../shared/agent.js';
 import { paperFolderName } from '../shared/new-paper.js';
@@ -163,6 +164,8 @@ export class AgentService implements AgentCalls {
   private readonly shelf: SkillShelf;
   /** The pictures of its messages (./message-pictures.ts). */
   private readonly pictures: PictureShelf;
+  /** What is in the message box, as the page last said: kept for its next start (KF D184). */
+  private unsent: AgentUnsent | undefined;
   /** Those added here and not sent: only the page knows which the message box still has. */
   private readonly justAdded = new Set<string>();
   private readonly allowedRuns: AllowedRuns;
@@ -184,6 +187,7 @@ export class AgentService implements AgentCalls {
       onChanged: options.tellMemory,
     });
     this.pictures = messagePictures(options.dataDir);
+    this.unsent = this.store.readUnsent();
     const latest = this.store.latest();
     if (latest) this.chatOf(latest);
     const waiting = this.store.readWaiting();
@@ -264,6 +268,7 @@ export class AgentService implements AgentCalls {
       items: this.chat.conversation.items,
       shown: this.shownIn(this.chat.conversation.items),
       waiting: this.chat.waiting.map(waitingDto),
+      ...(this.unsent ? { unsent: this.unsent } : {}),
       running: this.chat.running,
       allowedRuns: this.allowedRuns.read(),
       others: [...this.chats.values()]
@@ -336,6 +341,16 @@ export class AgentService implements AgentCalls {
     });
   }
 
+  keepUnsent(unsent?: AgentUnsent): void {
+    this.unsent = unsent ?? undefined;
+    try {
+      this.store.writeUnsent(this.unsent);
+    } catch (error) {
+      // Said with every letter typed otherwise; it is still in the message box.
+      this.options.log(`The message being written was not kept: ${errorMessage(error)}`);
+    }
+  }
+
   // -------------------------------------------------------------------------------------------
   // Pictures that go with a message.
 
@@ -365,7 +380,10 @@ export class AgentService implements AgentCalls {
    * None while a conversation cannot be read: it may have them.
    */
   private forgetPictures(names: readonly string[]): void {
-    const waiting = pictureNames([...this.chats.values()].flatMap((chat) => chat.waiting));
+    const waiting = pictureNames([
+      ...[...this.chats.values()].flatMap((chat) => chat.waiting),
+      ...(this.unsent ? [this.unsent] : []),
+    ]);
     const left = names.filter((name) => !this.justAdded.has(name) && !waiting.includes(name));
     if (left.length === 0) return;
     try {

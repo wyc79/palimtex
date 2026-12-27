@@ -188,6 +188,13 @@ export interface AgentAccountDto {
   locked?: boolean;
 }
 
+/** What is in the message box and not sent. */
+export interface AgentUnsent {
+  text: string;
+  passage?: AgentPassage;
+  pictures?: readonly CommentPicture[];
+}
+
 /** Why the agent can take nothing now, and what the person can do about it (KF D106). */
 export interface AgentMissing {
   why: 'signedOut' | 'locked' | 'noModel' | 'failed';
@@ -239,6 +246,8 @@ export interface AgentStateDto {
   /** What the things named in there are called on screen, by number (core's `ShownNames`). */
   shown: Record<string, string>;
   waiting: AgentWaiting[];
+  /** What was in the message box when the window was closed (KF D184): for a page that starts. */
+  unsent?: AgentUnsent;
   running: boolean;
   allowedRuns: AgentAllowedRuns;
   /** The sessions besides this one that are at work or have something new. */
@@ -311,6 +320,8 @@ export interface AgentCalls {
     passage?: AgentPassage,
     pictures?: readonly CommentPicture[],
   ): void;
+  /** Keep what is in the message box, over a restart too; without it, nothing is in it. */
+  keepUnsent(unsent?: AgentUnsent): void;
   /** Keep a picture (base64) for the message being written, or say why it is not taken. */
   addPicture(data: string, name?: string): { picture: CommentPicture } | { refused: string };
   /** A picture of the conversation, as a data URL; undefined when it is not here. */
@@ -391,6 +402,7 @@ export interface AgentFoundSkill {
 export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'state',
   'send',
+  'keepUnsent',
   'addPicture',
   'picture',
   'takeBack',

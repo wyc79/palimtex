@@ -2,7 +2,7 @@
  * The chat's conversations, kept in the app's data for the paper's window (never in the paper's
  * folder): one `.jsonl` file each, a first line naming it and then one line per item, the last
  * line for an id winning. Which engine session continues it is kept with it. What has not been
- * sent yet is in `waiting.json`.
+ * sent yet is in `waiting.json`, and what is still being written in `unsent.json`.
  */
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -14,6 +14,7 @@ import {
   type AgentItem,
   type AgentPassage,
   type AgentRequestRef,
+  type AgentUnsent,
   type AgentWaiting,
 } from '../shared/agent.js';
 
@@ -132,6 +133,7 @@ export const picturesSentIn = ({
 export class ConversationStore {
   private readonly folder: string;
   private readonly waitingFile: string;
+  private readonly unsentFile: string;
 
   constructor(
     dir: string,
@@ -139,6 +141,7 @@ export class ConversationStore {
   ) {
     this.folder = path.join(dir, 'conversations');
     this.waitingFile = path.join(dir, 'waiting.json');
+    this.unsentFile = path.join(dir, 'unsent.json');
   }
 
   /** A new one; `again`, the id of one where nothing was said before the app was closed. */
@@ -222,11 +225,38 @@ export class ConversationStore {
   }
 
   writeWaiting(waiting: readonly KeptWaiting[]): void {
-    if (waiting.length === 0) {
-      fs.rmSync(this.waitingFile, { force: true });
+    this.write(this.waitingFile, waiting.length > 0 ? waiting : undefined);
+  }
+
+  /** What was in the message box when the window was closed. */
+  readUnsent(): AgentUnsent | undefined {
+    try {
+      const { text, passage, pictures } = JSON.parse(
+        fs.readFileSync(this.unsentFile, 'utf8'),
+      ) as Partial<AgentUnsent>;
+      const kept = picturesIn(pictures);
+      return {
+        text: typeof text === 'string' ? text : '',
+        ...(typeof passage?.words === 'string' && typeof passage.quote === 'string'
+          ? { passage }
+          : {}),
+        ...(kept?.length ? { pictures: kept } : {}),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  writeUnsent(unsent: AgentUnsent | undefined): void {
+    this.write(this.unsentFile, unsent);
+  }
+
+  private write(file: string, value: unknown): void {
+    if (value === undefined) {
+      fs.rmSync(file, { force: true });
       return;
     }
-    fs.mkdirSync(path.dirname(this.waitingFile), { recursive: true });
-    fs.writeFileSync(this.waitingFile, JSON.stringify(waiting), { mode: 0o600 });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
   }
 }
