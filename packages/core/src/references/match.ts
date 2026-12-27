@@ -22,8 +22,11 @@ export interface FolderPdf {
 export interface Matches<T> {
   /** Sure: exactly one, whichever way found it. */
   sure?: T;
-  /** That way was the title, the first author and the year. */
-  signs?: ReferenceSigns;
+  /**
+   * Those whose title, first author and year all agree with an entry that gives no number: sure
+   * when it is one PDF in all places together, which one folder cannot tell.
+   */
+  agreeing: Array<{ pdf: T; signs: ReferenceSigns }>;
   possible: Array<{ pdf: T; signs: ReferenceSigns }>;
 }
 
@@ -71,7 +74,7 @@ export class PdfMatcher<T extends FolderPdf> {
       this.byKey(entry),
     ]) {
       const sure = this.each(ways.filter((pdf) => !isAnother(pdf)));
-      if (sure.length === 1) return { sure: sure[0]!, possible: [] };
+      if (sure.length === 1) return { sure: sure[0]!, agreeing: [], possible: [] };
       if (sure.length > 1) {
         several = sure;
         break;
@@ -79,14 +82,10 @@ export class PdfMatcher<T extends FolderPdf> {
       doubtful.push(...ways);
     }
     const titled = this.withTitle(entry);
-    if (numbers.length === 0) {
-      const agreeing = this.each(titled.filter((pdf) => allAgree(signsOf(entry, pdf))));
-      const [pdf] = agreeing;
-      if (pdf && agreeing.length === 1) {
-        return { sure: pdf, signs: signsOf(entry, pdf), possible: [] };
-      }
-    }
-    if (several.length > 0) return { possible: several.map(withSigns) };
+    const allThree =
+      numbers.length > 0 ? [] : titled.filter((pdf) => allAgree(signsOf(entry, pdf)));
+    const agreeing = this.each(allThree).map(withSigns);
+    if (several.length > 0) return { agreeing, possible: several.map(withSigns) };
     const possible = [
       ...doubtful,
       // A name such as "Full Text.pdf" says nothing against the PDF's own number.
@@ -94,7 +93,7 @@ export class PdfMatcher<T extends FolderPdf> {
       ...this.naming(numbers).filter((pdf) => !isAnother(pdf)),
       ...titled,
     ];
-    return { possible: this.each([...new Set(possible)]).map(withSigns) };
+    return { agreeing, possible: this.each([...new Set(possible)]).map(withSigns) };
   }
 
   /** Copies of one paper count once, as the newest of them. */

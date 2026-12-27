@@ -23,8 +23,8 @@ export interface PlacePdf {
 export interface PlaceAnswer {
   /** Its PDF, found by a way that leaves no doubt. */
   sure?: PlacePdf;
-  /** That way was the title, the first author and the year. */
-  signs?: ReferenceSigns;
+  /** Those that agree in title, first author and year: one alone, in all places, is sure as well. */
+  agreeing: Array<PlacePdf & { signs: ReferenceSigns }>;
   /** PDFs that may be it. */
   possible: Array<PlacePdf & { signs: ReferenceSigns }>;
 }

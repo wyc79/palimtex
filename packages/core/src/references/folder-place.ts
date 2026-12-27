@@ -120,13 +120,17 @@ export class FolderPlace implements ReferencePlace {
     const matcher = new PdfMatcher(this.folder, files, (a, b) => this.same(a, b));
     const answers = new Map(
       entries.map((entry): [string, PlaceAnswer] => {
-        const { sure, signs, possible } = matcher.match(entry);
+        const { sure, agreeing, possible } = matcher.match(entry);
+        const shown = ({ pdf, signs }: (typeof possible)[number]) => ({
+          ...this.placePdf(pdf),
+          signs,
+        });
         return [
           entry.key,
           {
             ...(sure ? { sure: this.placePdf(sure) } : {}),
-            ...(signs ? { signs } : {}),
-            possible: possible.map(({ pdf, signs }) => ({ ...this.placePdf(pdf), signs })),
+            agreeing: agreeing.map(shown),
+            possible: possible.map(shown),
           },
         ];
       }),

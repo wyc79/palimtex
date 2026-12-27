@@ -35,6 +35,7 @@ import {
   type ReferenceList,
   type ReferencePdfName,
   type ReferenceRow,
+  type ReferenceSigns,
   type ReferenceState,
 } from './states.js';
 
@@ -206,15 +207,23 @@ function row(
   const isRefused = ({ id, words }: PlacePdf) =>
     confirmed.not?.includes(words ?? shownPath(root, id)) === true;
   const chosen = confirmed.pdf && confirmedPdf(root, places, confirmed.pdf);
-  const sure = chosen
+  // A PDF the person names themselves is believed, whatever they said of it before.
+  const named = answers.flatMap(({ sure: pdf }, index) =>
+    pdf ? [{ pdf, state: places[index]!.state }] : [],
+  );
+  const agreeing = answers
+    .flatMap((answer, index) =>
+      answer.agreeing.map((pdf) => ({ pdf, signs: pdf.signs, state: places[index]!.state })),
+    )
+    .filter(({ pdf }, index, all) => {
+      const isCopy = all.slice(0, index).some((one) => one.pdf.words === pdf.words);
+      return !isCopy && !isRefused(pdf);
+    });
+  // One alone is known to be alone once every PDF was read.
+  const guessed = finished && agreeing.length === 1 ? agreeing : [];
+  const sure: Array<{ pdf: PlacePdf; signs?: ReferenceSigns; state: FolderPlace['state'] }> = chosen
     ? [chosen]
-    : answers.flatMap(({ sure: pdf, signs }, index) =>
-        // By title, author and year: once all were read, as another PDF may agree as well, and
-        // never one the person refused. A PDF they name themselves is believed all the same.
-        pdf && (!signs || (finished && !isRefused(pdf)))
-          ? [{ pdf, signs, state: places[index]!.state }]
-          : [],
-      );
+    : [...named, ...guessed];
   const toRead = sure.find(({ pdf }) => pdf.readable);
   if (toRead) {
     const { pdf, signs } = toRead;
@@ -228,14 +237,12 @@ function row(
     const shown = pdfName(root, pdf.id);
     return [inState('no_text', { pdf: shown, ...(problem ? { problem } : {}) }), pdf];
   }
-  // One place at a time, in order: the next one's are asked about when the person says no.
-  const possible = answers
-    .map((answer) =>
-      answer.possible
-        .filter((pdf) => !isRefused(pdf))
-        .map(({ id, signs }) => ({ ...pdfName(root, id), signs })),
-    )
-    .find((ofPlace) => ofPlace.length > 0);
+  // Several that agree are asked about together, wherever they are. Else one place at a time, in
+  // order: the next one's are asked about when the person says no.
+  const asked = [agreeing.map(({ pdf }) => pdf), ...answers.map((answer) => answer.possible)]
+    .map((pdfs) => pdfs.filter((pdf) => !isRefused(pdf)))
+    .find((pdfs) => pdfs.length > 0);
+  const possible = asked?.map(({ id, signs }) => ({ ...pdfName(root, id), signs }));
   return [possible ? inState('not_sure', { possible }) : inState('no_pdf')];
 }
 
@@ -244,7 +251,7 @@ function confirmedPdf(
   root: string,
   places: readonly FolderPlace[],
   { path: shown, ...content }: NonNullable<Confirmed['pdf']>,
-): { pdf: PlacePdf; signs?: undefined; state: FolderPlace['state'] } | undefined {
+): { pdf: PlacePdf; state: FolderPlace['state'] } | undefined {
   for (const id of [fromShownPath(root, shown), undefined]) {
     for (const place of places) {
       const pdf = place.withContent(content, id);

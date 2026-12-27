@@ -930,6 +930,36 @@ describe('a reference without a DOI or arXiv number', () => {
     ]);
   });
 
+  it('is not sure of two PDFs that agree in two folders, whichever comes first', async () => {
+    const [zotero, mendeley] = [folder('refs-zotero'), folder('refs-mendeley')];
+    const own = path.join(paper, 'bib_pdfs');
+    const preprint = { pages: [['May 2031', HARBOUR, 'Ada Holm']] };
+    const printed = { pages: [['Harbour Studies 12 (2031)', HARBOUR, 'Ada Holm']] };
+    const a = await putPdf(zotero, 'K1/Holm - 2031 - Harbour Clocks.pdf', preprint);
+    const b = await putPdf(mendeley, '0a1b.pdf', printed);
+    await putPdf(mendeley, '0a1c.pdf', { pages: [[`On ${HARBOUR}`]] });
+    paperWith(HOLM);
+    setSharedReferenceFolders([zotero, mendeley]);
+    expect(await told('x')).toEqual(['Not sure', [a, b]]);
+    setSharedReferenceFolders([mendeley, zotero]);
+    expect(await told('x')).toEqual(['Not sure', [b, a]]);
+    // The person's own choice, or the paper's own name for it, settles it.
+    expect(await confirmReference(paper, 'x', { pdf: a })).toMatchObject({ pdf: { path: a } });
+    await putPdf(own, 'x.pdf', printed);
+    paper = folder('refs-another-paper');
+    paperWith(HOLM);
+    await putPdf(path.join(paper, 'bib_pdfs'), 'c.pdf', { pages: [['2031', HARBOUR, 'A. Holm']] });
+    expect(await told('x')).toEqual(['Not sure', ['bib_pdfs/c.pdf', b, a]]);
+    fs.renameSync(path.join(paper, 'bib_pdfs/c.pdf'), path.join(paper, 'bib_pdfs/x.pdf'));
+    expect(await told('x')).toEqual(["In this paper's folder", 'bib_pdfs/x.pdf']);
+
+    // A copy in the other folder is the same paper, and what was refused is out of it.
+    fs.rmSync(b);
+    const copy = await putPdf(mendeley, '0a1b.pdf', { ...preprint, made: '2031-05-02' });
+    fs.rmSync(path.join(paper, 'bib_pdfs/x.pdf'));
+    expect(await told('x')).toEqual([shared, copy]);
+  });
+
   it('is sure once every PDF was read: another can agree as well', async () => {
     const pages = [['2031', HARBOUR, 'Ada Holm']];
     await putPdf(library, 'a.pdf', { pages });
