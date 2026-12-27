@@ -75,7 +75,10 @@ export interface ReferenceRow {
   signs?: ReferenceSigns;
   /** ...one of these. */
   foundBy?: FoundBy;
-  /** By a number its first page has under the title, which the PDF does not give as its own. */
+  /**
+   * By a number that one of the two only names: the PDF's first page, under the title, or the
+   * entry in its `url` alone.
+   */
   onlyNamed?: true;
   /** The PDFs the person said are not it, of those that would be shown otherwise. */
   refused?: ReferencePdfName[];

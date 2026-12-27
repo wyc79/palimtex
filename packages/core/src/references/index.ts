@@ -290,7 +290,20 @@ function row(
     });
   // One alone is known to be alone once every PDF was read.
   const guessed = finished && agreeing.length === 1 ? agreeing : [];
-  const sure: Found[] = chosen ? [chosen] : [...named, ...guessed];
+  // The DOI of the entry's `url` is asked last: it takes nothing from what was found before it.
+  const addressed: Found[] = answers.flatMap(({ byAddress }, index) =>
+    byAddress.map((pdf) => ({
+      pdf,
+      how: { foundBy: 'number', onlyNamed: true },
+      state: places[index]!.state,
+    })),
+  );
+  const addressedTo = addressed.filter(({ pdf }) => !isRefused(pdf));
+  const papers = new Set(addressedTo.map(({ pdf }) => contentOf(pdf)));
+  const isAlone = finished && named.length + agreeing.length === 0 && papers.size === 1;
+  const sure: Found[] = chosen
+    ? [chosen]
+    : [...named, ...guessed, ...(isAlone ? addressedTo.slice(0, 1) : [])];
   const toRead = sure.find(({ pdf }) => pdf.readable);
   if (toRead) {
     const { pdf, state, how } = toRead;
@@ -431,7 +444,9 @@ async function answerFor(
   const kept = keptAnswers(root);
   // As kept while the .bib files are the same and so is its PDF: no folder is looked through.
   const known = kept?.bib === entriesOf(root).stamp ? kept.list.references.find(isIt) : undefined;
-  if (known?.pdf && known.state !== 'no_text' && !(isDecided && known.signs)) {
+  // One that is sure only while it is alone: another may have come.
+  const isWhileAlone = known?.signs !== undefined || known?.onlyNamed === true;
+  if (known?.pdf && known.state !== 'no_text' && !(isDecided && isWhileAlone)) {
     const id = fromShownPath(root, known.pdf.path);
     const stamp = kept!.stamps[key];
     if (stamp && placeOf(root, id)?.stampOf(id) === stamp) return { reference: known, stamp };
@@ -636,8 +651,16 @@ export function checkCitedQuote(
         );
       }
     }
+    let where = 'Of a passage that runs on to the next page, copy the part on one page.';
+    const pages = Array.from({ length: text.pageCount }, (_none, index) => index + 1);
+    for (const first of new Set([page, page - 1, ...pages])) {
+      if (await breaks.areOn(words, first)) {
+        where = `They begin on page ${first} and end on page ${first + 1}, and something stands between that may be the paper's own words: copy the part on one of the two pages.`;
+        break;
+      }
+    }
     throw notThere(
-      `these words are not on page ${page} of the PDF of ${key}, nor on another page. Read the page and copy one passage of it word for word, whole words, nothing left out. Of a passage that runs on to the next page, copy the part on one page.`,
+      `these words are not on page ${page} of the PDF of ${key}, nor on another page. Read the page and copy one passage of it word for word, whole words, nothing left out. ${where}`,
     );
   });
 }

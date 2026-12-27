@@ -52,6 +52,13 @@ export function numbersOf({ doi, arxiv }: BibEntry): string[] {
   return [...(plain ? [`doi:${plain}`] : []), ...(arxiv ? [`arxiv:${arxiv}`] : [])];
 }
 
+/**
+ * The DOI only an entry's `url` has: it finds a PDF nothing else finds, and says nothing against
+ * one that is found otherwise.
+ */
+export const numbersOfAddress = ({ urlDoi }: BibEntry): string[] =>
+  urlDoi ? [`doi:${urlDoi}`] : [];
+
 /** The number of an entry a PDF contradicts: it gives another of that kind, and none that agrees. */
 export const contradicted = (own: readonly string[], numbers: readonly string[]) =>
   own.some((number) => numbers.includes(number))
@@ -120,6 +127,13 @@ export function isUnderItsTitle(entry: BibEntry, start: readonly string[]): bool
   return at !== undefined && sayingOther(before, at, titleOf(entry)) === undefined;
 }
 
+/** Whether something on a page with an entry's title says that it is about that paper only. */
+export function isAboutIt(entry: BibEntry, start: readonly string[]): boolean {
+  const before = beforeReferences(start);
+  const at = linesOf(before, titleOf(entry));
+  return at !== undefined && sayingOther(before, at, titleOf(entry)) !== undefined;
+}
+
 /** Why the title is not the PDF's own; undefined when it is. */
 function titleProblem(entry: BibEntry, start: readonly string[]): string | undefined {
   const title = titleOf(entry);
@@ -178,7 +192,7 @@ export function signsOf(
           (year
             ? `the year ${year} is not on the first page${inName[0] ? `, and the file name says ${inName[0]}` : ''}`
             : 'the .bib file gives no year'),
-        numberInWords(numbersOf(entry), facts),
+        numberInWords(entry, facts),
       ]
     : ['the first page cannot be read'];
   const said = [
@@ -190,13 +204,15 @@ export function signsOf(
 }
 
 /** Why an entry's own number does not settle it. */
-function numberInWords(numbers: readonly string[], { own, named }: PdfFacts): string | false {
-  const [number] = numbers;
-  if (!number || own.some((one) => numbers.includes(one))) return false;
+function numberInWords(entry: BibEntry, { own, named }: PdfFacts): string | false {
+  const numbers = numbersOf(entry);
+  const all = [...numbers, ...numbersOfAddress(entry)];
+  if (own.some((one) => all.includes(one))) return false;
   const other = contradicted(own, numbers);
   if (other) return `the PDF gives another ${NUMBERS[kindOf(other)]} as its own`;
-  const there = named.flat().find((one) => numbers.includes(one));
-  const shown = there ?? number;
+  const there = named.flat().find((one) => all.includes(one));
+  const shown = there ?? numbers[0];
+  if (!shown) return false;
   const what = `the ${NUMBERS[kindOf(shown)]} ${shown.slice(shown.indexOf(':') + 1)}`;
   return there
     ? `${what} is on the first page, maybe as that of another paper`

@@ -4,8 +4,11 @@ import * as path from 'node:path';
 import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
 
 export interface InventedPdf {
-  /** Each page's lines, top to bottom; `small`: in the letters of a note or a caption. */
-  pages?: Array<Array<string | { small: string }>>;
+  /**
+   * Each page's lines, top to bottom; `small`: in the letters of a note or a caption; `head` and
+   * `foot`: apart from the text, where a page has its running head and its number.
+   */
+  pages?: Array<Array<string | { small: string } | { head: string } | { foot: string }>>;
   /** A DOI in the PDF's own description. */
   doi?: string;
   /** The day it was made, in its own description (`2031-01-04`). */
@@ -28,10 +31,15 @@ export async function inventedPdf({
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const lines of pages) {
     const page = pdf.addPage([595, 842]);
-    lines.forEach((line, index) => {
-      const [text, size] = typeof line === 'string' ? [line, 11] : [line.small, 8];
-      page.drawText(text, { x: 60, y: 780 - index * 16, size, font });
-    });
+    let index = 0;
+    for (const line of lines) {
+      const at = (text: string, y: number, size = 11) =>
+        page.drawText(text, { x: 60, y, size, font });
+      if (typeof line === 'string') at(line, 780 - index++ * 16);
+      else if ('small' in line) at(line.small, 780 - index++ * 16, 8);
+      else if ('head' in line) at(line.head, 815);
+      else at(line.foot, 30);
+    }
   }
   for (let page = 0; page < scannedPages; page++) {
     pdf

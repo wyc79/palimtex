@@ -38,6 +38,8 @@ import {
 } from '@palimtex/core';
 import { FolderPlace, wholeFolder } from '../src/references/folder-place.js';
 import { pathsIn } from '../src/references/match.js';
+import { PageBreaks } from '../src/references/page-break.js';
+import type { PageLine } from '../src/references/places.js';
 import {
   mendeleyFolder,
   programFoldersToOffer,
@@ -1263,6 +1265,41 @@ describe('KF-D162 an erratum, a reply or a comment that prints the cited paper�
     expect(await row('x')).toMatchObject({ pdf: { path: at('b.pdf') }, foundBy: 'number' });
   });
 
+  it('v6: a No holds when the DOI in the entry’s url comes to be read, and can be said of such a PDF', async () => {
+    // What an earlier version kept: it read no DOI from there.
+    const page = [HARBOUR, authors, 'Tidewater Press', 'More clocks.'];
+    for (const pages of [[[...page, 'Supplementary Material']], [page]]) {
+      library = folder('refs-no');
+      paper = folder('refs-no-paper');
+      const a = await putPdf(library, 'a.pdf', { pages, doi: DOI });
+      const said = entry('x', HARBOUR);
+      paperWith(said);
+      setSharedReferenceFolders([library]);
+      expect(await confirmReference(paper, 'x', { none: true })).toMatchObject({
+        inWords: 'No PDF found',
+        refused: [{ path: a }],
+      });
+      const withUrl = entry('x', HARBOUR, `  url = {https://doi.org/${DOI}},\n`);
+      fs.writeFileSync(path.join(paper, 'refs.bib'), withUrl);
+      expect(await row('x')).toMatchObject({ inWords: 'No PDF found', refused: [{ path: a }] });
+      await expect(
+        checkCitedQuote(paper, { key: 'x', page: 1, words: 'More clocks.' }),
+      ).rejects.toMatchObject({ code: 'NO_PDF' });
+    }
+    // Found by that DOI alone, it can be said not to be the paper as well, and that taken back.
+    await putPdf(library, 'a.pdf', { pages: [['The clocks were slow.']], doi: DOI });
+    expect(await row('x')).toMatchObject({ foundBy: 'number', onlyNamed: true });
+    expect(await confirmReference(paper, 'x', { none: true })).toMatchObject({
+      inWords: 'No PDF found',
+      refused: [{ name: 'a.pdf' }],
+    });
+    expect((await confirmReference(paper, 'x', { takeBack: true })).foundBy).toBe('number');
+    // One without readable text, too: there the No goes by where it is.
+    await putPdf(library, 'a.pdf', { scannedPages: 1, doi: DOI });
+    expect(await row('x')).toMatchObject({ inWords: 'PDF without readable text' });
+    expect((await confirmReference(paper, 'x', { none: true })).inWords).toBe('No PDF found');
+  });
+
   it('v5: cannot be said of a PDF that gives the DOI as its own: the way out is said', async () => {
     await share({ 'a.pdf': { ...about(), doi: DOI } });
     await expect(confirmReference(paper, 'x', { none: true })).rejects.toThrow(
@@ -1349,32 +1386,96 @@ describe('KF-D165 what a first page and an entry say, read for less than it says
     'https://press.example/doi/10.5555/harbour.1',
     'https://press.example/doi/full/10.5555/harbour.1',
     'https://press.example/doi/10.5555/harbour.1/abstract',
+    'https://press.example/doi/10.5555/harbour.1/abstract;jsessionid=AB12.f04t01',
+    'https://press.example/doi/10.5555/harbour.1/full/',
+    'https://press.example/doi/10.5555/harbour.1/suppinfo',
+    'https://press.example/doi/10.5555/harbour.1/suppl_file/harbour_si_001.pdf',
+    'https://press.example/doi/10.5555/harbour.1/asset/harbour.pdf;jsessionid=1?v=1&t=2',
+    'https://doi.org/10.5555/harbour.1/',
   ])('v5: finds the PDF of an entry whose DOI is only in its url, as %s', async (address) => {
     const own = { pages: [['The clocks were slow.']], doi: '10.5555/harbour.1' };
     expect(await share(own, url(address))).toMatchObject({
       inWords: 'In the shared folder',
       foundBy: 'number',
     });
-    // And a PDF that gives another is asked about, as with a DOI field.
-    const other = { pages: [['Named Otherwise', 'Ada Holm, 2031']], doi: '10.5555/bridges.9' };
-    const { inWords, possible } = await share(other, url(address));
-    expect(inWords).toBe('Not sure');
-    expect(possible![0]!.signs.inWords).toContain('the PDF gives another DOI as its own');
+    // It takes nothing from a PDF that is sure in another way, whatever that says of its number.
+    for (const doi of [{}, { doi: '10.5555/harbour.1' }, { doi: '10.5555/bridges.9' }]) {
+      const agrees = { pages: [['Named Otherwise', 'Ada Holm, 2031']], ...doi };
+      expect(await share(agrees, url(address)), JSON.stringify(doi)).toMatchObject({
+        inWords: 'In the shared folder',
+        signs: { inWords: 'The title, the first author and the year agree' },
+      });
+    }
+  });
+
+  it('v14: takes a PDF the person put there themselves, whatever the url says', async () => {
+    const own = { pages: [['The clocks were slow.']], doi: '10.5555/harbour.1' };
+    for (const address of [
+      'https://press.example/doi/10.5555/harbour.1/abstract;jsessionid=AB12.f04t01',
+      'https://press.example/doi/10.5555/bridges.9',
+      'https://doi.org/10.48550/arXiv.3101.00001',
+    ]) {
+      for (const [name, more, foundBy] of [
+        ['x.pdf', '', 'key'],
+        ['files/12/Holm.pdf', '  file = {files/12/Holm.pdf},\n', 'file'],
+      ] as const) {
+        library = folder('refs-put');
+        await putPdf(library, name, own);
+        paper = folder('refs-put-paper');
+        paperWith(entry('x', 'Named Otherwise', `  url = {${address}},\n${more}`));
+        setSharedReferenceFolders([library]);
+        expect(await row('x'), `${name}, ${address}`).toMatchObject({
+          inWords: 'In the shared folder',
+          foundBy,
+        });
+      }
+    }
+  });
+
+  it('v15: asks about a PDF the url’s DOI finds when it says that it is not the paper, or there are two', async () => {
+    const DOI = '10.5555/harbour.1';
+    const bib = url(`https://doi.org/${DOI}`);
+    const supplement = ['Named Otherwise', 'Bo Rivers', 'Supplementary Material', 'More clocks.'];
+    const one = await share({ pages: [supplement], doi: DOI }, bib);
+    expect(one.inWords).toBe('Not sure');
+    expect(one.possible![0]!.signs.inWords).toContain('also says “supplementary material”');
+    await putPdf(library, 'a.pdf', { pages: [['The clocks were slow.']], doi: DOI });
+    await putPdf(library, 'b.pdf', { pages: [['The clocks were quick.']], doi: DOI });
+    expect((await row('x')).possible).toHaveLength(2);
+    // A paper that only cites it is asked about, as with a DOI field, and in the same words.
+    fs.rmSync(path.join(library, 'b.pdf'));
+    const cites = await share({ pages: [[BRIDGES, `We extend doi:${DOI}, with thanks.`]] }, bib);
+    expect(cites.possible![0]!.signs.inWords).toContain('maybe as that of another paper');
   });
 
   it('v6: takes no DOI from an address that may have more or less than one, and the DOI field first', () => {
-    const doiOf = (fields: string) =>
-      parseBibtexEntries(`@misc{x,\n${fields}\n}\n`, 'a.bib')[0]!.doi;
+    const doiOf = (fields: string) => parseBibtexEntries(`@misc{x,\n${fields}\n}\n`, 'a.bib')[0]!;
     for (const address of [
       'https://press.example/content/10.5555/harbour.1v2.full.pdf',
       'https://press.example/article/10.5555/harbour.1/meta',
       'https://press.example/clocks',
+      'https://press.example/doi/10.5555/harbour.1/v2/download-1',
+      'https://doi.org/10.48550/arXiv.3101.00001',
       'https://doi.org/',
     ]) {
-      expect(doiOf(`url = {${address}}`), address).toBeUndefined();
+      expect(doiOf(`url = {${address}}`), address).not.toHaveProperty('urlDoi');
     }
-    expect(doiOf('doi = {10.5555/a.1}, url = {https://doi.org/10.5555/b.2}')).toBe('10.5555/a.1');
-    expect(doiOf('doi = {}, url = {https://doi.org/10.5555/b.2}')).toBe('10.5555/b.2');
+    const both = doiOf('doi = {10.5555/a.1}, url = {https://doi.org/10.5555/b.2}');
+    expect(both).toMatchObject({ doi: '10.5555/a.1' });
+    expect(both).not.toHaveProperty('urlDoi');
+    const only = doiOf('doi = {}, url = {https://doi.org/10.5555/b.2}');
+    expect(only).toMatchObject({ urlDoi: '10.5555/b.2' });
+    expect(only).not.toHaveProperty('doi');
+    // What belongs to an older DOI stays in it.
+    const older = '10.1002/(sici)1097-0258(20310815)17:15<1661::aid-x9>3.0.co;2-2';
+    for (const address of [
+      `https://doi.org/${older}`,
+      `https://press.example/doi/abs/${older}/abstract;jsessionid=AB1`,
+      `https://doi.org/${encodeURIComponent(older)}`,
+    ]) {
+      expect(doiOf(`url = {${address}}`).urlDoi, address).toBe(older);
+    }
+    expect(doiOf('url = {https://doi.org/10.48550/arXiv.3101.00001}').arxiv).toBe('3101.00001');
   });
 });
 
@@ -1903,78 +2004,200 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
     paperWith(entry('x', HARBOUR));
     return checkCitedQuote(paper, { key: 'x', page, words });
   };
-  const TIDES = 'The tide waits for nobody in the harbour';
+  const TIDES = 'the tide waits for nobody in the harbour';
   const [START, END] = ['We found that the tide waits for no-', 'body in the harbour, and left.'];
-  const NOTE = { small: '3 See also the report of the harbour office.' };
+  const rest = (n: number) => [
+    `Page ${'abcdefgh'[n]} has other words`,
+    'of the same paper, enough of them',
+    'to say how lines stand.',
+  ];
 
-  it.each<[what: string, before: Page, after: Page]>([
-    ['nothing between', [START], [END]],
-    ['page numbers', [START, '4'], ['5', END]],
-    ['page numbers said in words', [START, '- 4 -'], ['Page 5 of 9', END]],
-    ['a note and a page number', [START, NOTE, { small: '4' }], [END]],
-    [
-      'a figure with its caption at the top of the next page',
-      [START],
-      [{ small: '0.5' }, { small: '1.0' }, { small: 'Figure 2: The clocks.' }, END],
-    ],
-  ])('v9: is found with %s, and both pages are named', async (_what, before, after) => {
-    const rest = ['Other words of the paper, enough of them', 'to say how large its letters are.'];
-    const pages = [['First'], [...rest, ...before], [...after, ...rest]];
-    const both = 'x, pages 2 and 3 of the PDF: “the tide waits for nobody in the harbour”';
+  it.each<[what: string, around: (page: number) => Page]>([
+    ['nothing between', () => []],
+    ['page numbers below', (n) => [{ foot: `${n}` }]],
+    ['page numbers above', (n) => [{ head: `- ${n + 211} -` }]],
+    ['page numbers said in words', (n) => [{ foot: `Page ${n} of 5` }]],
+    ['a running head and a page number', (n) => [{ head: 'Holm and Rivers' }, { foot: `${n}` }]],
+    ['a running head with the number in it', (n) => [{ head: `Harbour Clocks 12 (2031) ${n}` }]],
+  ])('v9: is found with %s, and both pages are named', async (_what, around) => {
+    const pages = [1, 2, 3, 4, 5].map((n) => [
+      ...around(n).filter((line) => 'head' in (line as object)),
+      ...(n === 3 ? [END] : []),
+      ...rest(n),
+      ...(n === 2 ? [START] : []),
+      ...around(n).filter((line) => 'foot' in (line as object)),
+    ]);
     // Whichever of the two pages is given.
     for (const page of [2, 3]) {
-      expect(await quoteIn(pages, page, 'the tide waits for nobody in the harbour')).toBe(both);
+      expect(await quoteIn(pages, page, TIDES)).toBe(`x, pages 2 and 3 of the PDF: “${TIDES}”`);
     }
-    await expect(quoteIn(pages, 1, 'the tide waits for nobody in the harbour')).rejects.toThrow(
-      /run from page 2 .* on to page 3, and are not on page 1\. Give page 2\./,
+    await expect(quoteIn(pages, 5, TIDES)).rejects.toThrow(
+      /run from page 2 .* on to page 3, and are not on page 5\. Give page 2\./,
     );
   });
 
   it('v10: is found under the running heads of left and right pages', async () => {
-    const body = (n: number) => [`Words of page ${n} that say nothing`, `more than ${n} words do.`];
     const heads = ['Holm and Rivers', 'Harbour Clocks'];
-    const pages = [1, 2, 3, 4, 5].map((n) => [
-      `${heads[n % 2]} ${n}`,
-      ...(n === 4 ? [END] : []),
-      ...body(n),
-      ...(n === 3 ? [START] : []),
+    const pages = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [
+      { head: n % 2 ? `${heads[1]} ${n}` : `${n} ${heads[0]}` },
+      ...(n === 5 ? [END] : []),
+      ...rest(n - 1),
+      ...(n === 4 ? [START] : []),
     ]);
-    expect(await quoteIn(pages, 3, 'the tide waits for nobody in the harbour')).toContain(
-      'pages 3 and 4',
-    );
+    expect(await quoteIn(pages, 4, TIDES)).toContain('pages 4 and 5');
   });
 
-  it('v11: is not when words are left out at the break, or are another page’s', async () => {
-    const words = 'the tide waits for nobody in the harbour';
-    for (const pages of [
-      [[START, 'thing and no'], [END]],
-      [[START], ['Seven boats were lost.', END]],
-      [[START, 'and 2031.'], [END]],
-      [[START], ['A page between them.'], [END]],
-      [[START], ['another body in the harbour, and left.']],
-    ]) {
-      await expect(quoteIn(pages, 1, words), JSON.stringify(pages)).rejects.toThrow(
-        /nor on another page.*copy the part on one page/,
+  /** The end of page 3 and the start of page 4 of five numbered pages. */
+  const around3 = (before: Page, after: Page, first = 0) =>
+    [1, 2, 3, 4, 5].map((n) => [
+      ...(n === 4 ? after : []),
+      ...rest(n),
+      ...(n === 3 ? before : []),
+      { foot: `${n + first}` },
+    ]);
+  const SLOW = 'We found that the clocks were slow';
+  const VISITED = 'in every harbour we visited.';
+
+  it.each<[what: string, before: Page, after: Page, first?: number]>([
+    ['a line of the text', [SLOW, 'but not where a keeper lived'], [VISITED]],
+    ['one at the start of the next page', [SLOW], ['but not where a keeper lived', VISITED]],
+    ['one that ends with the page’s number', [SLOW, 'but not at all in group 3'], [VISITED]],
+    ['one that ends with a citation', [SLOW, 'which was denied for long [3]'], [VISITED]],
+    ['one that begins with the number', [SLOW], ['4 of them were never', VISITED]],
+    ['one with a journal’s page number', [SLOW, 'but not in the sample of 213'], [VISITED], 210],
+    ['a number alone on its line', [SLOW, '3'], [VISITED]],
+    ['a year alone on its line', [SLOW, '2031'], [VISITED]],
+    [
+      'a line another page has too',
+      [SLOW, 'in the control group'],
+      [VISITED, 'in the control group'],
+    ],
+    ['a line in small letters', [SLOW, { small: 'though nobody minded' }], [VISITED]],
+    ['a note', [SLOW, { small: '3 See the report of the harbour office.' }], [VISITED]],
+    ['a figure’s caption', [SLOW], [{ small: 'Figure 2: The clocks.' }, VISITED]],
+  ])('v11: is refused when %s is left out, and the page it begins on is said', async (...given) => {
+    const [, before, after, first] = given;
+    const pages = around3(before, after, first);
+    for (const page of [3, 4, 1]) {
+      await expect(quoteIn(pages, page, `${SLOW} ${VISITED}`), `page ${page}`).rejects.toThrow(
+        /nor on another page\. .*They begin on page 3 and end on page 4, .*copy the part on one/,
       );
     }
-    await expect(quoteIn([[START], [END]], 1, TIDES.replace('waits', 'sleeps'))).rejects.toThrow(
-      /nor on another page/,
+  });
+
+  it('v11: with nothing left out it is found, and with a word changed it is not', async () => {
+    const line = 'which was denied for long [3]';
+    const pages = around3([SLOW, line], [VISITED]);
+    expect(await quoteIn(pages, 3, `${SLOW} ${line} ${VISITED}`)).toContain('pages 3 and 4');
+    await expect(quoteIn(pages, 3, `${SLOW} ${line} in no harbour`)).rejects.toThrow(
+      /copy the part on one page\.$/,
+    );
+    // A page between the two is left out as well.
+    const apart = [[SLOW], ['A page between them.'], [VISITED]];
+    await expect(quoteIn(apart, 1, `${SLOW} ${VISITED}`)).rejects.toThrow(/nor on another page/);
+  });
+
+  it('v16: is never found with one of the paper’s own lines left out, whatever that looks like', async () => {
+    /** Pages as a PDF gives them: ten lines of text, each with words nobody else has. */
+    const WORDS = 10;
+    const word = (n: number): string =>
+      `${n > 25 ? word(Math.floor(n / 26)) : 'q'}${String.fromCharCode(97 + (n % 26))}`;
+    const layout = fc.record({
+      pageCount: fc.integer({ min: 2, max: 7 }),
+      at: fc.nat(),
+      first: fc.constantFrom(0, 1, 210),
+      printed: fc.constantFrom('nothing', 'foot', 'head', 'words', 'both', 'left and right'),
+      line: fc.constantFrom(
+        ...['w w w', 'w w N', 'w w [N]', 'w w (N)', 'w w N.', 'N w w', '[N] w w', 'N', '[N]', 'N.'],
+        ...['Harbour Clocks', 'Harbour Clocks N', 'N Harbour Clocks', '- N -', 'Page N', 'w'],
+      ),
+      number: fc.constantFrom('printed', 'place', 'next', 'other'),
+      isNext: fc.boolean(),
+      isSmall: fc.boolean(),
+      isApart: fc.boolean(),
+      again: fc.constantFrom('nowhere', 'same', 'counting'),
+    });
+    await fc.assert(
+      fc.asyncProperty(layout, async (given) => {
+        const { pageCount, first, printed, isNext, isSmall, isApart, again } = given;
+        const page = 1 + (given.at % (pageCount - 1));
+        const on = isNext ? page + 1 : page;
+        const number = { printed: on + first, place: on, next: on + 1, other: 58 }[given.number];
+        let used = 0;
+        const words = (many: number) => Array.from({ length: many }, () => word(++used)).join(' ');
+        const own = words(3).split(' ');
+        const line = (n: number) =>
+          given.line.replace('N', String(n)).replace(/w/g, (_w, index: number) => own[index % 3]!);
+        const neighbour = on < pageCount ? on + 1 : on - 1;
+        const isAgain = (n: number) => n === neighbour && again !== 'nowhere';
+        // Two numbers alone and apart that count, on pages without others, are page numbers.
+        const isUnnumbered = printed === 'nothing' || (printed === 'words' && !isNext);
+        const isAlone = isApart && again === 'counting' && /^\W*(Page )?N\W*$/.test(given.line);
+        fc.pre(!(isUnnumbered && isAlone));
+        const texts = Array.from({ length: pageCount }, (_none, index) => {
+          const n = index + 1;
+          const lines = Array.from({ length: WORDS }, () => ({ text: words(4), size: 10 }));
+          const here = n === on ? line(number) : line(again === 'same' ? number : number + n - on);
+          if (n === on || isAgain(n)) {
+            lines[isNext ? 0 : WORDS - 1] = { text: here, size: isSmall ? 8 : 10 };
+          }
+          const placed: PageLine[] = lines.map((one, i) => ({
+            ...one,
+            at:
+              100 + 12 * i + (isApart ? (isNext ? (i > 0 ? 12 : 0) : i === WORDS - 1 ? 12 : 0) : 0),
+          }));
+          const head = { 'left and right': n % 2 ? `Rivers ${n + first}` : `${n + first} Holm` };
+          const top =
+            printed === 'head'
+              ? `${n + first}`
+              : printed === 'words' || printed === 'both'
+                ? 'Harbour Clocks'
+                : printed === 'left and right'
+                  ? head[printed]
+                  : undefined;
+          return [
+            ...(top ? [{ text: top, size: 10, at: 60 }] : []),
+            ...placed,
+            ...(printed === 'foot' || printed === 'both'
+              ? [{ text: `${n + first}`, size: 10, at: 300 }]
+              : []),
+          ];
+        });
+        const breaks = new PageBreaks({
+          pageCount,
+          lines: (n) => Promise.resolve(texts[n - 1]!),
+        });
+        const body = (n: number) => texts[n - 1]!.filter(({ at }) => at! >= 100 && at! < 300);
+        const before = body(page).map(({ text }) => text);
+        const after = body(page + 1).map(({ text }) => text);
+        const [start, middle, end] = isNext
+          ? [before.at(-1)!, after[0]!, after[1]!]
+          : [before.at(-2)!, before.at(-1)!, after[0]!];
+        expect(await breaks.have(`${start} ${end}`, page)).toBe(false);
+        // Nothing left out: found, but where what is printed is not surely that.
+        const isSure =
+          !['left and right'].includes(printed) &&
+          !(['words', 'both'].includes(printed) && pageCount < 3) &&
+          !(isApart && given.line !== 'w w w');
+        if (isSure && !isSmall) {
+          expect(await breaks.have(`${start} ${middle} ${end}`, page)).toBe(true);
+        }
+      }),
+      { numRuns: 3000 },
     );
   });
 
-  it('v12: is found where LaTeX breaks a page, with its head, note, number and figure', async () => {
+  it('v12: is found where LaTeX breaks a page, with its head and number, but not past a note', async () => {
     const dir = folder('refs-tex-break');
     const names = ['anchor', 'beacon', 'cutter', 'dinghy', 'estuary', 'ferry', 'galley', 'harbour'];
     const said = (n: number) =>
       `The ${names[n % 8]} of ${names[(n >> 3) % 8]} number ${names[(n >> 6) % 8]} waited for the tide.`;
-    const text = Array.from({ length: 150 }, (_none, n) =>
-      n === 20
-        ? `${said(n)}\\footnote{It waited long.}\\begin{figure}[t]\\centering\\footnotesize A drawing\\end{figure}`
-        : said(n),
+    const text = Array.from({ length: 230 }, (_none, n) =>
+      n === 20 ? `${said(n)}\\footnote{It waited long.}` : said(n),
     ).join(' ');
     fs.writeFileSync(
       path.join(dir, 'x.tex'),
-      `\\documentclass[twoside]{article}\n\\pagestyle{myheadings}\\markboth{HOLM}{CLOCKS}\n\\begin{document}\n${text}\n\\end{document}\n`,
+      `\\documentclass{article}\n\\pagestyle{myheadings}\\markright{HOLM AND RIVERS}\n\\begin{document}\n${text}\n\\end{document}\n`,
     );
     const run = spawnSync('pdflatex', ['-interaction=nonstopmode', 'x.tex'], { cwd: dir });
     expect(run.status).toBe(0);
@@ -1982,7 +2205,7 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
     fs.mkdirSync(path.join(paper, 'bib_pdfs'));
     fs.copyFileSync(path.join(dir, 'x.pdf'), path.join(paper, 'bib_pdfs', 'x.pdf'));
     const { pageCount } = await readReferencePages(paper, 'x');
-    expect(pageCount).toBeGreaterThan(2);
+    expect(pageCount).toBeGreaterThan(3);
     for (let page = 1; page < pageCount; page++) {
       const isOn = async (n: number) =>
         (await searchReference(paper, 'x', said(n))).matches.some((one) => one.page === page + 1);
@@ -1990,9 +2213,12 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
       while (!(await isOn(first))) first += 1;
       // The sentences on either side of the break, and what is between them.
       const quoted = [first - 2, first - 1, first].map(said).join(' ');
-      expect(await checkCitedQuote(paper, { key: 'x', page, words: quoted })).toBe(
-        `x, pages ${page} and ${page + 1} of the PDF: “${quoted}”`,
-      );
+      const quote = checkCitedQuote(paper, { key: 'x', page, words: quoted });
+      if (page > 1) {
+        expect(await quote).toBe(`x, pages ${page} and ${page + 1} of the PDF: “${quoted}”`);
+      } else {
+        await expect(quote).rejects.toThrow(/They begin on page 1 and end on page 2/);
+      }
     }
   });
 });

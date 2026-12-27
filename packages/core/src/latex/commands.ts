@@ -9,8 +9,9 @@ export interface BibEntry {
   shortAuthor: string;
   year: string;
   venue: string;
-  /** Its `doi` field as written, else the DOI its `url` leads to. */
   doi?: string;
+  /** The DOI its `url` leads to, when it has no `doi` field. */
+  urlDoi?: string;
   /** Its arXiv number, without a version. */
   arxiv?: string;
   /** Its `file` field as written: where a reference manager says the PDF is. */
@@ -368,7 +369,8 @@ export function parseBibtexEntries(
     const title = fields.title ?? '';
     // biblatex has a date (`2031-05-12`) in its place.
     const year = fields.year ?? /\d{4}/.exec(fields.date ?? '')?.[0] ?? '';
-    const doi = fields.doi || doiOfAddress(fields.url);
+    const doi = fields.doi || undefined;
+    const urlDoi = doi ? undefined : doiOfAddress(fields.url);
     const arxiv = arxivNumberOf(fields);
 
     entries.push({
@@ -380,6 +382,7 @@ export function parseBibtexEntries(
       year,
       venue,
       ...(doi ? { doi } : {}),
+      ...(urlDoi ? { urlDoi } : {}),
       ...(arxiv ? { arxiv } : {}),
       ...(fields.file ? { file: fields.file } : {}),
       bibFile: bibRelPath,

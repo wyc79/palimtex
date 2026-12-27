@@ -13,9 +13,11 @@ import { inOnePiece } from './pdf-facts.js';
 import {
   allAgree,
   contradicted,
+  isAboutIt,
   isInLines,
   isUnderItsTitle,
   numbersOf,
+  numbersOfAddress,
   signsOf,
   titleOf,
 } from './signs.js';
@@ -36,6 +38,8 @@ export interface Matches<T> {
    * when it is one PDF in all places together, which one folder cannot tell.
    */
   agreeing: Array<{ pdf: T; signs: ReferenceSigns }>;
+  /** Those the DOI in the entry's `url` finds: sure when it is one PDF and nothing else agrees. */
+  byAddress: T[];
   possible: Array<{ pdf: T; signs: ReferenceSigns }>;
 }
 
@@ -90,7 +94,7 @@ export class PdfMatcher<T extends FolderPdf> {
         const [pdf] = sure as [T];
         const onlyNamed = foundBy === 'number' && !isOwnNumber(pdf, numbers);
         const how = { foundBy, ...(onlyNamed ? { onlyNamed } : {}) };
-        return { sure: { pdf, how }, agreeing: [], possible: [] };
+        return { sure: { pdf, how }, agreeing: [], byAddress: [], possible: [] };
       }
       if (sure.length > 1) {
         several = sure;
@@ -102,15 +106,20 @@ export class PdfMatcher<T extends FolderPdf> {
     const allThree =
       numbers.length > 0 ? [] : titled.filter((pdf) => allAgree(signsOf(entry, pdf)));
     const agreeing = this.each(allThree).map(withSigns);
-    if (several.length > 0) return { agreeing, possible: several.map(withSigns) };
+    if (several.length > 0) return { agreeing, byAddress: [], possible: several.map(withSigns) };
+    const inAddress = this.naming(numbersOfAddress(entry)).filter((pdf) => !isAnother(pdf));
+    const byAddress = this.each(
+      inAddress.filter((pdf) => !isRefused(pdf) && isItsAddress(entry, pdf)),
+    );
     const possible = [
       ...doubtful,
       // A name such as "Full Text.pdf" says nothing against the PDF's own number.
       ...files.flatMap(({ byName }) => byName).filter((pdf) => !isAnother(pdf)),
       ...this.naming(numbers).filter((pdf) => !isAnother(pdf)),
+      ...inAddress,
       ...titled,
     ];
-    return { agreeing, possible: this.each([...new Set(possible)]).map(withSigns) };
+    return { agreeing, byAddress, possible: this.each([...new Set(possible)]).map(withSigns) };
   }
 
   /** Copies of one paper count once, as the newest of them. */
@@ -178,6 +187,17 @@ export class PdfMatcher<T extends FolderPdf> {
 /** Whether a PDF gives one of these numbers as its own. */
 const isOwnNumber = ({ facts }: FolderPdf, numbers: readonly string[]) =>
   facts!.own.some((number) => numbers.includes(number));
+
+/**
+ * Whether the DOI in an entry's `url` is a PDF's: it gives it as its own, or names it under the
+ * entry's title. A supplement can carry the paper's DOI in its description, so its page is asked too.
+ */
+function isItsAddress(entry: BibEntry, pdf: FolderPdf): boolean {
+  const numbers = numbersOfAddress(entry);
+  const { own, start } = pdf.facts!;
+  if (isOwnNumber(pdf, numbers)) return !isAboutIt(entry, start);
+  return contradicted(own, numbers) === undefined && isUnderItsTitle(entry, start);
+}
 
 function add<T>(map: Map<string, T[]>, name: string, value: T): void {
   const values = map.get(name);

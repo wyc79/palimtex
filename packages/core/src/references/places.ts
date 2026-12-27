@@ -25,6 +25,8 @@ export interface PlaceAnswer {
   sure?: PlacePdf & { foundBy: FoundBy; onlyNamed?: true };
   /** Those that agree in title, first author and year: one alone, in all places, is sure as well. */
   agreeing: Array<PlacePdf & { signs: ReferenceSigns }>;
+  /** Those the DOI in the entry's `url` finds: one alone is sure when no other agrees. */
+  byAddress: PlacePdf[];
   /** PDFs that may be it. */
   possible: Array<PlacePdf & { signs: ReferenceSigns }>;
 }
@@ -45,9 +47,11 @@ export interface PlaceLook {
   of: number;
 }
 
-/** A line of a page, and the size of its letters where the PDF says it. */
+/** A line of a page; how far down it stands and how large its letters are, where the PDF says it. */
 export interface PageLine {
   text: string;
+  /** In points from the page's top. */
+  at?: number;
   size?: number;
 }
 

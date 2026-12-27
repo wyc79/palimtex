@@ -161,7 +161,7 @@ export class FolderPlace implements ReferencePlace {
       entries.map((entry): [string, PlaceAnswer] => {
         const refused = new Set(options.refused?.(entry.key));
         const isRefused = ({ facts }: PdfFile) => refused.has(wordsOf(facts) ?? '');
-        const { sure, agreeing, possible } = matcher.match(entry, isRefused);
+        const { sure, agreeing, byAddress, possible } = matcher.match(entry, isRefused);
         const shown = ({ pdf, signs }: (typeof possible)[number]) => ({
           ...this.placePdf(pdf),
           signs,
@@ -171,6 +171,7 @@ export class FolderPlace implements ReferencePlace {
           {
             ...(sure ? { sure: { ...this.placePdf(sure.pdf), ...sure.how } } : {}),
             agreeing: agreeing.map(shown),
+            byAddress: byAddress.map((pdf) => this.placePdf(pdf)),
             possible: possible.map(shown),
           },
         ];
