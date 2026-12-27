@@ -82,7 +82,7 @@ export const SKILL_ONLY: Record<string, string> = {
   'review-rounds':
     'The built-in agent’s tools never name a round: what it records joins the active one.',
   'several-documents':
-    'It leads to a file of commands the built-in agent does not have. It sees every document in paper_overview, and suggests a move like any edits that belong together, in one group (how-to-suggest).',
+    'The skill’s steps are in a file of their own (multi-document.md), which the built-in agent is not given. It sees every document in paper_overview, can suggest a move as one group (how-to-suggest), and check_paper finds references the move broke and numbers the supplement does not have.',
   'staging-copy':
     'The built-in agent has no copy of the paper to edit: every change goes through suggest_edits.',
   'submission-copy': 'The person exports it in the app; the built-in agent has no tool for it.',
