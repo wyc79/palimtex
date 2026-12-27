@@ -1976,6 +1976,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   /**
+   * Words typed just now have a place only in the text as it was sent: the page is of that one
+   * before a comment (KF D135) or a command (KF D167) is to be at them. Whether it was drawn anew.
+   */
+  const drawTyped = (): boolean => {
+    const isAllSent = currentMode === 'editing' && composedIn === null;
+    if (!isAllSent || sentText === null || sentText === currentSource) return false;
+    drawSentText([], true);
+    return true;
+  };
+
+  /**
    * An edit made beside the text: a citation picked, or in a field of its own (`isInField`: an
    * equation's LaTeX, a figure's card).
    */
@@ -2678,9 +2689,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
       isActive: () => cmdTarget?.kind === 'main' && cmdController.getState().stage === 'composing',
-      onTrigger: ({ view: triggerView, from, to }) => {
+      onTrigger: ({ view: triggerView, ...at }) => {
         hidePopover();
         parameterPicker.close();
+        const { from, to } = drawTyped() ? triggerView.state.selection : at;
         const snap = buildCompositionSnapshot(
           triggerView,
           from,
@@ -2897,6 +2909,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
     view.updateState(selection ? plain.apply(plain.tr.setSelection(selection)) : plain);
     goesOnAs = undefined;
+    const { stage, anchor, query } = cmdController.getState();
+    if (stage === 'composing' && anchor)
+      setCommandCompositionPreedit(view, { active: true, pmFrom: anchor.pmFrom, query });
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     readOn();
@@ -3416,12 +3431,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       if (!keepsTypedBox()) hidePopover();
       return;
     }
-    // Words typed just now have a place only in the text as it was sent (KF D135).
-    const isAllSent = currentMode === 'editing' && composedIn === null;
-    if (isAllSent && sentText !== null && sentText !== currentSource) {
-      drawSentText([], true);
-      sel = editorView.state.selection;
-    }
+    drawTyped();
+    sel = editorView.state.selection;
     const resolved = resolveSelectionToSourceRange(
       currentProj,
       currentSource,
@@ -4171,7 +4182,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
           textOfOthers = othersText(textOfOthers, sentText ?? currentSource, theirs);
         }
         sentText = null;
-        const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         const wordsBefore = currentSelection?.exactText;
         if (sameFile) setSource(msg.text);
         // The box stays as it is while its words do, wherever the person is by now: a look brings
@@ -4206,9 +4216,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
           currentLatexIndex = msg.latexIndex;
         }
         cmdController.updateContext({ mode: currentMode, packages: currentLatexIndex.packages });
-        if (externalTextChanged && cmdController.getState().stage === 'composing') {
-          cancelCommandComposition();
-        }
+        // The person's own words coming back close no menu: they go on typing the command (KF D167).
+        const isOthers = !sameFile || theirs.length > 0;
+        if (isOthers && cmdController.getState().stage === 'composing') cancelCommandComposition();
         if (msg.renderOutputDir) {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }

@@ -1,0 +1,155 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        holdAnswers,
+        host,
+        isFile,
+        load,
+        open,
+        others,
+        press,
+        select,
+        settled,
+        shownText,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A LaTeX command typed right after a word, whose answer comes while the menu of commands is
+      // open (KF D167). Real keys. Invented content only.
+      await wait(300);
+
+      const menu = () => document.querySelector('.palimtex-cmd-menu');
+      const isOpen = () => getComputedStyle(menu()).display !== 'none';
+      const typedCommand = () => document.querySelector('.palimtex-cmd-preedit')?.textContent;
+      /** The text field of the command picked, once it is there: what is typed goes in it. */
+      const inField = async (words) => {
+        const picker = document.querySelector('.palimtex-picker');
+        picker.querySelector('input').focus();
+        await type(words);
+        picker.querySelector('.primary').click();
+      };
+      /** Type a word and `command` right after it; the host answers after `at` keys of the command. */
+      const typeCommand = async (command, at) => {
+        await open();
+        await select('noon.', { after: true });
+        const answer = holdAnswers();
+        await type(' Hot');
+        for (const [i, key] of [...command].entries()) {
+          if (i === at) {
+            answer();
+            await settled();
+          }
+          await pressKey(key);
+          await wait(20);
+          const typed = command.slice(0, i + 1);
+          check(isOpen(), `the menu closed after ${typed}`);
+          check(typedCommand() === typed, `after ${typed} the page shows ${typedCommand()}`);
+        }
+        if (at >= command.length) {
+          answer();
+          await settled();
+          check(isOpen(), 'the menu closed after the last key');
+          check(typedCommand() === command, `then the page shows ${typedCommand()}`);
+        }
+        await pressKey('Enter');
+        await wait(60);
+      };
+      const now = (more) => START.replace('noon.', `noon. Hot${more}`);
+
+      both(
+        'KF-D167: “Hot” and \\footnote right after it: the word’s answer closes no menu',
+        async () => {
+          for (const at of [1, 4, 9]) {
+            await typeCommand('\\footnote', at);
+            await inField('Twice.');
+            await isFile(now('\\footnote{Twice.}'), `answered after ${at} keys`);
+            await press('z');
+            await isFile(now(''), '⌘Z');
+          }
+        },
+      );
+
+      scenario('KF-D167 v1: other commands, and one with no field', async () => {
+        await typeCommand('\\label', 3);
+        await inField('par:one');
+        await isFile(now('\\label{par:one}'), '\\label');
+        await typeCommand('\\emph', 3);
+        await type(' red');
+        await isFile(now('\\emph{ red}'), '\\emph');
+      });
+
+      scenario(
+        'KF-D167 v2: the answer comes while the footnote is written, and it is where it was typed',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          const answer = holdAnswers();
+          await type(' Hot\\footnote', 20);
+          await pressKey('Enter');
+          await wait(60);
+          answer();
+          await settled();
+          await inField('Twice.');
+          await isFile(now('\\footnote{Twice.}'), 'the footnote');
+          check(
+            getComputedStyle(document.querySelector('.palimtex-banner-conflict')).display ===
+              'none',
+            document.querySelector('.palimtex-banner-conflict').textContent,
+          );
+        },
+      );
+
+      scenario('KF-D167 v3: the paper is saved while a command is typed', async () => {
+        await open();
+        await select('noon.', { after: true });
+        await type('\\foot', 20);
+        load();
+        await wait(60);
+        check(isOpen(), 'the menu closed');
+        check(typedCommand() === '\\foot', `the page shows ${typedCommand()}`);
+        await type('note', 20);
+        await pressKey('Enter');
+        await wait(60);
+        await inField('Twice.');
+        await isFile(START.replace('noon.', 'noon.\\footnote{Twice.}'), 'the footnote');
+      });
+
+      scenario('KF-D167 v4: a co-author changes the text: the menu closes', async () => {
+        await open();
+        await select('noon.', { after: true });
+        await type(' Hot\\foot', 20);
+        await settled();
+        await others((text) => text.replace('timed', 'counted'));
+        check(!isOpen(), 'the menu is open');
+        check(typedCommand() === undefined, `the page shows ${typedCommand()}`);
+        await isFile(now('').replace('timed', 'counted'), 'nothing of the command');
+      });
+
+      finish();
+    </script>
+  </body>
+</html>
