@@ -1873,9 +1873,44 @@ export function besideStored(source: string, edit: SourceOp, stored: SourceOp): 
   const isBefore = ({ from, removed }: TextChange) => from + removed.length <= back.from;
   const sides = [others.filter(isBefore), others.filter((one) => !isBefore(one))]
     .filter((side) => side.length > 0)
-    .map((side) => asWordsGive(source, editOf(source, edit.relPath, edit.from, side)));
+    .map((side) =>
+      onlyPutIn(source, asWordsGive(source, editOf(source, edit.relPath, edit.from, side))),
+    );
   if (sides.some((side) => leavesHalf(source, [side]))) return [edit];
   return [stored, ...sides].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+/** An edit that leaves the words it is on and puts others in before or after them, as those alone. */
+function onlyPutIn(source: string, op: SourceOp): SourceOp {
+  const { expectedOriginal: was, replacement: put, from, to, relPath } = op;
+  if (!was || !put) return op;
+  if (put.endsWith(was))
+    return makeOp(source, relPath, from, from, put.slice(0, -was.length), 'insert');
+  if (put.startsWith(was)) return makeOp(source, relPath, to, to, put.slice(was.length), 'insert');
+  return op;
+}
+
+/**
+ * `edits` with what is put in right at a change of blocks (a space where two paragraphs were
+ * joined) in that one. For core the two are on the same text: once one is accepted, it refuses the
+ * other.
+ */
+export function withPutInAt(
+  source: string,
+  edits: readonly SourceOp[],
+  ofBlocks: readonly SourceOp[],
+): SourceOp[] {
+  return ofBlocks.reduce<SourceOp[]>(
+    (all, one) => {
+      const isPutIn = (op: SourceOp) =>
+        op.from === op.to && (op.from === one.from || op.from === one.to) && one.from < one.to;
+      if (!all.some(isPutIn) || !all.some((op) => isSameEdit(op, one))) return all;
+      const words = redoneIn(source, one.from, one.to, [one, ...all.filter(isPutIn)])!;
+      const both = makeOp(source, one.relPath, one.from, one.to, words, 'replace');
+      return all.flatMap((op) => (isSameEdit(op, one) ? [both] : isPutIn(op) ? [] : [op]));
+    },
+    [...edits],
+  );
 }
 
 /** `changes` of the text from `from` on, with what is between them, as one edit. */

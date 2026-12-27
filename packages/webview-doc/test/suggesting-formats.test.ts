@@ -1,8 +1,17 @@
 /** Suggesting at the edges of formatted words, and where no words are (KF D133). */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import fc from 'fast-check';
 import type { Node as PMNode } from 'prosemirror-model';
-import { describe, expect, it } from 'vitest';
-import type { Revision } from '@palimtex/core';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  type Revision,
+  acceptRevisions,
+  initProject,
+  proposeRevisions,
+  replacementRangesOverlap,
+} from '@palimtex/core';
 import { applyOps, isChangingRevision } from '@palimtex/core/browser';
 import { palimtexSchema, projectLatexToDoc, serializeBlockNode } from '@palimtex/webview-doc';
 import { Suggesting } from './support/suggesting.js';
@@ -418,6 +427,96 @@ describe('KF-D143 a paragraph joined to another shows all that is suggested in i
     expect(view.open()).toHaveLength(1);
   });
 
+  const papersOnDisk = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-joined-'));
+  afterAll(() => fs.rmSync(papersOnDisk, { recursive: true, force: true }));
+  /** What is stored, accepted in the review list `some` at a time: the paper after each time. */
+  const acceptedBy = (view: Suggesting, some: (all: Revision[]) => Revision[][]): string[] => {
+    const dir = fs.mkdtempSync(path.join(papersOnDisk, 'paper-'));
+    const file = path.join(dir, 'kettle.tex');
+    fs.writeFileSync(file, view.source);
+    initProject(dir);
+    const ids = new Map<Revision, string>();
+    const open = view.revisions.filter(isChangingRevision);
+    for (const rev of open) {
+      const [writer] = rev.writtenBy!.writers;
+      const revisions = [{ sourceOps: [...rev.sourceOps], explanation: '' }];
+      const made = proposeRevisions(dir, writer!, { batchName: 'Joined', revisions });
+      ids.set(rev, made.revisions[0]!.revisionId);
+    }
+    return some(open).map((revs) => {
+      acceptRevisions(
+        dir,
+        { kind: 'human', name: 'ana' },
+        revs.map((rev) => ids.get(rev)!),
+      );
+      return fs.readFileSync(file, 'utf8');
+    });
+  };
+
+  /** Two of the person's own of which the review list would refuse one once the other is accepted. */
+  const refused = (view: Suggesting): string[][] => {
+    const mine = view.revisions.filter(
+      (rev) =>
+        isChangingRevision(rev) && rev.writtenBy!.writers.every(({ kind }) => kind === 'human'),
+    );
+    return mine.flatMap((rev, i) =>
+      mine.slice(i + 1).flatMap((other) => {
+        const isRefused = rev.sourceOps.some((a) =>
+          other.sourceOps.some((b) => replacementRangesOverlap(a.from, a.to, b.from, b.to)),
+        );
+        const edits = [...rev.sourceOps, ...other.sourceOps];
+        return isRefused ? [edits.map((op) => `${op.expectedOriginal} > ${op.replacement}`)] : [];
+      }),
+    );
+  };
+
+  const besides: [string, Act][] = [
+    ['an agent’s words in the first', (v) => v.arrives(['boiled', 'sang'])],
+    ['an agent’s words in the second', (v) => v.arrives(['timed', 'counted'])],
+    ['a letter of one’s own in the first', (v) => v.before('boiled').type('r')],
+    ['a letter of one’s own in the second', (v) => v.before('was').type('r')],
+  ];
+  const last: Act = (v) => v.before('Nobody').backspace();
+  const ways: [string, Act[], string, string][] = [
+    ['a space typed where Backspace joined them', [join], 'Every', ' '],
+    ['a letter typed there', [join], 'Every', 'x'],
+    ['a word and a space typed there', [join], 'Every', 'then '],
+    ['a space typed where Delete joined them', [(v) => v.after('over.').joinNext()], 'Every', ' '],
+    ['three joined, a space typed at the first place', [join, last], 'Every', ' '],
+    ['three joined, a space typed at the last place', [join, last], 'Nobody', ' '],
+  ];
+  const typedAtJoin = besides.flatMap(([who, beside]) =>
+    ways.map(([how, ...way]) => [who, how, beside, ...way] as const),
+  );
+  it.each(typedAtJoin)(
+    'v30: beside %s, %s: each suggestion can be accepted alone, in any order',
+    (_who, _how, beside, acts, word, put) => {
+      const whole = `\\documentclass{article}\n\\begin{document}\nIt is made up.\n\n${THREE}\\end{document}\n`;
+      const view = beside(new Suggesting(whole)).stored();
+      for (const act of acts) act(view).stored();
+      view.before(word).type(put).stored();
+      isAsStored(view);
+      const page = applyOps(view.source, view.pending());
+      expect(page).toContain(`.${put}${word}`);
+      const open = view.revisions.filter(isChangingRevision);
+      for (const order of [open, [...open].reverse()])
+        expect(acceptedBy(view, () => order.map((rev) => [rev]))).toEqual(
+          order.map((_rev, i) => {
+            const so = order.slice(0, i + 1).flatMap((rev) => rev.sourceOps);
+            return i === order.length - 1 ? page : applyOps(view.source, so);
+          }),
+        );
+      expect(acceptedBy(view, (all) => [all])).toEqual([page]);
+      expect(open).toHaveLength(1 + acts.length);
+      // ⌘Z takes back what was typed, then each join.
+      for (let i = acts.length; i > 0; i--) {
+        view.undo().stored();
+        isAsStored(view);
+        expect(view.open().filter((edit) => edit === '\n\n > ')).toHaveLength(i);
+      }
+    },
+  );
+
   it('v28: the page is as stored, whatever is joined, made bold, typed and struck beside an agent’s words, and ⌘Z takes back all of it (property)', () => {
     const acts = fc.record({
       act: fc.constantFrom(
@@ -465,6 +564,7 @@ describe('KF-D143 a paragraph joined to another shows all that is suggested in i
             // An agent's words that come in on the person's own wait over them.
             if (view.over) return;
             isAsStored(view);
+            if (isFirst) expect(refused(view)).toEqual([]);
           }
           // Words an agent changes since are not the person's to take back any more.
           if (!isFirst) return;

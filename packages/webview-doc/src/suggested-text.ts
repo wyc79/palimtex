@@ -68,6 +68,7 @@ import {
   trackChangesMetaKey,
   untouchedOn,
   withEditedBlocks,
+  withPutInAt,
   withPairs,
   withoutFormats,
   withoutSuggestions,
@@ -466,9 +467,22 @@ export class SuggestedText {
       .filter((rev) => rev.sourceOps.length > 0);
     const inText = there.filter((rev) => inDoc.has(rev.revisionId));
     const asDrawn = untouchedOn(this.proj, this.relPath, doc, inText);
-    const ofBlocks = inText
-      .filter((rev) => !isHydratableInlineRevision(rev, this.relPath, this.proj))
-      .flatMap((rev) => rev.sourceOps);
+    // Paragraphs or items joined: only the blocks change by it, no words are taken out.
+    const ofBlocks = inText.filter(
+      (rev) =>
+        !isHydratableInlineRevision(rev, this.relPath, this.proj) &&
+        rev.sourceOps.every((op) => onlyWords(op.expectedOriginal) === ''),
+    );
+    // Not where another's came in there since: what is typed at the join then is beside it (KF D133).
+    const at = (one: Revision) =>
+      this.revisions.findIndex((rev) => rev.revisionId === one.revisionId);
+    const isLast = (rev: Revision) =>
+      !there.some(
+        (other) =>
+          !this.own.has(other.revisionId) &&
+          at(other) > at(rev) &&
+          rev.sourceOps.some((op) => other.sourceOps.some(this.isInBlocksOf(op))),
+      );
     let untouched = there
       .map((here) => ({ here, isOver: !inText.includes(here) }))
       .filter(({ here, isOver }) => isOver || asDrawn.has(here.revisionId));
@@ -491,10 +505,14 @@ export class SuggestedText {
       const { sides: found, touched: changed } = each.some((one) => one.touched.length > 0)
         ? apartFrom(this.source, rest, others)
         : { sides: each.flatMap((one) => one.sides), touched: [] };
-      // One of the blocks themselves (two paragraphs joined) stays as it is too.
-      const sides = ofBlocks.reduce(
-        (some, one) => some.flatMap((side) => besideStored(this.source, side, one)),
-        found,
+      // A join stays as it is too, with what is typed right at it.
+      const split = ofBlocks
+        .flatMap((rev) => rev.sourceOps)
+        .reduce((some, one) => some.flatMap((side) => besideStored(this.source, side, one)), found);
+      const sides = withPutInAt(
+        this.source,
+        split,
+        ofBlocks.filter(isLast).flatMap((rev) => rev.sourceOps),
       );
       // What is put around some words (a list, a heading) is one change with them.
       const halves = sides.filter((one) => leavesHalf(this.source, [one]));
