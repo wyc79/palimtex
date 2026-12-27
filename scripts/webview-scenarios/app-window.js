@@ -4,7 +4,8 @@
  * pages in its frames, each with the app's own first script and stylesheet. Loaded after
  * scenario-kit.js and before /app/workbench.js.
  *
- * A page gives the paper (`appWindow({ paper, files, texts, views, keptTexts })`), then clicks (`clickOn`) and
+ * A page gives the paper (`appWindow({ paper, files, texts, views, keptTexts })`), and with
+ * `commands` those the extension puts above it, each run by `onCommand`; then clicks (`clickOn`) and
  * presses keys (`press`) as a person does: the page with the focus has a key first, and on a Mac
  * the menu what a view leaves.
  */
@@ -146,7 +147,7 @@ function hostOn(port) {
   const answers = {
     'host.ready': () => ({
       contributions: {
-        commands: [],
+        commands: given.commands ?? [],
         menus: {},
         submenus: [],
         keybindings: [],
@@ -170,7 +171,7 @@ function hostOn(port) {
         else if (view === 'source') return openText($uri);
         else panel('palimtex.documentView', $uri);
       } else if (OPENS[id]) panel(OPENS[id]);
-      return undefined;
+      return given.onCommand?.(id);
     },
     'doc.attach': ({ uri: file }) => ({
       version: 0,
@@ -323,6 +324,7 @@ window.clickOn = async (at, from) => {
 
 /** What the menu runs for a shortcut a view leaves (packages/app/src/main/menu.ts). */
 const MENU_RUNS = {
+  r: 'palimtex.refresh',
   f: 'actions.find',
   g: 'palimtex.app.findNext',
   'shift+g': 'palimtex.app.findPrevious',

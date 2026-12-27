@@ -718,6 +718,47 @@ describe('KF-D86 "there should be an apply and resolve and an apply and instruct
     expect(wordsOf(dir, followUp!.commentId)).toBe('We');
   });
 
+  it('KF-D130 v25: on the words meant, where text came in above them and the same words with it', () => {
+    const dir = copyBasicPaper();
+    const rel = 'sections/bells.tex';
+    const text = 'At six the old bell is rung, and the boats come home.\n';
+    const above =
+      'The bell was bought at a sale, and the keeper of that time hung it on the north wall himself.\n\n';
+    /** A suggestion on the bell that is rung, before a co-author's text came in above it. */
+    const suggested = (find: string, replacement: string) => {
+      fs.writeFileSync(path.join(dir, rel), text);
+      const from = text.indexOf(find);
+      const { revisions } = proposeRevisions(dir, agent, {
+        revisions: [
+          {
+            explanation: 'x',
+            sourceOps: [makeOp(text, rel, from, from + find.length, replacement, 'replace')],
+          },
+        ],
+      });
+      fs.writeFileSync(path.join(dir, rel), above + text);
+      return revisions[0]!.revisionId;
+    };
+    const placeOf = (commentId: string) => {
+      const { from, to } = readCurrentState(dir).comments.get(commentId)!.anchor.current;
+      return [from, textOf(dir, rel).slice(from, to)];
+    };
+    const bell = above.length + text.indexOf('bell');
+
+    const turnedDown = suggested('bell', 'gong');
+    const { comment: instead } = rejectAndInstruct(dir, person, [turnedDown], {
+      instruct: 'Say which one.',
+    });
+    expect(placeOf(instead.commentId)).toEqual([bell, 'bell']);
+    // Accepting looks at the files itself: words only taken out, it is on their sentence.
+    const cut = suggested('old ', '');
+    const { followUp } = acceptAndSettle(dir, person, [cut], { instruct: 'And its age?' });
+    expect(placeOf(followUp!.commentId)).toEqual([
+      above.length,
+      'At six the bell is rung, and the boats come home.',
+    ]);
+  });
+
   it('v7: whatever words change, the new comment is on words the suggestion put in', () => {
     const word = fc.constantFrom('warm', 'boil', 'a', 'stage', '\\emph{dial}', 'one', 'two,');
     const words = fc.array(word, { minLength: 1, maxLength: 6 }).map((list) => list.join(' '));

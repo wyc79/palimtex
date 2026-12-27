@@ -25,6 +25,7 @@ import {
   readCurrentState,
   ShownNames,
   readCommentThreads,
+  readingOnce,
   rejectAndInstruct,
   rejectRevision,
   reopenComment,
@@ -78,6 +79,8 @@ export interface SidebarHostCallbacks {
   resolveProjectRoot: () => string | null;
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
   resolveAuthor: (projectRoot?: string) => EventActor;
+  /** The history now, as every view shows it: for a list shown without an update. */
+  historyNow?: (projectRoot: string) => Promise<Pick<ProjectUpdate, 'state' | 'log'> | undefined>;
   /** Review state changed: every view of the project is updated (resolves once they are). */
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void | Promise<void>;
   openPdfView: (projectRoot: string) => Promise<void>;
@@ -432,6 +435,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     this.refresh(projectRoot);
   }
 
+  /** Whether pictures that cards wait for have come (KF D130): how many. */
+  lookForPictures(): Promise<number> {
+    return this.arrivals.look();
+  }
+
+  /** The project whose list is shown, if any is. */
+  get shownProject(): string | undefined {
+    return this.shownRoot;
+  }
+
   /** Show the project's list again (built without blocking; requests close together are one). */
   refresh(projectRoot?: string): void {
     void this.render(projectRoot);
@@ -484,7 +497,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     let found: readonly string[];
     try {
       found = await files.runText((readText) =>
-        listNotUtf8Files(root, { isUtf8: files.isUtf8, readText }),
+        readingOnce(() => listNotUtf8Files(root, { isUtf8: files.isUtf8, readText })),
       );
     } catch {
       return; // No document to look at, or it cannot be read now.
@@ -503,35 +516,36 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     const fromUpdate = update && update.projectRoot === root ? update : undefined;
     const files = fromUpdate?.files ?? projectFiles(root);
     if (!fromUpdate) await files.revalidate();
+    const now = fromUpdate ?? (await this.callbacks.historyNow?.(root));
     const snapshot = await files.runText((readText) =>
       timeStep('sidebar snapshot', () =>
-        buildSidebarSnapshot(root, {
-          searchQuery: this.currentSearchQuery,
-          includeVerify: false,
-          verifyReport: this.verifyReports.get(root) ?? null,
-          ...(pdfNotes ? { pdfNotes } : {}),
-          ...(fromUpdate ? { state: fromUpdate.state } : {}),
-          readText,
-          unsavedTexts: unsavedTextsOf(root),
-          notUtf8Files: this.notUtf8Files.get(root) ?? [],
-          // Only the Review Threads page orders files as their document reads them.
-          readingOrder: this.pages.has('threads'),
-          // Only a list in the paper's order needs them.
-          sections: this.listsSections || this.pages.has('todos'),
-          me: this.callbacks.resolveAuthor(root).name,
-          // Only the History page lists what was decided, and where it is now.
-          history: this.pages.has('history'),
-        }),
+        readingOnce(() =>
+          buildSidebarSnapshot(root, {
+            searchQuery: this.currentSearchQuery,
+            includeVerify: false,
+            verifyReport: this.verifyReports.get(root) ?? null,
+            ...(pdfNotes ? { pdfNotes } : {}),
+            ...(now ? { state: now.state } : {}),
+            ...(now?.log ? { log: now.log } : {}),
+            readText,
+            unsavedTexts: unsavedTextsOf(root),
+            notUtf8Files: this.notUtf8Files.get(root) ?? [],
+            // Only the Review Threads page orders files as their document reads them.
+            readingOrder: this.pages.has('threads'),
+            // Only a list in the paper's order needs them.
+            sections: this.listsSections || this.pages.has('todos'),
+            me: this.callbacks.resolveAuthor(root).name,
+            // Only the History page lists what was decided, and where it is now.
+            history: this.pages.has('history'),
+          }),
+        ),
       ),
     );
     const pictures = picturesShown(snapshot);
     const looking = this.looks.look(root, pictures);
     if (looking) await looking;
     this.shownRoot = root;
-    this.arrivals.watch(
-      root,
-      pictures.some(({ file, problem }) => !file && !problem),
-    );
+    this.arrivals.watch(root, pictures);
     // How much waits for the next send (the desktop app says it on its Send to Agent button).
     void vscode.commands.executeCommand('setContext', 'palimtex.unsent', snapshot.unsent.length);
     // And the person's own changes it would send to be checked (KF D116).
@@ -682,6 +696,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             this.callbacks.onProjectShown?.(opened?.projectRoot ?? root);
           }
           await this.render(opened?.projectRoot ?? root);
+          // Its Refresh button also looks for what the system did not tell of (KF D130).
+          if (msg.type === 'sidebar.refresh') {
+            await vscode.commands.executeCommand('palimtex.refresh');
+          }
           if (msg.type === 'sidebar.ready' && this.pendingFilter) {
             this.showFilter(this.pendingFilter);
             this.pendingFilter = undefined;

@@ -365,11 +365,16 @@ function whyLocked(lockPath: string, what: string): string {
     : `Another PalimTeX window or command on this computer has been working on ${what} for ${plural(minutes, 'minute')}. Wait until it is done, or quit it, and try again.`;
 }
 
-export function parseJsonlEventsFile(filePath: string): {
+export const parseJsonlEventsFile = (filePath: string): ParsedEvents =>
+  parseJsonlEvents(fs.readFileSync(filePath, 'utf8'));
+
+export interface ParsedEvents {
   events: PalimtexEvent[];
   truncatedTail: boolean;
-} {
-  const raw = fs.readFileSync(filePath, 'utf8');
+}
+
+/** The entries in the text of a history file, or in the end of one, after `linesBefore`. */
+export function parseJsonlEvents(raw: string, linesBefore = 0): ParsedEvents {
   const endsWithNewline = raw.endsWith('\n');
   const lines = raw.split('\n');
   if (endsWithNewline) {
@@ -397,7 +402,7 @@ export function parseJsonlEventsFile(filePath: string): {
       if (isLastLine && truncatedTail) break;
       throw new EventLogError(
         'CORRUPT_EVENT_LOG',
-        `Failed to parse event log line ${i + 1}: ${(err as Error).message}`,
+        `Failed to parse event log line ${linesBefore + i + 1}: ${(err as Error).message}`,
       );
     }
   }
@@ -495,10 +500,15 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
     }
   }
   for (const name of namesIn(path.join(historyDir(root), 'users'))) read(`users/${name}`);
+  return logOf(files, isForAll ? undefined : root);
+}
+
+/** What `readEvents` gives, of files that were read already (`reader.ts`), in its order. */
+export function logOf(files: HistoryFile[], root?: string): EventLogRead {
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
-  const log = { ...asRead(files, isForAll ? undefined : root), truncatedTail, files };
-  if (!isForAll) rememberChoice(root, log);
+  const log = { ...asRead(files, root), truncatedTail, files };
+  if (root !== undefined) rememberChoice(root, log);
   return log;
 }
 
@@ -1436,6 +1446,22 @@ export function readState(root: string, log: StateOf = readEvents(root)): Projec
   if (log.twice?.size) state.twice = log.twice;
   if (log.here) state.here = log.here;
   return state;
+}
+
+/** The state as it would be after these entries as well, which are written nowhere. */
+export function stateAfter(
+  root: string,
+  log: StateOf,
+  actor: EventActor,
+  drafts: readonly EventDraft[],
+): ProjectedState {
+  // Nobody did it just now: it is no later than what is there.
+  const at = log.events.at(-1)?.at ?? '';
+  const unwritten = drafts.map(({ type, payload }, index) => ({
+    ...{ schemaVersion: SCHEMA_VERSION, seq: 0, eventId: '', type, at, actor, payload },
+    ...{ prevHash: '', hash: `not written ${index}` },
+  }));
+  return readState(root, { ...log, events: [...log.events, ...unwritten] });
 }
 
 const OF_THE_FILE: ReadonlySet<string> = new Set(['writer.started', 'writer.named']);

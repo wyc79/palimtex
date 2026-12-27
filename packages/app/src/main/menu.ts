@@ -26,6 +26,7 @@ const REVIEW_COMMANDS = [
   'palimtex.openDocumentView',
   'palimtex.openRawSource',
   '-',
+  'palimtex.refresh',
   'palimtex.sendToAgent',
   'palimtex.openReviewThreads',
   'palimtex.showTodos',
@@ -70,7 +71,12 @@ export function buildApplicationMenu(
       continue;
     }
     const command = byId.get(id);
-    if (command) reviewItems.push({ label: menuLabel(commandLabel(command)), click: run(id) });
+    const hasKey = APP_KEYBINDINGS.some((binding) => binding.command === id);
+    if (command)
+      reviewItems.push({
+        label: menuLabel(commandLabel(command)),
+        ...(hasKey ? shown(id) : { click: run(id) }),
+      });
   }
   const todoItems = (contributions?.menus['palimtex.addTodo'] ?? [])
     .map((item) => (item.command ? byId.get(item.command) : undefined))

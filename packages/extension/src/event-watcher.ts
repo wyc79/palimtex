@@ -1,20 +1,38 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type EventLogRead,
+  type HistoryReader,
   type PalimtexEvent,
   type ProjectedState,
+  historyReader,
   readCurrentState,
-  readEvents,
 } from '@palimtex/core';
 
-export type EventTailListener = (newEvents: PalimtexEvent[], state: ProjectedState) => void;
+/** What is new in the history since it was last handed on. */
+export interface TakenEvents {
+  newEvents: PalimtexEvent[];
+  state: ProjectedState;
+  log: EventLogRead;
+  /** The history as it was handed on before. */
+  before?: EventLogRead;
+  /** Not only added to: entries are gone, or are read with other names now. */
+  isAnother: boolean;
+}
+
+export type EventTailListener = (
+  newEvents: PalimtexEvent[],
+  state: ProjectedState,
+  taken: TakenEvents,
+) => void;
 
 /** What an entry is known by: two can have one number. */
 const keyOf = (event: PalimtexEvent): string => event.hash || event.eventId;
 
 /**
  * Watches `palimtex/history/events.jsonl` and `palimtex/history/users/*.jsonl`
- * and emits newly appended events from external CLI/agent/collaborator syncs.
+ * and emits newly appended events from external CLI/agent/collaborator syncs. Where the system
+ * says nothing of a changed file, as on many network drives, `look` finds the same (KF D130).
  */
 export class EventLogTailer {
   private readonly eventsPath: string;
@@ -24,6 +42,8 @@ export class EventLogTailer {
   private usersWatcher: fs.FSWatcher | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly seen = new Set<string>();
+  private readonly reader: HistoryReader;
+  private log: EventLogRead | undefined;
 
   constructor(
     private readonly projectRoot: string,
@@ -32,6 +52,7 @@ export class EventLogTailer {
   ) {
     this.eventsPath = path.join(projectRoot, 'palimtex', 'history', 'events.jsonl');
     this.usersDir = path.join(projectRoot, 'palimtex', 'history', 'users');
+    this.reader = historyReader(projectRoot);
   }
 
   private schedulePoll = (): void => {
@@ -76,7 +97,7 @@ export class EventLogTailer {
   }
 
   start(): ProjectedState {
-    const log = readEvents(this.projectRoot);
+    const log = (this.log = this.reader.now());
     this.seen.clear();
     for (const ev of log.events) {
       this.seen.add(keyOf(ev));
@@ -103,13 +124,35 @@ export class EventLogTailer {
     return this.watcher !== null || this.dirWatcher !== null || this.usersWatcher !== null;
   }
 
+  /** The history as it was last handed on. */
+  get lastRead(): EventLogRead | undefined {
+    return this.log;
+  }
+
+  /** Whether there was a history when it was last read. */
+  hasHistory(): boolean {
+    return (this.log?.files.length ?? 0) > 0;
+  }
+
   /**
    * Events appended since they were last seen, and the state after them, without telling the
-   * listener: the caller handles them (VS Code's one update per change). Undefined when none.
+   * listener: the caller handles them (VS Code's one update per change). Undefined when nothing
+   * is another than it was.
    */
-  takeNew(): { newEvents: PalimtexEvent[]; state: ProjectedState } | undefined {
+  takeNew(): TakenEvents | undefined {
     this.attachWatchers();
-    const log = readEvents(this.projectRoot);
+    return this.take(this.reader.now());
+  }
+
+  /** The same without waiting for a word of the system, and without blocking: `HistoryReader`. */
+  async look(): Promise<TakenEvents | undefined> {
+    return this.take(await this.reader.later());
+  }
+
+  private take(log: EventLogRead): TakenEvents | undefined {
+    const before = this.log;
+    if (log === before) return undefined;
+    this.log = log;
     const newEvents: PalimtexEvent[] = [];
     for (const ev of log.events) {
       if (!this.seen.has(keyOf(ev))) {
@@ -117,14 +160,21 @@ export class EventLogTailer {
         newEvents.push(ev);
       }
     }
-    if (newEvents.length === 0) return undefined;
-    return { newEvents, state: readCurrentState(this.projectRoot, log) };
+    const isAnother = log.events.length !== (before?.events.length ?? 0) + newEvents.length;
+    if (newEvents.length === 0 && !isAnother && this.isReadAlike(log, before)) return undefined;
+    const state = readCurrentState(this.projectRoot, log);
+    return { newEvents, state, log, before, isAnother: isAnother || newEvents.length === 0 };
+  }
+
+  /** The same entries under the same names: only a file was cut short, or is whole again. */
+  private isReadAlike(log: EventLogRead, before: EventLogRead | undefined): boolean {
+    return JSON.stringify(log.events) === JSON.stringify(before?.events ?? []);
   }
 
   poll(): PalimtexEvent[] {
     const taken = this.takeNew();
     if (!taken) return [];
-    this.listener(taken.newEvents, taken.state);
+    this.listener(taken.newEvents, taken.state, taken);
     return taken.newEvents;
   }
 

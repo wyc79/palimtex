@@ -65,6 +65,7 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   provideVscodeModule(api);
   registerWorkbenchHandlers(workbench, services);
   main.handle(HostControlMethods.finish, () => services.documents.finish());
+  main.on(HostControlMethods.inFront, (p: { inFront: boolean }) => services.inFront.set(p.inFront));
   const agent = setUpAgent(init, workbench, main, { ...services, savingByItself });
   process.on('exit', () => agent?.dispose());
   // A closing window ends this process with a signal, which Node alone takes without `exit`.

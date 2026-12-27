@@ -314,7 +314,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const refreshBtn = document.createElement('button');
   refreshBtn.dataset.action = 'refresh';
   refreshBtn.textContent = '↻';
-  refreshBtn.title = 'Refresh sidebar state';
+  refreshBtn.title = 'Look for new comments and changed files';
   refreshBtn.addEventListener('click', () =>
     vscode?.postMessage({ type: 'sidebar.refresh', searchQuery }),
   );

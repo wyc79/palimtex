@@ -137,6 +137,27 @@ export const readTextFile = (file: string, limitMs = ANSWER_MS): Promise<FileTex
     limitMs,
   );
 
+/**
+ * How a file is by its size and date alone, against what was seen of it. `renumbered`: only its
+ * number on the drive is another, as of another file in its place, or a drive that numbers its
+ * files anew.
+ */
+export async function howSeen(
+  file: string,
+  { mark }: FileText,
+): Promise<'as it was' | 'renumbered' | 'changed' | 'gone'> {
+  const stat = await inTime('look', file, () =>
+    fs.promises.stat(file).catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    }),
+  );
+  if (!stat) return 'gone';
+  const now = markOf(stat);
+  if (isSame(now, mark)) return 'as it was';
+  return isSame({ ...now, ino: mark.ino }, mark) ? 'renumbered' : 'changed';
+}
+
 /** Whether the file is still as it was seen. */
 export async function isStill(file: string, { bytes, mark }: FileText): Promise<boolean> {
   const stat = await inTime('look', file, () =>

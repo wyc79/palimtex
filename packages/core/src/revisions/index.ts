@@ -16,6 +16,7 @@ import {
 import {
   nextId,
   readState,
+  stateAfter,
   transact,
   type EventActor,
   type EventDraft,
@@ -1511,6 +1512,21 @@ export function checkRevisionsAgainstDisk(
     return plan.drafts;
   });
   return result;
+}
+
+/**
+ * The state as {@link checkRevisionsAgainstDisk} would leave it, with nothing written: for one who
+ * only looks at the paper (a refresh). The next that writes in it records the check.
+ */
+export function stateAsFilesAre(
+  root: string,
+  log: StateOf,
+  opts: RevisionDiskCheckOptions = {},
+): { state: ProjectedState; result: RevisionDiskCheck } {
+  const state = readState(root, log);
+  const { drafts, result } = planDiskCheck(path.resolve(root), state, opts);
+  if (drafts.length === 0) return { state, result };
+  return { state: stateAfter(root, log, opts.actor ?? SYSTEM_ACTOR, drafts), result };
 }
 
 function buildProposedDrafts(

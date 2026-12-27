@@ -8,6 +8,7 @@ import {
   type CreateCommentAnchorInput,
   ReviewError,
   assertMayDecide,
+  checkRevisionsAgainstDisk,
   createComment,
   isActionableComment,
   isActiveRevision,
@@ -31,7 +32,7 @@ import {
   withoutMarkInOp,
 } from '../source/ops.js';
 import { assertUtf8Files } from '../util/paper-text.js';
-import { readFileInsideRoot } from '../util/paths.js';
+import { readFileInsideRoot, toPosix } from '../util/paths.js';
 import { type AcceptRevisionsResult, acceptRevisions } from './index.js';
 
 export interface SettleRevisionsResult extends AcceptRevisionsResult {
@@ -192,6 +193,31 @@ export function acceptAndSettle(
 }
 
 /**
+ * These suggestions and the comments they answer, where their words are in the files now, as
+ * whoever decides sees them (KF D130): text can have come in above them, with the same words in it.
+ * What has moved is recorded, as accepting records it.
+ */
+function asInFiles(
+  root: string,
+  revisionIds: readonly string[],
+): { changes: Revision[]; answered: Comment[] } {
+  const read = () => {
+    const state = readCurrentState(root);
+    return {
+      changes: revisionIds.flatMap((id) => state.revisions.get(id) ?? []),
+      answered: commentsOf(state, revisionIds),
+    };
+  };
+  const { changes, answered } = read();
+  const files = [
+    ...changes.flatMap((rev) => rev.sourceOps.map((op) => op.relPath)),
+    ...answered.flatMap(({ anchor }) => anchorSpan(anchor).relPath ?? []),
+  ];
+  checkRevisionsAgainstDisk(root, { relPaths: [...new Set(files.map(toPosix))] });
+  return read();
+}
+
+/**
  * Reject suggestions and say what to do instead (KF D110). The paper stays as it is, and so does
  * the comment they answer: the words go into it (`commentId` says which of several), after what
  * was turned down, and to the agent with the next send. With no open comment they become a new one
@@ -224,7 +250,8 @@ export function rejectAndInstruct(
   const answered = commentsOf(state, rejectedRevisionIds);
   const open = answered.filter(isActionableComment);
   const told = open.find((comment) => comment.commentId === opts.commentId) ?? open[0];
-  const anchor = told ? undefined : placeInstead(root, rejected, answered);
+  const now = told ? undefined : asInFiles(root, rejectedRevisionIds);
+  const anchor = now && placeInstead(root, now.changes, now.answered);
 
   for (const id of rejectedRevisionIds) rejectRevision(root, actor, id);
   const comment = anchor

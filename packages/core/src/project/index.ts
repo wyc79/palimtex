@@ -14,6 +14,7 @@ import { assertNameIsFree } from '../events/naming.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { runFileSteps } from '../util/file-steps.js';
 import { errorMessage, listed } from '../util/format.js';
+import { once } from '../util/reading-once.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
 // Called only at run time, so these import cycles are safe.
@@ -706,10 +707,10 @@ export function findProjectRoot(startDir: string, stopAtDir?: string): string | 
 export function discoverRootTex(dir: string): RootDiscoveryResult {
   const absDir = path.resolve(dir);
   const configPath = path.join(absDir, 'palimtex', 'config.json');
-  if (fs.existsSync(configPath)) {
+  if (once(`there ${configPath}`, () => fs.existsSync(configPath))) {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      parsed = JSON.parse(once(configPath, () => fs.readFileSync(configPath, 'utf8')));
     } catch {
       throw new ProjectError(
         'invalid_config',
@@ -1182,8 +1183,8 @@ function withKeepRules(
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');
-  if (!fs.existsSync(file)) return undefined;
-  return JSON.parse(fs.readFileSync(file, 'utf8')) as PalimtexConfig;
+  if (!once(`there ${file}`, () => fs.existsSync(file))) return undefined;
+  return JSON.parse(once(file, () => fs.readFileSync(file, 'utf8'))) as PalimtexConfig;
 }
 
 /**

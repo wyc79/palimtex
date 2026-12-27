@@ -28,6 +28,7 @@ import {
   type QuickInputState,
   type QuickItemDto,
   type RangeDto,
+  type RefreshSaysDto,
   type SelectionDto,
   type TabsStateDto,
   type TerminalCreateParams,
@@ -1229,6 +1230,7 @@ async function start(): Promise<void> {
     );
     rpc.on(WorkbenchMethods.sideTabs, (tabs: SideTabChoice[]) => side.setTabs(tabs));
     rpc.on(WorkbenchMethods.saving, (choice: Saving) => (saving = choice));
+    rpc.on(WorkbenchMethods.refreshSays, (says: RefreshSaysDto) => header.refreshSays(says));
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
     rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
       agent.setItem(p.conversation, p.item),

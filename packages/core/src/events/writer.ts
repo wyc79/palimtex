@@ -3,10 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { renameWithWindowsRetrySync, temporaryName } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
+import { once } from '../util/reading-once.js';
 import {
   computerName,
   computerNumber,
   fileAboutFolder,
+  machineDataDir,
   realFolder,
 } from '../util/this-computer.js';
 import { type IdKind, idKindOf, idNamePartOf, idNumberOf } from './ids.js';
@@ -124,7 +126,10 @@ const isLeftFile = (value: unknown): value is LeftFile =>
   typeof value.hash === 'string';
 
 /** Every copy of the note that can be read. */
-function readNotes(root: string): WriterNote[] {
+const readNotes = (root: string): WriterNote[] =>
+  once(`writer ${path.resolve(root)} ${machineDataDir()}`, () => notesNow(root));
+
+function notesNow(root: string): WriterNote[] {
   return notePaths(root).flatMap((file) => {
     try {
       const note = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
