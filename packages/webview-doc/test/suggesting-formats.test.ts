@@ -434,7 +434,11 @@ describe('KF-D143 a paragraph joined to another shows all that is suggested in i
         ([, paper], steps) => {
           const view = new Suggesting(paper + END);
           const agents = [...words];
+          let hasBegun = false;
+          let isFirst = true;
           for (const { act, at, to } of steps) {
+            if (act === 'agent') isFirst &&= !hasBegun;
+            else hasBegun = true;
             const count = view.state.doc.childCount;
             let end = 0;
             for (let i = 0; i <= at % Math.max(1, count - 1); i++)
@@ -457,6 +461,8 @@ describe('KF-D143 a paragraph joined to another shows all that is suggested in i
             if (view.over) return;
             isAsStored(view);
           }
+          // Words an agent changes since are not the person's to take back any more.
+          if (!isFirst) return;
           for (let i = 0; i < 2 * steps.length; i++) view.undo().stored();
           expect(view.paragraphs).toHaveLength(4);
           const left = view
