@@ -3232,6 +3232,67 @@
         },
       );
 
+      const todoLine = () => body.querySelector('.ptx-sb-todos-line');
+      const openTodo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+      const silent = { sendState: 'answered', agentSaid: { kind: 'nothing' } };
+      scenario(
+        'KF-D181 original: with the To-dos tab turned off, Review says how many to-dos there are and opens them',
+        async () => {
+          const openComments = [openTodo('C070'), item('C071'), openTodo('C072')];
+          await snapshot({ openComments, todosTabOff: true });
+          const line = todoLine();
+          check(line?.firstChild.textContent === 'You have 2 open to-dos.', line?.innerText);
+          check(!cardOf('C070'), 'listed in Review too');
+          clearPosted();
+          button(line, 'Show To-dos').click();
+          check(posted('todos.open').length === 1, 'they do not open');
+          check(
+            todoLine().getBoundingClientRect().top < cardOf('C071').getBoundingClientRect().top,
+            'under the list',
+          );
+          await snapshot({ openComments: [openTodo('C070')], todosTabOff: true });
+          check(todoLine().innerText.startsWith('You have 1 open to-do.'), todoLine().innerText);
+          // None to do, or the tab is there to say so: nothing here.
+          await snapshot({ openComments: [item('C071')], todosTabOff: true });
+          check(!todoLine(), `none open: ${todoLine()?.innerText}`);
+          await snapshot({ openComments });
+          check(!todoLine(), `the tab is there: ${todoLine()?.innerText}`);
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D181 v1: a to-do the agent finished without an answer is told in Review, whether the tab is on or off',
+        async () => {
+          const says = () => todoLine()?.firstChild.textContent;
+          const openComments = [openTodo('C070', silent), openTodo('C072')];
+          await snapshot({ openComments });
+          check(says() === 'The agent finished without an answer on 1 to-do.', says());
+          button(todoLine(), 'Show To-dos').click();
+          await snapshot({ openComments, todosTabOff: true });
+          check(
+            says() === 'You have 2 open to-dos. The agent finished without an answer on 1 of them.',
+            says(),
+          );
+          await snapshot({ openComments: [openComments[0]], todosTabOff: true });
+          check(
+            says() === 'You have 1 open to-do. The agent finished without an answer on it.',
+            says(),
+          );
+          // Not while the list is narrowed to something else.
+          await snapshot({ openComments, highlights: [item('C073', { isHighlight: true })] });
+          const narrow = async (choice) => {
+            top.querySelector('select').value = choice;
+            top.querySelector('select').dispatchEvent(new Event('change'));
+            await wait(20);
+          };
+          await narrow('is:highlights');
+          check(!todoLine(), 'among the highlights');
+          await narrow('is:all');
+          await snapshot();
+        },
+      );
+
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());

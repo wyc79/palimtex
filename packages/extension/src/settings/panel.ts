@@ -121,9 +121,9 @@ async function texMissingInApp(): Promise<SettingsState['tex']> {
  */
 const APP_SIDE_TABS = 'palimtex.app.sideTabs';
 const APP_SET_SIDE_TABS = 'palimtex.app.setSideTabs';
-const SIDE_TABS_SETTING = 'palimtex.app.sideTabs';
+export const SIDE_TABS_SETTING = 'palimtex.app.sideTabs';
 
-async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
+export async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
   try {
     const tabs = await vscode.commands.executeCommand<SettingsState['sideTabs']>(APP_SIDE_TABS);
     return Array.isArray(tabs) ? tabs : undefined;

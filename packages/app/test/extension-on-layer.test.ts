@@ -926,6 +926,61 @@ describe('the extension on the app layer', () => {
     await vi.waitFor(() => expect(inPaper()).toBeUndefined(), 10_000);
   }, 30_000);
 
+  it('KF-D181 v5: the To-dos tab turned off, Review is told at once, and again when it is back', async () => {
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    const ready = { type: 'sidebar.ready', sections: true };
+    workbench.notify(HostMethods.webviewMessage, { id, message: ready });
+    const isOff = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => n.params.message as { type: string; snapshot?: SidebarSnapshot })
+        .filter((message) => message.type === 'sidebar.snapshot')
+        .at(-1)?.snapshot?.todosTabOff;
+    const set = (tabs: unknown) =>
+      workbench.request(HostMethods.executeCommand, {
+        id: 'palimtex.app.setSideTabs',
+        args: [tabs],
+      });
+    await set([{ id: 'todos', on: false }]);
+    await vi.waitFor(() => expect(isOff()).toBe(true));
+    await set(sideTabs(undefined));
+    await vi.waitFor(() => expect(isOff()).toBeUndefined());
+  }, 30_000);
+
+  it('KF-D185 original: dictation the Mac does not let start: Open Accessibility Settings opens them', async () => {
+    const before = { path: process.env.PATH, platform: process.platform };
+    const bin = path.join(root, 'no-dictation');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'osascript'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    opened.length = 0;
+    messages.length = 0;
+    messageAnswers.push(0);
+    process.env.PATH = `${bin}${path.delimiter}${before.path}`;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'dictate' } });
+      await vi.waitFor(() => expect(opened).toHaveLength(1));
+    } finally {
+      process.env.PATH = before.path;
+      Object.defineProperty(process, 'platform', { value: before.platform });
+    }
+    expect(messages[0]).toMatchObject({ items: ['Open Accessibility Settings'] });
+    // It names the app it is about, and the address is one the Mac is given.
+    expect(messages[0]!.message).toContain('macOS did not let PalimTeX start dictation.');
+    expect(messages[0]!.message).not.toContain('VS Code');
+    expect(platformFor('darwin').settingsPages).toEqual(opened);
+    messageAnswers.length = 0;
+  });
+
   it('a kept text chosen from the versions to compare with opens as text in the app', async () => {
     const kept = await keepFileText(
       folder,

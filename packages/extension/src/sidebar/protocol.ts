@@ -352,6 +352,8 @@ export interface SidebarSnapshot {
   historicalComments: SidebarCommentItem[];
   /** Accepted, rejected and superseded suggestions: the Resolved group too. */
   historicalRevisions: SidebarRevisionItem[];
+  /** The desktop app's To-dos tab is turned off: Review says that there are to-dos (KF D181). */
+  todosTabOff?: true;
   searchQuery: string;
   searchHits: HistorySearchHit[];
   todoCounts: { open: number; done: number };
@@ -594,6 +596,8 @@ export type SidebarWebviewToHostMessage =
   | ({ type: 'history.restore'; revisionId: string } & RequestScope)
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
+  /** Show To-dos, on what Review says of those it does not list (KF D181). */
+  | { type: 'todos.open' }
   /** Take back comments sent and not answered (KF D106), or all of them: next to send again. */
   | ({ type: 'agent.takeBack'; commentIds: string[]; revisionIds?: string[] } & RequestScope)
   /**

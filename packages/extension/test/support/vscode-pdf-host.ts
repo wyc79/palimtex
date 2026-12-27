@@ -106,6 +106,10 @@ export const vscodeState = {
   /** Text document listeners (`onDidChangeTextDocument`, save, close). */
   changeListeners: [] as Array<(event: unknown) => void>,
   saveListeners: [] as Array<(document: unknown) => void>,
+  /** Told when a setting changes (`onDidChangeConfiguration`). */
+  configListeners: [] as Array<
+    (event: { affectsConfiguration: (section: string) => boolean }) => void
+  >,
   /** Terminals the host opened, open or closed (`window.terminals` lists the open ones). */
   terminals: [] as RecordedTerminal[],
   /** Each text written to the clipboard (`env.clipboard.writeText`). */
@@ -118,6 +122,7 @@ export function resetVscodeState(): void {
   vscodeState.panels.length = 0;
   vscodeState.progress.length = 0;
   vscodeState.outputLines.length = 0;
+  vscodeState.configListeners.length = 0;
   vscodeState.settings = {};
   vscodeState.settingDefaults = {};
   vscodeState.warningAnswers.length = 0;
@@ -260,7 +265,10 @@ export const vscodeModule = (() => {
       // No open text editors (the sidebar saves unsaved ones before accepting).
       textDocuments: [],
       isTrusted: true,
-      onDidChangeConfiguration: () => disposable(),
+      onDidChangeConfiguration: (fn: (typeof vscodeState.configListeners)[number]) => {
+        vscodeState.configListeners.push(fn);
+        return disposable();
+      },
       getConfiguration: () => ({
         get: <T>(key: string, fallback?: T) =>
           (key in vscodeState.settings
