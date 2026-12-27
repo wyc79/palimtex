@@ -120,6 +120,26 @@ describe('the built-in agent and cited papers', () => {
     }
     expect([readDecisionRule(paper).rule, history()]).toEqual(['off', before]);
   });
+
+  it('no run it asks for, and nothing a tool is given, answers for the person which PDF it is', async () => {
+    const states = () => use('list_references', {});
+    const before = await states();
+    for (const how of ['--none', '--take-back', '--pdf "bib_pdfs/scan 14.pdf"']) {
+      const command = `palimtex references confirm harbour ${how} --human-confirm`;
+      for (const run of [command, `cd . && ${command}`, `./node_modules/.bin/${command}`]) {
+        expect(await use('run_command', { command: run, why: 'To go on.' })).toMatchObject({
+          failed: true,
+          text: expect.stringContaining('palimtex is not run this way') as string,
+        });
+      }
+      for (const words of [...command.split(' ').slice(1), command]) {
+        await use('read_reference', { reference: words });
+        await use('read_reference', { reference: 'harbour', words });
+      }
+    }
+    expect(await states()).toEqual(before);
+    expect((await use('read_reference', { reference: 'harbour' })).failed).toBe(true);
+  });
 });
 
 describe('what agents are told of cited papers', () => {

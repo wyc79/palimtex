@@ -5,6 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createCommentQuoting, setSharedReferenceFolders } from '@palimtex/core';
+import { withHeldReading } from '../../core/test/support/history.js';
 import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { createProgram } from '../src/index.js';
 
@@ -216,5 +218,62 @@ describe('palimtex comments add, quoting a cited paper', () => {
       meanwhile.save = undefined;
       process.env.PALIMTEX_MACHINE_DIR = machine;
     }
+  });
+});
+
+describe('KF-D130 v39: a person’s answer, in a window that had read the paper before', () => {
+  const machine = process.env.PALIMTEX_MACHINE_DIR;
+  beforeAll(async () => {
+    process.env.PALIMTEX_MACHINE_DIR = path.join(temp, 'machine');
+    const library = path.join(temp, 'Zotero', 'storage');
+    await putPdf(path.join(library, 'QX81TT0A'), 'a.pdf', {
+      pages: [
+        ['Harbour Clocks and the Patience of Tides', 'Ada Holm, 2031'],
+        ['Ferries never wait for anybody.'],
+      ],
+    });
+    setSharedReferenceFolders([library]);
+  });
+  afterAll(() => void (process.env.PALIMTEX_MACHINE_DIR = machine));
+
+  /** An agent's comment that quotes the reference; what became of it. */
+  const quote = (page: number, words: string) => () =>
+    createCommentQuoting(
+      paper,
+      { kind: 'agent', name: 'helper-agent' },
+      () => ({ body: 'It says so.', anchor: { relPath: 'main.tex', from: 0, to: 5 } }),
+      { key: 'harbour', page, words },
+    ).then(
+      () => 'saved',
+      (error: { code?: string }) => error.code,
+    );
+  const answers =
+    (...how: string[]) =>
+    () => {
+      const said = palimtex('references', 'confirm', 'harbour', '--human-confirm', ...how);
+      expect(said).toMatchObject({ ok: true });
+    };
+
+  it('holds for the next comment that quotes: No, Take back and Yes', async () => {
+    const ferries = quote(2, 'Ferries never wait for anybody.');
+    expect(await ferries()).toBe('saved');
+    expect(await withHeldReading(paper, answers('--none'), ferries)).toBe('PDF_NOT_CONFIRMED');
+    expect(await withHeldReading(paper, answers('--take-back'), ferries)).toBe('saved');
+    answers('--none')();
+    const clocks = quote(1, 'Harbour Clocks');
+    expect(await clocks()).toBe('PDF_NOT_CONFIRMED');
+    const yes = answers('--pdf', 'bib_pdfs/scan 14.pdf');
+    expect(await withHeldReading(paper, yes, clocks)).toBe('saved');
+    answers('--none')();
+    answers('--take-back')();
+  });
+
+  it('leaves nothing of this computer’s folders in the paper’s, nor in its history', () => {
+    const files = (fs.readdirSync(paper, { recursive: true }) as string[])
+      .map((name) => path.join(paper, name))
+      .filter((file) => fs.statSync(file).isFile());
+    expect(files.some((file) => /history/.test(file))).toBe(true);
+    const naming = files.filter((file) => /Zotero|QX81TT0A/.test(fs.readFileSync(file, 'latin1')));
+    expect(naming).toEqual([]);
   });
 });

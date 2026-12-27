@@ -20,6 +20,7 @@ import {
   rejectRevision,
   replyComment,
   setDisplayName,
+  setSharedReferenceFolders,
   stateAsFilesAre,
   updateReviewSettings,
 } from '@palimtex/core';
@@ -493,6 +494,38 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     expect(everyFile()).toEqual(before);
     choose('allowed');
     expect(await refresh()).toMatchObject({ short: 'Agents may decide now' });
+  });
+
+  it('v40: a look reads no PDF of a cited paper, and asks nothing of a shared folder', async () => {
+    const shelf = path.join(root, 'Shelf');
+    for (const dir of [shelf, path.join(folder, 'bib_pdfs')]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'harbour.pdf'), '%PDF-1.7 invented');
+    }
+    setSharedReferenceFolders([shelf]);
+    await workbench.request(HostMethods.executeCommand, {
+      ...{ id: 'palimtex.openSettings', args: [] },
+    });
+    await refresh();
+    const calls = watchFileCalls(root);
+    try {
+      // Ben's comment and a new entry of the .bib file: what else depends on them is drawn again.
+      asBen(() => say('Cite the harbour paper.', 'horn'));
+      fs.appendFileSync(
+        path.join(folder, 'references.bib'),
+        '\n@article{harbour, title = {Clocks}}\n',
+      );
+      expect((await refresh()).short).toContain('1 new comment');
+      services.inFront.set(true);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      services.inFront.set(false);
+      const asked = calls.taken().map(({ file }) => file);
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.filter((file) => /^Shelf|bib_pdfs/.test(file))).toEqual([]);
+    } finally {
+      calls.restore();
+      setSharedReferenceFolders([]);
+    }
   });
 
   it('v11: a comment cut short on its way, then whole; an older copy that came back', async () => {

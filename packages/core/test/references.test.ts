@@ -1012,6 +1012,22 @@ describe('a reference without a DOI or arXiv number', () => {
     expect(await told('x')).toEqual([shared, copy]);
   });
 
+  it('quotes from it only while it is still the one: another version may have come since', async () => {
+    const pages = [['2031', HARBOUR, 'Ada Holm'], ['Ferries never wait for anybody.']];
+    await putPdf(library, 'a.pdf', { pages });
+    const second = folder('refs-second-library');
+    paperWith(HOLM);
+    setSharedReferenceFolders([library, second]);
+    const quote = () => checkCitedQuote(paper, { key: 'x', page: 2, words: 'Ferries never wait' });
+    expect((await told('x'))[0]).toBe(shared);
+    expect(await quote()).toContain('page 2 of the PDF');
+    const [first, ...rest] = pages;
+    const b = await putPdf(second, 'b.pdf', { pages: [[...first!, 'A preprint'], ...rest] });
+    await expect(quote()).rejects.toMatchObject({ code: 'PDF_NOT_CONFIRMED' });
+    fs.rmSync(b);
+    expect(await quote()).toContain('page 2 of the PDF');
+  });
+
   it('is sure once every PDF was read: another can agree as well', async () => {
     const pages = [['2031', HARBOUR, 'Ada Holm']];
     await putPdf(library, 'a.pdf', { pages });

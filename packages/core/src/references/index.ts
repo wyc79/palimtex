@@ -378,17 +378,20 @@ const uncapitalized = (text: string) => `${text[0]!.toLowerCase()}${text.slice(1
 // ---------------------------------------------------------------------------------------------
 // Reading.
 
-/** A reference's state, and its PDF as it was when that was found out. */
+/**
+ * A reference's state, and its PDF as it was when that was found out. `isDecided`: something is
+ * saved or refused by it, so that its PDF is still the only one that agrees is looked at as well.
+ */
 async function answerFor(
   root: string,
   key: string,
-  timeIsUp?: TimeIsUp,
+  { timeIsUp, isDecided = false }: { timeIsUp?: TimeIsUp | undefined; isDecided?: boolean } = {},
 ): Promise<{ reference: ReferenceRow; stamp?: string }> {
   const isIt = (reference: ReferenceRow) => reference.key === key;
   const kept = keptAnswers(root);
   // As kept while the .bib files are the same and so is its PDF: no folder is looked through.
   const known = kept?.bib === entriesOf(root).stamp ? kept.list.references.find(isIt) : undefined;
-  if (known?.pdf && known.state !== 'no_text') {
+  if (known?.pdf && known.state !== 'no_text' && !(isDecided && known.signs)) {
     const id = fromShownPath(root, known.pdf.path);
     const stamp = kept!.stamps[key];
     if (stamp && placeOf(root, id)?.stampOf(id) === stamp) return { reference: known, stamp };
@@ -421,12 +424,12 @@ const MOST_TRIES = 3;
 async function withText<T>(
   projectRoot: string,
   key: string,
-  timeIsUp: TimeIsUp | undefined,
+  how: { timeIsUp?: TimeIsUp | undefined; isDecided?: boolean },
   use: (text: ReferenceText, reference: ReferenceRow) => Promise<T>,
 ): Promise<T> {
   const root = path.resolve(projectRoot);
   for (let tries = 0; tries < MOST_TRIES; tries++) {
-    const { reference, stamp } = await answerFor(root, key, timeIsUp);
+    const { reference, stamp } = await answerFor(root, key, how);
     const id = pdfToRead(root, reference);
     const place = placeOf(root, id);
     if (!place) continue;
@@ -490,7 +493,7 @@ export function readReferencePages(
   { from = 1, to = from + FIRST_PAGES - 1 }: { from?: number; to?: number } = {},
   timeIsUp?: TimeIsUp,
 ): Promise<ReferencePages> {
-  return withText(projectRoot, key, timeIsUp, async (text, { title, pdf }) => {
+  return withText(projectRoot, key, { timeIsUp }, async (text, { title, pdf }) => {
     assertPage(text, key, from);
     const last = Math.min(Math.max(from, to), text.pageCount, from + MOST_PAGES - 1);
     const pages = [];
@@ -529,7 +532,7 @@ export function searchReference(
   words: string,
   timeIsUp?: TimeIsUp,
 ): Promise<ReferenceMatches> {
-  return withText(projectRoot, key, timeIsUp, async (text, { title, pdf }) => {
+  return withText(projectRoot, key, { timeIsUp }, async (text, { title, pdf }) => {
     const matches: ReferenceMatches['matches'] = [];
     for (let page = 1; page <= text.pageCount && matches.length <= MOST_MATCHES; page++) {
       const found = passagesWith(await text.page(page), words);
@@ -562,7 +565,7 @@ export function checkCitedQuote(
 ): Promise<string> {
   const { key, page } = quote;
   const words = quote.words.replace(/\s+/g, ' ').trim();
-  return withText(projectRoot, key, timeIsUp, async (text) => {
+  return withText(projectRoot, key, { timeIsUp, isDecided: true }, async (text) => {
     if (!words) {
       throw new ReferencePdfError('QUOTE_NOT_FOUND', `Give the words you quote from ${key}.`);
     }
