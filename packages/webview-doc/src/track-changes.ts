@@ -5,6 +5,7 @@ import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
 import {
   type TextChange,
   applyTextChanges,
+  changesAfter,
   isChangingRevision,
   isProposedRevision,
   makeOp,
@@ -596,56 +597,155 @@ export function hydrateInlineRevisionsIntoDoc(
   return { doc: state.doc, hydratedRevisionIds };
 }
 
+/** The file's blocks from one to another, and the edits there that are drawn as the blocks they make. */
+interface EditedBlocks {
+  first: number;
+  last: number;
+  edits: Array<{ op: SourceOp; revisionId: string }>;
+}
+
 /**
- * `doc` with the file's blocks as `edit` makes them, for one the words alone cannot show (an item
- * put in a list, two paragraphs made one): what it puts in is marked. Undefined when it cannot.
+ * `doc` with the file's blocks as `rev` makes them, for one the words alone cannot show (an item
+ * put in a list, two paragraphs made one): what it puts in is marked. The suggestions `doc` shows
+ * already (`there`) are drawn with it in those blocks: those `inWords` in their words, any other as
+ * the blocks it makes. Undefined when it cannot.
  */
 export function withEditedBlocks(
   source: string,
   proj: ProjectionResult,
   doc: PMNode,
-  edit: SuggestedEdit,
-  revisionId: string,
+  rev: Revision,
+  there: readonly Revision[],
+  inWords: ReadonlySet<string>,
 ): PMNode | undefined {
   const holding = (at: number) =>
-    proj.entries.filter((e) => !e.command && at >= e.contentFrom && at <= e.contentTo);
-  const [first, last] = [holding(edit.from)[0], holding(edit.to).at(-1)];
-  if (!first || !last || first.contentFrom > last.contentFrom) return undefined;
-  const text =
-    source.slice(first.contentFrom, edit.from) +
-    edit.replacement +
-    source.slice(edit.to, last.contentTo);
+    proj.entries.flatMap((e, i) =>
+      !e.command && at >= e.contentFrom && at <= e.contentTo ? [i] : [],
+    );
+  const stretches: EditedBlocks[] = [];
+  const edits = [...there.filter(({ revisionId }) => !inWords.has(revisionId)), rev]
+    .flatMap(({ revisionId, sourceOps }) => sourceOps.map((op) => ({ op, revisionId })))
+    .sort((a, b) => a.op.from - b.op.from || a.op.to - b.op.to);
+  for (const edit of edits) {
+    const [first, last] = [holding(edit.op.from)[0], holding(edit.op.to).at(-1)];
+    if (first === undefined || last === undefined || first > last) {
+      if (edit.revisionId === rev.revisionId) return undefined;
+      continue;
+    }
+    const before = stretches.at(-1);
+    if (before && first <= before.last) {
+      before.last = Math.max(before.last, last);
+      before.edits.push(edit);
+    } else stretches.push({ first, last, edits: [edit] });
+  }
+  const words = there.filter(({ revisionId }) => inWords.has(revisionId));
+  return stretches
+    .filter((one) => one.edits.some(({ revisionId }) => revisionId === rev.revisionId))
+    .reduce<PMNode | undefined>(
+      (page, one) => page && withBlocksDrawn(source, proj, page, one, words),
+      doc,
+    );
+}
+
+/** `doc` with some blocks as their edits make them, and the suggestions `inWords` in their words. */
+function withBlocksDrawn(
+  source: string,
+  proj: ProjectionResult,
+  doc: PMNode,
+  { edits, ...blocks }: EditedBlocks,
+  inWords: readonly Revision[],
+): PMNode | undefined {
+  const [first, last] = [proj.entries[blocks.first]!, proj.entries[blocks.last]!];
+  const { blockId, contentFrom } = first;
+  const ops = edits.map(({ op }) => op);
+  const text = redoneIn(source, contentFrom, last.contentTo, ops);
+  if (text === undefined) return undefined;
   const made = projectLatexToDoc(text);
   if (made.isEmptyPlaceholder || made.entries.some((entry) => entry.command)) return undefined;
-  const from = edit.from - first.contentFrom;
-  const put = resolveSourceRangeToPmRange(made, from, from + edit.replacement.length);
-  const { tr } = EditorState.create({ schema: palimtexSchema, doc: made.doc });
-  const mark = palimtexSchema.marks.pending_insert.create({ revisionId, kind: 'insert' });
-  if (put && put.to > put.from) tr.addMark(put.from, put.to, mark);
+  const changes = ops.map((op) => changeOf(op, contentFrom));
+  const others = inWords.map((rev) => ({
+    ...rev,
+    sourceOps: rev.sourceOps
+      .filter((op) => op.from >= contentFrom && op.to <= last.contentTo)
+      .flatMap((op) =>
+        (changesAfter([changeOf(op, contentFrom)], changes) ?? []).map(
+          ({ from, removed, inserted }) =>
+            makeOp(text, op.relPath, from, from + removed.length, inserted, op.kind),
+        ),
+      ),
+  }));
+  const { doc: words } = hydrateInlineRevisionsIntoDoc(text, ops[0]!.relPath, made, others);
+  const drawn = withEditsMarked(made, words, edits, contentFrom);
   // Paragraphs with nothing in them yet are no blocks of the file.
   const empty = (breaks: RegExp) =>
     Array.from({ length: (breaks.exec(text)?.[0].length ?? 0) / PARAGRAPH_END.length }, () =>
       palimtexSchema.nodes.paragraph.create(),
     );
-  const nodes = [...empty(/^(?:\n\n)+/), ...tr.doc.content.content, ...empty(/(?:\n\n)+$/)].map(
+  const nodes = [...empty(/^(?:\n\n)+/), ...drawn.content.content, ...empty(/(?:\n\n)+$/)].map(
     (node, index) => {
-      const { blockId, contentFrom, contentTo } = first;
       const place =
         index === 0
-          ? { blockId, sourceFrom: contentFrom, sourceTo: contentTo }
+          ? { blockId, sourceFrom: contentFrom, sourceTo: first.contentTo }
           : { blockId: '', sourceFrom: -1, sourceTo: -1 };
       return node.type.create({ ...node.attrs, ...place }, node.content);
     },
   );
-  const blocks: PMNode[] = [];
+  const page: PMNode[] = [];
   let entry: ProjectedBlockEntry | undefined;
   for (const block of liveBlocks(proj, doc)) {
     entry = block.entry ?? entry;
-    const isEdited =
-      entry && entry.contentFrom >= first.contentFrom && entry.contentTo <= last.contentTo;
-    blocks.push(...(isEdited ? nodes.splice(0) : [block.node]));
+    const isEdited = entry && entry.contentFrom >= contentFrom && entry.contentTo <= last.contentTo;
+    page.push(...(isEdited ? nodes.splice(0) : [block.node]));
   }
-  return nodes.length === 0 ? doc.type.create(doc.attrs, blocks) : undefined;
+  return nodes.length === 0 ? doc.type.create(doc.attrs, page) : undefined;
+}
+
+/** An edit as a change of the text from `from` on. */
+const changeOf = (op: SourceOp, from: number): TextChange => ({
+  from: op.from - from,
+  removed: op.expectedOriginal,
+  inserted: op.replacement,
+});
+
+/**
+ * `doc`, the blocks `edits` of the text from `start` on made, with the words they put in marked and
+ * those they take out struck. Words of the file in an edit are neither, joined to others or not.
+ */
+function withEditsMarked(
+  made: ProjectionResult,
+  doc: PMNode,
+  edits: EditedBlocks['edits'],
+  start: number,
+): PMNode {
+  const { tr } = EditorState.create({ schema: palimtexSchema, doc });
+  const struck: Array<{ at: number; words: PMNode[] }> = [];
+  let grown = 0;
+  for (const { op, revisionId } of edits) {
+    const putIn = palimtexSchema.marks.pending_insert.create({ revisionId, kind: 'insert' });
+    const takenOut = palimtexSchema.marks.pending_delete.create({ revisionId, kind: 'delete' });
+    let at = op.from - start + grown;
+    grown += op.replacement.length - op.expectedOriginal.length;
+    const before = op.expectedOriginal.replace(/\n[ \t]*\r?\n/g, '');
+    for (const { from, removed, inserted } of textChanges(before, op.replacement)) {
+      const put = resolveSourceRangeToPmRange(made, at + from, at + from + inserted.length, doc);
+      at += inserted.length - removed.length;
+      if (!put) continue;
+      const $put = doc.resolve(put.from);
+      const isWords = removed.trim() && !/\n/.test(removed) && withPairs(removed) === removed;
+      if (isWords && $put.parent.inlineContent) {
+        const marks = takenOut.addToSet(getFormatMarks($put.marks()));
+        const { nodes } = inlineTokensToPMNodes(removed, 0, [], []);
+        struck.push({ at: put.from, words: nodes.map((node) => node.mark(marks)) });
+      }
+      doc.nodesBetween(put.from, put.to, (node, pos) => {
+        // What another puts in beside it stays the other's.
+        if (!node.isInline || node.marks.some(isPendingMark)) return;
+        tr.addMark(Math.max(put.from, pos), Math.min(put.to, pos + node.nodeSize), putIn);
+      });
+    }
+  }
+  for (const { at, words } of struck.reverse()) tr.insert(at, words);
+  return tr.doc;
 }
 
 export function findAdjacentRevisionId(doc: PMNode, from: number, to: number): string {
@@ -1682,6 +1782,31 @@ function changesAround(whole: SourceOp, others: readonly SourceOp[]): TextChange
 }
 
 /**
+ * An edit that goes over `stored`, a change of blocks that stands: that one, and what else is
+ * changed, each by itself. The edit as it is where it changes something of that one, or cuts what
+ * that one joined.
+ */
+export function besideStored(source: string, edit: SourceOp, stored: SourceOp): SourceOp[] {
+  // Of two put in at one place it could not be told which is first.
+  const isPutIn = stored.from === stored.to;
+  if (isPutIn || stored.from < edit.from || edit.to < stored.to) return [edit];
+  const was = redoneIn(source, edit.from, edit.to, [stored])!;
+  const back = {
+    from: stored.from - edit.from,
+    removed: stored.replacement,
+    inserted: stored.expectedOriginal,
+  };
+  const others = changesAfter(textChanges(was, edit.replacement), [back]);
+  if (!others || others.some(({ inserted }) => inserted.includes('\n'))) return [edit];
+  const beside = others.map(({ from, removed, inserted }) => {
+    const [start, end] = [edit.from + from, edit.from + from + removed.length];
+    const kind = !removed ? 'insert' : inserted ? 'replace' : 'delete';
+    return makeOp(source, edit.relPath, start, end, inserted, kind);
+  });
+  return [stored, ...beside].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+/**
  * What `ops` change, taken together, by what stands between `others`: one edit on each side of each
  * of those (`sides`), and those they change something of, or right beside (`touched`).
  */
@@ -1703,11 +1828,6 @@ export function apartFrom(
     const kind = start === end ? 'insert' : put ? 'replace' : 'delete';
     return makeOp(source, first.relPath, from + start, from + end, put, kind);
   };
-  const changeOf = (op: SourceOp, from: number): TextChange => ({
-    from: op.from - from,
-    removed: op.expectedOriginal,
-    inserted: op.replacement,
-  });
   const whole = editOf(
     0,
     ops.map((op) => changeOf(op, 0)),
