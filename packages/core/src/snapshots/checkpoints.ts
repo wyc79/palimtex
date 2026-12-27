@@ -40,7 +40,9 @@ import {
   stalledFileError,
 } from './daily.js';
 import {
+  type CaptureSourceSnapshotOptions,
   type ProjectFileReader,
+  assertCanBeStored,
   captureSourceSnapshot,
   computeSourceSnapshotIdentity,
   getSourceSnapshot,
@@ -566,10 +568,58 @@ function createUnderFreeName(
 }
 
 /**
+ * The versions that keep a whole file: of the documents that show it, of the main one when none
+ * does, each with the file beside its texts, as `name`, and no other figure.
+ */
+function versionsWith(
+  absRoot: string,
+  file: string,
+): Array<{ rootTex: string; name: string; options: CaptureSourceSnapshotOptions }> {
+  const all = checkpointDocuments(absRoot);
+  const readFile: ProjectFileReader = (absPath) => ({ data: fs.readFileSync(absPath) });
+  const showing = all.filter((rootTex) => {
+    try {
+      return isInVersionsOf(file, { ...compiledAt(absRoot, rootTex), readFile, figures: true });
+    } catch {
+      return false; // One of its .tex files is not on this computer, say.
+    }
+  });
+  return (showing.length > 0 ? showing : all.slice(0, 1)).map((rootTex) => {
+    const inItsFolder = compiledAt(absRoot, rootTex);
+    const isInItsFolder = isContained(
+      fs.realpathSync(inItsFolder.compileRoot),
+      fs.realpathSync(file),
+    );
+    const at = isInItsFolder ? inItsFolder : { compileRoot: absRoot, rootTex };
+    return {
+      rootTex,
+      name: toPosix(path.relative(at.compileRoot, file)),
+      options: { ...at, reuseHashes: true, withoutFigures: true, synctexInputPaths: [file] },
+    };
+  });
+}
+
+const inNoVersion = (file: string) =>
+  new CheckpointError(
+    'FILE_IN_NO_DOCUMENT',
+    `No document of the paper could take ${path.basename(file)} into its versions`,
+  );
+
+/** Fail as {@link keepWholeFile} would, as far as that shows beforehand. Stores nothing. */
+export function assertCanKeepWholeFile(root: string, file: string): void {
+  const absRoot = path.resolve(root);
+  const taking = versionsWith(absRoot, file).filter(({ name, options }) => {
+    const version = computeSourceSnapshotIdentity(absRoot, options);
+    assertCanBeStored(absRoot, version);
+    return version.inventory.inputs.some(({ logicalPath }) => logicalPath === name);
+  });
+  if (taking.length === 0) throw inNoVersion(file);
+}
+
+/**
  * Keep a picture, or another file that is no text of the paper, as it is now, before another one
- * takes its place: a kept text (`keptFile`) of the documents that show it, of the main one when none
- * does, with the file beside their texts and no other figure (KF D158). On the calling thread, as
- * the accept that asks for it is.
+ * takes its place: a kept text (`keptFile`) in {@link versionsWith} it (KF D158). On the calling
+ * thread, as the accept that asks for it is.
  */
 export function keepWholeFile(
   root: string,
@@ -578,43 +628,14 @@ export function keepWholeFile(
 ): CheckpointSummary {
   const absRoot = path.resolve(root);
   const { file } = input;
-  const all = checkpointDocuments(absRoot);
-  const readFile: ProjectFileReader = (absPath) => ({ data: fs.readFileSync(absPath) });
-  const { data } = readFile(file);
+  const data = fs.readFileSync(file);
   const stored = findBlob(absRoot, sha256(data));
   if (stored && !isWholeBlob(stored)) mendBlob(stored, data);
-  const showing = all.filter((rootTex) => {
-    try {
-      return isInVersionsOf(file, { ...compiledAt(absRoot, rootTex), readFile, figures: true });
-    } catch {
-      return false; // One of its .tex files is not on this computer, say.
-    }
+  const documents = versionsWith(absRoot, file).flatMap(({ rootTex, name, options }) => {
+    const { snapshotId } = captureSourceSnapshot(absRoot, options).manifest;
+    return readSnapshotFile(absRoot, snapshotId, name) ? [{ rootTex, snapshotId }] : [];
   });
-  const documents = (showing.length > 0 ? showing : all.slice(0, 1)).flatMap((rootTex) => {
-    const holds = (at: { compileRoot: string; rootTex: string }) => {
-      const { manifest } = captureSourceSnapshot(absRoot, {
-        ...at,
-        reuseHashes: true,
-        withoutFigures: true,
-        synctexInputPaths: [file],
-      });
-      const name = toPosix(path.relative(at.compileRoot, file));
-      const isIn = readSnapshotFile(absRoot, manifest.snapshotId, name) !== null;
-      return isIn ? [{ rootTex, snapshotId: manifest.snapshotId }] : [];
-    };
-    const inItsFolder = compiledAt(absRoot, rootTex);
-    const isInItsFolder = isContained(
-      fs.realpathSync(inItsFolder.compileRoot),
-      fs.realpathSync(file),
-    );
-    return holds(isInItsFolder ? inItsFolder : { compileRoot: absRoot, rootTex });
-  });
-  if (documents.length === 0) {
-    throw new CheckpointError(
-      'FILE_IN_NO_DOCUMENT',
-      `No document of the paper could take ${path.basename(file)} into its versions`,
-    );
-  }
+  if (documents.length === 0) throw inNoVersion(file);
   return createUnderFreeName(input.name, (name) =>
     createCheckpoint(absRoot, actor, {
       name,

@@ -33,6 +33,7 @@ import { assertLettersKept } from '../revisions/letters.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
 import type { TextStep } from '../anchors/index.js';
+import { assertCanKeepWholeFile } from '../snapshots/checkpoints.js';
 import { TextNotStoredError } from '../snapshots/index.js';
 import { textChanges } from '../source/edit-history.js';
 import { type SourceOp, makeOp, transformOp, validateOp } from '../source/ops.js';
@@ -47,6 +48,7 @@ import {
   type KeptFile,
   describeChangedSince,
   filesChangedSince,
+  goesOver,
   keepBeforeReplacing,
   mayReplace,
 } from './replaced-files.js';
@@ -325,6 +327,7 @@ type PatchStep = AppliedRevisionOps['steps'][number];
 function computePatchedSources(
   root: string,
   revisions: Revision[],
+  { isTrial = false }: { isTrial?: boolean } = {},
 ): {
   patchedByFile: Map<string, string>;
   /** The files that begin with a byte-order mark, which goes back before the new text. */
@@ -362,7 +365,7 @@ function computePatchedSources(
       diskText,
       revisions,
       (rev) => rev.sourceOps.filter((op) => toPosix(op.relPath) === rel),
-      { onFailure: 'stop' },
+      { onFailure: 'stop', isTrial },
     );
     const failure = patched.failures[0];
     if (failure) {
@@ -566,19 +569,47 @@ function keepFirst(root: string, actor: EventActor, relPaths: string[], kept: Ke
       const sha256 = contentsOf(resolveInsideRoot(root, relPath));
       kept.set(relPath, { sha256, file: keepBeforeReplacing(root, actor, relPath) });
     } catch (error) {
-      const isFromSystem = (error as NodeJS.ErrnoException).syscall !== undefined;
-      const { why, next } =
-        error instanceof TextNotStoredError
-          ? { why: error.why, next: `${error.next}, then accept again` }
-          : {
-              why: isFromSystem ? whyNotWritten(error) : errorMessage(error).replace(/\.$/, ''),
-              next: 'Try again',
-            };
-      throw new TransactionError(
-        'FILE_NOT_KEPT',
-        `${relPath} would be replaced by another file, and it could not be kept as an earlier version first: ${why}. Nothing was changed. ${next}, or reject the suggestion.`,
-      );
+      throw notKept(relPath, error);
     }
+  }
+}
+
+function notKept(relPath: string, error: unknown): TransactionError {
+  const isFromSystem = (error as NodeJS.ErrnoException).syscall !== undefined;
+  const { why, next } =
+    error instanceof TextNotStoredError
+      ? { why: error.why, next: `${error.next}, then accept again` }
+      : {
+          why: isFromSystem ? whyNotWritten(error) : errorMessage(error).replace(/\.$/, ''),
+          next: 'Try again',
+        };
+  return new TransactionError(
+    'FILE_NOT_KEPT',
+    `${relPath} would be replaced by another file, and it could not be kept as an earlier version first: ${why}. Nothing was changed. ${next}, or reject the suggestion.`,
+  );
+}
+
+/** Fail as {@link keepFirst} would, without keeping anything. */
+export function assertCanBeKept(root: string, relPath: string): void {
+  try {
+    assertCanKeepWholeFile(root, resolveInsideRoot(root, relPath));
+  } catch (error) {
+    throw notKept(relPath, error);
+  }
+}
+
+/**
+ * Fail with what an accept of these would be refused with, by the accept's own plan, before anybody
+ * is asked about it (Accept all, KF D163). Nothing is changed, recorded or kept. For one who has
+ * just compared the suggestions with the files (`checkRevisionsAgainstDisk`), which writes down
+ * what it finds.
+ */
+export function assertCanBeAccepted(root: string, actor: EventActor, revisionIds: string[]): void {
+  try {
+    planAcceptance(root, actor, revisionIds, { isTrial: true }, new Map());
+  } catch (error) {
+    if (!(error instanceof KeepFirst)) throw error;
+    for (const relPath of error.relPaths) assertCanBeKept(root, relPath);
   }
 }
 
@@ -804,7 +835,7 @@ function planAcceptance(
   root: string,
   actor: EventActor,
   revisionIds: string[],
-  { replaceChanged }: AcceptRevisionsOptions,
+  { replaceChanged, isTrial }: AcceptRevisionsOptions & { isTrial?: boolean },
   kept: KeptBefore,
 ): AcceptancePlan {
   assertMayDecide(root, actor, 'accept');
@@ -824,9 +855,11 @@ function planAcceptance(
   // Check the suggestions against the files as they are now: one whose text moved follows it;
   // one whose text, or the text around an insertion, changed is marked conflicting instead of
   // being applied to the wrong place.
-  checkRevisionsAgainstDisk(root, {
-    relPaths: [...new Set(expand().flatMap((r) => r.sourceOps.map((op) => toPosix(op.relPath))))],
-  });
+  if (!isTrial) {
+    checkRevisionsAgainstDisk(root, {
+      relPaths: [...new Set(expand().flatMap((r) => r.sourceOps.map((op) => toPosix(op.relPath))))],
+    });
+  }
   const state = readCurrentState(root);
   const asked = revisionsToAccept(state, revisionIds);
   const alreadyApplied = asked.filter(isAlreadyApplied);
@@ -873,7 +906,7 @@ function planAcceptance(
     );
   }
 
-  const patched = computePatchedSources(root, expandedRevisions);
+  const patched = computePatchedSources(root, expandedRevisions, { isTrial });
 
   for (const { kind, targetRelPath } of expandedRevisions.flatMap((rev) => rev.assetOps)) {
     if (kind !== 'replace_asset') continue;
@@ -992,8 +1025,8 @@ function writeOnce(root: string, plan: AcceptancePlan): void {
   for (const item of plan.assetOpsToCopy) {
     const place = placeOf(root, item.targetRelPath);
     const other = byPlace.get(place);
-    if (!other || item.over?.has(other.sha256)) byPlace.set(place, item);
-    else if (!other.over?.has(item.sha256)) {
+    if (!other || goesOver(item, other)) byPlace.set(place, item);
+    else if (!goesOver(other, item)) {
       throw new TransactionError(
         'SAME_FILE_TWICE',
         `Two of these suggestions put a different file in the place of ${other.targetRelPath}. Nothing was changed. Accept the one you want, and reject the other.`,

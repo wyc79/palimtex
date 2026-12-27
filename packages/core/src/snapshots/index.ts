@@ -16,7 +16,7 @@ import { isNotThere } from '../util/file-steps.js';
 import { sha256 } from '../util/hash.js';
 import { decodePaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
-import { findBlob, readBlob, storeBlob } from './blobs.js';
+import { blobsDir, findBlob, readBlob, storeBlob } from './blobs.js';
 // Called only at run time, so this import cycle is safe.
 import { whyUnread } from './daily.js';
 import { noteStoredHere } from './stored-here.js';
@@ -989,6 +989,29 @@ function assertCanBeCompleted(manifestPath: string): void {
       'a newer PalimTeX stored it before',
       'Update PalimTeX on this computer',
     );
+  }
+}
+
+/**
+ * Fail as storing this version would, as far as that shows beforehand: what is there of it cannot
+ * be completed, or nothing can be written there. Writes nothing itself.
+ */
+export function assertCanBeStored(
+  projectRoot: string,
+  { snapshotId, inventory }: SourceSnapshotIdentity,
+): void {
+  const absRoot = path.resolve(projectRoot);
+  const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');
+  const snapshotDir = path.join(snapshotsRoot, snapshotId);
+  if (fs.existsSync(snapshotDir) && !getSourceSnapshot(absRoot, snapshotId)) {
+    assertCanBeCompleted(path.join(snapshotDir, 'manifest.json'));
+  }
+  const isAllStored = inventory.inputs.every((input) => findBlob(absRoot, input.sha256));
+  for (const dir of [
+    fs.existsSync(snapshotDir) ? snapshotDir : snapshotsRoot,
+    ...(isAllStored ? [] : [blobsDir(absRoot)]),
+  ]) {
+    if (fs.existsSync(dir)) fs.accessSync(dir, fs.constants.W_OK);
   }
 }
 

@@ -1,13 +1,16 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type AcceptRevisionsResult,
   type EventActor,
+  FilesNow,
   type ProjectedState,
   type Revision,
   ShownNames,
   TransactionError,
   acceptRevisions,
   applyRevisionOps,
+  assertCanBeAccepted,
   assertLettersKept,
   checkRevisionsAgainstDisk,
   commentsAnsweredBy,
@@ -63,16 +66,28 @@ function filesOf(revisions: readonly Revision[]): string {
 const isOrAre = (n: number) => (n === 1 ? 'is' : 'are');
 const itOrThem = (n: number) => (n === 1 ? 'it' : 'them');
 
+/** A suggestion for the file `name`, under its other name. */
+interface UnderAnotherName {
+  revision: Revision;
+  name: string;
+  other: string;
+}
+
 /** The suggestions of a paper whose files are as `root` has them now. */
 class Waiting {
   private readonly together = new Map<Revision, Revision[]>();
   private readonly going = new Map<Revision[], Revision[]>();
   private readonly texts = new Map<string, string>();
+  /** The files as they would be with what was tried last. */
+  private readonly after = new Map<string, string>();
+  readonly files: FilesNow;
 
   constructor(
     readonly root: string,
     readonly state: ProjectedState,
-  ) {}
+  ) {
+    this.files = new FilesNow(root, state);
+  }
 
   /** What is decided with one: itself, the rest of its group, what it builds on. */
   decidedWith(revision: Revision): Revision[] {
@@ -111,6 +126,19 @@ class Waiting {
     return [...new Set(this.failingIn(all).flat())];
   }
 
+  /** After {@link thatFail} found none: what changes a file under a second name, and otherwise. */
+  underAnotherName(all: Revision[]): UnderAnotherName[] {
+    return this.files
+      .underTwoNames(this.after)
+      .flatMap(({ name, others }) =>
+        others.flatMap((other) =>
+          all
+            .filter(({ sourceOps }) => sourceOps.some((op) => op.relPath === other))
+            .map((revision) => ({ revision, name, other })),
+        ),
+      );
+  }
+
   /** The first of them in each file: the others can fail for its sake. */
   firstToFail(all: Revision[]): Revision[] {
     return this.failingIn(all).flatMap(([first]) => first ?? []);
@@ -118,13 +146,15 @@ class Waiting {
 
   private failingIn(all: Revision[]): Revision[][] {
     const files = new Set(all.flatMap(({ sourceOps }) => sourceOps.map((op) => op.relPath)));
+    this.after.clear();
     return [...files].map((relPath) => {
-      const { failures } = applyRevisionOps(
+      const { text, failures } = applyRevisionOps(
         this.textOf(relPath),
         all,
         ({ sourceOps }) => sourceOps.filter((op) => op.relPath === relPath),
         { isTrial: true },
       );
+      this.after.set(relPath, text);
       return failures.map(({ revision }) => revision);
     });
   }
@@ -140,24 +170,73 @@ class Waiting {
   }
 }
 
+/** More on the same words, or of more files, than this are only counted. */
+const MOST_NAMED = 6;
+
+/** Files within a sentence, by their names, and "is" or "are" for them. */
+function filesSaid(relPaths: readonly string[]): { files: string; one: boolean } {
+  const all = [...new Set(relPaths)];
+  const files = all.length > MOST_NAMED ? `${all.length} files` : named(all);
+  return { files, one: all.length === 1 };
+}
+const skippedAs = (n: number) => `${plural(n, 'suggestion')} ${isOrAre(n)} skipped, as`;
+const onCards = (n: number) => (n === 1 ? 'on its card' : 'on their cards');
+
+/** Suggestions to choose between, by their names on their cards; none when they are many. */
+const namesSaid = (these: readonly Revision[], nameOf: (id: string) => string): string =>
+  these.length > MOST_NAMED ? '' : `: ${named(these.map(({ revisionId }) => nameOf(revisionId)))}`;
+
 /**
- * Why suggestions cannot go in now, and what is said of those. Another reason is another entry
+ * Why suggestions cannot go in now, and what is said of `those`. Another reason is another entry
  * here: whatever is accepted together with such a one is left out with it.
  */
 const CANNOT_GO_IN: ReadonlyArray<{
   which: (revisions: Revision[], waiting: Waiting) => Revision[];
-  says: (n: number) => string;
+  says: (those: Revision[], waiting: Waiting, nameOf: (id: string) => string) => string;
 }> = [
   {
     which: (revisions) => revisions.filter(({ status }) => status === 'conflicting'),
-    says: (n) =>
+    says: ({ length: n }) =>
       `${plural(n, 'conflicting suggestion')} ${isOrAre(n)} skipped: reject ${itOrThem(n)} or suggest the change again.`,
+  },
+  // What an accept refuses for the sake of the files (KF D157, D158).
+  {
+    which: (revisions, { files }) => revisions.filter((rev) => files.changedSince(rev).length > 0),
+    says: (those, waiting) => {
+      const n = those.length;
+      const { files, one } = filesSaid(those.flatMap((rev) => waiting.files.changedSince(rev)));
+      return `${skippedAs(n)} ${files} ${one ? 'was' : 'were'} changed after ${n === 1 ? 'it was' : 'they were'} suggested: decide on ${itOrThem(n)} ${onCards(n)}.`;
+    },
+  },
+  {
+    which: (revisions, { files }) => revisions.filter((rev) => files.locked(rev).length > 0),
+    says: (those, waiting) => {
+      const n = those.length;
+      const { files, one } = filesSaid(those.flatMap((rev) => waiting.files.locked(rev)));
+      return `${skippedAs(n)} ${files} ${one ? 'is' : 'are'} locked and cannot be changed: allow changes to the ${one ? 'file' : 'files'}, then accept ${itOrThem(n)}.`;
+    },
+  },
+  {
+    which: (revisions, { files }) => revisions.filter((rev) => files.notToBeKept(rev).length > 0),
+    says: (those, waiting) => {
+      const n = those.length;
+      const { files, one } = filesSaid(those.flatMap((rev) => waiting.files.notToBeKept(rev)));
+      return `${skippedAs(n)} ${files} cannot be kept as ${one ? 'an earlier version before it is' : 'earlier versions before they are'} replaced: decide on ${itOrThem(n)} ${onCards(n)}.`;
+    },
+  },
+  {
+    // Which of them is meant is the person's to say.
+    which: (revisions, { files }) => [...files.besideAnother(revisions).keys()],
+    says: (those, waiting, nameOf) => {
+      const { files } = filesSaid([...waiting.files.besideAnother(those).values()]);
+      return `${skippedAs(those.length)} each has another version of ${files}${namesSaid(those, nameOf)}. Choose between them on their cards.`;
+    },
   },
   {
     // With what it builds on: accepted without it, that can take the words away it is found by.
     which: (revisions, waiting) =>
       thatDoNotFit(revisions, waiting).flatMap((rev) => waiting.acceptedWith(rev)),
-    says: (n) =>
+    says: ({ length: n }) =>
       `${plural(n, 'suggestion')} made one on top of another do not fit the text as it is now and are skipped: decide on them one by one, on their cards.`,
   },
 ];
@@ -212,8 +291,6 @@ const onSameWords = (waiting: Waiting, a: Revision, b: Revision): boolean =>
 
 /** After so many trials the question does not wait for more: see {@link whatCanGoIn}. */
 const MOST_TRIALS = 12;
-/** More on the same words than this are only counted. */
-const MOST_NAMED = 6;
 
 /**
  * Which of these suggestions can be accepted now, in an order in which they all go in, and what is
@@ -231,10 +308,10 @@ function whatCanGoIn(
   const cannot = new Set<Revision>();
   const isHeld = (rev: Revision) => waiting.acceptedWith(rev).some((one) => cannot.has(one));
   const leftOut = CANNOT_GO_IN.flatMap(({ which, says }) => {
-    const before = cannot.size;
     const free = concerned.filter((rev) => !isHeld(rev));
-    for (const rev of which(free, waiting)) cannot.add(rev);
-    return cannot.size > before ? [says(cannot.size - before)] : [];
+    const those = [...new Set(which(free, waiting))].filter((rev) => !cannot.has(rev));
+    for (const rev of those) cannot.add(rev);
+    return those.length > 0 ? [says(those, waiting, nameOf)] : [];
   });
   let targets = listed.filter((rev) => rev.status === 'pending' && !isHeld(rev));
 
@@ -244,6 +321,7 @@ function whatCanGoIn(
   // Each fits the text. Tried together: two can be on the same words.
   const sameWords = new Set<Revision>();
   const unfit = new Set<Revision>();
+  const otherNames: UnderAnotherName[] = [];
   let all = waiting.acceptedWithAll(targets);
   let failing = waiting.thatFail(all);
   if (failing.length > 0) {
@@ -251,7 +329,14 @@ function whatCanGoIn(
     all = waiting.acceptedWithAll(targets);
     failing = waiting.thatFail(all);
   }
-  for (let trials = 1; failing.length > 0; trials++) {
+  for (let trials = 1; ; trials++) {
+    if (failing.length === 0) {
+      // Each name of a file gets one text, but a file with two names can be given two.
+      const others = waiting.underAnotherName(all);
+      if (others.length === 0) break;
+      otherNames.push(...others);
+      for (const { revision } of others) cannot.add(revision);
+    }
     const wereIn = new Set(all);
     for (const rev of failing) wereIn.delete(rev);
     for (const rev of failing) {
@@ -273,18 +358,23 @@ function whatCanGoIn(
     failing = waiting.thatFail(all);
   }
   if (sameWords.size > 0) {
-    const which =
-      sameWords.size > MOST_NAMED
-        ? ''
-        : `: ${named([...sameWords].map(({ revisionId }) => nameOf(revisionId)))}`;
     leftOut.push(
-      `${sameWords.size} suggestions change the same words and are skipped${which}. Choose between them on their cards.`,
+      `${sameWords.size} suggestions change the same words and are skipped${namesSaid([...sameWords], nameOf)}. Choose between them on their cards.`,
     );
   }
   if (unfit.size > 0) {
     const n = unfit.size;
     leftOut.push(
       `${plural(n, 'suggestion')} ${n === 1 ? 'does' : 'do'} not fit the text together with the others and ${isOrAre(n)} skipped: decide on ${itOrThem(n)} afterwards.`,
+    );
+  }
+
+  if (otherNames.length > 0) {
+    const n = new Set(otherNames.map(({ revision }) => revision)).size;
+    const { files } = filesSaid(otherNames.map(({ name }) => name));
+    const { files: others, one } = filesSaid(otherNames.map(({ other }) => other));
+    leftOut.push(
+      `${skippedAs(n)} ${n === 1 ? 'it changes' : 'they change'} ${files} under ${one ? 'another name' : 'other names'}, ${others}: accept ${itOrThem(n)} ${onCards(n)} once the others are in the file.`,
     );
   }
 
@@ -319,6 +409,8 @@ export async function runBulkReview(
   actor: EventActor,
   request: BulkReviewRequest,
   confirm: BulkReviewConfirm,
+  /** Told what Accept all did, for what more there is to say of it (`tellKeptFiles`). */
+  onAccepted?: (accepted: AcceptRevisionsResult) => void,
 ): Promise<number> {
   const state = readCurrentState(projectRoot);
   const ids = [...new Set(request.ids)];
@@ -366,6 +458,8 @@ export async function runBulkReview(
       if (leftOut.length === 0) return 0;
       throw new Error(`Nothing here can be accepted now. ${leftOut.join(' ')}`);
     }
+    // By the accept's own plan: what else it would be refused for is said now, not after a Yes.
+    assertCanBeAccepted(projectRoot, actor, targets);
     // Accepted with them, and not in the list the person sees: a file of another document, say.
     const extra = waiting
       .acceptedWithAll(going.targets)
@@ -398,8 +492,9 @@ export async function runBulkReview(
       resolving ? 'Accept and Resolve' : 'Accept',
     );
     if (!ok) return 0;
-    const { acceptedRevisionIds } = acceptAsAsked(projectRoot, actor, targets);
-    if (request.resolve) finishAnsweredComments(projectRoot, actor, acceptedRevisionIds);
+    const accepted = acceptAsAsked(projectRoot, actor, targets);
+    if (request.resolve) finishAnsweredComments(projectRoot, actor, accepted.acceptedRevisionIds);
+    onAccepted?.(accepted);
     return n;
   }
 

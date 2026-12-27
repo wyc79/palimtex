@@ -71,6 +71,15 @@ export function mayReplace(state: ProjectedState, op: AssetOp): Set<string> | un
 }
 
 /**
+ * Whether a suggested file may take the place of another one suggested for it, as both are
+ * accepted: it was made from that one, or is the same. `over`: what it may replace (`mayReplace`).
+ */
+export const goesOver = (
+  { sha256, over }: { sha256: string; over: ReadonlySet<string> | undefined },
+  other: { sha256: string },
+): boolean => sha256 === other.sha256 || over?.has(other.sha256) === true;
+
+/**
  * The files these suggestions would replace that are other ones now than when they were suggested,
  * project-relative. `hashOf` a file of the paper: null where there is none, undefined where that
  * cannot be told now.

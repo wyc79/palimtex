@@ -683,6 +683,7 @@ export {
   type NewPicture,
   type PictureForAgent,
 } from './revisions/pictures.js';
+export { FilesNow } from './transactions/files-now.js';
 export { type KeptFile, filesChangedSince } from './transactions/replaced-files.js';
 export {
   ReplacedFileChangedError,
@@ -690,6 +691,7 @@ export {
   TransactionError,
   acceptBatch,
   acceptRevisions,
+  assertCanBeAccepted,
   batchPendingRevisions,
   checkUnsavedBuffers,
   referenceExistingAsset,

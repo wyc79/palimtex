@@ -777,7 +777,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         case 'bulk':
           if (msg.action === 'acceptSuggestions') await saveFilesOfSuggestions(root, msg.ids);
-          await runBulkReview(root, actor, msg, confirmBulkReview);
+          await runBulkReview(root, actor, msg, confirmBulkReview, (accepted) =>
+            this.tellKept(root, actor, accepted),
+          );
           await this.callbacks.onStateMutated(root, {
             resyncDocs: msg.action === 'acceptSuggestions',
           });
@@ -1064,8 +1066,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
-      // Its card says so too from now on, with Accept anyway (KF D158).
-      if (err instanceof ReplacedFileChangedError) this.refresh(root);
+      // Its card says so too from now on, with Accept anyway (KF D158); so do those Accept all names.
+      if (err instanceof ReplacedFileChangedError || msg.type === 'bulk') this.refresh(root);
       fail(whyRefused(err), root);
     }
   }

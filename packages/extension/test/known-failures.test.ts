@@ -964,6 +964,222 @@ describe('KF-D163 Accept all accepts nothing when one suggestion of a group is o
     expect(statuses(dir, ids)).toEqual(['accepted', 'already_applied', 'accepted', 'accepted']);
   });
 
+  const LAYOUT = 'src/figures/main/diagram.png';
+  const CURVE = 'src/figures/supp/curve_a.png';
+  /** Another picture suggested for one of the paper's; `isOld`: by 0.1, which did not note over which. */
+  function picture(
+    dir: string,
+    relPath: string,
+    bytes: string,
+    { by = AGENT, group, isOld }: { by?: EventActor; group?: string; isOld?: true } = {},
+  ): string {
+    const drawn = path.join(dir, 'drawn.png');
+    fs.writeFileSync(drawn, bytes);
+    const { replacesSha256, ...op } = stageAsset(dir, drawn, relPath, 'replace_asset');
+    fs.rmSync(drawn);
+    const { revisions } = proposeRevisions(dir, by, {
+      revisions: [
+        {
+          assetOps: [{ ...op, ...(isOld ? {} : { replacesSha256 }) }],
+          explanation: 'Larger labels',
+          ...(group ? { groupId: group } : {}),
+        },
+      ],
+    });
+    return revisions[0]!.revisionId;
+  }
+  const put = (dir: string, relPath: string, bytes: string) =>
+    fs.writeFileSync(path.join(dir, relPath), bytes);
+  /** Every file of the folder with what it holds: the paper, the history, staged copies, kept texts. */
+  const everything = (dir: string) =>
+    Object.fromEntries(
+      (fs.readdirSync(dir, { recursive: true }) as string[])
+        .filter((name) => fs.statSync(path.join(dir, name)).isFile())
+        .map((name) => [name, sha256(fs.readFileSync(path.join(dir, name)))]),
+    );
+  /** What the question says when it is answered No, which must leave everything as it was. */
+  async function askedInVain(dir: string, ids: string[]): Promise<string> {
+    const before = everything(dir);
+    let said = '';
+    await runBulkReview(dir, HUMAN, { action: 'acceptSuggestions', ids }, async (...words) => {
+      said = words.join(' ');
+      return false;
+    });
+    expect(everything(dir)).toEqual(before);
+    return said;
+  }
+
+  it('v13: a picture changed since is left out with its group, the rest goes in, and nothing is kept for it', async () => {
+    const dir = project();
+    const ids = [
+      ...suggested(dir, [CUT, { ...GROUP[0]!, group: 'drawn' }]),
+      picture(dir, LAYOUT, 'by the agent', { group: 'drawn' }),
+      picture(dir, CURVE, 'by the agent too'),
+    ];
+    put(dir, LAYOUT, 'by the person');
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `1 suggestion is skipped, as ${LAYOUT} was changed after it was suggested: decide on it on its card. 1 suggestion that can only be accepted together with it is left out too.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'pending', 'pending', 'accepted']);
+    expect([textOf(dir, LAYOUT), textOf(dir, CURVE)]).toEqual([
+      'by the person',
+      'by the agent too',
+    ]);
+    expect(listKeptTexts(dir)).toEqual([]);
+
+    // With nothing else to accept nobody is asked, and its card says from then on what it is about.
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toHaveLength(1);
+    const again = openSidebar(dir, HUMAN);
+    await again.send({ type: 'bulk', action: 'acceptSuggestions', ids: [ids[2]!] });
+    expect(lastPosted(again.posted, 'sidebar.error')?.message).toBe(
+      `Nothing here can be accepted now. 1 suggestion is skipped, as ${LAYOUT} was changed after it was suggested: decide on it on its card.`,
+    );
+    const card = () =>
+      again.posted
+        .filter((msg) => msg.type === 'sidebar.snapshot')
+        .at(-1)
+        ?.snapshot.pendingBatches.flatMap((batch) => batch.revisions)
+        .find(({ revisionId }) => revisionId === ids[2]);
+    await vi.waitFor(() => expect(card()?.changedFiles).toMatchObject([{ relPath: LAYOUT }]));
+  });
+
+  it('v14: what changes a locked file is left out, also behind a link, and the rest goes in', async () => {
+    const dir = project();
+    const linked = 'src/sections/linked.tex';
+    fs.symlinkSync('findings.tex', path.join(dir, linked));
+    const ids = [
+      ...suggested(dir, [
+        { ...CUT, file: linked },
+        { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+      ]),
+      picture(dir, LAYOUT, 'by the agent'),
+    ];
+    for (const relPath of [FINDINGS, LAYOUT]) fs.chmodSync(path.join(dir, relPath), 0o444);
+    const before = textOf(dir);
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `2 suggestions are skipped, as ${linked} and ${LAYOUT} are locked and cannot be changed: allow changes to the files, then accept them.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'accepted', 'pending']);
+    expect(textOf(dir)).toBe(before);
+    fs.chmodSync(path.join(dir, FINDINGS), 0o644);
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted', 'pending']);
+  });
+
+  it('v15: of one file under two names the changes under its own name go in, the others are left for afterwards', async () => {
+    const linked = 'src/sections/linked.tex';
+    const paper = () => {
+      const dir = project();
+      fs.symlinkSync('findings.tex', path.join(dir, linked));
+      return dir;
+    };
+    const dir = paper();
+    const ids = suggested(dir, [
+      { find: 'slowest station', instead: 'longest station', file: linked },
+      CUT,
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `1 suggestion is skipped, as it changes ${FINDINGS} under another name, ${linked}: accept it on its card once the others are in the file.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'accepted', 'accepted']);
+    expect(fs.lstatSync(path.join(dir, linked)).isSymbolicLink()).toBe(true);
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted', 'accepted']);
+    expect(textOf(dir)).toContain('cut the longest station');
+
+    // The same change under both is one change, and both go in.
+    const same = paper();
+    const both = suggested(same, [CUT, { ...CUT, file: linked }]);
+    vscodeState.warnings.length = 0;
+    await acceptAll(same, both);
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(statuses(same, both)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('v16: two pictures for one place are left to the person, but not those one was made from the other', async () => {
+    const dir = project();
+    const [cut] = suggested(dir, [CUT]);
+    const two = [
+      picture(dir, LAYOUT, 'by the agent'),
+      picture(dir, LAYOUT, 'by another', { by: { kind: 'agent', name: 'other-agent' } }),
+    ];
+    // One session that draws the other picture twice.
+    const { session, stagingDir } = startSession(dir, AGENT);
+    const twice = ['a first try', 'a better one'].map((bytes) => {
+      fs.writeFileSync(path.join(stagingDir, CURVE), bytes);
+      const step = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+      return step.revisions[0]!.revisionId;
+    });
+    const ids = [cut!, ...two, ...twice];
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 3 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `2 suggestions are skipped, as each has another version of ${LAYOUT}: ${asShown(dir, two[0]!)} and ${asShown(dir, two[1]!)}. Choose between them on their cards.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'pending', 'pending', 'accepted', 'accepted']);
+    expect(textOf(dir, CURVE)).toBe('a better one');
+  });
+
+  it('v17: a file of which nobody can tell is kept first, which is said; one that cannot be kept is left out', async () => {
+    const dir = project();
+    const ids = [...suggested(dir, [CUT]), picture(dir, LAYOUT, 'by the agent', { isOld: true })];
+    put(dir, LAYOUT, 'by the person');
+    const snapshots = path.join(dir, 'palimtex', 'snapshots');
+    fs.mkdirSync(snapshots, { recursive: true });
+    // It could be kept, and is not before the person says yes.
+    expect(await askedInVain(dir, ids)).toContain('Accept 2 suggestions?');
+    fs.chmodSync(snapshots, 0o555);
+    try {
+      expect(await askedInVain(dir, ids)).toContain('Accept 1 suggestion?');
+      await acceptAll(dir, ids);
+    } finally {
+      fs.chmodSync(snapshots, 0o755);
+    }
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `1 suggestion is skipped, as ${LAYOUT} cannot be kept as an earlier version before it is replaced: decide on it on its card.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'pending']);
+    expect(textOf(dir, LAYOUT)).toBe('by the person');
+
+    vscodeState.infos.length = 0;
+    vscodeState.infoAnswers.push('Put It Back');
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted']);
+    expect(vscodeState.infos).toEqual([
+      expect.stringMatching(
+        /^PalimTeX: The src\/figures\/main\/diagram\.png that was replaced is kept/,
+      ),
+    ]);
+    await vi.waitFor(() => expect(textOf(dir, LAYOUT)).toBe('by the person'));
+  });
+
+  it('v18: whatever else an accept is refused for is said before the question, not after it', async () => {
+    const dir = project();
+    const ids = [...suggested(dir, [CUT]), picture(dir, LAYOUT, 'by the agent')];
+    fs.rmSync(path.join(dir, 'palimtex', 'staging'), { recursive: true });
+    const sidebar = await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual([]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeDefined();
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending']);
+  });
+
   it('v5: two out of date, one of them in a group: another group goes in whole', async () => {
     const dir = project();
     const ids = suggested(dir, [

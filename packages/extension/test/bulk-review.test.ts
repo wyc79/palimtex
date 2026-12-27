@@ -1,14 +1,18 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
+  ReviewError,
+  checkRevisionsAgainstDisk,
   createComment,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
+  stageAsset,
 } from '@palimtex/core';
 import { asShown } from '../src/shown.js';
 import { runBulkReview } from '../src/bulk-review.js';
@@ -227,4 +231,158 @@ describe('KF-D163 Accept all with many suggestions', () => {
     const accepted = [...ids, ...others].filter((id) => revisions.get(id)!.status === 'accepted');
     expect(accepted).toEqual(ids.slice(60));
   });
+});
+
+describe('KF-D163 Accept all does what its question says', () => {
+  /** More of them for a larger run, as in core's `cleanup-sweep.test.ts`. */
+  const MIXES = Number(process.env.PALIMTEX_SWEEP ?? 40);
+  const PART = 'part.tex';
+  /** The same file as {@link PART}, under another name. */
+  const LINKED = 'linked.tex';
+  const PICTURES = ['a.png', 'b.png'];
+  const lineOf = (i: number) => `The clock number ${i} was slow that day.`;
+  const TEXT = `\\documentclass{article}\n\\begin{document}\n${Array.from({ length: 5 }, (_, i) => lineOf(i)).join('\n')}\n\\input{part}\n\\end{document}\n`;
+  const PART_TEXT = `${Array.from({ length: 5 }, (_, i) => lineOf(i + 5)).join('\n')}\n`;
+
+  const suggestion = fc.record({
+    file: fc.constantFrom('main.tex', PART, LINKED, ...PICTURES),
+    line: fc.nat(4),
+    words: fc.constantFrom('A clock', 'The one clock that everybody looked at'),
+    by: fc.constantFrom('one', 'two'),
+    group: fc.constantFrom(undefined, undefined, 'g', 'h'),
+    isOld: fc.boolean(),
+  });
+  const mix = fc.record({
+    suggestions: fc.array(suggestion, { minLength: 2, maxLength: 9 }),
+    redrawn: fc.subarray(PICTURES),
+    edited: fc.option(fc.nat(9), { freq: 3 }),
+    locked: fc.subarray(['main.tex', PART, ...PICTURES], { maxLength: 1 }),
+  });
+  const read = (root: string, file: string) => fs.readFileSync(path.join(root, file), 'utf8');
+  const write = (root: string, file: string, text: string) =>
+    fs.writeFileSync(path.join(root, file), text);
+  const everything = (root: string) =>
+    Object.fromEntries(
+      (fs.readdirSync(root, { recursive: true }) as string[])
+        .filter((name) => fs.statSync(path.join(root, name)).isFile())
+        .map((name) => [name, fs.readFileSync(path.join(root, name)).toString('base64')]),
+    );
+
+  it(
+    'v19: in random mixes of text, pictures, groups, locked files and links; and answered No, nothing',
+    async () => {
+      let [asked, leftOut, withFiles] = [0, 0, 0];
+      await fc.assert(
+        fc.asyncProperty(mix, async ({ suggestions, redrawn, edited, locked }) => {
+          // Nothing in it waits for anything: the worker is let answer in between.
+          await new Promise((resolve) => setImmediate(resolve));
+          const { root } = makeProject();
+          write(root, 'main.tex', TEXT);
+          write(root, PART, PART_TEXT);
+          fs.symlinkSync(PART, path.join(root, LINKED));
+          for (const name of PICTURES) write(root, name, `${name} at first`);
+          const made = suggestions.flatMap(({ file, line, words, by, group, isOld }, n) => {
+            const isPicture = PICTURES.includes(file);
+            const change = () => {
+              if (isPicture) {
+                write(root, 'drawn', `${file} drawn by ${by}, ${n}`);
+                const { replacesSha256, ...op } = stageAsset(
+                  root,
+                  path.join(root, 'drawn'),
+                  file,
+                  'replace_asset',
+                );
+                return { assetOps: [{ ...op, ...(isOld ? {} : { replacesSha256 }) }] };
+              }
+              const text = read(root, file);
+              const at = text.indexOf(lineOf(file === 'main.tex' ? line : line + 5));
+              return {
+                sourceOps: [makeOp(text, file, at, at + 'The clock'.length, words, 'replace')],
+              };
+            };
+            try {
+              const { revisions } = proposeRevisions(
+                root,
+                { kind: 'agent', name: by },
+                {
+                  revisions: [
+                    { ...change(), explanation: `${n}`, ...(group ? { groupId: group } : {}) },
+                  ],
+                },
+              );
+              return [{ id: revisions[0]!.revisionId, file, text: `${file} drawn by ${by}, ${n}` }];
+            } catch (error) {
+              // Its own suggestion on these words waits already (KF D131).
+              expect(error).toBeInstanceOf(ReviewError);
+              return [];
+            }
+          });
+          fs.rmSync(path.join(root, 'drawn'), { force: true });
+          for (const name of redrawn) write(root, name, `${name} by the person`);
+          if (edited !== null) {
+            const file = edited < 5 ? 'main.tex' : PART;
+            write(root, file, read(root, file).replace(lineOf(edited), 'Nobody knows.'));
+          }
+          const ids = made.map(({ id }) => id);
+          // What the files say of the suggestions is written down first, as on any look at them.
+          checkRevisionsAgainstDisk(root, {});
+          for (const name of locked) fs.chmodSync(path.join(root, name), 0o444);
+
+          const run = async (answer: boolean) => {
+            let said = '';
+            try {
+              const n = await runBulkReview(
+                root,
+                ACTOR,
+                { action: 'acceptSuggestions', ids },
+                async (message, detail) => {
+                  said = `${message} ${detail}`;
+                  return answer;
+                },
+              );
+              return { said, n };
+            } catch (error) {
+              // The one refusal there is, and without a question.
+              expect([said, (error as Error).message]).toEqual([
+                '',
+                expect.stringMatching(/^Nothing here can be accepted now\. /),
+              ]);
+              return { said: (error as Error).message, n: 0 };
+            }
+          };
+          const before = everything(root);
+          const no = await run(false);
+          expect(everything(root)).toEqual(before);
+          const { said, n } = await run(true);
+          expect(said).toBe(no.said);
+          const counted = [...said.matchAll(/(\d+) (?:conflicting )?suggestions?\b/g)].reduce(
+            (sum, [, count]) => sum + Number(count),
+            0,
+          );
+          expect(counted).toBe(ids.length);
+
+          const { revisions } = readCurrentState(root);
+          const accepted = made.filter(({ id }) => revisions.get(id)!.status === 'accepted');
+          expect(accepted).toHaveLength(n);
+          for (const name of PICTURES) {
+            const drawn = accepted.filter(({ file }) => file === name).map(({ text }) => text);
+            const is = redrawn.includes(name) ? `${name} by the person` : `${name} at first`;
+            expect(drawn.length > 0 ? drawn : [is]).toContain(read(root, name));
+          }
+          expect(fs.lstatSync(path.join(root, LINKED)).isSymbolicLink()).toBe(true);
+          for (const name of locked) {
+            const isIt = (file: string) => (file === LINKED ? PART : file) === name;
+            expect(accepted.filter(({ file }) => isIt(file))).toEqual([]);
+          }
+          asked += said.startsWith('Accept') ? 1 : 0;
+          leftOut += counted > n ? 1 : 0;
+          withFiles += /skipped, as/.test(said) ? 1 : 0;
+        }),
+        { numRuns: MIXES },
+      );
+      // The mixes were of every sort.
+      expect(Math.min(asked, leftOut, withFiles)).toBeGreaterThan(5);
+    },
+    MIXES * 1500,
+  );
 });
