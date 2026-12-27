@@ -58,13 +58,12 @@ export function programFoldersToOffer(computer = thisComputer()): ProgramFolder[
     { program: 'zotero', folder: zoteroFolder(computer) },
     { program: 'mendeley', folder: mendeleyFolder(computer) },
   ];
-  return all.filter(
-    ({ folder }) =>
-      isFolder(folder) &&
-      !shared.some((one) => isContained(one, folder)) &&
-      // By another way to it. Asked last: a shared folder can be on a drive that is slow to answer.
-      !shared.some((one) => isContained(realFolder(one), realFolder(folder))),
-  );
+  return all.filter(({ folder }) => {
+    if (!isFolder(folder)) return false;
+    // The shared folders only by their paths: one can be on a drive that does not answer.
+    const paths = [folder, realFolder(folder)];
+    return !shared.some((one) => paths.some((here) => isContained(one, here)));
+  });
 }
 
 function isFolder(folder: string): boolean {

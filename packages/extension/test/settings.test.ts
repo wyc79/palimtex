@@ -41,6 +41,7 @@ import {
   readProjectConfig,
   recordDailyTextVersions,
   setProjectRoots,
+  setSharedReferenceFolders,
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
@@ -2485,7 +2486,10 @@ describe('Reference PDFs', () => {
     vi.stubEnv('XDG_CONFIG_HOME', undefined);
     expect(os.homedir()).toBe(home);
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    setSharedReferenceFolders([]);
+  });
 
   it('offers the folders of Zotero and Mendeley where they are, and uses one only when asked', async () => {
     const zotero = zoteroFolder();
@@ -2502,6 +2506,19 @@ describe('Reference PDFs', () => {
     expect(shown(panel)).toEqual({ sharedFolders: [zotero] });
     await panel.send({ type: 'settings.removeReferenceFolder', folder: zotero });
     expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero'] });
+  });
+
+  it('draws the page without asking the drive a shared folder is on, whatever is offered', async () => {
+    fs.mkdirSync(zoteroFolder(), { recursive: true });
+    fs.mkdirSync(mendeleyFolder(), { recursive: true });
+    const drive = path.join(home, 'Network', 'papers');
+    setSharedReferenceFolders([zoteroFolder(), drive]);
+    const page = await open(project());
+    files.log.length = 0;
+    await page.panel.send({ type: 'settings.ready' });
+    expect(shown(page.panel)).toMatchObject({ offers: ['mendeley'] });
+    expect(files.log.some(({ file }) => file === mendeleyFolder())).toBe(true);
+    expect(files.log.filter(({ file }) => file.startsWith(drive))).toEqual([]);
   });
 
   it('keeps the shared folders for every paper on this computer, and in VS Code only those', async () => {

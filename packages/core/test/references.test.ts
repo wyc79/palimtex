@@ -217,13 +217,17 @@ describe('the folders Zotero and Mendeley keep their PDFs in', () => {
     expect(offered()).toEqual(['zotero', 'mendeley']);
     expect(sharedReferenceFolders()).toEqual([]);
 
-    // One folder of Zotero's is not all of it; a folder around it, or a link to it, is.
+    // One folder of Zotero's is not all of it; a folder around it is.
     setSharedReferenceFolders([path.join(zotero, 'AAAA1111'), library]);
     expect(offered()).toEqual(['zotero', 'mendeley']);
     setSharedReferenceFolders([path.join(home, 'Zotero')]);
     expect(offered()).toEqual(['mendeley']);
-    fs.symlinkSync(zotero, path.join(home, 'my papers'));
-    setSharedReferenceFolders([path.join(home, 'my papers'), mendeleyFolder(computer)]);
+    // Also when the program's own folder is a link to where the person keeps it.
+    const drive = folder('refs-drive');
+    fs.renameSync(zotero, path.join(drive, 'storage'));
+    fs.symlinkSync(path.join(drive, 'storage'), zotero);
+    expect(offered()).toEqual(['mendeley']);
+    setSharedReferenceFolders([path.join(drive, 'storage'), mendeleyFolder(computer)]);
     expect(offered()).toEqual([]);
   });
 });
