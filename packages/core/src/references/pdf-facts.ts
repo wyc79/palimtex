@@ -103,11 +103,21 @@ export function yearsIn(text: string): string[] {
   return [...new Set(years)];
 }
 
+/** What a list of references is headed by, as {@link lettersOf} has it, maybe with a number. */
+const LIST_OF_REFERENCES = new RegExp(
+  `^[\\divxl]*(${[
+    'references?(cited|list|andnotes)?|listofreferences|notesandreferences|furtherreading',
+    'bibliography|literature|(works|literature|sources)cited',
+    '(cited|selected)(references|works|literature|bibliography)',
+    // As papers in other languages have it; the accents are gone.
+    'bibliogra(ph|f)i[ae]|literatur(verzeichnis)?|quellen(verzeichnis)?|referenzen',
+    'referencias(bibliograficas)?|riferimenti(bibliografici)?|参考文献',
+  ].join('|')})$`,
+);
+
 /** A page's lines up to its list of references, when a short paper has it there already. */
 export function beforeReferences(lines: readonly string[]): readonly string[] {
-  const at = lines.findIndex((line) =>
-    /^\d*(references|bibliography|literaturecited)$/.test(lettersOf(line)),
-  );
+  const at = lines.findIndex((line) => LIST_OF_REFERENCES.test(lettersOf(line)));
   return at < 0 ? lines : lines.slice(0, at);
 }
 

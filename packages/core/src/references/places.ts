@@ -45,10 +45,18 @@ export interface PlaceLook {
   of: number;
 }
 
+/** A line of a page, and the size of its letters where the PDF says it. */
+export interface PageLine {
+  text: string;
+  size?: number;
+}
+
 /** A PDF's text by page. */
 export interface ReferenceText {
   pageCount: number;
   page(number: number): Promise<string>;
+  /** The same text by its lines. */
+  lines(number: number): Promise<PageLine[]>;
   close(): Promise<void>;
 }
 

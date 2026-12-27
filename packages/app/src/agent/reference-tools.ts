@@ -22,13 +22,15 @@ export const CITES = {
   ...object(
     {
       reference: text('The citation key'),
-      page: integer('The page of its PDF the words are on, as read_reference counts them'),
+      page: integer(
+        'The page of its PDF the words are on, as read_reference counts them; the first of the two when they run on to the next page',
+      ),
       words: text('One passage of that page, word for word, nothing left out'),
     },
     ['reference', 'page', 'words'],
   ),
   description:
-    'When the comment is about what a cited paper says: that paper’s own words. They are checked against its PDF, the comment is refused when they are not on that page, and they are put at its end, so do not repeat them in comment.',
+    'When the comment is about what a cited paper says: that paper’s own words. They are checked against its PDF, the comment is refused when they are not there, and they are put at its end, so do not repeat them in comment.',
 };
 
 /** The same as options of `palimtex comments add`. */

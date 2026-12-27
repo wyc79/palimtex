@@ -1,5 +1,5 @@
 import { blankCommentsInText } from '../project/strip-comments.js';
-import { arxivNumberOf } from './identifiers.js';
+import { arxivNumberOf, doiOfAddress } from './identifiers.js';
 
 export interface BibEntry {
   key: string;
@@ -9,6 +9,7 @@ export interface BibEntry {
   shortAuthor: string;
   year: string;
   venue: string;
+  /** Its `doi` field as written, else the DOI its `url` leads to. */
   doi?: string;
   /** Its arXiv number, without a version. */
   arxiv?: string;
@@ -367,7 +368,7 @@ export function parseBibtexEntries(
     const title = fields.title ?? '';
     // biblatex has a date (`2031-05-12`) in its place.
     const year = fields.year ?? /\d{4}/.exec(fields.date ?? '')?.[0] ?? '';
-    const doi = fields.doi || undefined;
+    const doi = fields.doi || doiOfAddress(fields.url);
     const arxiv = arxivNumberOf(fields);
 
     entries.push({

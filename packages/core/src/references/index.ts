@@ -10,9 +10,11 @@ import { type EventActor, withHistoryHeld } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import type { BibEntry } from '../latex/commands.js';
 import { discoverProjectBibliography } from '../latex/index.js';
+import { hasProjectConfig } from '../project/index.js';
 import { BIB_PDFS_DIR } from '../project/layout.js';
 import { listProjectRoots } from '../project/roots.js';
 import { type Comment, type CreateCommentInput, createComment } from '../revisions/index.js';
+import { historyNow } from '../revisions/shown-now.js';
 import { listed } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, resolveInsideRoot, toPosix } from '../util/paths.js';
@@ -27,6 +29,7 @@ import {
   keptAnswers,
   sharedReferenceFolders,
 } from './kept.js';
+import { PageBreaks } from './page-break.js';
 import type { PlaceAnswer, PlaceLook, PlacePdf, ReferenceText } from './places.js';
 import { findWords, passagesWith } from './quote.js';
 import {
@@ -76,6 +79,19 @@ export interface LookForReferencesOptions {
 
 export type TimeIsUp = () => boolean;
 
+/**
+ * How long a command reads PDFs before it answers with how far it got: `ms` from now, and at least
+ * `atLeast` from when it first asks, which is once the folders are listed: that can take long too.
+ */
+export function timeToRead(ms: number, atLeast: number, now = Date.now): TimeIsUp {
+  const end = now() + ms;
+  let endAtLeast: number | undefined;
+  return () => {
+    endAtLeast ??= now() + atLeast;
+    return now() >= Math.max(end, endAtLeast);
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Looking.
 
@@ -104,18 +120,37 @@ function entriesOf(projectRoot: string): {
 }
 
 /** The folders looked in, in order: the paper's own, then the shared ones. */
-function placesOf(projectRoot: string): FolderPlace[] {
-  const places: FolderPlace[] = [];
+const placesOf = (projectRoot: string): FolderPlace[] => [
+  ...bibPdfsFolders(projectRoot).map((folder) => new FolderPlace('paper_folder', folder)),
+  ...sharedReferenceFolders().map((folder) => new FolderPlace('shared_folder', folder)),
+];
+
+/**
+ * The paper's own folders of PDFs, as far as they are there: `bib_pdfs/`, then those of PalimTeX
+ * folders further down that were merged into this one, which a merge leaves where they are.
+ */
+export function bibPdfsFolders(projectRoot: string): string[] {
+  return ['', ...foldersMerged(projectRoot)].flatMap((folder) => {
+    try {
+      const inIt = path.posix.join(folder, BIB_PDFS_DIR);
+      const own = resolveInsideRoot(projectRoot, inIt, (message) => new Error(message));
+      return fs.existsSync(own) ? [own] : [];
+    } catch {
+      return []; // A link out of the paper's folder can come with somebody else's paper.
+    }
+  });
+}
+
+function foldersMerged(projectRoot: string): string[] {
+  if (!hasProjectConfig(projectRoot)) return [];
   try {
-    const own = resolveInsideRoot(projectRoot, BIB_PDFS_DIR, (message) => new Error(message));
-    if (fs.existsSync(own)) places.push(new FolderPlace('paper_folder', own));
+    const folders = historyNow(projectRoot).events.flatMap(({ type, payload }) =>
+      type === 'project.consolidated' && typeof payload.folder === 'string' ? [payload.folder] : [],
+    );
+    return [...new Set(folders)].sort();
   } catch {
-    // A link out of the paper's folder, which may have come with somebody else's paper.
+    return []; // The history cannot be read just now.
   }
-  for (const folder of sharedReferenceFolders()) {
-    places.push(new FolderPlace('shared_folder', folder));
-  }
-  return places;
 }
 
 /** For git: the PDFs stay out of it, this file goes in, so that they do for co-authors too. */
@@ -554,14 +589,15 @@ export function searchReference(
 /** What a comment quotes of a reference: its own words, and the page of its PDF they are on. */
 export interface CitedQuote {
   key: string;
+  /** Of words that run on to the next page, either of the two. */
   page: number;
   words: string;
 }
 
 /**
- * The quote as a comment gives it, once its words were found on that page; refused when they are
- * not there. Line ends, words parted over them, joined letters and the kind of quotation mark or
- * dash may differ, no word may.
+ * The quote as a comment gives it, once its words were found on that page, or from there on to the
+ * next, which names both; refused when they are not there. Line ends, words parted over them,
+ * joined letters and the kind of quotation mark or dash may differ, no word may.
  */
 export function checkCitedQuote(
   projectRoot: string,
@@ -578,18 +614,36 @@ export function checkCitedQuote(
     if (findWords(await text.page(page), words)) {
       return `${key}, page ${page} of the PDF: “${words}”`;
     }
+    const breaks = new PageBreaks(text);
+    for (const first of [page, page - 1]) {
+      if (await breaks.have(words, first)) {
+        return `${key}, pages ${first} and ${first + 1} of the PDF: “${words}”`;
+      }
+    }
     const elsewhere: number[] = [];
     for (let other = 1; other <= text.pageCount; other++) {
       if (other !== page && findWords(await text.page(other), words)) elsewhere.push(other);
     }
-    throw new ReferencePdfError(
-      'QUOTE_NOT_FOUND',
-      elsewhere.length > 0
-        ? `The comment was not saved: these words are on page ${listed(elsewhere.map(String))} of the PDF of ${key}, not on page ${page}. Give that page.`
-        : `The comment was not saved: these words are not on page ${page} of the PDF of ${key}, nor on another page. Read the page and copy one passage of it word for word, whole words, nothing left out.`,
+    if (elsewhere.length > 0) {
+      throw notThere(
+        `these words are on page ${listed(elsewhere.map(String))} of the PDF of ${key}, not on page ${page}. Give that page.`,
+      );
+    }
+    for (let first = 1; first < text.pageCount; first++) {
+      if (await breaks.have(words, first)) {
+        throw notThere(
+          `these words run from page ${first} of the PDF of ${key} on to page ${first + 1}, and are not on page ${page}. Give page ${first}.`,
+        );
+      }
+    }
+    throw notThere(
+      `these words are not on page ${page} of the PDF of ${key}, nor on another page. Read the page and copy one passage of it word for word, whole words, nothing left out. Of a passage that runs on to the next page, copy the part on one page.`,
     );
   });
 }
+
+const notThere = (why: string) =>
+  new ReferencePdfError('QUOTE_NOT_FOUND', `The comment was not saved: ${why}`);
 
 /**
  * A comment that gives a cited paper's own words: they are checked first, and nothing is saved

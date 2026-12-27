@@ -6,6 +6,25 @@ export function plainDoi(written: string | undefined): string | undefined {
   return found ? withoutTrailing(found[0]).toLowerCase() : undefined;
 }
 
+/**
+ * The DOI in a web address: a resolver's (`https://doi.org/10.…`), or a publisher's page that has
+ * it after `/doi/`, maybe with which form of the paper it shows. Other addresses can have more or
+ * less than the DOI in them, and give none.
+ */
+export function doiOfAddress(written: string | undefined): string | undefined {
+  const address = (written ?? '').replace(/\\([_%&#])/g, '$1');
+  const found = /(?:\bdoi\.org|\/doi(?:\/[a-z]+){0,2})\/(10\.\d{4,9}(?:\/|%2F)[^\s?#{}]+)/i.exec(
+    address,
+  )?.[1];
+  if (!found) return undefined;
+  const doi = found.replace(/(\/(abstract|summary|full|html|e?pdf|references))+$/i, '');
+  try {
+    return plainDoi(decodeURIComponent(doi));
+  } catch {
+    return plainDoi(doi); // A `%` of the DOI's own.
+  }
+}
+
 /** What ends a sentence or a bracket around a DOI, not the DOI itself. */
 function withoutTrailing(doi: string): string {
   let rest = doi.replace(/[.,;:'"”’>\]}]+$/u, '');

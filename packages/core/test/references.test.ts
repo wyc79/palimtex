@@ -8,9 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ReferenceRow,
   acceptRevisions,
+  bibPdfsFolders,
   checkCitedQuote,
   checkRevisionsAgainstDisk,
   confirmReference,
+  consolidateNestedPalimtex,
   createCommentQuoting,
   discoverProjectBibliography,
   getSessionStatus,
@@ -32,7 +34,9 @@ import {
   setSharedReferenceFolders,
   sharedReferenceFolders,
   startSession,
+  timeToRead,
 } from '@palimtex/core';
+import { FolderPlace, wholeFolder } from '../src/references/folder-place.js';
 import { pathsIn } from '../src/references/match.js';
 import {
   mendeleyFolder,
@@ -1267,6 +1271,233 @@ describe('KF-D162 an erratum, a reply or a comment that prints the cited paper�
   });
 });
 
+describe('KF-D165 what a first page and an entry say, read for less than it says', () => {
+  const bib = entry('x', HARBOUR);
+  const BRIDGES = 'A Short Note on Bridges';
+  const share = async (pdf: InventedPdf, of = bib) => {
+    paper = folder('refs-said');
+    await putPdf(library, 'a.pdf', pdf);
+    paperWith(of);
+    setSharedReferenceFolders([library]);
+    return row('x');
+  };
+
+  it.each([
+    ...['Works Cited', 'References Cited', 'VII. REFERENCES', 'References and Notes'],
+    ...[
+      'Literature',
+      'Literatur',
+      'Bibliographie',
+      'Références',
+      'Bibliografía',
+      '4 Sources Cited',
+    ],
+  ])(
+    'v1: takes a list headed “%s” for a list of references, not for the page’s own words',
+    async (heading) => {
+      const list = [
+        BRIDGES,
+        heading,
+        'Holm, A. and Rivers, B.',
+        HARBOUR,
+        '2031. doi:10.5555/harbour.1',
+      ];
+      const { inWords, possible } = await share({ pages: [list] });
+      expect(inWords).toBe('Not sure');
+      expect(possible![0]!.signs.inWords).toMatch(
+        /^The title is on the first page, but not at its top/,
+      );
+      const withDoi = entry('x', HARBOUR, '  doi = {10.5555/harbour.1},\n');
+      expect((await share({ pages: [list] }, withDoi)).inWords).toBe('Not sure');
+    },
+  );
+
+  it('v2: takes such a word within a line, or in a title, for no heading', async () => {
+    const title = 'Literature Cited by Harbour Masters';
+    const of = entry('x', title);
+    const page = ['Literature and Tides 4', title, 'Ada Holm, 2031', 'We list the works cited.'];
+    expect((await share({ pages: [page] }, of)).inWords).toBe('In the shared folder');
+  });
+
+  it.each([
+    ...['Supplementary Material', 'Supporting Information', 'Online Appendix', 'Appendix'],
+    ...['Electronic Supplementary Material', 'Supplemental Materials for the Paper'],
+  ])('v3: takes a page with “%s” below the authors for the supplement', async (line) => {
+    const page = [HARBOUR, 'Ada Holm and Bo Rivers', 'Tidewater Press', 'May 2031', line];
+    const { inWords, possible } = await share({
+      pages: [[...page, '1 Introduction', 'More clocks.']],
+    });
+    expect(inWords).toBe('Not sure');
+    expect(possible![0]!.signs.inWords).toContain(`also says “${line.toLowerCase()}”`);
+  });
+
+  it('v4: takes a paper that links to its supplement there for the paper: it has an abstract', async () => {
+    for (const abstract of ['ABSTRACT', 'Abstract: The clocks were slow.', 'S U M M A R Y']) {
+      const page = [HARBOUR, 'Ada Holm, 2031', 'Supporting Information', abstract, 'More.'];
+      expect((await share({ pages: [page] })).inWords, abstract).toBe('In the shared folder');
+    }
+  });
+
+  const url = (address: string) => entry('x', 'Named Otherwise', `  url = {${address}},\n`);
+
+  it.each([
+    'https://doi.org/10.5555/harbour.1',
+    'http://dx.doi.org/10.5555/HARBOUR.1',
+    'https://doi.org/10.5555%2Fharbour.1',
+    'https://doi.org/10.5555/harbour.1?from=list#top',
+    '\\url{https://doi.org/10.5555/harbour.1}',
+    'https://press.example/doi/10.5555/harbour.1',
+    'https://press.example/doi/full/10.5555/harbour.1',
+    'https://press.example/doi/10.5555/harbour.1/abstract',
+  ])('v5: finds the PDF of an entry whose DOI is only in its url, as %s', async (address) => {
+    const own = { pages: [['The clocks were slow.']], doi: '10.5555/harbour.1' };
+    expect(await share(own, url(address))).toMatchObject({
+      inWords: 'In the shared folder',
+      foundBy: 'number',
+    });
+    // And a PDF that gives another is asked about, as with a DOI field.
+    const other = { pages: [['Named Otherwise', 'Ada Holm, 2031']], doi: '10.5555/bridges.9' };
+    const { inWords, possible } = await share(other, url(address));
+    expect(inWords).toBe('Not sure');
+    expect(possible![0]!.signs.inWords).toContain('the PDF gives another DOI as its own');
+  });
+
+  it('v6: takes no DOI from an address that may have more or less than one, and the DOI field first', () => {
+    const doiOf = (fields: string) =>
+      parseBibtexEntries(`@misc{x,\n${fields}\n}\n`, 'a.bib')[0]!.doi;
+    for (const address of [
+      'https://press.example/content/10.5555/harbour.1v2.full.pdf',
+      'https://press.example/article/10.5555/harbour.1/meta',
+      'https://press.example/clocks',
+      'https://doi.org/',
+    ]) {
+      expect(doiOf(`url = {${address}}`), address).toBeUndefined();
+    }
+    expect(doiOf('doi = {10.5555/a.1}, url = {https://doi.org/10.5555/b.2}')).toBe('10.5555/a.1');
+    expect(doiOf('doi = {}, url = {https://doi.org/10.5555/b.2}')).toBe('10.5555/b.2');
+  });
+});
+
+describe('KF-D165 the PDFs of a PalimTeX folder further down that was merged into the paper', () => {
+  const inFolder = "In this paper's folder";
+
+  it('v7: are still looked in, after the paper’s own and before the shared ones', async () => {
+    paperWith(
+      [entry('both', HARBOUR), entry('inner', LANTERNS), entry('late', 'Old Maps')].join('\n'),
+    );
+    // A chapter somebody had set up by itself, with a folder of its own merged into it before.
+    const chapter = path.join(paper, 'chapter');
+    const part = path.join(chapter, 'part');
+    for (const dir of [chapter, part]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.copyFileSync(path.join(paper, 'main.tex'), path.join(dir, 'main.tex'));
+    }
+    initProject(part);
+    initProject(chapter);
+    expect(consolidateNestedPalimtex(chapter)).toMatchObject({ refused: [] });
+    await putPdf(path.join(chapter, 'bib_pdfs'), 'inner.pdf', { pages: [['Of the chapter']] });
+    await putPdf(path.join(part, 'bib_pdfs'), 'late.pdf', { pages: [['Of a part of it']] });
+    await putPdf(path.join(chapter, 'bib_pdfs'), 'both.pdf', {
+      pages: [['The one of the chapter']],
+    });
+    await putPdf(path.join(paper, 'bib_pdfs'), 'both.pdf', { pages: [['The one of the paper']] });
+    await putPdf(library, 'inner.pdf', { pages: [['The library has it too']] });
+    setSharedReferenceFolders([library]);
+    // Not merged, it is another paper's.
+    expect((await told('inner'))[0]).toBe('In the shared folder');
+
+    expect(consolidateNestedPalimtex(paper)).toMatchObject({ refused: [] });
+    expect(await told('inner')).toEqual([inFolder, 'chapter/bib_pdfs/inner.pdf']);
+    expect(await told('late')).toEqual([inFolder, 'chapter/part/bib_pdfs/late.pdf']);
+    expect(await told('both')).toEqual([inFolder, 'bib_pdfs/both.pdf']);
+    expect((await readReferencePages(paper, 'inner')).pages[0]!.text).toBe('Of the chapter');
+    expect(bibPdfsFolders(paper)).toEqual(
+      ['', 'chapter', 'chapter/part'].map((dir) => path.join(paper, dir, 'bib_pdfs')),
+    );
+  });
+
+  it('v8: are not looked in where a link leads out of the paper, nor once they are gone', async () => {
+    paperWith(entry('inner', LANTERNS));
+    const chapter = path.join(paper, 'chapter');
+    fs.mkdirSync(chapter);
+    fs.copyFileSync(path.join(paper, 'main.tex'), path.join(chapter, 'main.tex'));
+    initProject(chapter);
+    expect(consolidateNestedPalimtex(paper)).toMatchObject({ refused: [] });
+    expect(bibPdfsFolders(paper)).toEqual([]);
+    await putPdf(library, 'inner.pdf', { pages: [['Not for any agent to read']] });
+    fs.symlinkSync(library, path.join(chapter, 'bib_pdfs'));
+    expect((await told('inner'))[0]).toBe('No PDF found');
+  });
+});
+
+describe('KF-D166 folders that take long to look through', () => {
+  it('v1: reads on at each look, also when listing the folders alone took all the time', async () => {
+    paperWith([entry('p1', 'First'), entry('p2', 'Second'), entry('p3', 'Third')].join('\n'));
+    for (const n of [1, 2, 3]) {
+      await putPdf(library, `p${n}.pdf`, { pages: [[`The words of number ${n} of three`]] });
+    }
+    setSharedReferenceFolders([library]);
+    const look = () => lookForReferences(paper, { timeIsUp: () => true });
+    expect((await look()).read).toEqual({ pdfs: 1, of: 3 });
+    expect((await look()).read).toEqual({ pdfs: 2, of: 3 });
+    const last = await look();
+    expect([last.finished, last.counts]).toEqual([true, { 'In the shared folder': 3 }]);
+    // Nothing is left to do: the answer is there however little time there is.
+    expect(await look()).toEqual(last);
+  });
+
+  it('v2: gives the reading some time of its own once the folders are listed', () => {
+    let now = 1000;
+    const clock = () => now;
+    const quick = timeToRead(40_000, 10_000, clock);
+    now += 2000;
+    expect(quick()).toBe(false);
+    now = 1000 + 39_999;
+    expect(quick()).toBe(false);
+    now += 1;
+    expect(quick()).toBe(true);
+
+    now = 1000;
+    const slow = timeToRead(40_000, 10_000, clock);
+    now += 45_000; // The folders were listed.
+    expect(slow()).toBe(false);
+    now += 9_999;
+    expect(slow()).toBe(false);
+    now += 1;
+    expect(slow()).toBe(true);
+  });
+
+  it('v3: looks at so many files and folders and no more, those nearest to the top first, and says so', async () => {
+    await putPdf(library, 'A/deep/far.pdf', { pages: [['Far down in the folder']] });
+    await putPdf(library, 'Z/near.pdf', { pages: [['Near the top of it']] });
+    for (const n of [1, 2, 3]) fs.writeFileSync(path.join(library, 'A/deep', `${n}.txt`), 'x');
+    // Two folders, then what is in each: one folder and one PDF.
+    const some = new FolderPlace('shared_folder', library, 4);
+    expect((await some.look([], {})).of).toBe(1);
+    expect(some.describe().problem).toBe(
+      'There is too much in this folder: only the first 4 files and folders were looked at. Remove it, and add the folder your papers are in.',
+    );
+    const all = new FolderPlace('shared_folder', library);
+    expect((await all.look([], {})).of).toBe(2);
+    expect(all.describe()).not.toHaveProperty('problem');
+  });
+
+  it('v4: knows a home folder, one that holds it, and a whole drive', () => {
+    const home = folder('refs-home');
+    fs.mkdirSync(path.join(home, 'Papers'));
+    const whole = (chosen: string) => wholeFolder(chosen, home);
+    expect(whole(home)).toBe('home');
+    expect(whole(`${home}${path.sep}`)).toBe('home');
+    expect(whole(path.dirname(home))).toBe('home');
+    expect(whole(path.parse(home).root)).toBe('drive');
+    expect(whole(path.join(home, 'Papers'))).toBeUndefined();
+    expect(whole(path.join(home, 'Gone'))).toBeUndefined();
+    const link = path.join(folder('refs-link'), 'me');
+    fs.symlinkSync(home, link);
+    expect(whole(link)).toBe('home');
+  });
+});
+
 describe('one paper downloaded more than once', () => {
   const HARBOUR_DOI = 'https://doi.org/10.5555/harbour.1';
   const harbour = { pages: [[HARBOUR, 'Ada Holm', HARBOUR_DOI], ['The clocks were slow.']] };
@@ -1661,6 +1892,108 @@ describe('reading a reference', () => {
     expect(itsWords()).toBe(SENTENCE);
     acceptRevisions(paper, { kind: 'human', name: 'Ada' }, [format!.revisionIds[0]!]);
     expect(itsWords()).toBe(SENTENCE.replace('\\cite', '\\citep'));
+  });
+});
+
+describe('KF-D165 a quote that runs over the end of a page', () => {
+  type Page = NonNullable<InventedPdf['pages']>[number];
+  const quoteIn = async (pages: Page[], page: number, words: string) => {
+    paper = folder('refs-break');
+    await putPdf(path.join(paper, 'bib_pdfs'), 'x.pdf', { pages });
+    paperWith(entry('x', HARBOUR));
+    return checkCitedQuote(paper, { key: 'x', page, words });
+  };
+  const TIDES = 'The tide waits for nobody in the harbour';
+  const [START, END] = ['We found that the tide waits for no-', 'body in the harbour, and left.'];
+  const NOTE = { small: '3 See also the report of the harbour office.' };
+
+  it.each<[what: string, before: Page, after: Page]>([
+    ['nothing between', [START], [END]],
+    ['page numbers', [START, '4'], ['5', END]],
+    ['page numbers said in words', [START, '- 4 -'], ['Page 5 of 9', END]],
+    ['a note and a page number', [START, NOTE, { small: '4' }], [END]],
+    [
+      'a figure with its caption at the top of the next page',
+      [START],
+      [{ small: '0.5' }, { small: '1.0' }, { small: 'Figure 2: The clocks.' }, END],
+    ],
+  ])('v9: is found with %s, and both pages are named', async (_what, before, after) => {
+    const rest = ['Other words of the paper, enough of them', 'to say how large its letters are.'];
+    const pages = [['First'], [...rest, ...before], [...after, ...rest]];
+    const both = 'x, pages 2 and 3 of the PDF: “the tide waits for nobody in the harbour”';
+    // Whichever of the two pages is given.
+    for (const page of [2, 3]) {
+      expect(await quoteIn(pages, page, 'the tide waits for nobody in the harbour')).toBe(both);
+    }
+    await expect(quoteIn(pages, 1, 'the tide waits for nobody in the harbour')).rejects.toThrow(
+      /run from page 2 .* on to page 3, and are not on page 1\. Give page 2\./,
+    );
+  });
+
+  it('v10: is found under the running heads of left and right pages', async () => {
+    const body = (n: number) => [`Words of page ${n} that say nothing`, `more than ${n} words do.`];
+    const heads = ['Holm and Rivers', 'Harbour Clocks'];
+    const pages = [1, 2, 3, 4, 5].map((n) => [
+      `${heads[n % 2]} ${n}`,
+      ...(n === 4 ? [END] : []),
+      ...body(n),
+      ...(n === 3 ? [START] : []),
+    ]);
+    expect(await quoteIn(pages, 3, 'the tide waits for nobody in the harbour')).toContain(
+      'pages 3 and 4',
+    );
+  });
+
+  it('v11: is not when words are left out at the break, or are another page’s', async () => {
+    const words = 'the tide waits for nobody in the harbour';
+    for (const pages of [
+      [[START, 'thing and no'], [END]],
+      [[START], ['Seven boats were lost.', END]],
+      [[START, 'and 2031.'], [END]],
+      [[START], ['A page between them.'], [END]],
+      [[START], ['another body in the harbour, and left.']],
+    ]) {
+      await expect(quoteIn(pages, 1, words), JSON.stringify(pages)).rejects.toThrow(
+        /nor on another page.*copy the part on one page/,
+      );
+    }
+    await expect(quoteIn([[START], [END]], 1, TIDES.replace('waits', 'sleeps'))).rejects.toThrow(
+      /nor on another page/,
+    );
+  });
+
+  it('v12: is found where LaTeX breaks a page, with its head, note, number and figure', async () => {
+    const dir = folder('refs-tex-break');
+    const names = ['anchor', 'beacon', 'cutter', 'dinghy', 'estuary', 'ferry', 'galley', 'harbour'];
+    const said = (n: number) =>
+      `The ${names[n % 8]} of ${names[(n >> 3) % 8]} number ${names[(n >> 6) % 8]} waited for the tide.`;
+    const text = Array.from({ length: 150 }, (_none, n) =>
+      n === 20
+        ? `${said(n)}\\footnote{It waited long.}\\begin{figure}[t]\\centering\\footnotesize A drawing\\end{figure}`
+        : said(n),
+    ).join(' ');
+    fs.writeFileSync(
+      path.join(dir, 'x.tex'),
+      `\\documentclass[twoside]{article}\n\\pagestyle{myheadings}\\markboth{HOLM}{CLOCKS}\n\\begin{document}\n${text}\n\\end{document}\n`,
+    );
+    const run = spawnSync('pdflatex', ['-interaction=nonstopmode', 'x.tex'], { cwd: dir });
+    expect(run.status).toBe(0);
+    paperWith(entry('x', HARBOUR));
+    fs.mkdirSync(path.join(paper, 'bib_pdfs'));
+    fs.copyFileSync(path.join(dir, 'x.pdf'), path.join(paper, 'bib_pdfs', 'x.pdf'));
+    const { pageCount } = await readReferencePages(paper, 'x');
+    expect(pageCount).toBeGreaterThan(2);
+    for (let page = 1; page < pageCount; page++) {
+      const isOn = async (n: number) =>
+        (await searchReference(paper, 'x', said(n))).matches.some((one) => one.page === page + 1);
+      let first = 0;
+      while (!(await isOn(first))) first += 1;
+      // The sentences on either side of the break, and what is between them.
+      const quoted = [first - 2, first - 1, first].map(said).join(' ');
+      expect(await checkCitedQuote(paper, { key: 'x', page, words: quoted })).toBe(
+        `x, pages ${page} and ${page + 1} of the PDF: “${quoted}”`,
+      );
+    }
   });
 });
 

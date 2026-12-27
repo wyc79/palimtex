@@ -181,6 +181,7 @@ import {
   startRound,
   supersedeRevisions,
   startSession,
+  timeToRead,
   transact,
   updatePdfArchiveSettings,
   validateProposalInputs,
@@ -602,14 +603,8 @@ function citedQuote(opts: {
   };
 }
 
-/** How long a command reads PDFs it has not seen before it answers with how far it got. */
-const READING_MS = 40_000;
-
-/** True once a command has read PDFs for as long as whoever called it may wait. */
-function timeLimit(ms = READING_MS): () => boolean {
-  const end = Date.now() + ms;
-  return () => Date.now() >= end;
-}
+/** True once a command has read PDFs for as long as whoever called it may wait (60 s for some). */
+const timeLimit = () => timeToRead(40_000, 10_000);
 
 interface ConfirmOptions {
   pdf?: string;
@@ -1645,7 +1640,10 @@ export function createProgram(): Command {
       '--cites <key>',
       "The comment gives a cited paper's own words: its citation key, with --cited-page and --cited-words. PalimTeX checks that the words are on that page, refuses the comment when they are not, and puts them with the page at its end",
     )
-    .option('--cited-page <n>', "The page of that reference's PDF, counted from its first page")
+    .option(
+      '--cited-page <n>',
+      "The page of that reference's PDF, counted from its first page; the first of the two when the words run on to the next",
+    )
     .option('--cited-words <text>', 'One passage of that page, word for word')
     .option('--picture <file>', PICTURE_HELP, eachPicture)
     .action(

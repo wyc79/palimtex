@@ -3,19 +3,19 @@
  * and, in the desktop app, which reference of this paper has a PDF. Looking reads PDFs, so the app
  * does it in a program of its own (`palimtex.app.references`); here only what is kept is read.
  */
-import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
-  BIB_PDFS_DIR,
   type ReferenceList,
+  bibPdfsFolders,
   errorMessage,
   makeBibPdfsFolder,
   programFoldersToOffer,
   referencesAsLastSeen,
   setSharedReferenceFolders,
   sharedReferenceFolders,
+  wholeFolder,
 } from '@palimtex/core';
 import { inApp } from '../agent-launch.js';
 import type { SettingsReferenceMessage, SettingsReferences } from './protocol.js';
@@ -38,6 +38,30 @@ export const isReferenceMessage = (msg: { type: string }): msg is SettingsRefere
 
 const shareFolders = (more: readonly string[]) =>
   setSharedReferenceFolders([...sharedReferenceFolders(), ...more]);
+
+const USE_IT_ANYWAY = 'Use It Anyway';
+
+/**
+ * Whether a folder is to be looked through: the person is told first when it is their whole home
+ * folder, where the dialog opens, or a whole drive.
+ */
+async function isMeant(folder: string): Promise<boolean> {
+  const whole = wholeFolder(folder);
+  if (!whole) return true;
+  const what =
+    whole === 'home'
+      ? 'This has your whole home folder in it, not only papers'
+      : 'This is a whole drive, not a folder of papers';
+  const answer = await vscode.window.showWarningMessage(
+    `Look for PDFs in all of “${path.basename(folder) || folder}”?`,
+    {
+      modal: true,
+      detail: `${what}. PalimTeX goes through every folder in it and reads every PDF it finds, which can take long. Better choose the folder your papers are in.`,
+    },
+    USE_IT_ANYWAY,
+  );
+  return answer === USE_IT_ANYWAY;
+}
 
 export class ReferencesSection {
   private list: ReferenceList | undefined;
@@ -72,10 +96,7 @@ export class ReferencesSection {
   }
 
   private hasFolder(): boolean {
-    return (
-      sharedReferenceFolders().length > 0 ||
-      fs.existsSync(path.join(this.projectRoot, BIB_PDFS_DIR))
-    );
+    return sharedReferenceFolders().length > 0 || bibPdfsFolders(this.projectRoot).length > 0;
   }
 
   /** Looks in the background, as long as there is a folder to look in; `again`: Look again. */
@@ -123,7 +144,10 @@ export class ReferencesSection {
             title: 'Choose a folder with PDFs of papers you cite',
           });
           if (!chosen?.length) return;
-          shareFolders(chosen.map((folder) => folder.fsPath));
+          const wanted: string[] = [];
+          for (const { fsPath } of chosen) if (await isMeant(fsPath)) wanted.push(fsPath);
+          if (wanted.length === 0) return;
+          shareFolders(wanted);
           break;
         }
         case 'settings.useProgramFolder':

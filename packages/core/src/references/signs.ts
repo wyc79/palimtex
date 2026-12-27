@@ -36,6 +36,10 @@ const NOT_THE_PAPER = [
   /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|addendum|retraction|notice|note) (to|on|of|for)$/,
 ];
 
+/** A line of its own below the authors that makes the page a supplement's. */
+const IS_SUPPLEMENT =
+  /^((online|web|internet|electronic) )?((supplement(al|ary)|supporting) (information|materials?|text|data|notes?|methods|appendi(x|ces)|files?)|appendi(x|ces))( (for|to|of)\b.*)?$/;
+
 /** A file named by an id, as Mendeley does: nothing in it is a year or a name. */
 const IS_ID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\b|^[\da-f]{16,}\b/i;
 
@@ -88,13 +92,22 @@ function topOf(start: readonly string[], title: string): readonly string[] {
 }
 
 /** What on a page says that it is not the paper whose title is on these lines; undefined: nothing. */
-const sayingOther = (
+function sayingOther(
   lines: readonly string[],
   [first, last]: [first: number, last: number],
-): string | undefined =>
-  [...lines.slice(0, first), ...lines.slice(last + 1, last + 2)].find((line) =>
-    NOT_THE_PAPER.some((kind) => kind.test(line)),
-  );
+  title: string,
+): string | undefined {
+  const around = [...lines.slice(0, first), ...lines.slice(last + 1, last + 2)];
+  const said = around.find((line) => NOT_THE_PAPER.some((kind) => kind.test(line)));
+  // Where an abstract follows, it is the paper, which only links to its supplement there.
+  if (said || lines.slice(last + 1).some(isAbstract)) return said;
+  return topOf(lines, title)
+    .slice(last + 1)
+    .find((line) => IS_SUPPLEMENT.test(line));
+}
+
+const isAbstract = (words: string) =>
+  /^(abstract|summary)$/.test(inOnePiece(words)) || /^abstract\b/.test(words);
 
 /**
  * Whether a page that names an entry's number is that paper's: its title is there on lines of its
@@ -104,7 +117,7 @@ const sayingOther = (
 export function isUnderItsTitle(entry: BibEntry, start: readonly string[]): boolean {
   const before = beforeReferences(start);
   const at = linesOf(before, titleOf(entry));
-  return at !== undefined && sayingOther(before, at) === undefined;
+  return at !== undefined && sayingOther(before, at, titleOf(entry)) === undefined;
 }
 
 /** Why the title is not the PDF's own; undefined when it is. */
@@ -114,7 +127,7 @@ function titleProblem(entry: BibEntry, start: readonly string[]): string | undef
   const before = beforeReferences(start);
   const at = linesOf(topOf(before, title), title);
   if (at) {
-    const other = sayingOther(before, at);
+    const other = sayingOther(before, at, title);
     return other && `the first page also says “${other}”, so it may not be the paper itself`;
   }
   if (isInLines(start, title)) return 'the title is on the first page, but not at its top';

@@ -2612,6 +2612,64 @@ describe('Reference PDFs', () => {
     expect(fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8')).toBe(before);
   });
 
+  it('KF-D166 v5: a whole home folder or drive is told of before it is looked through', async () => {
+    const asked: unknown[] = [];
+    ui.app = {
+      references: (what) => {
+        asked.push(what);
+        return Promise.resolve(answer('No PDF found'));
+      },
+    };
+    const papers = path.join(home, 'Papers');
+    fs.mkdirSync(papers);
+    const { panel } = await open(project());
+    const choose = async (folders: string[], ...answers: Array<string | undefined>) => {
+      ui.folders.push(folders);
+      ui.warningAnswers.push(...answers);
+      await panel.send({ type: 'settings.addReferenceFolder' });
+      await settledPage();
+      return shown(panel).sharedFolders;
+    };
+    // Where the dialog opens: one press chooses it.
+    expect(await choose([home], undefined)).toEqual([]);
+    expect(ui.warnings).toEqual([`Look for PDFs in all of “${path.basename(home)}”?`]);
+    expect(ui.details[0]).toMatch(/your whole home folder.* can take long.*folder your papers are/);
+    const { root } = path.parse(home);
+    expect(await choose([root], undefined)).toEqual([]);
+    expect(ui.warnings.at(-1)).toBe(`Look for PDFs in all of “${root}”?`);
+    expect(ui.details.at(-1)).toContain('This is a whole drive');
+    expect(asked).toEqual([]);
+
+    // Of several, only the one not meant is left out; a folder of papers is taken without a word.
+    expect(await choose([home, papers], undefined)).toEqual([papers]);
+    expect(ui.warnings).toHaveLength(3);
+    expect(await choose([home], 'Use It Anyway')).toEqual([papers, home]);
+    expect(asked).toEqual([
+      { look: true, again: false },
+      { look: true, again: false },
+    ]);
+  });
+
+  it('KF-D165 v13: in the app, the PDFs of a merged PalimTeX folder are looked for with no other folder there', async () => {
+    const dir = project();
+    const chapter = path.join(dir, 'chapter');
+    fs.mkdirSync(path.join(chapter, 'bib_pdfs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(chapter, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nA chapter.\n\\end{document}\n',
+    );
+    initProject(chapter);
+    ui.app = { references: () => Promise.resolve(answer("In this paper's folder")) };
+    expect(shown((await open(dir)).panel).hasFolder).toBe(false);
+    expect(consolidateNestedPalimtex(dir)).toMatchObject({ refused: [] });
+    const { panel } = await open(dir);
+    await settledPage();
+    expect(shown(panel)).toMatchObject({
+      hasFolder: true,
+      list: { references: [{ inWords: "In this paper's folder" }] },
+    });
+  });
+
   it('in the app: looks once there is a folder, goes on until it is finished, and takes an answer', async () => {
     const dir = project();
     const asked: Array<Record<string, unknown>> = [];

@@ -5,6 +5,7 @@
  * is waiting in front of: the CLI does it.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { BibEntry } from '../latex/commands.js';
 import { PdfNotReadError, openPdf } from '../pdf/page-text.js';
@@ -15,6 +16,7 @@ import { realFolder } from '../util/this-computer.js';
 import { readFileWatched } from '../verify/shadow-tree.js';
 import { type PdfContent, type PdfFacts, keepFacts, keptFacts } from './kept.js';
 import { type FolderPdf, PdfMatcher, newestFirst } from './match.js';
+import { linesOf } from './page-break.js';
 import { NOTHING_READ, readPdfFacts } from './pdf-facts.js';
 import type {
   LookOptions,
@@ -27,6 +29,8 @@ import type {
 import type { ReferenceFolder } from './states.js';
 
 const MAX_DEPTH = 12;
+/** So many files and folders are looked at in one folder: a big library has fewer, a drive more. */
+const MOST_LOOKED_AT = 200_000;
 /** A cloud folder's file that sends nothing for as long is taken not to be on this computer. */
 const STALL_MS = 10_000;
 /** After as many such files in a row, each next one is given less time: a file that is here answers at once. */
@@ -54,46 +58,81 @@ interface PdfFile extends FolderPdf {
   size: number;
 }
 
+/**
+ * Whether a folder is far more than one of papers: a person's whole home folder (or one that holds
+ * it), or a whole drive. They are told so before it is looked through.
+ */
+export function wholeFolder(folder: string, home = os.homedir()): 'home' | 'drive' | undefined {
+  const real = realFolder(folder);
+  const above = path.dirname(real);
+  if (above === real) return 'drive';
+  if (isContained(real, realFolder(home))) return 'home';
+  try {
+    return fs.statSync(real).dev === fs.statSync(above).dev ? undefined : 'drive';
+  } catch {
+    return undefined;
+  }
+}
+
 export class FolderPlace implements ReferencePlace {
   private readonly root: string;
-  private listed?: { files: PdfFile[]; missing?: true };
+  private listed?: { files: PdfFile[]; missing?: true; notAll?: true };
   private silent = 0;
 
   constructor(
     readonly state: 'paper_folder' | 'shared_folder',
     readonly folder: string,
+    private readonly mostLookedAt = MOST_LOOKED_AT,
   ) {
     this.root = realFolder(folder);
   }
 
   /** Every PDF in it. A folder that is not there now, as on a drive taken away, has none. */
   private files(): PdfFile[] {
-    if (this.listed) return this.listed.files;
-    const { root } = this;
+    this.listed ??= this.list();
+    return this.listed.files;
+  }
+
+  /** Folder by folder, those nearest to the top first: where it has to stop, they were looked at. */
+  private list(): { files: PdfFile[]; missing?: true; notAll?: true } {
     const files: PdfFile[] = [];
-    const visit = (dir: string, depth: number): void => {
-      for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
-        const relPath = path.join(dir, entry.name);
-        if (entry.name.startsWith('.')) continue;
-        try {
-          if (entry.isDirectory()) {
-            if (depth < MAX_DEPTH) visit(relPath, depth + 1);
-          } else if (/\.pdf$/i.test(entry.name) && this.mayRead(relPath, entry)) {
-            const { size, mtimeMs } = fs.statSync(path.join(root, relPath));
-            files.push({ relPath: toPosix(relPath), size, mtimeMs });
-          }
-        } catch {
-          // Gone again, or not to be opened by this user: as if it were not there.
+    const inOrder = () => files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+    let lookedAt = 0;
+    let level = [''];
+    for (let depth = 0; depth <= MAX_DEPTH && level.length > 0; depth++) {
+      const below: string[] = [];
+      for (const dir of level) {
+        const entries = this.entriesOf(dir);
+        if (!entries && dir === '') return { files: [], missing: true };
+        for (const entry of entries ?? []) {
+          if (++lookedAt > this.mostLookedAt) return { files: inOrder(), notAll: true };
+          if (entry.name.startsWith('.')) continue;
+          const relPath = path.join(dir, entry.name);
+          if (entry.isDirectory()) below.push(relPath);
+          else files.push(...this.pdfAt(relPath, entry));
         }
       }
-    };
-    try {
-      visit('', 0);
-      this.listed = { files: files.sort((a, b) => a.relPath.localeCompare(b.relPath)) };
-    } catch {
-      this.listed = { files: [], missing: true };
+      level = below;
     }
-    return this.listed.files;
+    return { files: inOrder() };
+  }
+
+  private entriesOf(dir: string): fs.Dirent[] | undefined {
+    try {
+      return fs.readdirSync(path.join(this.root, dir), { withFileTypes: true });
+    } catch {
+      return undefined; // Gone again, or not to be opened by this user: as if it were not there.
+    }
+  }
+
+  private pdfAt(relPath: string, entry: fs.Dirent): PdfFile[] {
+    try {
+      if (!/\.pdf$/i.test(entry.name) || !this.mayRead(relPath, entry)) return [];
+      const { size, mtimeMs } = fs.statSync(path.join(this.root, relPath));
+      return [{ relPath: toPosix(relPath), size, mtimeMs }];
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -160,8 +199,9 @@ export class FolderPlace implements ReferencePlace {
       .sort((a, b) => Number(a.relPath in kept) - Number(b.relPath in kept));
     if (unread.length === 0 && Object.keys(kept).length === files.length) return files.length;
     for (const [index, file] of unread.entries()) {
-      // Where nothing can be kept, looks that end early would never come to an end.
-      if (timeIsUp?.() && keep()) return files.length - (unread.length - index);
+      // One is read at each look, or looks for which listing the folder took all the time would
+      // never come to an end; nor would they where nothing can be kept.
+      if (timeIsUp?.() && index > 0 && keep()) return files.length - (unread.length - index);
       file.facts = await this.read(file);
       if ((index + 1) % KEEP_AFTER === 0) keep();
     }
@@ -270,6 +310,7 @@ export class FolderPlace implements ReferencePlace {
     return {
       pageCount: pdf.pageCount,
       page: async (number) => (await pdf.page(number)).text,
+      lines: async (number) => linesOf(await pdf.page(number)),
       close: () => pdf.close(),
     };
   }
@@ -277,11 +318,20 @@ export class FolderPlace implements ReferencePlace {
   describe(): ReferenceFolder {
     const files = this.files();
     const notRead = files.filter(({ facts }) => facts?.problem === 'not-here').length;
-    const problem = this.listed!.missing
-      ? 'This folder is not there now.'
-      : notRead > 0
-        ? `${plural(notRead, 'PDF')} could not be read. If they are not downloaded to this computer, download them, then look again.`
-        : undefined;
+    const { missing, notAll } = this.listed!;
+    const problem = [
+      ...(missing ? ['This folder is not there now.'] : []),
+      ...(notAll
+        ? [
+            `There is too much in this folder: only the first ${this.mostLookedAt.toLocaleString('en-US')} files and folders were looked at. Remove it, and add the folder your papers are in.`,
+          ]
+        : []),
+      ...(notRead > 0
+        ? [
+            `${plural(notRead, 'PDF')} could not be read. If they are not downloaded to this computer, download them, then look again.`,
+          ]
+        : []),
+    ].join(' ');
     return {
       kind: this.state,
       path: this.folder,
