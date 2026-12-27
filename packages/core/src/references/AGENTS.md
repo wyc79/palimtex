@@ -18,6 +18,7 @@ Owns finding, remembering and reading references' PDFs. It reads and never write
 - `match.ts`: `PdfMatcher`: sure by the path in the entry's `file` field (`pathsIn`), by a DOI or arXiv number that is the PDF's own (it gives it as its own, or names it under the entry's title), or by the key as the file's name; not sure when the PDF's own number is another, by the title or the `file` field's name alone, by a number that is only named; copies of one PDF count once
 - `pdf-facts.ts`: `readPdfFacts`: what is read of a PDF to match it: its own numbers (its description, arXiv's stamp), those its first page names, the start of that page; `lettersOf`, `lettersOfLatex` (titles as compared)
 - `kept.ts`: what is kept in this computer's folder (references/ there): the shared folders (`sharedReferenceFolders`, `setSharedReferenceFolders`), what was read in each PDF, each paper's answers with the PDFs they were given for, what a person confirmed (of a PDF's content, not its path)
+- `program-folders.ts`: where Zotero and Mendeley Reference Manager keep their PDFs on this computer (`zoteroFolder`, `mendeleyFolder`), and which of the two to offer as a shared folder (`programFoldersToOffer`); the programs' own settings and databases are never read
 - `quote.ts`: `findWords` (are these whole words on this page, allowing for line ends, parted words, joined letters, kinds of quotation marks and dashes, and no other word), `passagesWith` (search)
 
 ## Depends on / used by

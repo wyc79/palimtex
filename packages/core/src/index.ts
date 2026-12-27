@@ -1075,6 +1075,7 @@ export {
   type ReferencePages,
   type ReferencePdfErrorCode,
 } from './references/index.js';
+export { programFoldersToOffer, type ReferenceProgram } from './references/program-folders.js';
 export {
   REFERENCE_STATES,
   type ReferenceFolder,

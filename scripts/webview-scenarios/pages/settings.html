@@ -679,6 +679,28 @@
         },
       );
 
+      scenario(
+        'References v3: the folders of Zotero and Mendeley offered in plain words, and only where they are',
+        async () => {
+          for (const looks of [{}, { looks: true, hasFolder: false }]) {
+            clearPosted();
+            const sharedFolders = [];
+            show({ ...baseState(), references: { sharedFolders, ...looks } });
+            check(!/Use (Zotero|Mendeley)/.test(referencePart().innerText), 'offered unfound');
+            tellReferences({ sharedFolders, ...looks, offers: ['zotero', 'mendeley'] });
+            const text = referencePart().innerText;
+            check(text.includes('Zotero keeps its PDFs on this computer.'), text);
+            check(text.includes('Only papers Mendeley has downloaded'), text);
+            check(text.includes('open a paper in Mendeley once'), text);
+            check(text.match(/only reads/g).length >= 2, text);
+            pressed('Use Zotero’s PDFs');
+            pressed('Use Mendeley’s PDFs');
+            const programs = posted('settings.useProgramFolder').map(({ program }) => program);
+            check(programs.join() === 'zotero,mendeley', programs.join());
+          }
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

@@ -45,6 +45,7 @@ import {
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
+import { mendeleyFolder, zoteroFolder } from '../../core/src/references/program-folders.js';
 import { authorIn } from '../src/author-name.js';
 import { ownFile } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
@@ -2473,6 +2474,35 @@ describe('Reference PDFs', () => {
   const settledPage = async () => {
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
   };
+
+  /** The person's own folder on this computer: an empty one, never that of whoever runs this. */
+  let home: string;
+  beforeEach(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-home-')));
+    tempDirs.push(home);
+    for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, home);
+    vi.stubEnv('APPDATA', undefined);
+    vi.stubEnv('XDG_CONFIG_HOME', undefined);
+    expect(os.homedir()).toBe(home);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('offers the folders of Zotero and Mendeley where they are, and uses one only when asked', async () => {
+    const zotero = zoteroFolder();
+    fs.mkdirSync(zotero, { recursive: true });
+    fs.mkdirSync(mendeleyFolder(), { recursive: true });
+    const { panel } = await open(project());
+    expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero', 'mendeley'] });
+    await panel.send({ type: 'settings.useProgramFolder', program: 'zotero' });
+    expect(shown(panel)).toEqual({ sharedFolders: [zotero], offers: ['mendeley'] });
+    // Of a page drawn before: there is nothing to add twice, nor from a folder that is gone.
+    await panel.send({ type: 'settings.useProgramFolder', program: 'zotero' });
+    fs.rmSync(mendeleyFolder(), { recursive: true });
+    await panel.send({ type: 'settings.useProgramFolder', program: 'mendeley' });
+    expect(shown(panel)).toEqual({ sharedFolders: [zotero] });
+    await panel.send({ type: 'settings.removeReferenceFolder', folder: zotero });
+    expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero'] });
+  });
 
   it('keeps the shared folders for every paper on this computer, and in VS Code only those', async () => {
     const dir = project();

@@ -34,6 +34,11 @@ import {
   startSession,
 } from '@palimtex/core';
 import { pathsIn } from '../src/references/match.js';
+import {
+  mendeleyFolder,
+  programFoldersToOffer,
+  zoteroFolder,
+} from '../src/references/program-folders.js';
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
 import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
@@ -164,6 +169,55 @@ it('compares titles by their letters, whatever LaTeX or a PDF makes of them', ()
     'refs.bib',
   );
   expect(lettersOfLatex(entryOf!.title)).toBe(lettersOf('The TeXbook, Naïve Øre–Gdańsk and ß'));
+});
+
+describe('the folders Zotero and Mendeley keep their PDFs in', () => {
+  it('are where each program puts them', () => {
+    const mac = { platform: 'darwin', home: '/Users/ada', env: {} } as const;
+    expect(zoteroFolder(mac)).toBe('/Users/ada/Zotero/storage');
+    expect(mendeleyFolder(mac)).toBe(
+      '/Users/ada/Library/Application Support/Mendeley Reference Manager/userfiles',
+    );
+    const linux = { platform: 'linux', home: '/home/ada', env: {} } as const;
+    expect(zoteroFolder(linux)).toBe('/home/ada/Zotero/storage');
+    expect(mendeleyFolder(linux)).toBe('/home/ada/.config/Mendeley Reference Manager/userfiles');
+    expect(mendeleyFolder({ ...linux, env: { XDG_CONFIG_HOME: '/conf' } })).toBe(
+      '/conf/Mendeley Reference Manager/userfiles',
+    );
+    const windows = { platform: 'win32', home: 'C:\\Users\\ada', env: {} } as const;
+    expect(zoteroFolder(windows)).toBe('C:\\Users\\ada\\Zotero\\storage');
+    const inRoaming = 'C:\\Users\\ada\\AppData\\Roaming\\Mendeley Reference Manager\\userfiles';
+    expect(mendeleyFolder(windows)).toBe(inRoaming);
+    expect(mendeleyFolder({ ...windows, env: { APPDATA: 'D:\\Roaming' } })).toBe(
+      'D:\\Roaming\\Mendeley Reference Manager\\userfiles',
+    );
+  });
+
+  it('are offered where they are found, until they are among the shared folders', () => {
+    const home = folder('refs-home');
+    const computer = { platform: 'darwin', home, env: {} } as const;
+    const offered = () => programFoldersToOffer(computer).map(({ program }) => program);
+    expect(offered()).toEqual([]);
+    const zotero = zoteroFolder(computer);
+    fs.mkdirSync(path.join(home, 'Zotero'));
+    fs.writeFileSync(zotero, 'a file, not a folder');
+    expect(offered()).toEqual([]);
+    fs.rmSync(zotero);
+    fs.mkdirSync(zotero);
+    expect(programFoldersToOffer(computer)).toEqual([{ program: 'zotero', folder: zotero }]);
+    fs.mkdirSync(mendeleyFolder(computer), { recursive: true });
+    expect(offered()).toEqual(['zotero', 'mendeley']);
+    expect(sharedReferenceFolders()).toEqual([]);
+
+    // One folder of Zotero's is not all of it; a folder around it, or a link to it, is.
+    setSharedReferenceFolders([path.join(zotero, 'AAAA1111'), library]);
+    expect(offered()).toEqual(['zotero', 'mendeley']);
+    setSharedReferenceFolders([path.join(home, 'Zotero')]);
+    expect(offered()).toEqual(['mendeley']);
+    fs.symlinkSync(zotero, path.join(home, 'my papers'));
+    setSharedReferenceFolders([path.join(home, 'my papers'), mendeleyFolder(computer)]);
+    expect(offered()).toEqual([]);
+  });
 });
 
 describe('which references have a PDF', () => {

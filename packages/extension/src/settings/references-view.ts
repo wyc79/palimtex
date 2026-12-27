@@ -1,7 +1,20 @@
 /** The Settings page's Reference PDFs section, as drawn; what it shows is worked out in ./references.ts. */
+import type { ReferenceProgram } from '@palimtex/core';
 import { REFERENCE_STATES, plural, type ReferenceRow } from '@palimtex/core/browser';
 import { el } from './dom.js';
 import type { SettingsReferenceMessage, SettingsReferences } from './protocol.js';
+
+/** What using a reference manager's own folder means, said where it is offered. */
+const PROGRAMS: Record<ReferenceProgram, { button: string; says: string }> = {
+  zotero: {
+    button: 'Use Zotero’s PDFs',
+    says: 'Zotero keeps its PDFs on this computer. PalimTeX only reads them there.',
+  },
+  mendeley: {
+    button: 'Use Mendeley’s PDFs',
+    says: 'Only papers Mendeley has downloaded to this computer are there, also those of your groups: open a paper in Mendeley once to have it. PalimTeX only reads them there.',
+  },
+};
 
 /** The groups a person opened, kept while the section is drawn again. */
 const opened = new Set<string>();
@@ -49,6 +62,14 @@ export function referencesSection(
         ),
       ),
     ),
+    ...(references.offers ?? []).flatMap((program) => [
+      el(
+        'div',
+        { className: 'ptx-row' },
+        button(PROGRAMS[program].button, { type: 'settings.useProgramFolder', program }),
+      ),
+      hint(PROGRAMS[program].says),
+    ]),
     el(
       'div',
       { className: 'ptx-row' },

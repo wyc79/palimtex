@@ -1803,7 +1803,7 @@ export function createProgram(): Command {
   const referencesCmd = program
     .command('references')
     .description(
-      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings. PalimTeX reads them and downloads nothing",
+      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings, which can be the folder a reference manager keeps its PDFs in (Zotero's storage, Mendeley's downloads). PalimTeX reads them and downloads nothing",
     );
   /** A paper that was never set up for review has references too. */
   const paperRoot = () => {

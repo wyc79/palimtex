@@ -3,6 +3,7 @@ import type {
   ChosenColors,
   HeldTally,
   ReferenceList,
+  ReferenceProgram,
   SubmissionProfile,
   TidyReport,
 } from '@palimtex/core';
@@ -83,6 +84,8 @@ export interface SettingsSaving {
 /** The Reference PDFs section: for the person on this computer, but for the paper's own folder. */
 export interface SettingsReferences {
   sharedFolders: string[];
+  /** The reference managers whose own folder of PDFs is here and is not among them. */
+  offers?: ReferenceProgram[];
   /** Only the desktop app looks which references have a PDF: in VS Code an agent's command does. */
   looks?: true;
   /** There is a folder to look in. */
@@ -97,6 +100,8 @@ export interface SettingsReferences {
 /** What the page asks of that section. */
 export type SettingsReferenceMessage =
   | { type: 'settings.addReferenceFolder' }
+  /** One of the offers; which folder that is, the host works out itself. */
+  | { type: 'settings.useProgramFolder'; program: ReferenceProgram }
   | { type: 'settings.removeReferenceFolder'; folder: string }
   /** Made when it is not there, and shown in Finder. */
   | { type: 'settings.openBibPdfs' }
