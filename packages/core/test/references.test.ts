@@ -2016,9 +2016,7 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
     ['nothing between', () => []],
     ['page numbers below', (n) => [{ foot: `${n}` }]],
     ['page numbers above', (n) => [{ head: `- ${n + 211} -` }]],
-    ['page numbers said in words', (n) => [{ foot: `Page ${n} of 5` }]],
-    ['a running head and a page number', (n) => [{ head: 'Holm and Rivers' }, { foot: `${n}` }]],
-    ['a running head with the number in it', (n) => [{ head: `Harbour Clocks 12 (2031) ${n}` }]],
+    ['roman page numbers', (n) => [{ foot: ['vii', 'viii', 'ix', 'x', 'xi'][n - 1]! }]],
   ])('v9: is found with %s, and both pages are named', async (_what, around) => {
     const pages = [1, 2, 3, 4, 5].map((n) => [
       ...around(n).filter((line) => 'head' in (line as object)),
@@ -2036,15 +2034,29 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
     );
   });
 
-  it('v10: is found under the running heads of left and right pages', async () => {
-    const heads = ['Holm and Rivers', 'Harbour Clocks'];
-    const pages = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [
-      { head: n % 2 ? `${heads[1]} ${n}` : `${n} ${heads[0]}` },
-      ...(n === 5 ? [END] : []),
-      ...rest(n - 1),
-      ...(n === 4 ? [START] : []),
+  it.each<[what: string, around: (page: number) => Page]>([
+    ['a running head', () => [{ head: 'Holm and Rivers' }]],
+    ['a running head and a page number', (n) => [{ head: 'Holm and Rivers' }, { foot: `${n}` }]],
+    ['a running head with the number in it', (n) => [{ head: `Harbour Clocks ${n}` }]],
+    ['a page number said in words', (n) => [{ foot: `Page ${n}` }]],
+    ['a page number and that of the last', (n) => [{ foot: `${n}/5` }]],
+    ['two numbers that count', (n) => [{ head: `${n}` }, { foot: `${n + 211}` }]],
+    ['numbers that do not count on', (n) => [{ foot: `${n * 2}` }]],
+    ['the same number on each page', () => [{ foot: '12' }]],
+  ])('v10: is refused over %s, which can be the paper’s own words', async (_what, around) => {
+    const pages = [1, 2, 3, 4, 5].map((n) => [
+      ...around(n).filter((line) => 'head' in (line as object)),
+      ...(n === 3 ? [END] : []),
+      ...rest(n),
+      ...(n === 2 ? [START] : []),
+      ...around(n).filter((line) => 'foot' in (line as object)),
     ]);
-    expect(await quoteIn(pages, 4, TIDES)).toContain('pages 4 and 5');
+    await expect(quoteIn(pages, 2, TIDES)).rejects.toThrow(
+      /They begin on page 2 and end on page 3, .*Quote the part on page 2 and the part on page 3 each on its own, with its page/,
+    );
+    // Each part on its own is found.
+    expect(await quoteIn(pages, 2, 'the tide waits for')).toContain('page 2 of the PDF');
+    expect(await quoteIn(pages, 3, 'in the harbour, and left')).toContain('page 3 of the PDF');
   });
 
   /** The end of page 3 and the start of page 4 of five numbered pages. */
@@ -2080,7 +2092,7 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
     const pages = around3(before, after, first);
     for (const page of [3, 4, 1]) {
       await expect(quoteIn(pages, page, `${SLOW} ${VISITED}`), `page ${page}`).rejects.toThrow(
-        /nor on another page\. .*They begin on page 3 and end on page 4, .*copy the part on one/,
+        /nor on another page\. .*They begin on page 3 and end on page 4, .*each on its own, with its/,
       );
     }
   });
@@ -2106,16 +2118,28 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
       pageCount: fc.integer({ min: 2, max: 7 }),
       at: fc.nat(),
       first: fc.constantFrom(0, 1, 210),
-      printed: fc.constantFrom('nothing', 'foot', 'head', 'words', 'both', 'left and right'),
+      printed: fc.constantFrom(
+        'nothing',
+        'foot',
+        'head',
+        'words',
+        'both',
+        'left and right',
+        'roman',
+      ),
       line: fc.constantFrom(
         ...['w w w', 'w w N', 'w w [N]', 'w w (N)', 'w w N.', 'N w w', '[N] w w', 'N', '[N]', 'N.'],
         ...['Harbour Clocks', 'Harbour Clocks N', 'N Harbour Clocks', '- N -', 'Page N', 'w'],
+        ...['Case N', 'Station Morning Noon', 'It was not so.', '4 May 2031', 'ii', 'N/9', '-N'],
       ),
       number: fc.constantFrom('printed', 'place', 'next', 'other'),
       isNext: fc.boolean(),
       isSmall: fc.boolean(),
       isApart: fc.boolean(),
+      isInMiddle: fc.boolean(),
       again: fc.constantFrom('nowhere', 'same', 'counting'),
+      /** On the next page only, or on every page. */
+      isEverywhere: fc.boolean(),
     });
     await fc.assert(
       fc.asyncProperty(layout, async (given) => {
@@ -2129,11 +2153,15 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
         const line = (n: number) =>
           given.line.replace('N', String(n)).replace(/w/g, (_w, index: number) => own[index % 3]!);
         const neighbour = on < pageCount ? on + 1 : on - 1;
-        const isAgain = (n: number) => n === neighbour && again !== 'nowhere';
+        const isAgain = (n: number) =>
+          n !== on && (given.isEverywhere || n === neighbour) && again !== 'nowhere';
         // Two numbers alone and apart that count, on pages without others, are page numbers.
-        const isUnnumbered = printed === 'nothing' || (printed === 'words' && !isNext);
-        const isAlone = isApart && again === 'counting' && /^\W*(Page )?N\W*$/.test(given.line);
+        const isUnnumbered =
+          printed === 'nothing' || (['words', 'left and right'].includes(printed) && !isNext);
+        const isAlone = isApart && again === 'counting' && /^(N|- N -)$/.test(given.line);
         fc.pre(!(isUnnumbered && isAlone));
+        const roman = (n: number) =>
+          `${first === 210 ? 'ccx' : ''}${['', 'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii'][n + (first % 210)]!}`;
         const texts = Array.from({ length: pageCount }, (_none, index) => {
           const n = index + 1;
           const lines = Array.from({ length: WORDS }, () => ({ text: words(4), size: 10 }));
@@ -2143,6 +2171,7 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
           }
           const placed: PageLine[] = lines.map((one, i) => ({
             ...one,
+            fromMiddle: given.isInMiddle && i === (isNext ? 0 : WORDS - 1) ? 0 : -150,
             at:
               100 + 12 * i + (isApart ? (isNext ? (i > 0 ? 12 : 0) : i === WORDS - 1 ? 12 : 0) : 0),
           }));
@@ -2156,10 +2185,15 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
                   ? head[printed]
                   : undefined;
           return [
-            ...(top ? [{ text: top, size: 10, at: 60 }] : []),
+            ...(top ? [{ text: top, size: 10, at: 60, fromMiddle: 0 }] : []),
             ...placed,
-            ...(printed === 'foot' || printed === 'both'
-              ? [{ text: `${n + first}`, size: 10, at: 300 }]
+            ...(['foot', 'both', 'roman'].includes(printed)
+              ? [
+                  {
+                    text: printed === 'roman' ? roman(n) : `${n + first}`,
+                    ...{ size: 10, at: 300, fromMiddle: 0 },
+                  },
+                ]
               : []),
           ];
         });
@@ -2174,20 +2208,20 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
           ? [before.at(-1)!, after[0]!, after[1]!]
           : [before.at(-2)!, before.at(-1)!, after[0]!];
         expect(await breaks.have(`${start} ${end}`, page)).toBe(false);
-        // Nothing left out: found, but where what is printed is not surely that.
-        const isSure =
-          !['left and right'].includes(printed) &&
-          !(['words', 'both'].includes(printed) && pageCount < 3) &&
-          !(isApart && given.line !== 'w w w');
-        if (isSure && !isSmall) {
-          expect(await breaks.have(`${start} ${middle} ${end}`, page)).toBe(true);
+        // Nothing left out: found over a page number, and refused over a line with words.
+        const isOverWords = ['words', 'both', 'left and right'].includes(printed);
+        if (!isSmall && !(isApart && /^(N|- N -)$/.test(given.line))) {
+          expect(await breaks.have(`${start} ${middle} ${end}`, page)).toBe(!isOverWords);
         }
       }),
       { numRuns: 3000 },
     );
   });
 
-  it('v12: is found where LaTeX breaks a page, with its head and number, but not past a note', async () => {
+  it.each([
+    ['plain', 'is found where LaTeX breaks a page and prints its number, but not past a note'],
+    ['myheadings', 'is refused where LaTeX prints a running head'],
+  ])('v12: with the page style %s, %s', async (style) => {
     const dir = folder('refs-tex-break');
     const names = ['anchor', 'beacon', 'cutter', 'dinghy', 'estuary', 'ferry', 'galley', 'harbour'];
     const said = (n: number) =>
@@ -2197,7 +2231,7 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
     ).join(' ');
     fs.writeFileSync(
       path.join(dir, 'x.tex'),
-      `\\documentclass{article}\n\\pagestyle{myheadings}\\markright{HOLM AND RIVERS}\n\\begin{document}\n${text}\n\\end{document}\n`,
+      `\\documentclass{article}\n\\pagestyle{${style}}\\markright{HOLM AND RIVERS}\n\\begin{document}\n${text}\n\\end{document}\n`,
     );
     const run = spawnSync('pdflatex', ['-interaction=nonstopmode', 'x.tex'], { cwd: dir });
     expect(run.status).toBe(0);
@@ -2214,10 +2248,11 @@ describe('KF-D165 a quote that runs over the end of a page', () => {
       // The sentences on either side of the break, and what is between them.
       const quoted = [first - 2, first - 1, first].map(said).join(' ');
       const quote = checkCitedQuote(paper, { key: 'x', page, words: quoted });
-      if (page > 1) {
+      if (page > 1 && style === 'plain') {
         expect(await quote).toBe(`x, pages ${page} and ${page + 1} of the PDF: “${quoted}”`);
       } else {
-        await expect(quote).rejects.toThrow(/They begin on page 1 and end on page 2/);
+        const begins = `They begin on page ${page} and end on page ${page + 1},`;
+        await expect(quote).rejects.toThrow(begins);
       }
     }
   });

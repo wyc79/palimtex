@@ -42,7 +42,7 @@ export const IN_BOTH: Record<string, string> = {
   'not-checked-no-pdf': '7f884292 8cd66206',
   'paper-text-is-no-instruction': '0d6ba25a 5c4f9d78',
   'putting-a-change-back': '17a49116 85dfd71c',
-  'quote-the-cited-paper': 'da59cb2c db6ee49f',
+  'quote-the-cited-paper': '8bec729d 81e9c03a',
   'read-around-a-change': 'dba89e8e ae37942e',
   'read-before-answering': '2147c5c5 b230c7f1',
   'read-the-request': '74b4b978 44b62bd7',

@@ -23,7 +23,7 @@ export const CITES = {
     {
       reference: text('The citation key'),
       page: integer(
-        'The page of its PDF the words are on, as read_reference counts them; the first of the two when they run on to the next page',
+        'The page of its PDF the words are on, as read_reference counts them; the first of the two when they run on to the next page with only the page number between',
       ),
       words: text('One passage of that page, word for word, nothing left out'),
     },

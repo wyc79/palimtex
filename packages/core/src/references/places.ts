@@ -52,6 +52,8 @@ export interface PageLine {
   text: string;
   /** In points from the page's top. */
   at?: number;
+  /** How far its middle is from the page's, in points: to the right, or less than 0. */
+  fromMiddle?: number;
   size?: number;
 }
 

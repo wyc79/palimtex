@@ -1,54 +1,54 @@
 /**
  * Words that run on from one page of a PDF to the next. Between the two stands what a page prints
- * around its text. Only what is surely not the paper's own words may be left out of a quote: a page
- * number alone on its line, and a running head. A note, a caption or a line in small letters can be
- * the paper's own words, and is not left out: such a quote is refused.
+ * around its text, and only a page number may be left out of a quote: no line with a word in it is.
+ * Nothing tells a running head, "Harbour Clocks 4", from the paper's own heading, "Case 4". So a
+ * quote with a running head, a note or a caption between its two parts is refused.
  */
 import type { PdfPage } from '../pdf/page-text.js';
-import { lettersOf } from './pdf-facts.js';
 import type { PageLine, ReferenceText } from './places.js';
 import { findWords } from './quote.js';
 
-/** Pages on either side that are asked for the same running head: left and right pages differ. */
-const NEAR = 4;
-/** Lines nearer to each other than this, in points, are at one height. */
+/** Things nearer to each other than this, in points, are at one height. */
 const SAME_HEIGHT = 2;
-/** What is printed around the text stands further from it than its lines do from each other. */
+/** A number's middle moves as it gets longer: from 9 to 10, from vii to viii. */
+const SAME_PLACE = 8;
+/** A page number stands further from the text than the text's lines do from each other. */
 const APART = 1.2;
 /** Letters of a quote are of one size on both pages: a note's are not the text's. */
 const SAME_SIZE = 0.05;
-const PAGE_NUMBER = /^[\s|–—-]*(?:page|p\.)?\s*(\d{1,5})(?:\s*(?:of|\/)\s*\d{1,5})?[\s|–—-]*$/i;
+/** Nothing but a number, maybe between two of the same marks: 12, – 12 –, xii. */
+const NUMBER_ALONE = /^([-–—|·•~]?)\s*(\d{1,5}|[ivxlcdm]+|[IVXLCDM]+)\s*\1$/;
 
 /** A page's lines, each with where it stands and how large its letters are, where the PDF says it. */
-export function linesOf({ text, items }: Pick<PdfPage, 'text' | 'items'>): PageLine[] {
+export function linesOf({
+  text,
+  items,
+  width,
+}: Pick<PdfPage, 'text' | 'items' | 'width'>): PageLine[] {
   const texts = text.split('\n');
-  const longest = texts.map(() => ({ letters: 0, at: 0, size: 0 }));
+  const found = texts.map(() => ({ letters: 0, at: 0, size: 0, left: Infinity, right: -Infinity }));
   let from = 0;
-  let line = 0;
-  for (const { str, y, h } of items) {
-    const found = text.indexOf(str, from);
-    if (found < 0) continue;
-    line += text.slice(from, found).split('\n').length - 1;
-    from = found + str.length;
+  let index = 0;
+  for (const { str, x, y, w, h } of items) {
+    const start = text.indexOf(str, from);
+    if (start < 0) continue;
+    index += text.slice(from, start).split('\n').length - 1;
+    from = start + str.length;
     const letters = str.trim().length;
-    if (letters > longest[line]!.letters) longest[line] = { letters, at: y + h, size: h };
+    if (letters === 0) continue;
+    const line = found[index]!;
+    if (letters > line.letters) Object.assign(line, { letters, at: y + h, size: h });
+    line.left = Math.min(line.left, x);
+    line.right = Math.max(line.right, x + w);
   }
-  return texts.map((one, index) => {
-    const { letters, at, size } = longest[index]!;
-    return { text: one, ...(letters > 0 ? { at, size } : {}) };
+  return texts.map((one, i) => {
+    const { letters, at, size, left, right } = found[i]!;
+    const fromMiddle = (left + right - width) / 2;
+    return { text: one, ...(letters > 0 ? { at, size, fromMiddle } : {}) };
   });
 }
 
 const inOneText = (lines: readonly PageLine[]) => lines.map(({ text }) => text).join('\n');
-
-/** What stands highest or lowest on a page, when it stands apart from the text. */
-interface Edge {
-  lines: PageLine[];
-  text: string;
-  at: number;
-}
-type Side = 'top' | 'bottom';
-const SIDES: readonly Side[] = ['top', 'bottom'];
 
 /** The places where one page of a PDF ends and the next begins. */
 export class PageBreaks {
@@ -97,7 +97,10 @@ export class PageBreaks {
   private lines(page: number): Promise<PageLine[]> {
     let lines = this.read.get(page);
     if (!lines) {
-      lines = this.text.lines(page).then((all) => all.filter(({ text }) => text.trim() !== ''));
+      const none = page < 1 || page > this.text.pageCount;
+      lines = (none ? Promise.resolve([]) : this.text.lines(page)).then((all) =>
+        all.filter(({ text }) => text.trim() !== ''),
+      );
       this.read.set(page, lines);
     }
     return lines;
@@ -105,40 +108,72 @@ export class PageBreaks {
 
   private ownText(page: number): Promise<PageLine[]> {
     let own = this.own.get(page);
-    if (!own) this.own.set(page, (own = this.withoutPrinted(page)));
+    if (!own) this.own.set(page, (own = this.withoutNumber(page)));
     return own;
   }
 
-  /** A page's lines without its number and its running head, where those are surely such. */
-  private async withoutPrinted(page: number): Promise<PageLine[]> {
-    const from = Math.max(1, page - NEAR);
-    const to = Math.min(this.text.pageCount, page + NEAR);
-    const numbers = Array.from({ length: to - from + 1 }, (_none, index) => from + index);
-    const pages = await Promise.all(numbers.map((number) => this.lines(number)));
-    const usual = usualDistance(pages);
-    const edges = pages.map((lines) => ({
-      top: edgeOf(lines, 'top', usual),
-      bottom: edgeOf(lines, 'bottom', usual),
-    }));
-    const here = numbers.indexOf(page);
-    const others = edges.flatMap((edge, index) =>
-      index === here ? [] : [{ edge, further: numbers[index]! - page }],
-    );
-    const around = new Set<PageLine>();
-    for (const side of SIDES) {
-      const edge = edges[here]![side];
-      if (!edge) continue;
-      const isNumber = isPageNumber(edges[here]!, side, others);
-      if (isNumber || isRunningHead(edge, side, others)) {
-        for (const line of edge.lines) around.add(line);
-      }
-    }
-    return pages[here]!.filter((line) => !around.has(line));
+  /**
+   * A page's lines without its number: one alone and apart from the text at the page's top or
+   * bottom, which counts on by one from the same place on the page before, or to that on the next.
+   */
+  private async withoutNumber(page: number): Promise<PageLine[]> {
+    const near = await Promise.all([page - 1, page, page + 1].map((one) => this.lines(one)));
+    const [before, here, after] = near.map((lines) => numbersAtEdges(lines, near)) as [
+      Edges,
+      Edges,
+      Edges,
+    ];
+    const counts = (side: Side): boolean =>
+      followsOn(before[side], here[side]) || followsOn(here[side], after[side]);
+    const sides = SIDES.filter(counts);
+    // A page has one number. Of two that count neither is surely it.
+    const number = sides.length === 1 ? here[sides[0]!]!.line : undefined;
+    return near[1]!.filter((line) => line !== number);
   }
 }
 
+type Side = 'top' | 'bottom';
+const SIDES: readonly Side[] = ['top', 'bottom'];
+
+interface NumberAlone {
+  line: PageLine;
+  value: number;
+  /** How it is written: the page before `iv` is not 3. */
+  isRoman: boolean;
+}
+type Edges = Record<Side, NumberAlone | undefined>;
+
+/** The number that stands highest and the one that stands lowest, each alone and apart. */
+function numbersAtEdges(lines: readonly PageLine[], near: readonly PageLine[][]): Edges {
+  const apart = Math.max(usualDistance([lines]) ?? 0, usualDistance(near) ?? Infinity) * APART;
+  const at = (side: Side): NumberAlone | undefined => {
+    const heights = lines.map(({ at: height }) => height);
+    if (heights.some((height) => height === undefined)) return undefined;
+    const edge = (side === 'top' ? Math.min : Math.max)(...(heights as number[]));
+    const its = lines.filter((line) => Math.abs(line.at! - edge) <= SAME_HEIGHT);
+    const others = lines.filter((line) => !its.includes(line));
+    if (its.length !== 1 || others.length === 0) return undefined;
+    if (Math.min(...others.map((line) => Math.abs(line.at! - edge))) < apart) return undefined;
+    const written = NUMBER_ALONE.exec(its[0]!.text.trim())?.[2];
+    if (written === undefined) return undefined;
+    const isRoman = !/\d/.test(written);
+    const value = isRoman ? fromRoman(written) : Number(written);
+    return value === undefined ? undefined : { line: its[0]!, value, isRoman };
+  };
+  return { top: at('top'), bottom: at('bottom') };
+}
+
+/** Whether a number is one more than that on the page before, at its place, or across the page. */
+function followsOn(before: NumberAlone | undefined, after: NumberAlone | undefined): boolean {
+  if (!before || !after || before.isRoman !== after.isRoman) return false;
+  if (after.value !== before.value + 1) return false;
+  if (Math.abs(before.line.at! - after.line.at!) > SAME_HEIGHT) return false;
+  const [there, here] = [before.line.fromMiddle ?? NaN, after.line.fromMiddle ?? NaN];
+  return Math.abs(there - here) <= SAME_PLACE || Math.abs(there + here) <= SAME_PLACE;
+}
+
 /** The distance between a line and the next that most lines of these pages have. */
-function usualDistance(pages: readonly PageLine[][]): number {
+function usualDistance(pages: ReadonlyArray<readonly PageLine[]>): number | undefined {
   const counts = new Map<number, number>();
   for (const lines of pages) {
     for (const [index, { at }] of lines.entries()) {
@@ -148,72 +183,30 @@ function usualDistance(pages: readonly PageLine[][]): number {
       counts.set(distance, (counts.get(distance) ?? 0) + 1);
     }
   }
-  return [...counts].sort(([a, m], [b, n]) => n - m || b - a)[0]?.[0] ?? Infinity;
+  return [...counts].sort(([a, m], [b, n]) => n - m || b - a)[0]?.[0];
 }
 
-/** What is at a page's very edge, when it stands apart; nothing where the PDF tells no heights. */
-function edgeOf(lines: readonly PageLine[], side: Side, usual: number): Edge | undefined {
-  if (lines.some(({ at }) => at === undefined)) return undefined;
-  const heights = lines.map(({ at }) => at!);
-  const at = side === 'top' ? Math.min(...heights) : Math.max(...heights);
-  const isAtIt = (height: number) => Math.abs(height - at) <= SAME_HEIGHT;
-  const toText = Math.min(
-    ...heights.filter((one) => !isAtIt(one)).map((one) => Math.abs(one - at)),
-  );
-  if (!Number.isFinite(toText) || toText < usual * APART) return undefined;
-  const its = lines.filter((line) => isAtIt(line.at!));
-  return { lines: its, text: its.map(({ text }) => text).join(' '), at };
-}
+const ROMAN = Object.entries({
+  ...{ m: 1000, cm: 900, d: 500, cd: 400, c: 100, xc: 90 },
+  ...{ l: 50, xl: 40, x: 10, ix: 9, v: 5, iv: 4, i: 1 },
+});
 
-type Edges = Record<Side, Edge | undefined>;
-type OtherPage = { edge: Edges; further: number };
-
-const numbersIn = (text: string): number[] => (text.match(/\d+/g) ?? []).map(Number);
-
-/** Another page's same edge, as far as it is at the same height. */
-const sameEdge = ({ edge }: OtherPage, side: Side, at: number): Edge | undefined => {
-  const there = edge[side];
-  return there && Math.abs(there.at - at) <= SAME_HEIGHT ? there : undefined;
-};
-
-/**
- * A number alone that counts with the pages: at the same place another page has the one that is as
- * many further. A page has one: with another that counts at its other edge, neither is surely it.
- */
-function isPageNumber(edges: Edges, side: Side, others: readonly OtherPage[]): boolean {
-  const numberOf = (edge: Edge | undefined) => PAGE_NUMBER.exec(edge?.text ?? '')?.[1];
-  const edge = edges[side]!;
-  const number = numberOf(edge);
-  if (number === undefined) return false;
-  const beyond = side === 'top' ? 'bottom' : 'top';
-  const counts = (at: Side, one: number) =>
-    others.some((other) => {
-      const there = sameEdge(other, at, edges[at]!.at);
-      return numbersIn(there?.text ?? '').includes(one + other.further);
-    });
-  if (numbersIn(edges[beyond]?.text ?? '').some((one) => counts(beyond, one))) return false;
-  return others.some(
-    (other) => numberOf(sameEdge(other, side, edge.at)) === `${Number(number) + other.further}`,
-  );
-}
-
-/**
- * The same words at the same height on two other pages at least, where any number in them is the
- * same as well, or counts with the pages.
- */
-function isRunningHead(edge: Edge, side: Side, others: readonly OtherPage[]): boolean {
-  const lettersIn = (text: string) => lettersOf(text).replace(/\d+/g, '');
-  const letters = lettersIn(edge.text);
-  if (letters.length < 3) return false;
-  const numbers = numbersIn(edge.text);
-  const like = others.filter((other) => {
-    const there = sameEdge(other, side, edge.at);
-    if (!there || lettersIn(there.text) !== letters) return false;
-    const theirs = numbersIn(there.text);
-    return (
-      theirs.length === numbers.length &&
-      theirs.every((one, index) => [0, other.further].includes(one - numbers[index]!))
-    );
-  });
-  return like.length > 1;
+/** The value of a roman number written the one way it is written; undefined for other letters. */
+function fromRoman(written: string): number | undefined {
+  let rest = written.toLowerCase();
+  let value = 0;
+  for (const [letters, worth] of ROMAN) {
+    while (rest.startsWith(letters)) {
+      value += worth;
+      rest = rest.slice(letters.length);
+    }
+  }
+  const again = ROMAN.reduce<[string, number]>(
+    ([text, left], [letters, worth]) => [
+      text + letters.repeat(Math.floor(left / worth)),
+      left % worth,
+    ],
+    ['', value],
+  )[0];
+  return rest === '' && again === written.toLowerCase() ? value : undefined;
 }

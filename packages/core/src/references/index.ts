@@ -655,7 +655,7 @@ export function checkCitedQuote(
     const pages = Array.from({ length: text.pageCount }, (_none, index) => index + 1);
     for (const first of new Set([page, page - 1, ...pages])) {
       if (await breaks.areOn(words, first)) {
-        where = `They begin on page ${first} and end on page ${first + 1}, and something stands between that may be the paper's own words: copy the part on one of the two pages.`;
+        where = `They begin on page ${first} and end on page ${first + 1}, and more than a page number stands between, such as a running head, a note, or words that were left out. Quote the part on page ${first} and the part on page ${first + 1} each on its own, with its page: one in each comment.`;
         break;
       }
     }
