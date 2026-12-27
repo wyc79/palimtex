@@ -55,12 +55,16 @@ import {
   supersedeRevisions,
   updateReviewSettings,
 } from '@palimtex/core';
+import { placingWork } from '../src/anchors/index.js';
 import { withoutComputer } from '../src/events/names.js';
 import { ownFile } from './support/history.js';
 
-/** Each time two texts were compared word by word: with which limit, and whether that was reached. */
+/**
+ * Each time two texts were compared word by word: with which limit, whether that was reached, and
+ * how many words differed as far as it came, whose square the time grows with.
+ */
 const { compared } = vi.hoisted(() => ({
-  compared: [] as { most: number | undefined; isGivenUp: boolean }[],
+  compared: [] as { most: number | undefined; isGivenUp: boolean; differ: number }[],
 }));
 vi.mock('diff', async (load) => {
   const diff = await load<typeof import('diff')>();
@@ -73,7 +77,10 @@ vi.mock('diff', async (load) => {
     ...diff,
     diffWordsWithSpace: (...asked: Parameters<typeof compare>) => {
       const parts = compare(...asked);
-      compared.push({ most: asked[2]?.maxEditLength, isGivenUp: parts === undefined });
+      const most = asked[2]?.maxEditLength;
+      const changed = parts?.filter(({ added, removed }) => added || removed);
+      const differ = changed?.reduce((n, { count }) => n + count, 0) ?? most!;
+      compared.push({ most, isGivenUp: parts === undefined, differ });
       return parts;
     },
   };
@@ -1661,7 +1668,10 @@ describe('KF-D159 a long stretch written anew, with comments in it', () => {
     expect(on.map(({ words }) => ` ${words.split(' ').at(-1)}`)).toEqual(quotes);
   });
 
-  it('v1: more than can be compared while a person waits: given up, and each is still on its line', () => {
+  /** What it took, in words that differ, squared; one comparison to its limit is 16 million. */
+  const work = (asked: typeof compared) => asked.reduce((sum, { differ }) => sum + differ ** 2, 0);
+
+  it('v1: more than can be compared while a person waits, with a number of its own in each line: on it', () => {
     const [before, after] = [lines(500, false), lines(500, true)];
     const numbers = [50, 150, 250, 350, 499];
     const { on, asked } = accept(
@@ -1670,13 +1680,163 @@ describe('KF-D159 a long stretch written anew, with comments in it', () => {
       numbers.map((n) => ` ${n}.`),
     );
     // Nothing is compared for longer than a limit says, whatever the computer.
-    expect(asked[0]).toEqual({ most: 4000, isGivenUp: true });
-    for (const { most, isGivenUp } of asked.slice(1)) {
-      expect(isGivenUp).toBe(false);
-      expect(most).toBeUndefined();
-    }
+    expect(asked[0]).toMatchObject({ most: 4000, isGivenUp: true });
+    expect(work(asked.slice(1))).toBeLessThan(1_000_000);
     const lineOf = (from: number) => after.slice(0, from).split('\n').length - 1;
     expect(on.map(({ from }) => lineOf(from))).toEqual(numbers);
+  });
+
+  describe('past the limit, in prose with nothing of its own in a line (found by the review)', () => {
+    /** Invented prose, the same each time: a few words are common and most are rare, as in any. */
+    const prose = (seed: number) => {
+      const upTo = (n: number) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.floor((seed / 2 ** 32) * n);
+      };
+      const syllable = () => 'bcdfglmnprstv'[upTo(13)]! + 'aeiou'[upTo(5)]!;
+      const known = Array.from({ length: 2500 }, () =>
+        Array.from({ length: 2 + upTo(3) }, syllable).join(''),
+      );
+      const word = () => known[Math.floor(2500 ** (upTo(1e6) / 1e6)) - 1]!;
+      const line = () => Array.from({ length: 12 }, word);
+      return {
+        lines: (count: number) => Array.from({ length: count }, line),
+        /** So many in a hundred words changed: another word, two or none in the place of each. */
+        changed: (text: string[][], share: number) =>
+          text.map((words) =>
+            words.flatMap((old) => {
+              if (upTo(100) >= share) return [old];
+              const by = upTo(8);
+              return by === 0 ? [] : by === 1 ? [word(), word()] : [word()];
+            }),
+          ),
+      };
+    };
+    const textOf = (text: string[][]) => text.map((words) => `${words.join(' ')}.\n`).join('');
+    const startOf = (text: string[][], line: number) => textOf(text.slice(0, line)).length;
+    const HEAD = 'What stands before it.\n';
+
+    /** `old` replaced by `anew`, and comments carried through that as one accept carries them. */
+    function through(old: string[][], anew: string[][], limit = placingWork()) {
+      const [was, is] = [textOf(old), textOf(anew)];
+      const before = `${HEAD}${was}What stands after it.\n`;
+      const op = makeOp(before, 'a.tex', HEAD.length, HEAD.length + was.length, is, 'replace');
+      const step = { ops: [op], textAfter: applyOps(before, [op]) };
+      return (from: number, to: number) => {
+        const anchor = createSourceAnchor('ANC-0001', 'a.tex', before, from, to);
+        const { current } = carryAnchor(anchor, before, [step], limit);
+        const words = step.textAfter.slice(current.from, current.to);
+        return { ...current, words, was: before.slice(from, to) };
+      };
+    }
+    type Placed = ReturnType<ReturnType<typeof through>>;
+    /** Shown as one whose words are gone: it marks nothing, and says what they were. */
+    const isGone = ({ status, words, quote, was }: Placed) =>
+      status === 'orphaned' && words === '' && quote === was;
+
+    /** Comments on the first words of every fifth line: how many are how far off, and gone. */
+    function everyFifth(old: string[][], anew: string[][], limit = placingWork()) {
+      const starts = anew.map((_, line) => HEAD.length + startOf(anew, line));
+      const carry = through(old, anew, limit);
+      const found = { onItsLine: 0, besideIt: 0, elsewhere: 0, gone: 0 };
+      for (let line = 3; line < old.length; line += 5) {
+        const from = HEAD.length + startOf(old, line);
+        const placed = carry(from, from + old[line]!.slice(0, 5).join(' ').length);
+        if (isGone(placed)) {
+          found.gone += 1;
+          continue;
+        }
+        expect(placed).toMatchObject({ status: 'valid' });
+        const off = Math.abs(starts.filter((at) => at <= placed.from!).length - 1 - line);
+        found[off === 0 ? 'onItsLine' : off === 1 ? 'besideIt' : 'elsewhere'] += 1;
+      }
+      return found;
+    }
+
+    it('v3: 400 lines with 60 or 80 of 100 words changed: on their line but for a few, and none elsewhere', () => {
+      for (const [seed, share] of [
+        [41, 60],
+        [41, 80],
+        [7, 80],
+      ] as const) {
+        const { lines: some, changed } = prose(seed);
+        const old = some(400);
+        compared.length = 0;
+        const { onItsLine, elsewhere, gone } = everyFifth(old, changed(old, share));
+        expect(compared[0]).toMatchObject({ most: 4000, isGivenUp: true });
+        // Placing all eighty costs less than a third of what was given up.
+        expect(work(compared.slice(1))).toBeLessThan(5_000_000);
+        expect([share, elsewhere]).toEqual([share, 0]);
+        // Over many such papers about one in eighty; here 3 at most.
+        expect(gone).toBeLessThanOrEqual(3);
+        expect(onItsLine).toBeGreaterThanOrEqual(76);
+      }
+    });
+
+    it('v4: other words altogether, or a block of them: gone, and never put on what stands there now', () => {
+      const { lines: some, changed } = prose(41);
+      const old = some(400);
+      const { gone, elsewhere } = everyFifth(old, some(400));
+      expect([gone, elsewhere]).toEqual([80, 0]);
+      // Lines 200 to 239 are written anew, the others changed: those in the middle of them.
+      const anew = changed(old, 60);
+      anew.splice(200, 40, ...some(40));
+      const carry = through(old, anew);
+      for (const line of [210, 215, 220, 225, 229]) {
+        const from = HEAD.length + startOf(old, line);
+        expect([line, isGone(carry(from, from + 30))]).toEqual([line, true]);
+      }
+    });
+
+    it('v5: halves that changed places: on its own words, wherever they are', () => {
+      const old = prose(41).lines(400);
+      const carry = through(old, [...old.slice(200), ...old.slice(0, 200)]);
+      for (const line of [60, 130, 210, 270, 330]) {
+        const from = HEAD.length + startOf(old, line);
+        const { words, was } = carry(from, from + 25);
+        expect(words).toBe(was);
+      }
+    });
+
+    it('v6: on more than a line, from before the edit, up to its end, and on all of it', () => {
+      const { lines: some, changed } = prose(41);
+      const old = some(400);
+      const anew = changed(old, 70);
+      const carry = through(old, anew);
+      const at = (text: string[][], line: number) => HEAD.length + startOf(text, line);
+      for (const [first, end] of [
+        [100, 103],
+        [100, 250],
+        [0, 12],
+        [390, 400],
+        [0, 400],
+      ] as const) {
+        const { from, to, status } = carry(at(old, first), at(old, end) - 1);
+        expect([first, end, status]).toEqual([first, end, 'valid']);
+        // Within the line it began and ended in.
+        expect(from).toBeGreaterThanOrEqual(at(anew, Math.max(0, first - 1)));
+        expect(from).toBeLessThan(at(anew, first + 1));
+        expect(to).toBeGreaterThan(at(anew, end - 1));
+        expect(to).toBeLessThan(at(anew, Math.min(400, end + 1)) + 1);
+      }
+      const { from, words } = carry(5, at(old, 4) - 1);
+      expect(from).toBe(5);
+      expect(words.startsWith('stands before it.')).toBe(true);
+      expect(words.length).toBeLessThan(at(anew, 5));
+    });
+
+    it('v7: the work for all comments of an accept has an end: past it they are gone, not elsewhere', () => {
+      const { lines: some, changed } = prose(41);
+      const old = some(400);
+      const anew = changed(old, 80);
+      const limit = { left: 300_000 };
+      const { gone, elsewhere, onItsLine } = everyFifth(old, anew, limit);
+      expect(limit.left).toBeGreaterThanOrEqual(0);
+      expect(elsewhere).toBe(0);
+      expect(gone).toBeGreaterThan(5);
+      expect(onItsLine).toBeGreaterThan(5);
+      expect(placingWork()).toEqual({ left: 16_000_000 });
+    });
   });
 
   it('v2: up to that, every comment is where comparing it alone and to the end puts it', () => {

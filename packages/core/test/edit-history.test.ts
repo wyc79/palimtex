@@ -11,6 +11,7 @@ import {
   textChanges,
   typedChange,
 } from '@palimtex/core/browser';
+import { LongEdit } from '../src/source/long-edits.js';
 
 /** A paper's text edited as Editing mode and Source do: every change recorded, undone, redone. */
 class Paper {
@@ -139,6 +140,53 @@ describe('textChanges', () => {
       fc.property(words, words, (before, after) => giveOther(before, after)),
       { numRuns: 5000 },
     );
+  });
+});
+
+describe('LongEdit (KF-D159)', () => {
+  it('gives all of the new text, whatever is asked, or nothing (property)', () => {
+    const word = fc.constantFrom(
+      'one',
+      'two',
+      'three',
+      'four',
+      'fünf',
+      '六',
+      '七',
+      '8',
+      '\\cite{a}',
+      '',
+    );
+    const text = fc
+      .array(fc.tuple(word, fc.constantFrom(' ', ' ', '\n', '\r\n\r\n', ', ')), { maxLength: 80 })
+      .map((words) => words.flat().join(''));
+    const rare = fc.nat(400).map((n) => `w${n} `);
+    const mixed = fc.array(fc.oneof(text, rare), { maxLength: 12 }).map((parts) => parts.join(''));
+    let told = 0;
+    fc.assert(
+      fc.property(mixed, mixed, mixed, fc.nat(), fc.nat(), (same, was, is, at, length) => {
+        const [before, after] = [`${same}${was}${same}`, `${same}${is}${same}`];
+        const from = at % (before.length + 1);
+        const to = Math.min(before.length, from + (length % 90));
+        const work = { left: 1_000_000 };
+        const changes = new LongEdit(before, after).around(from, to, work);
+        expect(work.left).toBeGreaterThanOrEqual(0);
+        if (!changes) return;
+        told += 1;
+        const parts = changes.map(({ from: first, to: last, replacement }) => ({
+          from: first,
+          removed: before.slice(first, last),
+          inserted: replacement,
+        }));
+        parts.reduce(
+          (end, { from: first }) => (expect(first).toBeGreaterThanOrEqual(end), first),
+          0,
+        );
+        expect(applyTextChanges(before, parts)).toBe(after);
+      }),
+      { numRuns: 500 },
+    );
+    expect(told).toBeGreaterThan(100);
   });
 });
 

@@ -23,12 +23,18 @@ const splitsPair = (text: string, at: number): boolean => {
 };
 
 /**
- * `before` as the words that differ in `after`; undefined when more than `most` of them do, spaces
- * counted too, as the time that takes grows with their square.
+ * `before` as the words that differ in `after`, and how many do, spaces counted too; undefined when
+ * more than `most` do, as the time that takes grows with their square.
  */
-export function wordChanges(before: string, after: string, most: number): TextChange[] | undefined {
+export function wordChanges(
+  before: string,
+  after: string,
+  most: number,
+): { changes: TextChange[]; differ: number } | undefined {
   const parts = diffWordsWithSpace(before, after, { maxEditLength: most });
-  return parts && changesOf(parts);
+  if (!parts) return undefined;
+  const differ = parts.reduce((n, part) => (part.added || part.removed ? n + part.count : n), 0);
+  return { changes: changesOf(parts), differ };
 }
 
 function changesOf(parts: ReturnType<typeof diffWordsWithSpace>): TextChange[] {
@@ -64,14 +70,21 @@ function sharedParts(
     return at;
   };
   const [there, here] = [places(before), places(after)];
-  const pairs = [...there]
-    .filter(([part, from]) => from >= 0 && (here.get(part) ?? -1) >= 0)
-    .map(([part, from]): [number, number, number] => [from, here.get(part)!, part.length])
-    .sort((a, b) => a[0] - b[0]);
-  // The run of them that is in order in `after` too, with the most text in it.
+  return heaviestRun(
+    [...there]
+      .filter(([part, from]) => from >= 0 && (here.get(part) ?? -1) >= 0)
+      .map(([part, from]): [number, number, number] => [from, here.get(part)!, part.length])
+      .sort((a, b) => a[0] - b[0]),
+  );
+}
+
+/** Of things at `from` in one text and `to` in another, the run in order in both that weighs most. */
+export function heaviestRun(
+  pairs: ReadonlyArray<[from: number, to: number, weight: number]>,
+): Array<[from: number, to: number, weight: number]> {
   const ends: Array<{ i: number; weight: number }> = [];
   const previous = new Map<number, number>();
-  pairs.forEach(([, to, length], i) => {
+  pairs.forEach(([, to, own], i) => {
     let [low, high] = [0, ends.length];
     while (low < high) {
       const middle = (low + high) >> 1;
@@ -80,14 +93,14 @@ function sharedParts(
     }
     const before = ends[low - 1];
     if (before) previous.set(i, before.i);
-    const weight = (before?.weight ?? 0) + length;
+    const weight = (before?.weight ?? 0) + own;
     let end = low;
     while (end < ends.length && ends[end]!.weight <= weight) end += 1;
     ends.splice(low, end - low, { i, weight });
   });
   const run: Array<[number, number, number]> = [];
-  for (let i = ends.at(-1)?.i; i !== undefined; i = previous.get(i)) run.unshift(pairs[i]!);
-  return run;
+  for (let i = ends.at(-1)?.i; i !== undefined; i = previous.get(i)) run.push(pairs[i]!);
+  return run.reverse();
 }
 
 /** More words than this are compared around the words both texts have once. */

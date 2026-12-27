@@ -10,6 +10,7 @@ import {
   createPdfOnlyAnchor,
   createSourceAnchor,
   createUnsavedAnchor,
+  placingWork,
   type Anchor,
   type AnchorHistoricalPdf,
 } from '../anchors/index.js';
@@ -1549,12 +1550,13 @@ export function carryCommentsThrough(
   steps: ReadonlyMap<string, readonly TextStep[]>,
   textBefore: ReadonlyMap<string, string>,
 ): EventDraft[] {
+  const work = placingWork();
   return [...state.comments.values()].filter(isOpenComment).flatMap((comment) => {
     const relPath = comment.anchor.current.relPath && toPosix(comment.anchor.current.relPath);
     const made = relPath ? steps.get(relPath) : undefined;
     const before = relPath ? textBefore.get(relPath) : undefined;
     if (!made || before === undefined) return [];
-    return followedDraft(comment, carryAnchor(comment.anchor, before, made));
+    return followedDraft(comment, carryAnchor(comment.anchor, before, made, work));
   });
 }
 
